@@ -11,7 +11,7 @@ import {
   useTimeZone,
   useToast,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { ApiClientError } from "../lib/api";
@@ -40,9 +40,16 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
   const q = devicePrivateHostsQuery(orgId, device.id);
   const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
   const [revoking, setRevoking] = useState<DevicePrivateHost | null>(null);
+  const qc = useQueryClient();
+  const hostsKey = keys.org(orgId).devicePrivateHosts(device.id);
   const revoke = useAppMutation({
     fn: (hostId: string) => revokeDevicePrivateHost(orgId, device.id, hostId),
-    invalidates: () => [keys.org(orgId).devicePrivateHosts(device.id)],
+    invalidates: () => [hostsKey],
+    // already revoked elsewhere: read the list again so the stale row goes
+    onError: (e) => {
+      if (e.code === "device.private_host_not_found")
+        void qc.invalidateQueries({ queryKey: hostsKey });
+    },
   });
   if (read.isError && refused(read.error)) return null;
   const items = read.data?.items;

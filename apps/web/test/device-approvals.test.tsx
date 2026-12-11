@@ -193,6 +193,36 @@ describe("the approvals of a device with an owner", () => {
   });
 });
 
+describe("a host revoked elsewhere", () => {
+  it("a 404 on revoke reads the list again, so the stale row goes", async () => {
+    let gone = false;
+    await render(dev(true), {
+      routes: {
+        [`GET ${HOSTS}`]: () =>
+          json(200, { items: gone ? [host("h2", "10.0.0.5")] : [host("h1", "nas.lan")] }),
+        [`DELETE ${HOSTS}/h1`]: () => {
+          gone = true;
+          return json(404, { error: { code: "device.private_host_not_found", message: "gone" } });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    const section = await screen.findByRole("region", { name: E.approvals.title });
+    const before = of("GET", HOSTS).length;
+    await user.click(
+      await within(section).findByRole("button", {
+        name: E.approvals.revokeLabel.replace("{host}", "nas.lan"),
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox"), "nas.lan");
+    await user.click(within(dialog).getByRole("button", { name: E.approvals.revoke }));
+    expect(await within(dialog).findByText(en.errors.device.private_host_not_found)).toBeTruthy();
+    await vi.waitFor(() => expect(of("GET", HOSTS).length).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(within(section).queryByText("nas.lan")).toBeNull());
+  });
+});
+
 describe("keep awake", () => {
   it("keep awake select only for owner devices", async () => {
     await render(dev(true));
