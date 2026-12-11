@@ -47,7 +47,7 @@ import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { UiViews } from "../../src/ui/views.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
-import { databaseHandles } from "./database.js";
+import { databaseHandles, NO_OUTBOX } from "./database.js";
 import { accountsFor } from "./identity.js";
 import { pluginTgz } from "./plugin-packages.js";
 import { PW, type Req, runConfig, session } from "./runs.js";
@@ -509,7 +509,7 @@ export async function startRevocationReplicas(
       host: "not_configured",
     });
     const handles = databaseHandles(raw, log);
-    const grant = await new ExtensionRevisionGrants(handles.db, handles.txHost).record({
+    const grant = await new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX).record({
       revision,
       purposes: grantPurposeRows(set, decision).rows,
       realms: decision.fullAccess,

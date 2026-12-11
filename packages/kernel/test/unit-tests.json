@@ -55,6 +55,7 @@
   "devices/project-paths.test.ts",
   "devices/sandbox-state.test.ts",
   "dial-in/envelope.test.ts",
+  "dial-in/machine-consent.test.ts",
   "evals/diff.test.ts",
   "evals/plan.test.ts",
   "evals/recorded-permission-context.test.ts",

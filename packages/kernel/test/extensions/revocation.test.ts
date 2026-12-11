@@ -13,7 +13,7 @@ import {
 import { ExtensionRevocations, GRANT_REVOKED_TOPIC } from "../../src/extensions/revocation.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
-import { databaseHandles } from "../helpers/database.js";
+import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 
 /**
  * Revoking revision grants (plan task 1.3e): the grant state and its audit change in one
@@ -83,7 +83,7 @@ beforeAll(async () => {
   const log = createLogger("error");
   const handles = databaseHandles(raw, log);
   txHost = handles.txHost;
-  grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
+  grants = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
   revocations = new ExtensionRevocations(
     handles.db,
     handles.txHost,

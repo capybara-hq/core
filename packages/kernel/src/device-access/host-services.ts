@@ -1,5 +1,7 @@
 import {
   DeviceAccessError,
+  type DeviceConsentRefusalDetails,
+  type DeviceConsentRefusalReason,
   type DevicePersonScope,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
@@ -54,6 +56,77 @@ export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
 export const HOST_NOT_OWNER_TEXT =
   "Host services only run for the conversation's owner, on their own personal device.";
 
+/**
+ * What a host service call is refused with when the machine's owner chose not to be asked
+ * (`hostServices: "never"` in the consent the machine reported, or the machine's own `never`).
+ */
+export const HOST_CONSENT_NEVER_TEXT =
+  "The owner of this computer has not allowed trusted plugins to run programs on it.";
+
+/** What the machine's consent refusal says when its reason is missing or unknown. */
+export const HOST_CONSENT_GENERIC_TEXT =
+  "The owner of this computer has not allowed this host service on it yet. They decide on the computer: in the dialog it shows, or with capybara-device prompts list.";
+
+/** A prompt id the kernel repeats in its text: what `capybara-device` queues (8 hex digits). */
+const PROMPT_ID_RE = /^[0-9a-f]{8}$/;
+
+/** The machine's consent refusal reasons the kernel knows (`DeviceConsentRefusalReason`). */
+const CONSENT_REASONS: ReadonlySet<string> = new Set<DeviceConsentRefusalReason>([
+  "never",
+  "not-now",
+  "timeout",
+  "declined",
+  "changed",
+  "revoked",
+  "full",
+]);
+
+/**
+ * The structured part of a provider's consent refusal, read duck-typed (a provider throws its own
+ * SDK copy's class) and validated: a known reason, and a prompt id of the shape the machine
+ * queues. Anything else reads as no details; the provider's message is never read.
+ */
+export function consentDetailsOf(e: unknown): DeviceConsentRefusalDetails | undefined {
+  const d = typeof e === "object" && e !== null ? (e as { details?: unknown }).details : undefined;
+  if (typeof d !== "object" || d === null) return undefined;
+  const { reason, prompt } = d as { reason?: unknown; prompt?: unknown };
+  if (typeof reason !== "string" || !CONSENT_REASONS.has(reason)) return undefined;
+  return {
+    reason: reason as DeviceConsentRefusalReason,
+    ...(typeof prompt === "string" && PROMPT_ID_RE.test(prompt) && { prompt }),
+  };
+}
+
+/**
+ * The model-facing text of a machine's consent refusal for the host service `serviceId`
+ * (`<extension>.<service>`, a declared name): a fixed English sentence per reason that says what
+ * the owner does on the computer; a queued question names its prompt id.
+ */
+export function hostConsentText(
+  details: DeviceConsentRefusalDetails | undefined,
+  serviceId: string,
+): string {
+  if (details === undefined) return HOST_CONSENT_GENERIC_TEXT;
+  if (details.prompt !== undefined)
+    return `Run capybara-device prompts allow ${details.prompt} on the computer.`;
+  switch (details.reason) {
+    case "never":
+      return HOST_CONSENT_NEVER_TEXT;
+    case "timeout":
+      return `Waiting for the owner to allow ${serviceId} on the computer.`;
+    case "not-now":
+      return `The owner of this computer answered Not now to ${serviceId}. Ask them before you try again: the computer asks them again on the next start.`;
+    case "declined":
+      return `This computer is not showing dialogs for ${serviceId} for now, because it was refused or asked too often a moment ago. Try again in a few minutes, or the owner runs capybara-device prompts list on the computer.`;
+    case "changed":
+      return `The plugin was updated, so ${serviceId} runs other files now; waiting for the owner to allow it again on the computer.`;
+    case "revoked":
+      return `The owner of this computer withdrew the permission for ${serviceId}. Starting it again asks them on the computer.`;
+    case "full":
+      return `This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.`;
+  }
+}
+
 /** What a scope the kernel did not issue is refused with. */
 export const HOST_SCOPE_TEXT =
   "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
@@ -64,7 +137,10 @@ export const HOST_SCOPE_TEXT =
  */
 const PERSON_SCOPE_HOLDER = "device-owner";
 
-/** The budget of a person-scoped ensure or stop (no tool call signal bounds it). */
+/**
+ * The budget of a person-scoped ensure or stop (no tool call signal bounds it): a start may wait
+ * up to 90 s for its owner's answer in a dialog on the machine, plus the relay's round trip.
+ */
 const PERSON_SCOPE_TIMEOUT_MS = 120_000;
 /** What a person-scoped request adds to its own `timeoutMs` (the device's round trip). */
 const PERSON_REQUEST_SLACK_MS = 30_000;
@@ -73,8 +149,11 @@ const STOP_JOB_DEVICE_TIMEOUT_MS = 60_000;
 
 /** The lifetime of a placement lock without renewal (renewed while held). */
 const PLACEMENT_LOCK_TTL_MS = 30_000;
-/** How long a start, stop or delivery waits for another one of the same placement. */
-const PLACEMENT_LOCK_WAIT_MS = 120_000;
+/**
+ * How long a start, stop or delivery waits for another one of the same placement: past a start
+ * that holds it for its whole budget ({@link PERSON_SCOPE_TIMEOUT_MS}, a 90 s dialog included).
+ */
+const PLACEMENT_LOCK_WAIT_MS = 150_000;
 
 /** The lock of one placement (no `:`; `LockService` adds its prefix). */
 const placementLockKey = (deviceId: string, extension: string, service: string): string =>
@@ -139,22 +218,27 @@ function resolveAt(at: HostAt): Resolved {
  * 3. `not_owner`: a tool call whose trigger account is not the conversation's owner (calls act for
  *    the owner, unattended runs included);
  * 4. `not_personal_device`: the device is not a live personal device of the person (the
- *    conversation's owner for a tool call) served by a dial-in provider (a machine of theirs);
- * 5. `host_gate_closed`: {@link HostServiceGate} (a platform or org project reach cap below
- *    `machine`, or running outside the sandbox is off for the device), read inside the device's
- *    use under the shared permission authority locks, the provider call dispatched before they
- *    are released (a cap narrowed meanwhile owes the stop of what this call starts);
- * 6. `host_consent_missing`: the machine's owner has not allowed these files of the service on the
- *    machine (`capybara-device services allow <extension>.<service>`), reported by the provider.
- * A start passes no command review: the on-machine consent to the exact files is the check, and
- * each new process is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is
- * state (`device_host_services`): the row is written before the machine is asked to start it and
- * deleted on a confirmed stop; a switch-off of the extension, the host gate closing (a project
- * reach cap narrowed below `machine` or outside-sandbox work switched off,
- * `PermissionCeilingWrites.publishLocked`), the device's deletion, its person's removal from the
- * org or their account's disabling marks its rows owed in the same transaction, and
- * {@link deliverOwedStops} delivers them (again on the machine's next connect when it is away, and
- * by `HostServiceStopSweepJob` while it stays connected).
+ *    conversation's owner for a tool call), or it has no owner (`deviceHasOwner`: a machine of
+ *    theirs on a dial-in provider), or its provider cannot run device services;
+ * 5. `host_consent_missing` when the consent the machine last reported has `hostServices:
+ *    "never"` ({@link HostServiceGate}): refused without calling the provider
+ *    ({@link HOST_CONSENT_NEVER_TEXT}), read inside the device's use under the shared permission
+ *    authority locks, the provider call dispatched before they are released (a consent report
+ *    recorded meanwhile owes the stop of what this call starts);
+ * 6. `host_consent_missing` when the machine refuses the start for its owner's consent (the
+ *    dialog, the per-service approval of these files, a queued question on a machine without a
+ *    display), mapped from the provider's structured refusal to a fixed text
+ *    ({@link hostConsentText}); the provider's own message never reaches the model.
+ * No platform or org setting (ceilings, project reach, outside-sandbox) takes part. A start passes
+ * no command review: the on-machine consent to the exact files is the check, and each new process
+ * is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is state
+ * (`device_host_services`): the row is written before the machine is asked to start it and
+ * deleted on a confirmed stop; a switch-off of the extension, its revision grant no longer
+ * covering the service (`ExtensionRevisionGrants`), the machine's consent withdrawing it
+ * (`MachineConsents`), the device's deletion, its person's removal from the org or their
+ * account's disabling marks its rows owed in the same transaction, and {@link deliverOwedStops}
+ * delivers them (again on the machine's next connect when it is away, and by
+ * `HostServiceStopSweepJob` while it stays connected).
  * The provider gets each service by its id (`<extension>.<name>`). Every call goes through the
  * device's use ({@link SandboxService.withDeviceServices}: the instance is resumed, the lease and
  * fencing apply), silently: a host service's lifetime is not the sandbox's, the machine keeps it
@@ -169,7 +253,7 @@ export class HostServiceAccess {
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
-    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "admit" | "known">,
+    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "admit" | "consent">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** The placement lock ({@link withPlacement}). */
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
@@ -328,11 +412,10 @@ export class HostServiceAccess {
 
   /**
    * The person's personal devices in the org, with what a host service needs on each: the machine
-   * is connected (`online`); it can run host services (`hostServices`: false off a machine of
-   * theirs or with its provider off, null otherwise, since the machine's announced features do
-   * not reach the kernel); the host gate is open (`outsideSandbox`, null while the machine's own
-   * setting is not known yet: it is read once the device has run). An admission reads the gate
-   * again inside the device's use.
+   * is connected (`online`), and its owner's host services switch as the machine last reported it
+   * (`hostServices`: `on`, `off` or `never`; null before the machine reported its consent, or for a
+   * device without an owner, which runs no host services). An admission reads the consent again
+   * inside the device's use.
    */
   async personalDevices(
     caller: DeviceAccessCaller,
@@ -346,9 +429,11 @@ export class HostServiceAccess {
         deviceId: d.id,
         name: d.name ?? "Personal",
         online: d.online === true,
-        // interim until the machine's consent is stored (core#1556 phase 1, the host gate task):
-        // unknown on every device
-        hostServices: null,
+        hostServices: deviceHasOwner(
+          d.provider === null ? undefined : this.providers.forDevice(d.provider),
+        )
+          ? await this.gate.consent(args.orgId, d.id)
+          : null,
       })),
     );
   }
@@ -763,10 +848,9 @@ export class HostServiceAccess {
 
   /**
    * Runs `fn` on the admitted device's provider (a silent use of the device), after the host gate
-   * (step 5) when the call is gated: read inside the use, where the device's instance runs and its
-   * provider's support (the machine owner's outside-sandbox setting) is known, and before anything
-   * reaches the machine's services ({@link HostServiceGate.admit}: `fn` is dispatched under the
-   * gate's shared authority locks).
+   * (step 5) when the call is gated: read inside the use and before anything reaches the machine's
+   * services ({@link HostServiceGate.admit}: `fn` is dispatched under the gate's shared authority
+   * locks). The machine's consent refusal (step 6) becomes the kernel's own text.
    */
   private async onDevice<T>(
     caller: DeviceAccessCaller,
@@ -783,8 +867,8 @@ export class HostServiceAccess {
             ? this.gate.admit(
                 a.orgId,
                 a.deviceId,
-                (closed) => {
-                  throw gateClosed(closed);
+                () => {
+                  throw new HostConsentNever();
                 },
                 () => fn(h, p, sig),
               )
@@ -792,10 +876,13 @@ export class HostServiceAccess {
         a.signal,
       );
     } catch (e) {
+      // the kernel's own refusal (step 5), told apart from a provider's of the same class
+      if (e instanceof HostConsentNever)
+        throw new DeviceAccessError("host_consent_missing", HOST_CONSENT_NEVER_TEXT);
       if (isProviderRefusal(e, "host_consent_missing"))
         throw new DeviceAccessError(
           "host_consent_missing",
-          `Allow it on the machine: capybara-device services allow ${caller.extension}.${service}`,
+          hostConsentText(consentDetailsOf(e), deviceServiceId(caller.extension, service)),
           { cause: e },
         );
       if (e instanceof DeviceAccessError) throw e;
@@ -960,6 +1047,14 @@ export function isProviderRefusal(
   );
 }
 
+/** The host gate's refusal inside the device's use (step 5), before any provider call. */
+class HostConsentNever extends Error {
+  constructor() {
+    super(HOST_CONSENT_NEVER_TEXT);
+    this.name = "HostConsentNever";
+  }
+}
+
 function notEnabled(extension: string): DeviceAccessError {
   return new DeviceAccessError(
     "capability_missing",
@@ -972,17 +1067,6 @@ function notPersonal(cause?: unknown): DeviceAccessError {
     "not_personal_device",
     "Host services run only on the person's own personal device; this device is not theirs.",
     cause === undefined ? undefined : { cause },
-  );
-}
-
-function gateClosed(why: "outside_sandbox_off" | "reach_capped"): DeviceAccessError {
-  // interim until the host gate follows the machine's consent (core#1556 phase 1): the code the
-  // SDK keeps for a host service the device does not allow
-  return new DeviceAccessError(
-    "host_consent_missing",
-    why === "outside_sandbox_off"
-      ? "Host services need running outside the sandbox, which is off for this device: the platform, the organization or the machine's owner keeps it off. A super admin, an org admin or the device's owner can allow it."
-      : "Host services need the whole machine in reach, which the platform or the organization caps for this device: its project reach is below machine. A super admin or an org admin can set project reach to machine.",
   );
 }
 
