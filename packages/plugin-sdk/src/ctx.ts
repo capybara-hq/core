@@ -448,14 +448,49 @@ export type DeviceAccessErrorCode =
   /** A host service call for a device that is not the person's own personal device. */
   | "not_personal_device";
 
+/**
+ * Why the machine refused a host service start for its owner's consent, as `capybara-device`
+ * reports it: `never` (host services are refused without asking), `not-now` (the owner answered
+ * Not now, or the machine has no display and queued the question), `timeout` (nobody answered the
+ * dialog in time), `declined` (refused a moment ago, or the plugin asked too often, so no dialog
+ * is shown for now), `changed` (the owner allowed other files of the service), `revoked` (the
+ * owner withdrew the permission or turned host services off) and `full` (the machine approves as
+ * many host services as it can).
+ */
+export type DeviceConsentRefusalReason =
+  | "never"
+  | "not-now"
+  | "timeout"
+  | "declined"
+  | "changed"
+  | "revoked"
+  | "full";
+
+/**
+ * The structured part of a `host_consent_missing` refusal a device provider throws: the machine's
+ * reason and, for a machine without a display, the id of the queued question (`capybara-device
+ * prompts allow <id>`). The kernel reads only these fields, never the provider's message.
+ */
+export interface DeviceConsentRefusalDetails {
+  reason: DeviceConsentRefusalReason;
+  prompt?: string;
+}
+
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */
 export class DeviceAccessError extends Error {
   readonly code: DeviceAccessErrorCode;
+  /** A consent refusal's reason and queued question ({@link DeviceConsentRefusalDetails}). */
+  readonly details?: DeviceConsentRefusalDetails;
 
-  constructor(code: DeviceAccessErrorCode, message: string, opts?: { cause?: unknown }) {
+  constructor(
+    code: DeviceAccessErrorCode,
+    message: string,
+    opts?: { cause?: unknown; details?: DeviceConsentRefusalDetails },
+  ) {
     super(message, opts && "cause" in opts ? { cause: opts.cause } : undefined);
     this.name = "DeviceAccessError";
     this.code = code;
+    if (opts?.details !== undefined) this.details = opts.details;
   }
 }
 
