@@ -611,6 +611,21 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `device-access/host-service-stop.ts` DEVICE_PROVIDER_OFF_JOB: owed by the transaction that
+  // switches a device provider off in an org or on the deployment (or ends its grant's
+  // authority), with its devices' owed stops (`oweHostServicesStopOfProvider`), one per switch-off
+  "device-provider-off": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Publishes the switch-off notice; each gateway re-checks the provider before it closes a machine, and closing an already closed machine is a no-op",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 2_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `device-access/service-events.ts` SERVICE_EVENTS_JOB: owed by the transaction that stores a
   // device service event (`ServiceEvents.record`, local agents spec Part 1), under
   // `serviceEventsJobId` (one per event)

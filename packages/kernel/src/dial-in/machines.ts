@@ -7,6 +7,7 @@ import {
   latestMark,
   owedMarkMicros,
   oweHostServicesDelivery,
+  oweHostServicesStopOnDevice,
 } from "../device-access/host-service-stop.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -224,6 +225,24 @@ export class DialInMachines {
    * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
    * up.
    */
+  /**
+   * The gateway found the device's provider switched off (a connect, an event, the periodic
+   * check, a switch-off notice) and closes its machine with `DEVICE_CLOSE_PROVIDER_OFF`: owes
+   * the stop of every host service on the device not owed yet, and its delivery. The switch-off's
+   * own transaction owed them already on every extension path
+   * (`oweHostServicesStopOfProvider`); this backstop covers a change that owed nothing (a catalog
+   * scope change before its sync, a write behind the kernel's back), and repeats without owing
+   * anything new. `orgId` and `deviceId` are the connection's authenticated machine identity.
+   */
+  @Transactional()
+  async oweProviderOffStops(orgId: string, deviceId: string): Promise<void> {
+    await oweHostServicesStopOnDevice(this.db.db, this.outbox, {
+      orgId,
+      deviceId,
+      unowedOnly: true,
+    });
+  }
+
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async recordConnect(

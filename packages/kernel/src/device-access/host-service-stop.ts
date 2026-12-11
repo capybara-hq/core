@@ -13,7 +13,11 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
  * `ExtensionRevisionGrants`); when the machine's owner withdraws consent on the machine (a service
  * gone from the reported consent, or host services turned off or to never, `MachineConsents`); and
  * when its person or device goes: the device is deleted, the person is removed from the org, or
- * their account is disabled. The owed stop is state, `device_host_services.stop_owed_at`, set in
+ * their account is disabled; and when the provider of its device is switched off by any of the
+ * extension paths above ({@link oweHostServicesStopOfProvider}, which also owes the close of the
+ * provider's machines with `DEVICE_CLOSE_PROVIDER_OFF`), or found off by the gateway
+ * (`DialInMachines.oweProviderOffStops`, a backstop for a path that owed nothing, such as a
+ * catalog scope change before its scope sync ran). The owed stop is state, `device_host_services.stop_owed_at`, set in
  * the transaction that makes the change and cleared only when the machine confirms the stop (or,
  * for a deleted device, when the delivery finds the device gone: its machine is closed with 4003
  * or refused with 401, and `capybara-device` stops every host service it runs at that terminal end
@@ -95,6 +99,10 @@ export async function oweHostServicesStop(
   reason: string,
 ): Promise<void> {
   const { extension, orgId } = data;
+  // an extension switched off may be a device provider: the host services on its devices stop
+  // too, and its machines are closed (one choke point for every switch-off path)
+  if (extension !== undefined)
+    await oweHostServicesStopOfProvider(db, outbox, orgId ?? null, extension, reason);
   // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
   const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
   const rows =
@@ -190,7 +198,13 @@ export async function oweHostServicesStopOfExtension(
 export async function oweHostServicesStopOnDevice(
   db: KernelSchemaDb,
   outbox: Pick<OutboxService, "add">,
-  data: { orgId: string; deviceId: string; keepServiceIds?: readonly string[] },
+  data: {
+    orgId: string;
+    deviceId: string;
+    keepServiceIds?: readonly string[];
+    /** Marks only placements not owed yet (a re-check that may repeat, `DialInMachines`). */
+    unowedOnly?: boolean;
+  },
 ): Promise<void> {
   const keep = data.keepServiceIds;
   const rows = await withOrgScope(data.orgId, () =>
@@ -199,6 +213,7 @@ export async function oweHostServicesStopOnDevice(
       .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
       .where("org_id", "=", data.orgId)
       .where("device_id", "=", data.deviceId)
+      .$if(data.unowedOnly === true, (q) => q.where("stop_owed_at", "is", null))
       .$if(keep !== undefined, (q) =>
         q
           .where("digest", "is not", null)
@@ -267,6 +282,90 @@ export async function oweHostServicesStopOfAccount(
       .execute();
   });
   await owePerDevice(outbox, rows);
+}
+
+/**
+ * The maintenance job that tells every gateway replica a device provider was switched off
+ * ({@link DeviceProviderOffJobData}): its body publishes {@link DEVICE_PROVIDER_OFF_TOPIC}, and
+ * each replica closes the machines it holds of that provider's devices with
+ * `DEVICE_CLOSE_PROVIDER_OFF` (4004) when the provider is off for them. Owed by the switch-off's
+ * transaction (an outbox row, so a crash after the commit still closes them); a lost bus message
+ * is covered by the gateway's own checks (an event, the periodic credential check, a connect).
+ */
+export const DEVICE_PROVIDER_OFF_JOB = "device-provider-off";
+
+/** The bus topic of {@link DEVICE_PROVIDER_OFF_JOB}'s notice: `{ provider, orgId }`. */
+export const DEVICE_PROVIDER_OFF_TOPIC = "device.provider-off";
+
+/** The data of {@link DEVICE_PROVIDER_OFF_JOB}: the provider, and its org (none: every org). */
+export interface DeviceProviderOffJobData {
+  provider: string;
+  orgId?: string;
+}
+
+/** The notice on {@link DEVICE_PROVIDER_OFF_TOPIC}: `orgId` null for every org. */
+export interface DeviceProviderOffNotice {
+  provider: string;
+  orgId: string | null;
+}
+
+/**
+ * Owes, in the caller's transaction (`db`), what a device provider switched off owes its devices
+ * (device model simplification design §5.2, §6.2): the stop of every host service on the devices
+ * `provider` serves, in `orgId` (every org when null: switched off on the deployment, or its
+ * revision grant no longer covering it), one delivery per device; and, when it serves any live
+ * device there, the close of their machines ({@link DEVICE_PROVIDER_OFF_JOB}). Nothing is owed
+ * for an extension that serves no device. `reason` names the change.
+ */
+export async function oweHostServicesStopOfProvider(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  orgId: string | null,
+  provider: string,
+  reason: string,
+): Promise<void> {
+  const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
+  const work = async () => {
+    const rows = await db
+      .updateTable("device_host_services")
+      .set(owed)
+      .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string))
+      .where("device_id", "in", (eb) =>
+        eb
+          .selectFrom("devices")
+          .select("id")
+          .where("provider", "=", provider)
+          .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string)),
+      )
+      .returning(["org_id", "device_id", owedMarkMicros.as("mark")])
+      .execute();
+    const served = await db
+      .selectFrom("devices")
+      .select(["id", sql<string>`(extract(epoch from now()) * 1000000)::bigint::text`.as("mark")])
+      .where("provider", "=", provider)
+      .where("deleted_at", "is", null)
+      .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string))
+      .limit(1)
+      .executeTakeFirst();
+    return { rows, served };
+  };
+  // org-filter: deployment-wide when orgId is null: a device provider disabled on the deployment,
+  // or its revision grant no longer covering it, serves no device in any organization
+  const { rows, served } =
+    orgId !== null
+      ? await withOrgScope(orgId, work)
+      : await asPlatform(`owe the stops of a device provider switched off: ${reason}`, work);
+  await owePerDevice(outbox, rows);
+  if (served === undefined) return;
+  const data: DeviceProviderOffJobData = { provider, ...(orgId !== null && { orgId }) };
+  await outbox.add({
+    queue: MAINTENANCE_QUEUE_NAME,
+    name: DEVICE_PROVIDER_OFF_JOB,
+    // one per switch-off (the transaction's time); no `:`
+    jobId: `dpo-${orgId ?? "all"}-${provider}-${served.mark}`,
+    data,
+    ...(orgId !== null && { orgId }),
+  });
 }
 
 /** One delivery per (org, device) among `rows`, under the latest mark of each. */

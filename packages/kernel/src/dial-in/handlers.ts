@@ -14,7 +14,8 @@ export interface DialInServing {
 
 /**
  * Why a device has no dial-in handler: its provider declares no `permissions.dialIn` (or the
- * device has none), is off in the device's org, or is not loaded in this process.
+ * device has none), is switched off (`off`: in the device's org, or on the deployment, which also
+ * unloads it), or is not loaded in this process for another reason.
  */
 export interface DialInUnavailable {
   unavailable: "not-dial-in" | "off" | "unloaded";
@@ -49,11 +50,24 @@ export class DialInHandlers {
     if (!row || row.provider === null) return { unavailable: "not-dial-in" };
     const plugin = row.provider;
     const entry = this.providers.forDevice(plugin);
-    if (!entry) return { unavailable: "unloaded" };
+    if (!entry) return { unavailable: (await this.disabled(plugin)) ? "off" : "unloaded" };
     const protocol = this.protocolOf(entry);
     if (protocol === undefined) return { unavailable: "not-dial-in" };
     if (!(await this.selection.isOnInOrg(row.org_id, plugin))) return { unavailable: "off" };
     return { plugin, protocol, handler: entry.impl.dialIn as DialInHandler };
+  }
+
+  /**
+   * Whether `plugin` is installed and disabled on the deployment (an unloaded provider without an
+   * install record, a config-declared one or one being installed, is not switched off).
+   */
+  private async disabled(plugin: string): Promise<boolean> {
+    const install = await this.kdb.db
+      .selectFrom("extension_installs")
+      .select("desired_state")
+      .where("name", "=", plugin)
+      .executeTakeFirst();
+    return install !== undefined && install.desired_state !== "enabled";
   }
 
   /**

@@ -3,6 +3,10 @@ import { Inject, Injectable } from "@nestjs/common";
 import { CHANNEL_CHANGED_TOPIC } from "../channels/connections.service.js";
 import { ChannelSupervisor } from "../channels/supervisor.js";
 import { ChannelWebhooks } from "../channels/webhook.js";
+import {
+  DEVICE_PROVIDER_OFF_TOPIC,
+  type DeviceProviderOffNotice,
+} from "../device-access/host-service-stop.js";
 import { DeviceStreamViewers } from "../device-access/viewer.js";
 import { viewerThrottleOn } from "../device-access/viewer-routes.js";
 import { DialInGateway } from "../dial-in/gateway.js";
@@ -27,6 +31,8 @@ export class GatewayRole {
   private unwatchWebhooks: (() => void) | undefined;
   /** The webhook cache's `channel.changed` subscription (a field: a test replaces it). */
   private unsubscribeWebhooks: (() => Promise<void>) | undefined;
+  /** The device connections' `device.provider-off` subscription. */
+  private unsubscribeProviderOff: (() => Promise<void>) | undefined;
   /** The supervisor was started: the runs phase stops it. */
   private supervisorStarted = false;
 
@@ -83,6 +89,18 @@ export class GatewayRole {
     });
     this.unwatchWebhooks = this.host.onChange(() => webhooks.invalidateAll());
     checkpoint();
+    // A device provider switched off: the machines this replica holds of its devices are closed
+    // (4004); each connection's own checks cover a notice missed here
+    const devices = this.devices;
+    this.unsubscribeProviderOff = await this.bus.subscribe(DEVICE_PROVIDER_OFF_TOPIC, (payload) => {
+      const n = payload as Partial<DeviceProviderOffNotice> | null;
+      if (typeof n?.provider !== "string") return;
+      void devices.providerOff({
+        provider: n.provider,
+        orgId: typeof n.orgId === "string" ? n.orgId : null,
+      });
+    });
+    checkpoint();
   }
 
   /** The channel long connections this process holds (replica presence). */
@@ -101,9 +119,12 @@ export class GatewayRole {
     this.unwatchWebhooks?.();
   }
 
-  /** Ends the webhook cache's `channel.changed` subscription. */
-  unsubscribe(): Promise<void> {
-    return this.unsubscribeWebhooks?.() ?? Promise.resolve();
+  /** Ends the webhook cache's `channel.changed` and the device `provider-off` subscriptions. */
+  async unsubscribe(): Promise<void> {
+    await Promise.all([
+      this.unsubscribeWebhooks?.() ?? Promise.resolve(),
+      this.unsubscribeProviderOff?.() ?? Promise.resolve(),
+    ]);
   }
 
   /**
