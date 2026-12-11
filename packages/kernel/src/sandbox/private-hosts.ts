@@ -22,13 +22,14 @@ export const PRIVATE_HOST_REVOKE_JOB = "device-private-host-revoke";
 export const privateHostRevokeJobId = (hostId: string): string =>
   `${PRIVATE_HOST_REVOKE_JOB}-${hostId}`;
 
-/** What {@link PRIVATE_HOST_REVOKE_JOB} carries. */
+/**
+ * What {@link PRIVATE_HOST_REVOKE_JOB} carries: the revoked row. The exec tags to kill are the
+ * row's `kill_tags`, and the row stays owed until `kill_acked_at` is set (`PrivateHostKills`).
+ */
 export interface PrivateHostRevokeData {
   orgId: string;
   deviceId: string;
   hostId: string;
-  /** The exec tags (operation ids) of the device's commands running when the host was revoked. */
-  tags: string[];
 }
 
 /** A remembered private host of a device, as the device page lists it. */
@@ -132,8 +133,9 @@ export class DevicePrivateHosts {
    * `device.private_host_revoked`, publishes the device's authority (its epoch bumps, so new
    * admissions see the revocation at once, and its running and background commands are revoked,
    * each owing its provider-acknowledged `sandbox-operation-revoke`), and owes
-   * {@link PRIVATE_HOST_REVOKE_JOB}, which kills those commands by their exec tags. All in one
-   * transaction under the device write lock. False when the row was not live.
+   * {@link PRIVATE_HOST_REVOKE_JOB}, which kills those commands by their exec tags (kept on the row
+   * as `kill_tags`; the kill stays owed until the device acknowledges it, `PrivateHostKills`). All
+   * in one transaction under the device write lock. False when the row was not live.
    */
   @Transactional()
   async revoke(input: {
@@ -149,7 +151,7 @@ export class DevicePrivateHosts {
     await this.locks.acquire(subject, { kind: "write", level: "device" });
     const row = await this.db
       .updateTable("device_private_hosts")
-      .set({ revoked_at: new Date() })
+      .set({ revoked_at: new Date(), kill_tags: [], kill_acked_at: null })
       .where("id", "=", input.hostId)
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
@@ -170,6 +172,12 @@ export class DevicePrivateHosts {
       .filter((r) => isExecutionMethod(r.method as never))
       .map((r) => r.operation_id)
       .sort();
+    await this.db
+      .updateTable("device_private_hosts")
+      .set({ kill_tags: tags })
+      .where("id", "=", row.id)
+      .where("org_id", "=", orgId)
+      .execute();
     await this.ceilings.publishLocked(subject, "device", (_scope, intent) =>
       isExecutionMethod(intent.method as never),
     );
@@ -190,7 +198,7 @@ export class DevicePrivateHosts {
       queue: "cap-kernel-maintenance",
       name: PRIVATE_HOST_REVOKE_JOB,
       jobId: privateHostRevokeJobId(row.id),
-      data: { orgId, deviceId, hostId: row.id, tags } satisfies PrivateHostRevokeData,
+      data: { orgId, deviceId, hostId: row.id } satisfies PrivateHostRevokeData,
       orgId,
     });
     return true;

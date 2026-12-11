@@ -99,10 +99,10 @@ export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
   for (const root of [...base, ...approved]) {
     if (roots.length >= OPERATION_RULES_MAX_WRITE_ROOTS) break;
     if (!plainRoot(root) || roots.includes(root)) continue;
+    // without a known home no root can be checked: only the workspace (fail closed)
     if (
       root !== f.place.workspace &&
-      home !== null &&
-      ownerRootRefusal(root, home, f.place.workspace) !== null
+      (home === null || ownerRootRefusal(root, home, f.place.workspace) !== null)
     )
       continue;
     roots.push(root);

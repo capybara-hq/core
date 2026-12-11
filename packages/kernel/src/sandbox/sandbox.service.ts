@@ -2903,10 +2903,6 @@ export class SandboxService {
   }
 
   /**
-   * The owed revocation job of one crashed holder (`sandbox-holder-revoke`): revokes its intents
-   * still admitted, dispatching or started-or-unknown and owes each its exact revoke job.
-   */
-  /**
    * Kills the device's commands tagged with `tags` (their exec tags, the operation ids) through its
    * provider's `killTagged` (a revoked private host, `DevicePrivateHosts.revoke`). Lifecycle work:
    * the provider only needs to be loaded. A device or instance that is gone has nothing left to
@@ -2937,6 +2933,10 @@ export class SandboxService {
     }
   }
 
+  /**
+   * The owed revocation job of one crashed holder (`sandbox-holder-revoke`): revokes its intents
+   * still admitted, dispatching or started-or-unknown and owes each its exact revoke job.
+   */
   async revokeDeadHolder(deviceId: string, token: string): Promise<void> {
     await this.operationIntents.revokeHolders(deviceId, [token]);
   }

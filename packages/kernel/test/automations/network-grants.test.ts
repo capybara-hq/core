@@ -337,6 +337,7 @@ async function curlStep(
   taskId: string,
   hosts: string[],
   trial: boolean,
+  unattendedAsk: "fail" | "wait" = "fail",
 ) {
   return withOrgScope(orgId, async () => {
     const input = { command: `curl ${hosts.join(" ")}`, description: "Fetch" };
@@ -380,7 +381,7 @@ async function curlStep(
             taskId,
             taskRunId: run.taskRunId,
             trial,
-            unattendedAsk: "fail",
+            unattendedAsk,
           },
         }),
     );
@@ -664,5 +665,53 @@ describe("trial runs", () => {
       .execute();
     expect(rows).toEqual([{ host: DB, granted_by: s.accountId }]);
     expect(await grantKeys(s, taskId)).toEqual([]);
+  });
+});
+
+describe("who approved decides what is remembered, in automations too", () => {
+  it("the person's approval in a trial run is remembered and reaches the task's later unattended run", async () => {
+    const s = await setup();
+    const taskId = await createTask(s);
+    const trial = await taskRun(s, taskId, true);
+    expect((await curlStep(s, trial, taskId, [DB], true)).kind).toBe("suspended");
+    const ask = await waitFor(
+      async () => (await networkAsks(s.conversationId)).find((a) => a.status === "pending"),
+      15_000,
+      "a pending network ask",
+    );
+    const res = await s.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
+      payload: { decision: "approve", scope: "always" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    await sql`UPDATE capybara.runs SET status = 'completed' WHERE id = ${trial.runId}`.execute(raw);
+    // a later unattended run of the task reaches it with no ask
+    const run = await taskRun(s, taskId, false);
+    expect(await curlStep(s, run, taskId, [DB], false)).toEqual({ kind: "done" });
+    const last = curlExecs(s.machine).at(-1);
+    expect(allowedHosts(last?.args as ExecBody)).toContain(DB);
+    expect((await networkAsks(s.conversationId)).filter((a) => a.status === "pending")).toEqual([]);
+  });
+
+  it("an automation run gets no automatic approval: under Full access the ask waits for the person and nothing is remembered", async () => {
+    const s = await setup();
+    await sql`UPDATE capybara.conversations SET permission_profile = 'full-access'
+      WHERE id = ${s.conversationId}`.execute(raw);
+    const taskId = await createTask(s);
+    const run = await taskRun(s, taskId, false);
+    expect((await curlStep(s, run, taskId, [DB], false, "wait")).kind).toBe("suspended");
+    const ask = await waitFor(
+      async () => (await networkAsks(s.conversationId)).find((a) => a.status === "pending"),
+      15_000,
+      "a pending network ask",
+    );
+    expect(ask).toBeDefined();
+    const rows = await db
+      .selectFrom("device_private_hosts")
+      .select("host")
+      .where("device_id", "=", s.deviceId)
+      .execute();
+    expect(rows).toEqual([]);
   });
 });

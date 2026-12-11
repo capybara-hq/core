@@ -18,6 +18,7 @@ import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import { PrivateHostKills } from "../../src/sandbox/private-host-kills.js";
 import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js";
@@ -122,6 +123,10 @@ interface Device {
   private: Set<string>;
   /** A misbehaving machine that reports metadata as askable (the kernel never asks it). */
   reportMetadata?: boolean;
+  /** The machine refuses every `killTagged` while set. */
+  killFails?: boolean;
+  /** The tags of every `killTagged` the machine got, in order. */
+  kills?: string[][];
 }
 
 interface Setup {
@@ -153,6 +158,12 @@ function answer(dev: Device) {
     switch (req.op) {
       case "resume":
         return "resumed";
+      case "killTagged": {
+        dev.kills?.push([...((req.args as { tags?: string[] }).tags ?? [])]);
+        return dev.killFails === true
+          ? { error: { kind: "error", message: "the machine could not kill now" } }
+          : {};
+      }
       case "exec": {
         const args = req.args as ExecBody;
         const allowed = new Set(allowedHosts(args));
@@ -609,6 +620,74 @@ describe("not asked", () => {
     expect(rs).toHaveLength(6);
     expect(rs[5]?.content.endsWith(`\n\n${tooManyNote(["10.0.0.15"])}`)).toBe(true);
     expect(await asks()).toHaveLength(5);
+  });
+});
+
+describe("the owed kill of a revoked host", () => {
+  it("a failing kill stays owed: retried, owed again by the sweep, cleared by a late acknowledgement", async () => {
+    const kills: string[][] = [];
+    s = await setup({ kills });
+    // a first command starts the device: its instance is what a kill is sent to
+    await post([curl(["example.com"])]);
+    await waitForTerminal(db, s.conversationId, 1, 20_000);
+    const hostId = await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app
+          .get(PermissionAuthorityLock)
+          .acquire({ orgId, deviceId: s.deviceId }, { kind: "write", level: "device" });
+        return (
+          await k.app.get(DevicePrivateHosts).rememberLocked({
+            orgId,
+            deviceId: s.deviceId,
+            host: DB,
+            approvalId: null,
+            grantedBy: s.accountId,
+          })
+        ).id;
+      }),
+    );
+    const owed = async () =>
+      (
+        await db
+          .selectFrom("device_private_hosts")
+          .select(["revoked_at", "kill_tags", "kill_acked_at"])
+          .where("id", "=", hostId)
+          .executeTakeFirstOrThrow()
+      ).kill_acked_at === null;
+    // revoked with nothing running: the owed job acknowledges at once
+    expect(
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(DevicePrivateHosts)
+          .revoke({ orgId, deviceId: s.deviceId, hostId, actorAccountId: s.accountId }),
+      ),
+    ).toBe(true);
+    await waitFor(async () => !(await owed()), 15_000, "the empty kill acknowledged");
+
+    // a kill the machine keeps refusing, owed long enough ago that its job ran out
+    s.dev.killFails = true;
+    await sql`UPDATE capybara.device_private_hosts
+      SET kill_tags = '{op-held-1}', kill_acked_at = NULL, revoked_at = now() - interval '11 minutes'
+      WHERE id = ${hostId}`.execute(raw);
+    const sweep = k.app.get(PrivateHostKills);
+    expect(await sweep.runOnce()).toBe(1);
+    const reowed = await db
+      .selectFrom("outbox")
+      .select("job_id")
+      .where("job_id", "like", `device-private-host-revoke-${hostId}-w%`)
+      .execute();
+    expect(reowed).toHaveLength(1);
+    // the job is retried while the machine refuses; the row stays owed
+    await waitFor(
+      async () => kills.filter((t) => t.includes("op-held-1")).length >= 2,
+      30_000,
+      "the kill retried",
+    );
+    expect(await owed()).toBe(true);
+    // a late acknowledgement clears it; the sweep owes it no more
+    s.dev.killFails = false;
+    await waitFor(async () => !(await owed()), 30_000, "the kill acknowledged");
+    expect(await sweep.runOnce()).toBe(0);
   });
 });
 

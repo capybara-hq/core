@@ -299,14 +299,15 @@ export function runtimeWriteRootRefusal(
 /**
  * Why a device with an owner never lets sandboxed work write `path`, whatever any approval says
  * (`machineWriteRootRefusalFor` against each of `homes` with the device's reported `workspace`,
- * as `ownerRootRefusal` of the owner rules), or null. Without a known home: null (the machine
- * still refuses).
+ * as `ownerRootRefusal` of the owner rules), or null. Without a known home nothing can be checked:
+ * `unknown-home`, so nothing is proposed (fail closed).
  */
 function ownerWriteRefusal(
   path: string,
   homes: readonly string[],
   workspace: string | undefined,
-): MachineWriteRootRefusal | "invalid" | null {
+): OwnerRefusal | null {
+  if (homes.length === 0) return "unknown-home";
   for (const home of homes) {
     try {
       const why = machineWriteRootRefusalFor(path, home, workspace);
@@ -317,13 +318,17 @@ function ownerWriteRefusal(
   }
   return null;
 }
+/** Why a device with an owner refuses a write root: the machine's reason, or a check that cannot run. */
+type OwnerRefusal = MachineWriteRootRefusal | "invalid" | "unknown-home";
 /** The refusal text of a write a device with an owner never lets sandboxed work make. */
 function ownerRefusedText(
   target: string,
-  why: MachineWriteRootRefusal | "invalid",
+  why: OwnerRefusal,
   escalationRefusal?: string | null,
 ): string {
   if (why === "protected") return protectedWriteText(target, escalationRefusal);
+  if (why === "unknown-home")
+    return `${target} is outside this device's writable directories, and the device has not reported its home directory yet, so no directory can be approved on it and this call did not run. Keep the change inside the working directory, or try again once the device is connected.${protectedReach(escalationRefusal)}`;
   const what =
     why === "denied"
       ? "a credential location or the device's own state, which the device never opens to sandboxed work"
@@ -500,6 +505,8 @@ export function buildPermissionCandidate(
       return dir;
     }
     const refused =
+      // never widened to the home itself (a dotfiles repository at ~/.git)
+      homeRoots.includes(root) ||
       ownerWriteRefusal(root, homeRoots, opts.workspace) !== null ||
       isSandboxWriteDenied(root) ||
       homeRoots.some((home) => isSandboxHomeWriteDenied(root, home)) ||
