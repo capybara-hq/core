@@ -72,6 +72,9 @@ describe("replicaOps", () => {
       },
       revokeIsolatedInvocations: () => "live",
       revalidateIsolatedInvocations: async () => "live",
+      fenceRevocation: async (plugin: string) => {
+        refreshed.push(`fence:${plugin}`);
+      },
     };
     const registry = {
       current: (name: string) => (name === "iso" ? { isolated: true } : undefined),
@@ -106,6 +109,22 @@ describe("replicaOps", () => {
     // the test's own fence still refreshes after the hints are dropped
     await ops.run("fence", ["org-3"]);
     expect(refreshed).toEqual(["org-1", "org-3"]);
+  });
+
+  it("swallows a sibling's grant revocation hint too and records every dropped hint", async () => {
+    const { app, host, refreshed } = fakeApp();
+    const ops = replicaOps(app);
+    expect(await ops.run("droppedHints", [])).toEqual([]);
+    await ops.run("dropHints", []);
+    await host.fenceRevocation("iso");
+    host.revokeIsolatedInvocations();
+    await host.revalidateIsolatedInvocations();
+    expect(refreshed).toEqual([]);
+    expect(await ops.run("droppedHints", [])).toEqual([
+      "fenceRevocation",
+      "revokeIsolatedInvocations",
+      "revalidateIsolatedInvocations",
+    ]);
   });
 
   it("refuses unknown operations and bad arguments", async () => {

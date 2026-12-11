@@ -17,7 +17,7 @@ export interface IsolatedReplicaStart {
 }
 
 /** The operations a test asks of an isolated replica child over IPC. */
-export type ReplicaOp = "tier" | "expectIsolated" | "fence" | "dropHints";
+export type ReplicaOp = "tier" | "expectIsolated" | "fence" | "dropHints" | "droppedHints";
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -63,6 +63,8 @@ export function replicaOps(app: KernelApp) {
   // the fence is a test's explicit action, so it keeps working after dropHints replaces the
   // host's hint handlers (which include this method)
   const refreshOrgIntent = host.refreshIsolatedOrgIntent.bind(host);
+  /** The hint calls this replica swallowed since `dropHints`, by method name. */
+  const dropped: string[] = [];
   const stringArg = (args: unknown[], name: string): string => {
     const [value] = args;
     if (typeof value !== "string" || value === "") throw new Error(`${name} must be a string`);
@@ -78,15 +80,27 @@ export function replicaOps(app: KernelApp) {
     fence: (orgId: string) => refreshOrgIntent(orgId),
     /**
      * Drops this replica's revocation hints and periodic revalidation, so only the grant epoch can
-     * make it stop serving a revoked revision.
+     * make it stop serving a revoked revision: a sibling's grant revocation hint
+     * (`fenceRevocation`, from `kernel.extensions.grant-revoked`), the org and catalog hints and
+     * the reconcile revalidation. Each swallowed call is recorded ({@link ops.droppedHints}). The
+     * grant epoch's own path (`RevisionLeases.epochChanged`) does not go through these methods.
      */
     dropHints() {
+      const swallow =
+        (name: string, value?: unknown) =>
+        (..._: unknown[]) => {
+          dropped.push(name);
+          return value;
+        };
       Object.assign(host, {
-        revokeIsolatedInvocations: () => {},
-        refreshIsolatedOrgIntent: async () => {},
-        revalidateIsolatedInvocations: async () => {},
+        fenceRevocation: swallow("fenceRevocation", Promise.resolve()),
+        revokeIsolatedInvocations: swallow("revokeIsolatedInvocations"),
+        refreshIsolatedOrgIntent: swallow("refreshIsolatedOrgIntent", Promise.resolve()),
+        revalidateIsolatedInvocations: swallow("revalidateIsolatedInvocations", Promise.resolve()),
       });
     },
+    /** The hint calls swallowed since `dropHints`, in order (a copy). */
+    droppedHints: (): string[] => [...dropped],
   };
   return {
     ...ops,
@@ -100,6 +114,8 @@ export function replicaOps(app: KernelApp) {
           return ops.fence(stringArg(args, "orgId"));
         case "dropHints":
           return ops.dropHints();
+        case "droppedHints":
+          return ops.droppedHints();
         default:
           throw new Error(`unknown isolated replica operation ${String(op)}`);
       }
