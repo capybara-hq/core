@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   type ExtensionContext,
+  type IdentityPolicyProbe,
   isCanonicalSecretOrigin,
   type Lease,
   SCOPED_SECRET_NAME_RE,
@@ -245,6 +246,11 @@ export interface BrokerOptions {
   keys: () => ExtensionEffectKeys;
   current: () => boolean;
   network: (url: URL, orgId?: string) => Promise<boolean>;
+  /**
+   * An identity source revision's `ctx.net.probeIdentityPolicy()` (setup checks only): the kernel
+   * probes its reviewed policy with the credentials it holds and answers closed codes.
+   */
+  identityProbe?: (signal: AbortSignal) => Promise<IdentityPolicyProbe>;
   redactLog?: (message: string, config: unknown) => string;
   /** Metrics (streams, frames) and usage counters (ctx.net bytes) of the revision. */
   observer?: IsolationObserver | undefined;
@@ -839,6 +845,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         const operation = consumeIdentityExchange(scope.codec, args[0]);
         // abort-any(rare): once per identity exchange (an SSO login)
         const result = await operation.run(AbortSignal.any([signal, scope.codec.signal]));
+        if (!isCurrent(signal)) return refuse();
+        return result;
+      }
+      if (scope.mode === "setupCheck" && name === "net.probeIdentityPolicy") {
+        if (args.length !== 0 || org !== undefined || !options.identityProbe) return refuse();
+        const result = await options.identityProbe(signal);
         if (!isCurrent(signal)) return refuse();
         return result;
       }

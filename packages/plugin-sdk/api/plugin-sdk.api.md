@@ -2248,6 +2248,7 @@ export interface ExtensionNet {
         orgId?: string;
         secretRef?: SecretReference;
     }): Promise<Response>;
+    probeIdentityPolicy?(): Promise<IdentityPolicyProbe>;
 }
 
 // @public
@@ -2789,6 +2790,15 @@ export const IDENTITY_EXCHANGE_KEY_PREFIX = "permissions.net.credential-exchange
 export const IDENTITY_SOURCE_EXTENSION_POINT = "identity-source@1";
 
 // @public
+export type IdentityClientProbeCode = "invalid_grant" | "invalid_client" | "unauthorized_client" | "unauthorized" | "unexpected_response" | "network" | "rate_limited";
+
+// @public
+export type IdentityDiscoveryField = "issuer" | "authorization_endpoint" | "token_endpoint" | "jwks_uri";
+
+// @public
+export type IdentityDiscoveryProbeCode = "match" | "mismatch" | "unexpected_response" | "network" | "not_applicable" | "rate_limited";
+
+// @public
 export type IdentityEvidence = string & {
     readonly [identityEvidenceBrand]: true;
 };
@@ -2811,6 +2821,22 @@ export interface IdentityExchangeResult {
 //
 // @public
 export type IdentityPolicy = z.infer<typeof identityPolicy>;
+
+// @public
+export interface IdentityPolicyProbe {
+    client: {
+        status: IdentityPolicyProbeStatus;
+        code: IdentityClientProbeCode;
+    };
+    discovery: {
+        status: IdentityPolicyProbeStatus;
+        code: IdentityDiscoveryProbeCode;
+        mismatched: IdentityDiscoveryField[];
+    };
+}
+
+// @public
+export type IdentityPolicyProbeStatus = "ok" | "failing" | "unknown";
 
 // @public
 export const identityPolicySchema: z.ZodType<IdentityPolicy>;
