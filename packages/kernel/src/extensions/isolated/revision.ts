@@ -77,10 +77,12 @@ import {
 import {
   checkIdentityAuthorizeUrl,
   IdentityJwks,
+  IdentityProbeLimiter,
   identityConfig,
   identityExchange,
   identitySourceCodec,
   isolatedIdentityRevision,
+  probeIdentityPolicy,
 } from "./codecs/identity-source.js";
 import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
 import { configuredReply, projectProviderConfig } from "./codecs/provider-config.js";
@@ -496,6 +498,8 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             })
           : undefined;
       if (pushBroker) pushEgress?.onConfigChange(() => pushBroker.configChanged());
+      const identityPolicy = manifest.permissions?.identityPolicy;
+      const identityProbes = new IdentityProbeLimiter();
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         sandbox,
@@ -529,6 +533,16 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           revision: options.revision,
           ...(pushBroker && { pushBroker }),
           ctx,
+          ...(identityPolicy && {
+            identityProbe: (signal: AbortSignal) =>
+              probeIdentityPolicy(
+                ctx,
+                identityPolicy,
+                // the platform deployment config the kernel holds; only the probe reads its secret
+                identityConfig(config?.deployment, ctx.config, identityPolicy),
+                { network: options.broker.network, limiter: identityProbes, signal },
+              ),
+          }),
           ...(config?.deployment &&
             manifest.permissions?.credentialPlacements?.length && {
               credentials: new ConfigCredentialBroker({

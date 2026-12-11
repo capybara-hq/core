@@ -1,4 +1,8 @@
-import type { IdentityExchangeReference, IdentityExchangeResult } from "./identity.js";
+import type {
+  IdentityExchangeReference,
+  IdentityExchangeResult,
+  IdentityPolicyProbe,
+} from "./identity.js";
 import type { SecretReference } from "./secret-reference.js";
 
 /**
@@ -67,6 +71,15 @@ export function isNetDeniedError(e: unknown): e is NetDeniedError {
 export interface ExtensionNet {
   /** Redeems the current isolated identity callback's approved OAuth transaction. */
   exchangeIdentity?(exchange: IdentityExchangeReference): Promise<IdentityExchangeResult>;
+  /**
+   * Isolated identity sources only, inside a setup check: the kernel checks the reviewed identity
+   * policy with the client credentials it holds, under the same review key as the sign-in exchange.
+   * It posts a fixed invalid code (and a fixed `.invalid` redirect URI, so no token can be issued) to
+   * the policy's `tokenUrl`, and for an OpenID Connect policy compares the provider's OpenID
+   * configuration with the policy. It takes no argument (both destinations come from the policy),
+   * is rate limited per revision (`rate_limited`), and answers only statuses and closed codes.
+   */
+  probeIdentityPolicy?(): Promise<IdentityPolicyProbe>;
   /**
    * The global `fetch` signature with the kernel's network rules applied: https only, except plain
    * http to an origin `http://host:port` a super admin allowed for `opts.orgId`, and to loopback

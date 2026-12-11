@@ -171,6 +171,63 @@ export type IdentityExchangeReference = string & { readonly [identityExchangeBra
 /** One-use proof of the identity the host verified during this callback. */
 export type IdentityEvidence = string & { readonly [identityEvidenceBrand]: true };
 
+/** The outcome of one part of {@link IdentityPolicyProbe}. */
+export type IdentityPolicyProbeStatus = "ok" | "failing" | "unknown";
+
+/**
+ * Why the client part of {@link IdentityPolicyProbe} has its status: the token endpoint's OAuth
+ * error for the fixed invalid code (`invalid_grant`: the client authenticated, ok;
+ * `invalid_client` / `unauthorized_client` / `unauthorized`, an HTTP 401: failing), or, unknown,
+ * any other answer, no answer, or the probe's rate limit.
+ */
+export type IdentityClientProbeCode =
+  | "invalid_grant"
+  | "invalid_client"
+  | "unauthorized_client"
+  | "unauthorized"
+  | "unexpected_response"
+  | "network"
+  | "rate_limited";
+
+/**
+ * Why the discovery part of {@link IdentityPolicyProbe} has its status: the provider's OpenID
+ * configuration matches the policy (ok) or not (failing), or, unknown, it could not be read, the
+ * policy is not OpenID Connect, or the probe's rate limit.
+ */
+export type IdentityDiscoveryProbeCode =
+  | "match"
+  | "mismatch"
+  | "unexpected_response"
+  | "network"
+  | "not_applicable"
+  | "rate_limited";
+
+/** An OpenID configuration field the discovery probe compares with the reviewed policy. */
+export type IdentityDiscoveryField =
+  | "issuer"
+  | "authorization_endpoint"
+  | "token_endpoint"
+  | "jwks_uri";
+
+/**
+ * What `ctx.net.probeIdentityPolicy()` answers to an isolated identity source's setup check: only
+ * statuses and closed codes, never a response body, header, token or message.
+ */
+export interface IdentityPolicyProbe {
+  /** The held client credentials at the policy's `tokenUrl`, probed with a fixed invalid code. */
+  client: { status: IdentityPolicyProbeStatus; code: IdentityClientProbeCode };
+  /**
+   * The provider's OpenID configuration (`<first issuer>/.well-known/openid-configuration`)
+   * against the policy's issuers, `authorizeUrl`, `tokenUrl` and `jwksUrl`. `mismatched` names the
+   * fields that differ, without their values.
+   */
+  discovery: {
+    status: IdentityPolicyProbeStatus;
+    code: IdentityDiscoveryProbeCode;
+    mismatched: IdentityDiscoveryField[];
+  };
+}
+
 /** Only the host's approved identity projection crosses the child boundary. */
 export interface IdentityExchangeResult {
   evidence: IdentityEvidence;

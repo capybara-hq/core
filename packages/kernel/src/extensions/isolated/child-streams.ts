@@ -81,6 +81,7 @@ export function childNet(
 ): ExtensionContext["net"] {
   return {
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
+    probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),
     async fetch(url, init, opts) {
       const active = currentSignal();
       const request = new Request(url, init);

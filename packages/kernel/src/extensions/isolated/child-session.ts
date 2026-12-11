@@ -70,7 +70,13 @@ const unsupported = () => {
   throw new Error("The capability is unavailable to isolated extensions");
 };
 
-const allowedDuringCheck = new Set(["log.info", "log.warn", "log.error", "net.probe"]);
+const allowedDuringCheck = new Set([
+  "log.info",
+  "log.warn",
+  "log.error",
+  "net.probe",
+  "net.probeIdentityPolicy",
+]);
 
 function cleanCause(event: TriggerEvent): TriggerEvent {
   if (!event.cause || !("call" in event.cause)) return event;
