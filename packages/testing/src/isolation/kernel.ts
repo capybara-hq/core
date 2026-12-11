@@ -31,7 +31,7 @@ import { createFreshDatabase, startTestRedis } from "../containers.js";
 import {
   assertOfflineOfficialMarketplace,
   type TestKernel,
-  testKernelConfig,
+  testKernelConfigInput,
 } from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
 import type { IsolationConfig, IsolationStack } from "./stack.js";
@@ -136,14 +136,27 @@ export function assertArchivePaths(extensions: readonly string[]): void {
  * `overrides` are top-level config keys and win, except that `extensionHost.isolation`,
  * `extensions` and those two switches always come from here (turning a switch on throws).
  */
-export function isolatedKernelConfig(input: {
+export function isolatedKernelConfig(input: IsolatedKernelConfigOptions): KernelConfig {
+  return KernelConfigSchema.parse(isolatedKernelConfigInput(input));
+}
+
+/** What {@link isolatedKernelConfig} builds a config from. */
+export interface IsolatedKernelConfigOptions {
   redisUrl: string;
   db: KernelConfig["db"];
   isolation: Required<IsolationConfig>;
   extensions: readonly string[];
   cacheDir: string;
   overrides?: Record<string, unknown>;
-}): KernelConfig {
+}
+
+/**
+ * The raw (unparsed, JSON-safe) input of {@link isolatedKernelConfig}, for an isolated replica
+ * child that parses it itself.
+ */
+export function isolatedKernelConfigInput(
+  input: IsolatedKernelConfigOptions,
+): Record<string, unknown> {
   assertArchivePaths(input.extensions);
   const {
     extensionHost,
@@ -165,7 +178,7 @@ export function isolatedKernelConfig(input: {
       "an isolated test kernel keeps net.allowInsecureLoopback off: map the fake's hostname with the net seam (hosts and ca) instead",
     );
   }
-  return testKernelConfig(
+  return testKernelConfigInput(
     { pg: input.db.url, redis: input.redisUrl },
     {
       db: input.db,
@@ -222,7 +235,7 @@ export interface UngrantedRevision {
  * more gets no grant: like an unapproved revision in production, the kernel's start gate refuses
  * to serve it. Returns those archives.
  */
-async function grantIsolatedRevisions(
+export async function grantIsolatedRevisions(
   config: KernelConfig,
   archives: readonly string[],
   admission: Readonly<Record<string, IsolationTestAdmission>>,
@@ -324,12 +337,126 @@ export interface IsolatedTestKernelInput extends IsolationSeamsInput {
 }
 
 /** The plugin name in a packed archive's manifest. */
-async function pluginNameOf(file: string): Promise<string> {
+export async function pluginNameOf(file: string): Promise<string> {
   const pkg = await readExtensionPackage(new Uint8Array(await readFile(file)), {
     maxBytes: 64 * 1024 * 1024,
     hostSdkVersion: SDK_VERSION,
   });
   return pkg.section.name;
+}
+
+/** The PostgreSQL an isolated kernel uses: the caller's, else the stack's (with its socket). */
+export function isolatedPostgresOf(input: {
+  stack: Pick<IsolationStack, "isolation" | "postgresAdminUrl">;
+  postgres?: { adminUrl: string; socket: string };
+}): { adminUrl: string; socket: string } {
+  const postgres =
+    input.postgres ??
+    (input.stack.postgresAdminUrl !== undefined && input.stack.isolation.postgresSocket
+      ? { adminUrl: input.stack.postgresAdminUrl, socket: input.stack.isolation.postgresSocket }
+      : undefined);
+  if (postgres === undefined) {
+    throw new Error(
+      "an isolated test kernel needs a PostgreSQL with a host socket: start the stack with postgres (the default) or pass postgres",
+    );
+  }
+  return postgres;
+}
+
+/** What {@link prepareIsolatedKernel} set up for one or more isolated kernels on one database. */
+export interface PreparedIsolatedKernel {
+  plugins: string[];
+  /** The `KERNEL_ISOLATION_TEST_SEAMS` value, undefined when nothing was asked. */
+  seams: ReturnType<typeof isolationTestSeams>;
+  /** The raw config input (JSON-safe) and its parsed config. */
+  configInput: Record<string, unknown>;
+  config: KernelConfig;
+  db: KernelConfig["db"];
+  adminUrl: string;
+  redisUrl: string;
+  logger: KernelLogger;
+  /** Why archives got no grant (`plugin needs full access (realms)`), or "". */
+  refusal: string;
+}
+
+/**
+ * Everything before an isolated kernel starts, shared by {@link startIsolatedTestKernel} and the
+ * isolated dual-replica harness: the plugin names and seams, a Redis (dedicated unless given), a
+ * fresh split-role RLS-enforced database with each plugin's login, the config (no auto-approval,
+ * no insecure loopback) and the isolated-only operator grants. Pushes its cleanups to `cleanups`.
+ */
+export async function prepareIsolatedKernel(
+  input: IsolatedTestKernelInput,
+  postgres: { adminUrl: string; socket: string },
+  cleanups: (() => Promise<unknown>)[],
+): Promise<PreparedIsolatedKernel> {
+  assertArchivePaths(input.extensions);
+  const plugins = await Promise.all(input.extensions.map(pluginNameOf));
+  const seams = isolationTestSeams(input, plugins);
+  const cacheDir = await mkdtemp(join(tmpdir(), "capybara-isolated-kernel-"));
+  cleanups.push(() => rm(cacheDir, { recursive: true, force: true }));
+  let redisUrl = input.redisUrl;
+  if (redisUrl === undefined) {
+    // a kernel subscribes to the bus: never a shared Redis
+    const redis = await startTestRedis();
+    cleanups.push(() => redis.stop());
+    redisUrl = redis.url;
+  }
+  const fresh = await createFreshDatabase(postgres.adminUrl);
+  cleanups.push(() => fresh.drop());
+  await registerTestExtensionNames(plugins);
+  const db = await prepareRlsTestDb({
+    ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
+    rls: "enforce",
+  });
+  const configInput = isolatedKernelConfigInput({
+    redisUrl,
+    db,
+    isolation: { ...input.stack.isolation, postgresSocket: postgres.socket },
+    extensions: input.extensions,
+    cacheDir,
+    ...(input.config !== undefined && { overrides: input.config }),
+  });
+  const config = KernelConfigSchema.parse(configInput);
+  assertOfflineOfficialMarketplace(config);
+  const logger = createLogger(input.log?.level ?? "error", {
+    write: input.log?.write ?? (() => {}),
+  });
+  const ungranted = await grantIsolatedRevisions(
+    config,
+    input.extensions,
+    input.admission ?? {},
+    logger,
+  );
+  return {
+    plugins,
+    seams,
+    configInput,
+    config,
+    db,
+    adminUrl: fresh.url,
+    redisUrl,
+    logger,
+    refusal: ungranted
+      .map((u) => `${u.plugin} needs full access (${u.realms.join(", ")})`)
+      .join("; "),
+  };
+}
+
+/** The start error when archives got no grant: the kernel's refusal, with the realms. */
+export function refusedStart(refusal: string, error: unknown): Error {
+  if (refusal === "") return error instanceof Error ? error : new Error(String(error));
+  return new Error(
+    `isolated test kernel refused: ${refusal}, so it was not approved and the kernel did not start: ${
+      error instanceof Error ? error.message : String(error)
+    }`,
+    { cause: error },
+  );
+}
+
+/** A kernel that started although archives got no grant (never expected). */
+export function startedDespiteRefusal(refusal: string): Error {
+  return new Error(`isolated test kernel refused: ${refusal}, but the kernel started anyway`);
 }
 
 /**
@@ -350,18 +477,7 @@ export async function startIsolatedTestKernel(
   input: IsolatedTestKernelInput,
 ): Promise<IsolatedTestKernel> {
   assertArchivePaths(input.extensions);
-  const postgres =
-    input.postgres ??
-    (input.stack.postgresAdminUrl !== undefined && input.stack.isolation.postgresSocket
-      ? { adminUrl: input.stack.postgresAdminUrl, socket: input.stack.isolation.postgresSocket }
-      : undefined);
-  if (postgres === undefined) {
-    throw new Error(
-      "an isolated test kernel needs a PostgreSQL with a host socket: start the stack with postgres (the default) or pass postgres",
-    );
-  }
-  const plugins = await Promise.all(input.extensions.map(pluginNameOf));
-  const seams = isolationTestSeams(input, plugins);
+  const postgres = isolatedPostgresOf(input);
   const cleanups: (() => Promise<unknown>)[] = [];
   let cleaned: Promise<void> | undefined;
   const cleanup = () => {
@@ -371,43 +487,9 @@ export async function startIsolatedTestKernel(
     return cleaned;
   };
   try {
-    const cacheDir = await mkdtemp(join(tmpdir(), "capybara-isolated-kernel-"));
-    cleanups.push(() => rm(cacheDir, { recursive: true, force: true }));
-    let redisUrl = input.redisUrl;
-    if (redisUrl === undefined) {
-      // a kernel subscribes to the bus: never a shared Redis
-      const redis = await startTestRedis();
-      cleanups.push(() => redis.stop());
-      redisUrl = redis.url;
-    }
-    const fresh = await createFreshDatabase(postgres.adminUrl);
-    cleanups.push(() => fresh.drop());
-    await registerTestExtensionNames(plugins);
-    const db = await prepareRlsTestDb({
-      ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
-      rls: "enforce",
-    });
-    const config = isolatedKernelConfig({
-      redisUrl,
-      db,
-      isolation: { ...input.stack.isolation, postgresSocket: postgres.socket },
-      extensions: input.extensions,
-      cacheDir,
-      ...(input.config !== undefined && { overrides: input.config }),
-    });
-    assertOfflineOfficialMarketplace(config);
-    const logger = createLogger(input.log?.level ?? "error", {
-      write: input.log?.write ?? (() => {}),
-    });
-    const ungranted = await grantIsolatedRevisions(
-      config,
-      input.extensions,
-      input.admission ?? {},
-      logger,
-    );
-    const refusal = ungranted
-      .map((u) => `${u.plugin} needs full access (${u.realms.join(", ")})`)
-      .join("; ");
+    const prepared = await prepareIsolatedKernel(input, postgres, cleanups);
+    const { plugins, seams, config, logger, refusal, db, adminUrl } = prepared;
+    const redisUrl = prepared.redisUrl;
     let app: Awaited<ReturnType<typeof startKernelApp>>;
     try {
       app = await startKernelApp(
@@ -421,13 +503,7 @@ export async function startIsolatedTestKernel(
         { signals: new EventEmitter() },
       );
     } catch (error) {
-      if (refusal === "") throw error;
-      throw new Error(
-        `isolated test kernel refused: ${refusal}, so it was not approved and the kernel did not start: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        { cause: error },
-      );
+      throw refusedStart(refusal, error);
     }
     let closed: Promise<void> | undefined;
     const closeKernel = () => {
@@ -436,7 +512,7 @@ export async function startIsolatedTestKernel(
     };
     if (refusal !== "") {
       await closeKernel();
-      throw new Error(`isolated test kernel refused: ${refusal}, but the kernel started anyway`);
+      throw startedDespiteRefusal(refusal);
     }
     try {
       for (const plugin of plugins) await expectIsolated({ app }, plugin);
@@ -444,7 +520,6 @@ export async function startIsolatedTestKernel(
       await closeKernel();
       throw error;
     }
-    const finalRedis = redisUrl;
     return {
       app,
       http: kernelAppHttp(app),
@@ -452,8 +527,8 @@ export async function startIsolatedTestKernel(
         return kernelAppPort(app);
       },
       plugins,
-      db: { adminUrl: fresh.url, config: db },
-      redisUrl: finalRedis,
+      db: { adminUrl, config: db },
+      redisUrl,
       close: closeKernel,
     };
   } catch (error) {

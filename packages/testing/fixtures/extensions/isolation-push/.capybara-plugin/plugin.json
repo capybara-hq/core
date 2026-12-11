@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-push",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture: a brokered push provider (push-provider@1) for the isolated plugin harness"
+}

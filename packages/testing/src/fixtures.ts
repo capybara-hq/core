@@ -36,6 +36,7 @@ import { fileURLToPath } from "node:url";
  * | `isolation-load-counter` / `isolation-load-legacy-counter` | `counter@1` reporting with org-configurable observations, and a counter with only a custom method to verify trusted placement |
  * | `isolation-load-model` / `isolation-load-channel` / `isolation-load-connector` | the isolation-load harness's workloads (`src/isolation-load`), each one tool whose I/O has the shape of a model provider (`stream`: paced server-sent deltas from `startFakeModelServer`), a channel (`relay`: a card and its updates on `startFakeChannelServer`) or a connector (`lookup`: `ctx.kv`, a counter table through `ctx.db` and one `tools/call` to `startFakeMcpServer`), all through `ctx.net`; each returns its wall-clock timings as JSON text |
  * | `isolation-trigger-source` | the smallest isolatable extension (`trigger-source@1` declaring `ping.sent`, every account visible; no tools, tables, hooks or UI), for `@capybara-hq/testing/isolation` |
+ * | `isolation-push` | a brokered `push-provider@1` (admitted isolated with `pushProviderFixture`): reviewed bearer endpoints `deliver` (`https://push.isolation.test:47443/send/<token>`) and `unmapped` (`https://unmapped.isolation.test:47443`, for a message titled `unmapped`), credential from the secret deployment field `credential`, `apps` default `["com.example.app"]`; 200 is delivered, else transient |
  */
 export const FAKE_EXTENSIONS = [
   "fake-connector",
@@ -68,6 +69,7 @@ export const FAKE_EXTENSIONS = [
   "isolation-load-counter",
   "isolation-load-legacy-counter",
   "isolation-trigger-source",
+  "isolation-push",
 ] as const;
 
 /**

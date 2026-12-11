@@ -1,0 +1,269 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { createDb, kernelDb, readExtensionPackage } from "@capybara-hq/kernel";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { type Runner, requestReplica, startReplica } from "../dual-replica.js";
+import { createLocalAccount, TEST_PASSWORD } from "../kernel-helpers.js";
+import {
+  assertArchivePaths,
+  type ExecutionTier,
+  type IsolatedTestKernelInput,
+  isolatedPostgresOf,
+  prepareIsolatedKernel,
+  refusedStart,
+  startedDespiteRefusal,
+} from "./kernel.js";
+import type { IsolatedReplicaStart } from "./replica-ops.js";
+
+/** Options of {@link startIsolatedDualReplica}: those of `startIsolatedTestKernel`, plus roles. */
+export interface IsolatedDualReplicaInput extends IsolatedTestKernelInput {
+  /** Kernel roles per replica; default `api` and `worker` on both. */
+  roles?: [string[], string[]];
+}
+
+/** One isolated replica: a kernel in its own child process ({@link startIsolatedDualReplica}). */
+export interface IsolatedReplica {
+  index: number;
+  roles: string[];
+  /** Its HTTP port on 127.0.0.1. */
+  port: number;
+  pid: number;
+  /** `fetch` to this replica (`path` starts with `/`). */
+  request(path: string, init?: RequestInit): Promise<Response>;
+  /** Where `plugin` runs in this replica now (`executionTierOf` in the child). */
+  executionTier(plugin: string): Promise<ExecutionTier>;
+  /** `expectIsolated` in the child: rejects unless `plugin` runs isolated there. */
+  expectIsolated(plugin: string): Promise<void>;
+  /**
+   * Refreshes this replica's isolated grant state for `orgId` now (the fence a revocation hint
+   * triggers; isolation-load's `fenceGrant`).
+   */
+  fenceGrant(orgId: string): Promise<void>;
+  /**
+   * Drops this replica's revocation hints and periodic revalidation (isolation-load's
+   * `dropHints`): only the grant epoch can then make it stop serving a revoked revision.
+   */
+  dropHints(): Promise<void>;
+  /**
+   * Revokes the live grant of `plugin`'s revision (or only `keys` of it) through this replica's
+   * admin route (`POST /api/v1/admin/extension-permissions/:name/revoke`) as the harness's super
+   * admin; resolves with the route's answer.
+   */
+  revokeGrant(plugin: string, opts?: { keys?: string[]; reason?: string }): Promise<unknown>;
+  /** SIGKILLs the replica and waits for it to exit. */
+  kill(): Promise<void>;
+}
+
+/** Two isolated replicas on one database, Redis and isolation stack. */
+export interface IsolatedDualReplica {
+  replicas: [IsolatedReplica, IsolatedReplica];
+  /** The archives' plugin names, in order. */
+  plugins: readonly string[];
+  /** Each archive's revision, by plugin name. */
+  revisions: Readonly<Record<string, { version: string; sha512: string }>>;
+  /** The shared database: its admin URL (seeding and inspecting). */
+  db: { adminUrl: string };
+  redisUrl: string;
+  /** The super admin the harness created (password `TEST_PASSWORD`). */
+  admin: { login: string };
+  /** Stops both replicas, drops the database and stops what the harness started; idempotent. */
+  stop(): Promise<void>;
+}
+
+const ADMIN_LOGIN = "isolation-admin";
+const STOP_TIMEOUT_MS = 15_000;
+
+/** The revision (version and hex sha512) of a packed archive. */
+async function revisionOf(
+  file: string,
+): Promise<{ name: string; version: string; sha512: string }> {
+  const bytes = new Uint8Array(await readFile(file));
+  const pkg = await readExtensionPackage(bytes, {
+    maxBytes: 64 * 1024 * 1024,
+    hostSdkVersion: SDK_VERSION,
+  });
+  return {
+    name: pkg.section.name,
+    version: pkg.section.version,
+    sha512: createHash("sha512").update(bytes).digest("hex"),
+  };
+}
+
+/** A signed-in super admin's cookies on a replica (password login, as a browser would). */
+async function adminCookies(port: number, login: string): Promise<string> {
+  const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-capybara-csrf": "1" },
+    body: JSON.stringify({ login, password: TEST_PASSWORD }),
+  });
+  if (res.status !== 200) {
+    throw new Error(`super admin login answered HTTP ${res.status}: ${await res.text()}`);
+  }
+  await res.body?.cancel();
+  return res.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+}
+
+/**
+ * Polls `replica` until it serves no instance of `plugin` (its tier reads `not_loaded`), and
+ * resolves with how long that took; rejects naming the last tier when `withinMs` passes first.
+ */
+export async function expectStopsServing(
+  replica: Pick<IsolatedReplica, "executionTier"> & { index?: number },
+  plugin: string,
+  opts: { withinMs: number; pollMs?: number },
+): Promise<number> {
+  const started = performance.now();
+  let tier: ExecutionTier | undefined;
+  for (;;) {
+    tier = await replica.executionTier(plugin);
+    const elapsed = performance.now() - started;
+    if (tier === "not_loaded") return elapsed;
+    if (elapsed > opts.withinMs) {
+      throw new Error(
+        `expected replica ${replica.index ?? "?"} to stop serving ${plugin} within ${opts.withinMs} ms, but it still runs it (${tier})`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, opts.pollMs ?? 50));
+  }
+}
+
+/**
+ * Starts two kernel replicas, each in its own child process, that run the given plugin archives on
+ * the real isolated tier, sharing one database, one Redis and the isolation stack. Like
+ * `startIsolatedTestKernel`: no fixture trust, no auto-approval (the harness records only the
+ * isolated grants, before the start), no insecure loopback, a split-role RLS-enforced database,
+ * and the isolation test seams from `admission` and `net`. Each child rebuilds the seams from
+ * their JSON description sent in its start IPC message (never config, environment or argv) and
+ * asserts `expectIsolated` for every archive before it reports ready; a start that fails on either
+ * replica stops both and throws. A super admin (`admin.login`) is created for `revokeGrant`.
+ */
+export async function startIsolatedDualReplica(
+  input: IsolatedDualReplicaInput,
+): Promise<IsolatedDualReplica> {
+  assertArchivePaths(input.extensions);
+  const postgres = isolatedPostgresOf(input);
+  const cleanups: (() => Promise<unknown>)[] = [];
+  const runners: Runner[] = [];
+  let stopped: Promise<void> | undefined;
+  const stopRunner = async (r: Runner) => {
+    if (r.child.exitCode !== null || r.child.signalCode !== null) return;
+    if (r.child.connected) r.child.send({ type: "stop" });
+    const timer = setTimeout(() => r.child.kill("SIGKILL"), STOP_TIMEOUT_MS);
+    await r.exited;
+    clearTimeout(timer);
+  };
+  const stop = () => {
+    stopped ??= (async () => {
+      await Promise.allSettled(runners.map(stopRunner));
+      for (const fn of cleanups.reverse()) await fn().catch(() => {});
+    })();
+    return stopped;
+  };
+  try {
+    const prepared = await prepareIsolatedKernel(input, postgres, cleanups);
+    const revisions: Record<string, { version: string; sha512: string }> = {};
+    for (const file of input.extensions) {
+      const { name, version, sha512 } = await revisionOf(file);
+      revisions[name] = { version, sha512 };
+    }
+    const raw = createDb(prepared.db.url, 2);
+    try {
+      await createLocalAccount(kernelDb(raw), ADMIN_LOGIN, "Isolation admin", {
+        superAdmin: true,
+      });
+    } finally {
+      await raw.destroy();
+    }
+    const isolated: IsolatedReplicaStart = {
+      config: prepared.configInput,
+      seams: {
+        ...(input.admission !== undefined && { admission: input.admission }),
+        ...(input.net !== undefined && { net: input.net }),
+      },
+      plugins: prepared.plugins,
+    };
+    const roles = input.roles ?? [
+      ["api", "worker"],
+      ["api", "worker"],
+    ];
+    const resolveFrom = resolve(process.cwd());
+    const started = await Promise.allSettled(
+      roles.map((r, index) => startReplica({ resolveFrom, roles: [...r], isolated }, index, false)),
+    );
+    for (const s of started) if (s.status === "fulfilled") runners.push(s.value.runner);
+    const failed = started.find((s) => s.status === "rejected");
+    if (failed) throw refusedStart(prepared.refusal, (failed as PromiseRejectedResult).reason);
+    if (prepared.refusal !== "") throw startedDespiteRefusal(prepared.refusal);
+    const handle = (index: number): IsolatedReplica => {
+      const s = started[index] as PromiseFulfilledResult<Awaited<ReturnType<typeof startReplica>>>;
+      const { runner, port } = s.value;
+      const ask = (op: string, ...args: unknown[]) => requestReplica(runner, op, args);
+      let cookies: Promise<string> | undefined;
+      return {
+        index,
+        roles: [...(roles[index] ?? [])],
+        port,
+        pid: runner.child.pid as number,
+        request: (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init),
+        executionTier: async (plugin) => (await ask("tier", plugin)) as ExecutionTier,
+        expectIsolated: async (plugin) => {
+          await ask("expectIsolated", plugin);
+        },
+        fenceGrant: async (orgId) => {
+          await ask("fence", orgId);
+        },
+        dropHints: async () => {
+          await ask("dropHints");
+        },
+        async revokeGrant(plugin, opts = {}) {
+          const revision = revisions[plugin];
+          if (!revision) throw new Error(`${plugin} is not one of the harness's archives`);
+          cookies ??= adminCookies(port, ADMIN_LOGIN);
+          const res = await fetch(
+            `http://127.0.0.1:${port}/api/v1/admin/extension-permissions/${encodeURIComponent(plugin)}/revoke`,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-capybara-csrf": "1",
+                cookie: await cookies,
+              },
+              body: JSON.stringify({
+                revision,
+                ...(opts.keys !== undefined && { keys: opts.keys }),
+                reason: opts.reason ?? "isolated harness revocation",
+              }),
+            },
+          );
+          const body = await res.text();
+          if (res.status !== 200) {
+            throw new Error(`revoking ${plugin} answered HTTP ${res.status}: ${body}`);
+          }
+          return JSON.parse(body) as unknown;
+        },
+        async kill() {
+          if (runner.child.exitCode === null && runner.child.signalCode === null) {
+            runner.child.kill("SIGKILL");
+          }
+          await runner.exited;
+        },
+      };
+    };
+    return {
+      replicas: [handle(0), handle(1)],
+      plugins: prepared.plugins,
+      revisions,
+      db: { adminUrl: prepared.adminUrl },
+      redisUrl: prepared.redisUrl,
+      admin: { login: ADMIN_LOGIN },
+      stop,
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}

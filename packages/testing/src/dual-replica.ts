@@ -222,8 +222,8 @@ async function queuedOrphansOf(dbUrl: string, redisUrl: string): Promise<string[
   }
 }
 
-/** 子进程 + 其输出尾部 + 退出信息。 */
-interface Runner {
+/** A replica child process, the tail of its output and how it exited. */
+export interface Runner {
   child: ChildProcess;
   output: () => string;
   exited: Promise<void>;
@@ -285,8 +285,11 @@ export function runnerEnv(
   return runnerPath.endsWith(".ts") ? { ...env, TSX_TSCONFIG_PATH: REPO_TSCONFIG } : env;
 }
 
-/** 启动一个副本子进程，等它通过 IPC 报告 ready。失败时抛出带 输出尾部的错误（不含配置）。 */
-async function startReplica(
+/**
+ * Starts a replica child process and waits until it reports ready over IPC. On failure it throws
+ * with the tail of the output (never the config).
+ */
+export async function startReplica(
   config: Record<string, unknown>,
   index: number,
   typescript: boolean,
@@ -342,6 +345,56 @@ async function startReplica(
     throw e;
   });
   return { runner, port, stoppedCrons };
+}
+
+let nextRequest = 0;
+
+/**
+ * Sends an operation to a replica child over IPC and resolves with its answer (the isolated
+ * replica's `request` messages); rejects when the child answers an error, exits, or does not answer
+ * within `timeoutMs`.
+ */
+export function requestReplica(
+  runner: Runner,
+  op: string,
+  args: unknown[],
+  timeoutMs = 30_000,
+): Promise<unknown> {
+  const { child } = runner;
+  if (runner.crashed !== undefined || !child.connected) {
+    return Promise.reject(new Error(`the replica ${runner.crashed ?? "is disconnected"}`));
+  }
+  const id = ++nextRequest;
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+    };
+    const onMessage = (m: {
+      type?: string;
+      id?: number;
+      ok?: boolean;
+      value?: unknown;
+      error?: string;
+    }) => {
+      if (m.type !== "response" || m.id !== id) return;
+      done();
+      if (m.ok) resolve(m.value);
+      else reject(new Error(m.error ?? "the replica failed the request"));
+    };
+    const onExit = () => {
+      done();
+      reject(new Error(`the replica exited during ${op}`));
+    };
+    const timer = setTimeout(() => {
+      done();
+      reject(new Error(`the replica did not answer ${op} within ${timeoutMs} ms`));
+    }, timeoutMs);
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+    child.send({ type: "request", id, op, args });
+  });
 }
 
 /**

@@ -81,8 +81,24 @@ export function testKernelConfig(
     http?: Record<string, unknown>;
   },
 ): KernelConfig {
+  return KernelConfigSchema.parse(testKernelConfigInput(urls, overrides));
+}
+
+/**
+ * The raw (unparsed) input {@link testKernelConfig} parses: plain JSON-safe values, for a process
+ * that parses it itself (an isolated replica child).
+ */
+export function testKernelConfigInput(
+  urls: { pg: string; redis: string },
+  overrides: Record<string, unknown> & {
+    extensions: string[];
+    runtime?: Record<string, unknown>;
+    marketplaces?: Record<string, unknown> & { official?: Record<string, unknown> };
+    http?: Record<string, unknown>;
+  },
+): Record<string, unknown> {
   const { runtime, marketplaces, http, ...rest } = overrides;
-  return KernelConfigSchema.parse({
+  return {
     // a database prepared for split roles needs the matching db.mode
     db: { url: urls.pg, poolMax: 5, ...testDbModeConfig(urls.pg) },
     redis: { url: urls.redis },
@@ -99,7 +115,7 @@ export function testKernelConfig(
     // Fake servers run on loopback: ctx.net may reach them (a test overrides `net` to assert refusals)
     net: { allowInsecureLoopback: true },
     ...rest,
-  });
+  };
 }
 
 /**
@@ -314,11 +330,15 @@ function expectStatus(res: KernelResponse, status: number, what: string): void {
   }
 }
 
-/** Creates a local account with {@link TEST_PASSWORD}; returns its id. */
+/**
+ * Creates a local account with {@link TEST_PASSWORD}; returns its id. `opts.superAdmin` makes it a
+ * super admin (the platform's admin routes, e.g. revoking an extension's grant).
+ */
 export async function createLocalAccount(
   db: KernelSchemaDb,
   login: string,
   displayName = login,
+  opts: { superAdmin?: boolean } = {},
 ): Promise<string> {
   // the accounts module over the caller's Kysely; closing the context leaves it open
   const app = await openKernelCliOverPool(db, {
@@ -331,6 +351,7 @@ export async function createLocalAccount(
         login,
         password: TEST_PASSWORD,
         displayName,
+        ...(opts.superAdmin === true && { superAdmin: true }),
       })
     ).id;
   } finally {
