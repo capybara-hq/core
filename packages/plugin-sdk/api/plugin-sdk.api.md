@@ -2060,6 +2060,7 @@ export interface ExecResult {
     network?: ExecNetworkReport | {
         blocked: NetworkBlockedHost[];
     };
+    quarantined?: string[];
     stderr: string;
     stdout: string;
     timedOut: boolean;

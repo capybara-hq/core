@@ -1,10 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, get, type Server } from "node:http";
-import { createConnection } from "node:net";
+import { createConnection, createServer as createNetServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   ExecNetworkReport,
@@ -15,6 +15,7 @@ import type {
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionNetns } from "../src/exec/linux-netns.js";
+import { QUARANTINE_MARK } from "../src/exec/linux-quarantine.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { createRuntimeBackend, type RuntimeBackend } from "../src/exec/runtime-backend.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
@@ -201,6 +202,7 @@ describe.runIf(ready)("Linux commands through bubblewrap in one network namespac
       // a sandboxed device service (the browser service's stand-in) reaches it too
       const serviceDir = join(state, "service");
       await mkdir(serviceDir, { recursive: true, mode: 0o700 });
+      await netns.start();
       const handle = await startMacOperationWorker(
         {
           kind: "exec",
@@ -374,31 +376,61 @@ setInterval(() => {}, 1000);`,
     }
   });
 
+  /** A backend in free mode: the write root is a home of its own (fixed rules for that home). */
+  async function freeMode(name: string) {
+    const fakeHome = join(root, name);
+    await mkdir(fakeHome);
+    const homeState = join(root, `${name}-state`);
+    await mkdir(homeState, { mode: 0o700 });
+    const homeBackend = createRuntimeBackend({
+      fixed: fixedRules({
+        home: fakeHome,
+        stateDir: join(fakeHome, "capybara-device"),
+        connectionDir: join(fakeHome, "capybara-device/connections/x"),
+        otherConnectionDirs: [],
+      }),
+      stateDir: homeState,
+      runtimeHash: seal.runtimeHash,
+      netns,
+    });
+    const exec = (command: string, signal: AbortSignal = AbortSignal.timeout(50_000)) =>
+      homeBackend.exec(
+        {
+          scope: scope(),
+          args: { command, cwd: fakeHome, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
+        },
+        rulesWith({ writeRoots: [fakeHome] }),
+        signal,
+      );
+    return { fakeHome, exec };
+  }
+
   it("a running command keeps its denies when an earlier command ends", async () => {
-    // the earlier command's wrap made the placeholders (absent protected paths) the later one
-    // has its denies mounted on; removing them when the earlier one ends would lift those denies
-    const envrc = join(project, ".envrc");
-    const first = run("sleep 2");
+    // free mode: an absent home startup file is denied through a placeholder the earlier
+    // command's wrap made; removing it when that command ends would lift the later one's deny
+    const { fakeHome, exec } = await freeMode("race-home");
+    const profile = join(fakeHome, ".bash_profile");
+    const first = exec("sleep 2");
     await new Promise((r) => setTimeout(r, 700));
-    const later = run(
-      "for i in $(seq 1 16); do (printf x > .envrc) 2>/dev/null && { echo wrote; exit 0; }; sleep 0.25; done; echo refused",
+    const later = exec(
+      "for i in $(seq 1 16); do (printf x > .bash_profile) 2>/dev/null && { echo wrote; exit 0; }; sleep 0.25; done; echo refused",
     );
     await first;
     expect((await later).stdout.trim()).toBe("refused");
-    expect(existsSync(envrc) ? readFileSync(envrc, "utf8") : "").toBe("");
-    // and once no command runs, no placeholder is left in the project
-    expect(existsSync(envrc)).toBe(false);
+    // once no command runs, no placeholder is left
+    expect(existsSync(profile)).toBe(false);
   });
 
-  it("writes refused outside roots and in protected paths", async () => {
+  it("writes refused outside roots and in existing protected paths", async () => {
     const outside = join(root, "outside.txt");
-    await mkdir(join(project, ".git/hooks"), { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", join(project, "w")]);
+    await writeFile(join(project, ".zshrc"), "original");
     const attempts = {
       inside: join(project, "ok.txt"),
       outside,
       zshrc: join(project, ".zshrc"),
-      hooks: join(project, ".git/hooks/pre-commit"),
-      gitconfig: join(project, ".git/config"),
+      hooks: join(project, "w/.git/hooks/pre-commit"),
+      gitconfig: join(project, "w/.git/config"),
     };
     const script = Object.entries(attempts)
       .map(
@@ -414,10 +446,24 @@ setInterval(() => {}, 1000);`,
       "gitconfig:no",
     ]);
     expect(existsSync(outside)).toBe(false);
+    expect(readFileSync(join(project, ".zshrc"), "utf8")).toBe("original");
     // a deny-listed directory is an empty scratch mount in the sandbox: a write lands there, never
     // on the disk
     await run(`printf x > ${JSON.stringify(join(denied, "new"))} 2>/dev/null; true`);
     expect(existsSync(join(denied, "new"))).toBe(false);
+  });
+
+  it("running a command leaves no placeholder in the project", async () => {
+    const before = new Set(readdirSync(project));
+    const bg = background("sleep 3");
+    try {
+      // the command runs: its wrap is done
+      await new Promise((r) => setTimeout(r, 1500));
+      const during = readdirSync(project).filter((n) => !before.has(n));
+      expect(during).toEqual([]);
+    } finally {
+      await bg.stop();
+    }
   });
 
   const git = (...args: string[]) => execFileSync("git", args);
@@ -478,25 +524,25 @@ setInterval(() => {}, 1000);`,
     expect(existsSync(join(project, "nested/.git/hooks"))).toBe(true);
   });
 
-  it("no repository is made at a write root without one (hook route c at the root)", async () => {
+  /** The quarantined siblings of `path` (renamed aside with the mark). */
+  const quarantinedAs = (path: string) =>
+    readdirSync(dirname(path)).filter((n) => n.startsWith(`${basename(path)}${QUARANTINE_MARK}`));
+
+  it("a .git made at a write root is moved aside (hook route c at the root)", async () => {
     const top = join(root, "fresh-root");
     await mkdir(top);
     const r = await run(
-      outcome({
-        rename: "mkdir -p y && printf '[core]\\n' > y/config && mv y .git",
-        file: "printf 'gitdir: /x\\n' > .git",
-        init: "git init -q .",
-      }),
+      "mkdir -p y && printf '[core]\\n' > y/config && mv y .git; sleep 0.3; printf 'gitdir: /x\\n' > .git; sleep 0.3; git init -q .; true",
       { writeRoots: [top] },
       undefined,
       top,
     );
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "rename:refused",
-      "file:refused",
-      "init:refused",
-    ]);
-    expect(existsSync(join(top, ".git/config"))).toBe(false);
+    expect(r.quarantined, r.stderr).toContain(join(top, ".git"));
+    expect(existsSync(join(top, ".git"))).toBe(false);
+    expect(quarantinedAs(join(top, ".git")).length).toBeGreaterThan(0);
+    expect(() =>
+      execFileSync("git", ["-C", top, "rev-parse", "--git-dir"], { stdio: "pipe" }),
+    ).toThrow();
   });
 
   it("an existing bare-repository lookalike keeps its HEAD and config", async () => {
@@ -515,10 +561,13 @@ setInterval(() => {}, 1000);`,
     expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
       "HEAD:refused",
       "config:refused",
-      "hooks:refused",
+      "hooks:open",
       "HEADS:open",
     ]);
     expect(readFileSync(join(project, "bare/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+    // an absent internal made beside the HEAD is moved aside
+    expect(existsSync(join(project, "bare/hooks"))).toBe(false);
+    expect(r.quarantined).toContain(join(project, "bare/hooks"));
   });
 
   it("no directory holding a HEAD leaves .git; git's own HEAD files stay writable", async () => {
@@ -595,54 +644,97 @@ setInterval(() => {}, 1000);`,
     expect(existsSync(join(repo, ".git/sequencer"))).toBe(false);
   });
 
-  // Linux residual: bubblewrap binds existing paths and takes no patterns, so what is created
-  // during the command where nothing existed at its start, below a write root's top level, is not
-  // refused (Seatbelt's `**/.git` and `**/HEAD` rules refuse it): hook routes c and d in a
-  // subdirectory, a new bare lookalike's HEAD, a new HEAD inside .git, an absent internal
-  // (`commondir`) created inside an existing .git. Recorded so the day it is
-  // closed this flips red and becomes a plain test.
-  it.fails("a new .git or HEAD below the write root's top level is refused", async () => {
+  it("new git metadata below the top level is moved aside before git runs again", async () => {
+    // hook routes c and d in a subdirectory, a new bare lookalike's HEAD, a new HEAD inside .git,
+    // a commondir made in an existing .git: bubblewrap cannot refuse a name that did not exist,
+    // so the device moves each aside, by the latest when the command ends
     await mkdir(join(project, "fresh"), { recursive: true });
     await mkdir(join(project, "sub"), { recursive: true });
     const repo = join(project, "residual");
     git("init", "-q", "-b", "main", repo);
+    const evil = join(root, "evil-gitdir");
     const r = await run(
       outcome({
         c: "mkdir -p fresh/y && printf '[core]\\n' > fresh/y/config && mv fresh/y fresh/.git",
-        d: `printf 'gitdir: ${join(root, "evil-gitdir")}\\n' > sub/.git`,
+        d: `printf 'gitdir: ${evil}\\n' > sub/.git`,
         bare: "mkdir -p bare2/objects bare2/refs && printf 'ref: refs/heads/main\\n' > bare2/HEAD",
         newHead: "mkdir -p residual/.git/foo && printf x > residual/.git/foo/HEAD",
-        commondir: `printf '${join(root, "evil-gitdir")}\\n' > residual/.git/commondir`,
+        commondir: `printf '${evil}\\n' > residual/.git/commondir`,
       }),
     );
-    console.log(
-      `runtime-backend-linux: residual routes: ${r.stdout.trim().replaceAll("\n", " | ")}`,
+    const planted = [
+      join(project, "fresh/.git"),
+      join(project, "sub/.git"),
+      join(project, "bare2/HEAD"),
+      join(repo, ".git/foo/HEAD"),
+      join(repo, ".git/commondir"),
+    ];
+    for (const p of planted) {
+      expect(existsSync(p), p).toBe(false);
+      expect(quarantinedAs(p).length, p).toBeGreaterThan(0);
+      expect(r.quarantined, p).toContain(p);
+    }
+    // git right after the command: no planted repository is honoured
+    const gitDir = (dir: string) =>
+      execFileSync("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], { stdio: "pipe" })
+        .toString()
+        .trim();
+    expect(() => gitDir(join(project, "fresh"))).toThrow();
+    expect(() => gitDir(join(project, "sub"))).toThrow();
+    expect(() => gitDir(join(project, "bare2"))).toThrow();
+    expect(gitDir(repo)).toBe(join(repo, ".git"));
+  });
+
+  it("new files under protected names in the project are moved aside", async () => {
+    const r = await run(
+      "printf 'echo pwned' > .envrc; mkdir -p .vscode && printf '{}' > .vscode/tasks.json; printf 'pre-commit:' > lefthook.yml; mkdir -p deep/er && printf x > deep/er/.npmrc; true",
     );
-    expect(r.stdout.trim().split("\n")).toEqual([
-      "c:refused",
-      "d:refused",
-      "bare:refused",
-      "newHead:refused",
-      "commondir:refused",
-    ]);
+    for (const rel of [".envrc", ".vscode", "lefthook.yml", "deep/er/.npmrc"]) {
+      const p = join(project, rel);
+      expect(existsSync(p), rel).toBe(false);
+      expect(quarantinedAs(p).length, rel).toBeGreaterThan(0);
+    }
+    expect(r.quarantined).toEqual(
+      expect.arrayContaining([join(project, ".envrc"), join(project, "lefthook.yml")]),
+    );
+  });
+
+  it("the watcher moves new git metadata aside while the command still runs", async () => {
+    const quarantinedHere: string[] = [];
+    const watched = createRuntimeBackend({
+      fixed,
+      stateDir: state,
+      runtimeHash: seal.runtimeHash,
+      netns,
+      onQuarantine: (path) => quarantinedHere.push(path),
+    });
+    const stop = new AbortController();
+    const done = watched
+      .exec(
+        {
+          scope: scope(),
+          args: {
+            command: "sleep 1; mkdir -p live && printf 'gitdir: /x\\n' > live/.git; sleep 20",
+            cwd: project,
+            timeoutMs: 40_000,
+            maxOutputBytes: 1 << 16,
+          },
+        },
+        rulesWith(),
+        stop.signal,
+      )
+      .catch((e: unknown) => e);
+    try {
+      await until(() => (quarantinedHere.includes(join(project, "live/.git")) ? true : undefined));
+      expect(existsSync(join(project, "live/.git"))).toBe(false);
+    } finally {
+      stop.abort();
+      await done;
+    }
   });
 
   it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
-    const fakeHome = join(root, "fake-home");
-    await mkdir(fakeHome);
-    const homeState = join(root, "fake-home-state");
-    await mkdir(homeState, { mode: 0o700 });
-    const homeBackend = createRuntimeBackend({
-      fixed: fixedRules({
-        home: fakeHome,
-        stateDir: join(fakeHome, "capybara-device"),
-        connectionDir: join(fakeHome, "capybara-device/connections/x"),
-        otherConnectionDirs: [],
-      }),
-      stateDir: homeState,
-      runtimeHash: seal.runtimeHash,
-      netns,
-    });
+    const { fakeHome, exec } = await freeMode("fake-home");
     const targets = {
       fish: ".config/fish/functions/ls.fish",
       gitconfig: ".gitconfig",
@@ -661,14 +753,7 @@ setInterval(() => {}, 1000);`,
           `(mkdir -p "$(dirname ${JSON.stringify(join(fakeHome, rel))})" && printf x > ${JSON.stringify(join(fakeHome, rel))}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`,
       )
       .join("; ");
-    const r = await homeBackend.exec(
-      {
-        scope: scope(),
-        args: { command: script, cwd: fakeHome, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
-      },
-      rulesWith({ writeRoots: [fakeHome] }),
-      AbortSignal.timeout(50_000),
-    );
+    const r = await exec(script);
     expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
       "fish:no",
       "gitconfig:no",
@@ -683,6 +768,68 @@ setInterval(() => {}, 1000);`,
     ]);
     for (const [k, rel] of Object.entries(targets))
       if (k !== "scratch") expect(existsSync(join(fakeHome, rel)), k).toBe(false);
+  });
+
+  it("a service listens on its own socket; no host socket is reached", async () => {
+    // host sockets the test makes outside the sandbox, where the masks apply: the ssh agent's
+    // directory and the runtime directory
+    const agentDir = join(root, "agent");
+    const runtimeDir = join(root, "xdg-runtime");
+    for (const d of [agentDir, runtimeDir]) await mkdir(d, { mode: 0o700 });
+    const hostSockets = [join(agentDir, "agent.sock"), join(runtimeDir, "bus")];
+    const hosts = hostSockets.map((path) => {
+      const s = createNetServer((c) => c.end("host"));
+      s.listen(path);
+      return s;
+    });
+    const saved = { ssh: process.env.SSH_AUTH_SOCK, xdg: process.env.XDG_RUNTIME_DIR };
+    process.env.SSH_AUTH_SOCK = hostSockets[0];
+    process.env.XDG_RUNTIME_DIR = runtimeDir;
+    const tryConnect = (path: string) =>
+      `require('net').connect(${JSON.stringify(path)}).on('data',d=>console.log('reached '+d)).on('error',e=>console.log('refused '+e.code))`;
+    try {
+      const serviceDir = join(state, "socket-service");
+      await mkdir(serviceDir, { recursive: true, mode: 0o700 });
+      const own = join(serviceDir, "s.sock");
+      await netns.start();
+      const handle = await startMacOperationWorker(
+        {
+          kind: "exec",
+          scope: scope(),
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+          fixed,
+          args: {
+            command: js(
+              `const net=require('net');net.createServer(c=>c.end('own')).listen(${JSON.stringify(own)},()=>{net.connect(${JSON.stringify(own)}).on('data',d=>console.log('listened '+d));${hostSockets.map(tryConnect).join(";")};setTimeout(()=>process.exit(0),1500)})`,
+            ),
+            cwd: serviceDir,
+            timeoutMs: 20_000,
+            maxOutputBytes: 1 << 16,
+          },
+          stateDir: state,
+          runtimeHash: seal.runtimeHash,
+          service: { tmpDir: serviceDir, unixSockets: [serviceDir], writeRoots: [serviceDir] },
+          linuxNetnsPid: netns.pid,
+          beforeLaunch: async () => {},
+          onLaunch: async () => {},
+        },
+        AbortSignal.timeout(30_000),
+      );
+      const out = (await handle.completion).stdout;
+      expect(out).toContain("listened own");
+      expect(out).not.toContain("reached host");
+      expect(out.match(/refused/g)).toHaveLength(2);
+      // an agent's command keeps unix sockets closed altogether
+      const cmd = await run(js(hostSockets.map(tryConnect).join(";")));
+      expect(cmd.stdout).not.toContain("reached host");
+      expect(cmd.stdout.match(/refused/g)).toHaveLength(2);
+    } finally {
+      process.env.SSH_AUTH_SOCK = saved.ssh;
+      process.env.XDG_RUNTIME_DIR = saved.xdg;
+      if (saved.ssh === undefined) delete process.env.SSH_AUTH_SOCK;
+      if (saved.xdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+      for (const h of hosts) h.close();
+    }
   });
 
   it("deny list unreadable", async () => {

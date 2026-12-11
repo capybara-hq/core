@@ -50,6 +50,8 @@ export interface RuntimeBackendOptions {
    * for sandboxed commands on Linux.
    */
   netns?: ConnectionNetns;
+  /** Linux: a path the quarantine moved aside, and where it is now (for `commands.log`). */
+  onQuarantine?: (path: string, moved: string) => void;
   /** The worker (default: the operation worker on macOS and Linux); a test seam. */
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
   /** A test seam: the home and environment of version managers. */
@@ -122,6 +124,7 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
           ...(options.tempDir ? { tempDir: options.tempDir } : {}),
           ...(options.toolHome ? { toolHome: options.toolHome } : {}),
           ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
+          ...(options.onQuarantine ? { onQuarantine: options.onQuarantine } : {}),
           ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
           beforeLaunch: async () => signal.throwIfAborted(),
           onLaunch: async () => {},

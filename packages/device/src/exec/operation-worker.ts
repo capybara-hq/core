@@ -9,7 +9,15 @@ import {
   SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
 import type { FixedRules } from "../rules/fixed.js";
-import { linuxDenyWrite, linuxGitRules, linuxPlaceholders } from "./linux-write-denies.js";
+import { effectiveWriteRoots } from "../rules/write-roots.js";
+import { linuxQuarantine, type QuarantineLease } from "./linux-quarantine.js";
+import { linuxHostSocketMasks } from "./linux-service-sockets.js";
+import {
+  linuxDenyWrite,
+  linuxGitRules,
+  linuxPlaceholders,
+  linuxServiceDenyWrite,
+} from "./linux-write-denies.js";
 import type { LocalExecAuthority } from "./operation-types.js";
 import {
   askAllFor,
@@ -118,6 +126,11 @@ export interface MacWorkerRequest {
    * sandboxed Linux launch without it is refused.
    */
   linuxNetnsPid?: number;
+  /**
+   * Linux: a path the quarantine moved aside on this command's write roots, and where it is now
+   * (for `commands.log`; the exec result lists it in `quarantined`).
+   */
+  onQuarantine?: (path: string, moved: string) => void;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -461,6 +474,7 @@ export async function startMacOperationWorker(
   const full = request.rules.outsideSandbox === true;
   // Linux: this command holds the process's placeholders until its worker ended
   let placeholdersHeld = false;
+  let quarantine: QuarantineLease | undefined;
   const completion = (async (): Promise<ExecResult> => {
     try {
       // Sandboxed workers import only the sealed private copy of the verified runtime closure the
@@ -539,10 +553,23 @@ export async function startMacOperationWorker(
             config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
           );
           config.filesystem.allowWrite.push(...git.allowWrite);
-          config.filesystem.denyWrite = linuxDenyWrite([
-            ...config.filesystem.denyWrite,
-            ...git.denyWrite,
-          ]);
+          // no placeholder inside a write root: only what exists, and the fixed home locations
+          const home = request.fixed.home;
+          config.filesystem.denyWrite = linuxDenyWrite(
+            [...config.filesystem.denyWrite, ...git.denyWrite],
+            request.fixed.protectedWrite.filter((p) => p.startsWith(`${home}/`)),
+          );
+          if (request.service) {
+            // a service listens on its own unix socket (seccomp off for it), with the host's
+            // sockets masked; an agent command keeps unix sockets closed
+            config.network.allowAllUnixSockets = true;
+            config.filesystem.denyRead.push(...linuxHostSocketMasks(process.env));
+            config.filesystem.denyWrite = linuxServiceDenyWrite(
+              config.filesystem.denyWrite,
+              [request.service.tmpDir, ...request.service.writeRoots],
+              config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
+            );
+          }
           if (git.truncated)
             request.onDiagnostic?.(
               `Stopped looking for git repositories to protect at ${git.truncated}: too many directories in the write roots`,
@@ -586,6 +613,17 @@ export async function startMacOperationWorker(
       if (process.platform === "linux" && !full && !placeholdersHeld) {
         linuxPlaceholders.begin();
         placeholdersHeld = true;
+        // new git metadata and protected names in the write roots are moved aside
+        quarantine = linuxQuarantine.begin(
+          effectiveWriteRoots(request.rules, request.fixed).roots,
+          (path, moved) => {
+            request.onDiagnostic?.(
+              `Moved aside ${path} (now ${moved}): new git metadata or a protected name`,
+            );
+            request.onQuarantine?.(path, moved);
+          },
+          request.fixed.protectedWrite.filter((p) => p.startsWith(`${request.fixed.home}/`)),
+        );
       }
       const wrapped = message(worker, "wrapped");
       worker.send({ type: "wrap", script: inner });
@@ -685,6 +723,9 @@ export async function startMacOperationWorker(
           throw outputFault ?? Error("Managed output stream failed");
         // the private hosts the operation's proxy refused (asks) and admitted (privateAccess)
         const network = full ? undefined : networkReport(result.network);
+        // a last sweep of the write roots before the result returns
+        quarantine?.end();
+        const quarantined = quarantine?.quarantined ?? [];
         return {
           exitCode: result.killed || result.timedOut ? null : (result.code as number | null),
           stdout: cap.text("stdout"),
@@ -692,6 +733,7 @@ export async function startMacOperationWorker(
           truncated: cap.truncated,
           timedOut: result.timedOut === true,
           ...(network ? { network } : {}),
+          ...(quarantined.length ? { quarantined: [...quarantined] } : {}),
         };
       } finally {
         worker.off("message", onOutput);
@@ -724,6 +766,7 @@ export async function startMacOperationWorker(
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }
+      quarantine?.end();
       if (placeholdersHeld) linuxPlaceholders.end();
       // the sandbox keeps git from removing `.git/sequencer`: once the command is gone, the
       // trusted process removes it where empty
