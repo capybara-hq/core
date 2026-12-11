@@ -28,6 +28,7 @@ describe("checkReleaseMetadata", () => {
       ["docker/.env.example", "release-image-tag"],
       ["packages/testing/src/isolation/runtime-image.ts", "release-image-tag"],
       ["packages/testing/isolation/extension-engine-proxy.haproxy.cfg", "release-copied-file"],
+      ["packages/testing/src/isolation/stack.ts", "release-copied-file"],
       ["packages/design/package.json", "release-private"],
       ["packages/no-files-homepage/package.json", "release-homepage"],
       ["packages/no-files-homepage/package.json", "release-files"],
@@ -100,13 +101,36 @@ describe("checkReleaseMetadata", () => {
     }
   });
 
-  it("names the copy that differs from its repository source", () => {
+  it("names the copy that differs from its repository source and the stale pinned image", () => {
     const root = fixture("violations");
     const f = checkCopiedFiles(root);
     expect(f.map((x) => relative(root, x.file).split("\\").join("/"))).toEqual([
       "packages/testing/isolation/extension-engine-proxy.haproxy.cfg",
+      "packages/testing/src/isolation/stack.ts",
     ]);
     expect(f[0]?.message).toContain("docker/extension-engine-proxy/haproxy.cfg");
+    expect(f[1]?.message).toContain(`haproxy:3.2-alpine@sha256:${"b".repeat(64)}`);
+  });
+
+  it("reports a moved source, a moved pinned value and a moved image tag file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "copied-file-moved-"));
+    try {
+      cpSync(fixture("clean"), dir, { recursive: true });
+      expect(checkCopiedFiles(dir)).toEqual([]);
+      expect(checkImageTag(dir)).toEqual([]);
+      rmSync(join(dir, "docker/extension-engine-proxy/haproxy.cfg"));
+      rmSync(join(dir, "docker/compose.extension-isolation.yaml"));
+      rmSync(join(dir, "packages/testing/src/isolation/runtime-image.ts"));
+      expect(checkCopiedFiles(dir).map((x) => relative(dir, x.file))).toEqual([
+        "docker/extension-engine-proxy/haproxy.cfg",
+        "docker/compose.extension-isolation.yaml",
+      ]);
+      expect(checkImageTag(dir).map((x) => [relative(dir, x.file), x.message])).toEqual([
+        ["packages/testing/src/isolation/runtime-image.ts", expect.stringContaining("is missing")],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("reports a missing copy and accepts a byte-identical one", () => {
@@ -115,9 +139,13 @@ describe("checkReleaseMetadata", () => {
       cpSync(fixture("violations"), dir, { recursive: true });
       const copy = join(dir, "packages/testing/isolation/extension-engine-proxy.haproxy.cfg");
       rmSync(copy);
-      expect(checkCopiedFiles(dir).map((x) => x.rule)).toEqual(["release-copied-file"]);
+      const copyFindings = () =>
+        checkCopiedFiles(dir).filter((x) => x.file.endsWith(".haproxy.cfg"));
+      expect(copyFindings().map((x) => x.message)).toEqual([
+        expect.stringContaining("must be a byte-identical copy"),
+      ]);
       cpSync(join(dir, "docker/extension-engine-proxy/haproxy.cfg"), copy);
-      expect(checkCopiedFiles(dir)).toEqual([]);
+      expect(copyFindings()).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

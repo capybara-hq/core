@@ -1,11 +1,14 @@
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createConnection } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ExtensionRegistry } from "@capybara-hq/kernel";
 import type { TriggerSource } from "@capybara-hq/plugin-sdk";
+import { getContainerRuntimeClient } from "testcontainers";
 import { afterAll, describe, expect, it } from "vitest";
 import { fakeExtensionDir } from "../src/fixtures.js";
 import {
+  assertLoopbackOnly,
   executionTierOf,
   expectIsolated,
   packPluginArchive,
@@ -55,6 +58,42 @@ describe.skipIf(skip !== null)(
         expect(stack.isolation.image).toBe(probe.profile.image);
         expect(stack.isolation.socketDir).toBe(join(probe.profile.stateDirectory, "stage"));
         expect(stack.isolation.postgresSocket).toMatch(/\.s\.PGSQL\.5432$/);
+        // the guard holds the dedicated Engine's socket and reaches nothing off its network
+        const egress = await stack.guard.exec([
+          "node",
+          "-e",
+          "fetch('http://1.1.1.1',{signal:AbortSignal.timeout(5000)}).then(()=>{console.log('reached');process.exit(0)},(e)=>{console.log(String(e.cause??e));process.exit(1)})",
+        ]);
+        expect(egress.exitCode, egress.output).toBe(1);
+        expect(egress.output).not.toContain("reached");
+        // HAProxy publishes on loopback only: refused on this host's other addresses
+        const client = await getContainerRuntimeClient();
+        const proxy = await client.container.inspect(client.container.getById(stack.proxy.getId()));
+        assertLoopbackOnly(
+          Object.entries(proxy.HostConfig.PortBindings ?? {}).flatMap(([port, list]) =>
+            ((list ?? []) as { HostIp?: string }[]).map((b) => ({ port, hostIp: b.HostIp ?? "" })),
+          ),
+        );
+        const port = Number(new URL(stack.isolation.engineUrl).port);
+        expect(new URL(stack.isolation.engineUrl).hostname).toBe("127.0.0.1");
+        const external = Object.values(networkInterfaces())
+          .flat()
+          .find((a) => a && a.family === "IPv4" && !a.internal)?.address;
+        if (external !== undefined) {
+          const reached = await new Promise<boolean>((resolve) => {
+            const socket = createConnection({ host: external, port, timeout: 3_000 });
+            socket.once("connect", () => {
+              socket.destroy();
+              resolve(true);
+            });
+            socket.once("error", () => resolve(false));
+            socket.once("timeout", () => {
+              socket.destroy();
+              resolve(false);
+            });
+          });
+          expect(reached, `${external}:${port}`).toBe(false);
+        }
         const archive = await packPluginArchive(fakeExtensionDir(PLUGIN), work);
         const kernel = await startIsolatedTestKernel({
           stack,
@@ -62,6 +101,7 @@ describe.skipIf(skip !== null)(
           config: { roles: ["api"] },
         });
         try {
+          // startIsolatedTestKernel already asserted it; the assertion stays callable mid-test
           expect(kernel.plugins).toEqual([PLUGIN]);
           await expectIsolated(kernel, PLUGIN);
           expect(executionTierOf(kernel, PLUGIN)).toBe("isolated");

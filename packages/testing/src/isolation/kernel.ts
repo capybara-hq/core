@@ -1,22 +1,29 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
+  asPlatform,
+  bootstrapRevisionDisplay,
   closeKernelApp,
   createLogger,
   ExtensionHost,
   ExtensionRegistry,
+  ExtensionRevisionGrants,
   type IsolationTestAdmission,
   KERNEL_ISOLATION_TEST_SEAMS,
   type KernelAppOptions,
   type KernelConfig,
   KernelConfigSchema,
+  type KernelLogger,
   kernelAppHttp,
   kernelAppPort,
   type LogLevel,
+  openExtensionCli,
   readExtensionPackage,
+  revisionReviewHash,
   startKernelApp,
 } from "@capybara-hq/kernel";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
@@ -120,11 +127,14 @@ export function assertArchivePaths(extensions: readonly string[]): void {
 }
 
 /**
- * The kernel config of an isolated test kernel: {@link testKernelConfig}'s defaults (auto-approved
- * permissions, loopback fakes, the official marketplace off) with the prepared split-mode `db`,
- * the archives as config-declared extensions and `extensionHost.isolation` from the stack.
- * `overrides` are top-level config keys and win, except that `extensionHost.isolation` and
- * `extensions` always come from the stack and the archives.
+ * The kernel config of an isolated test kernel: {@link testKernelConfig}'s defaults (fixed master
+ * key, the official marketplace off) with the prepared split-mode `db`, the archives as
+ * config-declared extensions and `extensionHost.isolation` from the stack, and two of its test
+ * defaults turned off: `extensionPermissions.autoApprove` (it would grant full access too:
+ * {@link startIsolatedTestKernel} records only isolated grants) and `net.allowInsecureLoopback`
+ * (plain http to loopback; reach fakes through the `net` seam's hostnames and CA instead).
+ * `overrides` are top-level config keys and win, except that `extensionHost.isolation`,
+ * `extensions` and those two switches always come from here (turning a switch on throws).
  */
 export function isolatedKernelConfig(input: {
   redisUrl: string;
@@ -135,14 +145,34 @@ export function isolatedKernelConfig(input: {
   overrides?: Record<string, unknown>;
 }): KernelConfig {
   assertArchivePaths(input.extensions);
-  const { extensionHost, extensions: _, ...rest } = input.overrides ?? {};
+  const {
+    extensionHost,
+    extensions: _,
+    extensionPermissions,
+    net,
+    ...rest
+  } = input.overrides ?? {};
   const host = (extensionHost ?? {}) as Record<string, unknown>;
+  const permissions = (extensionPermissions ?? {}) as Record<string, unknown>;
+  const netOverrides = (net ?? {}) as Record<string, unknown>;
+  if (permissions.autoApprove === true) {
+    throw new Error(
+      "an isolated test kernel never auto-approves (it would grant full access): the harness records the isolated grants itself",
+    );
+  }
+  if (netOverrides.allowInsecureLoopback === true) {
+    throw new Error(
+      "an isolated test kernel keeps net.allowInsecureLoopback off: map the fake's hostname with the net seam (hosts and ca) instead",
+    );
+  }
   return testKernelConfig(
     { pg: input.db.url, redis: input.redisUrl },
     {
       db: input.db,
       ...rest,
       extensions: [...input.extensions],
+      extensionPermissions: { ...permissions, autoApprove: false },
+      net: { ...netOverrides, allowInsecureLoopback: false },
       extensionHost: {
         dir: input.cacheDir,
         ...host,
@@ -155,6 +185,108 @@ export function isolatedKernelConfig(input: {
       },
     },
   );
+}
+
+/** The isolation test seam's fixture points of an admission (as the kernel's `testIsolatedPointsFor`). */
+export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
+  const points: string[] = [];
+  if (flags?.identitySourceFixture === true) points.push("identity-source@1");
+  if (flags?.pushProviderFixture === true) points.push("push-provider@1");
+  return points.length > 0 ? points : undefined;
+}
+
+/**
+ * The full-access realms of a reviewed revision the harness does not grant: every realm except
+ * `browser` when the plugin's admission says `browserFullAccess`. Empty when the revision can be
+ * granted for isolated placement.
+ */
+export function ungrantedRealms(
+  realms: Readonly<Record<string, unknown>>,
+  flags: IsolationTestAdmission | undefined,
+): string[] {
+  return Object.keys(realms)
+    .filter((realm) => !(realm === "browser" && flags?.browserFullAccess === true))
+    .sort();
+}
+
+/** One archive the harness did not grant, and the full-access realms that kept it out. */
+export interface UngrantedRevision {
+  plugin: string;
+  realms: string[];
+}
+
+/**
+ * Records the operator grant (`operator_cli`, as `capybara bootstrap approve` would) of each
+ * config-declared archive whose review, on this isolation-configured host and with the test seam's
+ * fixture points, asks for no full access beyond what its admission allows. An archive that needs
+ * more gets no grant: like an unapproved revision in production, the kernel's start gate refuses
+ * to serve it. Returns those archives.
+ */
+async function grantIsolatedRevisions(
+  config: KernelConfig,
+  archives: readonly string[],
+  admission: Readonly<Record<string, IsolationTestAdmission>>,
+  logger: KernelLogger,
+): Promise<UngrantedRevision[]> {
+  const ungranted: UngrantedRevision[] = [];
+  const cli = await openExtensionCli(config, logger);
+  try {
+    const grants = cli.app.get(ExtensionRevisionGrants);
+    for (const file of archives) {
+      const bytes = new Uint8Array(await readFile(file));
+      const pkg = await readExtensionPackage(bytes, {
+        maxBytes: config.packages.maxBytes,
+        hostSdkVersion: SDK_VERSION,
+      });
+      const name = pkg.section.name;
+      const sha512 = createHash("sha512").update(bytes).digest("hex");
+      const flags = admission[name];
+      const points = admissionPoints(flags);
+      const display = bootstrapRevisionDisplay(
+        {
+          name,
+          version: pkg.section.version,
+          origin: "config",
+          required: true,
+          builtin: true,
+          scope: "all",
+          sha512,
+          artifact: { kind: "extension", pkg },
+        },
+        {
+          host: "available",
+          authority: "operator",
+          previous: undefined,
+          ...(points !== undefined && { testIsolatedPoints: points }),
+        },
+      );
+      const refused = ungrantedRealms(display.execution.realms, flags);
+      if (refused.length > 0) {
+        ungranted.push({ plugin: name, realms: refused });
+        continue;
+      }
+      if (display.missingPurposes.length > 0) {
+        throw new Error(
+          `${name} lacks purposes for ${display.missingPurposes.join(", ")}: it cannot be approved`,
+        );
+      }
+      await asPlatform("isolated test harness records an isolated revision grant", () =>
+        grants.record({
+          revision: { plugin: name, version: pkg.section.version, sha512 },
+          purposes: display.rows.map(({ key, zh, en }) => ({ key, zh, en })),
+          realms: display.execution.realms,
+          reviewHash: revisionReviewHash(display),
+          approvalScope: { mode: "all" },
+          source: "operator_cli",
+          publisher: { evidence: "none" },
+          approvedBy: null,
+        }),
+      );
+    }
+  } finally {
+    await cli.close();
+  }
+  return ungranted;
 }
 
 /** A running isolated test kernel ({@link startIsolatedTestKernel}). */
@@ -199,9 +331,14 @@ async function pluginNameOf(file: string): Promise<string> {
  * tier: no fixture trust (`KERNEL_FIXTURE_TRUST` is never set), `extensionHost.isolation` from the
  * stack, a fresh database prepared for split roles with row-level security enforced and each
  * plugin's own dedicated login (as `CAPYBARA_TEST_RLS=enforce`), and the isolation test seams built
- * from `admission` and `net` ({@link isolationTestSeams}). A plugin the kernel would refuse to
- * isolate fails the start, as it would in production. `close()` stops the kernel, drops the
- * database and stops what it started.
+ * from `admission` and `net` ({@link isolationTestSeams}).
+ *
+ * Nothing is auto-approved: before the start the harness records an operator grant for each
+ * archive that its review places isolated (`browser` full access only with `browserFullAccess`).
+ * An archive that needs full access gets no grant, so the kernel's start gate refuses to serve it
+ * and this function throws, naming the realms. After the start it asserts {@link expectIsolated}
+ * for every archive and, if one does not run isolated, closes the kernel and throws. `close()`
+ * stops the kernel, drops the database and stops what it started.
  */
 export async function startIsolatedTestKernel(
   input: IsolatedTestKernelInput,
@@ -220,8 +357,12 @@ export async function startIsolatedTestKernel(
   const plugins = await Promise.all(input.extensions.map(pluginNameOf));
   const seams = isolationTestSeams(input, plugins);
   const cleanups: (() => Promise<unknown>)[] = [];
-  const cleanup = async () => {
-    for (const fn of cleanups.reverse()) await fn().catch(() => {});
+  let cleaned: Promise<void> | undefined;
+  const cleanup = () => {
+    cleaned ??= (async () => {
+      for (const fn of cleanups.reverse()) await fn().catch(() => {});
+    })();
+    return cleaned;
   };
   try {
     const cacheDir = await mkdtemp(join(tmpdir(), "capybara-isolated-kernel-"));
@@ -249,19 +390,54 @@ export async function startIsolatedTestKernel(
       ...(input.config !== undefined && { overrides: input.config }),
     });
     assertOfflineOfficialMarketplace(config);
-    const app = await startKernelApp(
+    const logger = createLogger(input.log?.level ?? "error", {
+      write: input.log?.write ?? (() => {}),
+    });
+    const ungranted = await grantIsolatedRevisions(
       config,
-      {
-        env: {},
-        ...(seams !== undefined && { [KERNEL_ISOLATION_TEST_SEAMS]: seams }),
-        logger: createLogger(input.log?.level ?? "error", {
-          write: input.log?.write ?? (() => {}),
-        }),
-      },
-      // a test kernel never handles the process's SIGTERM / SIGINT
-      { signals: new EventEmitter() },
+      input.extensions,
+      input.admission ?? {},
+      logger,
     );
+    const refusal = ungranted
+      .map((u) => `${u.plugin} needs full access (${u.realms.join(", ")})`)
+      .join("; ");
+    let app: Awaited<ReturnType<typeof startKernelApp>>;
+    try {
+      app = await startKernelApp(
+        config,
+        {
+          env: {},
+          ...(seams !== undefined && { [KERNEL_ISOLATION_TEST_SEAMS]: seams }),
+          logger,
+        },
+        // a test kernel never handles the process's SIGTERM / SIGINT
+        { signals: new EventEmitter() },
+      );
+    } catch (error) {
+      if (refusal === "") throw error;
+      throw new Error(
+        `isolated test kernel refused: ${refusal}, so it was not approved and the kernel did not start: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { cause: error },
+      );
+    }
     let closed: Promise<void> | undefined;
+    const closeKernel = () => {
+      closed ??= closeKernelApp(app).finally(cleanup);
+      return closed;
+    };
+    if (refusal !== "") {
+      await closeKernel();
+      throw new Error(`isolated test kernel refused: ${refusal}, but the kernel started anyway`);
+    }
+    try {
+      for (const plugin of plugins) await expectIsolated({ app }, plugin);
+    } catch (error) {
+      await closeKernel();
+      throw error;
+    }
     const finalRedis = redisUrl;
     return {
       app,
@@ -272,10 +448,7 @@ export async function startIsolatedTestKernel(
       plugins,
       db: { adminUrl: fresh.url, config: db },
       redisUrl: finalRedis,
-      close: () => {
-        closed ??= closeKernelApp(app).finally(cleanup);
-        return closed;
-      },
+      close: closeKernel,
     };
   } catch (error) {
     await cleanup();

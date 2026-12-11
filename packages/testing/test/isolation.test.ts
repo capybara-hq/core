@@ -8,6 +8,9 @@ import { ExtensionHost, ExtensionRegistry, KernelConfigSchema } from "@capybara-
 import { afterAll, describe, expect, it } from "vitest";
 import { guardReference, pullStreamError, resolveRuntimeImage } from "../src/isolation/engine.js";
 import {
+  admissionPoints,
+  assertInternalOnly,
+  assertLoopbackOnly,
   ENGINE_PROXY_CONFIG,
   executionTierOf,
   expectIsolated,
@@ -15,6 +18,7 @@ import {
   isolatedKernelConfig,
   isolationTestSeams,
   stateDirectoryProblem,
+  ungrantedRealms,
 } from "../src/isolation/index.js";
 
 // Unit tests of `@capybara-hq/testing/isolation`'s pure parts: the seams and the kernel config it
@@ -102,7 +106,9 @@ describe("isolatedKernelConfig", () => {
     expect(config.extensions).toEqual(["/tmp/a.tgz"]);
     expect(config.extensionHost.isolation).toEqual(isolation);
     expect(config.extensionHost.dir).toBe("/tmp/cache");
-    expect(config.extensionPermissions.autoApprove).toBe(true);
+    // never auto-approve (it would grant full access) and never plain http to loopback
+    expect(config.extensionPermissions.autoApprove).toBe(false);
+    expect(config.net.allowInsecureLoopback).toBe(false);
     expect(config.marketplaces.official.enabled).toBe(false);
     expect(config.db.url).toBe(db.url);
   });
@@ -126,6 +132,28 @@ describe("isolatedKernelConfig", () => {
     expect(config.extensionHost.isolation).toEqual(isolation);
   });
 
+  it("refuses turning auto-approval or insecure loopback back on", () => {
+    const base = {
+      redisUrl: "redis://x",
+      db,
+      isolation,
+      cacheDir: "/tmp/c",
+      extensions: ["/a.tgz"],
+    };
+    expect(() =>
+      isolatedKernelConfig({ ...base, overrides: { extensionPermissions: { autoApprove: true } } }),
+    ).toThrow("never auto-approves");
+    expect(() =>
+      isolatedKernelConfig({ ...base, overrides: { net: { allowInsecureLoopback: true } } }),
+    ).toThrow("keeps net.allowInsecureLoopback off");
+    const config = isolatedKernelConfig({
+      ...base,
+      overrides: { net: { allowPrivateHosts: ["10.0.0.0/8"] } },
+    });
+    expect(config.net.allowPrivateHosts).toEqual(["10.0.0.0/8"]);
+    expect(config.net.allowInsecureLoopback).toBe(false);
+  });
+
   it("refuses entries that are not packed archives", () => {
     const base = { redisUrl: "redis://x", db, isolation, cacheDir: "/tmp/c" };
     expect(() =>
@@ -135,6 +163,48 @@ describe("isolatedKernelConfig", () => {
       "an absolute .tgz path",
     );
     expect(() => isolatedKernelConfig({ ...base, extensions: [] })).toThrow("at least one archive");
+  });
+});
+
+describe("the isolated grants", () => {
+  it("derive the fixture points from the admission flags, as the kernel's seam does", () => {
+    expect(admissionPoints(undefined)).toBeUndefined();
+    expect(admissionPoints({ browserFullAccess: true })).toBeUndefined();
+    expect(admissionPoints({ identitySourceFixture: true, pushProviderFixture: true })).toEqual([
+      "identity-source@1",
+      "push-provider@1",
+    ]);
+  });
+
+  it("grant no full-access realm except browser with browserFullAccess", () => {
+    expect(ungrantedRealms({}, undefined)).toEqual([]);
+    expect(ungrantedRealms({ server: ["k"] }, { browserFullAccess: true })).toEqual(["server"]);
+    expect(ungrantedRealms({ browser: ["k"], device: ["d"] }, undefined)).toEqual([
+      "browser",
+      "device",
+    ]);
+    expect(ungrantedRealms({ browser: ["k"] }, { browserFullAccess: true })).toEqual([]);
+  });
+});
+
+describe("the Engine network checks", () => {
+  it("accept a proxy port published on loopback only", () => {
+    expect(() => assertLoopbackOnly([{ port: "2375/tcp", hostIp: "127.0.0.1" }])).not.toThrow();
+    expect(() => assertLoopbackOnly([{ port: "2375/tcp", hostIp: "" }])).toThrow(
+      "2375/tcp on every interface",
+    );
+    expect(() => assertLoopbackOnly([{ port: "2375/tcp", hostIp: "0.0.0.0" }])).toThrow(
+      "2375/tcp on 0.0.0.0",
+    );
+    expect(() => assertLoopbackOnly([])).toThrow("not nothing");
+  });
+
+  it("accept a guard on the internal network only", () => {
+    expect(() => assertInternalOnly(["internal"], "internal")).not.toThrow();
+    expect(() => assertInternalOnly(["bridge", "internal"], "internal")).toThrow(
+      "not bridge, internal",
+    );
+    expect(() => assertInternalOnly([], "internal")).toThrow("not none");
   });
 });
 

@@ -18,8 +18,9 @@ const stack = await startIsolationStack({
   stateDir: process.env.ISOLATION_STATE_DIRECTORY!, // the guard state directory
 });
 const { file } = await packPluginArchive("plugins/my-plugin", outDir);
+// throws unless every archive runs isolated (full access is never granted)
 const kernel = await startIsolatedTestKernel({ stack, extensions: [file] });
-await expectIsolated(kernel, "my-plugin");
+await expectIsolated(kernel, "my-plugin"); // also callable mid-test
 // ... drive the kernel over kernel.http as with startTestKernel ...
 await kernel.close();
 await stack.stop();
@@ -33,21 +34,38 @@ await stack.stop();
   - resolves the runtime image on the dedicated Engine, pulling it there through its socket when
     missing. The default is `ISOLATION_RUNTIME_IMAGE`, the
     `ghcr.io/capybara-hq/capybara-extension-runtime` image of the same core release as this
-    package (synced at release, it cannot drift). An image ID of an image loaded there works too
-    when the default daemon holds its tag (a runtime built from a core checkout);
+    package, pinned by its version tag (synced at release, it cannot drift). It carries no digest:
+    the release's images are built only after the Version Packages PR that writes the tag has
+    merged, so the digest does not exist yet when the constant is written. To pin a digest, pass
+    `image: "ghcr.io/capybara-hq/capybara-extension-runtime:<version>@sha256:<digest>"`. An image
+    ID of an image loaded there works too when the default daemon holds its tag (a runtime built
+    from a core checkout);
   - runs the Engine guard from that image on the default Docker daemon, as compose's
     `extension-engine-guard` does: entry point `/app/dist/extensions/isolated/engine-proxy-main.js`,
-    the tests' user with the Engine socket's group, read-only root, no capabilities, the Engine socket
-    and the state directory bound in;
+    the tests' user with the Engine socket's group, read-only root, no capabilities, no new
+    privileges, 1 GiB and 32 processes, the Engine socket and the state directory bound in. It joins
+    one network, created `internal` (no route off the host), and nothing else: checked after the
+    start, so it cannot reach the internet, the host's other networks or the LAN;
   - runs HAProxy with the Engine API policy (`isolation/extension-engine-proxy.haproxy.cfg`, a
-    byte-identical copy of core's `docker/extension-engine-proxy/haproxy.cfg`) in front of the guard
-    on a private network, and waits until the Engine answers through both;
+    byte-identical copy of core's `docker/extension-engine-proxy/haproxy.cfg`, mounted read-only)
+    with compose's hardening (user 99, read-only root, no capabilities, no new privileges, 128 MiB,
+    32 processes). It joins the internal network to reach the guard and publishes its port on
+    `127.0.0.1` only (checked after the start); `engineUrl` is always `http://127.0.0.1:<port>`.
+    It waits until the Engine answers through both;
   - unless `postgres: false`, starts a PostgreSQL whose Unix socket the isolated lanes reach.
 - `startIsolatedTestKernel({ stack, extensions, admission?, net?, config?, redisUrl?, postgres?, log? })`
   starts an in-process kernel with `extensionHost.isolation` from the stack and the archives as
   config-declared extensions, **without** `KERNEL_FIXTURE_TRUST`, on a fresh database prepared for
-  split roles with row-level security enforced and each plugin's own login. A plugin the kernel
-  would not isolate fails the start, as in production.
+  split roles with row-level security enforced and each plugin's own login.
+  - **Nothing is auto-approved** (`extensionPermissions.autoApprove` is off and cannot be turned
+    on). Before the start the harness records an operator grant (as `capybara bootstrap approve`
+    would) for each archive whose review, on this isolation host and with the admission's fixture
+    points, needs no full access (`browser` only with `browserFullAccess`). An archive that needs
+    more gets no grant: the kernel refuses to start it and the call throws, naming the realms.
+  - After the start it asserts `expectIsolated` for every archive; if one does not run isolated it
+    closes the kernel and throws. A returned kernel runs every archive isolated.
+  - `net.allowInsecureLoopback` is off (and cannot be turned on): the isolated lanes' `ctx.net` gets
+    no plain-http loopback exemption. Reach a fake through `net` below (https with the test CA).
   - `admission`: per plugin, `pushProviderFixture` / `identitySourceFixture` admit
     `push-provider@1` / `identity-source@1` isolated before the catalog marks them isolatable;
     `browserFullAccess` lets a client entry run in the page beside an isolated server. Nothing widens
@@ -128,4 +146,5 @@ share a state directory.
 
 - One in-process kernel per call; dual replicas and fence or revocation hooks are not here yet.
 - The runtime image is the core release's (the `apps/capybara` version at this package's release):
-  the guard and the sandbox entry come from it, the kernel from the installed `@capybara-hq/kernel`.
+  the guard and the sandbox entry come from it, the kernel from `@capybara-hq/kernel`, which this
+  package depends on at the exact version of its release.

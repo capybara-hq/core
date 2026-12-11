@@ -119,23 +119,46 @@ export const COPIED_FILES = [
 ] as const;
 
 /**
- * Each {@link COPIED_FILES} copy must be byte-identical to its source (rule
- * `release-copied-file`). Skipped when the source does not exist (check fixtures).
+ * Values a published package repeats from a repository file: the first capture of `re` in
+ * `source` must appear verbatim in `copy`. The isolation harness runs compose's HAProxy image,
+ * pinned by digest.
+ */
+export const COPIED_VALUES = [
+  {
+    source: "docker/compose.extension-isolation.yaml",
+    re: /^\s*image:\s*(haproxy:\S+@sha256:[a-f0-9]{64})\s*$/m,
+    copy: "packages/testing/src/isolation/stack.ts",
+  },
+] as const;
+
+/**
+ * Each {@link COPIED_FILES} copy is byte-identical to its source and each {@link COPIED_VALUES}
+ * value appears in its copy (rule `release-copied-file`). A missing source or copy is a finding (a
+ * move would otherwise drop out of the check); a root without apps/capybara (a check fixture that
+ * is not about this rule) is skipped.
  */
 export function checkCopiedFiles(root: string): Finding[] {
   const out: Finding[] = [];
+  if (!existsSync(join(root, "apps/capybara/package.json"))) return out;
+  const finding = (rel: string, message: string) =>
+    out.push({ file: join(root, rel), line: 1, rule: "release-copied-file", message });
   for (const { source, copy } of COPIED_FILES) {
     const from = join(root, source);
-    if (!existsSync(from)) continue;
     const to = join(root, copy);
-    const differs = !existsSync(to) || !readFileSync(to).equals(readFileSync(from));
-    if (differs) {
-      out.push({
-        file: to,
-        line: 1,
-        rule: "release-copied-file",
-        message: `${copy} must be a byte-identical copy of ${source}: cp ${source} ${copy}`,
-      });
+    if (!existsSync(from)) {
+      finding(source, `${source} is missing: update COPIED_FILES if it moved (copy: ${copy})`);
+    } else if (!existsSync(to) || !readFileSync(to).equals(readFileSync(from))) {
+      finding(copy, `${copy} must be a byte-identical copy of ${source}: cp ${source} ${copy}`);
+    }
+  }
+  for (const { source, re, copy } of COPIED_VALUES) {
+    const from = join(root, source);
+    const to = join(root, copy);
+    const value = existsSync(from) ? re.exec(readFileSync(from, "utf8"))?.[1] : undefined;
+    if (value === undefined) {
+      finding(source, `${source} has no value matching ${re}: update COPIED_VALUES if it moved`);
+    } else if (!existsSync(to) || !readFileSync(to, "utf8").includes(value)) {
+      finding(copy, `${copy} must name ${value} as ${source} does`);
     }
   }
   return out;

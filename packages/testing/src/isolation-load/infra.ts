@@ -204,7 +204,7 @@ async function startIsolation(
   const port = GUARD_PORT;
   await TestContainers.exposeHostPorts(port);
   const proxy = await startEngineProxy({ guard: `host.testcontainers.internal:${port}` });
-  stops.push(() => proxy.container.stop());
+  stops.push(() => proxy.stop());
   const archivesDir = join(workDir, "archives");
   await mkdir(archivesDir, { recursive: true });
   const archives: string[] = [];

@@ -1,10 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   GenericContainer,
+  getContainerRuntimeClient,
+  getReaper,
+  LABEL_TESTCONTAINERS_SESSION_ID,
   Network,
-  type StartedNetwork,
+  StartedNetwork,
   type StartedTestContainer,
   Wait,
 } from "testcontainers";
@@ -13,7 +17,10 @@ import { ENGINE_API, resolveRuntimeImage } from "./engine.js";
 import { ISOLATION_RUNTIME_IMAGE } from "./runtime-image.js";
 import { stateDirectoryProblem } from "./state-directory.js";
 
-/** The HAProxy image of `docker/compose.extension-isolation.yaml`. */
+/**
+ * The HAProxy image of `docker/compose.extension-isolation.yaml` (`check:release-metadata`, rule
+ * `release-copied-file`, fails when the two differ).
+ */
 export const ENGINE_PROXY_IMAGE =
   "haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122";
 
@@ -35,37 +42,170 @@ export const GUARD_MAIN_IN_IMAGE = "/app/dist/extensions/isolated/engine-proxy-m
 /** Where the guard container sees the dedicated Engine's socket. */
 const GUARD_ENGINE_SOCKET = "/run/extension-engine/engine.sock";
 
+/** The guard's network alias on the internal network (compose's service name). */
+const GUARD_ALIAS = "extension-engine-guard";
+
+/** The only host address the HAProxy port is published on. */
+export const ENGINE_PROXY_HOST = "127.0.0.1";
+
 /**
- * Starts HAProxy with the Engine API policy in front of the guard at `guard` (`host:port`), as
- * production runs it (non-root, read-only policy file). Without `network` it uses the default
- * bridge (the guard then listens on the host). `engineUrl` is the proxy's origin on this host.
+ * A container with the compose services' hardening and explicit networks, which testcontainers
+ * has no builder for: supplementary groups, a read-only root, no capabilities, no new privileges,
+ * memory and process limits, the networks it joins at creation (no default bridge: testcontainers'
+ * network aliases would connect the default bridge first) and a port published on loopback only.
  */
-export async function startEngineProxy(opts: {
-  guard: string;
-  network?: StartedNetwork;
-}): Promise<{ container: StartedTestContainer; engineUrl: string }> {
-  let image = new GenericContainer(ENGINE_PROXY_IMAGE)
-    .withCopyFilesToContainer([
-      { source: ENGINE_PROXY_CONFIG, target: "/usr/local/etc/haproxy/haproxy.cfg" },
-    ])
-    .withEnvironment({ EXTENSION_ENGINE_GUARD: opts.guard })
-    .withUser("99:99")
-    .withExposedPorts(2375)
-    .withWaitStrategy(Wait.forListeningPorts());
-  if (opts.network) image = image.withNetwork(opts.network);
-  const container = await image.start();
+class HardenedContainer extends GenericContainer {
+  harden(o: { memoryBytes: number; pids: number; groups?: number[] }): this {
+    this.hostConfig.ReadonlyRootfs = true;
+    this.hostConfig.Memory = o.memoryBytes;
+    this.hostConfig.PidsLimit = o.pids;
+    if (o.groups) this.hostConfig.GroupAdd = o.groups.map(String);
+    return this.withDroppedCapabilities("ALL").withSecurityOpt("no-new-privileges:true");
+  }
+
+  /** Joins `primary` (and `more`) when created, with the aliases given per network. */
+  onNetworks(primary: string, aliases: Record<string, string[]>): this {
+    this.withNetworkMode(primary);
+    this.createOpts.NetworkingConfig = {
+      EndpointsConfig: Object.fromEntries(
+        Object.entries(aliases).map(([name, list]) => [
+          name,
+          list.length > 0 ? { Aliases: list } : {},
+        ]),
+      ),
+    };
+    return this;
+  }
+
+  /** Publishes `port` on {@link ENGINE_PROXY_HOST} only, on an ephemeral host port. */
+  publishOnLoopback(port: number): this {
+    this.withExposedPorts(port);
+    this.hostConfig.PortBindings = {
+      ...this.hostConfig.PortBindings,
+      [`${port}/tcp`]: [{ HostIp: ENGINE_PROXY_HOST, HostPort: "0" }],
+    };
+    return this;
+  }
+}
+
+/**
+ * Creates a Docker network with `Internal: true` (no route off the host, as compose's
+ * `extension-engine` networks), cleaned up by the testcontainers reaper with the session.
+ */
+export async function startInternalNetwork(): Promise<StartedNetwork> {
+  const client = await getContainerRuntimeClient();
+  const reaper = await getReaper(client);
+  const name = `capybara-extension-engine-${randomUUID()}`;
+  const network = await client.network.create({
+    Name: name,
+    CheckDuplicate: true,
+    Driver: "bridge",
+    Internal: true,
+    Attachable: false,
+    Ingress: false,
+    EnableIPv6: false,
+    Labels: { "org.testcontainers": "true", [LABEL_TESTCONTAINERS_SESSION_ID]: reaper.sessionId },
+  });
+  return new StartedNetwork(client, name, network);
+}
+
+/** What `docker inspect` says about a container's networks and published ports. */
+async function inspectContainer(id: string): Promise<{
+  networks: string[];
+  bindings: { port: string; hostIp: string }[];
+}> {
+  const client = await getContainerRuntimeClient();
+  const info = await client.container.inspect(client.container.getById(id));
   return {
-    container,
-    engineUrl: `http://${container.getHost()}:${container.getMappedPort(2375)}`,
+    networks: Object.keys(info.NetworkSettings.Networks ?? {}),
+    bindings: Object.entries(info.HostConfig.PortBindings ?? {}).flatMap(([port, list]) =>
+      ((list ?? []) as { HostIp?: string }[]).map((b) => ({ port, hostIp: b.HostIp ?? "" })),
+    ),
   };
 }
 
-/** A container with supplementary groups and a read-only root (no testcontainers builder for them). */
-class GuardContainer extends GenericContainer {
-  withHardening(groups: number[]): this {
-    this.hostConfig.GroupAdd = groups.map(String);
-    this.hostConfig.ReadonlyRootfs = true;
-    return this;
+/**
+ * Throws unless every published port of the container binds {@link ENGINE_PROXY_HOST} only (an
+ * empty host IP means every interface).
+ */
+export function assertLoopbackOnly(bindings: { port: string; hostIp: string }[]): void {
+  const open = bindings.filter((b) => b.hostIp !== ENGINE_PROXY_HOST);
+  if (bindings.length === 0 || open.length > 0) {
+    throw new Error(
+      `The Engine API proxy must publish only on ${ENGINE_PROXY_HOST}, not ${
+        open.map((b) => `${b.port} on ${b.hostIp || "every interface"}`).join(", ") || "nothing"
+      }`,
+    );
+  }
+}
+
+/**
+ * Throws unless the guard joined exactly the internal network (no default bridge, no port
+ * forwarder): it holds the dedicated Engine's socket and must not reach anything else.
+ */
+export function assertInternalOnly(networks: string[], internal: string): void {
+  if (networks.length !== 1 || networks[0] !== internal) {
+    throw new Error(
+      `The Engine guard must join only the internal network ${internal}, not ${networks.join(", ") || "none"}`,
+    );
+  }
+}
+
+/** A running Engine API proxy ({@link startEngineProxy}). */
+export interface EngineProxy {
+  container: StartedTestContainer;
+  /** The proxy's origin on this host, always `http://127.0.0.1:<port>`. */
+  engineUrl: string;
+  /** Stops the proxy and the network it published on; idempotent. */
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts HAProxy with the Engine API policy in front of the guard at `guard` (`host:port`) with
+ * compose's hardening (user 99, read-only root and policy file, no capabilities, no new
+ * privileges, 128 MiB, 32 processes), its port published on 127.0.0.1 only (checked after the
+ * start). With `internal`, it also joins that internal network to reach the guard there and
+ * publishes from a network of its own; without, it uses the default bridge (the isolation-load
+ * harness, whose guard listens on the host).
+ */
+export async function startEngineProxy(opts: {
+  guard: string;
+  internal?: StartedNetwork;
+}): Promise<EngineProxy> {
+  const stops: (() => Promise<unknown>)[] = [];
+  let stopped: Promise<void> | undefined;
+  const stop = () => {
+    stopped ??= (async () => {
+      for (const fn of stops.reverse()) await fn().catch(() => {});
+    })();
+    return stopped;
+  };
+  try {
+    const image = new HardenedContainer(ENGINE_PROXY_IMAGE)
+      .withBindMounts([
+        { source: ENGINE_PROXY_CONFIG, target: "/usr/local/etc/haproxy/haproxy.cfg", mode: "ro" },
+      ])
+      .withEnvironment({ EXTENSION_ENGINE_GUARD: opts.guard })
+      .withUser("99:99")
+      .harden({ memoryBytes: 128 * 1024 * 1024, pids: 32 })
+      .publishOnLoopback(2375)
+      .withWaitStrategy(Wait.forListeningPorts());
+    if (opts.internal) {
+      const front = await new Network().start();
+      stops.push(() => front.stop());
+      image.onNetworks(front.getName(), { [front.getName()]: [], [opts.internal.getName()]: [] });
+    }
+    const container = await image.start();
+    stops.push(() => container.stop());
+    assertLoopbackOnly((await inspectContainer(container.getId())).bindings);
+    return {
+      container,
+      engineUrl: `http://${ENGINE_PROXY_HOST}:${container.getMappedPort(2375)}`,
+      stop,
+    };
+  } catch (error) {
+    await stop();
+    throw error;
   }
 }
 
@@ -88,7 +228,11 @@ export interface IsolationStack {
   runtimeImage: string;
   /** The admin URL of the stack's PostgreSQL (with `postgres`, the default). */
   postgresAdminUrl?: string;
-  /** Stops what the stack started (PostgreSQL, HAProxy, the guard, its network); idempotent. */
+  /** The guard container (on the internal network only), e.g. to probe its isolation. */
+  guard: StartedTestContainer;
+  /** The HAProxy container (published on 127.0.0.1 only). */
+  proxy: StartedTestContainer;
+  /** Stops what the stack started (PostgreSQL, HAProxy, the guard, its networks); idempotent. */
   stop(): Promise<void>;
 }
 
@@ -118,8 +262,10 @@ export interface IsolationStackOptions {
  * Starts the isolated extension host's Engine side from published artifacts only (no core
  * checkout): the Engine guard from the runtime image on the default Docker daemon (as compose's
  * `extension-engine-guard`: the dedicated Engine's socket and the state directory bound in, the
- * tests' user and the socket's group), HAProxy with the shipped policy in front of it on a private
- * network, and by default a PostgreSQL with a host Unix socket. Resolves once the dedicated Engine
+ * tests' user and the socket's group, read-only root, no capabilities, 1 GiB and 32 processes) on
+ * an internal network only (checked: it cannot reach the host's other networks or the internet),
+ * HAProxy with the shipped policy in front of it ({@link startEngineProxy}: on that network and
+ * published on 127.0.0.1 only), and by default a PostgreSQL with a host Unix socket. Resolves once the dedicated Engine
  * answers through HAProxy and the guard.
  *
  * Needs Linux, Docker for the containers, and the dedicated Engine prepared as the README of
@@ -159,15 +305,14 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
       signal,
     );
     signal?.throwIfAborted();
-    const network = await new Network().start();
-    stops.push(() => network.stop());
+    // compose's two internal networks in one: the guard and HAProxy meet here, nothing leaves
+    const internal = await startInternalNetwork();
+    stops.push(() => internal.stop());
     const guardLog: string[] = [];
-    const guard = await new GuardContainer(runtime.ref)
+    const guard = await new HardenedContainer(runtime.ref)
       .withEntrypoint(["node", GUARD_MAIN_IN_IMAGE])
       .withUser(`${uid}:${gid}`)
-      .withHardening([socket.gid])
-      .withDroppedCapabilities("ALL")
-      .withSecurityOpt("no-new-privileges:true")
+      .harden({ memoryBytes: 1024 * 1024 * 1024, pids: 32, groups: [socket.gid] })
       .withEnvironment({
         EXTENSION_ENGINE_SOCKET: GUARD_ENGINE_SOCKET,
         EXTENSION_ENGINE_SOCKET_GID: String(socket.gid),
@@ -178,8 +323,7 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
         { source: engineSocket, target: GUARD_ENGINE_SOCKET },
         { source: stateDir, target: stateDir },
       ])
-      .withNetwork(network)
-      .withNetworkAliases("extension-engine-guard")
+      .onNetworks(internal.getName(), { [internal.getName()]: [GUARD_ALIAS] })
       .withLogConsumer((stream) => {
         stream.on("data", (line: Buffer | string) => {
           guardLog.push(String(line));
@@ -188,12 +332,10 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
       })
       .start();
     stops.push(() => guard.stop());
+    assertInternalOnly((await inspectContainer(guard.getId())).networks, internal.getName());
     signal?.throwIfAborted();
-    const proxy = await startEngineProxy({
-      guard: `extension-engine-guard:${GUARD_PORT}`,
-      network,
-    });
-    stops.push(() => proxy.container.stop());
+    const proxy = await startEngineProxy({ guard: `${GUARD_ALIAS}:${GUARD_PORT}`, internal });
+    stops.push(() => proxy.stop());
     await waitForEngine(proxy.engineUrl, opts.readyTimeoutMs ?? 60_000, guardLog, signal);
 
     let postgresSocket: string | undefined;
@@ -216,6 +358,8 @@ export async function startIsolationStack(opts: IsolationStackOptions): Promise<
         ...(postgresSocket !== undefined && { postgresSocket }),
       },
       runtimeImage: runtime.ref,
+      guard,
+      proxy: proxy.container,
       ...(postgresAdminUrl !== undefined && { postgresAdminUrl }),
       stop,
     };

@@ -538,7 +538,7 @@ importers:
         specifier: ^3.1154.0
         version: 3.1154.0
       '@capybara-hq/kernel':
-        specifier: workspace:^
+        specifier: workspace:*
         version: link:../kernel
       '@capybara-hq/plugin-tools':
         specifier: workspace:^
