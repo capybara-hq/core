@@ -84,6 +84,8 @@ The overview's global constraints apply. In addition:
 
 **Repository:** core. **Review:** independent (public contract, trust boundary).
 
+`ensureService`, `create` and `resume` carry `rules` (the operation rules of phase 1).
+
 **Files:**
 - Modify: `packages/plugin-sdk/src/device-provider.ts`. Rewrite it as `@2`:
   `DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2"`.
@@ -237,6 +239,8 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
   not declare it. For a provider without `egressAllowlist` in an org whose effective device
   network is an allowlist, throw the `unavailable` reason (`provider_no_allowlist`, English
   actionable text naming the org setting).
+  Once the owner declaration exists, the owner device's workspace must equal
+  `<home>/.capybara/workspace/<deviceId>` when the home is known; refuse otherwise.
 - Modify: `packages/kernel/src/sandbox/device-services.ts`. Stop sending `loopbackPorts`, and
   drop `knownLoopbackRefusal`. Loopback grants become inert; phase 4 deletes them.
 - Modify: `packages/kernel/test/fixtures/plugins/device-fake/index.ts`,
@@ -490,8 +494,7 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
 - [ ] **Step 1: Write the failing tests** named above.
 - [ ] **Step 2: Run** `pnpm exec vitest run plugins/device-docker/test plugins/device-e2b/test`.
   Expected: FAIL.
-- [ ] **Step 3: Implement.** Then rebuild the docker image (`pnpm gen:device-image-pin` in core
-  after the image publishes).
+- [ ] **Step 3: Implement.** Then rebuild the docker image.
 - [ ] **Step 4: Run** the tests. The live e2b tests run with keys from the local env file, never
   printed. Expected: PASS.
 - [ ] **Step 5:** Commit per plugin, `feat(device-docker)!: …` and `feat(device-e2b)!: …`, with

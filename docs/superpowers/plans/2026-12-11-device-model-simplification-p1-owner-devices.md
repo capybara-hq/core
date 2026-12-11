@@ -4,7 +4,7 @@
 > `ai-native-delivery` (waves below). Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** A person's own computer works for everyday development with no setting changed. It reads
-the machine, writes in the conversation's project (or the home in free mode), and reaches the
+the machine, writes in the conversation's project (or the device workspace in free mode), and reaches the
 internet and localhost. Every widening is an ask in the conversation. Interim trust: the machine's
 first-use dialog gates running outside the sandbox. Closes core#1543 and the dialog dead-end UX item.
 
@@ -551,7 +551,8 @@ the recommended mechanism.
 - Produces:
   - `OperationRulesService.forOperation({ orgId, rootConversationId, deviceId, runId }):
     Promise<OperationRules>`. For an owner device:
-    - `writeRoots` = the project directory plus the workspace, or the reported home in free mode,
+    - `writeRoots` = the project directory plus the workspace, or the device workspace
+      `<home>/.capybara/workspace/<deviceId>` and temp in free mode,
       plus the live `conversation_device_directories` of the root conversation;
     - `privateHosts` = the live `device_private_hosts` plus this run's private-host grants;
     - `publicNetwork: "open"`;
@@ -565,7 +566,7 @@ the recommended mechanism.
 
 - [ ] **Step 1: Write the failing tests.**
   - `operation-rules.unit`:
-    - `free mode writes the home`;
+    - `free mode writes the device workspace, not the home`;
     - `project mode writes project plus workspace`;
     - `approved directories are added until expiry`;
     - `org outsideSandbox off does not change an owner device's rules`.
@@ -724,7 +725,7 @@ on the most capable model.
   `dial-in/gateway.ts` (send `{ type: "settings", keepAwake }` after the hello and on change; best
   effort, no outbox, because it carries no security meaning), `packages/plugin-sdk/src/device-protocol.ts`
   (the `settings` request body), `packages/device/src/staged-session.ts` (apply it to `KeepAwake`)
-- Test: `packages/kernel/test/devices/keep-awake.http.test.ts`, `packages/device/test/keep-awake.test.ts`
+- Test: `packages/kernel/test/devices/devices.http.test.ts` (the keep-awake cases), `packages/device/test/keep-awake.test.ts`
 
 - [ ] **Step 1: Write the failing tests.**
   - `PATCH keepAwake on an owner device is sent to the machine`.
@@ -867,7 +868,8 @@ on the most capable model.
 - [ ] Live acceptance on a real Mac and on a real Linux desktop and headless box. Upgrade local dev
   first, and prod at the end of the phase only:
   1. Log in, answer No to the host-services question, open a conversation in free mode, write a
-     file in `~/scratch`.
+     file in the device workspace; then write in `~/scratch`: the directory card appears; Allow for
+     this conversation.
   2. Add a project from the picker under the home (#1543).
   3. `next dev` in one call, `curl localhost:3000` in the next, the browser service opens it.
   4. `curl http://<LAN host>`: the card appears; Allow on this device; the next call reaches it;
