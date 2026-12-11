@@ -61,10 +61,12 @@ export const DevicePatchBody = z
   .object({
     name: DeviceName.optional(),
     network: DeviceNetworkBody.optional(),
+    /** When the machine of a device with an owner keeps itself awake (a device setting). */
+    keepAwake: z.enum(["off", "while-busy", "connected"]).optional(),
   })
   .strict()
-  .refine((b) => b.name !== undefined || b.network !== undefined, {
-    message: "Give at least one of name or network",
+  .refine((b) => b.name !== undefined || b.network !== undefined || b.keepAwake !== undefined, {
+    message: "Give at least one of name, network or keepAwake",
   });
 
 /**

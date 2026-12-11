@@ -26,6 +26,7 @@ import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { DialInAccess } from "./access.js";
+import { DeviceSettingsPush } from "./device-settings.js";
 import { storedResult, wireFrameOf } from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
 import {
@@ -612,6 +613,16 @@ class DeviceConnection {
     this.accepted = serving;
     try {
       await this.sendReady();
+      // the device's settings follow the ready (best effort: a machine that misses them gets them
+      // with its next hello)
+      void this.inOrg(() =>
+        this.gw.settings.sendCurrent(this.identity.orgId, this.deviceId, this.protocol),
+      ).catch((e: unknown) =>
+        this.gw.log.warn("could not send a device its settings", {
+          deviceId: this.deviceId,
+          error: errMsg(e),
+        }),
+      );
     } catch (e) {
       this.gw.log.warn("could not open a device connection", {
         deviceId: this.deviceId,
@@ -1185,6 +1196,7 @@ export class DialInGateway {
     @Inject(DialInAccess) access: Pick<DialInAccess, "serveStreams">,
     /** The consent reports of connected machines (mid-connection `consent` events). */
     @Inject(MachineConsents) readonly consents: Pick<MachineConsents, "record">,
+    @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);

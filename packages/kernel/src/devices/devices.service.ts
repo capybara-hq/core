@@ -14,6 +14,7 @@ import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
+import { DeviceSettingsPush } from "../dial-in/device-settings.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
@@ -21,6 +22,7 @@ import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { PluginGuides, type SetupGuideRef } from "../extensions/plugin-guides.js";
 import { avatarColumns, type PersonRef, personAvatarUrl } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
@@ -106,6 +108,11 @@ export interface DeviceView {
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   /** Its sandbox limits: the resources and network its instance is created with. */
   limits: SandboxLimits;
+  /**
+   * A device with an owner: when its machine keeps itself awake (`while-busy` until set); null
+   * for a device without an owner.
+   */
+  keepAwake: "off" | "while-busy" | "connected" | null;
   createdAt: string;
 }
 
@@ -180,6 +187,12 @@ export interface DevicePatch {
   name?: string;
   /** The device's sandbox network, within its org's and the platform's ceilings. */
   network?: { mode: "open" | "allowlist" | "none" | null; hosts?: string[] | undefined };
+  /**
+   * When the machine of a device with an owner keeps itself awake (device model simplification
+   * design, §6.1): stored and sent to the connected machine, best effort; refused on a device
+   * without an owner (`device.setting_not_allowed`).
+   */
+  keepAwake?: "off" | "while-busy" | "connected";
 }
 
 /** The machine signed in to a dial-in device, as its owner sees it. */
@@ -312,6 +325,8 @@ export class DevicesService {
     @Inject(DialInHandlers) private readonly dialIn: Pick<DialInHandlers, "onInOrg">,
     /** The providers' device-connection guides. */
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "deviceGuides">,
+    /** Sends a device's settings to its connected machine (best effort). */
+    @Inject(DeviceSettingsPush) private readonly settings: Pick<DeviceSettingsPush, "send">,
   ) {}
 
   /**
@@ -679,6 +694,8 @@ export class DevicesService {
     const before = await this.lockOwn(orgId, accountId, id);
     if (patch.network !== undefined)
       await this.networkLocked(orgId, accountId, id, patch.network, actorTokenId, opts);
+    if (patch.keepAwake !== undefined)
+      await this.keepAwakeLocked(orgId, id, patch.keepAwake);
     if (patch.name !== undefined) {
       await this.renameLocked(
         orgId,
@@ -690,6 +707,38 @@ export class DevicesService {
         opts.auditDetail,
       );
     }
+  }
+
+  /**
+   * Stores when a device with an owner keeps its machine awake and, after the commit, sends it to
+   * the connected machine (a hint without security meaning: no outbox and no audit; the next hello
+   * sends it again). Refused on a device without an owner.
+   */
+  @Transactional({ propagation: "mandatory" })
+  private async keepAwakeLocked(
+    orgId: string,
+    id: string,
+    keepAwake: "off" | "while-busy" | "connected",
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom("devices")
+      .select(["provider", "keep_awake"])
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    if (!deviceHasOwner(this.providers.forDevice(row.provider)))
+      throw new ApiError(
+        "device.setting_not_allowed",
+        "Keep awake is a setting of a device with an owner (a computer connected with capybara-device); this device has none",
+      );
+    if (row.keep_awake === keepAwake) return;
+    await this.db
+      .updateTable("devices")
+      .set({ keep_awake: keepAwake, updated_at: new Date() })
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .execute();
+    afterCommit(() => this.settings.send(id, keepAwake).then(() => {}));
   }
 
   /**
@@ -1387,6 +1436,7 @@ export class DevicesService {
         "e.provider",
         "e.network_mode",
         "e.network_hosts",
+        "e.keep_awake",
         "e.created_at",
         "m.id as machine_id",
         "m.name as machine_name",
@@ -1488,6 +1538,9 @@ export class DevicesService {
             }
           : null,
         limits: limitsView(device?.limits as DeviceLimits),
+        keepAwake: deviceHasOwner(this.providers.forDevice(provider))
+          ? (r.keep_awake ?? "while-busy")
+          : null,
         createdAt: r.created_at.toISOString(),
       };
     });

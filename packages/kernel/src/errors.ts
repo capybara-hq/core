@@ -682,6 +682,7 @@ export const ERROR_CODES = {
    * list, or a widening through an API token or the Platform tool (narrow only).
    */
   "device.network_not_allowed": 400,
+  "device.setting_not_allowed": 400,
   /** Running outside the sandbox where the device, its org, the platform or its provider forbids it. */
   "device.outside_sandbox_not_allowed": 409,
   /** The device offers no projects (project root §4.1): its provider has no `list` / `scan`. */

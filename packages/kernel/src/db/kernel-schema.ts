@@ -1421,6 +1421,12 @@ export interface DevicesTable {
   report: ColumnType<unknown, string | null | undefined, string | null>;
   /** 0176: when {@link report} was stored. */
   report_at: TsNullable;
+  /** 0258: when the machine of a device with an owner keeps itself awake; null: its default. */
+  keep_awake: ColumnType<
+    "off" | "while-busy" | "connected" | null,
+    "off" | "while-busy" | "connected" | null | undefined,
+    "off" | "while-busy" | "connected" | null
+  >;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
