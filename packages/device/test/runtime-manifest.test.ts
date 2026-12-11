@@ -245,6 +245,7 @@ describe("installed closure", () => {
       "inline/native-files.py",
       "inline/output-spool-helper.py",
       "inline/overlay-lister.py",
+      "inline/overlay-remover.py",
     ]);
   });
 });

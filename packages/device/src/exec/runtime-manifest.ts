@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import type { HelperLauncher } from "./helper-launcher.js";
-import { OVERLAY_LISTER } from "./linux-overlay.js";
+import { OVERLAY_LISTER, OVERLAY_REMOVER } from "./linux-overlay.js";
 import { WORKER } from "./operation-worker.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
 import {
@@ -200,6 +200,7 @@ export function installedLayout(): ManifestLayout {
       "inline/native-files.py": native.source,
       "inline/output-spool-helper.py": OUTPUT_SPOOL_HELPER,
       "inline/overlay-lister.py": OVERLAY_LISTER,
+      "inline/overlay-remover.py": OVERLAY_REMOVER,
       "inline/mac-worker.mjs": WORKER,
     },
     // the worker bootstrap loads the resolved @anthropic-ai/sandbox-runtime entry

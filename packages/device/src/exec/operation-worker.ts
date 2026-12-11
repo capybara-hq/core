@@ -808,7 +808,7 @@ export async function startMacOperationWorker(
       // a command that failed or was stopped on the way: what it wrote is still merged
       if (overlay) {
         if (execStarted) await overlay.finish();
-        overlay.dispose();
+        await overlay.dispose();
       }
       // the sandbox keeps git from removing `.git/sequencer`: once the command is gone, the
       // trusted process removes it where empty
