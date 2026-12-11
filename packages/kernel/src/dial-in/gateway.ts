@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
+  DEVICE_CLOSE_PROVIDER_OFF,
   DeviceOfflineError,
   type DeviceStream,
   DIAL_IN_PROTOCOL_RE,
@@ -18,6 +19,7 @@ import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "@capybara-hq/plugin-s
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
@@ -44,7 +46,7 @@ import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from
 import { LIST_TTL_MARGIN_MS } from "./relay.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
-/** WebSocket close codes the gateway uses (the program reads 4002 and 4003). */
+/** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
   shutdown: 1001,
@@ -58,6 +60,12 @@ export const DEVICE_CLOSE = {
   replaced: 4002,
   /** The machine's credential was revoked: the program exits. */
   revoked: 4003,
+  /**
+   * The device's provider is switched off for its org or the deployment: terminal, the program
+   * stops its host services (their stops are owed) and may connect again later
+   * (`DEVICE_CLOSE_PROVIDER_OFF`).
+   */
+  providerOff: DEVICE_CLOSE_PROVIDER_OFF,
   /**
    * No valid `hello` first, a frame that is no valid envelope or does not fit the negotiated
    * capacity, or the provider refused the hello (the reason carries its code).
@@ -344,6 +352,11 @@ class DeviceConnection {
     return this.identity.deviceId;
   }
 
+  /** The provider whose `onHello` accepted this connection (undefined before, or after close). */
+  get servedBy(): string | undefined {
+    return this.accepted?.plugin;
+  }
+
   /**
    * Runs `fn` in the device's org (RLS spec §5.3: per-event work of a long connection enters the
    * org its credential resolved). Socket listeners run in the emitter's async context, not the
@@ -578,6 +591,10 @@ class DeviceConnection {
       await this.close(DEVICE_CLOSE.internal, "internal error");
       return;
     }
+    if ("unavailable" in serving && serving.unavailable === "off") {
+      await this.closeProviderOff();
+      return;
+    }
     if ("unavailable" in serving || serving.protocol !== this.protocol) {
       await this.close(DEVICE_CLOSE.protocol, "the device's provider is unavailable");
       return;
@@ -676,8 +693,13 @@ class DeviceConnection {
     }
     if (this.state === "closed" || this.accepted === undefined) return;
     try {
-      // read again: a provider switched off (or replaced) since the hello gets no more frames
+      // read again: a provider switched off (or replaced) since the hello gets no more frames; one
+      // switched off closes the machine (a backstop for a lost switch-off notice)
       const serving = await this.gw.handlers.forDevice(this.deviceId);
+      if ("unavailable" in serving && serving.unavailable === "off") {
+        await this.closeProviderOff();
+        return;
+      }
       if ("unavailable" in serving || serving.plugin !== this.accepted.plugin) return;
       await serving.handler.onFrame?.(this.deviceId, body, this.info());
     } catch (e) {
@@ -950,7 +972,8 @@ class DeviceConnection {
 
   /**
    * The credential still stands (membership, org and device are read live); a deleted device
-   * closes as deleted, like its revocation does.
+   * closes as deleted, like its revocation does. Then the device's provider is still on
+   * ({@link checkProvider}): the backstop that bounds a lost switch-off notice to one period.
    */
   private async reauthenticate(): Promise<void> {
     try {
@@ -962,13 +985,45 @@ class DeviceConnection {
           DEVICE_CLOSE.revoked,
           deleted ? "the device was deleted" : "the machine was disconnected",
         );
+        return;
       }
+      await this.checkProvider();
     } catch (e) {
       this.gw.log.warn("could not re-check a device credential", {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
     }
+  }
+
+  /**
+   * Reads the device's provider again and closes the machine with
+   * {@link DEVICE_CLOSE.providerOff} when it is switched off ({@link closeProviderOff}). Called by
+   * the switch-off notice ({@link DialInGateway.providerOff}) and the periodic check; a read that
+   * fails keeps the connection (the next check reads again).
+   */
+  checkProvider(): Promise<void> {
+    return this.inOrg(async () => {
+      if (this.state !== "holding") return;
+      const serving = await this.gw.handlers.forDevice(this.deviceId);
+      if ("unavailable" in serving && serving.unavailable === "off") await this.closeProviderOff();
+    });
+  }
+
+  /**
+   * The device's provider is switched off: owes the stop of the host services on the device not
+   * owed yet (`DialInMachines.oweProviderOffStops`; a failure is logged, the switch-off's own
+   * transaction owed them on every extension path), then closes with
+   * {@link DEVICE_CLOSE.providerOff}, on which the program stops every host service it runs.
+   */
+  private async closeProviderOff(): Promise<void> {
+    if (this.state === "closed") return;
+    await this.gw.oweProviderOffStops(this.identity);
+    this.gw.log.info("device provider switched off; closing its machine", {
+      deviceId: this.deviceId,
+      machineId: this.identity.machineId,
+    });
+    await this.close(DEVICE_CLOSE.providerOff, "the device's provider is switched off");
   }
 
   private traffic(): void {
@@ -1120,7 +1175,7 @@ export class DialInGateway {
     @Inject(DialInMachines)
     readonly machines: Pick<
       DialInMachines,
-      "authenticate" | "isDeviceDeleted" | "recordConnect" | "touch"
+      "authenticate" | "isDeviceDeleted" | "recordConnect" | "touch" | "oweProviderOffStops"
     >,
     @Inject(DialInHandlers) readonly handlers: Pick<DialInHandlers, "forDevice">,
     @Inject(LockService) readonly locks: Pick<LockService, "hold">,
@@ -1254,6 +1309,13 @@ export class DialInGateway {
         socket.close(DEVICE_CLOSE.revoked, "Reconnect with a current credential");
         return;
       }
+      if ("unavailable" in admission && admission.unavailable === "off") {
+        // terminal for the program: it stops its host services (owed here too, as a backstop)
+        await this.oweProviderOffStops(admission.identity);
+        if (socket.readyState === socket.OPEN)
+          socket.close(DEVICE_CLOSE.providerOff, "the device's provider is switched off");
+        return;
+      }
       if (
         !("serving" in admission) ||
         admission.serving.protocol !== protocol ||
@@ -1289,6 +1351,46 @@ export class DialInGateway {
     let n = 0;
     for (const c of this.connections) if (c.state === "holding") n++;
     return n;
+  }
+
+  /**
+   * The switch-off notice (`device.provider-off`, published by the `device-provider-off` job the
+   * switch-off's transaction owed): every connection this replica holds of a device of
+   * `provider` (in `orgId`, every org when null) reads its provider again and closes with
+   * {@link DEVICE_CLOSE.providerOff} when it is off (a notice that raced a switch-on closes
+   * nothing).
+   */
+  async providerOff(notice: DeviceProviderOffNotice): Promise<void> {
+    // a connection whose hello the provider is still answering is checked too
+    const targets = [...this.connections].filter(
+      (c) =>
+        (c.servedBy === notice.provider || c.servedBy === undefined) &&
+        (notice.orgId === null || c.identity.orgId === notice.orgId),
+    );
+    await Promise.all(
+      targets.map((c) =>
+        c.checkProvider().catch((e: unknown) =>
+          this.log.warn("could not check a device's provider", {
+            deviceId: c.deviceId,
+            error: errMsg(e),
+          }),
+        ),
+      ),
+    );
+  }
+
+  /** @internal owes a device's host service stops (logged on failure, never thrown). */
+  async oweProviderOffStops(identity: MachineIdentity): Promise<void> {
+    try {
+      await withOrgScope(identity.orgId, () =>
+        this.machines.oweProviderOffStops(identity.orgId, identity.deviceId),
+      );
+    } catch (e) {
+      this.log.warn("could not owe a device's host service stops", {
+        deviceId: identity.deviceId,
+        error: errMsg(e),
+      });
+    }
   }
 
   /** @internal a connection that ended. */

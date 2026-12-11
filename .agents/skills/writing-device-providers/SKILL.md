@@ -51,12 +51,14 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
   on the consent); before a conversation exists a page action or query passes the kernel-issued
   person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
-  (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
+  (`device_host_services`, intent first); switching the plugin or the device's provider off, the
+  gate closing (a reach
   cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
   and their account's disabling owe its stop in the same transaction until the machine confirms
   it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
   deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
-  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM / SIGINT)
+  service on each terminal end (4003, 4004, 401, replaced, a new login, stop, drain, SIGTERM /
+  SIGINT)
   and keeps them only across a network loss; host services never get the conversation-deleted
   notice.
   [browser use spec](../../../docs/superpowers/specs/2026-11-23-browser-use-design.md),
@@ -426,13 +428,33 @@ treats a dial-in device like any other (its provider, report and permission supp
   `token` hands over the machine credential (`cap_dev_…`, only its sha256 in `device_machines`, one
   active machine per device). `DialInMachines.authenticate` accepts a credential while its machine,
   device, org and membership stand; whether the device's provider takes it now is the connection's
-  next check (`DialInHandlers.forDevice`: 403 `device.provider_unavailable`, then 426
-  `device.program_outdated` for another protocol).
+  next check (`DialInHandlers.forDevice`: a provider switched off in the org or on the deployment
+  is upgraded and closed at once with 4004, see below; not loaded or not a dial-in provider is 403
+  `device.provider_unavailable`; then 426 `device.program_outdated` for another protocol).
 - **Connection.** The gateway role holds the WebSocket at `/device/connect`, claims the device's
   lease after the hello envelope (program facts and frame capacity; the body is the provider's),
   records the program facts (`recordConnect`), asks the provider's `onHello`, then sends `ready`
   (connection id and effective `maxFrameBytes`). Events go to `onFrame`, the close reason to
-  `onClose`.
+  `onClose`. Close codes (`DEVICE_CLOSE`): 1001 shutdown, 1009 frame too big, 1011 internal, 4001
+  lease lost (reconnect), 4002 replaced and 4003 revoked or deleted (the program exits), 4004
+  provider switched off (`DEVICE_CLOSE_PROVIDER_OFF`), 4400 protocol, 4409 claim timeout.
+- **Provider switched off.** Every extension switch-off path owes, in its own transaction, the
+  stops of the host services on the devices the switched-off extension serves as their provider
+  (`oweHostServicesStopOfProvider`, called from `oweHostServicesStop`: an org switch-off or
+  `disableIn` on uninstall, rollback and a scope sync's removal, a deployment disable or an
+  install left disabled; and `ExtensionRevisionGrants` when the provider's grant stops being live
+  or its named scope drops an org) and, when it serves a live device there, the
+  `device-provider-off` job, whose body publishes `device.provider-off` (`{ provider, orgId }`).
+  Every gateway replica closes the machines it holds of that provider's devices with 4004 after
+  reading the provider again (`DialInGateway.providerOff`). A lost notice is bounded by the
+  connection's own checks: an event, the periodic credential check (every minute) and a connect
+  find the provider off (`DialInHandlers.forDevice` → `off`, including a provider disabled on
+  the deployment and unloaded), owe the device's not yet owed stops
+  (`DialInMachines.oweProviderOffStops`, the backstop for a change that owed nothing, such as a
+  scope change before its sync) and close with 4004. 4004 is terminal for the program: it stops
+  every host service and may connect again; while the provider is off each connect is closed
+  4004 again and the owed stops stay owed (the delivery finds the device unavailable, no retry
+  loop); once it is on again, the connect's `recordConnect` owes their delivery.
 - **Relay.** `ctx.dialIn.request(deviceId, body, { timeoutMs, signal })` queues an opaque body on
   `capk:device-req:<deviceId>`; the holder sends it and stores the response under
   `capk:device-res:<requestId>`. No holder: `DeviceOfflineError` at once; a request refused before

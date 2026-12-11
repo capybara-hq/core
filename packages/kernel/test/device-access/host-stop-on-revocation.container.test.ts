@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
+  DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
   deviceServiceFilesDigest,
@@ -313,6 +314,28 @@ describe("host service stops across replicas", () => {
     } finally {
       await withOrgScope(orgId, () => configs.put(orgId, EXT, { enabled: true }, ownerId));
     }
+  });
+
+  it("switching the device provider off on replica A closes the machine on replica B with 4004", async () => {
+    const m = await placed();
+    const configs = a.app.get(OrgExtensionConfigs);
+    await withOrgScope(orgId, () =>
+      configs.put(orgId, "fake-dial-in", { enabled: false }, ownerId),
+    );
+    try {
+      // owed in A's transaction; B (the only gateway) closes its socket on the notice
+      expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+      expect(await placements(m.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+    } finally {
+      await withOrgScope(orgId, () =>
+        configs.put(orgId, "fake-dial-in", { enabled: true }, ownerId),
+      );
+    }
+    // on again: the machine's next connect to B gets the owed stop
+    const again = await connectToB(m);
+    await stopDelivered({ deviceId: m.deviceId, machine: again });
   });
 
   it("a consent report through replica B refuses the next start on replica A and stops the running one", async () => {

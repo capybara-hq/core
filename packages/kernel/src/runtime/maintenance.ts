@@ -31,6 +31,8 @@ import {
 } from "../device-access/conversation-notices.js";
 import { ExtensionDeviceAccessModule } from "../device-access/device-access.module.js";
 import {
+  DEVICE_PROVIDER_OFF_JOB,
+  type DeviceProviderOffJobData,
   HOST_SERVICES_STOP_JOB,
   type HostServicesStopJobData,
 } from "../device-access/host-service-stop.js";
@@ -136,7 +138,7 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * {@link BlobObjects}, `file-library-hash`, `file-library-hash-org` → {@link FileLibraryHashJob},
  * `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
- * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}, `device-host-services-stop` →
+ * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}, `device-host-services-stop` and `device-provider-off` →
  * {@link HostServiceAccess}, `git-fetch-audit` → {@link GitRunEnd}, `client-kill` → {@link ClientKillJob}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
  * maintenance handlers did when those jobs were schedulers on this queue: an operator's or a
@@ -186,7 +188,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
     @Inject(HostServiceAccess)
-    private readonly hostServices: Pick<HostServiceAccess, "deliverOwedStops">,
+    private readonly hostServices: Pick<
+      HostServiceAccess,
+      "deliverOwedStops" | "announceProviderOff"
+    >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
@@ -417,6 +422,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       // spec, call 5)
       case HOST_SERVICES_STOP_JOB:
         await this.hostServices.deliverOwedStops(job.data as HostServicesStopJobData);
+        return;
+      // a device provider switched off: every gateway closes its machines (4004)
+      case DEVICE_PROVIDER_OFF_JOB:
+        await this.hostServices.announceProviderOff(job.data as DeviceProviderOffJobData);
         return;
       // a large idle conversation's compaction before its prompt cache expires (idle compaction §4.3)
       case IDLE_COMPACTION_JOB: {

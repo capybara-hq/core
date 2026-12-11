@@ -3,7 +3,10 @@ import { DEVICE_HOST_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
-import { oweHostServicesStopOfExtension } from "../device-access/host-service-stop.js";
+import {
+  oweHostServicesStopOfExtension,
+  oweHostServicesStopOfProvider,
+} from "../device-access/host-service-stop.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -1200,8 +1203,9 @@ export class ExtensionRevisionGrants {
    * Owes the stop of the host services `before` covered and `after` does not, in every org (only
    * when the plugin may be running `after`'s revision, {@link mayRun}), and,
    * when `after` narrowed its approval scope to named orgs, of those it still covers in the orgs
-   * that left it (each org that runs one of the plugin's host services); in the caller's
-   * transaction. Called with the plugin's grant row locked, so concurrent changes of one grant
+   * that left it (each org that runs one of the plugin's host services), and, for a device
+   * provider, what its devices owe where it no longer serves them ({@link oweLostProvider}); in
+   * the caller's transaction. Called with the plugin's grant row locked, so concurrent changes of one grant
    * owe in order.
    */
   private async oweLostHostServices(
@@ -1214,7 +1218,13 @@ export class ExtensionRevisionGrants {
   ): Promise<void> {
     const plugin = after.revision.plugin;
     const had = grantHostServices(before);
-    if (had.length === 0 || !(await this.mayRun(after.revision))) return;
+    const lostLive = isLive(before.state) && !isLive(after.state);
+    const narrowed =
+      isLive(before.state) && isLive(after.state) && after.approvalScope.mode === "named";
+    if ((had.length === 0 && !lostLive && !narrowed) || !(await this.mayRun(after.revision)))
+      return;
+    await this.oweLostProvider(before, after, lostLive, reason);
+    if (had.length === 0) return;
     const kept = new Set(grantHostServices(after));
     const lost = had.filter((service) => !kept.has(service));
     if (lost.length > 0)
@@ -1235,6 +1245,41 @@ export class ExtensionRevisionGrants {
         await oweHostServicesStopOfExtension(this.db, this.outbox, org_id, plugin, reason, [
           ...kept,
         ]);
+  }
+
+  /**
+   * When the plugin is a device provider (it serves devices): a grant that stops being live
+   * (`lostLive`) serves its devices in no org, and a live grant whose approval scope narrowed to
+   * named orgs serves none in the orgs that left it; owes their host services' stops and their
+   * machines' close there ({@link oweHostServicesStopOfProvider}; nothing for a plugin that serves
+   * no device). In the caller's transaction.
+   */
+  private async oweLostProvider(
+    before: Pick<RevisionGrant, "approvalScope">,
+    after: RevisionGrant,
+    lostLive: boolean,
+    reason: string,
+  ): Promise<void> {
+    const plugin = after.revision.plugin;
+    if (lostLive) {
+      await oweHostServicesStopOfProvider(this.db, this.outbox, null, plugin, reason);
+      return;
+    }
+    if (after.approvalScope.mode !== "named") return;
+    // org-filter: deployment-wide: the orgs with devices of the plugin, to stop their host
+    // services and close their machines in the orgs a narrowed approval scope no longer names
+    const served = await asPlatform("find the orgs a device provider serves", () =>
+      this.db
+        .selectFrom("devices")
+        .select("org_id")
+        .distinct()
+        .where("provider", "=", plugin)
+        .where("deleted_at", "is", null)
+        .execute(),
+    );
+    for (const { org_id } of served)
+      if (!inScope(after.approvalScope, org_id) && inScope(before.approvalScope, org_id))
+        await oweHostServicesStopOfProvider(this.db, this.outbox, org_id, plugin, reason);
   }
 
   private async requireLive(revision: RevisionIdentity): Promise<GrantRow> {

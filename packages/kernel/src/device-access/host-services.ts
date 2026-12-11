@@ -10,6 +10,7 @@ import {
   type DeviceToolScope,
   deviceServiceFilesDigest,
   deviceServiceId,
+  type ExtensionContext,
   isDeviceOfflineError,
   type Logger,
   type PersonalDeviceView,
@@ -30,7 +31,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
@@ -44,6 +45,9 @@ import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scop
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { HostServiceGate } from "./host-gate.js";
 import {
+  DEVICE_PROVIDER_OFF_TOPIC,
+  type DeviceProviderOffJobData,
+  type DeviceProviderOffNotice,
   type HostServicesStopJobData,
   latestMark,
   owedMarkMicros,
@@ -251,7 +255,8 @@ function resolveAt(at: HostAt): Resolved {
  * no command review: the on-machine consent to the exact files is the check, and each new process
  * is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is state
  * (`device_host_services`): the row is written before the machine is asked to start it and
- * deleted on a confirmed stop; a switch-off of the extension, its revision grant no longer
+ * deleted on a confirmed stop; a switch-off of the extension or of the device's provider (whose
+ * machines are then closed with 4004, `DEVICE_CLOSE_PROVIDER_OFF`), its revision grant no longer
  * covering the service (`ExtensionRevisionGrants`), the machine's consent withdrawing it
  * (`MachineConsents`), the device's deletion, its person's removal from the org or their
  * account's disabling marks its rows owed in the same transaction, and {@link deliverOwedStops}
@@ -278,6 +283,8 @@ export class HostServiceAccess {
     /** The delivery of a stop owed again after a start ({@link oweIfOff}). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    /** The notice of a device provider switched off ({@link announceProviderOff}). */
+    @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
   ) {}
 
   private get db() {
@@ -471,6 +478,18 @@ export class HostServiceAccess {
       this.log.warn("a device's stored consent cannot be read", { orgId, deviceId, err });
       return null;
     }
+  }
+
+  /**
+   * The `device-provider-off` job body (owed by the switch-off's transaction,
+   * `oweHostServicesStopOfProvider`): tells every gateway replica, over the bus, that `provider`
+   * was switched off in the org (every org without one); each closes the machines it holds of
+   * that provider's devices where the provider is off (`DialInGateway.providerOff`). A publish
+   * failure fails the job, so the queue retries it.
+   */
+  async announceProviderOff(data: DeviceProviderOffJobData): Promise<void> {
+    const notice: DeviceProviderOffNotice = { provider: data.provider, orgId: data.orgId ?? null };
+    await this.bus.publish(DEVICE_PROVIDER_OFF_TOPIC, notice);
   }
 
   /**
