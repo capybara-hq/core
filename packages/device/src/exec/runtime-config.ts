@@ -168,6 +168,32 @@ export function mandatoryDenyPatterns(root: string): string[] {
   return [...new Set([...forms((name) => name), ...forms(anyCase)])];
 }
 
+/** Whether a deny pattern below `root` is a glob there (the root itself is a name on disk). */
+const globBelow = (root: string, pattern: string) => /[*?[\]]/.test(pattern.slice(root.length));
+
+/**
+ * {@link mandatoryDenyPatterns} for every root of `writable` as Seatbelt gets them (macOS): the
+ * glob forms once, unanchored (`mandatoryDenyPatterns("")`: a `**` from `/`, matching in every
+ * root alike), and per root only the literal forms as written, which pin the root's own protected
+ * names and its ancestors against moves exactly as before. Inside a root the unanchored globs deny
+ * exactly what the root-anchored copies denied; outside the write roots nothing is writable
+ * anyway, so they only widen a deny. The profile no longer grows by about 540 regexes per write
+ * root: Seatbelt compiles the profile on every command, and with four write roots that
+ * compilation was most of a sandboxed command's time.
+ */
+export function seatbeltMandatoryDenyPatterns(writable: readonly string[]): string[] {
+  return [
+    ...new Set([
+      ...writable.flatMap((root) =>
+        mandatoryDenyPatterns(root).filter(
+          (p) => !globBelow(root, p) && p.slice(root.length + 1).includes("/"),
+        ),
+      ),
+      ...mandatoryDenyPatterns(""),
+    ]),
+  ];
+}
+
 /**
  * Paths sandbox-runtime makes writable without being asked (its shared temporary directory and two
  * home convenience directories): shared by every connection, so denied.
@@ -395,13 +421,18 @@ export function writeRuleParts(
   writable: readonly string[],
   f: FixedRules,
   anyCase = true,
+  seatbelt = false,
 ): { denyWrite: string[]; writeRegexRules: SeatbeltWriteRule[] } {
   const separate = writable.flatMap(separateGitdirs);
   return {
     denyWrite: [
       ...f.protectedWrite,
       ...runtimeDefaultWritePaths(f.home),
-      ...writable.flatMap(mandatoryDenyPatterns),
+      // Seatbelt: the protected-name globs once for every root (the same denies, a far smaller
+      // profile); the overlay vetting keeps them per root
+      ...(seatbelt
+        ? seatbeltMandatoryDenyPatterns(writable)
+        : writable.flatMap((root) => mandatoryDenyPatterns(root))),
       ...separate.flatMap((g) => GITDIR_TRUSTED.map((name) => join(g, name))),
     ],
     writeRegexRules: [
@@ -472,6 +503,7 @@ export function runtimeConfig(
   rules: OperationRules,
   f: FixedRules,
   place: RuntimePlace,
+  platform: NodeJS.Platform = process.platform,
 ): SandboxRuntimeConfig {
   const { roots } = effectiveWriteRoots(rules, f);
   const writable = [
@@ -484,7 +516,7 @@ export function runtimeConfig(
     filesystem: {
       denyRead: [...f.denyRead],
       allowWrite: writable,
-      ...writeRuleParts(writable, f),
+      ...writeRuleParts(writable, f, true, platform === "darwin"),
     },
     network: {
       allowedDomains: rules.publicNetwork === "open" ? [] : [...rules.publicNetwork.allowlist],

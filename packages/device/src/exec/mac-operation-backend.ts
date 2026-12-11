@@ -130,6 +130,12 @@ export type MacOperationBackend = Required<
   };
 };
 
+/** Ends the operation worker's spare process, if one was started (loaded only when present). */
+async function discardSpare(): Promise<void> {
+  const { discardSpareWorker } = await import("./operation-worker.js");
+  discardSpareWorker();
+}
+
 const PENDING = "Sandboxed execution on this machine is not proven yet; retry after the self-check";
 const MAX_TRANSFER_BYTES = 16 * 1024 * 1024;
 
@@ -467,6 +473,8 @@ export async function createMacOperationBackend(
       settleOrphans: () => supervisor.settleOrphans(),
       dispose: () => {
         supervisor.close();
+        // a spare worker of this generation's runtime serves no later backend
+        if (dependencies.startWorker) void discardSpare();
         disposed = true;
         stopWatch?.();
         stopWatch = undefined;

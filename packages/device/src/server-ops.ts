@@ -11,6 +11,7 @@ import type {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { RunningOperations } from "./activity.js";
 import type { CommandLog, CommandLogEntry } from "./command-log.js";
+import { execTimingsOf } from "./exec/exec-timing.js";
 import type { InstanceBinder } from "./exec/instance-binding.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 
@@ -75,7 +76,7 @@ function operationEntry(
     rules?: OperationRules;
   },
   exitCode: number | null,
-  outcome: WriteOutcome & { failure?: string } = {},
+  outcome: WriteOutcome & { failure?: string; timings?: CommandLogEntry["timings"] } = {},
 ): Omit<CommandLogEntry, "time"> {
   const outside = scope.rules?.outsideSandbox === true;
   const dropped = outcome.dropped ?? [];
@@ -103,6 +104,7 @@ function operationEntry(
     detail: parts.join("; "),
     ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
     ...(conflicts.length > 0 && { conflicts: conflicts.map((p) => clean(p, 4096)) }),
+    ...(outcome.timings && { timings: outcome.timings }),
   };
 }
 
@@ -185,6 +187,7 @@ export async function serveOperationV3(
         // listed as running from here until its worker is gone (an exec: its answer; a background
         // task: the backend reports its end, completion or kill); never the command
         const running = owner?.running;
+        const received = performance.now();
         running?.begin(
           {
             tag: clean(scope.tag, 200),
@@ -216,6 +219,11 @@ export async function serveOperationV3(
         if (parsed.op === "exec") running?.endOperation(scope.operationId);
         else if (running) await keepIfStillRunning(running, backend, handle, result, scope, signal);
         const exec = parsed.op === "exec" ? (result as ExecResult) : undefined;
+        // where the command's time went (debug; the log only, never the response)
+        const timings = exec && {
+          ...execTimingsOf(exec),
+          receive: Math.round(performance.now() - received),
+        };
         note(
           owner?.log,
           operationEntry(parsed.op, scope, exec?.exitCode ?? null, {
@@ -224,6 +232,7 @@ export async function serveOperationV3(
             ...(exec?.conflicts && { conflicts: exec.conflicts }),
             ...(exec?.conflictCount !== undefined && { conflictCount: exec.conflictCount }),
             ...(exec?.mergeError !== undefined && { mergeError: exec.mergeError }),
+            ...(timings && { timings }),
           }),
         );
       } else {

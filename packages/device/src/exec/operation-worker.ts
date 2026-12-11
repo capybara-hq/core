@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
+import { attachExecTimings, phaseClock } from "./exec-timing.js";
 import { CommandOverlay, type OverlayReport, type OverlaySeams } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
@@ -215,7 +216,9 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
  * each process stopped before its children are read, so a pid is never reused under it), then
  * kills that tree and the owned groups. Once the launched process has exited and its group is
  * gone, `settle` closes the stdio pipes after a short bounded grace, so a process that escaped
- * (one reparented to launchd before the walk) cannot hold the call or the worker open.
+ * (one reparented to launchd before the walk) cannot hold the call or the worker open. Pipes
+ * already closed need no grace: the worker's `stop` after a finished command ends at once (the
+ * grace used to hold every command's answer for about 300 ms).
  * Darwin answers a group signal with EPERM (not ESRCH) while the group holds only dead members
  * (zombies not yet reaped, or processes exiting), so `signalGroup` counts EPERM as gone when a
  * process snapshot shows no live member of the group; EPERM with a live member still fails.
@@ -231,7 +234,7 @@ export const WORKER = `import {pathToFileURL} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import * as net from 'node:net';
-let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer;
+let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
 const record=(list,host)=>{const s=report[list];if(s&&s.size<20)s.add(host);};
 let credit,sequence=0,outputFailed=false,outputDone=Promise.resolve();
@@ -270,7 +273,7 @@ function deadGroup(pgid){
 function signalGroup(pgid,signal){try{process.kill(-pgid,signal);return true;}catch(error){if(error.code==='ESRCH'||(error.code==='EPERM'&&deadGroup(pgid)))return false;throw error;}}
 function signalOwned(signal='SIGKILL'){if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
 function settle(){
- if(!child||settling||!exited||!(killed||timedOut||closing))return;settling=true;
+ if(!child||closed||settling||!exited||!(killed||timedOut||closing))return;settling=true;
  const started=Date.now();let goneAt=0;
  const tick=()=>{
   let gone=false;try{gone=!signalGroup(child.pid,0);}catch{}
@@ -289,14 +292,19 @@ async function stop(){
  try{signalOwned();}catch(error){closing=false;send({event:'error',message:'Owned cancellation remains pending: '+error.code});return;}
  settle();await childClosed;owned.clear();await manager?.reset();process.disconnect?.();
 }
+async function load(message){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',upper:'/u',work:'/w'}]});if(overlays.data?.linuxOverlays?.[0]?.upper!=='/u')throw Error('The sandbox runtime lacks the Linux overlay patch');}loaded=message.runtime;}
 process.on('disconnect',stop);process.on('SIGTERM',stop);
 process.on('message',async message=>{try{
  if(message.type==='output-ack'){
   if(credit && credit.seq===message.seq){const pending=credit;credit=undefined;if(message.ok)pending.resolve();else{outputFailed=true;pending.reject(Error('Managed sink failed'));child?.stdout.resume();}}
+ }else if(message.type==='load'){
+  if(initialized||loaded!==undefined)throw Error('Worker preload is immutable');await load(message);send({event:'loaded'});
  }else if(message.type==='init'){
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
-  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',upper:'/u',work:'/w'}]});if(overlays.data?.linuxOverlays?.[0]?.upper!=='/u')throw Error('The sandbox runtime lacks the Linux overlay patch');}message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);}
-  send({event:'ready',proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
+  const t={};let at=performance.now();
+  if(full&&loaded)throw Error('An outside-sandbox call never enters a runtime worker');
+  if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
+  send({event:'ready',t,proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;
   const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
@@ -305,7 +313,7 @@ process.on('message',async message=>{try{
   child=spawn('/bin/bash',['-c',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe']});
   const identity={pid:child.pid,token:randomUUID(),launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
   owned.set(identity.pid,identity.token);
-  childClosed=new Promise(resolve=>child.once('close',async code=>{clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
   child.once('error',error=>send({event:'error',message:String(error)}));
   child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
@@ -434,6 +442,138 @@ export async function stopWorker(
   if (!exited()) worker.kill("SIGKILL");
   await ended;
 }
+/**
+ * A spare operation worker: a fresh worker process that has imported the sealed sandbox runtime
+ * (and checked its patches) and nothing else. It holds no configuration, no proxy, no command and
+ * no rules; the next sandboxed command of the same runtime takes it and initializes the sandbox
+ * with its own rules, exactly as a worker forked for it would. One worker still serves one command
+ * and then ends, so nothing of a command (its rules, network grants, proxy or processes) carries
+ * over to the next: only the process start and the runtime's import move off the command's path.
+ */
+interface SpareWorker {
+  key: string;
+  child: ChildProcess;
+  loaded: Promise<boolean>;
+  timer: NodeJS.Timeout;
+}
+
+/** How long an unused spare worker waits for a command before it ends. */
+export const SPARE_WORKER_IDLE_MS = 120_000;
+/** How long a command waits for a spare worker still importing the runtime. */
+const SPARE_LOAD_WAIT_MS = 10_000;
+
+let spare: SpareWorker | undefined;
+/** A spare worker being started: a command arriving meanwhile waits for it rather than racing it. */
+let warming: Promise<void> | undefined;
+
+const workerEnv = () => ({
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  TMPDIR: process.env.TMPDIR,
+});
+
+function forkWorker(source: string, cwd: string | undefined): ChildProcess {
+  return fork(source, [], {
+    ...(cwd ? { cwd } : {}),
+    execArgv: [],
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: workerEnv(),
+  });
+}
+
+/** Ends the spare worker, if any (a superseded backend, a test's clean-up). */
+export function discardSpareWorker(): void {
+  const s = spare;
+  spare = undefined;
+  if (!s) return;
+  clearTimeout(s.timer);
+  if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+}
+
+/**
+ * The spare worker for `key` once it has loaded the runtime, or undefined (none, another key, or
+ * one that failed or ended): a spare is taken once, whatever the answer.
+ */
+async function takeSpareWorker(key: string): Promise<ChildProcess | undefined> {
+  if (warming) await warming;
+  const s = spare;
+  if (!s) return undefined;
+  spare = undefined;
+  clearTimeout(s.timer);
+  // a spare still loading is waited for briefly; one that never answers is not waited on again
+  const ok =
+    s.key === key &&
+    (await Promise.race([
+      s.loaded,
+      new Promise<boolean>((r) => setTimeout(() => r(false), SPARE_LOAD_WAIT_MS).unref()),
+    ]));
+  if (ok && s.child.connected && s.child.exitCode === null && s.child.signalCode === null)
+    return s.child;
+  if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+  return undefined;
+}
+
+/**
+ * Starts a spare worker for the sealed runtime `runtimeHash` (best effort, never throws): the
+ * runtime is acquired (so a runtime that changed since its verification is refused here too) and
+ * released once the worker imported it, as a command's own worker does.
+ */
+function warmSpareWorker(
+  runtimeHash: string | undefined,
+  stateDir: string,
+  cwd: string | undefined,
+): void {
+  if (spare || warming) return;
+  warming = startSpareWorker(runtimeHash, stateDir, cwd).finally(() => {
+    warming = undefined;
+  });
+}
+
+async function startSpareWorker(
+  runtimeHash: string | undefined,
+  stateDir: string,
+  cwd: string | undefined,
+): Promise<void> {
+  let sealed: SealedRuntime | undefined;
+  try {
+    sealed = await acquireSealedRuntime(runtimeHash);
+    const source = await stagePrivateSource(stateDir, "mac-worker.mjs", WORKER);
+    const key = spareKey(source, sealed.entry, cwd);
+    const child = forkWorker(source, cwd);
+    child.on("error", () => {});
+    const held = sealed;
+    const loaded = message(child, "loaded").then(
+      () => true,
+      () => false,
+    );
+    void loaded.finally(() => held.release());
+    sealed = undefined;
+    child.send({ type: "load", runtime: held.entry }, () => {});
+    const timer = setTimeout(() => {
+      if (spare?.child === child) discardSpareWorker();
+    }, SPARE_WORKER_IDLE_MS);
+    timer.unref();
+    // an idle spare never keeps this program alive
+    child.unref();
+    (child as unknown as { channel?: { unref(): void } }).channel?.unref();
+    child.once("exit", () => {
+      if (spare?.child === child) {
+        clearTimeout(spare.timer);
+        spare = undefined;
+      }
+    });
+    spare = { key, child, loaded, timer };
+  } catch {
+    // no spare: the next command forks its own worker
+  } finally {
+    sealed?.release();
+  }
+}
+
+/** What a spare worker must match to serve a command: its source, runtime and directory. */
+const spareKey = (source: string, runtime: string, cwd: string | undefined) =>
+  JSON.stringify([source, runtime, cwd ?? null]);
+
 export async function startMacOperationWorker(
   request: MacWorkerRequest,
   signal: AbortSignal,
@@ -501,6 +641,11 @@ export async function startMacOperationWorker(
   // Linux: the command's write roots as overlays, merged when it ends
   let overlay: CommandOverlay | undefined;
   let overlayReport: OverlayReport | undefined;
+  // the command's phase timings (debug and the command log), kept with its result
+  const clock = phaseClock();
+  let outcome: ExecResult | undefined;
+  // a sandboxed command leaves a spare worker for the next one once it ended
+  let spareFor: { cwd: string | undefined } | undefined;
   const completion = (async (): Promise<ExecResult> => {
     try {
       // Sandboxed workers import only the sealed private copy of the verified runtime closure the
@@ -547,12 +692,17 @@ export async function startMacOperationWorker(
       // private one names nothing a command could write
       const cwd = process.platform === "linux" ? join(request.stateDir, "worker-cwd") : undefined;
       if (cwd) await mkdir(cwd, { recursive: true, mode: 0o700 });
-      runtime = fork(source, [], {
-        ...(cwd ? { cwd } : {}),
-        execArgv: [],
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
-      });
+      // a sandboxed command takes the spare worker that already imported this runtime, if any
+      const reused =
+        !full && sealed ? await takeSpareWorker(spareKey(source, sealed.entry, cwd)) : undefined;
+      if (reused) {
+        reused.ref();
+        (reused as unknown as { channel?: { ref(): void } }).channel?.ref();
+        clock.timings.reused = true;
+      }
+      clock.mark("prepare");
+      runtime = reused ?? forkWorker(source, cwd);
+      spareFor = !full ? { cwd } : undefined;
       // A send to a worker that has just exited fails asynchronously (EPIPE, a closed channel) as
       // an `error` event; without a listener it would take the whole device program down with
       // every other operation. The operation itself learns of the exit from `exit`.
@@ -640,6 +790,10 @@ export async function startMacOperationWorker(
         privateHosts: privateHostSpec(request.rules.privateHosts),
       });
       const initializedInfo = await initialized;
+      clock.mark("worker");
+      const workerTimes = (initializedInfo.t ?? {}) as Record<string, number>;
+      clock.set("import", Number(workerTimes.import));
+      clock.set("initialize", Number(workerTimes.initialize));
       // the worker has imported the runtime: the copy may be pruned from now on
       sealed?.release();
       await request.onRuntimeReady?.({
@@ -668,6 +822,7 @@ export async function startMacOperationWorker(
       worker.send({ type: "wrap", script: inner });
       const wrappedInfo = await wrapped;
       const script = String(wrappedInfo.script);
+      clock.mark("wrap");
       await request.beforeLaunch();
       controller.signal.throwIfAborted();
       const cap = new OutputCap(args.maxOutputBytes);
@@ -677,6 +832,8 @@ export async function startMacOperationWorker(
       void completed.catch(() => {});
       let outputPending: Promise<void> | undefined;
       let outputFault: unknown;
+      let launchedAt: number | undefined;
+      let firstOutput: number | undefined;
       const onOutput = (message: unknown) => {
         const item = message as {
           event: string;
@@ -693,7 +850,10 @@ export async function startMacOperationWorker(
           return;
         }
         if (item.event === "cancelled" || item.event === "process-exit") {
-          if (item.event === "process-exit") commandClosed = true;
+          if (item.event === "process-exit") {
+            commandClosed = true;
+            if (launchedAt !== undefined) clock.set("run", performance.now() - launchedAt);
+          }
           request.onControl?.(item.event);
           return;
         }
@@ -702,6 +862,10 @@ export async function startMacOperationWorker(
           return;
         }
         if (item.event !== "output") return;
+        if (launchedAt !== undefined && firstOutput === undefined) {
+          firstOutput = performance.now() - launchedAt;
+          clock.set("firstOutput", firstOutput);
+        }
         const bytes = Buffer.from(item.data, "base64");
         if (!request.managedOutput) {
           cap.push(item.stream, bytes);
@@ -746,6 +910,8 @@ export async function startMacOperationWorker(
       });
       try {
         const identity = await launched;
+        clock.mark("launch");
+        launchedAt = performance.now();
         registered = {
           pid: Number(identity.pid),
           token: String(identity.token),
@@ -757,6 +923,7 @@ export async function startMacOperationWorker(
         await request.onLaunch(registered);
         readyResolve();
         const result = await completed;
+        clock.skip();
         commandClosed = true;
         await outputPending;
         execCompleted = true;
@@ -766,7 +933,8 @@ export async function startMacOperationWorker(
         const network = full ? undefined : networkReport(result.network);
         // the command and everything it started are gone: its writes are merged
         overlayReport = await overlay?.finish();
-        return {
+        if (overlay) clock.mark("merge");
+        outcome = {
           exitCode: result.killed || result.timedOut ? null : (result.code as number | null),
           stdout: cap.text("stdout"),
           stderr: cap.text("stderr"),
@@ -775,6 +943,8 @@ export async function startMacOperationWorker(
           ...(network ? { network } : {}),
           ...mergeFields(overlayReport),
         };
+        clock.skip();
+        return outcome;
       } finally {
         worker.off("message", onOutput);
       }
@@ -817,6 +987,11 @@ export async function startMacOperationWorker(
         await emptyGitSequencers(writable).catch((error) =>
           request.onDiagnostic?.(`Removing empty git sequencer directories: ${error}`),
         );
+      if (outcome) {
+        clock.mark("teardown");
+        attachExecTimings(outcome, clock.finish());
+      }
+      if (spareFor) warmSpareWorker(request.runtimeHash, request.stateDir, spareFor.cwd);
     }
   })();
   void completion.catch(() => {});
