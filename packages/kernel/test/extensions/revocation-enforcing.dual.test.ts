@@ -6,6 +6,7 @@ import { Redis } from "ioredis";
 import { expect, it, vi } from "vitest";
 import { AgentDefinitionSchema } from "../../src/agents/definition.js";
 import { UNATTENDED_ASK_ERROR } from "../../src/automations/unattended.js";
+import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createDecidePolicy } from "../../src/tools/policy.js";
@@ -131,6 +132,23 @@ async function restoreReviewedKeys(request: Req) {
 
 it("revokes silent invocation on both replicas without interrupting the admitted call", async () => {
   const r = await startRevocationReplicas({ silentTool: true });
+  // As on a loaded runner: each replica's grant epoch poll falls behind after the start, so a
+  // policy read finds no fresh epoch on that replica and falls back to the fail-closed "ask"
+  // until that replica reads the epoch afresh
+  const caughtUp = new WeakSet<GrantEpoch>();
+  const fresh = GrantEpoch.prototype.fresh;
+  const ensureFresh = GrantEpoch.prototype.ensureFresh;
+  const stale = vi.spyOn(GrantEpoch.prototype, "fresh").mockImplementation(function (
+    this: GrantEpoch,
+  ) {
+    return caughtUp.has(this) ? fresh.call(this) : undefined;
+  });
+  const read = vi.spyOn(GrantEpoch.prototype, "ensureFresh").mockImplementation(function (
+    this: GrantEpoch,
+  ) {
+    caughtUp.add(this);
+    return ensureFresh.call(this);
+  });
   const name = "blocked_kept";
   const key = `plugin__${REVOCATION_FIXTURE}__${name}`;
   const permission = `permissions.tools.silent:${name}`;
@@ -161,6 +179,10 @@ it("revokes silent invocation on both replicas without interrupting the admitted
   try {
     const { account, request } = await r.adminSession();
     const generation = r.sibling.current(REVOCATION_FIXTURE)?.generation;
+    // both replicas' leases confirm the silent tool before its policy is read
+    await r.confirmSilentOnBoth(name);
+    stale.mockRestore();
+    read.mockRestore();
     const before = await tool(r.siblingTools);
     expect(before.defaultPolicy).toBe("allow");
     expect((await tool(r.primaryTools)).defaultPolicy).toBe("allow");
@@ -262,6 +284,8 @@ it("revokes silent invocation on both replicas without interrupting the admitted
     });
     expect(startedTools).toEqual([name]);
   } finally {
+    stale.mockRestore();
+    read.mockRestore();
     release();
     globalThis.__revocationInflight = undefined;
     await r.close();
