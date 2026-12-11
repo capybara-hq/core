@@ -23,6 +23,7 @@ import {
   FILE_PREVIEW_TIMEOUT_MS,
   previewSources,
 } from "../extensions/isolated/codecs/file-preview.js";
+import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
 import { PlatformCapabilityPolicy } from "../extensions/platform-capability-policy.js";
 import { isHtmlType, isSvgType } from "../html/html-type.js";
 import { audit } from "../identity/audit.js";
@@ -81,6 +82,8 @@ interface Loaded {
   previewer: FilePreviewer;
   /** The provider's in-flight tracker under its `provides:` key (plan task 1.5c). */
   inflight: KeyedInflight;
+  /** The provider object (its render's budget: `isolatedCallBudget`). */
+  impl: unknown;
 }
 
 const notFound = () => new ApiError("ui.not_found", "Previewer not found");
@@ -229,6 +232,7 @@ export class PreviewerRegistry {
           plugin: e.plugin,
           previewer,
           inflight: e.inflight,
+          impl: e.impl,
         })),
       );
   }
@@ -632,6 +636,8 @@ export class PreviewerRegistry {
     const render = l.previewer.render;
     if (render === undefined) throw notFound();
     const maxBytes = l.previewer.maxBytes;
+    // an isolated previewer's render may first wait for its lane to start
+    timeoutMs = isolatedCallBudget(l.impl, timeoutMs);
     const deadline = performance.now() + timeoutMs;
     let granted = true;
     const expired = () => new Error("the file read grant has expired");

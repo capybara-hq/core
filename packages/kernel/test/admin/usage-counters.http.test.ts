@@ -9,6 +9,8 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { UsageCountersService } from "../../src/admin/usage-counters.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { COUNTER_READ_TIMEOUT_MS } from "../../src/extensions/isolated/codecs/counter.js";
+import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -257,6 +259,58 @@ it("drops only the failing source and logs it: the report and the other sources 
     }
   } finally {
     warn.mockRestore();
+  }
+});
+
+// real timers: the source budget is an AbortSignal.timeout
+it("keeps an isolated source ready while its lane starts (a cold lane, #1519)", async () => {
+  const orgId = await createOrg(owner, "Cold counters");
+  await enableExtensions(pool, orgId, provider);
+  const registry = k.app.get(ExtensionRegistry);
+  const real = registry.list("counter").find((entry) => entry.plugin === provider);
+  if (!real) throw new Error("The counter fixture is missing");
+  const inner = real.impl as {
+    configured?: (...args: unknown[]) => unknown;
+    readUsageCounters: (args: unknown) => Promise<unknown>;
+  };
+  // a lane start longer than the source's own limit (COUNTER_READ_TIMEOUT_MS)
+  const laneStartMs = COUNTER_READ_TIMEOUT_MS + 500;
+  /** The source behind a lane that takes `laneStartMs` to start on its first call. */
+  const behindColdLane = (isolated: boolean) => {
+    let lane: Promise<void> | undefined;
+    const started = () => {
+      lane ??= new Promise((resolve) => setTimeout(resolve, laneStartMs));
+      return lane;
+    };
+    const impl = {
+      ...(inner.configured && {
+        configured: async (...args: unknown[]) => {
+          await started();
+          return inner.configured?.apply(inner, args);
+        },
+      }),
+      readUsageCounters: async (args: unknown) => {
+        await started();
+        return inner.readUsageCounters(args);
+      },
+    };
+    return isolated ? markIsolatedPoint(impl) : impl;
+  };
+  for (const [isolated, status] of [
+    [true, "ready"],
+    // the same wait from an in-process source is past its limit: the budget is what counts
+    [false, "timed_out"],
+  ] as const) {
+    const list = vi
+      .spyOn(registry, "list")
+      .mockReturnValue([{ ...real, impl: behindColdLane(isolated) }]);
+    try {
+      const res = await read(orgId);
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json()).toMatchObject({ sources: [{ extension: provider, status }] });
+    } finally {
+      list.mockRestore();
+    }
   }
 });
 

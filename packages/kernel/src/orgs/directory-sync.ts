@@ -17,6 +17,7 @@ import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { DIRECTORY_PAGE_TIMEOUT_MS } from "../extensions/isolated/codecs/directory.js";
 import type { ProviderConfigured } from "../extensions/isolated/codecs/provider-config.js";
+import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { OrgExtensionConfigs } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -594,7 +595,8 @@ export class DirectorySync {
           );
         }
         signal.throwIfAborted();
-        pageTimeout = AbortSignal.timeout(DIRECTORY_PAGE_TIMEOUT_MS);
+        // an isolated directory's first page may wait for its lane to start
+        pageTimeout = AbortSignal.timeout(isolatedCallBudget(directory, DIRECTORY_PAGE_TIMEOUT_MS));
         // abort-any(rare): once per directory page during a sync
         const r = await directory.listMembers({
           config,

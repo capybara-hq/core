@@ -8,6 +8,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { addPushAuthNotice } from "../inbox/platform-notices.js";
@@ -205,7 +206,8 @@ export class PushDelivery {
     message: PushMessage,
     openToken: () => string,
   ): Promise<PushResult> {
-    const limit = this.timeoutMs();
+    // an isolated provider's call may first wait for its lane to start
+    const limit = isolatedCallBudget(provider, this.timeoutMs());
     const ac = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     let results: unknown;

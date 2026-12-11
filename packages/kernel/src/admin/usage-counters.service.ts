@@ -8,6 +8,7 @@ import { sql } from "kysely";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { COUNTER_READ_TIMEOUT_MS } from "../extensions/isolated/codecs/counter.js";
+import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { ExtensionPointServing } from "../extensions/point-serving.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
@@ -131,7 +132,8 @@ export class UsageCountersService {
       latestObservationAt: null,
       observations: [],
     });
-    const signal = AbortSignal.timeout(SOURCE_TIMEOUT_MS);
+    // the source's configured() and read; an isolated source's first call may start its lane
+    const signal = AbortSignal.timeout(isolatedCallBudget(impl, SOURCE_TIMEOUT_MS));
     try {
       if (!isUsageCounterProvider(impl)) return absent("unsupported");
       const source = await untilAborted(
