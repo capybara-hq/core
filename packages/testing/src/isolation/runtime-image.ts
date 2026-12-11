@@ -6,4 +6,4 @@
  * sandbox runtime and the Engine guard (`/app/dist/extensions/isolated/engine-proxy-main.js`).
  */
 export const ISOLATION_RUNTIME_IMAGE =
-  "ghcr.io/capybara-hq/capybara-extension-runtime:0.1.0-rc.191";
+  "ghcr.io/capybara-hq/capybara-extension-runtime:0.1.0-rc.192";

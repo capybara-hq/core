@@ -693,6 +693,9 @@ export async function probeIdentityPolicy(
   if (verification.kind !== "oidc") {
     discovery = { status: "unknown", code: "not_applicable", mismatched: [] };
   } else {
+    // Only the first issuer's discovery document is read: a policy lists further issuers to accept
+    // in tokens (for example the issuer's documented alternate form), not further providers, so
+    // those are not probed. The document's `issuer` may match any listed issuer.
     const issuer = (verification.issuers[0] as string).replace(/\/+$/, "");
     discovery = classifyDiscovery(
       await probeRequest(
