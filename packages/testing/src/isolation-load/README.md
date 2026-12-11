@@ -529,6 +529,14 @@ SH
 `--prod-env` needs the deployment's env file readable by the harness user; otherwise copy only its
 two `CAPYBARA_EXTENSION_ENGINE_*` lines into a file that is.
 
+A run leaves empty per-sandbox directories in the state directory's `binds`, and a reference-host
+run refuses a non-empty `binds`. Before another run, remove the empty ones only (anything with
+content is a leftover to look at):
+
+```sh
+find /mnt/data/capybara-load/state/binds -mindepth 1 -maxdepth 1 -type d -empty -delete
+```
+
 **6. Clean up**: everything of the run and nothing else. Copy the report out of
 `/mnt/data/capybara-load/out` first.
 
@@ -541,10 +549,17 @@ docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
 docker --host "$ENGINE" ps -aq | xargs -r docker --host "$ENGINE" rm -f
 kill "$(cat /run/capybara-load-docker/docker.pid)" "$(cat /run/capybara-load-engine/docker.pid)"
 # With a system containerd, the run's namespaces must hold nothing; ctr refuses to remove a
-# namespace that still does, and that is a leftover to look at.
+# namespace that still does. The image build leaves leases (moby-image-*) pinning snapshots and
+# content in the test dockerd's namespace: release those first. Anything else is a leftover to
+# look at.
 for ns in capyload capyload-plugins capyengine capyengine-plugins; do
-  if ctr namespaces ls -q | grep -qx "$ns"; then ctr namespaces remove "$ns"; fi
+  ctr namespaces ls -q | grep -qx "$ns" || continue
+  ctr -n "$ns" leases ls -q | grep '^moby-image-' | xargs -r -n1 ctr -n "$ns" leases rm
+  ctr -n "$ns" content ls -q | xargs -r ctr -n "$ns" content rm
+  ctr namespaces remove "$ns"
 done
+# The test dockerd leaves its network namespace mounted under its exec root.
+umount /run/capybara-load-docker/exec/netns/default 2>/dev/null || true
 ip link del capyload0; ip link del capyload1
 userdel -r capybara-load            # its home: Node, checkout, caches, stores
 userdel capybara-load-remap
