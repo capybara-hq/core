@@ -36,7 +36,13 @@ import {
   probeIsolationProfile,
 } from "../src/isolation-load/environment.js";
 import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
-import { FIXTURE_NAMES, type Infra, startInfra, WORKLOADS } from "../src/isolation-load/infra.js";
+import {
+  FIXTURE_NAMES,
+  type Infra,
+  startInfra,
+  upstreamUrls,
+  WORKLOADS,
+} from "../src/isolation-load/infra.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
 import { runIsolationLoad } from "../src/isolation-load/run.js";
@@ -183,10 +189,14 @@ async function startCutoverFixture(
     const addOrg = async (name: string) => {
       const orgId = await createOrg(req, name);
       await enableOrgExtension(req, orgId, plugin);
-      await asPlatform("allow the loopback MCP fixture", () =>
+      await asPlatform("allow the MCP fixture at its host address", () =>
         database
           .insertInto("org_network_allowances")
-          .values({ id: randomUUID(), org_id: orgId, entry: new URL(infra.mcp.url).origin })
+          .values({
+            id: randomUUID(),
+            org_id: orgId,
+            entry: new URL(upstreamUrls(infra, "isolated").mcp).origin,
+          })
           .execute(),
       );
       return orgId;
@@ -239,7 +249,7 @@ async function startCutoverFixture(
         try {
           const result = await withOrgScope(targetOrg, () =>
             tool.handler(
-              { url: infra.mcp.url, key: "cutover" },
+              { url: upstreamUrls(infra, "isolated").mcp, key: "cutover" },
               {
                 orgId: targetOrg,
                 accountId: account.id,
@@ -902,7 +912,7 @@ describe.skipIf(isolationSkip !== null)(
           const warmed = await arm.call(
             0,
             "connector",
-            { url: infra.mcp.url, key: "before-crash" },
+            { url: upstreamUrls(infra, "isolated").mcp, key: "before-crash" },
             randomUUID(),
           );
           const laneId = warmed.ok && warmed.answer.serving?.laneId;
@@ -914,7 +924,7 @@ describe.skipIf(isolationSkip !== null)(
           const pending = arm.call(
             0,
             "model",
-            { url: infra.model.url, deltas: 40, intervalMs: 100 },
+            { url: upstreamUrls(infra, "isolated").model, deltas: 40, intervalMs: 100 },
             randomUUID(),
           );
           const rejection = expect(pending).rejects.toThrow(

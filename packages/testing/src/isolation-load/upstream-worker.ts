@@ -22,22 +22,19 @@ export async function startUpstreams(diagnostics = false, host?: string) {
     for (const close of stops.reverse()) await close().catch(() => {});
   };
   try {
-    const model = await startFakeModelServer(
-      (req) => {
-        const body = req.body as { deltas?: unknown; intervalMs?: unknown } | undefined;
-        if (req.path !== "/stream" || typeof body?.deltas !== "number") {
-          return { status: 404, json: { error: "unknown route" } };
-        }
-        return {
-          status: 200,
-          sse: Array.from({ length: body.deltas }, (_, index) => ({
-            data: JSON.stringify({ index, delta: "token" }),
-          })),
-          intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : 0,
-        };
-      },
-      host === undefined ? {} : { host },
-    );
+    const model = await startFakeModelServer((req) => {
+      const body = req.body as { deltas?: unknown; intervalMs?: unknown } | undefined;
+      if (req.path !== "/stream" || typeof body?.deltas !== "number") {
+        return { status: 404, json: { error: "unknown route" } };
+      }
+      return {
+        status: 200,
+        sse: Array.from({ length: body.deltas }, (_, index) => ({
+          data: JSON.stringify({ index, delta: "token" }),
+        })),
+        intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : 0,
+      };
+    }, listen);
     stops.push(() => model.stop());
     const channel = await startFakeChannelServer(listen);
     stops.push(() => channel.stop());
@@ -54,7 +51,8 @@ export async function startUpstreams(diagnostics = false, host?: string) {
     const urls = (on: string | undefined) => ({
       model: onHost(model.url, on),
       channel: onHost(channel.url, on),
-      mcp: onHost(mcp.url, on),
+      // startMcpUpstream reports both of its URLs itself
+      mcp: on === undefined ? mcp.url : (mcp.isolatedUrl ?? mcp.url),
     });
     return {
       urls: { ...urls(undefined), ...(host !== undefined && { isolated: urls(host) }) },
