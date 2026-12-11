@@ -167,6 +167,23 @@ function brokered(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
   };
 }
 
+/** The same brokered implementation as methods of a class instance. */
+function brokeredInstance(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
+  const impl = brokered(endpoint);
+  class Brokered implements BrokeredPushProvider {
+    apps(args: Parameters<BrokeredPushProvider["apps"]>[0]) {
+      return impl.apps(args);
+    }
+    template(args: Parameters<BrokeredPushProvider["template"]>[0]) {
+      return impl.template(args);
+    }
+    classify(args: Parameters<BrokeredPushProvider["classify"]>[0]) {
+      return impl.classify(args);
+    }
+  }
+  return new Brokered();
+}
+
 function trustedSend() {
   return vi.fn<PushProvider["send"]>(async ({ registrations }) =>
     registrations.map((r) => ({ registrationId: r.id, status: "delivered" as const })),
@@ -178,6 +195,8 @@ function inProcess(o: {
   endpoint: PushDeliveryEndpoint;
   credential: string;
   withBrokered?: boolean;
+  /** Provide the brokered implementation as a class instance instead of a plain object. */
+  brokeredClass?: boolean;
   send?: PushProvider["send"];
 }) {
   const provides = `provides:${PUSH_PROVIDER_EXTENSION_POINT}`;
@@ -216,7 +235,9 @@ function inProcess(o: {
       ctx.provide(PUSH_PROVIDER_EXTENSION_POINT, {
         apps: () => ["com.example.app"],
         send,
-        ...(o.withBrokered !== false && { brokered: brokered(o.endpoint) }),
+        ...(o.withBrokered !== false && {
+          brokered: o.brokeredClass ? brokeredInstance(o.endpoint) : brokered(o.endpoint),
+        }),
       });
     },
   });
@@ -321,6 +342,30 @@ describe("in-process brokered push", () => {
       await h.ctx.close();
     }
   });
+
+  it.each([
+    { shape: "a plain object", brokeredClass: false },
+    { shape: "a class instance", brokeredClass: true },
+  ])(
+    "refuses the brokered callbacks ($shape) once the provides key is revoked",
+    async ({ brokeredClass }) => {
+      const h = inProcess({ endpoint: bearerEndpoint(), credential: SECRET, brokeredClass });
+      try {
+        const provider = await h.setup();
+        await deliver(provider);
+        expect(seen).toHaveLength(1);
+        await h.revoke(`provides:${PUSH_PROVIDER_EXTENSION_POINT}`);
+        const before = pluginSaw.length;
+        await expect(deliver(provider)).rejects.toThrow();
+        await expect(Promise.resolve().then(() => provider.apps())).rejects.toThrow();
+        // neither the template nor apps ran in the plugin, and nothing was sent
+        expect(pluginSaw).toHaveLength(before);
+        expect(seen).toHaveLength(1);
+      } finally {
+        await h.ctx.close();
+      }
+    },
+  );
 
   it("drops the exchanged token after a 401, and after classify reports auth", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });

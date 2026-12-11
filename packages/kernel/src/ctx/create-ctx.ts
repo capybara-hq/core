@@ -316,6 +316,8 @@ const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> 
   [CHANNEL_EXTENSION_POINT]: ["webhook"],
   // an array: each previewer (render gets the file's bytes)
   [FILE_PREVIEW_EXTENSION_POINT]: ["previewers"],
+  // the brokered implementation the kernel calls for an in-process revision too
+  [PUSH_PROVIDER_EXTENSION_POINT]: ["brokered"],
 };
 
 /** SDK provider methods whose callers consume the result synchronously. */
