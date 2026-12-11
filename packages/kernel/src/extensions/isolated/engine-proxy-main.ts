@@ -1,4 +1,5 @@
 import { lstat, realpath } from "node:fs/promises";
+import { isIP } from "node:net";
 import { createEngineProxy } from "./engine-proxy.js";
 
 const {
@@ -6,6 +7,8 @@ const {
   EXTENSION_ENGINE_SOCKET_GID: socketGroup,
   EXTENSION_RUNTIME_IMAGE_ID: image,
   EXTENSION_ENGINE_STATE_DIRECTORY: stateDirectory,
+  // Optional listen address; unset keeps every interface, as the Compose service relies on.
+  EXTENSION_ENGINE_GUARD_HOST: listenHost,
 } = process.env;
 
 const gid = Number(socketGroup);
@@ -33,4 +36,9 @@ if (
     "The extension Engine guard requires a socket, immutable image ID and a real staging and bind directory",
   );
 }
-(await createEngineProxy({ socket, image, stateDirectory })).listen(2376);
+if (listenHost !== undefined && isIP(listenHost) === 0) {
+  throw new Error("EXTENSION_ENGINE_GUARD_HOST must be an IP address");
+}
+const proxy = await createEngineProxy({ socket, image, stateDirectory });
+if (listenHost === undefined) proxy.listen(2376);
+else proxy.listen(2376, listenHost);

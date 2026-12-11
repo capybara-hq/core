@@ -5,8 +5,17 @@ import { join } from "node:path";
 import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
 import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
-import { classify, drive } from "./driver.js";
-import { dockerUnavailable, type IsolationProfile, probeIsolationProfile } from "./environment.js";
+import { classify, drive, type StepSchedule } from "./driver.js";
+import {
+  dockerUnavailable,
+  type IsolationProfile,
+  probeIsolationProfile,
+  productionProblem,
+  publishedBeyondLoopback,
+  referenceDaemonsProblem,
+  referenceHostProblem,
+} from "./environment.js";
+import { describeServices } from "./host.js";
 import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
@@ -15,6 +24,7 @@ import { defineProfile, type IsolationLoadProfile } from "./profile.js";
 import {
   type ArmReport,
   armReport,
+  type BudgetResult,
   brokenReason,
   checkFairness,
   evaluateBudgets,
@@ -43,6 +53,42 @@ function sourceRevision(): { checkout: string | null; mainBase: string | null } 
   };
 }
 
+/** Cold-grant samples a ramp window needs before its cold p99 counts (2.7a review L3). */
+export const COLD_P99_MIN_SAMPLES = 100;
+
+/**
+ * A ramp window's budgets, adjusted for what a window can lack:
+ * - a p99 of a few dozen samples says little: below `minimum` cold samples the cold-p99 budget is
+ *   no data, judged a miss (2.7a review L3);
+ * - lanes start when the load first needs them, mostly before the window: a window in which no
+ *   lane started has nothing to exceed the lane-start budgets, so they pass. Only a window with
+ *   lane starts and no latency figure stays a miss.
+ */
+export function judgeWindow(
+  budgets: BudgetResult[],
+  window: { cold: number; minimum: number; laneStarts: number | undefined },
+): BudgetResult[] {
+  return budgets.map((budget) => {
+    if (budget.status === "SKIPPED") return budget;
+    if (budget.id === "cold-p99" && window.cold < window.minimum) {
+      return {
+        ...budget,
+        value: null,
+        status: "MISS" as const,
+        note: `no data: ${window.cold} cold samples, fewer than ${window.minimum}`,
+      };
+    }
+    if (
+      (budget.id === "lane-start-p95" || budget.id === "lane-start-p99") &&
+      budget.value === null &&
+      window.laneStarts === 0
+    ) {
+      return { ...budget, status: "PASS" as const, note: "no lane started in this window" };
+    }
+    return budget;
+  });
+}
+
 export interface RunOptions {
   profile: IsolationLoadProfile;
   /** Directory for report.json, report.md, the per-arm samples and the kernel logs. */
@@ -62,6 +108,26 @@ export interface RunOptions {
   seed?: number;
   /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
   capacity?: CapacityConfig;
+  /**
+   * A run on a reference host (2.7a review): test containers on the dedicated dockerd that
+   * `DOCKER_HOST` names, no shared test service, published ports on loopback only.
+   */
+  referenceHost?: boolean;
+  /** The deployment's env file (e.g. Compose `.env`), whose isolation Engine the run refuses. */
+  prodEnv?: Record<string, string>;
+  /**
+   * How strictly the dedicated Engine must be free before the run: `strict` (no container at all,
+   * empty state directory; the first run on a reference host) or `running` (no running container).
+   */
+  engineCheck?: "strict" | "running";
+  /** A capacity ramp step (plan 2.7a): the org's members, its heavy principals and the phases. */
+  step?: {
+    members: number;
+    heavyPrincipals: number;
+    schedule: StepSchedule;
+    /** Cold-grant samples a window needs before its cold p99 is judged (else no data). */
+    minColdSamples?: number;
+  };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Progress lines. */
@@ -74,19 +140,24 @@ export interface RunResult {
   broken?: string;
 }
 
-/** The runner implemented here: one deployment of one org on one replica count, no scenarios. */
+/**
+ * The runner implemented here: one deployment of one org on one replica count, no scenarios. A
+ * ramp profile runs through `runCapacity`, which calls this runner once per step.
+ */
 export function assertRunnable(profile: IsolationLoadProfile): void {
   const deployment = profile.deployments[0];
+  if (profile.ramp !== undefined) {
+    throw new Error(`The ${profile.name} profile is a ramp: run it with runCapacity`);
+  }
   if (
     profile.replicas.length !== 1 ||
     profile.deployments.length !== 1 ||
     deployment?.orgs.length !== 1 ||
-    profile.burst !== undefined ||
     profile.scenarios.rollingUpgrade ||
     profile.scenarios.revisionCutover
   ) {
     throw new Error(
-      `The ${profile.name} profile is not implemented (task 4.1e/4.3a): this runner drives one org on one replica count without a burst, rolling upgrade or revision cutover`,
+      `The ${profile.name} profile is not implemented: this runner drives one org on one replica count without a rolling upgrade or revision cutover`,
     );
   }
 }
@@ -168,7 +239,15 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       },
     },
   });
-  const org = profile.deployments[0]?.orgs[0];
+  const profileOrg = profile.deployments[0]?.orgs[0];
+  const org =
+    profileOrg && options.step
+      ? {
+          ...profileOrg,
+          members: options.step.members,
+          heavyPrincipals: options.step.heavyPrincipals,
+        }
+      : profileOrg;
   const replicas = profile.replicas[0];
   if (!org || replicas === undefined) throw new Error("The profile names no org or replica count");
   const seed = options.seed ?? 1;
@@ -186,6 +265,23 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       return { report };
     }
     isolation = probe.profile;
+    const problem = await productionProblem(probe.profile, {
+      ...(options.env && { env: options.env }),
+      ...(options.prodEnv && { prodEnv: options.prodEnv }),
+      strict: (options.engineCheck ?? (options.referenceHost ? "strict" : "running")) === "strict",
+    });
+    if (problem) throw new Error(`Refusing to run: ${problem}`);
+  }
+  if (options.referenceHost) {
+    const problem = await referenceHostProblem(options.env ?? process.env, isolation?.engineSocket);
+    if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
+    const daemons = await referenceDaemonsProblem(
+      options.env ?? process.env,
+      isolation?.engineSocket,
+    );
+    if (daemons) throw new Error(`Refusing to run on a reference host: ${daemons}`);
+    // The start-slot helpers fall back to a shared Redis only without this.
+    process.env.CAPYBARA_TEST_NO_SHARED = "1";
   }
   const docker = dockerUnavailable();
   if (docker) {
@@ -203,7 +299,19 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     splitHeavyUpstream: options.splitHeavyUpstream,
     diagnostics: options.diagnostics,
   });
+  if (options.referenceHost) {
+    const exposed = publishedBeyondLoopback();
+    if (exposed.length > 0) {
+      await infra.stop();
+      throw new Error(
+        `Refusing to run on a reference host: test containers publish beyond loopback (${exposed.join("; ")}); start their dockerd with --ip 127.0.0.1`,
+      );
+    }
+  }
+  const services = await describeServices(infra.pgAdminUrl, infra.redisUrl);
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
+  // A ramp step judges the steady and the burst window separately (plan 2.7a).
+  const windowArms: Partial<Record<ArmKind, { steady: ArmReport; burst: ArmReport }>> = {};
   let revocation: RevocationResult = {
     status: "skipped",
     reason: isolationReason ?? "the isolated arm did not run",
@@ -295,6 +403,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             heavyPrincipals: org.heavyPrincipals,
             seed,
             ...(options.heavyRate !== undefined && { heavyRate: options.heavyRate }),
+            ...(options.step && { schedule: options.step.schedule }),
             onPhase,
           });
         } finally {
@@ -360,6 +469,27 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           join(options.outDir, `samples-${kind}.jsonl`),
           samples.map((sample) => JSON.stringify(sample)).join("\n"),
         );
+        if (options.step?.schedule.burst) {
+          // Each window's own time bounds, so its host metrics (rejections, cold waits, lane
+          // starts) are that window's, not the whole step's (2.7a review L1).
+          const burstAt = driven.heavyStartedAt ?? driven.window.end;
+          windowArms[kind] = {
+            steady: armReport(
+              kind,
+              replicas,
+              { ...driven, window: { start: driven.window.start, end: burstAt } },
+              samples.filter((sample) => sample.phase === "steady-a"),
+              measured,
+            ),
+            burst: armReport(
+              kind,
+              replicas,
+              { ...driven, window: { start: burstAt, end: driven.window.end } },
+              samples.filter((sample) => sample.phase === "steady-b"),
+              measured,
+            ),
+          };
+        }
         arms[kind] = {
           ...armReport(kind, replicas, driven, samples, measured),
           ...(upstreamDropped !== undefined && { upstreamDropped }),
@@ -413,6 +543,28 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     const overhead =
       arms.isolated && arms.control ? overheadOf(arms.isolated, arms.control) : undefined;
     const resolved = resolveCapacity(capacity);
+    const windowBudgets = (window: "steady" | "burst") => {
+      const isolatedWindow = windowArms.isolated?.[window];
+      const controlWindow = windowArms.control?.[window];
+      const budgets = evaluateBudgets({
+        budgets: profile.budgets,
+        isolated: isolatedWindow,
+        control: controlWindow,
+        overhead:
+          isolatedWindow && controlWindow ? overheadOf(isolatedWindow, controlWindow) : undefined,
+        revocation: { status: "skipped", reason: "not part of a ramp step" },
+        skipReason: isolationReason,
+      });
+      return judgeWindow(budgets, {
+        cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
+        minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
+        laneStarts: isolatedWindow?.host?.laneStarts.total,
+      });
+    };
+    const windows =
+      windowArms.isolated && windowArms.control
+        ? { steady: windowBudgets("steady"), burst: windowBudgets("burst") }
+        : undefined;
     const fairnessChecks =
       arms.isolated && arms.control
         ? checkFairness(arms.isolated, arms.control, resolved.maxUnaryPerPrincipal)
@@ -448,6 +600,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),
       revocation,
+      ...(windows && { windows }),
+      services,
       budgets: evaluateBudgets({
         budgets: profile.budgets,
         isolated: arms.isolated,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MIX_NAMES, type Mix } from "./load-model.js";
 
 /**
  * A load profile is data: the topology, the synthetic orgs, the phases and the budgets. The runner
@@ -52,8 +53,22 @@ export const ProfileSchema = z.strictObject({
   /** Steady measurement per arm: the first half without, the second half with the heavy principals. */
   durationMs: z.number().int().min(2_000),
   warmupMs: milliseconds,
-  /** A burst at 3% of members after the steady window (full profile). */
-  burst: z.strictObject({ durationMs: positiveInt }).optional(),
+  /**
+   * Ramp mode (capacity spec §8, plan 2.7a): steps of growing members per workload mix, each a
+   * steady window at the 2% load and a burst at 3%, until a §1 budget misses. `durationMs` and the
+   * org's heavy principals then size the fairness phase at the sustainable load.
+   */
+  ramp: z
+    .strictObject({
+      startMembers: positiveInt,
+      growth: z.number().gt(1),
+      maxSteps: positiveInt,
+      bisect: z.boolean(),
+      steadyMs: positiveInt,
+      burstMs: positiveInt,
+      mixes: z.array(z.enum(MIX_NAMES as [Mix, ...Mix[]])).min(1),
+    })
+    .optional(),
   scenarios: z.strictObject({
     /** Replace replicas one by one during the run. */
     rollingUpgrade: z.boolean(),

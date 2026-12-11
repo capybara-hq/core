@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakeModelServer } from "../src/index.js";
 
@@ -90,4 +91,27 @@ describe("startFakeModelServer", () => {
     expect(raced).toBe("timeout");
     ac.abort();
   });
+
+  // A non-loopback IPv4 address of this machine, if it has one.
+  const lan = Object.values(networkInterfaces())
+    .flat()
+    .find((info) => info?.family === "IPv4" && !info.internal)?.address;
+
+  it.skipIf(lan === undefined)(
+    "serves one state on the host and the extra addresses, and nowhere else",
+    async () => {
+      const s = await startFakeModelServer(() => ({ status: 200, json: { ok: true } }), {
+        host: lan as string,
+        extraHosts: ["127.0.0.1"],
+      });
+      stop = s.stop;
+      expect(s.url).toBe(`http://${lan}:${new URL(s.url).port}`);
+      const loopback = s.url.replace(lan as string, "127.0.0.1");
+      expect((await fetch(`${s.url}/a`)).status).toBe(200);
+      expect((await fetch(`${loopback}/b`)).status).toBe(200);
+      expect(s.requests.map((r) => r.path)).toEqual(["/a", "/b"]);
+      // Not on the wildcard: ::1 on the same port answers nothing.
+      await expect(fetch(s.url.replace(lan as string, "[::1]"))).rejects.toThrow();
+    },
+  );
 });

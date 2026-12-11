@@ -86,6 +86,8 @@ export interface IsolatedPreflightDiagnostic {
   startedAt: number;
   endedAt: number;
   outcome: "admitted" | "preflight_limit";
+  /** Milliseconds of the preflight spent in the grant check (plan 2.7a observation). */
+  grantMs?: number;
 }
 
 export const isolationPreflightDiagnostics = channel(ISOLATED_PREFLIGHT_DIAGNOSTICS);
@@ -93,13 +95,13 @@ export const isolationPreflightDiagnostics = channel(ISOLATED_PREFLIGHT_DIAGNOST
 /** A pending preflight trace, or undefined without a subscriber or a diagnostic call id. */
 export function tracePreflight(
   callId: string | undefined,
-): Pick<IsolatedPreflightDiagnostic, "callId" | "startedAt"> | undefined {
+): Pick<IsolatedPreflightDiagnostic, "callId" | "startedAt" | "grantMs"> | undefined {
   if (!isolationPreflightDiagnostics.hasSubscribers || callId === undefined) return undefined;
   return { callId, startedAt: wallClock() };
 }
 
 export function publishPreflight(
-  trace: Pick<IsolatedPreflightDiagnostic, "callId" | "startedAt">,
+  trace: Pick<IsolatedPreflightDiagnostic, "callId" | "startedAt" | "grantMs">,
   outcome: IsolatedPreflightDiagnostic["outcome"],
 ): void {
   isolationPreflightDiagnostics.publish({
@@ -107,4 +109,20 @@ export function publishPreflight(
     endedAt: wallClock(),
     outcome,
   } satisfies IsolatedPreflightDiagnostic);
+}
+
+/**
+ * Times the grant check inside a traced preflight; returns the check's result unchanged. Callers
+ * use it only with a trace, so an untraced preflight allocates nothing for it.
+ */
+export async function timeGrantCheck<T>(
+  trace: Pick<IsolatedPreflightDiagnostic, "grantMs">,
+  check: () => Promise<T>,
+): Promise<T> {
+  const started = wallClock();
+  try {
+    return await check();
+  } finally {
+    trace.grantMs = (trace.grantMs ?? 0) + (wallClock() - started);
+  }
 }

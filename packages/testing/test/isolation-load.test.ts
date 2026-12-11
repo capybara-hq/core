@@ -29,7 +29,7 @@ import {
 import type { MonitorResult } from "../src/isolation-load/monitor.js";
 import { LoadProcessGroup } from "../src/isolation-load/process-group.js";
 import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/profile.js";
-import { ciProfile, fullProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
+import { capacityProfile, ciProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
 import {
   armReport,
   brokenReason,
@@ -173,9 +173,11 @@ describe("statistics", () => {
 });
 
 describe("profiles", () => {
-  it("validates both profiles and runs only the ci shape", () => {
+  it("validates both profiles and runs only the ci shape directly", () => {
     expect(defineProfile(ciProfile)).toEqual(ciProfile);
-    expect(defineProfile(fullProfile)).toEqual(fullProfile);
+    expect(defineProfile(capacityProfile)).toEqual(capacityProfile);
+    expect(profileNamed("capacity")).toBe(capacityProfile);
+    expect(() => profileNamed("full")).toThrow(/Unknown profile "full"/);
     expect(profileNamed("ci")).toBe(ciProfile);
     expect(() => profileNamed("nope")).toThrow(/Unknown profile "nope"/);
     expect(ciProfile).toMatchObject({
@@ -184,20 +186,24 @@ describe("profiles", () => {
       durationMs: 300_000,
       budgets: D3_BUDGETS,
     });
-    expect(fullProfile.replicas).toEqual([2, 4, 8, 16]);
-    expect(fullProfile.deployments.map((d) => d.orgs.map((o) => o.members))).toEqual([
-      [10_000],
-      [100_000],
-      [100_000, 5_000, 5_000, 5_000, 5_000],
-    ]);
+    expect(capacityProfile).toMatchObject({
+      replicas: [1],
+      ramp: {
+        startMembers: 500,
+        growth: 1.25,
+        steadyMs: 300_000,
+        burstMs: 60_000,
+        mixes: ["reference", "model-heavy", "channel-heavy", "connector-heavy"],
+      },
+    });
     expect(() => assertRunnable(ciProfile)).not.toThrow();
-    expect(() => assertRunnable(fullProfile)).toThrow(/not implemented \(task 4\.1e\/4\.3a\)/);
+    expect(() => assertRunnable(capacityProfile)).toThrow(/is a ramp: run it with runCapacity/);
   });
 
-  it("refuses to run the full profile before probing anything", async () => {
+  it("refuses to run a ramp profile as a single run before probing anything", async () => {
     await expect(
-      runIsolationLoad({ profile: fullProfile, outDir: "/nonexistent" }),
-    ).rejects.toThrow(/not implemented \(task 4\.1e\/4\.3a\)/);
+      runIsolationLoad({ profile: capacityProfile, outDir: "/nonexistent" }),
+    ).rejects.toThrow(/is a ramp: run it with runCapacity/);
   });
 
   it("refuses a malformed profile", () => {

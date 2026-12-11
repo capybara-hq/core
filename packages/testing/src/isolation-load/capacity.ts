@@ -1,0 +1,484 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE, type CapacityConfig } from "@capybara-hq/kernel";
+import { writeCapacityReport } from "./capacity-report.js";
+import type { Sample } from "./driver.js";
+import { describeHost, type ServiceDescription } from "./host.js";
+import type { summarizePreflight } from "./kernel-trace.js";
+import {
+  MIX_NAMES,
+  MIXES,
+  type Mix,
+  memberRating,
+  mixLoad,
+  type OfferedLoad,
+} from "./load-model.js";
+import { callbacksPerCall, type HeavyInFlight, heavyCalls, heavyInFlight } from "./observations.js";
+import { defineProfile, type IsolationLoadProfile } from "./profile.js";
+import { type RampConfig, runRamp, type StepVerdict } from "./ramp.js";
+import { type IsolationLoadReport, stepMisses } from "./report.js";
+import { COLD_P99_MIN_SAMPLES, type RunOptions, type RunResult, runIsolationLoad } from "./run.js";
+
+/** Planned resident memory per lane (capacity spec §4): `standard` and `stream` lanes. */
+export const PLANNED_LANE_MIB = { standard: 120, stream: 300 } as const;
+const MIB = 1024 ** 2;
+
+export interface CapacityOptions {
+  /** A profile with a `ramp` block (`capacity`). */
+  profile: IsolationLoadProfile;
+  outDir: string;
+  /** Mixes to run (default: the profile's); lets an operator split a long run into windows. */
+  mixes?: Mix[];
+  /** Overrides of the profile's ramp. */
+  ramp?: Partial<RampConfig & { steadyMs: number; burstMs: number }>;
+  warmupMs?: number;
+  /** Fairness phase length (default: the profile's `durationMs`, half without, half with heavy). */
+  fairnessMs?: number;
+  /** Cold samples a window needs before its cold p99 counts (default 100; self-tests lower it). */
+  minColdSamples?: number;
+  /** Skip the fairness phase (self-tests). */
+  skipFairness?: boolean;
+  seed?: number;
+  /** `extensionHost.capacity` of the isolated arm. */
+  capacity?: CapacityConfig;
+  /** A reference-host run (`--reference-host`): see `RunOptions.referenceHost`. */
+  referenceHost?: boolean;
+  /** The deployment's env file, whose isolation Engine the run refuses. */
+  prodEnv?: Record<string, string>;
+  /** The PostgreSQL and Redis hosts, as the operator states them (the harness cannot see them). */
+  hosts?: { postgres?: string; redis?: string };
+  log?: (line: string) => void;
+  /** Test seam: the per-step runner. */
+  runner?: (options: RunOptions) => Promise<RunResult>;
+  /** Test seam: adjust a step's verdict, e.g. to inject a budget miss. */
+  adjustStep?: (verdict: StepVerdict<CapacityStep>) => StepVerdict<CapacityStep>;
+}
+
+export interface CapacityStep {
+  members: number;
+  /** The step's directory, relative to the capacity report. */
+  dir: string;
+  durationMs: number;
+  offered: { steady: OfferedLoad; burst: OfferedLoad };
+  /** Each window's budgets as the step report judged them. */
+  budgets: NonNullable<IsolationLoadReport["windows"]> | undefined;
+}
+
+export interface SustainableLoad {
+  members: number;
+  /** The ramp reached its step cap without a miss: the real capacity is at least this. */
+  lowerBound: boolean;
+  /** From the offered runs (2% and 3% of the members). */
+  rating: ReturnType<typeof memberRating>;
+  /**
+   * From the measured concurrent runs: model streams in flight (completions/s × mean stream
+   * duration, Little's law) over the mix's streams per run (2.7a review L2). It falls below
+   * `rating` when the offered load was not actually sustained.
+   */
+  measuredRating: ReturnType<typeof memberRating> | null;
+  streams: { steady: number; burst: number };
+  /** Measured successful connector invocations per second in each window. */
+  invocationsPerSecond: { steady: number | null; burst: number | null };
+  /** Invocations/s × brokered callbacks per call (from the fairness phase's kernel trace). */
+  callbacksPerSecond: { steady: number | null; burst: number | null };
+  /** Unary calls in flight by Little's law (rate × mean latency), plus the streams. */
+  concurrentCalls: { steady: number | null; burst: number | null };
+  lanes: { peak: number; mean: number };
+  memory: {
+    perLaneMiB: number | null;
+    nodeMiB: number | null;
+    /** Whether memory per lane is within 20% of the planned 120–300 MiB (§4). */
+    withinPlan: boolean | null;
+  };
+  kernelCpuCores: number;
+  postgresBackendsPeak: number;
+}
+
+export interface FairnessResult {
+  members: number;
+  memberRise: number | null;
+  controlRise: number | null;
+  /** Over the 20% budget: becomes a fix task before phase 3 (maintainer decision 2026-12-08). */
+  overBudget: boolean | null;
+}
+
+/** Record-only observations for 2.2g–2.2i (coordinator decision 2026-12-11). */
+export interface Observations {
+  heavyCalls: { capOn: number; capOff: number | null; change: number | null };
+  loopTargets: { adaptiveCap: number; callbacks: number };
+  constants: { decrease: number; increase: number; floor: number };
+  inFlight: HeavyInFlight;
+  adaptiveDeferrals: number | null;
+  principalDeferrals: number | null;
+  callbacksPerCall: number | null;
+  preflight: ReturnType<typeof summarizePreflight> | undefined;
+}
+
+export interface MixResult {
+  mix: Mix;
+  durationMs: number;
+  steps: (Omit<StepVerdict<CapacityStep>, "detail"> & CapacityStep)[];
+  stop: "miss" | "max-steps";
+  sustainable?: SustainableLoad;
+  fairness?: FairnessResult;
+  observations?: Observations;
+}
+
+export interface CapacityReport {
+  harness: "isolation-load";
+  kind: "capacity";
+  profile: string;
+  status: "completed" | "skipped";
+  skipReason?: string;
+  startedAt: string;
+  finishedAt: string;
+  host: ReturnType<typeof describeHost> & {
+    node: string;
+    postgres?: string;
+    redis?: string;
+    services?: ServiceDescription;
+    source?: IsolationLoadReport["source"];
+    image?: string;
+  };
+  replicas: number;
+  ramp: RampConfig & { steadyMs: number; burstMs: number };
+  capacity: CapacityConfig;
+  mixes: MixResult[];
+}
+
+function windowRate(samples: readonly Sample[], phase: Sample["phase"], seconds: number) {
+  if (!(seconds > 0)) return null;
+  const calls = samples.filter(
+    (s) => s.principal === "member" && s.workload === "connector" && s.ok && s.phase === phase,
+  );
+  return calls.length / seconds;
+}
+
+function meanLatencySeconds(samples: readonly Sample[], phase: Sample["phase"]) {
+  const calls = samples.filter(
+    (s) => s.principal === "member" && s.workload === "connector" && s.ok && s.phase === phase,
+  );
+  if (calls.length === 0) return null;
+  return calls.reduce((sum, s) => sum + s.latencyMs, 0) / calls.length / 1_000;
+}
+
+async function readSamples(dir: string, kind: "isolated" | "control"): Promise<Sample[]> {
+  try {
+    const text = await readFile(join(dir, `samples-${kind}.jsonl`), "utf8");
+    return text
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as Sample);
+  } catch {
+    return [];
+  }
+}
+
+/** The sustainable step's measurements, from its report and its isolated samples. */
+/** Model streams in flight in a window, by Little's law over the window's completed streams. */
+function streamsInFlight(samples: readonly Sample[], phase: Sample["phase"], seconds: number) {
+  const streams = samples.filter(
+    (s) => s.workload === "model" && s.principal === "member" && s.ok && s.phase === phase,
+  );
+  if (streams.length === 0 || !(seconds > 0)) return null;
+  const meanSeconds = streams.reduce((sum, s) => sum + s.latencyMs, 0) / streams.length / 1_000;
+  return (streams.length / seconds) * meanSeconds;
+}
+
+export function sustainableLoad(
+  step: CapacityStep,
+  report: IsolationLoadReport,
+  samples: readonly Sample[],
+  perCall: number | null,
+  ramp: { steadyMs: number; burstMs: number },
+  context: { mix: Mix; lowerBound: boolean } = { mix: "reference", lowerBound: false },
+): SustainableLoad {
+  const isolated = report.arms.isolated;
+  const steady = windowRate(samples, "steady-a", ramp.steadyMs / 1_000);
+  const burst = windowRate(samples, "steady-b", ramp.burstMs / 1_000);
+  const littles = (rate: number | null, phase: Sample["phase"], streams: number) => {
+    const latency = meanLatencySeconds(samples, phase);
+    return rate === null || latency === null ? null : rate * latency + streams;
+  };
+  const saturation = Object.values(isolated?.host?.saturation ?? {});
+  const sandboxes = isolated?.resources.sandboxes;
+  const perLaneMiB =
+    sandboxes && sandboxes.peakCount > 0
+      ? sandboxes.peakMemoryBytes / sandboxes.peakCount / MIB
+      : null;
+  const perRun = MIXES[context.mix].modelStreams;
+  const steadyStreams = streamsInFlight(samples, "steady-a", ramp.steadyMs / 1_000);
+  const burstStreams = streamsInFlight(samples, "steady-b", ramp.burstMs / 1_000);
+  return {
+    members: step.members,
+    lowerBound: context.lowerBound,
+    measuredRating:
+      steadyStreams === null || burstStreams === null
+        ? null
+        : memberRating({ steadyRuns: steadyStreams / perRun, burstRuns: burstStreams / perRun }),
+    rating: memberRating({
+      steadyRuns: Math.round(step.members * 0.02),
+      burstRuns: Math.round(step.members * 0.03),
+    }),
+    streams: { steady: step.offered.steady.modelStreams, burst: step.offered.burst.modelStreams },
+    invocationsPerSecond: { steady, burst },
+    callbacksPerSecond: {
+      steady: steady === null || perCall === null ? null : steady * perCall,
+      burst: burst === null || perCall === null ? null : burst * perCall,
+    },
+    concurrentCalls: {
+      steady: littles(steady, "steady-a", step.offered.steady.modelStreams),
+      burst: littles(burst, "steady-b", step.offered.burst.modelStreams),
+    },
+    lanes: {
+      peak: saturation.reduce((sum, s) => sum + s.peakLanes, 0),
+      mean: saturation.reduce((sum, s) => sum + s.meanLanes, 0),
+    },
+    memory: {
+      perLaneMiB,
+      nodeMiB: isolated
+        ? (isolated.resources.kernel.rssPeakBytes + (sandboxes?.peakMemoryBytes ?? 0)) / MIB
+        : null,
+      withinPlan:
+        perLaneMiB === null
+          ? null
+          : perLaneMiB >= PLANNED_LANE_MIB.standard * 0.8 &&
+            perLaneMiB <= PLANNED_LANE_MIB.stream * 1.2,
+    },
+    kernelCpuCores: isolated?.resources.kernel.cpuCores ?? 0,
+    postgresBackendsPeak: isolated?.resources.postgres.peakBackends ?? 0,
+  };
+}
+
+/**
+ * Runs the `capacity` profile: per mix, the ramp (both arms on every step, each a steady window and
+ * a burst), then at the sustainable load the fairness phase with the adaptive cap and without it.
+ * Writes `capacity-report.json` and `capacity-report.md`, each step's own report in its directory.
+ */
+export async function runCapacity(options: CapacityOptions): Promise<CapacityReport> {
+  const { profile } = options;
+  const base = profile.ramp;
+  if (!base) throw new Error(`The ${profile.name} profile has no ramp`);
+  const ramp = { ...base, ...options.ramp };
+  const mixes = options.mixes ?? ramp.mixes;
+  for (const mix of mixes) if (!MIX_NAMES.includes(mix)) throw new Error(`Unknown mix "${mix}"`);
+  const org = profile.deployments[0]?.orgs[0];
+  if (!org) throw new Error("The profile names no org");
+  const replicas = profile.replicas[0] ?? 1;
+  const run = options.runner ?? runIsolationLoad;
+  const log = options.log ?? (() => {});
+  const capacity = options.capacity ?? {};
+  const startedAt = new Date();
+  const result: CapacityReport = {
+    harness: "isolation-load",
+    kind: "capacity",
+    profile: profile.name,
+    status: "completed",
+    startedAt: startedAt.toISOString(),
+    finishedAt: startedAt.toISOString(),
+    host: {
+      ...describeHost(),
+      node: process.version,
+      ...(options.hosts?.postgres && { postgres: options.hosts.postgres }),
+      ...(options.hosts?.redis && { redis: options.hosts.redis }),
+    },
+    replicas,
+    ramp: {
+      startMembers: ramp.startMembers,
+      growth: ramp.growth,
+      maxSteps: ramp.maxSteps,
+      bisect: ramp.bisect,
+      steadyMs: ramp.steadyMs,
+      burstMs: ramp.burstMs,
+    },
+    capacity,
+    mixes: [],
+  };
+  // Cold probes spread over a step so its shorter window still gets the cold p99's minimum.
+  const minColdSamples = options.minColdSamples ?? COLD_P99_MIN_SAMPLES;
+  const burstSize = profile.load.cold.burstSize;
+  const stepColdBursts = Math.max(
+    profile.load.cold.bursts,
+    Math.ceil(
+      (Math.ceil(minColdSamples / burstSize) * (ramp.steadyMs + ramp.burstMs) * 1.1) /
+        Math.min(ramp.steadyMs, ramp.burstMs),
+    ),
+  );
+  const stepProfile = (
+    members: number,
+    durationMs: number,
+    coldBursts = profile.load.cold.bursts,
+  ) =>
+    defineProfile({
+      ...profile,
+      ramp: undefined,
+      durationMs,
+      ...(options.warmupMs !== undefined && { warmupMs: options.warmupMs }),
+      load: { ...profile.load, cold: { ...profile.load.cold, bursts: coldBursts } },
+      deployments: [{ name: profile.name, orgs: [{ ...org, members }] }],
+    });
+  let skipped: string | undefined;
+  // The Engine must be entirely free before the first run; later runs follow the harness's own.
+  let first = true;
+  /**
+   * Runs one point. An isolated arm with no successful call is overload, a miss for a ramp step
+   * (`overload`); any other broken run is a harness failure and ends the capacity run.
+   */
+  const execute = async (
+    runOptions: RunOptions,
+    overload?: (reason: string) => void,
+  ): Promise<IsolationLoadReport> => {
+    const { report, broken } = await run({
+      ...runOptions,
+      ...(options.seed !== undefined && { seed: options.seed }),
+      ...(options.referenceHost && { referenceHost: true }),
+      ...(options.prodEnv && { prodEnv: options.prodEnv }),
+      engineCheck: first && options.referenceHost ? "strict" : "running",
+      log,
+    });
+    first = false;
+    if (broken && overload && broken.startsWith("the isolated arm")) overload(broken);
+    else if (broken) throw new Error(`The harness produced no usable data: ${broken}`);
+    if (report.status === "skipped") skipped = report.skipReason ?? "skipped";
+    if (!result.host.services && report.services) result.host.services = report.services;
+    if (!result.host.source && report.source) result.host.source = report.source;
+    if (!result.host.image && report.isolation.image) result.host.image = report.isolation.image;
+    return report;
+  };
+
+  for (const mix of mixes) {
+    if (skipped) break;
+    const mixStarted = Date.now();
+    log(`Capacity ramp for the ${mix} mix`);
+    const reports = new Map<number, IsolationLoadReport>();
+    const ramped = await runRamp(ramp, async (members, index) => {
+      const offered = mixLoad(members, mix);
+      const dir = join(mix, `step-${String(index + 1).padStart(2, "0")}-${members}`);
+      const began = Date.now();
+      log(`Step ${index + 1}: ${members} members`);
+      let overloaded: string | undefined;
+      const report = await execute(
+        {
+          profile: stepProfile(members, ramp.steadyMs + ramp.burstMs, stepColdBursts),
+          outDir: join(options.outDir, dir),
+          capacity,
+          step: {
+            members,
+            heavyPrincipals: 0,
+            schedule: {
+              offered: offered.steady,
+              steadyMs: ramp.steadyMs,
+              burst: { offered: offered.burst, durationMs: ramp.burstMs },
+            },
+            minColdSamples,
+          },
+        },
+        (reason) => {
+          overloaded = reason;
+        },
+      );
+      reports.set(members, report);
+      const misses = skipped
+        ? ["skipped"]
+        : overloaded
+          ? [`overloaded: ${overloaded}`]
+          : report.windows
+            ? stepMisses(report.windows)
+            : ["no data"];
+      const verdict: StepVerdict<CapacityStep> = {
+        members,
+        pass: misses.length === 0,
+        misses,
+        detail: {
+          members,
+          dir,
+          durationMs: Date.now() - began,
+          offered,
+          budgets: report.windows,
+        },
+      };
+      return options.adjustStep ? options.adjustStep(verdict) : verdict;
+    });
+    const mixResult: MixResult = {
+      mix,
+      durationMs: 0,
+      steps: ramped.steps.map(({ detail, ...verdict }) => ({ ...verdict, ...detail })),
+      stop: ramped.stop,
+    };
+    const sustainable = ramped.sustainable;
+    if (sustainable && !skipped) {
+      let perCall: number | null = null;
+      if (!options.skipFairness) {
+        const fairnessMs = options.fairnessMs ?? profile.durationMs;
+        const fairness = async (name: string, override: CapacityConfig) => {
+          log(`Fairness phase at ${sustainable.members} members (${name})`);
+          const outDir = join(options.outDir, mix, `fairness-${name}`);
+          const report = await execute({
+            profile: stepProfile(sustainable.members, fairnessMs),
+            outDir,
+            capacity: { ...capacity, ...override },
+            diagnostics: true,
+          });
+          return { report, samples: await readSamples(outDir, "isolated") };
+        };
+        const on = await fairness("cap-on", {});
+        // The adaptive cap off: its loop target at 100% never engages (observation 1).
+        const off = await fairness("cap-off", { adaptiveCapLoopTargetPercent: 100 });
+        perCall = callbacksPerCall(on.samples);
+        const isolated = on.report.arms.isolated;
+        const resolved = on.report.capacity?.resolved;
+        const capOn = heavyCalls(on.samples);
+        const capOff = off.samples.length > 0 ? heavyCalls(off.samples) : null;
+        mixResult.fairness = {
+          members: sustainable.members,
+          memberRise: isolated?.fairness.rise ?? null,
+          controlRise: on.report.arms.control?.fairness.rise ?? null,
+          overBudget:
+            isolated?.fairness.rise == null
+              ? null
+              : isolated.fairness.rise > profile.budgets.heavyPrincipalP95Rise,
+        };
+        mixResult.observations = {
+          heavyCalls: {
+            capOn,
+            capOff,
+            change: capOff === null || capOff === 0 ? null : capOn / capOff - 1,
+          },
+          loopTargets: {
+            adaptiveCap: resolved?.adaptiveCapLoopTargetPercent ?? 40,
+            callbacks: resolved?.callbackLoopTargetPercent ?? 60,
+          },
+          constants: { decrease: CAP_DECREASE, increase: CAP_INCREASE, floor: CAP_FLOOR },
+          inFlight: heavyInFlight(on.samples, resolved?.maxUnaryPerPrincipal ?? 8),
+          adaptiveDeferrals: isolated?.fairness.adaptiveDeferrals ?? null,
+          principalDeferrals: isolated?.fairness.principalDeferrals ?? null,
+          callbacksPerCall: perCall,
+          preflight: isolated?.preflight,
+        };
+      }
+      const report = reports.get(sustainable.members);
+      if (report) {
+        const dir = join(options.outDir, sustainable.detail.dir);
+        mixResult.sustainable = sustainableLoad(
+          sustainable.detail,
+          report,
+          await readSamples(dir, "isolated"),
+          perCall,
+          ramp,
+          { mix, lowerBound: ramped.stop === "max-steps" },
+        );
+      }
+    }
+    mixResult.durationMs = Date.now() - mixStarted;
+    result.mixes.push(mixResult);
+    // Written after every mix: a run split over several windows keeps what it measured.
+    await writeCapacityReport(options.outDir, { ...result, finishedAt: new Date().toISOString() });
+  }
+  if (skipped) {
+    result.status = "skipped";
+    result.skipReason = skipped;
+  }
+  result.finishedAt = new Date().toISOString();
+  await writeCapacityReport(options.outDir, result);
+  return result;
+}

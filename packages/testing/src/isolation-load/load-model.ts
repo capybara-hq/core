@@ -122,3 +122,50 @@ export function poissonGapMs(perSecond: number, random: () => number): number {
   if (perSecond <= 0) return Number.POSITIVE_INFINITY;
   return (-Math.log(1 - random()) / perSecond) * 1000;
 }
+
+/**
+ * The workload mixes of capacity spec §8: the §1 ratios, and three skewed mixes that multiply one
+ * workload by 3 (model streams; inbound events, with their sends; tool invocations, with their
+ * callbacks).
+ */
+export const MIXES = {
+  reference: { modelStreams: 1, toolInvocations: 1, inboundEvents: 1 },
+  "model-heavy": { modelStreams: 3, toolInvocations: 1, inboundEvents: 1 },
+  "channel-heavy": { modelStreams: 1, toolInvocations: 1, inboundEvents: 3 },
+  "connector-heavy": { modelStreams: 1, toolInvocations: 3, inboundEvents: 1 },
+} as const;
+
+export type Mix = keyof typeof MIXES;
+export const MIX_NAMES = Object.keys(MIXES) as Mix[];
+
+export function isMix(name: string): name is Mix {
+  return Object.hasOwn(MIXES, name);
+}
+
+function scaled(load: OfferedLoad, mix: Mix): OfferedLoad {
+  const factors = MIXES[mix];
+  return {
+    modelStreams: Math.round(load.modelStreams * factors.modelStreams),
+    toolInvocationsPerSecond: load.toolInvocationsPerSecond * factors.toolInvocations,
+    inboundEventsPerSecond: load.inboundEventsPerSecond * factors.inboundEvents,
+  };
+}
+
+/** A ramp step's load for `members` under `mix`: the 2% steady load, then the 3% burst. */
+export function mixLoad(members: number, mix: Mix): { steady: OfferedLoad; burst: OfferedLoad } {
+  return { steady: scaled(steadyLoad(members), mix), burst: scaled(burstLoad(members), mix) };
+}
+
+/**
+ * The members a sustainable load maps to under §1 (capacity spec §8): the sustained concurrent
+ * runs ÷ 2% for the steady peak and ÷ 3% for the burst; the smaller is the rating.
+ */
+export function memberRating(sustained: { steadyRuns: number; burstRuns: number }): {
+  steady: number;
+  burst: number;
+  rating: number;
+} {
+  const steady = Math.floor(sustained.steadyRuns / 0.02);
+  const burst = Math.floor(sustained.burstRuns / 0.03);
+  return { steady, burst, rating: Math.min(steady, burst) };
+}

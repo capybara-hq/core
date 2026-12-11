@@ -1,15 +1,21 @@
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { CapacityConfig } from "@capybara-hq/kernel";
+import { runCapacity } from "./capacity.js";
+import { renderCapacityMarkdown } from "./capacity-report.js";
+import { parseEnvFile } from "./environment.js";
+import { isMix, MIX_NAMES, type Mix } from "./load-model.js";
 import { parseDuration } from "./profile.js";
 import { profileNamed } from "./profiles/index.js";
+import type { RampConfig } from "./ramp.js";
 import { renderMarkdown } from "./report.js";
 import { runIsolationLoad } from "./run.js";
 
 const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options]
 
-  --profile <name>    ci (default) or full
+  --profile <name>    ci (default) or capacity
   --duration <time>   steady duration per arm, e.g. 60s or 5m (default: the profile's)
   --warmup <time>     warm-up per arm (default: the profile's)
   --cold-bursts <n>   cold-grant bursts per arm (default: the profile's)
@@ -24,9 +30,34 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
                       GC, timer gaps, scheduler samples) into <out>/stall
   --capacity <json>   extensionHost.capacity of the isolated arm, e.g. '{"preset":"large"}' or
                       '{"callsPerLane":16,"servingLanes":8}' (default: none, the standard preset)
+  --reference-host    a run on a deployment host (e.g. prod): test containers only on the dedicated
+                      dockerd named by DOCKER_HOST, no CAPYBARA_TEST_*_URL, an empty dedicated
+                      isolation Engine and state directory; anything else refuses to start
+  --prod-env <file>   the deployment's env file (KEY=VALUE): its CAPYBARA_EXTENSION_ENGINE_SOCKET and
+                      _STATE_DIRECTORY are refused as the harness's own
+
+Ramp profiles (capacity):
+  --mixes <list>      comma-separated mixes to run (reference, model-heavy, channel-heavy,
+                      connector-heavy; default: all), to split a long run into windows
+  --start-members <n> members of the first step (default 500)
+  --growth <x>        members factor per step (default 1.25)
+  --max-steps <n>     steps at most, bisection included (default 12)
+  --steady <time>     steady window per step (default 5m)
+  --burst <time>      burst window per step (default 1m)
+  --no-bisect         no step between the last pass and the first miss
+  --fairness <time>   fairness phase at the sustainable load (default 10m)
+  --postgres-host <text>  the PostgreSQL host as you describe it, e.g. "4 vCPU / 16 GiB, same host"
+  --redis-host <text>     the Redis host, likewise
 
 Exit status: 0 when the run completed or was skipped (budget misses are advisory), 1 when the
 harness failed to produce data, 2 on a usage error. See src/isolation-load/README.md.`;
+
+interface RampCliOptions {
+  mixes?: Mix[];
+  ramp: Partial<RampConfig & { steadyMs: number; burstMs: number }>;
+  fairnessMs?: number;
+  hosts?: { postgres?: string; redis?: string };
+}
 
 interface CliOptions {
   profile: ReturnType<typeof profileNamed>;
@@ -41,6 +72,9 @@ interface CliOptions {
   heavyRate?: number;
   stall?: boolean;
   capacity?: CapacityConfig;
+  ramp?: RampCliOptions;
+  referenceHost?: boolean;
+  prodEnvFile?: string;
 }
 
 /** Parses the arguments; throws on a usage error, returns undefined for --help. */
@@ -60,6 +94,18 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       "heavy-rate": { type: "string" },
       stall: { type: "boolean", default: false },
       capacity: { type: "string" },
+      mixes: { type: "string" },
+      "start-members": { type: "string" },
+      growth: { type: "string" },
+      "max-steps": { type: "string" },
+      steady: { type: "string" },
+      burst: { type: "string" },
+      "no-bisect": { type: "boolean", default: false },
+      fairness: { type: "string" },
+      "postgres-host": { type: "string" },
+      "redis-host": { type: "string" },
+      "reference-host": { type: "boolean", default: false },
+      "prod-env": { type: "string" },
       help: { type: "boolean", default: false },
     },
   });
@@ -88,8 +134,54 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     }
     capacity = parsed as CapacityConfig;
   }
+  const profile = profileNamed(values.profile);
+  let ramp: RampCliOptions | undefined;
+  if (profile.ramp) {
+    const positive = (name: string, text: string | undefined, integer: boolean) => {
+      if (text === undefined) return undefined;
+      const value = Number(text);
+      if (!(Number.isFinite(value) && value > 0 && (!integer || Number.isInteger(value)))) {
+        throw new Error(`--${name} must be a positive ${integer ? "integer" : "number"}`);
+      }
+      return value;
+    };
+    const mixes = values.mixes?.split(",").map((mix) => mix.trim());
+    for (const mix of mixes ?? []) {
+      if (!isMix(mix))
+        throw new Error(`--mixes: unknown mix "${mix}" (use ${MIX_NAMES.join(", ")})`);
+    }
+    const startMembers = positive("start-members", values["start-members"], true);
+    const growth = positive("growth", values.growth, false);
+    if (growth !== undefined && growth <= 1) throw new Error("--growth must be greater than 1");
+    const maxSteps = positive("max-steps", values["max-steps"], true);
+    ramp = {
+      ...(mixes && { mixes: mixes as Mix[] }),
+      ramp: {
+        ...(startMembers !== undefined && { startMembers }),
+        ...(growth !== undefined && { growth }),
+        ...(maxSteps !== undefined && { maxSteps }),
+        ...(values["no-bisect"] && { bisect: false }),
+        ...(values.steady !== undefined && { steadyMs: parseDuration(values.steady) }),
+        ...(values.burst !== undefined && { burstMs: parseDuration(values.burst) }),
+      },
+      ...(values.fairness !== undefined && { fairnessMs: parseDuration(values.fairness) }),
+      ...((values["postgres-host"] || values["redis-host"]) && {
+        hosts: {
+          ...(values["postgres-host"] && { postgres: values["postgres-host"] }),
+          ...(values["redis-host"] && { redis: values["redis-host"] }),
+        },
+      }),
+    };
+  } else if (
+    values.mixes !== undefined ||
+    values.steady !== undefined ||
+    values.burst !== undefined
+  ) {
+    throw new Error(`The ramp options need a ramp profile (capacity), not ${profile.name}`);
+  }
   return {
-    profile: profileNamed(values.profile),
+    profile,
+    ...(ramp && { ramp }),
     controlOnly: values["control-only"],
     splitHeavyUpstream: values["split-heavy-upstream"],
     ...(values.diagnostics && { diagnostics: true }),
@@ -101,6 +193,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(coldBursts !== undefined && { coldBursts }),
     ...(seed !== undefined && { seed }),
     ...(capacity !== undefined && { capacity }),
+    ...(values["reference-host"] && { referenceHost: true }),
+    ...(values["prod-env"] !== undefined && { prodEnvFile: values["prod-env"] }),
   };
 }
 
@@ -117,13 +211,51 @@ export async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return 0;
   }
-  const { profile, out, ...run } = cli;
+  const { profile, out, ramp, prodEnvFile, ...run } = cli;
   const outDir = resolve(out ?? join(tmpdir(), `isolation-load-${profile.name}-${Date.now()}`));
+  let prodEnv: Record<string, string> | undefined;
+  if (prodEnvFile !== undefined) {
+    try {
+      prodEnv = parseEnvFile(await readFile(prodEnvFile, "utf8"));
+    } catch (error) {
+      console.error(`--prod-env: cannot read ${prodEnvFile}: ${String(error)}`);
+      return 2;
+    }
+  }
+  if (ramp) {
+    if (run.controlOnly) {
+      console.error("A ramp judges added overhead on every step: it needs both arms");
+      return 2;
+    }
+    try {
+      const report = await runCapacity({
+        profile,
+        outDir,
+        ...ramp,
+        ...(run.warmupMs !== undefined && { warmupMs: run.warmupMs }),
+        ...(run.seed !== undefined && { seed: run.seed }),
+        ...(run.capacity !== undefined && { capacity: run.capacity }),
+        ...(run.referenceHost && { referenceHost: true }),
+        ...(prodEnv && { prodEnv }),
+        log: (line) => console.error(`[isolation-load] ${line}`),
+      });
+      console.log(renderCapacityMarkdown(report));
+      console.error(`[isolation-load] Capacity report written to ${outDir}`);
+      return 0;
+    } catch (error) {
+      console.error(
+        `[isolation-load] The capacity run failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+      );
+      console.error(`[isolation-load] Partial output: ${outDir}`);
+      return 1;
+    }
+  }
   try {
     const { report, broken } = await runIsolationLoad({
       profile,
       outDir,
       ...run,
+      ...(prodEnv && { prodEnv }),
       log: (line) => console.error(`[isolation-load] ${line}`),
     });
     console.log(renderMarkdown(report));

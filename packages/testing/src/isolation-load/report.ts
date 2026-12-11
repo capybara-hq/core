@@ -3,6 +3,7 @@ import { summarizeAdmission } from "./admission-diagnostics.js";
 import type { ArmKind } from "./arm.js";
 import type { RunnerCpu } from "./cpu-diagnostics.js";
 import type { DriverResult, HeavyRateStats, Phase, Sample } from "./driver.js";
+import type { ServiceDescription } from "./host.js";
 import {
   type BucketSummary,
   type HostMetricsReport,
@@ -80,7 +81,11 @@ export interface ArmReport {
   model: { firstDelta: Summary; deltasPerSecond: Summary };
   heavy: { calls: number; failures: number; latency: Summary };
   /** Other members' warm connector p95 without and with the heavy principals running. */
-  fairness: MemberRise & { principalDeferrals?: number | null };
+  fairness: MemberRise & {
+    principalDeferrals?: number | null;
+    /** Of those, deferrals under the saturation-adaptive cap (plan 2.2i). */
+    adaptiveDeferrals?: number | null;
+  };
   fairnessByReplica?: (MemberRise & {
     replica: number;
     heavyCalls: number;
@@ -150,7 +155,37 @@ export interface IsolationLoadReport {
   fairnessChecks?: ReturnType<typeof checkFairness>;
   revocation: RevocationResult;
   budgets: BudgetResult[];
+  /**
+   * A capacity ramp step (plan 2.7a): the budgets judged separately on the steady window and on
+   * the burst window. The step passes only when both hold.
+   */
+  windows?: { steady: BudgetResult[]; burst: BudgetResult[] };
+  /** The PostgreSQL and Redis versions and limits the run used (capacity spec §8). */
+  services?: ServiceDescription;
   notes: string[];
+}
+
+/** Budgets a ramp step judges: the §1 targets measured at the step's load. */
+const STEP_BUDGETS = new Set([
+  "warm-p95",
+  "warm-p99",
+  "cold-p95",
+  "cold-p99",
+  "rejections",
+  "cold-wait",
+  "lane-start-p95",
+  "lane-start-p99",
+  "model-first-delta",
+  "model-throughput",
+]);
+
+/** The step budgets that missed in either window, as `id (window)`. */
+export function stepMisses(windows: NonNullable<IsolationLoadReport["windows"]>): string[] {
+  return (["steady", "burst"] as const).flatMap((window) =>
+    windows[window]
+      .filter((budget) => STEP_BUDGETS.has(budget.id) && budget.status === "MISS")
+      .map((budget) => `${budget.id} (${window})`),
+  );
 }
 
 const steady = (sample: Sample) => sample.phase !== "warmup";
@@ -258,7 +293,19 @@ export function armReport(
         ),
       ),
     },
-    fairness: { ...memberRise(fairMembers), principalDeferrals: deferrals },
+    fairness: {
+      ...memberRise(fairMembers),
+      principalDeferrals: deferrals,
+      ...(kind === "isolated" &&
+        driven.heavyStartedAt !== undefined && {
+          adaptiveDeferrals: principalDeferrals(
+            monitor.host,
+            { start: driven.heavyStartedAt, end: driven.window.end },
+            "isolation-load-connector",
+            "adaptive",
+          ),
+        }),
+    },
     fairnessByReplica: Array.from({ length: replicas }, (_, replica) => {
       const calls = warmConnectors.filter((sample) => sample.replica === replica);
       const ipcP95 = (phase: Phase) =>

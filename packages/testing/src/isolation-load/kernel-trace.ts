@@ -27,14 +27,22 @@ export function summarizePreflight(samples: readonly Sample[]) {
           ? [row.kernel.preflightMs]
           : [],
       );
+      const admitted = rows.filter((row) => row.kernel?.preflight === "admitted");
+      const heldTotal = admitted.reduce((sum, row) => sum + (row.kernel?.preflightMs ?? 0), 0);
+      const grantTotal = admitted.reduce(
+        (sum, row) => sum + (row.kernel?.preflightGrantMs ?? 0),
+        0,
+      );
       return {
         replica,
         phase,
         principal,
         kind,
-        admitted: rows.filter((row) => row.kernel?.preflight === "admitted").length,
+        admitted: admitted.length,
         refused: rows.filter((row) => row.kernel?.preflight === "preflight_limit").length,
         heldMs: summarize(held),
+        /** Share of the admitted preflights' time spent in the grant check (plan 2.7a observation). */
+        grantShare: heldTotal > 0 ? grantTotal / heldTotal : null,
       };
     })
     .sort(
@@ -58,12 +66,12 @@ export function renderPreflight(
     "",
     "A refusal is `preflight_limit`: the org's preflight slots on that replica were all held.",
     "",
-    "| Replica | Phase | Principal | Kind | Admitted | Refused | Held p50 | Held p95 |",
-    "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: |",
+    "| Replica | Phase | Principal | Kind | Admitted | Refused | Held p50 | Held p95 | Grant check share |",
+    "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
   );
   for (const row of rows) {
     lines.push(
-      `| ${row.replica} | ${row.phase} | ${row.principal} | ${row.kind} | ${row.admitted} | ${row.refused} | ${ms(row.heldMs.p50)} | ${ms(row.heldMs.p95)} |`,
+      `| ${row.replica} | ${row.phase} | ${row.principal} | ${row.kind} | ${row.admitted} | ${row.refused} | ${ms(row.heldMs.p50)} | ${ms(row.heldMs.p95)} | ${row.grantShare === null ? "n/a" : `${(row.grantShare * 100).toFixed(0)}%`} |`,
     );
   }
 }

@@ -3,7 +3,7 @@
 The acceptance harness of the [isolation capacity design](../../../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md)
 (§8). It drives real kernel replicas through the real isolated host (supervisor, Engine guard and
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
-built the `ci` profile and the hook for the `full` profile.
+built the `ci` profile; plan task 2.7a adds the `capacity` ramp (the `scale` profile follows).
 
 The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
 which selects the `standard` preset for replica-local lane groups and scaling.
@@ -17,7 +17,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--profile` | `ci` | `ci` or `full` (the `full` runner is not implemented yet) |
+| `--profile` | `ci` | `ci`, or `capacity` (a ramp: see [Capacity ramp](#capacity-ramp)) |
 | `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a local smoke run |
 | `--warmup` | profile (`ci`: 15s) | Warm-up per arm, not measured |
 | `--cold-bursts` | profile (`ci`: 40) | Cold-grant probe bursts per arm |
@@ -218,11 +218,8 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
   (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated
   user-namespaced Engine, see [tools/ci/README.md](../../../../tools/ci/README.md).
-- **`full`**: the 10k and 100k orgs and the reference large deployment (one 100k org plus four
-  5k orgs) on 2, 4, 8 and 16 replicas, 30 minutes steady plus a 5 minute burst, with a rolling
-  upgrade and a revision cutover. Its shape is validated, but running it throws "not implemented
-  (task 4.1e/4.3a)". Its runner (multiple orgs, replica sweeps, burst, scenarios) and the manual
-  workflow (4.1f) come with those tasks.
+- **`capacity`**: one replica on one reference-class host, a ramp per workload mix (below). It
+  replaces the old declared `full` profile.
 
 The fairness report includes baseline and loaded member admission and dispatch timings on the
 replica carrying the heavy connector calls. The replica timestamps preflight, queue entry,
@@ -248,3 +245,222 @@ its first sample after it was ready, which is the first handler start on that la
 starts during the phase is therefore not charged for its own start-up burst. The report also
 shows the whole-phase values for reference, and the loaded replica's handler p95 rise minus the
 unloaded replica's rise. The raw cgroup counters go to `lane-cpu-<arm>.jsonl` beside the samples.
+
+## Capacity ramp
+
+`--profile capacity` (plan 2.7a, capacity spec §8) finds the sustainable load of one replica on one
+host, per workload mix:
+
+```sh
+pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes reference \
+  --postgres-host "same host, container" --redis-host "same host, container" --out /srv/capacity
+```
+
+- **Steps.** A step is a member count: the first is `--start-members` (500), each next one
+  `--growth` (×1.25) more. A step's load follows §1 for its members under the mix:
+  - `reference`: the §1 ratios;
+  - `model-heavy`: streams ×3;
+  - `channel-heavy`: inbound events and their sends ×3;
+  - `connector-heavy`: tool invocations and their callbacks ×3.
+
+  It holds the 2% steady load for `--steady` (5m), then the 3% burst for `--burst` (1m), on both
+  arms. The in-process control arm runs at the same load on every step, because the budgets are
+  added overhead.
+- **Pass.** A step passes when every §1 budget holds in the steady window and in the burst window:
+  - warm p95/p99;
+  - cold p95/p99;
+  - time to first delta p95;
+  - stream throughput loss;
+  - lane start p95/p99;
+  - cold-wait ratio;
+  - no `overloaded` rejection.
+
+  Each window is judged on its own samples and host metrics. Lanes mostly start before the
+  window, so a window in which no lane started passes the lane-start budgets.
+
+  An isolated arm without a single successful call counts as a miss (overload). A broken control
+  arm ends the run.
+- **Stop.** The ramp stops at the first miss, measures once halfway between the last pass and the
+  miss (`--no-bisect` turns that off), and never runs more than `--max-steps` (12) steps. The last
+  passing step is the sustainable load, rated in members as the sustained runs ÷ 2% and ÷ 3%, the
+  smaller.
+- **Fairness phase.** At the sustainable load the harness runs twice for `--fairness` (10m, half
+  without and half with one heavy principal), with diagnostics:
+  - with the adaptive cap;
+  - with it off (`adaptiveCapLoopTargetPercent: 100`).
+
+  It records the members' p95 rise and the 2.2g–2.2i observations (record only):
+  1. the heavy principal's throughput with and without the cap;
+  2. the loop targets and constants, the share of 250 ms windows in which the cap held, the heavy
+     principal's in-flight distribution and adaptive deferrals;
+  3. the swings per minute between capped and uncapped windows (review L2);
+  4. the cold and fenced preflight outcomes and the share of preflight time in the grant check (the
+     parked join-pending-grant patch).
+- **Output.** `capacity-report.json` and `capacity-report.md`, written after every mix:
+  - the host (vCPU, memory, reference class within 10% of 4 vCPU / 16 GiB), PostgreSQL and Redis
+    versions and limits, and the checkout and image;
+  - per mix, the steps with their misses and run times;
+  - the sustainable row: concurrent calls and streams, invocations/s, callbacks/s, lanes, memory
+    per lane against §4's 120–300 MiB, node memory, kernel CPU, PostgreSQL backends, and the
+    member rating;
+  - the fairness phase and the observations.
+
+  Each step keeps its own `report.json` and samples under `<mix>/step-NN-<members>/`.
+- **Splitting a long run.** `--mixes` runs a subset. Each mix's run time is in the report, so a full
+  run can be split into several maintenance windows.
+- **PostgreSQL and Redis.** They run as containers on the same host. The per-lane PostgreSQL gate
+  connects through a local Unix socket, so an external PostgreSQL needs a local socket proxy; that
+  comes with the `scale` profile. `--postgres-host` and `--redis-host` describe the hosts in the
+  report.
+- **Cold samples.** A window's cold p99 needs at least 100 cold samples; with fewer it is "no data",
+  a miss. The harness sizes each step's cold probes so the 1-minute burst reaches that floor.
+- **Ratings.** The rating from the offered runs sits next to one from the measured concurrent runs
+  (model streams in flight ÷ the mix's streams per run). A measured rating well below the offered one
+  means the step did not actually sustain its load. A ramp that reaches `--max-steps` without a miss
+  reports its last step as a lower bound (`≥`).
+
+### On a deployment host (`--reference-host`)
+
+A capacity run on a host that also serves a deployment, such as prod, never touches the deployment's
+data, images or isolation Engine. `--reference-host` refuses to start unless:
+
+- `DOCKER_HOST` names a dedicated dockerd for the test containers: not `/var/run/docker.sock`, not
+  the isolation Engine of the harness, not the deployment's
+  (`/run/capybara-isolation-engine/engine.sock`);
+- no `CAPYBARA_TEST_*_URL` is set (the run reaches no shared test service);
+- the harness's isolation Engine is not the deployment's, and its state directory is new. `--prod-env
+  /opt/capybara/.env` also refuses the deployment's `CAPYBARA_EXTENSION_ENGINE_SOCKET` and
+  `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` if they live elsewhere;
+- the harness's isolation Engine holds no container, and the state directory's `stage` and `binds` are
+  empty;
+- no test container publishes a port on anything but 127.0.0.1 or ::1;
+- both dockerds report containerd namespaces of their own (not `moby` / `plugins.moby`; Docker 27
+  or later reports them);
+- testcontainers talks to the `DOCKER_HOST` dockerd (same daemon ID), not one chosen by
+  `~/.testcontainers.properties` or a Docker context.
+
+The guard, the kernel replicas (`http.host` 127.0.0.1 in the test kernel config, #1805),
+PostgreSQL and Valkey listen on loopback. The fake upstreams listen on exactly two addresses: the
+isolation Engine's bridge gateway, which the sandboxes reach without NAT, and loopback for the
+in-process control arm.
+
+The harness brings two dockerds of its own. Each has its own data root, exec root, pidfile, socket,
+bridge and containerd namespaces, as CI's dedicated dockerd does. Neither touches iptables (no
+`iptables`, `ip6tables` or `ip-masq`: several daemons managing the shared `DOCKER*` chains break each
+other). Neither uses the containerd image store, so images and build cache stay in its data root. So
+they leave the deployment's daemons, containerd and firewall alone. Run every step from a core
+checkout:
+
+```sh
+# Record the firewall (rules only: comments and chain counters dropped) and the deployment's
+# containers before the run.
+rules() { sudo "$1" | grep -v '^#' | sed 's/ \[[0-9]*:[0-9]*\]$//'; }
+rules iptables-save >/tmp/capybara-load-iptables.before
+rules ip6tables-save >/tmp/capybara-load-ip6tables.before
+docker --host unix:///var/run/docker.sock ps -a --format '{{.ID}}' | sort >/tmp/capybara-load-prod.before
+sudo docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a --format '{{.ID}}' \
+  | sort >/tmp/capybara-load-engine.before
+
+sudo mkdir -p /etc/capybara-load /var/lib/capybara-load/docker /var/lib/capybara-load/engine \
+  /run/capybara-load-docker /run/capybara-load-engine
+# The harness user joins the Engine socket's group and is not root (the guard runs as that user).
+sudo groupadd -f capybara-load && sudo usermod -aG capybara-load "$USER"   # then log in again
+sudo ip link add capyload0 type bridge && sudo ip addr add 10.213.9.1/24 dev capyload0
+sudo ip link add capyload1 type bridge && sudo ip addr add 10.213.10.1/24 dev capyload1
+sudo ip link set capyload0 up && sudo ip link set capyload1 up
+
+# 1. Test containers (PostgreSQL, Valkey, HAProxy, the testcontainers reaper and port forwarder):
+#    a plain dockerd whose ports publish on loopback only (through docker-proxy, no iptables).
+sudo tee /etc/capybara-load/docker.json >/dev/null <<JSON
+{
+  "hosts": ["unix:///run/capybara-load-docker/docker.sock"],
+  "group": "$(id -gn)",
+  "data-root": "/var/lib/capybara-load/docker",
+  "exec-root": "/run/capybara-load-docker/exec",
+  "pidfile": "/run/capybara-load-docker/docker.pid",
+  "containerd-namespace": "capyload",
+  "containerd-plugins-namespace": "capyload-plugins",
+  "bridge": "capyload0",
+  "ip": "127.0.0.1",
+  "iptables": false,
+  "ip6tables": false,
+  "ip-masq": false,
+  "features": { "containerd-snapshotter": false }
+}
+JSON
+# 2. Isolated sandboxes: user namespace remapping on cgroup v2 with the built-in seccomp profile,
+#    as the deploy guide's "Supervised third-party extensions" describes.
+sudo tee /etc/capybara-load/engine.json >/dev/null <<'JSON'
+{
+  "userns-remap": "default",
+  "hosts": ["unix:///run/capybara-load-engine/engine.sock"],
+  "group": "capybara-load",
+  "data-root": "/var/lib/capybara-load/engine",
+  "exec-root": "/run/capybara-load-engine/exec",
+  "pidfile": "/run/capybara-load-engine/docker.pid",
+  "containerd-namespace": "capyengine",
+  "containerd-plugins-namespace": "capyengine-plugins",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "bridge": "capyload1",
+  "iptables": false,
+  "ip6tables": false,
+  "ip-masq": false,
+  "features": { "containerd-snapshotter": false }
+}
+JSON
+sudo sh -c 'dockerd --config-file /etc/capybara-load/docker.json >/run/capybara-load-docker/log 2>&1 &'
+sudo sh -c 'dockerd --config-file /etc/capybara-load/engine.json >/run/capybara-load-engine/log 2>&1 &'
+
+# From here on every docker command goes to the test dockerd unless it names another --host.
+TEST=unix:///run/capybara-load-docker/docker.sock
+ENGINE=unix:///run/capybara-load-engine/engine.sock
+export DOCKER_HOST=$TEST
+docker context show   # must print "default": no context overrides DOCKER_HOST
+
+# The runtime image, built on the test dockerd and loaded into the harness Engine.
+docker build --target extension-runtime -f docker/kernel.Dockerfile -t capybara-extension-runtime:load .
+docker save capybara-extension-runtime:load | docker --host "$ENGINE" load
+# A new guard state directory: stage and binds on one filesystem, owners as in the deploy guide.
+sudo mkdir -p /srv/capybara-load/state/stage /srv/capybara-load/state/binds
+
+CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/engine.sock \
+CAPYBARA_ISOLATION_LOAD_IMAGE="$(docker --host "$ENGINE" image inspect --format '{{.Id}}' \
+  capybara-extension-runtime:load)" \
+CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/srv/capybara-load/state \
+  pnpm --filter @capybara-hq/testing isolation-load --profile capacity --reference-host \
+  --prod-env /opt/capybara/.env --mixes reference --out /srv/capybara-load/out
+```
+
+Afterwards, remove everything of the run and nothing else:
+
+```sh
+# Containers of the run, then the two dockerds (by their own pidfiles). Every command names its
+# daemon, so a lost DOCKER_HOST can never reach the deployment's.
+TEST=unix:///run/capybara-load-docker/docker.sock
+ENGINE=unix:///run/capybara-load-engine/engine.sock
+docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
+docker --host "$ENGINE" ps -aq | xargs -r docker --host "$ENGINE" rm -f
+sudo kill "$(cat /run/capybara-load-docker/docker.pid)" "$(cat /run/capybara-load-engine/docker.pid)"
+unset DOCKER_HOST
+# With a system containerd (/run/containerd/containerd.sock), the run's namespaces must hold
+# nothing; ctr refuses to remove a namespace that still does, and that is a leftover to look at.
+for ns in capyload capyload-plugins capyengine capyengine-plugins; do
+  if sudo ctr namespaces ls -q | grep -qx "$ns"; then sudo ctr namespaces remove "$ns"; fi
+done
+sudo ip link del capyload0; sudo ip link del capyload1
+sudo gpasswd -d "$USER" capybara-load && sudo groupdel capybara-load
+# Data roots hold the images, the build cache and the containers' layers.
+sudo rm -rf /etc/capybara-load /var/lib/capybara-load /run/capybara-load-docker \
+  /run/capybara-load-engine /srv/capybara-load/state
+
+# The firewall and the deployment's containers are as before.
+rules iptables-save | diff /tmp/capybara-load-iptables.before -
+rules ip6tables-save | diff /tmp/capybara-load-ip6tables.before -
+docker --host unix:///var/run/docker.sock ps -a --format '{{.ID}}' | sort \
+  | diff /tmp/capybara-load-prod.before -
+sudo docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a --format '{{.ID}}' \
+  | sort | diff /tmp/capybara-load-engine.before -
+```
+
+All four `diff`s print nothing (run them in the shell that defined `rules`). The deployment's lane
+containers may come and go, so compare its isolation Engine at a quiet moment. Keep `/srv/capybara-load/out` (the report) until it is archived.

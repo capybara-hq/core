@@ -1,6 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import type {
   CardAction,
   ChannelTarget,
@@ -8,6 +7,7 @@ import type {
   InboundEvent,
   OutboundMessage,
 } from "@capybara-hq/plugin-sdk";
+import { listenOn } from "./listen.js";
 
 /**
  * 可编程的假 IM 平台（渠道插件测试用）：一个 HTTP 服务同时扮演 IM 平台的几块能力——
@@ -144,6 +144,11 @@ export interface FakeChannelServerOptions {
    * requests may reach (loopback never is for them).
    */
   host?: string;
+  /**
+   * More addresses to listen on, on the same port (e.g. loopback for an in-process kernel next to
+   * a bridge address for isolated sandboxes). The URL names `host`.
+   */
+  extraHosts?: readonly string[];
 }
 
 export interface FakeChannelServer {
@@ -535,8 +540,8 @@ export async function startFakeChannelServer(
     });
   });
   const host = opts.host ?? "127.0.0.1";
-  await new Promise<void>((r) => server.listen(0, host, r));
-  base = `http://${host.includes(":") ? `[${host}]` : host}:${(server.address() as AddressInfo).port}`;
+  const { port, closeExtras } = await listenOn(server, host, opts.extraHosts);
+  base = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
 
   return {
     url: base,
@@ -626,6 +631,7 @@ export async function startFakeChannelServer(
       for (const release of holds) release();
       for (const res of live.values()) res.destroy();
       live.clear();
+      await closeExtras();
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
     },
