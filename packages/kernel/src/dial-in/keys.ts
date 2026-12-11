@@ -7,7 +7,7 @@
 export const deviceLeaseKey = (deviceId: string): string => `capk:device-lease:${deviceId}`;
 
 /**
- * The internal address (`gateway.internalUrl`, or `http://<hostname>:<port>`) of the gateway
+ * The internal address (`gateway.internalUrl`, or `http://<http.host or hostname>:<port>`) of the gateway
  * replica holding the machine's connection, as `{ token, address }` with the holder's lease token:
  * `capk:device-holder-addr:<deviceId>`. Written by the holder next to its lease, with a TTL, and
  * read only while the lease still has that token; another replica hops a device stream there.

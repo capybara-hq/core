@@ -355,7 +355,8 @@ it("detects credential-only changes and never erases through the replacement tar
         configHash: "redacted-and-unchanged",
       },
     ],
-    deploymentConfig: () => config,
+    // the erasure identity reads the raw config (credentials included)
+    current: () => ({ config }),
     manifests: () => [],
   } as unknown as ExtensionRegistry;
   const db = {

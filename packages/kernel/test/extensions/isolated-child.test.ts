@@ -257,6 +257,50 @@ it("limits setup checks to header-free typed HEAD probes", async () => {
   );
 });
 
+it("lets a setup check ask the kernel to probe its identity policy, with no argument", async () => {
+  const probe = {
+    client: { status: "ok", code: "invalid_grant" },
+    discovery: { status: "ok", code: "match", mismatched: [] },
+  };
+  const { handle, broker } = await fixture(
+    `
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { setupChecks: ["client"] },
+      setup(ctx) {
+        ctx.setup.check("client", {
+          place: "extension-deployment",
+          async run() {
+            const { client } = await ctx.net.probeIdentityPolicy();
+            return { status: client.status };
+          },
+        });
+      },
+    };
+  `,
+    async () => probe,
+  );
+  await handle("initialize", { ...initialize, mode: "setupCheck" }, signal);
+  await prepareFixtureConfig(handle, {});
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "setup.check:client",
+        invocation: "probe",
+        configVersion: fixtureConfigVersion,
+        args: [{ target: { kind: "extension-deployment", plugin: "test-plugin" } }],
+      },
+      signal,
+    ),
+  ).resolves.toEqual({ status: "ok" });
+  expect(broker).toHaveBeenCalledWith(
+    "broker.net.probeIdentityPolicy",
+    { invocation: "probe", args: [] },
+    { signal: expect.any(AbortSignal) },
+  );
+});
+
 it("pulls binary network chunks only as the callback consumes them", async () => {
   let reads = 0;
   const { handle, broker } = await fixture(
@@ -347,6 +391,45 @@ it("ties a storage upload chunk to its invocation and upload handle", async () =
     "broker.storage.write",
     "broker.storage.finishPut",
   ]);
+});
+
+it("lets go of the extension's ctx.signal after each callback and upload (plan 2.7a-4)", async () => {
+  const { handle } = await fixture(
+    `
+      import { getEventListeners } from "node:events";
+      export default {
+        name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+        permissions: { tools: ["upload"] },
+        setup(ctx) {
+          ctx.tools.register({name: "upload", description: "Upload", inputSchema: {}},
+            async () => {
+              const before = getEventListeners(ctx.signal, "abort").length;
+              for (let i = 0; i < 5; i++) {
+                await ctx.storage.put("org", "key", new Uint8Array([i]), {
+                  contentType: "application/octet-stream",
+                  signal: ctx.signal,
+                });
+              }
+              return { before, after: getEventListeners(ctx.signal, "abort").length };
+            });
+        },
+      };
+    `,
+    async (method) => (method === "broker.storage.openPut" ? "upload-channel" : null),
+  );
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const result = (await handle(
+    "invoke",
+    {
+      callback: "tool:upload",
+      invocation: "upload-listeners",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
+    signal,
+  )) as { before: number; after: number };
+  expect(result.after).toBe(result.before);
 });
 
 it("propagates caller cancellation into an active broker operation", async () => {

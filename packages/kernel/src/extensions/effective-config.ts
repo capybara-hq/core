@@ -161,6 +161,10 @@ const TAG_LEN = 16;
  * config while the org follows it, or the platform's values with the org's copy applied to the
  * overridable fields. Every org-bound call takes its config from here.
  *
+ * What it returns goes to the extension, so it is the extension's view: without the push
+ * credentials an in-process push provider leaves to the kernel's broker (`extensionConfig`,
+ * `extensionView`). Kernel code that needs the raw values reads the instance's `config`.
+ *
  * Following orgs get this replica's running config (`ctx.config`), so a platform change reaches
  * them as soon as the instance has it. For a copy, the platform's raw (unparsed) deployment config
  * and the copy's raw values are merged and parsed once, so a schema transform runs exactly once.
@@ -201,7 +205,7 @@ export class EffectiveConfigs {
   platform(plugin: string): EffectiveConfig {
     const inst = this.registry.current(plugin);
     if (!inst) return notRunning();
-    return { ok: true, config: inst.config, source: "platform" };
+    return { ok: true, config: inst.extensionConfig, source: "platform" };
   }
 
   /**
@@ -215,16 +219,18 @@ export class EffectiveConfigs {
     const inst = this.registry.current(plugin);
     if (!inst) return notRunning();
     const schema = inst.manifest.config?.deployment as z.ZodTypeAny | undefined;
-    if (!schema) return { ok: true, config: inst.config, source: "platform" };
+    if (!schema) return { ok: true, config: inst.extensionConfig, source: "platform" };
     const levels = fieldLevels(schema);
     // without an overridable field there is no copy to apply, and the loaded config is complete
     if (![...levels.values()].includes("override")) {
-      return { ok: true, config: inst.config, source: "platform" };
+      return { ok: true, config: inst.extensionConfig, source: "platform" };
     }
     const copy = await this.copyOf(orgId, plugin);
     if (!copy) {
       const missing = missingOverridable(schema, inst.config);
-      if (missing.length === 0) return { ok: true, config: inst.config, source: "platform" };
+      if (missing.length === 0) {
+        return { ok: true, config: inst.extensionConfig, source: "platform" };
+      }
       return {
         ok: false,
         issues: missing.map((path) => ({
@@ -246,7 +252,7 @@ export class EffectiveConfigs {
     // parsed, so a refinement never sees an absent required field
     const r = schema.safeParse(mergeCopy(schema, raw, copy));
     return r.success
-      ? { ok: true, config: r.data, source: "copy" }
+      ? { ok: true, config: inst.extensionView(r.data), source: "copy" }
       : { ok: false, issues: toIssues(r.error) };
   }
 

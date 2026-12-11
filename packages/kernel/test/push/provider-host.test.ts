@@ -2,7 +2,11 @@ import { PUSH_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionPointEntry, ExtensionRegistry } from "../../src/extensions/registry.js";
 import type { KernelLogger } from "../../src/log.js";
-import { PushProviderHost } from "../../src/push/provider-host.js";
+import {
+  PUSH_APPS_TIMEOUT_MS,
+  PUSH_COVERS_TIMEOUT_MS,
+  PushProviderHost,
+} from "../../src/push/provider-host.js";
 
 const entry = (
   plugin: string,
@@ -85,6 +89,17 @@ describe("PushProviderHost", () => {
     expect(await host.coverage()).toEqual([]);
     expect(log.warn).toHaveBeenCalledTimes(1);
     expect(log.debug).toHaveBeenCalledWith(expect.any(String), { plugin: "push-a" });
+  });
+
+  // real timers: the budgets are AbortSignal.timeout, which fake timers do not drive
+  it("gives a registration's covers() room for a cold isolated lane, the public meta not", async () => {
+    // apps() answering after a lane start: slower than the meta's budget, within covers()'s
+    const startMs = PUSH_APPS_TIMEOUT_MS + 500;
+    expect(startMs).toBeLessThan(PUSH_COVERS_TIMEOUT_MS);
+    const slow = () => new Promise<string[]>((r) => setTimeout(() => r(["com.a"]), startMs));
+    const { host } = setup([entry("push-a", slow)]);
+    expect(await host.coverage()).toEqual([]);
+    expect(await host.covers("push-a", "com.a")).toBe(true);
   });
 
   it("reads the registry live, with no cache", async () => {

@@ -53,6 +53,7 @@ import {
   REVIEWED_GRANTS,
   type ReviewedGrants,
 } from "./isolated/tier.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { PluginInstallLock } from "./locks.js";
 import { unrunMigrations } from "./migrate-lock.js";
@@ -1177,7 +1178,12 @@ export class ExtensionAdminOps {
     const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
     try {
       // the host's own placement check, whatever the trust tier (one function: they never differ)
-      assertPlacementFits(candidate, host, grant);
+      assertPlacementFits(
+        candidate,
+        host,
+        grant,
+        testIsolatedPointsFor(this.appOptions, candidate.name),
+      );
     } catch (err) {
       throw new ApiError(
         "extension.admission_refused",

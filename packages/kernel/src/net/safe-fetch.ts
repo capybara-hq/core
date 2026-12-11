@@ -4,6 +4,7 @@ import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
   hostEntryExempts,
+  isLinkLocalAddress,
   isLoopbackHost,
   type LookupFn,
   NetDeniedError,
@@ -71,24 +72,38 @@ export function pinnedAgent(
     allowH2?: boolean;
     connections?: number;
     signal?: AbortSignal;
+    /**
+     * Tests only (the isolation test seam's `hostname:port` mapping): connect to this port
+     * instead of the URL's; the Host header and TLS SNI still name the URL's host.
+     */
+    port?: number;
   } = {},
 ): Agent {
   const options = { lookup: pinnedLookup(ips), ...(tls.ca !== undefined && { ca: tls.ca }) };
   const signal = tls.signal;
-  if (!signal) {
+  if (!signal && tls.port === undefined) {
     return new Agent({
       ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
       connect: options as never,
     });
   }
-  const connect = buildConnector({ ...options, allowH2: tls.allowH2 ?? true } as never);
+  const connect = buildConnector({
+    ...options,
+    allowH2: tls.allowH2 ?? signal !== undefined,
+  } as never);
+  const port = tls.port === undefined ? undefined : String(tls.port);
   return new Agent({
     ...(tls.allowH2 && { allowH2: true, connections: tls.connections ?? 1 }),
     connect(opts, callback) {
+      const target = port === undefined ? opts : { ...opts, port };
+      if (!signal) {
+        connect(target, callback);
+        return;
+      }
       let socket: Socket | undefined;
       let connected = false;
       const stop = () => socket?.destroy(new Error("Egress client retired"));
-      socket = connect(opts, (...args) => {
+      socket = connect(target, (...args) => {
         connected = true;
         signal.removeEventListener("abort", stop);
         callback(...args);
@@ -123,8 +138,113 @@ function capBody(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableSt
   );
 }
 
-/** Routing material that has passed the same checks as an ordinary safe fetch. */
-export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string };
+/** See {@link SafeFetchOptions.testResolution}. */
+export type TestResolution = {
+  /** A normalized hostname -> its addresses, for every port of that hostname. */
+  hosts: ReadonlyMap<string, readonly string[]>;
+  /**
+   * `<normalized hostname>:<port>` -> one address and port, for that origin only (a fake on a
+   * random port standing in for a reviewed origin, usually on 443). Takes precedence over `hosts`.
+   */
+  ports?: ReadonlyMap<string, { address: string; port: number }>;
+  ca?: string;
+};
+
+/** Where a mapped origin connects: the checked addresses, and the port when it is redirected. */
+export type TestResolvedRoute = { ips: string[]; port?: number };
+
+/** The port a URL connects to: its explicit port, else the scheme's default. */
+export function urlPort(url: URL): number {
+  return url.port !== "" ? Number(url.port) : url.protocol === "http:" ? 80 : 443;
+}
+
+const refuseTestResolution = (host: string): never => {
+  throw new NetDeniedError(
+    "net.private_address",
+    host,
+    `The test resolution of ${host} is refused.`,
+  );
+};
+
+/**
+ * Where a {@link TestResolution} maps `host` on `port`, checked; undefined for an unmapped origin.
+ * A `host:port` entry wins over a hostname entry; another port of a host mapped only by port is
+ * unmapped. A mapping to no address or to a link-local one is refused like DNS.
+ */
+export function testResolvedRoute(
+  resolution: TestResolution | undefined,
+  host: string,
+  port: number,
+): TestResolvedRoute | undefined {
+  const exact = resolution?.ports?.get(`${host}:${port}`);
+  if (exact !== undefined) {
+    if (isIP(exact.address) === 0 || isLinkLocalAddress(exact.address)) refuseTestResolution(host);
+    return { ips: [exact.address], port: exact.port };
+  }
+  const mapped = resolution?.hosts.get(host);
+  if (mapped === undefined) return undefined;
+  if (mapped.length === 0 || mapped.some((a) => isIP(a) === 0 || isLinkLocalAddress(a))) {
+    refuseTestResolution(host);
+  }
+  return { ips: [...mapped] };
+}
+
+const PORT_KEY = /^(.+):([0-9]{1,5})$/;
+/**
+ * A DNS hostname (the testing harness checks the same shape): no IP literal, bracketed IPv6
+ * (`[::1]`), port or other punctuation in a seam key's host part.
+ */
+const SEAM_HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const seamHostname = (host: string) => SEAM_HOSTNAME.test(host) && isIP(host) === 0;
+
+/**
+ * The {@link TestResolution} of the isolation test seam's `net` (`KERNEL_ISOLATION_TEST_SEAMS`,
+ * tests only): a `hostname` key (a DNS name: no IP literal, no bracketed IPv6) takes a list of IP
+ * literals, a `hostname:port` key one
+ * `{ address, port }` with an IP-literal address and ports 1-65535. Anything else throws, so a
+ * malformed seam never starts a kernel.
+ */
+export function testResolutionOf(
+  entries: Readonly<Record<string, readonly string[] | { address: string; port: number }>>,
+  ca?: string,
+): TestResolution {
+  const hosts = new Map<string, readonly string[]>();
+  const ports = new Map<string, { address: string; port: number }>();
+  const validPort = (n: number) => Number.isInteger(n) && n >= 1 && n <= 65_535;
+  for (const [key, target] of Object.entries(entries)) {
+    const byPort = PORT_KEY.exec(key);
+    if (Array.isArray(target)) {
+      if (byPort !== null || !seamHostname(key)) {
+        throw new Error(`Test resolution ${key}: a list of addresses needs a hostname key`);
+      }
+      if (target.length === 0 || target.some((a) => isIP(a) === 0)) {
+        throw new Error(`Test resolution ${key}: map it to one or more IP literals`);
+      }
+      hosts.set(normalizeHost(key), [...target]);
+      continue;
+    }
+    const { address, port } = target as { address: string; port: number };
+    const host = byPort?.[1];
+    const keyPort = Number(byPort?.[2]);
+    if (host === undefined || !seamHostname(host) || !validPort(keyPort)) {
+      throw new Error(
+        `Test resolution ${key}: an { address, port } target needs a hostname:port key`,
+      );
+    }
+    if (isIP(address) === 0 || !validPort(port)) {
+      throw new Error(`Test resolution ${key}: map it to an IP literal and a port 1-65535`);
+    }
+    ports.set(`${normalizeHost(host)}:${keyPort}`, { address, port });
+  }
+  return { hosts, ...(ports.size > 0 && { ports }), ...(ca !== undefined && { ca }) };
+}
+
+/**
+ * Routing material that has passed the same checks as an ordinary safe fetch. `port` is set only
+ * by the isolation test seam's `hostname:port` mapping: connect there instead of the URL's port.
+ */
+export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string; port?: number };
 
 export type SafeFetchOptions = {
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
@@ -135,6 +255,16 @@ export type SafeFetchOptions = {
   redirects?: "refuse" | "return";
   /** Tests only: wraps the pinned dispatcher (defaults to {@link pinnedAgent}). */
   dispatcherFor?: (ips: string[]) => Agent;
+  /**
+   * Tests only (the isolation test harness, `KERNEL_ISOLATION_TEST_SEAMS`; never config): a
+   * hostname in `hosts` resolves to its listed addresses instead of DNS, and an origin in `ports`
+   * (`hostname:port`) connects to its one address and port instead; either is exempt from the
+   * private-address check (link-local stays refused), bypasses the egress proxy, and its TLS trusts
+   * `ca` (the harness's test CA) instead of the system store. The URL, the Host header and TLS SNI
+   * keep the reviewed hostname. Every other origin, and https, redirects and the body limit for
+   * mapped ones, follow the ordinary rules.
+   */
+  testResolution?: TestResolution;
   /** Tests only: builds the proxy dispatcher (defaults to {@link proxyAgent}). */
   proxyDispatcherFor?: (proxyUrl: string) => Agent;
   /**
@@ -273,8 +403,11 @@ async function safeFetchOnce(
           : "";
     throw new NetDeniedError("net.insecure_url", host, `The URL must use https (${host}).${hint}`);
   }
+  const testRoute = testResolvedRoute(opts.testResolution, host, urlPort(target));
+  const mapped = testRoute?.ips;
   const proxy = policy.proxy;
   const proxied =
+    mapped === undefined &&
     proxy !== undefined &&
     target.protocol === "https:" &&
     !aliased &&
@@ -290,21 +423,31 @@ async function safeFetchOnce(
   let ips: string[] = [];
   try {
     // behind the proxy only an IP literal is checked here (no lookup); the proxy resolves names
-    if (!proxied || isIP(host) !== 0) {
+    if (mapped !== undefined) {
+      ips = mapped;
+    } else if (!proxied || isIP(host) !== 0) {
       ips = await Promise.race([resolvePublic(host, policy, opts.lookup, target.origin), aborted]);
     }
   } finally {
     init.signal.removeEventListener("abort", onAbort);
   }
   const route: CheckedFetchRoute =
-    proxied && proxy !== undefined ? { ips, proxyUrl: proxy.url } : { ips };
+    proxied && proxy !== undefined
+      ? { ips, proxyUrl: proxy.url }
+      : { ips, ...(testRoute?.port !== undefined && { port: testRoute.port }) };
   const owned = opts.acquireDispatcher === undefined;
   init.signal.throwIfAborted();
   const agent =
     opts.acquireDispatcher?.(route) ??
     (proxied && proxy !== undefined
       ? (opts.proxyDispatcherFor ?? proxyAgent)(proxy.url)
-      : (opts.dispatcherFor ?? pinnedAgent)(ips));
+      : mapped !== undefined &&
+          (opts.testResolution?.ca !== undefined || testRoute?.port !== undefined)
+        ? pinnedAgent(ips, {
+            ...(opts.testResolution?.ca !== undefined && { ca: opts.testResolution.ca }),
+            ...(testRoute?.port !== undefined && { port: testRoute.port }),
+          })
+        : (opts.dispatcherFor ?? pinnedAgent)(ips));
   let res: Awaited<ReturnType<typeof undiciFetch>>;
   try {
     res = await undiciFetch(target, {

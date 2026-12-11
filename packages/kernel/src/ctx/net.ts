@@ -23,7 +23,7 @@ import {
   type NetPolicy,
   normalizeHost,
 } from "../net/public-address.js";
-import { type SafeFetchOptions, safeFetch } from "../net/safe-fetch.js";
+import { type SafeFetchOptions, safeFetch, type TestResolution } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import {
   bearerValue,
@@ -33,6 +33,8 @@ import {
 
 /** Tests only: `safeFetch`'s DNS and dispatcher seams for `ctx.net`. */
 export type ExtensionNetSeams = {
+  /** The isolation test harness's resolution (`KERNEL_ISOLATION_TEST_SEAMS`; never config). */
+  testResolution?: TestResolution;
   lookup?: LookupFn;
   dispatcherFor?: (ips: string[]) => Agent;
   proxyDispatcherFor?: (proxyUrl: string) => Agent;
@@ -79,9 +81,17 @@ export interface KernelNetCredential {
   placement?: CredentialPlacementDeclaration["placement"];
   authorityKey?: string;
   rewritten?(): void;
+  /**
+   * The credential's value and what bounds its use: the request (and a credentialed response's
+   * lifetime) follows each of `sources` and ends after `timeoutMs`. Sources, not a composite: the
+   * request links to them with listeners it detaches when it ends (linked-signal.ts, plan 2.7a-4).
+   * Credentialed requests come only from the isolated brokers, which serve through a client pool:
+   * the `abort-any(rare)` composites of the pool-less path rest on that.
+   */
   resolve(): Promise<{
     value: string;
-    signal: AbortSignal;
+    sources: readonly AbortSignal[];
+    timeoutMs?: number;
     authoritySignal?: AbortSignal;
     additional?: readonly string[];
   }>;
@@ -482,7 +492,13 @@ export function createExtensionNet(
           credential.placement && prepareCredentialPlacement(credential.placement, init);
         signal.throwIfAborted();
         const resolved = await credential.resolve();
-        follow(resolved.signal);
+        for (const source of resolved.sources) follow(source);
+        if (resolved.timeoutMs !== undefined) {
+          if (link) link.deadline(resolved.timeoutMs);
+          // abort-any(rare): only without a client pool (no current caller): one composite per
+          // credentialed request on that path
+          else signal = AbortSignal.any([signal, AbortSignal.timeout(resolved.timeoutMs)]);
+        }
         signal.throwIfAborted();
         const request = apply ? apply(resolved.value) : { ...init, headers };
         if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
@@ -492,6 +508,7 @@ export function createExtensionNet(
         lifetime = link
           ? linkSignals([deps.signal, init?.signal, preflight, authoritySignal, ...followed])
           : undefined;
+        if (resolved.timeoutMs !== undefined) lifetime?.deadline(resolved.timeoutMs);
         const response = await dispatch(
           request,
           "refuse",

@@ -1,9 +1,10 @@
+import { getEventListeners } from "node:events";
 import {
   SandboxOperationOutcomeUnknownError,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   guardProviderConnection,
   providerConnectionFailure,
@@ -169,6 +170,99 @@ it("resolves once per actual native method and exposes no lifecycle or authority
   await held.readFile(handle, "/root-2/file", { maxBytes: 10, signal });
   expect(scopes.map((s) => s.profileRevision)).toEqual([1, 2]);
 });
+it("a held call follows the run and the hold only while it runs (plan 2.7a-4)", async () => {
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+  const handle = { id: "device" };
+  const hold = new AbortController();
+  const run = new AbortController();
+  let seen: AbortSignal | undefined;
+  let release = () => {};
+  const provider = {
+    async permissionSupport() {
+      return {
+        version: 2,
+        restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
+        boundary: "operation",
+        network: { openPublic: false, allowlist: true, perOperationHosts: true },
+        outsideSandbox: false,
+        background: false,
+      };
+    },
+    async revokeOperation() {},
+    async operation() {
+      return {
+        async stat(_path: string, sig: AbortSignal) {
+          seen = sig;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return { size: 1, isDir: false };
+        },
+      };
+    },
+  } as unknown as DeviceProvider;
+  const held = createHeldOperations(provider, handle, hold.signal, async (_m, _i, invoke) =>
+    invoke(scope(1), new AbortController().signal),
+  );
+  for (let i = 0; i < 3; i++) {
+    const call = held.stat(handle, "/root-1/file", run.signal);
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    release();
+    await call;
+    seen = undefined;
+  }
+  expect([listeners(run.signal), listeners(hold.signal)]).toEqual([0, 0]);
+  // the hold's loss still reaches a call in flight at once
+  const inFlight = held.stat(handle, "/root-1/file", run.signal);
+  await vi.waitFor(() => expect(seen).toBeDefined());
+  hold.abort(new Error("hold lost"));
+  expect(seen?.reason).toMatchObject({ message: "hold lost" });
+  release();
+  await inFlight.catch(() => {});
+});
+
+it("a background start lets the run and the hold go once the start settles (plan 2.7a-4)", async () => {
+  const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+  const handle = { id: "device" };
+  const hold = new AbortController();
+  const run = new AbortController();
+  let startSignal: AbortSignal | undefined;
+  const provider = {
+    async permissionSupport() {
+      return {
+        version: 2,
+        restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
+        boundary: "operation",
+        network: { openPublic: false, allowlist: true, perOperationHosts: true },
+        outsideSandbox: false,
+        background: true,
+      };
+    },
+    async revokeOperation() {},
+    async operation() {
+      return {};
+    },
+    background: {
+      async start(_h: unknown, _scope: unknown, args: { signal: AbortSignal }) {
+        startSignal = args.signal;
+        return { taskId: "t", executionId: "e", generation: "1" };
+      },
+    },
+  } as unknown as DeviceProvider;
+  const held = createHeldOperations(provider, handle, hold.signal, async (_m, _i, invoke) =>
+    invoke(scope(1), new AbortController().signal),
+  );
+  await held.backgroundStart?.(handle, {
+    command: "sleep 100",
+    taskId: "t",
+    outputPath: "/root-1/out.log",
+    retainUntilMs: Date.now() + 60_000,
+    signal: run.signal,
+  } as never);
+  expect(startSignal?.aborted).toBe(false);
+  expect([listeners(run.signal), listeners(hold.signal)]).toEqual([0, 0]);
+});
+
 it("missing factories and unsupported runtime never fall back to raw exec", async () => {
   let rawCalls = 0;
   const signal = new AbortController().signal;

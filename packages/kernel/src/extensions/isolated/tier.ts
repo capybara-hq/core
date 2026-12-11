@@ -383,6 +383,8 @@ export function decidePlacement(input: {
   keys: readonly string[];
   host: HostIsolation;
   grant: GrantSurface | undefined;
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+  testIsolatedPoints?: readonly string[] | undefined;
 }): RevisionPlacement {
   const { section, grant, host } = input;
   const decision = executionDecision({
@@ -391,6 +393,7 @@ export function decidePlacement(input: {
     ...(section.client !== undefined && { client: {} }),
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
+    ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
   const uncovered = uncoveredForcing(decision, grant);
   const live = grant !== undefined && isLive(grant.state);
@@ -429,6 +432,8 @@ export function revisionPlacementOf(
   extension: Pick<DesiredExtension, "name" | "version" | "section">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+  testIsolatedPoints?: readonly string[],
 ): RevisionPlacement {
   return decidePlacement({
     plugin: extension.name,
@@ -439,6 +444,7 @@ export function revisionPlacementOf(
     keys: permissionKeys(permissionSetOfSection(extension.section, [])),
     host,
     grant,
+    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   });
 }
 
@@ -455,9 +461,11 @@ export function assertPlacementFits(
   extension: Pick<DesiredExtension, "name" | "version" | "section">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+  testIsolatedPoints?: readonly string[],
 ): void {
   if (!grant || !isLive(grant.state)) return;
-  const placement = revisionPlacementOf(extension, host, grant);
+  const placement = revisionPlacementOf(extension, host, grant, testIsolatedPoints);
   if (placement.placement === "in_process") return;
   if (placement.placement === "pending_review") {
     // its live grant does not cover what this host forces: it would wait for a new review (and

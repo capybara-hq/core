@@ -267,6 +267,8 @@ export interface IsolatedSectionGrant {
   browserFullAccess?: boolean;
   /** Exercises the identity adapter without changing production placement before 2.5a. */
   identitySourceFixture?: true;
+  /** Exercises the push broker isolated without changing production placement before 2.5b. */
+  pushProviderFixture?: true;
 }
 
 /**
@@ -284,7 +286,8 @@ export function assertIsolatedSection(
   const identitySource = extensionPointRefs(manifest.provides).includes("identity-source@1");
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
-    (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource);
+    (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
+    (grant.pushProviderFixture === true && point === "push-provider@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
   // setup checks, whose config the revision narrows to the policy projection (revision.ts).

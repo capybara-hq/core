@@ -1,6 +1,9 @@
 import { EventEmitter } from "node:events";
 import {
+  closeKernelApp,
+  createLogger,
   KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
   KernelConfigSchema,
   kernelAppPort,
   setUnscopedQueryCheck,
@@ -8,6 +11,13 @@ import {
   stopCronJobs,
 } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
+import { isolationTestSeams } from "./isolation/kernel.js";
+import {
+  type IsolatedReplicaStart,
+  isolatedReplicaConfig,
+  type ReplicaOp,
+  replicaOps,
+} from "./isolation/replica-ops.js";
 import { unscopedQueryReporter } from "./unscoped-query-report.js";
 
 // The test file's unscoped-query guard covers this replica's kernel too (set before it starts).
@@ -32,9 +42,22 @@ interface RunnerConfig {
   overrides: Record<string, unknown>;
   /** Cron jobs to stop once started (see `DualReplicaOptions.stoppedCrons`). */
   stoppedCrons: string[];
+  /**
+   * The isolated replica of `startIsolatedDualReplica` (tests only): when set, the kernel starts
+   * from `isolated.config` without fixture trust, with the isolation test seams rebuilt here from
+   * their JSON description, and every archive must run isolated before the replica reports ready.
+   * This IPC message is the only way in: the kernel reads no config, environment or argv for it.
+   */
+  isolated?: IsolatedReplicaStart;
 }
 
-type Incoming = { type: "start"; config: RunnerConfig } | { type: "stop" };
+type Incoming =
+  | { type: "start"; config: RunnerConfig }
+  | { type: "stop" }
+  | { type: "request"; id: number; op: ReplicaOp; args: unknown[] };
+
+/** The isolated replica's operations (`request` messages), once it started. */
+let ops: ReturnType<typeof replicaOps> | undefined;
 
 /**
  * The replica's signal source: the stop message (or the parent going away) raises SIGTERM on it, so
@@ -58,15 +81,46 @@ function deepMerge(
   return out;
 }
 
+/**
+ * Starts an isolated replica: its config is the harness's (no auto-approval, no insecure
+ * loopback, checked again here), no fixture trust, the seams rebuilt from JSON (validated against
+ * the archives' plugin names), then every archive must run isolated.
+ */
+async function startIsolatedKernel(c: RunnerConfig, iso: IsolatedReplicaStart): Promise<void> {
+  const config = KernelConfigSchema.parse(isolatedReplicaConfig(iso, c.replicaId, c.roles));
+  const seams = isolationTestSeams(iso.seams, iso.plugins);
+  const app = await startKernelApp(
+    config,
+    {
+      env: {},
+      resolveFrom: c.resolveFrom,
+      logger: createLogger("error"),
+      ...(seams !== undefined && { [KERNEL_ISOLATION_TEST_SEAMS]: seams }),
+    },
+    { signals, exit: (code) => process.exit(code) },
+  );
+  const replica = replicaOps(app);
+  try {
+    for (const plugin of iso.plugins) await replica.expectIsolated(plugin);
+  } catch (error) {
+    await closeKernelApp(app).catch(() => {});
+    throw error;
+  }
+  ops = replica;
+  process.send?.({ type: "ready", port: kernelAppPort(app), stoppedCrons: [] });
+}
+
 /** 启动内核并回报实际监听端口。 */
 async function startKernel(c: RunnerConfig): Promise<void> {
+  if (c.isolated !== undefined) return startIsolatedKernel(c, c.isolated);
   const base = {
     // Allow loaded CI runners more than the 5 s production default to establish initial PG
     // connections against the shared test container (callers can still override via `overrides`).
     db: { url: c.dbUrl, poolMax: 3, connectTimeoutMs: 30_000 },
     redis: { url: c.redisUrl },
     masterKey: c.masterKey,
-    http: { port: 0, replicaId: c.replicaId },
+    // loopback only: the harness reaches its replicas on 127.0.0.1 (config overrides `http.host`)
+    http: { port: 0, host: "127.0.0.1", replicaId: c.replicaId },
     roles: c.roles,
     extensions: c.extensions,
     extensionConfig: c.extensionConfig,
@@ -119,5 +173,16 @@ process.on("message", (msg: Incoming) => {
     });
   } else if (msg.type === "stop") {
     shutdown();
+  } else if (msg.type === "request") {
+    const reply = (body: { ok: true; value: unknown } | { ok: false; error: string }) =>
+      process.send?.({ type: "response", id: msg.id, ...body });
+    if (!ops) {
+      reply({ ok: false, error: "this replica is not an isolated replica, or not started" });
+      return;
+    }
+    ops.run(msg.op, msg.args).then(
+      (value) => reply({ ok: true, value: value ?? null }),
+      (e: unknown) => reply({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+    );
   }
 });

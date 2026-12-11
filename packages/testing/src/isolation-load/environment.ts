@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { lstat, realpath, stat } from "node:fs/promises";
-import { request } from "node:http";
-import { isAbsolute, join } from "node:path";
+import { lstat } from "node:fs/promises";
+import { engineGet } from "../isolation/engine.js";
+import { stateDirectoryProblem } from "../isolation/state-directory.js";
+
+export { engineGet };
 
 /**
  * The isolation profile the harness needs, as the deploy guide's "Supervised third-party
@@ -27,30 +29,6 @@ export const ISOLATION_ENV = {
 } as const;
 
 export type ProbeResult = { ok: true; profile: IsolationProfile } | { ok: false; reason: string };
-
-/** GET a path of the Engine API over its Unix socket. */
-export function engineGet(
-  socket: string,
-  path: string,
-  timeoutMs = 5_000,
-): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      { socketPath: socket, path: `/v1.44${path}`, method: "GET", timeout: timeoutMs },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
-        );
-        res.on("error", reject);
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("The Engine did not answer in time")));
-    req.on("error", reject);
-    req.end();
-  });
-}
 
 /**
  * Checks for the isolation profile without changing anything. The reason names the first missing
@@ -78,20 +56,9 @@ export async function probeIsolationProfile(
   if (!/^sha256:[a-f0-9]{64}$/.test(image)) {
     return { ok: false, reason: `${ISOLATION_ENV.image} must be a local image ID (sha256:…)` };
   }
-  if (
-    !isAbsolute(stateDirectory) ||
-    (await realpath(stateDirectory).catch(() => "")) !== stateDirectory
-  ) {
-    return {
-      ok: false,
-      reason: `${ISOLATION_ENV.stateDirectory} must be an existing canonical path`,
-    };
-  }
-  for (const sub of ["stage", "binds"]) {
-    const info = await stat(join(stateDirectory, sub)).catch(() => undefined);
-    if (!info?.isDirectory()) {
-      return { ok: false, reason: `the guard state directory has no ${sub} directory` };
-    }
+  const layout = await stateDirectoryProblem(stateDirectory);
+  if (layout !== undefined) {
+    return { ok: false, reason: `${ISOLATION_ENV.stateDirectory}: ${layout}` };
   }
   const socket = await lstat(engineSocket).catch(() => undefined);
   if (!socket?.isSocket()) {

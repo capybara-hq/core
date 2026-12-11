@@ -3,10 +3,11 @@ import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GenericContainer, type StartedTestContainer, TestContainers, Wait } from "testcontainers";
+import { TestContainers } from "testcontainers";
 import { startPostgresContainer, startRedisContainer, type TestContainer } from "../containers.js";
 import { TSX_LOADER } from "../dual-replica.js";
 import { packFixture } from "../fixtures.js";
+import { GUARD_PORT, startEngineProxy } from "../isolation/stack.js";
 import type { IsolationProfile } from "./environment.js";
 import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 
@@ -48,21 +49,14 @@ export interface Infra {
   stop(): Promise<void>;
 }
 
-const HAPROXY_IMAGE =
-  "haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122";
-// The harness runs from a core checkout: it uses the repository's HAProxy policy and guard entry.
-const HAPROXY_CONFIG = fileURLToPath(
-  new URL("../../../../docker/extension-engine-proxy/haproxy.cfg", import.meta.url),
-);
+// The harness runs from a core checkout: it runs the checkout's guard entry under tsx (HAProxy and
+// its policy, a checked copy of the repository's, are shared with `@capybara-hq/testing/isolation`).
 const GUARD_MAIN = fileURLToPath(
   new URL("../../../kernel/src/extensions/isolated/engine-proxy-main.ts", import.meta.url),
 );
 // tsx reads only a tsconfig under the child's cwd; without the repository's the kernel sources it
 // imports lose experimentalDecorators (as in dual-replica.ts).
 const REPO_TSCONFIG = fileURLToPath(new URL("../../../../tsconfig.base.json", import.meta.url));
-/** The guard's fixed listening port (`engine-proxy-main.ts`). */
-export const GUARD_PORT = 2376;
-
 function portOpen(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = createConnection({ host: "127.0.0.1", port });
@@ -209,15 +203,7 @@ async function startIsolation(
   });
   const port = GUARD_PORT;
   await TestContainers.exposeHostPorts(port);
-  const proxy: StartedTestContainer = await new GenericContainer(HAPROXY_IMAGE)
-    .withCopyFilesToContainer([
-      { source: HAPROXY_CONFIG, target: "/usr/local/etc/haproxy/haproxy.cfg" },
-    ])
-    .withEnvironment({ EXTENSION_ENGINE_GUARD: `host.testcontainers.internal:${port}` })
-    .withUser("99:99")
-    .withExposedPorts(2375)
-    .withWaitStrategy(Wait.forListeningPorts())
-    .start();
+  const proxy = await startEngineProxy({ guard: `host.testcontainers.internal:${port}` });
   stops.push(() => proxy.stop());
   const archivesDir = join(workDir, "archives");
   await mkdir(archivesDir, { recursive: true });
@@ -229,7 +215,7 @@ async function startIsolation(
     engineSocket: profile.engineSocket,
     ...(guard.pid !== undefined && { guardPid: guard.pid }),
     image: profile.image,
-    engineUrl: `http://${proxy.getHost()}:${proxy.getMappedPort(2375)}`,
+    engineUrl: proxy.engineUrl,
     socketDir: join(profile.stateDirectory, "stage"),
     postgresSocket: join(postgresSocketDir, ".s.PGSQL.5432"),
     archives,

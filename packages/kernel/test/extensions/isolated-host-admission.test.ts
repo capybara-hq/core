@@ -14,7 +14,12 @@ import {
   startTestRedis,
 } from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
-import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import {
+  closeKernelApp,
+  KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
+  startKernelApp,
+} from "../../src/app.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import {
@@ -23,6 +28,7 @@ import {
 } from "../../src/extensions/isolated/configured-package.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
@@ -298,6 +304,132 @@ it("starts the kernel when a declared extension's sandbox fails and retries on r
     if (app) await closeKernelApp(app);
     identity.mockRestore();
     revision.mockRestore();
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
+  }
+});
+
+it("admits a push provider archive to the isolated tier only through the isolation test seam", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-isolated-test-seam-"));
+  const archive = join(root, "fixture.tgz");
+  const otherArchive = join(root, "other.tgz");
+  const plainArchive = join(root, "plain.tgz");
+  const name = "isolated-push";
+  const other = "isolated-push-other";
+  const plain = "isolated-plain";
+  // only the sandbox adapter is substituted: the push provider's setup provides its point
+  const revision = vi.mocked(isolatedRevision).mockImplementation(async ({ manifest }) => ({
+    ...manifest,
+    setup(ctx) {
+      if (manifest.provides.includes("push-provider@1")) {
+        ctx.provide("push-provider@1", { apps: () => [], send: async () => [] });
+      }
+    },
+  }));
+  revision.mockClear();
+  // A push provider entry: the generated fixture purposes cover its declarations, so the
+  // deployment's autoApprove can grant it once its review is confirmable
+  const pushProvider = (plugin: string) =>
+    pluginTgz({
+      manifest: { name: plugin },
+      extension: {
+        manifest: { provides: ["push-provider@1"] } as never,
+        entry: [
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          `export default defineExtension({ name: ${JSON.stringify(plugin)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["push-provider@1"], permissions: {}, setup() {} });`,
+        ].join("\n"),
+      },
+    });
+  let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
+  try {
+    const pushBytes = await pushProvider(name);
+    await writeFile(archive, pushBytes);
+    await writeFile(otherArchive, await pushProvider(other));
+    await writeFile(plainArchive, await pluginTgz({ manifest: { name: plain }, extension: {} }));
+    await registerTestExtensionNames([name, other, plain]);
+    const configOf = async (extensions: string[]) => {
+      const base = runConfig(
+        { pg: postgres.url, redis: redis.url },
+        {
+          extensions,
+          extensionHost: {
+            dir: join(root, "cache"),
+            isolation: {
+              engineUrl: "http://127.0.0.1:1",
+              postgresSocket: join(root, "postgres"),
+              socketDir: join(root, "sockets"),
+              image: `sha256:${"0".repeat(64)}`,
+            },
+          },
+          roles: ["api"],
+        },
+      );
+      return { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
+    };
+    const config = await configOf([archive, plainArchive]);
+    const seam = { admission: { [name]: { pushProviderFixture: true as const } } };
+    // the catalog does not mark push-provider@1 isolatable: production config refuses the archive
+    await expect(
+      startKernelApp(config, { env: {} }, { signals: new EventEmitter() }),
+    ).rejects.toThrow(`Configured extension ${name} was refused`);
+    expect(revision).not.toHaveBeenCalled();
+    // fixture trust and the seam cannot be combined
+    await expect(
+      startKernelApp(
+        config,
+        { env: {}, [KERNEL_FIXTURE_TRUST]: true, [KERNEL_ISOLATION_TEST_SEAMS]: seam },
+        { signals: new EventEmitter() },
+      ),
+    ).rejects.toThrow("cannot be combined");
+    // a push provider the seam does not name keeps today's refusal beside a named one
+    await expect(
+      startKernelApp(
+        await configOf([archive, otherArchive]),
+        { env: {}, [KERNEL_ISOLATION_TEST_SEAMS]: seam },
+        { signals: new EventEmitter() },
+      ),
+    ).rejects.toThrow(`Configured extension ${other} was refused`);
+    expect(
+      revision.mock.calls.filter(([options]) => options?.manifest?.name === other),
+    ).toHaveLength(0);
+    revision.mockClear();
+    // the seam admits the same archive and hands its grant to the isolated revision
+    app = await startKernelApp(
+      config,
+      { env: {}, [KERNEL_ISOLATION_TEST_SEAMS]: seam },
+      { signals: new EventEmitter() },
+    );
+    const registry = app.get(ExtensionRegistry);
+    expect(registry.current(name)?.manifest).toMatchObject({ name });
+    expect(registry.current(plain)?.manifest).toMatchObject({ name: plain });
+    const grantOf = (plugin: string) =>
+      revision.mock.calls.find(([options]) => options?.manifest?.name === plugin)?.[0]?.grant;
+    expect(revision).toHaveBeenCalledTimes(2);
+    expect(grantOf(name)).toMatchObject({ pushProviderFixture: true });
+    // the seam names one plugin: the other archive gets nothing from it
+    expect(grantOf(plain)).not.toHaveProperty("pushProviderFixture");
+    // The execution decision fits it to isolation: no provider forcing key, no full-access realm.
+    // The fake engine fails its probe, so a revision placed isolated records "unavailable" here
+    // (fail closed); without the seam's points the record would be server full access forced by
+    // execution.provider.unsupported:push-provider@1, like the bootstrap grant's realms
+    const placements = app.get(ExtensionHost).replicaPlacements();
+    const placementOf = (plugin: string) => placements.find((p) => p.plugin === plugin);
+    for (const plugin of [name, plain]) {
+      expect(placementOf(plugin)).toMatchObject({
+        decision: { server: { mode: "unavailable" }, fullAccess: {} },
+        // the admin view reports where the config-declared archive actually runs (#1519)
+        placement: "isolated",
+      });
+    }
+    // the bootstrap review the start gate granted bound the same decision: no full-access realm
+    const sha512 = createHash("sha512").update(pushBytes).digest("hex");
+    const grant = await app
+      .get(ExtensionRevisionGrants)
+      .live({ plugin: name, version: "1.0.0", sha512 });
+    expect(grant).toMatchObject({ authority: "auto", realms: {} });
+  } finally {
+    if (app) await closeKernelApp(app);
+    revision.mockReset();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
   }
 });

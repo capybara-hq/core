@@ -61,6 +61,13 @@ describe("loadConfig", () => {
     await expect(loadConfig(baseEnv({ CAPYBARA_ROLES: "," }))).rejects.toThrow(/roles/);
   });
 
+  it("http.host defaults to every IPv4 interface and narrows from the environment", async () => {
+    expect((await loadConfig(baseEnv({}))).http.host).toBe("0.0.0.0");
+    expect((await loadConfig(baseEnv({ CAPYBARA_HTTP__HOST: "127.0.0.1" }))).http.host).toBe(
+      "127.0.0.1",
+    );
+  });
+
   it("nested snake to camel", async () => {
     const config = await loadConfig(baseEnv({ CAPYBARA_DB__POOL_MAX: "20" }));
     expect(config.db.poolMax).toBe(20);

@@ -547,7 +547,7 @@ export class SetupChecksService {
   private deploymentGate(plugin: string): { config: unknown } | { state: SetupCheckState } {
     const inst = this.extensions.current(plugin);
     if (!inst) return { state: unknownState(REASONS.notRunningDeployment(plugin)) };
-    return { config: inst.config };
+    return { config: inst.extensionConfig };
   }
 
   /**

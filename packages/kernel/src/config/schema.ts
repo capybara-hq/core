@@ -1130,6 +1130,18 @@ export const KernelConfigSchema = z.strictObject({
         .max(65535)
         .default(8080)
         .meta(meta({ description: "HTTP listen port" })),
+      host: platformOnly(
+        z
+          .string()
+          .min(1)
+          .default("0.0.0.0")
+          .meta(
+            meta({
+              description:
+                "Address the HTTP server listens on: 0.0.0.0 for every IPv4 interface (the default), 127.0.0.1 for loopback only, or a specific interface address",
+            }),
+          ),
+      ),
       principalRequestsPerMinute: z
         .number()
         .int()
@@ -1905,7 +1917,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Origin (http or https, no path, query or credentials) other gateway replicas use to reach this replica for device stream hops, e.g. http://10.0.0.5:8080; default http://<hostname>:<http.port>. The hop is plain http unless this is https: keep the gateways on a private network or give them an https origin",
+              "Origin (http or https, no path, query or credentials) other gateway replicas use to reach this replica for device stream hops, e.g. http://10.0.0.5:8080; default http://<http.host>:<http.port>, or http://<hostname>:<http.port> when http.host is 0.0.0.0 or ::. The hop is plain http unless this is https: keep the gateways on a private network or give them an https origin",
           }),
         ),
     })

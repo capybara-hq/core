@@ -110,6 +110,11 @@ export interface ReviewInput {
   server: boolean;
   client?: ExecutionInput["client"];
   configSchemaIsolatable?: boolean;
+  /**
+   * TESTS ONLY ({@link ExecutionInput.testIsolatedPoints}, from `KERNEL_ISOLATION_TEST_SEAMS`):
+   * only the decision it changes is displayed, never the list itself.
+   */
+  testIsolatedPoints?: readonly string[] | undefined;
   approvalScope: ApprovalScope;
   authority: GrantAuthority;
   publisher: PublisherEvidence;
@@ -184,6 +189,7 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
     ...(input.configSchemaIsolatable !== undefined && {
       configSchemaIsolatable: input.configSchemaIsolatable,
     }),
+    ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
   const { rows, missing } = grantPurposeRows(input.set, execution);
   const previous = input.previous;

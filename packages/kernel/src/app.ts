@@ -19,16 +19,24 @@ import {
 import { setupSwagger } from "./infra/swagger/swagger.js";
 import { KernelModule } from "./kernel.module.js";
 import { KernelLifecycle } from "./lifecycle/kernel-lifecycle.js";
-import type { KernelFixtureTrust } from "./lifecycle/tokens.js";
+import {
+  assertTestSwitchesExclusive,
+  type KernelFixtureTrust,
+  type KernelIsolationTestSeams,
+} from "./lifecycle/tokens.js";
 import type { KernelLogger } from "./log.js";
 import { createConfiguredLogger } from "./log-config.js";
 import type { KernelOverride } from "./overrides.js";
 import { validatePermissionConfigActivation } from "./sandbox/permission-config-publication.js";
 
-export { KERNEL_FIXTURE_TRUST } from "./lifecycle/tokens.js";
+export {
+  type IsolationTestAdmission,
+  KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
+} from "./lifecycle/tokens.js";
 
 /** What {@link createKernelApp} takes besides the config. */
-export interface KernelAppOptions extends KernelFixtureTrust {
+export interface KernelAppOptions extends KernelFixtureTrust, KernelIsolationTestSeams {
   /** Explicit startup CAS intent; never a reloadable configuration value. */
   permissionConfigActivation?: Readonly<{ expectedActiveHash: string }>;
   /** 配置来源；提供 `watch` 时启用热更新。 */
@@ -81,6 +89,7 @@ export async function buildKernelApp(
   options: KernelAppOptions = {},
 ): Promise<NestFastifyApplication> {
   validatePermissionConfigActivation(options.permissionConfigActivation);
+  assertTestSwitchesExclusive(options);
   const provisioner = provisionerUrlProblem(config);
   if (provisioner !== undefined) throw new Error(provisioner);
   const logger = options.logger ?? createConfiguredLogger(config);

@@ -1272,8 +1272,9 @@ describe("ctx 按权限清单构造", () => {
       ]);
       const opts = a.calls[0]?.opts as { timeoutMs: number; signal: AbortSignal };
       expect(Object.keys(opts).sort()).toEqual(["signal", "timeoutMs"]);
-      // a finished request lets go of the extension's signal (plan 2.7a-4)
-      expect(getEventListeners(own.signal, "abort")).toHaveLength(0);
+      // a finished request lets go of the extension's signal; the open stream still follows it
+      // until it closes (plan 2.7a-4)
+      expect(getEventListeners(own.signal, "abort")).toHaveLength(1);
       // the instance's signal joins the extension's: an unload aborts a wait in flight
       const sent = a.calls.length;
       const waiting = ctx.dialIn.request("d-1", { hold: true }, { timeoutMs: 1000 });
@@ -1288,6 +1289,9 @@ describe("ctx 按权限清单构造", () => {
       await ended;
       // the extension's end closes its open streams
       expect(await stream.closed).toEqual({ reason: "extension stopped" });
+      // a closed stream lets go of the extension's signal (plan 2.7a-4)
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(getEventListeners(own.signal, "abort")).toHaveLength(0);
       expect(await denials()).toEqual([]);
     });
   });

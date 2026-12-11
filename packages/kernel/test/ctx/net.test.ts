@@ -533,7 +533,7 @@ describe("credentialed extension requests", () => {
   const value = "sensitive-fixture-value";
   const credential = () => ({
     origin: `https://public.example:${tlsPort}`,
-    resolve: async () => ({ value, signal: new AbortController().signal }),
+    resolve: async () => ({ value, sources: [new AbortController().signal] }),
   });
 
   it("sends the Bearer credential and strips authentication and reflected secret headers", async () => {
@@ -589,7 +589,7 @@ describe("credentialed extension requests", () => {
       {
         ...auth,
         placement: { kind: "body-field", path: ["auth", "token"] },
-        resolve: async () => ({ value, signal: grant.signal }),
+        resolve: async () => ({ value, sources: [grant.signal] }),
       },
     );
     expect(received).toEqual([["POST", { auth: { token: value } }]]);
@@ -619,7 +619,7 @@ describe("credentialed extension requests", () => {
       {
         ...auth,
         placement: { kind: "body-field", path: ["auth", "token"] },
-        resolve: async () => ({ value, signal: grant.signal }),
+        resolve: async () => ({ value, sources: [grant.signal] }),
       },
     );
     const reader = response.body?.getReader();
@@ -646,6 +646,57 @@ describe("credentialed extension requests", () => {
     }
   });
 
+  it("follows every source of a resolved credential and its time limit, then lets them go (plan 2.7a-4)", async () => {
+    let finish = () => {};
+    handler = (_req, res) => {
+      res.write("first");
+      finish = () => res.end(" last");
+    };
+    const life = new AbortController();
+    const net = makeNet(life.signal, true);
+    const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;
+    const open = async (sources: AbortSignal[], timeoutMs?: number) => {
+      const auth = credential();
+      const response = await net.fetch(auth.origin, {}, { orgId: orgA }, undefined, {
+        ...auth,
+        resolve: async () => ({ value, sources, ...(timeoutMs !== undefined && { timeoutMs }) }),
+      });
+      const reader = response.body?.getReader();
+      expect((await reader?.read())?.done).toBe(false);
+      return { response, reader };
+    };
+    try {
+      // a revoked reference cuts the body in flight at once
+      const grant = new AbortController();
+      const reference = new AbortController();
+      const cut = await open([grant.signal, reference.signal]);
+      reference.abort(new Error("reference revoked"));
+      await expect(cut.reader?.read()).rejects.toBeDefined();
+      expect(credentialResponseSignals.get(cut.response)?.aborted).toBe(true);
+      releaseCredentialResponse(cut.response);
+      expect([listeners(grant.signal), listeners(reference.signal)]).toEqual([0, 0]);
+
+      // the reference's expiry ends the request with a timeout: wide enough that the headers and
+      // the first chunk arrive first even on a loaded runner; the body never ends on its own
+      const late = await open([grant.signal], 2_000);
+      await expect(late.reader?.read()).rejects.toMatchObject({ name: "TimeoutError" });
+      releaseCredentialResponse(late.response);
+
+      // a body read to its end lets every source go once the broker releases the response
+      const done = await open([
+        grant.signal,
+        reference.signal.aborted ? grant.signal : grant.signal,
+      ]);
+      finish();
+      while (!(await done.reader?.read())?.done) {}
+      releaseCredentialResponse(done.response);
+      expect(listeners(grant.signal)).toBe(0);
+    } finally {
+      finish();
+      life.abort();
+    }
+  });
+
   it("reuses a credential's connection across references and separates a rotated value", async () => {
     const sockets = new Set<number | undefined>();
     handler = (req, res) => {
@@ -663,7 +714,7 @@ describe("credentialed extension requests", () => {
         authorityKey: "api-token",
         resolve: async () => ({
           value: secret,
-          signal: AbortSignal.any([reference, grant.signal]),
+          sources: [reference, grant.signal],
           authoritySignal: grant.signal,
         }),
       });

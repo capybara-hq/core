@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
 import {
   type ExternalIdentity,
+  type IdentityClientProbeCode,
+  type IdentityDiscoveryField,
   type IdentityEvidence,
   type IdentityExchangeResult,
   type IdentityPolicy,
+  type IdentityPolicyProbe,
   type IdentitySource,
   identityExchangeKey,
 } from "@capybara-hq/plugin-sdk";
@@ -501,4 +504,211 @@ export function consumeIdentityExchange(
   if (!(operation instanceof IdentityExchange) || !codec.releaseHandle(id, requester))
     return refuse();
   return operation;
+}
+
+/** The code the client probe exchanges: no provider issues it, so no exchange can succeed. */
+export const IDENTITY_PROBE_CODE = "capybara-setup-probe";
+/** The probe's redirect URI: `.invalid` (RFC 2606) never resolves, so no grant can be bound to it. */
+export const IDENTITY_PROBE_REDIRECT_URI = "https://capybara-setup-probe.invalid/callback";
+/** How many probes one revision may run in {@link IDENTITY_PROBE_WINDOW_MS} on a replica. */
+export const IDENTITY_PROBES_PER_WINDOW = 6;
+export const IDENTITY_PROBE_WINDOW_MS = 60_000;
+const OAUTH_ERROR = /^[a-z_]{1,64}$/;
+
+/** A replica-local sliding window of probe starts for one serving revision. */
+export class IdentityProbeLimiter {
+  private readonly starts: number[] = [];
+
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  take(): boolean {
+    const now = this.now();
+    while (this.starts.length > 0 && now - (this.starts[0] as number) >= IDENTITY_PROBE_WINDOW_MS)
+      this.starts.shift();
+    if (this.starts.length >= IDENTITY_PROBES_PER_WINDOW) return false;
+    this.starts.push(now);
+    return true;
+  }
+}
+
+type ProbeReply = { kind: "network" } | { kind: "response"; status: number; value: unknown };
+
+/**
+ * One request of the probe through `ctx.net` (the kernel's guarded client: DNS, private addresses,
+ * redirects refused) and the revision's egress rule. The body is read capped and parsed here, and
+ * never leaves this module: callers classify it into closed codes.
+ */
+async function probeRequest(
+  net: KernelExtensionContext["net"],
+  endpoint: string,
+  init: RequestInit,
+  network: IdentityEgress,
+): Promise<ProbeReply> {
+  const target = new URL(endpoint);
+  if (target.protocol !== "https:" || !(await network(target))) return { kind: "network" };
+  let response: Response;
+  try {
+    response = await net.fetch(endpoint, { ...init, redirect: "error" });
+  } catch {
+    init.signal?.throwIfAborted();
+    return { kind: "network" };
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return { kind: "response", status: response.status, value: undefined };
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      init.signal?.throwIfAborted();
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.length;
+      if (size > IDENTITY_LIMIT)
+        return { kind: "response", status: response.status, value: undefined };
+      chunks.push(next.value);
+    }
+  } catch {
+    init.signal?.throwIfAborted();
+    return { kind: "network" };
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  } catch {
+    value = undefined;
+  }
+  return { kind: "response", status: response.status, value };
+}
+
+function classifyClient(reply: ProbeReply): IdentityPolicyProbe["client"] {
+  if (reply.kind === "network") return { status: "unknown", code: "network" };
+  const raw =
+    reply.value !== null && typeof reply.value === "object"
+      ? (reply.value as Record<string, unknown>).error
+      : undefined;
+  const error = typeof raw === "string" && OAUTH_ERROR.test(raw) ? raw : undefined;
+  if (error === "invalid_grant" && reply.status === 400) {
+    return { status: "ok", code: "invalid_grant" };
+  }
+  const failing: Record<string, IdentityClientProbeCode> = {
+    invalid_client: "invalid_client",
+    unauthorized_client: "unauthorized_client",
+  };
+  if (error !== undefined && Object.hasOwn(failing, error)) {
+    return { status: "failing", code: failing[error] as IdentityClientProbeCode };
+  }
+  if (reply.status === 401) return { status: "failing", code: "unauthorized" };
+  // a 2xx included: no token is accepted from a probe, and its body is dropped here
+  return { status: "unknown", code: "unexpected_response" };
+}
+
+const discoveryDocument = z.object({
+  issuer: z.string().max(2048).optional(),
+  authorization_endpoint: z.string().max(2048).optional(),
+  token_endpoint: z.string().max(2048).optional(),
+  jwks_uri: z.string().max(2048).optional(),
+});
+
+function classifyDiscovery(
+  reply: ProbeReply,
+  policy: IdentityPolicy,
+  issuers: readonly string[],
+  jwksUrl: string,
+): IdentityPolicyProbe["discovery"] {
+  if (reply.kind === "network") return { status: "unknown", code: "network", mismatched: [] };
+  const parsed = discoveryDocument.safeParse(reply.value);
+  if (reply.status !== 200 || !parsed.success) {
+    return { status: "unknown", code: "unexpected_response", mismatched: [] };
+  }
+  const document = parsed.data;
+  const mismatched: IdentityDiscoveryField[] = [];
+  if (document.issuer === undefined || !issuers.includes(document.issuer))
+    mismatched.push("issuer");
+  if (document.authorization_endpoint !== policy.authorizeUrl) {
+    mismatched.push("authorization_endpoint");
+  }
+  if (document.token_endpoint !== policy.tokenUrl) mismatched.push("token_endpoint");
+  if (document.jwks_uri !== jwksUrl) mismatched.push("jwks_uri");
+  return mismatched.length === 0
+    ? { status: "ok", code: "match", mismatched }
+    : { status: "failing", code: "mismatch", mismatched };
+}
+
+const limited = (): IdentityPolicyProbe => ({
+  client: { status: "unknown", code: "rate_limited" },
+  discovery: { status: "unknown", code: "rate_limited", mismatched: [] },
+});
+
+/**
+ * `ctx.net.probeIdentityPolicy()` for an isolated identity source's setup check, run by the kernel
+ * with the client credentials it holds. Authority is the sign-in exchange's review key: a revoked
+ * grant refuses the probe. Both destinations come from the reviewed policy, never from the child:
+ * the policy's `tokenUrl`, and for OpenID Connect `<first issuer>/.well-known/openid-configuration`
+ * (the issuer is https by the policy schema). Only statuses, closed codes and field names return.
+ */
+export async function probeIdentityPolicy(
+  ctx: Pick<KernelExtensionContext, "net" | "identityExchangeGrant">,
+  policy: IdentityPolicy,
+  config: ReturnType<typeof identityConfig>,
+  options: { network: IdentityEgress; limiter: IdentityProbeLimiter; signal: AbortSignal },
+): Promise<IdentityPolicyProbe> {
+  // a revoked or unreadable grant refuses the probe, as it refuses the sign-in exchange
+  const grant = await Promise.resolve(
+    ctx.identityExchangeGrant?.(identityExchangeKey(policy)),
+  ).catch(() => undefined);
+  if (!grant) return refuse();
+  // abort-any(rare): once per identity setup check probe
+  const live = AbortSignal.any([options.signal, grant]);
+  live.throwIfAborted();
+  if (!options.limiter.take()) return limited();
+  const fields = {
+    grant_type: "authorization_code",
+    code: IDENTITY_PROBE_CODE,
+    redirect_uri: IDENTITY_PROBE_REDIRECT_URI,
+    client_id: config.clientId,
+    client_secret: config.clientSecret,
+  };
+  const client = classifyClient(
+    await probeRequest(
+      ctx.net,
+      policy.tokenUrl,
+      {
+        method: "POST",
+        signal: live,
+        headers: {
+          accept: "application/json",
+          "content-type":
+            policy.body === "form" ? "application/x-www-form-urlencoded" : "application/json",
+        },
+        body: policy.body === "form" ? new URLSearchParams(fields) : JSON.stringify(fields),
+      },
+      options.network,
+    ),
+  );
+  const verification = policy.verification;
+  let discovery: IdentityPolicyProbe["discovery"];
+  if (verification.kind !== "oidc") {
+    discovery = { status: "unknown", code: "not_applicable", mismatched: [] };
+  } else {
+    // Only the first issuer's discovery document is read: a policy lists further issuers to accept
+    // in tokens (for example the issuer's documented alternate form), not further providers, so
+    // those are not probed. The document's `issuer` may match any listed issuer.
+    const issuer = (verification.issuers[0] as string).replace(/\/+$/, "");
+    discovery = classifyDiscovery(
+      await probeRequest(
+        ctx.net,
+        `${issuer}/.well-known/openid-configuration`,
+        { method: "GET", signal: live, headers: { accept: "application/json" } },
+        options.network,
+      ),
+      policy,
+      verification.issuers,
+      verification.jwksUrl,
+    );
+  }
+  live.throwIfAborted();
+  return { client, discovery };
 }

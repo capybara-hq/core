@@ -99,11 +99,14 @@ import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens
 import {
   KERNEL_APP_OPTIONS,
   KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
   type KernelFixtureTrust,
+  type KernelIsolationTestSeams,
 } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ModelEmbeddings } from "../models/embeddings.js";
 import { ModelImages } from "../models/images.js";
+import { testResolutionOf } from "../net/safe-fetch.js";
 import { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
@@ -200,6 +203,7 @@ import {
   revisionPlacementOf,
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
@@ -806,26 +810,27 @@ export class ExtensionHost {
    */
   static async migrateOnly(
     specifiers: string[],
-    opts: KernelFixtureTrust & {
-      dbUrl: string;
-      extensionIdentity?: ExtensionDbIdentity;
-      extensionProvisioning?: KernelConfig["db"];
-      resolveFrom?: string;
-      connectTimeoutMs?: number;
-      migrationTimeoutMs?: number;
-      packageCacheDir?: string;
-      maxPackageBytes?: number;
-      /** `extensionHost.isolation` is configured (the host profile the realms are decided for). */
-      isolationConfigured?: boolean;
-      onPending?: (pending: PendingExtension[]) => void;
-      /** The one-shot conversion to split roles ran (`extensionProvisioning` with its URL). */
-      onConversion?: (report: SplitConversionReport) => void;
-      /**
-       * Split mode: extensions whose login is not ready yet, not migrated here; the host migrates
-       * each once the reconcile made its login ready.
-       */
-      onLoginPending?: (plugins: string[]) => void;
-    },
+    opts: KernelFixtureTrust &
+      KernelIsolationTestSeams & {
+        dbUrl: string;
+        extensionIdentity?: ExtensionDbIdentity;
+        extensionProvisioning?: KernelConfig["db"];
+        resolveFrom?: string;
+        connectTimeoutMs?: number;
+        migrationTimeoutMs?: number;
+        packageCacheDir?: string;
+        maxPackageBytes?: number;
+        /** `extensionHost.isolation` is configured (the host profile the realms are decided for). */
+        isolationConfigured?: boolean;
+        onPending?: (pending: PendingExtension[]) => void;
+        /** The one-shot conversion to split roles ran (`extensionProvisioning` with its URL). */
+        onConversion?: (report: SplitConversionReport) => void;
+        /**
+         * Split mode: extensions whose login is not ready yet, not migrated here; the host migrates
+         * each once the reconcile made its login ready.
+         */
+        onLoginPending?: (plugins: string[]) => void;
+      },
   ): Promise<{ plugin: string; schema: string; applied: string[] }[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
     const entries = await importEntries(
@@ -869,7 +874,15 @@ export class ExtensionHost {
           });
           grants.set(
             manifest.name,
-            admissionGrantOf(revisionDecision(facts, { own }, host, autoGrantRefusal())),
+            admissionGrantOf(
+              revisionDecision(
+                facts,
+                { own },
+                host,
+                autoGrantRefusal(),
+                testIsolatedPointsFor(opts, manifest.name),
+              ),
+            ),
           );
         }
       } finally {
@@ -896,7 +909,7 @@ export class ExtensionHost {
       }
       const source = isolation.get(name);
       if (source) {
-        assertIsolatedSection(source.section);
+        assertIsolatedSection(source.section, opts[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name]);
         if (!target.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
         }
@@ -1140,7 +1153,10 @@ export class ExtensionHost {
     @Inject(LockService) locks: LockService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(KERNEL_APP_OPTIONS)
-    private readonly options: Pick<KernelAppOptions, "resolveFrom" | typeof KERNEL_FIXTURE_TRUST>,
+    private readonly options: Pick<
+      KernelAppOptions,
+      "resolveFrom" | typeof KERNEL_FIXTURE_TRUST | typeof KERNEL_ISOLATION_TEST_SEAMS
+    >,
     /**
      * Each hook call's effective config for its organization, and the providers excluded from an
      * org's point resolution (layering spec A §6).
@@ -1329,6 +1345,15 @@ export class ExtensionHost {
       onDropped: (detail) =>
         this.log.warn("isolated extension usage increments were dropped", detail),
     });
+    // tests only: the isolation harness maps reviewed hostnames to its fakes (never config)
+    const testNet = options[KERNEL_ISOLATION_TEST_SEAMS]?.net;
+    const seams: ExtensionNetSeams | undefined =
+      testNet === undefined
+        ? netSeams
+        : {
+            ...netSeams,
+            testResolution: testResolutionOf(testNet.hosts, testNet.ca),
+          };
     this.deps = {
       db: kdb.pool,
       dbUrl: c.db.url,
@@ -1342,7 +1367,7 @@ export class ExtensionHost {
       // ctx.models.embed and generateImage fire model.request through the same registry
       hooks: this.hooks,
       shares,
-      net: { config, allowances, ...(netSeams !== undefined && { seams: netSeams }) },
+      net: { config, allowances, ...(seams !== undefined && { seams }) },
       dialIn,
       devices,
       deviceAccess: () => {
@@ -1719,7 +1744,7 @@ export class ExtensionHost {
     for (const { manifest, isolated } of entries) {
       if (!isolated) continue;
       try {
-        assertIsolatedSection(isolated.section);
+        assertIsolatedSection(isolated.section, this.testAdmission(manifest.name));
       } catch (cause) {
         await this.reportAdmissionRefusal(
           manifest.name,
@@ -1731,7 +1756,13 @@ export class ExtensionHost {
           cause,
         });
       }
-      this.declaredIsolation.set(manifest.name, isolated);
+      // the activation's admission check takes the same test admission (tests only; none without
+      // the seam naming it, so a production archive keeps no grant here)
+      const test = this.testAdmission(manifest.name);
+      this.declaredIsolation.set(
+        manifest.name,
+        test === undefined ? isolated : { ...isolated, grant: test },
+      );
     }
     await this.claimNames(entries);
     await this.noteDisplayNames(entries);
@@ -1950,7 +1981,9 @@ export class ExtensionHost {
     const actual = (name: string): RevisionPlacement["placement"] | undefined => {
       const inst = this.registry.current(name);
       if (!inst) return undefined;
-      return this.executionTier.get(name) === "isolated" ? "isolated" : "in_process";
+      // The serving instance's own execution: an isolated archive declared in config runs
+      // isolated too, though only installs record an execution tier.
+      return inst.isolated ? "isolated" : "in_process";
     };
     for (const p of draft.placements) {
       const d = byName.get(p.plugin);
@@ -1970,7 +2003,7 @@ export class ExtensionHost {
       const d = byName.get(name);
       if (!d || seen.has(name)) continue;
       recorded.push({
-        ...revisionPlacementOf(d, draft.host, undefined),
+        ...revisionPlacementOf(d, draft.host, undefined, this.testPoints(d.name)),
         uncovered: {},
         placement: "pending_review",
       });
@@ -1986,6 +2019,7 @@ export class ExtensionHost {
           keys: permissionKeys(info.facts.set),
           host: draft.host,
           grant: undefined,
+          testIsolatedPoints: this.testPoints(name),
         }),
         uncovered: {},
         placement: mode,
@@ -2127,6 +2161,22 @@ export class ExtensionHost {
   }
 
   /**
+   * The isolated test harness's admission for a config-declared archive (tests only:
+   * `KERNEL_ISOLATION_TEST_SEAMS`, never config); undefined without the seam.
+   */
+  private testAdmission(name: string): IsolatedSectionGrant | undefined {
+    return this.options[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name];
+  }
+
+  /**
+   * The isolated test harness's isolatable fixture points of a plugin for its execution decision
+   * (tests only: {@link testIsolatedPointsFor}); undefined without the seam naming it.
+   */
+  private testPoints(name: string): string[] | undefined {
+    return testIsolatedPointsFor(this.options, name);
+  }
+
+  /**
    * What the isolated admission of an instance start takes from its grant, read again at each
    * start: a reload follows a revoked browser realm.
    */
@@ -2150,10 +2200,12 @@ export class ExtensionHost {
     } else {
       return isolated.grant;
     }
-    return isolatedSectionGrant(
+    const granted = isolatedSectionGrant(
       { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
       grant,
     );
+    const test = this.testAdmission(spec.manifest.name);
+    return test === undefined ? granted : { ...granted, ...test };
   }
 
   /** The tier this replica serves the exact revision in, or undefined when it does not serve it. */
@@ -2269,7 +2321,7 @@ export class ExtensionHost {
         // forcing key of each full-access realm, and a revision that runs isolated never falls
         // back to the kernel process when this replica's supervisor fails
         const grant = grantsBySha.get(d.sha256);
-        const placement = revisionPlacementOf(d, host, grant);
+        const placement = revisionPlacementOf(d, host, grant, this.testPoints(d.name));
         placements.push(placement);
         // A live grant that does not cover what the realms force waits for a review. A revision
         // without a live grant is placed by the decision alone: its admission waits for the
@@ -2305,7 +2357,7 @@ export class ExtensionHost {
           continue;
         }
         // the same check the install path runs (one function: they never differ)
-        assertPlacementFits(d, host, grant);
+        assertPlacementFits(d, host, grant, this.testPoints(d.name));
         tiers.set(d.name, placed);
         admittedTiers.set(d.name, tier);
       } catch (error) {
@@ -4958,7 +5010,12 @@ export class ExtensionHost {
         throw new GrantReadError(err);
       },
     );
-    const placement = revisionPlacementOf(revision, this.hostIsolation(), surface);
+    const placement = revisionPlacementOf(
+      revision,
+      this.hostIsolation(),
+      surface,
+      this.testPoints(revision.name),
+    );
     const where = placement.decision.server.mode;
     const placed = where === "full-access" ? "trusted" : where === "isolated" ? "isolated" : tier;
     if (

@@ -1040,13 +1040,21 @@ export class DialInGateway {
 
   /**
    * This replica's internal origin for device stream hops: `gateway.internalUrl`, else
-   * `http://<hostname>:<http.port>` (with `http.port` 0, the port the connection arrived on).
+   * `http://<host>:<http.port>` (with `http.port` 0, the port the connection arrived on). The host
+   * is `http.host` when it names one address (a replica on 127.0.0.1 is reached there), otherwise,
+   * for a wildcard listener, this machine's hostname.
    */
   internalAddress(localPort?: number): string {
     const c = this.config.get();
     if (c.gateway.internalUrl !== undefined) return c.gateway.internalUrl.replace(/\/+$/, "");
     const port = c.http.port !== 0 ? c.http.port : (localPort ?? 0);
-    return `http://${hostname()}:${port}`;
+    const wildcard = c.http.host === "0.0.0.0" || c.http.host === "::";
+    const host = wildcard
+      ? hostname()
+      : c.http.host.includes(":")
+        ? `[${c.http.host}]`
+        : c.http.host;
+    return `http://${host}:${port}`;
   }
 
   /** The connection of `deviceId` this replica holds and serves, if any. */

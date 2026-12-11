@@ -1,4 +1,5 @@
 import type { ExtensionContext, ObjectHead } from "@capybara-hq/plugin-sdk";
+import { linkSignals } from "../../linked-signal.js";
 import { ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
 import { RpcByteChunk } from "./rpc.js";
 
@@ -80,9 +81,11 @@ export function childNet(
 ): ExtensionContext["net"] {
   return {
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
+    probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),
     async fetch(url, init, opts) {
       const active = currentSignal();
       const request = new Request(url, init);
+      // abort-any(short): roots are this invocation's linked signal and this Request's own signal
       const s = AbortSignal.any([active, request.signal]);
       if (probeOnly()) {
         if (
@@ -171,9 +174,16 @@ export function childStorage(
   return {
     async put(orgId, key, body, { signal, ...options }) {
       const active = currentSignal();
-      const s = signal ? AbortSignal.any([active, signal]) : active;
-      const handle = await call<string>("storage", "openPut", [orgId, key, options], s);
-      return writeStream(call, handle, body, s);
+      // The extension's signal may be its ctx.signal, which lives as long as the lane: a linked
+      // signal for this put, detached when it ends (linked-signal.ts).
+      const link = signal ? linkSignals([active, signal]) : undefined;
+      const s = link?.signal ?? active;
+      try {
+        const handle = await call<string>("storage", "openPut", [orgId, key, options], s);
+        return await writeStream(call, handle, body, s);
+      } finally {
+        link?.dispose();
+      }
     },
     async get(orgId, key, opts) {
       const { signal, ...options } = opts ?? {};

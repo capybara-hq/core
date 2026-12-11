@@ -19,7 +19,7 @@ import {
 import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
+import { createExtensionContext, type KernelDeps, LiveConfig } from "../../src/ctx/create-ctx.js";
 import { createDb } from "../../src/db/pool.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import {
@@ -27,6 +27,7 @@ import {
   pushDeliveryRequest,
 } from "../../src/extensions/isolated/codecs/push-provider.js";
 import { PushBroker, PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import {
   type GrantSurface,
   leaseStateOf,
@@ -35,6 +36,8 @@ import {
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import type { LookupFn } from "../../src/net/public-address.js";
+import { testResolutionOf } from "../../src/net/safe-fetch.js";
+import { pushCredentialPaths } from "../../src/push/credential-mask.js";
 import { BROKERED_PUSH_SEND, type KernelPushProvider } from "../../src/push/isolated-delivery.js";
 import { selfSigned } from "../net/self-signed.js";
 
@@ -42,7 +45,7 @@ import { selfSigned } from "../net/self-signed.js";
 // broker, like an isolated one: the plugin's template and classify never see the device token or
 // the credential (an API guarantee: code in the kernel's process is not isolated by it).
 
-const NAMES = ["push.example.com", "oauth.example.com"];
+const NAMES = ["push.example.com", "oauth.example.com", "undeclared.example.com"];
 const { cert, key } = selfSigned(NAMES, ["127.0.0.1"]);
 // a public answer, as a real vendor resolves; the dispatcher seam reaches the local server
 const lookup: LookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -129,10 +132,13 @@ const Config = platformOnly(
   }),
 );
 
+/** The deployment config the extension read at the start of its setup. */
+let configAtSetup: unknown;
+
 /** What the plugin's brokered implementation received (to prove no token or credential). */
 const pluginSaw: unknown[] = [];
 
-function brokered(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
+function brokered(endpoint: PushDeliveryEndpoint, templateOrigin?: string): BrokeredPushProvider {
   return {
     apps: (args) => {
       pluginSaw.push(args);
@@ -142,7 +148,7 @@ function brokered(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
       pluginSaw.push(args);
       return {
         endpointId: endpoint.id,
-        origin: endpoint.origin,
+        origin: templateOrigin ?? endpoint.origin,
         method: "POST",
         path: endpoint.path,
         headers: [["content-type", "application/json"]],
@@ -167,6 +173,23 @@ function brokered(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
   };
 }
 
+/** The same brokered implementation as methods of a class instance. */
+function brokeredInstance(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
+  const impl = brokered(endpoint);
+  class Brokered implements BrokeredPushProvider {
+    apps(args: Parameters<BrokeredPushProvider["apps"]>[0]) {
+      return impl.apps(args);
+    }
+    template(args: Parameters<BrokeredPushProvider["template"]>[0]) {
+      return impl.template(args);
+    }
+    classify(args: Parameters<BrokeredPushProvider["classify"]>[0]) {
+      return impl.classify(args);
+    }
+  }
+  return new Brokered();
+}
+
 function trustedSend() {
   return vi.fn<PushProvider["send"]>(async ({ registrations }) =>
     registrations.map((r) => ({ registrationId: r.id, status: "delivered" as const })),
@@ -178,7 +201,20 @@ function inProcess(o: {
   endpoint: PushDeliveryEndpoint;
   credential: string;
   withBrokered?: boolean;
+  /** Provide the brokered implementation as a class instance instead of a plain object. */
+  brokeredClass?: boolean;
+  /** Declare no push endpoint (no permissions.pushDelivery). */
+  noPushDelivery?: boolean;
+  /** The deployment config schema and value (default: Config with the credential). */
+  schema?: z.ZodTypeAny;
+  config?: LiveConfig;
   send?: PushProvider["send"];
+  /** The net seams instead of the test's lookup and dispatcher (the isolation test resolution). */
+  seams?: Record<string, unknown>;
+  /** The origin the plugin's template names instead of the endpoint's. */
+  templateOrigin?: string;
+  /** Extra `permissions.network` hosts. */
+  network?: string[];
 }) {
   const provides = `provides:${PUSH_PROVIDER_EXTENSION_POINT}`;
   const keys = [provides, pushDeliveryKey(o.endpoint)];
@@ -208,15 +244,21 @@ function inProcess(o: {
     sdk: "^0.1.0-rc.0",
     provides: [PUSH_PROVIDER_EXTENSION_POINT],
     permissions: {
-      network: ["push.example.com", "oauth.example.com"],
-      pushDelivery: [o.endpoint],
+      network: ["push.example.com", "oauth.example.com", ...(o.network ?? [])],
+      ...(o.noPushDelivery !== true && { pushDelivery: [o.endpoint] }),
     } as never,
-    config: { deployment: Config },
+    config: { deployment: o.schema ?? Config },
     setup(ctx) {
+      // what the extension reads first, before it provides anything
+      configAtSetup = structuredClone(ctx.config);
       ctx.provide(PUSH_PROVIDER_EXTENSION_POINT, {
         apps: () => ["com.example.app"],
         send,
-        ...(o.withBrokered !== false && { brokered: brokered(o.endpoint) }),
+        ...(o.withBrokered !== false && {
+          brokered: o.brokeredClass
+            ? brokeredInstance(o.endpoint)
+            : brokered(o.endpoint, o.templateOrigin),
+        }),
       });
     },
   });
@@ -225,7 +267,7 @@ function inProcess(o: {
     net: {
       config: config as unknown as KernelConfigService,
       allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
-      seams: { lookup, dispatcherFor: () => toLocalServer() },
+      seams: o.seams ?? { lookup, dispatcherFor: () => toLocalServer() },
     },
     locks: { lease: async () => false },
     leases,
@@ -235,7 +277,7 @@ function inProcess(o: {
   const ctx = createExtensionContext(
     deps,
     manifest,
-    { apps: ["com.example.app"], credential: o.credential },
+    o.config ?? { apps: ["com.example.app"], credential: o.credential },
     undefined,
     { sha256: "a".repeat(64), inProcess: true, db },
   );
@@ -317,6 +359,107 @@ describe("in-process brokered push", () => {
       await h.revoke(pushDeliveryKey(endpoint));
       await expect(deliver(provider)).rejects.toThrow();
       expect(seen).toHaveLength(1);
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it.each([
+    { shape: "a plain object", brokeredClass: false },
+    { shape: "a class instance", brokeredClass: true },
+  ])(
+    "refuses the brokered callbacks ($shape) once the provides key is revoked",
+    async ({ brokeredClass }) => {
+      const h = inProcess({ endpoint: bearerEndpoint(), credential: SECRET, brokeredClass });
+      try {
+        const provider = await h.setup();
+        await deliver(provider);
+        expect(seen).toHaveLength(1);
+        await h.revoke(`provides:${PUSH_PROVIDER_EXTENSION_POINT}`);
+        const before = pluginSaw.length;
+        await expect(deliver(provider)).rejects.toThrow();
+        await expect(Promise.resolve().then(() => provider.apps())).rejects.toThrow();
+        // neither the template nor apps ran in the plugin, and nothing was sent
+        expect(pluginSaw).toHaveLength(before);
+        expect(seen).toHaveLength(1);
+      } finally {
+        await h.ctx.close();
+      }
+    },
+  );
+
+  it("hides the push credential from ctx.config from the start of setup, through hot changes", async () => {
+    // a nested credential field
+    const Nested = platformOnly(
+      z.object({
+        apps: z.array(z.string()).default(["com.example.app"]),
+        vendor: z.object({ token: secret(z.string()), team: z.string() }),
+      }),
+    );
+    const endpoint = {
+      ...bearerEndpoint(),
+      credential: { scheme: "bearer" as const, field: "vendor.token" },
+    };
+    const live = new LiveConfig({
+      apps: ["com.example.app"],
+      vendor: { token: SECRET, team: "T1" },
+    });
+    const h = inProcess({ endpoint, credential: SECRET, schema: Nested, config: live });
+    try {
+      const provider = await h.setup();
+      expect(configAtSetup).toEqual({ apps: ["com.example.app"], vendor: { team: "T1" } });
+      expect(h.ctx.config).toEqual({ apps: ["com.example.app"], vendor: { team: "T1" } });
+      // a hot change: the new value is hidden as well, and the broker uses it
+      live.value = { apps: ["com.example.app"], vendor: { token: "rotated-secret", team: "T2" } };
+      expect(h.ctx.config).toEqual({ apps: ["com.example.app"], vendor: { team: "T2" } });
+      expect(JSON.stringify(h.ctx.config)).not.toContain("rotated-secret");
+      await deliver(provider);
+      expect(seen.at(-1)?.headers.authorization).toBe("Bearer rotated-secret");
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("hides a JSON credential field (a service account) from ctx.config", async () => {
+    const account = JSON.stringify({
+      private_key: "-----BEGIN PRIVATE KEY-----x",
+      client_email: "a@b",
+    });
+    const h = inProcess({ endpoint: googleEndpoint(), credential: account });
+    try {
+      await h.setup();
+      expect(configAtSetup).toEqual({ apps: ["com.example.app"] });
+      expect(JSON.stringify(h.ctx.config)).not.toContain("PRIVATE KEY");
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("finds the credential paths whatever form the provides declaration takes", () => {
+    const base = {
+      permissions: { pushDelivery: [bearerEndpoint()] },
+      config: { deployment: Config },
+    };
+    for (const provides of [
+      [PUSH_PROVIDER_EXTENSION_POINT],
+      [{ value: PUSH_PROVIDER_EXTENSION_POINT, purpose: { en: "Push", zh: "推送" } }],
+    ]) {
+      expect(pushCredentialPaths({ ...base, provides } as never)).toEqual(["credential"]);
+    }
+    expect(pushCredentialPaths({ ...base, provides: [] } as never)).toEqual([]);
+  });
+
+  it("leaves ctx.config as it is for a revision that declares no push endpoint", async () => {
+    const h = inProcess({
+      endpoint: bearerEndpoint(),
+      credential: SECRET,
+      withBrokered: false,
+      noPushDelivery: true,
+    });
+    try {
+      await h.setup();
+      expect(configAtSetup).toEqual({ apps: ["com.example.app"], credential: SECRET });
+      expect(h.ctx.config).toEqual({ apps: ["com.example.app"], credential: SECRET });
     } finally {
       await h.ctx.close();
     }
@@ -449,6 +592,74 @@ describe("in-process brokered push", () => {
     } finally {
       codec.close();
       life.abort();
+    }
+  });
+});
+
+describe("brokered push with the isolation test resolution (KERNEL_ISOLATION_TEST_SEAMS.net)", () => {
+  // the reviewed origin is https://push.example.com (port 443); the fake listens on a random port
+  const resolution = (
+    extra: Record<string, readonly string[] | { address: string; port: number }> = {},
+  ) => ({
+    testResolution: testResolutionOf(
+      { "push.example.com:443": { address: "127.0.0.1", port }, ...extra },
+      cert,
+    ),
+  });
+
+  it("delivers the reviewed origin to the fake's random port; Host stays the reviewed host", async () => {
+    const h = inProcess({ endpoint: bearerEndpoint(), credential: SECRET, seams: resolution() });
+    try {
+      const provider = await h.setup();
+      expect(await deliver(provider)).toEqual([{ registrationId: "reg-1", status: "delivered" }]);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.host).toBe("push.example.com");
+      expect(seen[0]?.path).toBe(`/send/${DEVICE}`);
+      expect(seen[0]?.headers.authorization).toBe(`Bearer ${SECRET}`);
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("control: the undeclared origin's mapping reaches the fake once the manifest declares it", async () => {
+    const h = inProcess({
+      endpoint: { ...bearerEndpoint(), origin: "https://undeclared.example.com" },
+      credential: SECRET,
+      network: ["undeclared.example.com"],
+      seams: resolution({ "undeclared.example.com:443": { address: "127.0.0.1", port } }),
+    });
+    try {
+      const provider = await h.setup();
+      expect(await deliver(provider)).toEqual([{ registrationId: "reg-1", status: "delivered" }]);
+      expect(seen.map((r) => r.host)).toEqual(["undeclared.example.com"]);
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("refuses a destination the manifest does not declare, even when the seam maps it to the fake", async () => {
+    const h = inProcess({
+      endpoint: bearerEndpoint(),
+      credential: SECRET,
+      // the undeclared origin is mapped to the fake's port and covered by its certificate, so
+      // without the declared-destination check the delivery would reach the fake
+      seams: resolution({ "undeclared.example.com:443": { address: "127.0.0.1", port } }),
+      templateOrigin: "https://undeclared.example.com",
+      // the network declaration allows the host: only the push endpoint declaration differs
+      // from the control above
+      network: ["undeclared.example.com"],
+    });
+    try {
+      const provider = await h.setup();
+      const error = await deliver(provider).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(IsolatedRpcError);
+      expect((error as IsolatedRpcError).code).toBe("refused");
+      expect(seen).toHaveLength(0);
+    } finally {
+      await h.ctx.close();
     }
   });
 });

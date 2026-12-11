@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { assertOrgsExist } from "../catalog/catalog-items.js";
 import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import { officialPublisherIdentity, type PublisherEvidence } from "../catalog/provenance.js";
@@ -17,6 +17,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
 import { type PrivateEndpointReview, privateEndpointReview } from "../net/private-endpoints.js";
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
@@ -25,6 +26,7 @@ import { ExtensionBlobs } from "./blobs.js";
 import { canonicalJson } from "./config-hash.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { IsolationStatusReader } from "./isolated/status.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { PluginInstallLock } from "./locks.js";
 import {
   type ExtensionPackage,
@@ -190,6 +192,10 @@ export class ExtensionPermissions {
     /** The plugin scope sync an approval of an enabled extension owes (it now loads). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    /** Only for the isolation test seam (`testIsolatedPointsFor`); a test passes it, never config. */
+    @Optional()
+    @Inject(KERNEL_APP_OPTIONS)
+    private readonly appOptions?: KernelIsolationTestSeams,
   ) {}
 
   /** Every install record with its admission decision, grants and placements. */
@@ -308,6 +314,7 @@ export class ExtensionPermissions {
         installed.pkg,
         installed.set,
         await this.isolation.hostIsolation(),
+        testIsolatedPointsFor(this.appOptions, name),
       ),
       privateEndpoints: privateEndpointReview(
         name,
