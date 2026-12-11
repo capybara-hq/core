@@ -239,7 +239,7 @@ const placements = (deviceId: string) =>
 /** Waits until the machine received `service.stop` for the service and its row is gone. */
 async function stopDelivered(m: { deviceId: string; machine: FakeDialInMachine }) {
   await waitFor(
-    () =>
+    async () =>
       m.machine.requests.some(
         (r) =>
           (r as { op?: unknown }).op === "service.stop" && (r as { name?: unknown }).name === KEY,

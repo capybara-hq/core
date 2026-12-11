@@ -114,9 +114,10 @@ describe("directory proposals on a device with an owner", () => {
   });
 
   it("a device without an owner keeps the directory proposal", () => {
+    const { owner: _owner, ...withoutOwner } = facts();
     const r = buildPermissionCandidate(
       write(`${HOME}/code/lib/src/a.ts`),
-      facts({ owner: undefined }),
+      withoutOwner as PermissionReviewSnapshot,
       [HOME],
       { gitRoots: new Map([[`${HOME}/code/lib/src`, `${HOME}/code/lib`]]) },
     );

@@ -490,6 +490,6 @@ describe("project refusals", () => {
     expect(DEVICE_PROTOCOL_VERSION).toBe(7);
     expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/7");
     // the kernel admits a machine only when its protocol equals the provider's declared one
-    expect(DEVICE_DIAL_IN_PROTOCOL === "capybara-device/6").toBe(false);
+    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/6");
   });
 });

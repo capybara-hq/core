@@ -200,7 +200,7 @@ describe("immutable operation scope parsing", () => {
     for (const value of [parsed, parsed.actor, parsed.filesystem, parsed.network]) {
       expect(Object.isFrozen(value)).toBe(true);
     }
-    if (parsed.filesystem.kind !== "scoped" || parsed.network.kind !== "allowlist") {
+    if (parsed.filesystem?.kind !== "scoped" || parsed.network?.kind !== "allowlist") {
       throw new Error("Expected scoped filesystem and allowlist grants.");
     }
     for (const value of [parsed.filesystem.writeRoots, parsed.network.hosts]) {
@@ -333,7 +333,7 @@ describe("immutable operation scope parsing", () => {
       });
       expect(parsed.network).toEqual({ kind: "open-public" });
       expect(Object.isFrozen(parsed.network)).toBe(true);
-      expect(parsed.filesystem.kind).toBe("scoped");
+      expect(parsed.filesystem?.kind).toBe("scoped");
     },
   );
 

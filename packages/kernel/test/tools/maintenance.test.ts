@@ -18,6 +18,7 @@ import { MaintenanceModule, MaintenanceProcessor } from "../../src/runtime/maint
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { SANDBOX_SUSPEND_JOB } from "../../src/sandbox/jobs.js";
+import { PRIVATE_HOST_REVOKE_JOB } from "../../src/sandbox/private-hosts.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { OUTPUT_CLEANUP_JOB } from "../../src/tools/job-ids.js";
@@ -280,6 +281,9 @@ describe("MaintenanceProcessor (the one consumer)", () => {
           void calls.push(["git-fetch-audit", runId, currentScope()]),
       },
       { run: async (data) => void calls.push(["client-kill", data]) },
+      {
+        deliver: async (d) => void calls.push(["private-host-revoke", d, currentScope()]),
+      },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
@@ -329,6 +333,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("git-fetch-audit", { runId: run }));
     const kill = { plugin: "p", version: "1.0.0", sha512: "f".repeat(128), generation: 2 };
     await processor.process(job("client-kill", kill));
+    const hostRevoke = { orgId: seed.orgId, deviceId: "d1", hostId: "h1" };
+    await processor.process(job(PRIVATE_HOST_REVOKE_JOB, hostRevoke));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
@@ -370,6 +376,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       // in the run's org scope, read from the run
       ["git-fetch-audit", run, { kind: "org", orgId: seed.orgId }],
       ["client-kill", kill],
+      // in the row's org scope
+      ["private-host-revoke", hostRevoke, { kind: "org", orgId: seed.orgId }],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);
