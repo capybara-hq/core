@@ -13,8 +13,8 @@ import { type Selectable, sql } from "kysely";
 import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
-import { DialInHandlers } from "../dial-in/handlers.js";
 import { DeviceSettingsPush } from "../dial-in/device-settings.js";
+import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
@@ -22,8 +22,8 @@ import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { PluginGuides, type SetupGuideRef } from "../extensions/plugin-guides.js";
 import { avatarColumns, type PersonRef, personAvatarUrl } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
-import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   assertNotSharedAdmission,
@@ -694,8 +694,7 @@ export class DevicesService {
     const before = await this.lockOwn(orgId, accountId, id);
     if (patch.network !== undefined)
       await this.networkLocked(orgId, accountId, id, patch.network, actorTokenId, opts);
-    if (patch.keepAwake !== undefined)
-      await this.keepAwakeLocked(orgId, id, patch.keepAwake);
+    if (patch.keepAwake !== undefined) await this.keepAwakeLocked(orgId, id, patch.keepAwake);
     if (patch.name !== undefined) {
       await this.renameLocked(
         orgId,

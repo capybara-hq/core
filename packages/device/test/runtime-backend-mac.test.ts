@@ -589,6 +589,31 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     expect(readFileSync(join(bare, "config"), "utf8")).not.toContain("fsmonitor");
   });
 
+  it("a write root's separate gitdir gets the bare-repository protections", async () => {
+    const app = join(project, "sep-app");
+    const storage = join(project, "sep-storage");
+    execFileSync("git", ["init", "-q", `--separate-git-dir=${storage}`, app]);
+    const tries = {
+      config: "printf '[core]\\n\\tfsmonitor = x\\n' >> sep-storage/config",
+      hook: "printf x > sep-storage/hooks/pre-commit",
+      attributes: "mkdir -p sep-storage/info && printf x > sep-storage/info/attributes",
+      commondir: "printf '../x\\n' > sep-storage/commondir",
+      moveAway: "mv sep-storage sep-moved",
+    };
+    const r = await run(
+      `${Object.entries(tries)
+        .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
+        .join("; ")}; cd sep-app && printf a > a.txt && git add a.txt && echo add:ok`,
+      { writeRoots: [project, app] },
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      ...Object.keys(tries).map((k) => `${k}:refused`),
+      // the gitdir's objects and index stay writable
+      "add:ok",
+    ]);
+    expect(readFileSync(join(storage, "config"), "utf8")).not.toContain("fsmonitor");
+  });
+
   it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
     const home = join(root, "fake-home");
     await mkdir(home);
