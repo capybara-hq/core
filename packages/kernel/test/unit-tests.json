@@ -196,6 +196,7 @@
   "sandbox/operation-rules.unit.test.ts",
   "sandbox/operation-scopes.test.ts",
   "sandbox/review-corpus.test.ts",
+  "sandbox/review/permission-candidate.unit.test.ts",
   "sandbox/sandbox-config.test.ts",
   "sandbox/unreachable.test.ts",
   "automations/calendar.test.ts",

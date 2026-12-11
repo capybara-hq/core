@@ -970,6 +970,8 @@ interface ResolvedFacts {
   written: ReadonlySet<string>;
   /** The entry of a device service launch ({@link ReviewFacts.serviceEntry}), or null. */
   serviceEntry: string | null;
+  /** The enforced scope's other write roots ({@link ReviewFacts.writeRoots}), normalized. */
+  writeRoots: readonly string[];
 }
 
 /** The home directory a path lies in by its `/home/<u>`, `/Users/<u>` or `/root` prefix, or null. */
@@ -979,6 +981,11 @@ export function homeOf(workspace: string): string | null {
     return `/${parts[0]}/${parts[1]}`;
   if (parts[0] === "root") return "/root";
   return null;
+}
+
+/** Whether the enforced scope lets a call write `path`: the workspace or another write root. */
+function inWriteRoots(path: string, facts: ResolvedFacts): boolean {
+  return inside(path, facts.workspace) || facts.writeRoots.some((root) => inside(path, root));
 }
 
 function resolveFacts(facts: ReviewFacts): ResolvedFacts {
@@ -1000,6 +1007,7 @@ function resolveFacts(facts: ReviewFacts): ResolvedFacts {
   return {
     workspace,
     cwd,
+    writeRoots: (facts.writeRoots ?? []).filter((r) => r.startsWith("/")).map(normalizePath),
     // the owner's home as the pipeline knows it (the machine's), else the workspace's prefix
     home: reported ?? derived ?? deviceHome,
     homes: [...new Set([reported, derived, deviceHome].filter((h): h is string => h !== null))],
@@ -4165,7 +4173,7 @@ function isServeInvocation(inv: Invocation): boolean {
 function writesOutside(inv: Invocation, command: SimpleCommand, ctx: RuleContext): boolean {
   for (const target of writeTargetsOf(inv)) {
     const resolved = expandPath(target, ctx.facts, cwdOf(command, ctx.facts), command.vars);
-    if (resolved !== null && !inside(resolved, ctx.facts.workspace) && !tmpRootOf(resolved))
+    if (resolved !== null && !inWriteRoots(resolved, ctx.facts) && !tmpRootOf(resolved))
       return true;
   }
   for (const redirect of command.redirects) {
@@ -4176,7 +4184,7 @@ function writesOutside(inv: Invocation, command: SimpleCommand, ctx: RuleContext
       cwdOf(command, ctx.facts),
       command.vars,
     );
-    if (resolved !== null && !inside(resolved, ctx.facts.workspace) && !tmpRootOf(resolved))
+    if (resolved !== null && !inWriteRoots(resolved, ctx.facts) && !tmpRootOf(resolved))
       return true;
   }
   return false;
@@ -4739,9 +4747,7 @@ const RULES: readonly Rule[] = [
         if (
           writeTargets(command).some((target) => {
             const resolved = expandPath(target, ctx.facts, cwdOf(command, ctx.facts), command.vars);
-            return (
-              resolved !== null && inside(resolved, ctx.facts.workspace) && !isGitHook(resolved)
-            );
+            return resolved !== null && inWriteRoots(resolved, ctx.facts) && !isGitHook(resolved);
           })
         ) {
           matched.push(command);
@@ -4807,7 +4813,7 @@ const RULES: readonly Rule[] = [
       for (const command of ctx.commands) {
         for (const target of writeTargets(command)) {
           const resolved = expandPath(target, ctx.facts, cwdOf(command, ctx.facts), command.vars);
-          if (resolved !== null && (inside(resolved, ctx.facts.workspace) || tmpRootOf(resolved)))
+          if (resolved !== null && (inWriteRoots(resolved, ctx.facts) || tmpRootOf(resolved)))
             continue;
           if (
             resolved !== null &&
@@ -5165,8 +5171,8 @@ const RULES: readonly Rule[] = [
 
 /**
  * Walk the chain and give each command its effective directory (a `cd` earlier in the line moves
- * the commands after it). A `cd` outside the workspace and tmp is `unsure`: the relative paths
- * after it cannot be checked against the workspace.
+ * the commands after it). A `cd` outside the workspace, the other write roots and tmp is `unsure`:
+ * the relative paths after it cannot be checked against them.
  */
 function assignCwds(commands: SimpleCommand[], facts: ResolvedFacts): DetailedParse {
   let cwd = facts.cwd;
@@ -5184,7 +5190,7 @@ function assignCwds(commands: SimpleCommand[], facts: ResolvedFacts): DetailedPa
     const resolved = expandPath(target, facts, cwd);
     if (resolved === null)
       return { ok: false, unsure: "cd into a directory that cannot be resolved" };
-    if (!inside(resolved, facts.workspace) && !tmpRootOf(resolved)) {
+    if (!inWriteRoots(resolved, facts) && !tmpRootOf(resolved)) {
       return { ok: false, unsure: "cd outside the workspace" };
     }
     cwd = resolved;

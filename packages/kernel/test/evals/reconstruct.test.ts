@@ -4392,6 +4392,8 @@ describe("reconstructRequest：漂移原因", () => {
     const system = JSON.stringify(sent.request);
     expect(system).toContain("Readable files: the whole machine except secrets and credentials.");
     expect(system).toContain("/Users/me/code/lib");
+    // free mode keeps new work in ~/Capybara; any other directory is requested first
+    expect(system).toContain("Without a project, keep new work in ~/Capybara");
     expect(reconstructRequest(s, call.seq, { model: info }).drift).toEqual([]);
     const candidate = { model: info, params: {} };
     expect(reconstructRequest(s, call.seq, candidate).drift).toEqual([]);

@@ -130,11 +130,13 @@ import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits, readOrgSettings } from "../orgs/settings.service.js";
 import { isStorageError } from "../runtime/permission-context-errors.js";
+import type { ExecutionClaim } from "../runtime/run-execution.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { attachmentsDir } from "./attachments-path.js";
 import { DeviceReports } from "./device-reports.js";
 import type { DeviceSandbox, HostGrantCeiling } from "./device-sandbox.js";
 import {
+  gitRootCandidates,
   isKernelReadMethod,
   KernelReadInstanceNotRunning,
   type KernelReadInvocation,
@@ -1655,6 +1657,8 @@ export class SandboxService {
    *   running instance, as an owner browse is ({@link ifRunning}): it never makes, wakes, resumes
    *   or rebuilds one (else {@link KernelReadInstanceNotRunning}) and touches no seen record;
    *   `stat` and `readFile` of exactly its path.
+   * - `git_root` (a device with an owner, the run `running`): as `write_base`, only on the running
+   *   instance; `stat` of `<ancestor>/.git` of its directory.
    * Only the kernel's own run code calls this: no tool context, Platform operation or route has it.
    */
   async withKernelRead<T>(
@@ -1670,7 +1674,9 @@ export class SandboxService {
   ): Promise<T> {
     const c = read.claim;
     if (
-      (read.purpose !== "project_root" && read.purpose !== "write_base") ||
+      (read.purpose !== "project_root" &&
+        read.purpose !== "write_base" &&
+        read.purpose !== "git_root") ||
       c.orgId !== ctx.orgId ||
       c.conversationId !== ctx.holderConversationId ||
       c.runId !== ctx.actor.runId ||
@@ -1680,6 +1686,36 @@ export class SandboxService {
     if (read.purpose === "project_root")
       return this.withSandboxUse(ctx, { kind: "kernelRead", read, fn }, signal);
     return this.withRunningKernelRead(ctx, read, fn, signal);
+  }
+
+  /**
+   * The nearest git root of each of `dirs` on a device with an owner (device model simplification
+   * design, §6.2: the directory a write approval proposes): one `git_root` kernel read per
+   * directory under the run's current `claim` ({@link withKernelRead}), stating `<ancestor>/.git`
+   * nearest first, at most `GIT_ROOT_MAX_LEVELS` levels. A directory without one is left out.
+   * Only the kernel's own review of a call asks this, never a tool, route or Platform operation.
+   */
+  async nearestGitRoots(
+    ctx: SandboxUseContext,
+    claim: Readonly<ExecutionClaim>,
+    dirs: readonly string[],
+    signal: AbortSignal,
+  ): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    for (const dir of dirs) {
+      const root = await this.withKernelRead(
+        ctx,
+        { claim, purpose: "git_root", dir },
+        async (h, p, _info, sig) => {
+          for (const candidate of gitRootCandidates(dir))
+            if ((await p.stat(h, `${candidate}/.git`, sig)) !== null) return candidate;
+          return null;
+        },
+        signal,
+      );
+      if (root !== null) found.set(dir, root);
+    }
+    return found;
   }
 
   /**

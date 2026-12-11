@@ -5327,6 +5327,7 @@
         "deviceNetworkDenied": "Denied network access",
         "deviceLoopbackGranted": "Allowed a port on a device",
         "deviceLoopbackRevoked": "Closed a port on a device",
+        "deviceDirectoryGranted": "Allowed a directory on a device for a conversation",
         "deviceSiteAccessDecided": "Decided a browser site action",
         "deviceSiteGranted": "Remembered a browser site permission",
         "deviceSiteRevoked": "Revoked a browser site permission",

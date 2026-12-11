@@ -776,7 +776,21 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       "write",
     );
     expect(files.get(`${NOTES}/todo.txt`)).toBe("buy tea\n");
-    await crossing("Write", { file_path: `${NOTES}/new.txt`, content: "x" }, "write");
+    // the person's approval made the directory the conversation's (24 h): the next write there
+    // asks no one; Full access grants each call on its own
+    if (profile === "full-access")
+      await crossing("Write", { file_path: `${NOTES}/new.txt`, content: "x" }, "write");
+    else {
+      const asked = (await approvalsOf(conv)).length;
+      const covered = await call(
+        conv,
+        "Write",
+        { file_path: `${NOTES}/new.txt`, content: "x" },
+        ++n,
+      );
+      expect(covered.payload.isError, covered.payload.content).toBe(false);
+      expect(await approvalsOf(conv)).toHaveLength(asked);
+    }
     expect(files.get(`${NOTES}/new.txt`)).toBe("x");
     const writeReq = native("writeFile", `${NOTES}/new.txt`).at(-1);
     expect(((writeReq as KernelReq).args as { scope: Scope }).scope.rules).toMatchObject({

@@ -18,6 +18,7 @@ import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { liveConversationDirectories } from "./conversation-directories.js";
 import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
@@ -65,12 +66,16 @@ export function ownerRootRefusal(path: string, home: string): string | null {
   }
 }
 
+/** The one directory of the home a conversation without a project writes: `<home>/Capybara`. */
+export const ownerFreeRoot = (home: string): string => `${home}/Capybara`;
+
 /**
  * The directories an operation on a device with an owner may write (device model simplification
  * design, §5.2), sorted and deduplicated:
  * - a conversation with a project: its working root (the project directory, or the workspace while
  *   the project cannot be used) and the workspace;
- * - a conversation without a project (free mode): the owner's home and the workspace;
+ * - a conversation without a project (free mode): `~/Capybara` ({@link ownerFreeRoot}, the machine
+ *   creates it) and the workspace; the rest of the home is asked for like any other directory;
  * - in both, the conversation's approved directories until they expire.
  *
  * Temporary files are the machine's own rule. A root the machine always refuses (system
@@ -81,9 +86,10 @@ export function ownerRootRefusal(path: string, home: string): string | null {
  */
 export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
   const base =
-    f.bound || f.place.home === null
+    // an implausible home of `/` names no free root at all
+    f.bound || f.place.home === null || f.place.home === "/"
       ? [f.place.workingRoot, f.place.workspace]
-      : [f.place.home, f.place.workingRoot, f.place.workspace];
+      : [ownerFreeRoot(f.place.home), f.place.workingRoot, f.place.workspace];
   const approved = f.directories
     .filter((d) => d.expiresAt.getTime() > f.now.getTime())
     .map((d) => d.path)
@@ -198,15 +204,7 @@ export class OperationRulesService {
     assertAuthorityHeld("root", rootConversationId);
     const now = new Date();
     const [directories, remembered, grant] = await Promise.all([
-      this.db
-        .selectFrom("conversation_device_directories")
-        .select(["path", "expires_at"])
-        .where("org_id", "=", orgId)
-        .where("root_conversation_id", "=", rootConversationId)
-        .where("device_id", "=", deviceId)
-        .where("revoked_at", "is", null)
-        .where("expires_at", ">", now)
-        .execute(),
+      liveConversationDirectories(this.db.db, { orgId, rootConversationId, deviceId, now }),
       this.db
         .selectFrom("device_private_hosts")
         .select("host")
@@ -219,7 +217,7 @@ export class OperationRulesService {
     return ownerOperationRules({
       bound: input.bound,
       place: input.place,
-      directories: directories.map((d) => ({ path: d.path, expiresAt: d.expires_at })),
+      directories,
       now,
       remembered: remembered.map((r) => r.host),
       runGrants: grant?.hosts ?? [],

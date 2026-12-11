@@ -1,0 +1,143 @@
+import { describe, expect, it } from "vitest";
+import { gitRootCandidates, kernelReadCovering } from "../../../src/sandbox/kernel-read.js";
+import type { PermissionReviewSnapshot } from "../../../src/sandbox/permission-call-types.js";
+import { buildPermissionCandidate } from "../../../src/sandbox/review/permission-candidate.js";
+
+/**
+ * The directory a write outside the write roots proposes on a device with an owner (device model
+ * simplification design, §6.2): the nearest git root of the target's directory, or else the
+ * directory itself, never a root the machine refuses (protected paths, system directories, `/`,
+ * an ancestor of the home), which is refused instead of asked.
+ */
+const HOME = "/Users/ann";
+const PROJECT = `${HOME}/code/app`;
+const WORKSPACE = `${HOME}/.capybara-device/workspaces/c1`;
+
+function facts(over: Partial<PermissionReviewSnapshot> = {}): PermissionReviewSnapshot {
+  return {
+    orgId: "org",
+    rootConversationId: "conv",
+    conversationId: "conv",
+    deviceId: "dev",
+    accountId: "acct",
+    runId: "run",
+    callId: "call",
+    profile: "request-approval",
+    profileRevision: 0,
+    scopeRevision: "scope",
+    authorityRevision: "authority",
+    baseWriteDirectories: [PROJECT, WORKSPACE],
+    baseHosts: [],
+    workingRoot: PROJECT,
+    projectRoot: PROJECT,
+    owner: true,
+    privateHosts: [],
+    network: "open-public",
+    outsideSandboxCeiling: false,
+    fullConsent: false,
+    unattended: false,
+    availability: { state: "supported" },
+    escalationRefusal: null,
+    policy: { mode: "auto", allowedMode: "auto", network: { kind: "open-public", hosts: [] } },
+    ...over,
+  } as PermissionReviewSnapshot;
+}
+
+const write = (filePath: string) => {
+  const input = { file_path: filePath, content: "x" };
+  return { toolKey: "Write", specHash: "spec", rawInput: input, validatedInput: input };
+};
+const bash = (command: string) => {
+  const input = { command };
+  return { toolKey: "Bash", specHash: "spec", rawInput: input, validatedInput: input };
+};
+const proposed = (r: ReturnType<typeof buildPermissionCandidate>) =>
+  r.kind === "proposal" ? r.candidate.permissionScope.writeDirectories : r;
+
+describe("directory proposals on a device with an owner", () => {
+  it("proposes the git root", () => {
+    const gitRoots = new Map([[`${HOME}/code/lib/src/util`, `${HOME}/code/lib`]]);
+    const r = buildPermissionCandidate(write(`${HOME}/code/lib/src/util/a.ts`), facts(), [HOME], {
+      gitRoots,
+    });
+    expect(proposed(r)).toEqual([`${HOME}/code/lib`]);
+    // a Bash `cd` target proposes its git root too
+    const cd = buildPermissionCandidate(
+      bash(`cd ${HOME}/code/lib/src/util && make`),
+      facts(),
+      [HOME],
+      { gitRoots },
+    );
+    expect(proposed(cd)).toEqual([`${HOME}/code/lib`]);
+  });
+
+  it("proposes the directory itself without a git root", () => {
+    const r = buildPermissionCandidate(write(`${HOME}/notes/today.md`), facts(), [HOME], {
+      gitRoots: new Map(),
+    });
+    expect(proposed(r)).toEqual([`${HOME}/notes`]);
+  });
+
+  it("never proposes a git root the machine refuses: the directory instead", () => {
+    // a repository at the home itself (dotfiles) would make the whole home writable: refused
+    // roots are never proposed, so the directory is
+    const r = buildPermissionCandidate(write(`${HOME}/notes/today.md`), facts(), [HOME], {
+      gitRoots: new Map([[`${HOME}/notes`, "/Users"]]),
+    });
+    expect(proposed(r)).toEqual([`${HOME}/notes`]);
+  });
+
+  it("never proposes a protected path", () => {
+    const r = buildPermissionCandidate(write(`${HOME}/.zshrc`), facts(), [HOME]);
+    expect(r).toMatchObject({ kind: "unsupported", code: "protected-path" });
+    if (r.kind === "unsupported") expect(r.message).toContain("protected location");
+    // free mode writes the home, and still never writes a protected path
+    const free = facts({ baseWriteDirectories: [HOME, WORKSPACE], projectRoot: null });
+    expect(buildPermissionCandidate(write(`${HOME}/.zshrc`), free, [HOME])).toMatchObject({
+      kind: "unsupported",
+      code: "protected-path",
+    });
+  });
+
+  it("refuses system directories and ancestors of the home instead of asking", () => {
+    for (const target of ["/etc/hosts", "/Users/other.txt", "/opt/homebrew/bin/tool"]) {
+      const r = buildPermissionCandidate(write(target), facts(), [HOME]);
+      expect(r, target).toMatchObject({ kind: "unsupported", code: "protected-path" });
+    }
+  });
+
+  it("a target inside an approved directory proposes nothing", () => {
+    const approved = facts({ baseWriteDirectories: [PROJECT, WORKSPACE, `${HOME}/code/lib`] });
+    expect(buildPermissionCandidate(write(`${HOME}/code/lib/a.ts`), approved, [HOME])).toEqual({
+      kind: "in-scope",
+    });
+  });
+
+  it("a device without an owner keeps the directory proposal", () => {
+    const r = buildPermissionCandidate(
+      write(`${HOME}/code/lib/src/a.ts`),
+      facts({ owner: undefined }),
+      [HOME],
+      { gitRoots: new Map([[`${HOME}/code/lib/src`, `${HOME}/code/lib`]]) },
+    );
+    expect(proposed(r)).toEqual([`${HOME}/code/lib/src`]);
+  });
+});
+
+describe("the git root kernel read", () => {
+  it("walks the directory and at most 12 levels, never /", () => {
+    expect(gitRootCandidates("/a/b")).toEqual(["/a/b", "/a"]);
+    const deep = `/${Array.from({ length: 20 }, (_, i) => `d${i}`).join("/")}`;
+    expect(gitRootCandidates(deep)).toHaveLength(12);
+    expect(gitRootCandidates("relative/dir")).toEqual([]);
+  });
+
+  it("covers only a stat of <candidate>/.git", () => {
+    const read = { purpose: "git_root" as const, dir: "/a/b" };
+    expect(kernelReadCovering(read, "stat", "/a/.git")).toBe("/a/.git");
+    expect(kernelReadCovering(read, "readFile", "/a/.git")).toBeNull();
+    expect(kernelReadCovering(read, "stat", "/a/b/c/.git")).toBeNull();
+    expect(kernelReadCovering(read, "stat", "/.git")).toBeNull();
+    expect(kernelReadCovering(read, "stat", "/a/b")).toBeNull();
+  });
+});

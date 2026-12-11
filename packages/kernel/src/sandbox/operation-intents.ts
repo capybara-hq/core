@@ -427,7 +427,8 @@ export class SandboxOperationIntents {
    * The run of a kernel read (permission activation L2): the run must still be the claim's
    * execution, triggered by the actor and in the state its purpose reads in, checked in PG under
    * the authority locks the caller already holds. `project_root` reads before its run's first
-   * model call (`queued`); `write_base` reads while its run streams a `Write` (`running`).
+   * model call (`queued`); `write_base` reads while its run streams a `Write` (`running`);
+   * `git_root` reads while its run reviews a call (`running`).
    */
   private async assertKernelReadRun(
     ctx: SandboxUseContext,
@@ -437,7 +438,7 @@ export class SandboxOperationIntents {
     const status =
       read.purpose === "project_root"
         ? "queued"
-        : read.purpose === "write_base"
+        : read.purpose === "write_base" || read.purpose === "git_root"
           ? "running"
           : denied("Unknown kernel read purpose");
     const run = await this.db
@@ -1320,7 +1321,7 @@ export class SandboxOperationIntents {
       let status: "queued" | "running" = "running";
       if (initial.call_id === null) {
         if (kernelRead === "project_root") status = "queued";
-        else if (kernelRead !== "write_base")
+        else if (kernelRead !== "write_base" && kernelRead !== "git_root")
           throw new Error("A kernel read's completion must name its purpose");
       }
       const run = await this.db

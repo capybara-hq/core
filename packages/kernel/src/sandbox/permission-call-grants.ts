@@ -11,6 +11,7 @@ import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { ConversationDirectories } from "./conversation-directories.js";
 import { hostGrantable } from "./device-sandbox.js";
 import {
   type ExecutionGrants,
@@ -18,6 +19,7 @@ import {
   parseStartingExecutionGrants,
 } from "./operation-authority-types.js";
 import { describeOperationPayload } from "./operation-payloads.js";
+import { ownerRootRefusal } from "./operation-rules.js";
 import {
   authorityVectorFor,
   PermissionAuthorityEpochStore,
@@ -36,6 +38,7 @@ import {
   crossingOfCandidate,
   normalizePermissionExpansion,
   permissionCandidateHash,
+  runtimeWriteRootRefusal,
 } from "./review/permission-candidate.js";
 import { homeOf } from "./review/rules.js";
 
@@ -68,6 +71,7 @@ export class PermissionCallGrants {
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(PermissionProfileStore) private readonly profiles: PermissionProfileStore,
     @Inject(PermissionFacts) private readonly facts: PermissionFacts,
+    @Inject(ConversationDirectories) private readonly directories: ConversationDirectories,
   ) {}
   /**
    * The caller takes authority before conversation/approval/run locks. No I/O occurs here.
@@ -270,6 +274,65 @@ export class PermissionCallGrants {
       throw new ApiError("forbidden", "Permission scope is not normalized");
     await this.verifyEvidence(candidate, decision);
     return this.insertGrant(candidate, decision);
+  }
+  /**
+   * The person's approval of a directory crossing on a device with an owner (device model
+   * simplification design, §5.2): each approved directory becomes the conversation tree's
+   * directory for 24 h ({@link ConversationDirectories.grantLocked}: audited, the root epoch
+   * bumped), not a grant of the one call, so later calls of the tree writing there need no ask.
+   * False, with nothing written, when the candidate is no such crossing (a host, an escalation, a
+   * device without an owner): the caller issues the per-call grant. The caller holds the root
+   * write lock of the binding's subject.
+   */
+  @Transactional({ propagation: "mandatory" })
+  async grantDirectoriesLocked(
+    candidate: PermissionCandidate,
+    decision: { approvalId: string; decidedBy: string },
+  ): Promise<boolean> {
+    const b = candidate.binding;
+    if (
+      candidate.scopeKind !== "directories-and-hosts" ||
+      candidate.permissionScope.writeDirectories.length === 0 ||
+      candidate.permissionScope.hosts.length > 0
+    )
+      return false;
+    await this.assertCurrent(b);
+    const root = await this.profiles.readOwnedRoot(b.orgId, b.conversationId, b.accountId);
+    const view = await this.facts.view(b.orgId, b.accountId, root);
+    if (!view.owner) return false;
+    const { candidateHash, ...presentation } = candidate;
+    if (permissionCandidateHash(presentation) !== candidateHash || candidate.escalation)
+      throw new ApiError(
+        "forbidden",
+        "Permission proposal evidence does not match its exact directory scope",
+      );
+    const normalized = normalizePermissionExpansion(candidate.permissionScope, {
+      baseWriteDirectories: [],
+      baseHosts: [],
+    });
+    if (permissionScopeHash(normalized) !== permissionScopeHash(candidate.permissionScope))
+      throw new ApiError("forbidden", "Permission scope is not normalized");
+    const { home } = await this.facts.readWorkingFacts({
+      orgId: b.orgId,
+      rootConversationId: b.rootConversationId,
+      holderConversationId: b.conversationId,
+      deviceId: b.deviceId,
+    });
+    // never a root the machine refuses whatever the kernel sends, whatever approved it
+    for (const dir of normalized.writeDirectories)
+      if (runtimeWriteRootRefusal(dir) !== null || (home && ownerRootRefusal(dir, home) !== null))
+        throw new ApiError("forbidden", `The device never lets sandboxed work write ${dir}`);
+    await this.verifyEvidence(candidate, { source: "human", ...decision });
+    for (const path of normalized.writeDirectories)
+      await this.directories.grantLocked({
+        orgId: b.orgId,
+        rootConversationId: b.rootConversationId,
+        deviceId: b.deviceId,
+        path,
+        approvalId: decision.approvalId,
+        grantedBy: decision.decidedBy,
+      });
+    return true;
   }
   /** One immutable row per binding; an exact retry returns it, anything else conflicts. */
   private async insertGrant(
