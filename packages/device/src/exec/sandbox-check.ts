@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, readFileSync } from "node:fs";
+import { release } from "node:os";
 import { delimiter, join } from "node:path";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { PASTA_FLAGS } from "./linux-netns.js";
+import { OVERLAY_PYTHON } from "./linux-overlay.js";
 
 /**
  * Whether the OS sandbox's dependencies are present here, and why not (`login` says what to
@@ -12,6 +14,8 @@ import { PASTA_FLAGS } from "./linux-netns.js";
  * network namespace (`linux-netns.ts`), so besides sandbox-runtime's own needs (`bwrap`, `socat`)
  * this checks `pasta` (package `passt`, with the flags the namespace uses), `unshare` / `nsenter`
  * (util-linux), `ip` (iproute2), and that unprivileged user namespaces may bring an interface up.
+ * Each command writes an overlay of its write roots (`linux-overlay.ts`): that needs Linux 5.11 or
+ * later (overlay mounts in a user namespace) and `/usr/bin/python3` (the overlay lister).
  */
 export function sandboxAvailability(
   probe: LinuxProbe = hostProbe,
@@ -46,6 +50,10 @@ export interface LinuxProbe {
   sysctl(path: string): string | undefined;
   /** `/etc/os-release` text, or "". */
   osRelease(): string;
+  /** The kernel release (`uname -r`). */
+  kernelRelease(): string;
+  /** Whether `path` is an executable file. */
+  executable(path: string): boolean;
 }
 
 const hostProbe: LinuxProbe = {
@@ -79,7 +87,19 @@ const hostProbe: LinuxProbe = {
       return "";
     }
   },
+  kernelRelease: () => release(),
+  executable(path) {
+    try {
+      accessSync(path, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 };
+
+/** The oldest kernel that mounts an overlay in a user namespace. */
+const OVERLAY_KERNEL = [5, 11] as const;
 
 /** What keeps the connection's network namespace from starting here, as short phrases. */
 export function linuxNamespaceProblems(probe: LinuxProbe): string[] {
@@ -115,6 +135,13 @@ export function linuxNamespaceProblems(probe: LinuxProbe): string[] {
     problems.push(
       "user namespaces are off; allow them with `sudo sysctl user.max_user_namespaces=15000`",
     );
+  const kernel = probe.kernelRelease();
+  const [major = 0, minor = 0] = (/^(\d+)\.(\d+)/.exec(kernel) ?? []).slice(1).map(Number);
+  if (major < OVERLAY_KERNEL[0] || (major === OVERLAY_KERNEL[0] && minor < OVERLAY_KERNEL[1]))
+    problems.push(
+      `Linux ${OVERLAY_KERNEL.join(".")} or later is needed (each command writes an overlay the device checks before anything reaches the disk), and this kernel is ${kernel || "unknown"}; upgrade the kernel, or run capybara-device in a newer distribution or WSL2`,
+    );
+  if (!probe.executable(OVERLAY_PYTHON)) problems.push(`${OVERLAY_PYTHON} not installed (python3)`);
   return problems;
 }
 
@@ -125,14 +152,14 @@ export function linuxInstallHint(osRelease: string): string {
   const ids = [field("ID"), ...field("ID_LIKE").split(/\s+/)].filter(Boolean);
   const has = (...names: string[]) => ids.some((id) => names.includes(id));
   if (has("debian", "ubuntu"))
-    return "Install them with: sudo apt install bubblewrap socat passt iproute2 util-linux";
+    return "Install them with: sudo apt install bubblewrap socat passt iproute2 util-linux python3";
   if (has("fedora", "rhel", "centos"))
-    return "Install them with: sudo dnf install bubblewrap socat passt iproute util-linux";
+    return "Install them with: sudo dnf install bubblewrap socat passt iproute util-linux python3";
   if (has("arch"))
-    return "Install them with: sudo pacman -S bubblewrap socat passt iproute2 util-linux";
+    return "Install them with: sudo pacman -S bubblewrap socat passt iproute2 util-linux python";
   if (has("opensuse", "suse", "sles", "opensuse-tumbleweed", "opensuse-leap"))
-    return "Install them with: sudo zypper install bubblewrap socat passt iproute2 util-linux";
+    return "Install them with: sudo zypper install bubblewrap socat passt iproute2 util-linux python3";
   if (has("alpine"))
-    return "Install them with: sudo apk add bubblewrap socat passt iproute2 util-linux";
-  return "Install bubblewrap, socat, passt (pasta), iproute2 and util-linux with your package manager.";
+    return "Install them with: sudo apk add bubblewrap socat passt iproute2 util-linux python3";
+  return "Install bubblewrap, socat, passt (pasta), iproute2, util-linux and python3 with your package manager.";
 }

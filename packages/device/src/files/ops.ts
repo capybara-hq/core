@@ -116,16 +116,17 @@ function checkedBound(v: unknown, what: string, max: number): number {
  * Where the working directory's inode is now. `process.cwd()` caches its answer until the next
  * `process.chdir`, so `chdir(".")` (which stays on the same inode) drops the cache first.
  */
-function currentDirectory(): string {
+export function currentDirectory(): string {
   process.chdir(".");
   return process.cwd();
 }
 
 /**
  * Runs `fn` with the working directory pinned to `dir`, refused (`changed`) unless the pinned inode
- * really is at `dir`. Synchronous by design (see the file header); `fn` must not await.
+ * really is at `dir`. Synchronous by design (see the file header); `fn` must not await. Shared with
+ * the Linux overlay merge (`exec/linux-overlay.ts`).
  */
-function pinned<T>(
+export function pinned<T>(
   dir: string,
   changed: () => Error,
   fn: () => T,

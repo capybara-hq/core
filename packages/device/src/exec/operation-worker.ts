@@ -1,6 +1,8 @@
 import { type ChildProcess, fork } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { lstatSync } from "node:fs";
+import { mkdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type ExecResult,
   type OperationRules,
@@ -10,14 +12,9 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
-import { linuxQuarantine, type QuarantineLease } from "./linux-quarantine.js";
+import { CommandOverlay, type OverlayReport, type OverlaySeams } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
-import {
-  linuxDenyWrite,
-  linuxIndexRules,
-  linuxPlaceholders,
-  linuxServiceDenyWrite,
-} from "./linux-write-denies.js";
+import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
 import type { LocalExecAuthority } from "./operation-types.js";
 import {
   askAllFor,
@@ -127,15 +124,21 @@ export interface MacWorkerRequest {
    */
   linuxNetnsPid?: number;
   /**
-   * Linux: a path the quarantine moved aside on this command's write roots, and where it is now
-   * (for `commands.log`; the exec result lists it in `quarantined`).
+   * Linux: the connection's overlay directory (trusted construction; outside every write root).
+   * Each write root of a sandboxed command is an overlay whose upper and work directories are made
+   * here; the device merges what it vets into the root (`linux-overlay.ts`). Required for a
+   * sandboxed Linux command with write roots.
    */
-  onQuarantine?: (path: string, moved: string) => void;
+  overlayDir?: string;
+  /** Linux: the interpreter of the overlay lister (default `/usr/bin/python3`). */
+  pythonPath?: string;
   /**
-   * Linux: the longest the index of the write roots may take before the command is refused, and a
-   * post-command sweep before it is reported unfinished (default `PROTECT_BUDGET_MS`; a test seam).
+   * A background command (trusted construction): on Linux its overlay is also merged while it
+   * runs, every 2 s. `managedOutput` implies it.
    */
-  protectBudgetMs?: number;
+  background?: boolean;
+  /** Linux: test seams of the overlay merge. Never set in production. */
+  overlaySeams?: OverlaySeams;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -292,11 +295,11 @@ process.on('message',async message=>{try{
   if(credit && credit.seq===message.seq){const pending=credit;credit=undefined;if(message.ok)pending.resolve();else{outputFailed=true;pending.reject(Error('Managed sink failed'));child?.stdout.resume();}}
  }else if(message.type==='init'){
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
-  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);if(process.platform==='linux'){if(typeof manager.handOffLinuxMountPoints!=='function')throw Error('The sandbox runtime lacks the Linux placeholder patch');manager.handOffLinuxMountPoints();}}
+  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',upper:'/u',work:'/w'}]});if(overlays.data?.linuxOverlays?.[0]?.upper!=='/u')throw Error('The sandbox runtime lacks the Linux overlay patch');}message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);}
   send({event:'ready',proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;
-  const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script,mountPoints:full||process.platform!=='linux'?[]:manager.takeLinuxMountPoints()});
+  const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
  }else if(message.type==='execute'){
   if(!wrapped||child||closing)throw Error('Immutable worker already consumed');
   child=spawn('/bin/bash',['-c',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe']});
@@ -320,6 +323,24 @@ process.on('message',async message=>{try{
   if(owned.get(message.pid)!==message.token)throw Error('Owned launch identity mismatch');owned.delete(message.pid);send({event:'released'});
  }else if(message.type==='stop')await stop();
 }catch(error){send({event:'error',message:String(error)});await stop();}});`;
+
+const isDirectory = (path: string) => {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** The exec result's merge fields from an overlay's report (absent ones left out). */
+function mergeFields(r: OverlayReport | undefined): Partial<ExecResult> {
+  if (!r) return {};
+  return {
+    ...(r.droppedCount ? { dropped: r.dropped, droppedCount: r.droppedCount } : {}),
+    ...(r.conflictCount ? { conflicts: r.conflicts, conflictCount: r.conflictCount } : {}),
+    ...(r.mergeError ? { mergeError: r.mergeError } : {}),
+  };
+}
 
 function message(child: ChildProcess, event: string): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -477,11 +498,9 @@ export async function startMacOperationWorker(
   // the places a sandboxed command may write, for the clean-up after it ended
   let writable: readonly string[] = [];
   const full = request.rules.outsideSandbox === true;
-  // Linux: this command holds the process's placeholders until its worker ended
-  let placeholdersHeld = false;
-  let quarantine: QuarantineLease | undefined;
-  let linuxRoots: string[] = [];
-  let linuxDenied: string[] = [];
+  // Linux: the command's write roots as overlays, merged when it ends
+  let overlay: CommandOverlay | undefined;
+  let overlayReport: OverlayReport | undefined;
   const completion = (async (): Promise<ExecResult> => {
     try {
       // Sandboxed workers import only the sealed private copy of the verified runtime closure the
@@ -524,7 +543,12 @@ export async function startMacOperationWorker(
             request.fixed.denyRead,
           )));
       const source = await stagePrivateSource(request.stateDir, "mac-worker.mjs", WORKER);
+      // Linux: the runtime adds write denies for the files of its working directory; an empty
+      // private one names nothing a command could write
+      const cwd = process.platform === "linux" ? join(request.stateDir, "worker-cwd") : undefined;
+      if (cwd) await mkdir(cwd, { recursive: true, mode: 0o700 });
       runtime = fork(source, [], {
+        ...(cwd ? { cwd } : {}),
         execArgv: [],
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
@@ -555,27 +579,37 @@ export async function startMacOperationWorker(
         if (process.platform === "linux") {
           // join the connection's namespace instead of one per command (shared loopback)
           Object.assign(config.network, { linuxNetworkNamespacePid: request.linuxNetnsPid });
-          // bubblewrap holds no pattern: what the index holds under the write roots is named
-          // literally (a root whose index is not complete within the budget refuses the command)
-          // the write roots and the command's other writable places (its temporary directory and
-          // sandbox home), where a repository could be made to be reached through a link
-          // (a device service's own directories are in this program's state, out of commands' reach)
-          linuxRoots = request.service
+          // a command's write roots are overlays the device vets before merging (a service writes
+          // only its own directories, directly)
+          // (a root that does not exist is not writable at all: the runtime leaves it out)
+          const roots = request.service
             ? []
-            : [
-                ...effectiveWriteRoots(request.rules, request.fixed).roots,
-                ...(tmp ? [tmp] : []),
-                ...(sandboxHome ? [sandboxHome] : []),
-              ];
-          const prepared = await linuxQuarantine.prepare(linuxRoots, request.protectBudgetMs);
-          const git = linuxIndexRules(prepared.matches, prepared.folded);
-          config.filesystem.allowWrite.push(...git.allowWrite);
-          // no placeholder inside a write root: only what exists, and the fixed home locations
-          const home = request.fixed.home;
-          config.filesystem.denyWrite = linuxDenyWrite(
-            [...config.filesystem.denyWrite, ...git.denyWrite],
-            request.fixed.protectedWrite.filter((p) => p.startsWith(`${home}/`)),
+            : effectiveWriteRoots(request.rules, request.fixed).roots.filter(isDirectory);
+          if (roots.length > 0) {
+            if (!request.overlayDir)
+              throw new SandboxPermissionUnsupportedError(
+                "A sandboxed command on Linux needs the connection's overlay directory",
+              );
+            overlay = await CommandOverlay.create({
+              overlayDir: request.overlayDir,
+              roots,
+              fixed: request.fixed,
+              writable,
+              unvetted: [...(tmp ? [tmp] : []), ...(sandboxHome ? [sandboxHome] : [])],
+              ...(request.pythonPath ? { pythonPath: request.pythonPath } : {}),
+              ...(request.onDiagnostic ? { onDiagnostic: request.onDiagnostic } : {}),
+              ...(request.overlaySeams ? { seams: request.overlaySeams } : {}),
+            });
+            Object.assign(config.filesystem, { linuxOverlays: overlay.mounts });
+          }
+          // a mount before any beneath it (an overlay root may hold the temporary directory)
+          config.filesystem.allowWrite.sort(
+            (a, b) =>
+              (typeof a === "string" ? a : a.path).length -
+              (typeof b === "string" ? b : b.path).length,
           );
+          // no placeholder: only what exists is denied, nothing inside an overlay root
+          config.filesystem.denyWrite = linuxDenyWrite(config.filesystem.denyWrite, roots);
           if (request.service) {
             // a service listens on its own unix socket (seccomp off for it), with the host's
             // sockets masked; an agent command keeps unix sockets closed
@@ -593,11 +627,6 @@ export async function startMacOperationWorker(
               config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
             );
           }
-          // held for the quarantine: what is denied, and the repositories bound onto themselves
-          linuxDenied = [
-            ...config.filesystem.denyWrite.map((p) => (typeof p === "string" ? p : p.path)),
-            ...git.allowWrite,
-          ];
         }
       }
       const initialized = message(runtime, "ready");
@@ -634,28 +663,9 @@ export async function startMacOperationWorker(
       // the call's environment (a NO_PROXY or HOST it sets still applies)
       const inner = `${full ? "" : sandboxShellPrefix(tmp)}${!full && exports ? `${exports}; ` : ""}exec /bin/bash -c ${shellQuote(args.command)}${request.managedOutput ? " 2>&1" : ""}`;
       const worker = runtime;
-      if (process.platform === "linux" && !full && !placeholdersHeld) {
-        linuxPlaceholders.begin();
-        placeholdersHeld = true;
-        // new git metadata and protected names in the write roots are moved aside
-        quarantine = linuxQuarantine.begin(
-          linuxRoots,
-          linuxDenied,
-          (path, moved) => {
-            request.onDiagnostic?.(
-              `Moved aside ${path} (now ${moved}): new git metadata or a protected name`,
-            );
-            request.onQuarantine?.(path, moved);
-          },
-          request.fixed.protectedWrite.filter((p) => p.startsWith(`${request.fixed.home}/`)),
-          (text) => request.onDiagnostic?.(text),
-        );
-      }
       const wrapped = message(worker, "wrapped");
       worker.send({ type: "wrap", script: inner });
       const wrappedInfo = await wrapped;
-      // Linux: the placeholders this wrap made, removed by the device once no command runs
-      if (Array.isArray(wrappedInfo.mountPoints)) linuxPlaceholders.add(wrappedInfo.mountPoints);
       const script = String(wrappedInfo.script);
       await request.beforeLaunch();
       controller.signal.throwIfAborted();
@@ -721,6 +731,10 @@ export async function startMacOperationWorker(
       };
       worker.on("message", onOutput);
       execStarted = true;
+      // what changes on the machine from now on is not the command's; a background command's
+      // writes reach the machine while it runs
+      overlay?.start();
+      if (request.background || request.managedOutput) overlay?.startPeriodic();
       worker.send({
         type: "execute",
         script,
@@ -749,10 +763,8 @@ export async function startMacOperationWorker(
           throw outputFault ?? Error("Managed output stream failed");
         // the private hosts the operation's proxy refused (asks) and admitted (privateAccess)
         const network = full ? undefined : networkReport(result.network);
-        // a last sweep of the write roots before the result returns
-        await quarantine?.end(request.protectBudgetMs);
-        const quarantined = quarantine?.quarantined ?? [];
-        const quarantineIncomplete = quarantine?.incomplete === true;
+        // the command and everything it started are gone: its writes are merged
+        overlayReport = await overlay?.finish();
         return {
           exitCode: result.killed || result.timedOut ? null : (result.code as number | null),
           stdout: cap.text("stdout"),
@@ -760,8 +772,7 @@ export async function startMacOperationWorker(
           truncated: cap.truncated,
           timedOut: result.timedOut === true,
           ...(network ? { network } : {}),
-          ...(quarantined.length ? { quarantined: [...quarantined] } : {}),
-          ...(quarantineIncomplete ? { quarantineIncomplete: true } : {}),
+          ...mergeFields(overlayReport),
         };
       } finally {
         worker.off("message", onOutput);
@@ -794,8 +805,11 @@ export async function startMacOperationWorker(
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }
-      await quarantine?.end(request.protectBudgetMs);
-      if (placeholdersHeld) linuxPlaceholders.end();
+      // a command that failed or was stopped on the way: what it wrote is still merged
+      if (overlay) {
+        if (execStarted) await overlay.finish();
+        overlay.dispose();
+      }
       // the sandbox keeps git from removing `.git/sequencer`: once the command is gone, the
       // trusted process removes it where empty
       if (!full && execStarted)

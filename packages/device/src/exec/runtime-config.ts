@@ -199,11 +199,8 @@ const ALL_WRITES: SeatbeltWriteRule["operations"] = [
 const regexEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** `name` in any case, as a regex (letters only; `name` holds no regex syntax but `/`). */
-const ci = (name: string) =>
+const anyCaseRegex = (name: string) =>
   name.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
-
-/** `.git` in any case, as a regex. */
-const DOT_GIT = `\\.${ci("git")}`;
 
 /**
  * Seatbelt write rules (macOS) for the repository attacks the deny globs cannot express, in this
@@ -242,7 +239,10 @@ const DOT_GIT = `\\.${ci("git")}`;
  *    `rr-cache` may be removed again (a rebase there completes), and no `HEAD` is ever made in
  *    them, so moving one out carries no repository.
  */
-export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] {
+export function gitWriteRules(writable: readonly string[], anyCase = true): SeatbeltWriteRule[] {
+  // macOS: in any case (its file systems ignore case); Linux: as written on a root that keeps case
+  const ci = anyCase ? anyCaseRegex : (name: string) => name;
+  const DOT_GIT = `\\.${ci("git")}`;
   const head =
     "(HEAD|logs/HEAD|refs/remotes/[^/]+/HEAD|logs/refs/remotes/[^/]+/HEAD|sequencer/head)";
   const gitdirs = `${DOT_GIT}(/(modules|worktrees)/.+)?`;
@@ -273,7 +273,7 @@ export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] 
       operations: ALL_WRITES,
       regex: `^(/.*)?/[^/]*${DOT_GIT}/${bareTrusted}$`,
     },
-    { action: "deny", operations: ALL_WRITES, regex: `^(/.*)?/${ci("head")}$` },
+    { action: "deny", operations: ALL_WRITES, regex: `^(/.*)?/${ci("HEAD")}$` },
     ...writable.map(
       (root): SeatbeltWriteRule => ({
         action: "allow",
@@ -309,7 +309,7 @@ export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] 
     {
       action: "deny",
       operations: ALL_WRITES,
-      regex: `^(/.*)?/${nested}/.+/${ci(transient)}/(.*/)?${ci("head")}$`,
+      regex: `^(/.*)?/${nested}/.+/${ci(transient)}/(.*/)?${ci("HEAD")}$`,
     },
     {
       action: "deny",
@@ -383,6 +383,28 @@ export interface RuntimePlace {
  * it from {@link privateHostSpec} with {@link PRIVATE_HOST_GUARD_SOURCE} and sets it as
  * `network.allowResolved`. Refused write roots are left out (the caller reports them).
  */
+/**
+ * The write rules of a sandboxed operation over `writable`: the write denies (literal paths, each
+ * with what lies beneath it, and the protected-name globs) and the ordered git rules. One source
+ * for both platforms: macOS hands them to Seatbelt ({@link runtimeConfig}); Linux evaluates them
+ * on what a command wrote to its overlay before anything reaches the machine (`write-vetting.ts`).
+ * `anyCase`: the git names in any case (macOS, and a Linux root that ignores case).
+ */
+export function writeRuleParts(
+  writable: readonly string[],
+  f: FixedRules,
+  anyCase = true,
+): { denyWrite: string[]; writeRegexRules: SeatbeltWriteRule[] } {
+  return {
+    denyWrite: [
+      ...f.protectedWrite,
+      ...runtimeDefaultWritePaths(f.home),
+      ...writable.flatMap(mandatoryDenyPatterns),
+    ],
+    writeRegexRules: gitWriteRules(writable, anyCase),
+  };
+}
+
 export function runtimeConfig(
   rules: OperationRules,
   f: FixedRules,
@@ -399,12 +421,7 @@ export function runtimeConfig(
     filesystem: {
       denyRead: [...f.denyRead],
       allowWrite: writable,
-      denyWrite: [
-        ...f.protectedWrite,
-        ...runtimeDefaultWritePaths(f.home),
-        ...writable.flatMap(mandatoryDenyPatterns),
-      ],
-      writeRegexRules: gitWriteRules(writable),
+      ...writeRuleParts(writable, f),
     },
     network: {
       allowedDomains: rules.publicNetwork === "open" ? [] : [...rules.publicNetwork.allowlist],
