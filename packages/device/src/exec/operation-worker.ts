@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
+import { attachExecTimings, phaseClock } from "./exec-timing.js";
 import { CommandOverlay, type OverlayReport, type OverlaySeams } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
@@ -139,6 +140,12 @@ export interface MacWorkerRequest {
   overlaySeams?: OverlaySeams;
   /** Linux: the connection's case-folding answers per write root (`ignoresCase`, probed once). */
   caseFolding?: Map<string, boolean>;
+  /**
+   * Whether this command's backend still wants a spare worker for its next command (trusted
+   * construction; false once the backend is disposed, read again after every step of a spare's
+   * start). Absent: it does.
+   */
+  spareWorker?: () => boolean;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -215,7 +222,9 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
  * each process stopped before its children are read, so a pid is never reused under it), then
  * kills that tree and the owned groups. Once the launched process has exited and its group is
  * gone, `settle` closes the stdio pipes after a short bounded grace, so a process that escaped
- * (one reparented to launchd before the walk) cannot hold the call or the worker open.
+ * (one reparented to launchd before the walk) cannot hold the call or the worker open. Pipes
+ * already closed need no grace: the worker's `stop` after a finished command ends at once (the
+ * grace used to hold every command's answer for about 300 ms).
  * Darwin answers a group signal with EPERM (not ESRCH) while the group holds only dead members
  * (zombies not yet reaped, or processes exiting), so `signalGroup` counts EPERM as gone when a
  * process snapshot shows no live member of the group; EPERM with a live member still fails.
@@ -231,7 +240,7 @@ export const WORKER = `import {pathToFileURL} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import * as net from 'node:net';
-let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer;
+let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
 const record=(list,host)=>{const s=report[list];if(s&&s.size<20)s.add(host);};
 let credit,sequence=0,outputFailed=false,outputDone=Promise.resolve();
@@ -270,7 +279,7 @@ function deadGroup(pgid){
 function signalGroup(pgid,signal){try{process.kill(-pgid,signal);return true;}catch(error){if(error.code==='ESRCH'||(error.code==='EPERM'&&deadGroup(pgid)))return false;throw error;}}
 function signalOwned(signal='SIGKILL'){if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
 function settle(){
- if(!child||settling||!exited||!(killed||timedOut||closing))return;settling=true;
+ if(!child||closed||settling||!exited||!(killed||timedOut||closing))return;settling=true;
  const started=Date.now();let goneAt=0;
  const tick=()=>{
   let gone=false;try{gone=!signalGroup(child.pid,0);}catch{}
@@ -289,14 +298,19 @@ async function stop(){
  try{signalOwned();}catch(error){closing=false;send({event:'error',message:'Owned cancellation remains pending: '+error.code});return;}
  settle();await childClosed;owned.clear();await manager?.reset();process.disconnect?.();
 }
+async function load(message){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',upper:'/u',work:'/w'}]});if(overlays.data?.linuxOverlays?.[0]?.upper!=='/u')throw Error('The sandbox runtime lacks the Linux overlay patch');}loaded=message.runtime;}
 process.on('disconnect',stop);process.on('SIGTERM',stop);
 process.on('message',async message=>{try{
  if(message.type==='output-ack'){
   if(credit && credit.seq===message.seq){const pending=credit;credit=undefined;if(message.ok)pending.resolve();else{outputFailed=true;pending.reject(Error('Managed sink failed'));child?.stdout.resume();}}
+ }else if(message.type==='load'){
+  if(initialized||loaded!==undefined)throw Error('Worker preload is immutable');await load(message);send({event:'loaded'});
  }else if(message.type==='init'){
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
-  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',upper:'/u',work:'/w'}]});if(overlays.data?.linuxOverlays?.[0]?.upper!=='/u')throw Error('The sandbox runtime lacks the Linux overlay patch');}message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);}
-  send({event:'ready',proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
+  const t={};let at=performance.now();
+  if(full&&loaded)throw Error('An outside-sandbox call never enters a runtime worker');
+  if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
+  send({event:'ready',t,proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;
   const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
@@ -305,7 +319,7 @@ process.on('message',async message=>{try{
   child=spawn('/bin/bash',['-c',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe']});
   const identity={pid:child.pid,token:randomUUID(),launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
   owned.set(identity.pid,identity.token);
-  childClosed=new Promise(resolve=>child.once('close',async code=>{clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
   child.once('error',error=>send({event:'error',message:String(error)}));
   child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
@@ -344,6 +358,15 @@ function mergeFields(r: OverlayReport | undefined): Partial<ExecResult> {
 
 function message(child: ChildProcess, event: string): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    // a worker that already exited never answers, and its `exit` will not fire again
+    if (child.exitCode !== null || child.signalCode !== null) {
+      reject(
+        new SandboxPermissionUnsupportedError(
+          "Immutable worker exited before private IPC readiness",
+        ),
+      );
+      return;
+    }
     const cleanup = () => {
       child.off("message", receive);
       child.off("exit", exit);
@@ -434,6 +457,169 @@ export async function stopWorker(
   if (!exited()) worker.kill("SIGKILL");
   await ended;
 }
+/**
+ * A spare operation worker: a fresh worker process that has imported the sealed sandbox runtime
+ * (and checked its patches) and nothing else. It holds no configuration, no proxy, no command and
+ * no rules; the next sandboxed command of the same runtime takes it and initializes the sandbox
+ * with its own rules, exactly as a worker forked for it would. One worker still serves one command
+ * and then ends, so nothing of a command (its rules, network grants, proxy or processes) carries
+ * over to the next: only the process start and the runtime's import move off the command's path.
+ */
+interface SpareWorker {
+  key: string;
+  child: ChildProcess;
+  loaded: Promise<boolean>;
+  timer: NodeJS.Timeout;
+}
+
+/** How long an unused spare worker waits for a command before it ends. */
+export const SPARE_WORKER_IDLE_MS = 120_000;
+/**
+ * How long a command waits for a spare worker still importing the runtime before it forks its
+ * own: a fresh worker would take about as long.
+ */
+export const SPARE_LOAD_WAIT_MS = 1_000;
+
+let spare: SpareWorker | undefined;
+/** A spare worker being started: a command arriving meanwhile waits for it rather than racing it. */
+let warming: Promise<void> | undefined;
+/** Moved by every discard: a spare whose start began before it is never kept. */
+let spareEpoch = 0;
+
+const workerEnv = () => ({
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  TMPDIR: process.env.TMPDIR,
+});
+
+function forkWorker(source: string, cwd: string | undefined): ChildProcess {
+  return fork(source, [], {
+    ...(cwd ? { cwd } : {}),
+    execArgv: [],
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: workerEnv(),
+  });
+}
+
+/**
+ * Ends the spare worker, if any, and any spare still starting (a superseded backend, a test's
+ * clean-up).
+ */
+export function discardSpareWorker(): void {
+  spareEpoch++;
+  const s = spare;
+  spare = undefined;
+  if (!s) return;
+  clearTimeout(s.timer);
+  if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+}
+
+/**
+ * The spare worker for `key` once it has loaded the runtime, or undefined (none, another key, or
+ * one that failed or ended): a spare is taken once, whatever the answer.
+ */
+async function takeSpareWorker(
+  key: string,
+  signal: AbortSignal,
+): Promise<ChildProcess | undefined> {
+  // a spare still starting or loading is waited for briefly (and never past an abort); one that
+  // is not ready by then is ended and the command forks its own
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const bound = new Promise<false>((r) => {
+    timer = setTimeout(() => r(false), SPARE_LOAD_WAIT_MS);
+    onAbort = () => r(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    if (warming) await Promise.race([warming, bound]);
+    const s = spare;
+    if (!s || signal.aborted) return undefined;
+    spare = undefined;
+    clearTimeout(s.timer);
+    const ok = s.key === key && (await Promise.race([s.loaded, bound]));
+    if (ok && !signal.aborted && workerAlive(s.child)) return s.child;
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+const workerAlive = (child: ChildProcess) =>
+  child.connected && child.exitCode === null && child.signalCode === null;
+
+/**
+ * Starts a spare worker for the sealed runtime `runtimeHash` (best effort, never throws): the
+ * runtime is acquired (so a runtime that changed since its verification is refused here too) and
+ * released once the worker imported it, as a command's own worker does.
+ */
+function warmSpareWorker(
+  runtimeHash: string | undefined,
+  stateDir: string,
+  cwd: string | undefined,
+  wanted: () => boolean,
+): void {
+  if (spare || warming || !wanted()) return;
+  warming = startSpareWorker(runtimeHash, stateDir, cwd, wanted).finally(() => {
+    warming = undefined;
+  });
+}
+
+async function startSpareWorker(
+  runtimeHash: string | undefined,
+  stateDir: string,
+  cwd: string | undefined,
+  wanted: () => boolean,
+): Promise<void> {
+  // a discard or the backend's dispose during any step below ends the start: nothing is forked
+  // after it, and nothing is kept
+  const epoch = spareEpoch;
+  const live = () => epoch === spareEpoch && wanted();
+  let sealed: SealedRuntime | undefined;
+  try {
+    sealed = await acquireSealedRuntime(runtimeHash);
+    if (!live()) return;
+    const source = await stagePrivateSource(stateDir, "mac-worker.mjs", WORKER);
+    if (!live()) return;
+    const key = spareKey(source, sealed.entry, cwd);
+    const child = forkWorker(source, cwd);
+    child.on("error", () => {});
+    const held = sealed;
+    const loaded = message(child, "loaded").then(
+      () => true,
+      () => false,
+    );
+    void loaded.finally(() => held.release());
+    sealed = undefined;
+    child.send({ type: "load", runtime: held.entry }, () => {});
+    const timer = setTimeout(() => {
+      if (spare?.child === child) discardSpareWorker();
+    }, SPARE_WORKER_IDLE_MS);
+    timer.unref();
+    // an idle spare never keeps this program alive
+    child.unref();
+    (child as unknown as { channel?: { unref(): void } }).channel?.unref();
+    child.once("exit", () => {
+      if (spare?.child === child) {
+        clearTimeout(spare.timer);
+        spare = undefined;
+      }
+    });
+    // forked and recorded in one step (no await since the last check): a later discard ends it
+    spare = { key, child, loaded, timer };
+  } catch {
+    // no spare: the next command forks its own worker
+  } finally {
+    sealed?.release();
+  }
+}
+
+/** What a spare worker must match to serve a command: its source, runtime and directory. */
+const spareKey = (source: string, runtime: string, cwd: string | undefined) =>
+  JSON.stringify([source, runtime, cwd ?? null]);
+
 export async function startMacOperationWorker(
   request: MacWorkerRequest,
   signal: AbortSignal,
@@ -501,6 +687,11 @@ export async function startMacOperationWorker(
   // Linux: the command's write roots as overlays, merged when it ends
   let overlay: CommandOverlay | undefined;
   let overlayReport: OverlayReport | undefined;
+  // the command's phase timings (debug and the command log), kept with its result
+  const clock = phaseClock();
+  let outcome: ExecResult | undefined;
+  // a sandboxed command leaves a spare worker for the next one once it ended
+  let spareFor: { cwd: string | undefined } | undefined;
   const completion = (async (): Promise<ExecResult> => {
     try {
       // Sandboxed workers import only the sealed private copy of the verified runtime closure the
@@ -547,12 +738,19 @@ export async function startMacOperationWorker(
       // private one names nothing a command could write
       const cwd = process.platform === "linux" ? join(request.stateDir, "worker-cwd") : undefined;
       if (cwd) await mkdir(cwd, { recursive: true, mode: 0o700 });
-      runtime = fork(source, [], {
-        ...(cwd ? { cwd } : {}),
-        execArgv: [],
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
-      });
+      // a sandboxed command takes the spare worker that already imported this runtime, if any
+      let reused =
+        !full && sealed
+          ? await takeSpareWorker(spareKey(source, sealed.entry, cwd), controller.signal)
+          : undefined;
+      controller.signal.throwIfAborted();
+      if (reused) {
+        reused.ref();
+        (reused as unknown as { channel?: { ref(): void } }).channel?.ref();
+        clock.timings.reused = true;
+      }
+      clock.mark("prepare");
+      runtime = reused ?? forkWorker(source, cwd);
       // A send to a worker that has just exited fails asynchronously (EPIPE, a closed channel) as
       // an `error` event; without a listener it would take the whole device program down with
       // every other operation. The operation itself learns of the exit from `exit`.
@@ -630,16 +828,52 @@ export async function startMacOperationWorker(
           }
         }
       }
-      const initialized = message(runtime, "ready");
-      runtime.send({
+      const init = {
         type: "init",
         full,
         runtime: runtimeEntry,
         config,
         askAll: askAllFor(request.rules),
         privateHosts: privateHostSpec(request.rules.privateHosts),
-      });
-      const initializedInfo = await initialized;
+      };
+      // a failed send (a closed channel) fails the init at once instead of waiting for an answer
+      const initialize = (worker: ChildProcess) => {
+        const ready = message(worker, "ready");
+        const sent = new Promise<never>((_, reject) =>
+          worker.send(init, (e) => {
+            if (e) reject(e);
+          }),
+        );
+        void ready.catch(() => {});
+        void sent.catch(() => {});
+        return Promise.race([ready, sent]);
+      };
+      // a spare that ended after its take (before or during this command's init): the command
+      // forks its own; nothing of it ran there (a spare that is alive and refused the init fails
+      // the command)
+      const replaceDeadSpare = () => {
+        controller.signal.throwIfAborted();
+        reused = undefined;
+        delete clock.timings.reused;
+        const fresh = forkWorker(source, cwd);
+        fresh.on("error", (e) => request.onDiagnostic?.(`Operation worker channel: ${e.message}`));
+        runtime = fresh;
+        return fresh;
+      };
+      if (reused && !workerAlive(runtime)) replaceDeadSpare();
+      let initializedInfo: Record<string, unknown>;
+      try {
+        initializedInfo = await initialize(runtime);
+      } catch (error) {
+        if (!reused || workerAlive(runtime)) throw error;
+        initializedInfo = await initialize(replaceDeadSpare());
+      }
+      // only a worker that initialized leaves a spare behind (no churn on failing launches)
+      if (!full) spareFor = { cwd };
+      clock.mark("worker");
+      const workerTimes = (initializedInfo.t ?? {}) as Record<string, number>;
+      clock.set("import", Number(workerTimes.import));
+      clock.set("initialize", Number(workerTimes.initialize));
       // the worker has imported the runtime: the copy may be pruned from now on
       sealed?.release();
       await request.onRuntimeReady?.({
@@ -668,6 +902,7 @@ export async function startMacOperationWorker(
       worker.send({ type: "wrap", script: inner });
       const wrappedInfo = await wrapped;
       const script = String(wrappedInfo.script);
+      clock.mark("wrap");
       await request.beforeLaunch();
       controller.signal.throwIfAborted();
       const cap = new OutputCap(args.maxOutputBytes);
@@ -677,6 +912,8 @@ export async function startMacOperationWorker(
       void completed.catch(() => {});
       let outputPending: Promise<void> | undefined;
       let outputFault: unknown;
+      let launchedAt: number | undefined;
+      let firstOutput: number | undefined;
       const onOutput = (message: unknown) => {
         const item = message as {
           event: string;
@@ -693,7 +930,10 @@ export async function startMacOperationWorker(
           return;
         }
         if (item.event === "cancelled" || item.event === "process-exit") {
-          if (item.event === "process-exit") commandClosed = true;
+          if (item.event === "process-exit") {
+            commandClosed = true;
+            if (launchedAt !== undefined) clock.set("run", performance.now() - launchedAt);
+          }
           request.onControl?.(item.event);
           return;
         }
@@ -702,6 +942,10 @@ export async function startMacOperationWorker(
           return;
         }
         if (item.event !== "output") return;
+        if (launchedAt !== undefined && firstOutput === undefined) {
+          firstOutput = performance.now() - launchedAt;
+          clock.set("firstOutput", firstOutput);
+        }
         const bytes = Buffer.from(item.data, "base64");
         if (!request.managedOutput) {
           cap.push(item.stream, bytes);
@@ -746,6 +990,8 @@ export async function startMacOperationWorker(
       });
       try {
         const identity = await launched;
+        clock.mark("launch");
+        launchedAt = performance.now();
         registered = {
           pid: Number(identity.pid),
           token: String(identity.token),
@@ -757,6 +1003,7 @@ export async function startMacOperationWorker(
         await request.onLaunch(registered);
         readyResolve();
         const result = await completed;
+        clock.skip();
         commandClosed = true;
         await outputPending;
         execCompleted = true;
@@ -766,7 +1013,8 @@ export async function startMacOperationWorker(
         const network = full ? undefined : networkReport(result.network);
         // the command and everything it started are gone: its writes are merged
         overlayReport = await overlay?.finish();
-        return {
+        if (overlay) clock.mark("merge");
+        outcome = {
           exitCode: result.killed || result.timedOut ? null : (result.code as number | null),
           stdout: cap.text("stdout"),
           stderr: cap.text("stderr"),
@@ -775,6 +1023,8 @@ export async function startMacOperationWorker(
           ...(network ? { network } : {}),
           ...mergeFields(overlayReport),
         };
+        clock.skip();
+        return outcome;
       } finally {
         worker.off("message", onOutput);
       }
@@ -816,6 +1066,17 @@ export async function startMacOperationWorker(
       if (!full && execStarted)
         await emptyGitSequencers(writable).catch((error) =>
           request.onDiagnostic?.(`Removing empty git sequencer directories: ${error}`),
+        );
+      if (outcome) {
+        clock.mark("teardown");
+        attachExecTimings(outcome, clock.finish());
+      }
+      if (spareFor)
+        warmSpareWorker(
+          request.runtimeHash,
+          request.stateDir,
+          spareFor.cwd,
+          request.spareWorker ?? (() => true),
         );
     }
   })();

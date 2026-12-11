@@ -26,6 +26,11 @@ export interface CommandLogEntry {
   dropped?: string[];
   /** The paths the merge left as they were, changed on the machine meanwhile (`conflicts`). */
   conflicts?: string[];
+  /**
+   * Where the command's time went, in milliseconds (`exec-timing.ts`): `receive` is the whole
+   * operation in this program, the rest the worker's phases. Never sent to the deployment.
+   */
+  timings?: Record<string, number | boolean>;
 }
 
 /** One JSON line per operation in `<stateDir>/commands.log`; rotated to `commands.log.1` at 10 MiB. */

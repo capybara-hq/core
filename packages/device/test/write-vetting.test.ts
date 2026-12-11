@@ -38,9 +38,18 @@ describe("the write rules the Linux merge applies", () => {
       { writeRoots: [root], privateHosts: [], publicNetwork: "open" },
       fixed,
       { tempDir: tmp },
+      "linux",
     );
     const parts = writeRuleParts(writable, fixed);
     expect(config.filesystem.denyWrite).toEqual(parts.denyWrite);
+    // Seatbelt gets the same rules with the protected-name globs once for every root
+    const mac = runtimeConfig(
+      { writeRoots: [root], privateHosts: [], publicNetwork: "open" },
+      fixed,
+      { tempDir: tmp },
+      "darwin",
+    );
+    expect(mac.filesystem.denyWrite).toEqual(writeRuleParts(writable, fixed, true, true).denyWrite);
     expect((config.filesystem as { writeRegexRules?: unknown }).writeRegexRules).toEqual(
       parts.writeRegexRules,
     );

@@ -280,9 +280,88 @@ describe("the runtime configuration", () => {
     expect(c.filesystem.allowWrite).toEqual([join(root, "tmp"), join(root, "home/project")]);
     for (const p of f.protectedWrite) expect(c.filesystem.denyWrite).toContain(p);
     expect(c.filesystem.denyWrite).toContain("/tmp/claude");
-    expect(c.filesystem.denyWrite).toEqual(
+    // Linux vets each root's writes by its own patterns
+    const linux = runtimeConfig(
+      rules({ writeRoots: [join(root, "home/project")] }),
+      f,
+      { tempDir: join(root, "tmp") },
+      "linux",
+    );
+    expect(linux.filesystem.denyWrite).toEqual(
       expect.arrayContaining(mandatoryDenyPatterns(join(root, "home/project"))),
     );
+  });
+
+  it("gives Seatbelt the protected-name globs once, whatever the number of write roots", () => {
+    const roots = ["a", "b", "c"].map((n) => join(root, "home", n));
+    const deny = (writeRoots: string[]) =>
+      runtimeConfig(rules({ writeRoots }), f, { tempDir: join(root, "tmp") }, "darwin").filesystem
+        .denyWrite as string[];
+    const one = deny(roots.slice(0, 1));
+    const three = deny(roots);
+    // the unanchored globs match in every root alike
+    expect(three).toEqual(expect.arrayContaining(mandatoryDenyPatterns("")));
+    expect(three).toContain("/**/.[zZ][sS][hH][rR][cC]");
+    for (const r of roots) {
+      // the root's own nested protected names stay literal, so the runtime pins `.git` and
+      // the root against moves
+      expect(three).toContain(`${r}/.git/hooks`);
+      expect(three).toContain(`${r}/.claude/commands`);
+      // no root-anchored glob copies
+      expect(three.filter((p) => p.startsWith(`${r}/`) && /[*?[]/.test(p))).toEqual([]);
+    }
+    // a root adds a few literal pins, not another copy of every glob
+    const globs = (list: string[]) => list.filter((p) => /[*?[]/.test(p)).length;
+    expect(globs(three)).toBe(globs(one));
+    expect(three.length - one.length).toBeLessThan(100);
+  });
+
+  it("denies on Seatbelt, in every root, every path the root-anchored patterns denied", () => {
+    // the deny globs as the runtime compiles them: `**/` any depth, a match covers what is beneath
+    const toRegex = (glob: string) =>
+      new RegExp(
+        `^${glob
+          .replace(/\/\*\*$/, "")
+          .split(/(\*\*\/|\*|\?|\[[^\]]*\])/)
+          .map((part) =>
+            part === "**/"
+              ? "(.*/)?"
+              : part === "*"
+                ? "[^/]*"
+                : part === "?"
+                  ? "[^/]"
+                  : part.startsWith("[")
+                    ? part
+                    : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+          )
+          .join("")}(/.*)?$`,
+      );
+    const covered = (patterns: string[], path: string) =>
+      patterns.some((p) =>
+        /[*?[]/.test(p) ? toRegex(p).test(path) : path === p || path.startsWith(`${p}/`),
+      );
+    const r = join(root, "home/project");
+    const seatbelt = runtimeConfig(rules({ writeRoots: [r] }), f, { tempDir: "/t" }, "darwin")
+      .filesystem.denyWrite as string[];
+    const samples = [
+      ".zshrc",
+      ".ZSHRC",
+      "sub/dir/.bashrc",
+      ".git/hooks/pre-commit",
+      "x/.GIT/HOOKS/post-checkout",
+      ".git/config",
+      "a/.git/modules/m/config",
+      ".claude/commands/c.md",
+      ".config/git/config",
+      ".vscode/settings.json",
+      "src/index.ts",
+      "notes.md",
+    ].map((s) => `${r}/${s}`);
+    for (const path of samples)
+      expect([path, covered(seatbelt, path)]).toEqual([
+        path,
+        covered(mandatoryDenyPatterns(r), path),
+      ]);
   });
 
   it("opens the public internet, closes metadata and private addresses, and unix sockets", () => {

@@ -12,6 +12,8 @@ import type {
   SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execTimingsOf } from "../src/exec/exec-timing.js";
+import { discardSpareWorker } from "../src/exec/operation-worker.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
 import { createRuntimeBackend, type RuntimeBackend } from "./helpers/runtime-backend.js";
@@ -78,6 +80,7 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
+  discardSpareWorker();
   for (const s of servers) {
     if ("closeAllConnections" in s) s.closeAllConnections();
     await new Promise<void>((r) => s.close(() => r()));
@@ -223,6 +226,27 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       "denied:no",
     ]);
     expect(existsSync(outside)).toBe(false);
+  });
+
+  it("a second command starts on the spare worker and runs under its own rules", async () => {
+    const a = join(project, "spare-a");
+    const b = join(project, "spare-b");
+    const write = (p: string, k: string) =>
+      `(printf x > ${JSON.stringify(p)}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`;
+    const first = await run(write(a, "a"));
+    expect(first.stdout).toBe("a:ok\n");
+    // the next command, with no write root, on the worker the first one left warm: that worker
+    // had imported the runtime and nothing else, so this command's rules are the only ones
+    const second = await run(write(b, "b"), { writeRoots: [] });
+    expect(second.stdout).toBe("b:no\n");
+    expect(existsSync(b)).toBe(false);
+    const timings = execTimingsOf(second);
+    expect(timings?.reused).toBe(true);
+    expect(timings?.import).toBeUndefined();
+    expect(timings?.initialize).toBeGreaterThanOrEqual(0);
+    // and the write root comes back with the call after it
+    const third = await run(write(b, "b"));
+    expect(third.stdout).toBe("b:ok\n");
   });
 
   it("the root's .git cannot be moved away to plant a hook", async () => {

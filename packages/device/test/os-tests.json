@@ -9,6 +9,7 @@
   "mac-service-mach.test.ts",
   "mac-tool-homes.test.ts",
   "operation-supervisor.test.ts",
+  "operation-worker-spare.test.ts",
   "output-spool.test.ts",
   "rules-fixed.test.ts",
   "runtime-backend-linux.test.ts",

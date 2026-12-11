@@ -14,6 +14,7 @@ import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import type { KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLog } from "../src/command-log.js";
+import { attachExecTimings } from "../src/exec/exec-timing.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
 
@@ -103,6 +104,7 @@ describe("protocol 3 operations in the command log", () => {
         exitCode: 3,
         isolation: "restricted",
         detail: "rules: write /work; private none",
+        timings: { receive: expect.any(Number) },
       },
     ]);
     const raw = readFileSync(join(dir, "commands.log"), "utf8");
@@ -177,6 +179,31 @@ describe("protocol 3 operations in the command log", () => {
       }),
     ]);
     expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("/secret/path");
+  });
+
+  it("logs where an exec's time went, and never sends it to the deployment", async () => {
+    const result = { ...OK };
+    attachExecTimings(result, { worker: 4, wrap: 2, run: 1, teardown: 1, total: 9, reused: true });
+    const res = await serveOperationV3(
+      backend(result),
+      { id: "d" },
+      request("exec", execArgs("approve-for-me")),
+      never,
+      undefined,
+      owner(),
+    );
+    expect(res).toMatchObject({ ok: true });
+    expect(JSON.stringify(res)).not.toContain("timings");
+    expect(JSON.stringify(res)).not.toContain("reused");
+    expect(lines()[0]?.timings).toEqual({
+      worker: 4,
+      wrap: 2,
+      run: 1,
+      teardown: 1,
+      total: 9,
+      reused: true,
+      receive: expect.any(Number),
+    });
   });
 
   it("a log that cannot be written never fails or blocks the operation", async () => {

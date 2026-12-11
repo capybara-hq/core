@@ -28,7 +28,11 @@ import {
   type SupervisorOwnership,
 } from "./operation-supervisor.js";
 import { digest, within } from "./operation-types.js";
-import type { MacWorkerHandle, MacWorkerRequest } from "./operation-worker.js";
+import {
+  discardSpareWorker,
+  type MacWorkerHandle,
+  type MacWorkerRequest,
+} from "./operation-worker.js";
 
 /** Trusted construction input of the operation backend; nothing here comes off the wire. */
 export interface MacOperationBackendOptions {
@@ -303,6 +307,8 @@ export async function createMacOperationBackend(
       ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
       beforeLaunch: async () => signal.throwIfAborted(),
       onLaunch: async () => {},
+      // no spare for the next command once this backend is superseded
+      spareWorker: () => !disposed,
     };
     // the admission hash binds the operation id to its exact input
     const hash = digest({ scope, args, background });
@@ -467,7 +473,10 @@ export async function createMacOperationBackend(
       settleOrphans: () => supervisor.settleOrphans(),
       dispose: () => {
         supervisor.close();
+        // final: no spare is started or kept for this backend from here on (a start in flight
+        // ends at its next step, an idle spare is ended now)
         disposed = true;
+        discardSpareWorker();
         stopWatch?.();
         stopWatch = undefined;
       },
