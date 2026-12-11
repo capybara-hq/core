@@ -4,6 +4,7 @@ import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
   hostEntryExempts,
+  isLinkLocalAddress,
   isLoopbackHost,
   type LookupFn,
   NetDeniedError,
@@ -123,6 +124,32 @@ function capBody(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableSt
   );
 }
 
+/** See {@link SafeFetchOptions.testResolution}. */
+export type TestResolution = {
+  hosts: ReadonlyMap<string, readonly string[]>;
+  ca?: string;
+};
+
+/**
+ * The addresses a {@link TestResolution} maps `host` to, checked; undefined for an unmapped host.
+ * A mapping to no address or to a link-local one is refused like DNS.
+ */
+export function testResolvedAddresses(
+  resolution: TestResolution | undefined,
+  host: string,
+): string[] | undefined {
+  const mapped = resolution?.hosts.get(host);
+  if (mapped === undefined) return undefined;
+  if (mapped.length === 0 || mapped.some((a) => isIP(a) === 0 || isLinkLocalAddress(a))) {
+    throw new NetDeniedError(
+      "net.private_address",
+      host,
+      `The test resolution of ${host} is refused.`,
+    );
+  }
+  return [...mapped];
+}
+
 /** Routing material that has passed the same checks as an ordinary safe fetch. */
 export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string };
 
@@ -135,6 +162,14 @@ export type SafeFetchOptions = {
   redirects?: "refuse" | "return";
   /** Tests only: wraps the pinned dispatcher (defaults to {@link pinnedAgent}). */
   dispatcherFor?: (ips: string[]) => Agent;
+  /**
+   * Tests only (the isolation test harness, `KERNEL_ISOLATION_TEST_SEAMS`; never config): a
+   * hostname in `hosts` resolves to its listed addresses instead of DNS, is exempt from the
+   * private-address check (link-local stays refused), bypasses the egress proxy, and its TLS trusts
+   * `ca` (the harness's test CA) instead of the system store. Every other hostname, and https,
+   * redirects and the body limit for mapped ones, follow the ordinary rules.
+   */
+  testResolution?: TestResolution;
   /** Tests only: builds the proxy dispatcher (defaults to {@link proxyAgent}). */
   proxyDispatcherFor?: (proxyUrl: string) => Agent;
   /**
@@ -273,8 +308,10 @@ async function safeFetchOnce(
           : "";
     throw new NetDeniedError("net.insecure_url", host, `The URL must use https (${host}).${hint}`);
   }
+  const mapped = testResolvedAddresses(opts.testResolution, host);
   const proxy = policy.proxy;
   const proxied =
+    mapped === undefined &&
     proxy !== undefined &&
     target.protocol === "https:" &&
     !aliased &&
@@ -290,7 +327,9 @@ async function safeFetchOnce(
   let ips: string[] = [];
   try {
     // behind the proxy only an IP literal is checked here (no lookup); the proxy resolves names
-    if (!proxied || isIP(host) !== 0) {
+    if (mapped !== undefined) {
+      ips = mapped;
+    } else if (!proxied || isIP(host) !== 0) {
       ips = await Promise.race([resolvePublic(host, policy, opts.lookup, target.origin), aborted]);
     }
   } finally {
@@ -304,7 +343,9 @@ async function safeFetchOnce(
     opts.acquireDispatcher?.(route) ??
     (proxied && proxy !== undefined
       ? (opts.proxyDispatcherFor ?? proxyAgent)(proxy.url)
-      : (opts.dispatcherFor ?? pinnedAgent)(ips));
+      : mapped !== undefined && opts.testResolution?.ca !== undefined
+        ? pinnedAgent(ips, { ca: opts.testResolution.ca })
+        : (opts.dispatcherFor ?? pinnedAgent)(ips));
   let res: Awaited<ReturnType<typeof undiciFetch>>;
   try {
     res = await undiciFetch(target, {

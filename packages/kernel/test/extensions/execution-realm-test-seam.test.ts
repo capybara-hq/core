@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest";
+import {
+  CONFIG_SCHEMA_UNSUPPORTED_KEY,
+  executionDecision,
+  HOST_NO_ISOLATION_KEY,
+} from "../../src/extensions/execution-realm.js";
+import { testIsolatedPointsFor } from "../../src/extensions/isolation-test-seam.js";
+import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
+import {
+  type ReviewInput,
+  reviewDisplay,
+  revisionReviewHash,
+} from "../../src/extensions/review-hash.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+
+/**
+ * The isolation test seam in the execution decision (tests only, #1519): the points derived from
+ * a plugin's admission flags fit isolation like the catalog's isolated points. They only drop
+ * those provider forcing keys; every other key forces its realm as before, and without them the
+ * decision and the review hash are unchanged.
+ */
+
+const purpose = { en: "Delivers push notifications", zh: "发送推送通知" };
+const PUSH = "execution.provider.unsupported:push-provider@1";
+const pushSet = buildPermissionSet({
+  provides: ["push-provider@1"],
+  config: { deployment: [] },
+  tables: [],
+  permissions: { network: ["api.example.com"] },
+  purposes: new Map([
+    ["provides:push-provider@1", purpose],
+    ["permissions.network:api.example.com", purpose],
+  ]),
+});
+const PUSH_KEYS = permissionKeys(pushSet);
+const RAW_EGRESS = "permissions.fullaccess.rawegress";
+
+const review = (over: Partial<ReviewInput> = {}): ReviewInput => ({
+  revision: { plugin: "p", version: "1.0.0", sha512: "a".repeat(128) },
+  set: pushSet,
+  host: "available",
+  server: true,
+  approvalScope: { mode: "all" },
+  authority: "super_admin",
+  publisher: { evidence: "none" },
+  ...over,
+});
+
+describe("executionDecision without the isolation test seam", () => {
+  it("keeps a push provider in server full access with its provider forcing key", () => {
+    expect(PUSH_KEYS).toEqual(["permissions.network:api.example.com", "provides:push-provider@1"]);
+    expect(executionDecision({ keys: PUSH_KEYS, server: true, host: "available" })).toEqual({
+      kind: "code",
+      server: { mode: "full-access", forcingKeys: [PUSH] },
+      browser: { mode: "none" },
+      device: { mode: "none" },
+      fullAccess: { server: [PUSH] },
+      unknownKeys: [],
+      confirmable: true,
+    });
+  });
+
+  it("keeps the review hash computed before the seam existed", () => {
+    const display = reviewDisplay(review());
+    expect(display.execution).toEqual({
+      kind: "code",
+      server: "full-access",
+      browser: "none",
+      device: "none",
+      realms: { server: [PUSH] },
+      confirmable: true,
+    });
+    // computed on the code before `testIsolatedPoints` was added
+    expect(revisionReviewHash(display)).toBe(
+      "review:v1:0880bfd174007f10b3ce9564228bc786ba57260f9bd86030962cdb16517401c9",
+    );
+    expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(
+      "review:v1:0880bfd174007f10b3ce9564228bc786ba57260f9bd86030962cdb16517401c9",
+    );
+  });
+});
+
+describe("executionDecision with the isolation test seam", () => {
+  const points = ["push-provider@1"];
+
+  it("places the named fixture point's server isolated", () => {
+    expect(
+      executionDecision({
+        keys: PUSH_KEYS,
+        server: true,
+        host: "available",
+        testIsolatedPoints: points,
+      }),
+    ).toEqual({
+      kind: "code",
+      server: { mode: "isolated" },
+      browser: { mode: "none" },
+      device: { mode: "none" },
+      fullAccess: {},
+      unknownKeys: [],
+      confirmable: true,
+    });
+    const display = reviewDisplay(review({ testIsolatedPoints: points }));
+    expect(display.execution).toMatchObject({ server: "isolated", realms: {} });
+    expect(revisionReviewHash(display)).not.toBe(revisionReviewHash(reviewDisplay(review())));
+  });
+
+  it("only tightens: every other forcing key still forces its realm", () => {
+    const withRawEgress = [...PUSH_KEYS, RAW_EGRESS];
+    const d = executionDecision({
+      keys: withRawEgress,
+      server: true,
+      client: {},
+      host: "available",
+      testIsolatedPoints: points,
+    });
+    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [RAW_EGRESS] });
+    expect(d.browser).toEqual({ mode: "full-access", forcingKeys: ["permissions.client"] });
+    expect(d.fullAccess).toEqual({ server: [RAW_EGRESS], browser: ["permissions.client"] });
+
+    // a host without isolation keeps its own reason
+    expect(
+      executionDecision({
+        keys: PUSH_KEYS,
+        server: true,
+        host: "not_configured",
+        testIsolatedPoints: points,
+      }).server,
+    ).toEqual({ mode: "full-access", forcingKeys: [HOST_NO_ISOLATION_KEY] });
+    // a failing supervisor stays fail closed
+    expect(
+      executionDecision({
+        keys: PUSH_KEYS,
+        server: true,
+        host: "failing",
+        testIsolatedPoints: points,
+      }).server,
+    ).toEqual({ mode: "unavailable", reason: "isolation_unavailable" });
+    // a config schema outside the isolated subset still forces
+    expect(
+      executionDecision({
+        keys: PUSH_KEYS,
+        server: true,
+        host: "available",
+        configSchemaIsolatable: false,
+        testIsolatedPoints: points,
+      }).server,
+    ).toEqual({ mode: "full-access", forcingKeys: [CONFIG_SCHEMA_UNSUPPORTED_KEY] });
+    // an unknown key still forces and blocks confirmation
+    const unknown = executionDecision({
+      keys: [...PUSH_KEYS, "permissions.unknownthing"],
+      server: true,
+      host: "available",
+      testIsolatedPoints: points,
+    });
+    expect(unknown.server).toEqual({
+      mode: "full-access",
+      forcingKeys: ["permissions.unknownthing"],
+    });
+    expect(unknown.confirmable).toBe(false);
+    // a point it does not name still forces
+    expect(
+      executionDecision({
+        keys: ["provides:identity-source@1", ...PUSH_KEYS],
+        server: true,
+        host: "available",
+        testIsolatedPoints: points,
+      }).server,
+    ).toEqual({
+      mode: "full-access",
+      forcingKeys: ["execution.provider.unsupported:identity-source@1"],
+    });
+  });
+
+  it("adds no realm to a revision without the point", () => {
+    const keys = ["permissions.network:api.example.com"];
+    const before = executionDecision({ keys, server: true, host: "available" });
+    expect(
+      executionDecision({ keys, server: true, host: "available", testIsolatedPoints: points }),
+    ).toEqual(before);
+    expect(before.server).toEqual({ mode: "isolated" });
+    expect(
+      executionDecision({ keys: [], server: false, host: "available", testIsolatedPoints: points }),
+    ).toMatchObject({ kind: "declarative", fullAccess: {} });
+  });
+});
+
+describe("testIsolatedPointsFor", () => {
+  const seams = (admission: Record<string, unknown>) =>
+    ({ [KERNEL_ISOLATION_TEST_SEAMS]: { admission } }) as never;
+
+  it("derives the points only from the named plugin's fixture flags", () => {
+    expect(testIsolatedPointsFor(undefined, "p")).toBeUndefined();
+    expect(testIsolatedPointsFor({}, "p")).toBeUndefined();
+    expect(
+      testIsolatedPointsFor(seams({ other: { pushProviderFixture: true } }), "p"),
+    ).toBeUndefined();
+    expect(testIsolatedPointsFor(seams({ p: { browserFullAccess: true } }), "p")).toBeUndefined();
+    expect(testIsolatedPointsFor(seams({ p: { pushProviderFixture: true } }), "p")).toEqual([
+      "push-provider@1",
+    ]);
+    expect(testIsolatedPointsFor(seams({ p: { identitySourceFixture: true } }), "p")).toEqual([
+      "identity-source@1",
+    ]);
+    expect(
+      testIsolatedPointsFor(
+        seams({ p: { identitySourceFixture: true, pushProviderFixture: true } }),
+        "p",
+      ),
+    ).toEqual(["identity-source@1", "push-provider@1"]);
+  });
+
+  it("accepts no free-form point and no inherited name", () => {
+    expect(
+      testIsolatedPointsFor(
+        seams({ p: { points: ["model-provider@2"], pushProviderFixture: "yes" } }),
+        "p",
+      ),
+    ).toBeUndefined();
+    expect(testIsolatedPointsFor(seams({}), "__proto__")).toBeUndefined();
+    expect(testIsolatedPointsFor(seams({}), "constructor")).toBeUndefined();
+  });
+});
+
+describe("the isolation test seams and fixture trust", () => {
+  it("migrateAll refuses them together before touching the database", async () => {
+    const { migrateAll } = await import("../../src/kernel.js");
+    const { KERNEL_FIXTURE_TRUST } = await import("../../src/lifecycle/tokens.js");
+    // a config with no reachable database: the refusal comes first
+    const config = { db: { url: "postgresql://unreachable.invalid/db", connectTimeoutMs: 1 } };
+    await expect(
+      migrateAll(config as never, {
+        [KERNEL_FIXTURE_TRUST]: true,
+        [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { fixture: { pushProviderFixture: true } } },
+      }),
+    ).rejects.toThrow("Fixture trust and the isolation test seams cannot be combined");
+  });
+});

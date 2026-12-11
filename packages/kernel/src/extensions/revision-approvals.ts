@@ -6,6 +6,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
@@ -14,6 +15,7 @@ import { executionDecision, type HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys, WARNINGS_KEY_PREFIX } from "./permission-set.js";
 import { reviewPermissionRows } from "./permission-view.js";
@@ -269,6 +271,8 @@ export function revisionDecision(
   },
   host: HostIsolation,
   autoRefused: string | undefined,
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` of this revision's plugin. */
+  testIsolatedPoints?: readonly string[],
 ): RevisionDecision {
   const decision = executionDecision({
     keys: permissionKeys(facts.set),
@@ -276,6 +280,7 @@ export function revisionDecision(
     client: facts.section.client !== undefined ? {} : undefined,
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(facts.section as PluginExtensionSection),
+    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   });
   // awaiting_acknowledgement only where a person's catalog review grants it: a required
   // (bootstrap or config-declared) revision is granted by the bootstrap approval (1.3c), and
@@ -385,7 +390,16 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     @Optional()
     @Inject(IsolationStatusReader)
     private readonly isolation?: Pick<IsolationStatusReader, "hostIsolation">,
+    /** Only for the isolation test seam (`testIsolatedPointsFor`); a test passes it, never config. */
+    @Optional()
+    @Inject(KERNEL_APP_OPTIONS)
+    private readonly appOptions?: KernelIsolationTestSeams,
   ) {}
+
+  /** TESTS ONLY: the plugin's isolatable fixture points from the isolation test seam, if named. */
+  private testPoints(plugin: string): string[] | undefined {
+    return testIsolatedPointsFor(this.appOptions, plugin);
+  }
 
   /** The host isolation the decisions are computed for: the deployment's, else the config's. */
   private async host(): Promise<HostIsolation> {
@@ -435,6 +449,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       { own, approved, itemScope },
       await this.host(),
       autoGrantRefusal(),
+      this.testPoints(revision.plugin),
     );
     return { decision, grant: own };
   }
@@ -482,7 +497,13 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       const approved = !own && input.approved ? live.get(revisionKey(input.approved)) : undefined;
       const itemScope =
         own && input.catalogItemId != null ? scopes.get(input.catalogItemId) : undefined;
-      return revisionDecision(input.facts, { own, approved, itemScope }, host, autoRefused);
+      return revisionDecision(
+        input.facts,
+        { own, approved, itemScope },
+        host,
+        autoRefused,
+        this.testPoints(input.facts.revision.plugin),
+      );
     });
   }
 

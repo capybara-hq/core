@@ -17,7 +17,13 @@ import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/admission.js";
 import { ExtensionHost } from "./extensions/host.js";
 import { runMigrationBackfill } from "./infra/database/kernel-db.js";
-import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./lifecycle/tokens.js";
+import {
+  assertTestSwitchesExclusive,
+  KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
+  type KernelFixtureTrust,
+  type KernelIsolationTestSeams,
+} from "./lifecycle/tokens.js";
 
 /**
  * The kernel migrations directory. `src/` and `dist/` are both one level below the package root,
@@ -85,17 +91,19 @@ export async function prepareKernelDatabase(
  */
 export async function migrateAll(
   config: KernelConfig,
-  opts: KernelFixtureTrust & {
-    resolveFrom?: string;
-    onPending?: (pending: PendingExtension[]) => void;
-    /** Each unsealed extension password and URL, for log redaction (`KernelLogger.addSecrets`). */
-    onSecrets?: (values: string[]) => void;
-    /** The one-shot conversion to split roles ran (`db.extensionProvisioningUrl`). */
-    onConversion?: (report: SplitConversionReport) => void;
-    /** Split mode: extensions not migrated because their login is not ready yet. */
-    onLoginPending?: (plugins: string[]) => void;
-  } = {},
+  opts: KernelFixtureTrust &
+    KernelIsolationTestSeams & {
+      resolveFrom?: string;
+      onPending?: (pending: PendingExtension[]) => void;
+      /** Each unsealed extension password and URL, for log redaction (`KernelLogger.addSecrets`). */
+      onSecrets?: (values: string[]) => void;
+      /** The one-shot conversion to split roles ran (`db.extensionProvisioningUrl`). */
+      onConversion?: (report: SplitConversionReport) => void;
+      /** Split mode: extensions not migrated because their login is not ready yet. */
+      onLoginPending?: (plugins: string[]) => void;
+    } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
+  assertTestSwitchesExclusive(opts);
   const connectTimeoutMs = config.db.connectTimeoutMs;
   if (config.db.extensionProvisioningUrl !== undefined && config.db.mode !== "split")
     throw new Error("db.extensionProvisioningUrl requires db.mode split");
@@ -138,6 +146,9 @@ export async function migrateAll(
   try {
     plugins = await ExtensionHost.migrateOnly(config.extensions, {
       ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
+      ...(opts[KERNEL_ISOLATION_TEST_SEAMS] && {
+        [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],
+      }),
       dbUrl: config.db.url,
       ...(logins !== undefined && {
         extensionIdentity: extensionDbIdentity(config.db, {

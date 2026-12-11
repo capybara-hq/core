@@ -7,6 +7,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -19,6 +20,7 @@ import {
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { unreviewedForcing } from "./isolated/tier.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import type { ExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import {
@@ -128,6 +130,11 @@ export interface RevisionReviewInput {
    * outside production only, {@link RevisionReviews.autoGrant}). The display binds it.
    */
   authority?: "super_admin" | "operator" | "auto" | undefined;
+  /**
+   * TESTS ONLY: `ExecutionInput.testIsolatedPoints` of this revision's plugin, from the isolation
+   * test seam (`testIsolatedPointsFor`); {@link RevisionReviews} sets it, never its callers.
+   */
+  testIsolatedPoints?: readonly string[] | undefined;
 }
 
 const sortedScope = (scope: ApprovalScope): ApprovalScope =>
@@ -141,12 +148,15 @@ const sortedScope = (scope: ApprovalScope): ApprovalScope =>
 export function revisionExecutionInput(
   pkg: Pick<ExtensionPackage, "section">,
   set: PermissionSet,
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+  testIsolatedPoints?: readonly string[],
 ): Omit<ExecutionInput, "host"> & { server: true; configSchemaIsolatable: boolean } {
   return {
     keys: permissionKeys(set),
     server: true,
     client: pkg.section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(pkg.section as never),
+    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   };
 }
 
@@ -155,8 +165,13 @@ export function revisionPlacement(
   pkg: Pick<ExtensionPackage, "section">,
   set: PermissionSet,
   host: HostIsolation,
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+  testIsolatedPoints?: readonly string[],
 ): Record<ExecutionRealm, RealmPlacement["mode"]> {
-  const decision = executionDecision({ ...revisionExecutionInput(pkg, set), host });
+  const decision = executionDecision({
+    ...revisionExecutionInput(pkg, set, testIsolatedPoints),
+    host,
+  });
   return {
     server: decision.server.mode,
     browser: decision.browser.mode,
@@ -176,8 +191,8 @@ const REVOKED_KEY_BY_KEY =
 /** The review of one revision. Pure. */
 export function buildRevisionReview(input: RevisionReviewInput): RevisionReview {
   const approvalScope = sortedScope(input.approvalScope);
-  const execution = revisionExecutionInput(input.pkg, input.set);
-  const { server, client, configSchemaIsolatable } = execution;
+  const execution = revisionExecutionInput(input.pkg, input.set, input.testIsolatedPoints);
+  const { server, client, configSchemaIsolatable, testIsolatedPoints } = execution;
   const decision = executionDecision({ ...execution, host: input.host });
   const { rows } = grantPurposeRows(input.set, decision);
   const { own } = input;
@@ -273,6 +288,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     server,
     client,
     configSchemaIsolatable,
+    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
     approvalScope,
     authority,
     publisher: input.publisher,
@@ -373,7 +389,16 @@ export class RevisionReviews {
     @Optional()
     @Inject(ExtensionDbLogins)
     private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,
+    /** Only for the isolation test seam (`testIsolatedPointsFor`); a test passes it, never config. */
+    @Optional()
+    @Inject(KERNEL_APP_OPTIONS)
+    private readonly appOptions?: KernelIsolationTestSeams,
   ) {}
+
+  /** TESTS ONLY: the plugin's isolatable fixture points from the isolation test seam, if named. */
+  private testPoints(plugin: string): string[] | undefined {
+    return testIsolatedPointsFor(this.appOptions, plugin);
+  }
 
   /**
    * The live grant of the install's approved revision, if any. For a person's or the operator's
@@ -404,9 +429,12 @@ export class RevisionReviews {
   }
 
   /** The review of a revision as prepare shows it. */
-  async prepare(input: Omit<RevisionReviewInput, "host" | "previous">): Promise<RevisionReview> {
+  async prepare(
+    input: Omit<RevisionReviewInput, "host" | "previous" | "testIsolatedPoints">,
+  ): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
+      testIsolatedPoints: this.testPoints(input.revision.plugin),
       host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin, input.revision),
       own: await this.grants.get(input.revision),
@@ -448,8 +476,10 @@ export class RevisionReviews {
     );
     const own = await this.grants.get(prepared.revision);
     const autoRefused = autoGrantRefusal();
+    const testIsolatedPoints = this.testPoints(prepared.revision.plugin);
     const base = {
       autoRefused,
+      testIsolatedPoints,
       revision: prepared.revision,
       pkg: input.pkg,
       set: input.set,
@@ -479,7 +509,10 @@ export class RevisionReviews {
     }
     if (chosen.blocked !== undefined) return { status: "skipped", reason: chosen.blocked };
     refuseTokenGrantConfirmation(input.actorTokenId, input.ack);
-    const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
+    const decision = executionDecision({
+      ...revisionExecutionInput(input.pkg, input.set, testIsolatedPoints),
+      host,
+    });
     const { rows } = grantPurposeRows(input.set, decision);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
     const record: NewRevisionGrant = {
@@ -609,8 +642,10 @@ export class RevisionReviews {
       return { status: "kept", generation: own.generation };
     }
     const host = await this.isolation.reviewProfile();
+    const testIsolatedPoints = this.testPoints(input.revision.plugin);
     const review = buildRevisionReview({
       ...input,
+      testIsolatedPoints,
       host,
       publisher: { evidence: "none" },
       previous: await this.previousGrant(input.revision.plugin),
@@ -618,7 +653,10 @@ export class RevisionReviews {
       authority: "auto",
     });
     if (review.blocked !== undefined) return { status: "skipped", reason: review.blocked };
-    const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
+    const decision = executionDecision({
+      ...revisionExecutionInput(input.pkg, input.set, testIsolatedPoints),
+      host,
+    });
     const { rows } = grantPurposeRows(input.set, decision);
     let grant: RevisionGrant;
     let created: boolean;
