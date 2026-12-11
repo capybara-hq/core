@@ -8,9 +8,11 @@ import type { DialogResult } from "../src/consent/dialog.js";
 import { DialogBudget } from "../src/consent/dialog-budget.js";
 import {
   OUTSIDE_DIALOG_MARGIN_MS,
+  OUTSIDE_QUEUED_MS,
   OutsideSandboxRefusedError,
   outsideSandboxGate,
 } from "../src/consent/outside-sandbox.js";
+import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import { createRuntimeBackend } from "./helpers/runtime-backend.js";
 
 let dir: string;
@@ -97,6 +99,46 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
     expect((error as Error).message).toContain("capybara-device prompts allow 0a1b2c3d");
     expect((error as Error).message).toContain("over ssh");
     expect(consent.readFile().outsideSandbox).toBe("off");
+  });
+
+  it("while its prompt waits, a queued question refuses the next calls without a dialog", async () => {
+    let clock = 1_000_000;
+    const consent = new ConsentStore(dir);
+    const queue = new PromptsQueue(dir);
+    // the dialog was shown and nobody answered it: the question is queued
+    const ask = vi.fn(
+      async (): Promise<DialogResult> => ({
+        answer: "timeout",
+        prompt: queue.enqueue({ kind: "outside-sandbox" }),
+      }),
+    );
+    const gate = outsideSandboxGate({
+      consent,
+      dialog: () => ({ ask }),
+      budget: new DialogBudget(() => clock),
+      queue,
+      now: () => clock,
+    });
+    const call = () => gate({ admitBeforeMs: clock + 60_000 }).catch((e: unknown) => e);
+    const first = (await call()) as OutsideSandboxRefusedError;
+    const prompt = queue.list()[0]?.id;
+    expect(first).toMatchObject({ reason: "timeout", prompt });
+    // the next call names the same prompt, and shows no dialog
+    clock += OUTSIDE_QUEUED_MS - 1;
+    expect(await call()).toMatchObject({ reason: "timeout", prompt });
+    expect(ask).toHaveBeenCalledTimes(1);
+    // past the window it asks afresh (the same question keeps its prompt)
+    clock += 1;
+    expect(await call()).toMatchObject({ reason: "timeout", prompt });
+    expect(ask).toHaveBeenCalledTimes(2);
+    // answered with prompts deny: the next call asks afresh at once
+    queue.take(prompt as string);
+    expect(await call()).toMatchObject({ reason: "timeout" });
+    expect(ask).toHaveBeenCalledTimes(3);
+    // answered with prompts allow: the switch is on, the call runs
+    consent.set("outsideSandbox", "on");
+    await expect(gate({ admitBeforeMs: clock + 60_000 })).resolves.toBeUndefined();
+    expect(ask).toHaveBeenCalledTimes(3);
   });
 
   it("a deadline already past asks nothing", async () => {

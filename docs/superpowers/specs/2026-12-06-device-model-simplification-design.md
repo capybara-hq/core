@@ -386,7 +386,8 @@ The first approved outside-sandbox call shows a system dialog on the machine: "A
 commands you approve in conversations outside the sandbox on this computer?" It offers Allow,
 Not now, and Don't ask again. After Allow, approved calls run. A dialog nobody answers in time
 refuses the call with `timeout` and queues the same question for `capybara-device prompts`, as on a
-headless machine (below). The owner can also answer ahead of time from a terminal on the machine:
+headless machine (below); while it waits, for at most five minutes, the next calls are refused
+naming the same prompt without another dialog, as for host services. The owner can also answer ahead of time from a terminal on the machine:
 `capybara-device outside-sandbox on` prints what it lets through (and that phase 1 trusts the
 deployment's record of the approval) and asks to confirm (default No; without a terminal it needs
 `--yes`); `off` asks in a dialog again, `never` refuses without asking, `status` shows the switch

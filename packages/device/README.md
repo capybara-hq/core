@@ -133,7 +133,8 @@ commands you approve in conversations outside the sandbox on this computer?": Al
 Don't ask again). After Allow such calls run as you, with the program's environment minus every
 `CAPYBARA_*` variable; after Don't ask again they are refused (`outside_sandbox_refused`) without a
 dialog. On a machine without a display, and when nobody answers the dialog in time, the question
-waits for `prompts allow <id>` (in a terminal on the machine, or over ssh). `outside-sandbox on`
+waits for `prompts allow <id>` (in a terminal on the machine, or over ssh); while it waits (at
+most five minutes) the next calls are refused naming it, without another dialog. `outside-sandbox on`
 answers ahead of time from a terminal: it prints what it lets through and asks to confirm (without
 a terminal it needs `--yes`); `outside-sandbox off` asks in a dialog again, `outside-sandbox never`
 refuses without asking, and `outside-sandbox status` shows the switch.

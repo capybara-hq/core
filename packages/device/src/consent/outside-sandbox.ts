@@ -2,6 +2,7 @@ import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import type { ConsentStore } from "./consent-store.js";
 import type { Dialog, DialogResult } from "./dialog.js";
 import type { DialogBudget } from "./dialog-budget.js";
+import type { PromptsQueue } from "./prompts-queue.js";
 
 /** Why an approved outside-sandbox call was refused on the machine. */
 export type OutsideSandboxReason =
@@ -48,6 +49,13 @@ function outsideMessage(reason: OutsideSandboxReason, prompt: string | undefined
   return `${head}: they answered Not now in the dialog on the machine`;
 }
 
+/**
+ * How long a question queued for `capybara-device prompts` (no display, or a dialog nobody
+ * answered) refuses the next calls naming it, without another dialog, while it still waits: the
+ * same window as a host service's refusal (`HOST_CONSENT_DECLINED_MS`).
+ */
+export const OUTSIDE_QUEUED_MS = 5 * 60_000;
+
 /** How long before the call's admission deadline the gate stops waiting for the dialog. */
 export const OUTSIDE_DIALOG_MARGIN_MS = 2_000;
 
@@ -61,19 +69,35 @@ export const OUTSIDE_DIALOG_MARGIN_MS = 2_000;
  * refused (`timeout`) while the dialog stays open, and the answer, when it comes, is still stored.
  * An Allow that arrives after the call's deadline turns the switch on and refuses the call, to be
  * retried. An aborted call stops waiting (with the signal's reason). The machine's dialog
- * budget bounds the dialogs. The gate returns only when the call may
- * run, so nothing reaches the worker without it.
+ * budget bounds the dialogs. A question queued for `capybara-device prompts` (no display, or a
+ * dialog nobody answered) refuses the next calls with `timeout` naming the same prompt, without
+ * another dialog, while it waits and for at most {@link OUTSIDE_QUEUED_MS}; once it is answered or
+ * gone, the next call asks afresh. The gate returns only when the call may run, so nothing reaches
+ * the worker without it.
  */
 export function outsideSandboxGate(o: {
   consent: ConsentStore;
   dialog: () => Dialog;
   budget: DialogBudget;
+  /** The prompts queue, to tell whether a queued question still waits. */
+  queue?: PromptsQueue;
   /** The clock (default `Date.now`); a test seam. */
   now?: () => number;
 }): (scope: { admitBeforeMs: number }, signal?: AbortSignal) => Promise<void> {
   const now = o.now ?? Date.now;
   /** The dialog open now, shared by every call that waits for it. */
   let open: Promise<DialogResult> | undefined;
+  /** The question last queued for `capybara-device prompts`, while it refuses without a dialog. */
+  let queued: { prompt: string; until: number } | undefined;
+  /** Whether the queued prompt `id` still waits (true when the queue cannot be read). */
+  const waits = (id: string): boolean => {
+    if (!o.queue) return true;
+    try {
+      return o.queue.find(id) !== undefined;
+    } catch {
+      return true;
+    }
+  };
   const state = () => {
     try {
       return o.consent.readFile().outsideSandbox;
@@ -94,6 +118,10 @@ export function outsideSandboxGate(o: {
       .then((r) => {
         if (r.answer === "allow") o.consent.set("outsideSandbox", "on");
         else if (r.answer === "never") o.consent.set("outsideSandbox", "never");
+        queued =
+          r.answer === "timeout" && r.prompt !== undefined
+            ? { prompt: r.prompt, until: now() + OUTSIDE_QUEUED_MS }
+            : undefined;
         return r;
       })
       .finally(() => {
@@ -105,6 +133,9 @@ export function outsideSandboxGate(o: {
   return async (scope, signal) => {
     signal?.throwIfAborted();
     if (decided()) return;
+    // a question waiting in the prompts queue is answered there, not in another dialog
+    if (queued && (queued.until <= now() || !waits(queued.prompt))) queued = undefined;
+    if (queued) throw new OutsideSandboxRefusedError("timeout", queued.prompt);
     const deadline = scope.admitBeforeMs - OUTSIDE_DIALOG_MARGIN_MS;
     if (deadline <= now()) throw new OutsideSandboxRefusedError("timeout");
     let pending = open;
