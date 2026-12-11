@@ -39,6 +39,7 @@ import {
   CodecRegistry,
   type CodecScope,
   CodecSink,
+  CodecSinkBudget,
 } from "../../src/extensions/isolated/codecs/index.js";
 import { projectProviderConfig } from "../../src/extensions/isolated/codecs/provider-config.js";
 import {
@@ -926,6 +927,63 @@ describe("codec result sink (3.2e)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("codec result sink budget (3.2e L1)", () => {
+  const bytes = (size: number) => new Uint8Array(size).fill(97);
+
+  it("holds every sink of the replica to one budget and frees it when they close", () => {
+    const budget = new CodecSinkBudget(10);
+    const first = new CodecSink(8, budget);
+    const second = new CodecSink(8, budget);
+    first.write(bytes(6));
+    second.write(bytes(4));
+    expect(budget.usedBytes).toBe(10);
+    // over the budget: overloaded, nothing kept, and the sink stays refused
+    expect(() => second.write(bytes(1))).toThrow(new IsolatedRpcError("overloaded"));
+    expect(second.overloaded).toBe(true);
+    first.close();
+    expect(budget.usedBytes).toBe(4);
+    expect(() => second.write(bytes(1))).toThrow(new IsolatedRpcError("overloaded"));
+    second.close();
+    second.close();
+    expect(budget.usedBytes).toBe(0);
+  });
+
+  it("keeps a taken result reserved until its invocation ends", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const budget = new CodecSinkBudget(100);
+      const owned = invocation({ sinkBytes: 50, sinkBudget: budget });
+      owned.sink?.write(bytes(30));
+      expect(owned.sink?.take().byteLength).toBe(30);
+      expect(budget.usedBytes).toBe(30);
+      owned.complete();
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails a fetch whose page did not fit as unavailable, whatever the child answers", async () => {
+    const budget = new CodecSinkBudget(4);
+    const sink = new CodecSink(webFetchSinkBytes(10), budget);
+    const call = fetchRequest({ url: "https://example.test/", orgId: "org", maxChars: 10 });
+    const reply = await runFetch(
+      call,
+      async () => ({ finalUrl: "https://example.test/", markdown: "abcdefgh" }),
+      async (chunk) => sink.write(chunk),
+    );
+    expect(reply).toEqual({ error: "unavailable" });
+    // a child claiming success is still refused by the kernel's own sink state
+    expect(() =>
+      fetchReply({ finalUrl: "https://example.test/", chars: 0 }, sink, { exceeded: false }, 10),
+    ).toThrow(
+      new WebProviderError("The replica has no room for another fetched page now", {
+        kind: "unavailable",
+      }),
+    );
   });
 });
 

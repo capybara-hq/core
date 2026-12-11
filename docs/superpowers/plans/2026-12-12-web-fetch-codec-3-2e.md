@@ -209,6 +209,12 @@ All four decisions approved, with these additions:
     8 MiB cap. At the schema maximum (64 lanes × 256 streams) the theoretical bound is 128 GiB,
     so an operator who raises both settings sizes the replica for it. A sink only holds what the
     provider wrote, and it is dropped when the invocation ends.
+  - **Replica budget (#1862 review L1):** all sinks of a replica reserve their bytes in one
+    `CodecSinkBudget` of 256 MiB, held by the extension host, released when each invocation ends
+    (after the kernel decoded the page). Past it `codec.write` answers `overloaded` (a warning
+    with plugin and org, once per sink) and the fetch fails as `unavailable`, whatever the child
+    answers. So the bound above is 256 MiB per replica whatever the presets and page limit, about
+    three times that at peak while pages are joined and decoded.
 - **The hop bound** (approval 3): the broker counts every `net.fetch` of the invocation before any
   other check. The eleventh is refused and logged as a warning, "isolated codec call exceeded its
   network request bound", with `plugin`, `orgId` and `hops` only. The adapter then reports the

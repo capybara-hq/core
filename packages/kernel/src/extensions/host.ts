@@ -172,6 +172,7 @@ import {
   readIsolatedGrant,
 } from "./isolated/authorization.js";
 import { CapacityOverrides } from "./isolated/capacity-overrides.js";
+import { CodecSinkBudget } from "./isolated/codecs/index.js";
 import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
@@ -1011,6 +1012,8 @@ export class ExtensionHost {
    */
   private readonly declaredIsolation = new Map<string, IsolatedSource>();
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
+  /** The bytes every isolated codec result sink on this replica may hold together (3.2e L1). */
+  private readonly codecSinkBudget = new CodecSinkBudget();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
@@ -4376,6 +4379,7 @@ export class ExtensionHost {
           roles: this.config.get().roles,
           effective: (orgId) => this.effective.get(orgId, name),
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
+          codecSinkBudget: this.codecSinkBudget,
           authorize,
           broker: {
             plugin: name,
