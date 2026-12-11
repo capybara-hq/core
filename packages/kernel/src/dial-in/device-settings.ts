@@ -1,4 +1,7 @@
-import { DEVICE_DIAL_IN_PROTOCOL, type DeviceKeepAwake } from "@capybara-hq/plugin-sdk/device-protocol";
+import {
+  DEVICE_DIAL_IN_PROTOCOL,
+  type DeviceKeepAwake,
+} from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { DialInRelay } from "./relay.js";

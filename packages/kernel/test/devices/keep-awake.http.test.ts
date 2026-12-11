@@ -141,9 +141,7 @@ it("PATCH keepAwake on an owner device is sent to the machine", async () => {
   expect(
     await withOrgScope(orgId, () => push.sendCurrent(orgId, deviceId, DEVICE_DIAL_IN_PROTOCOL)),
   ).toBe(true);
-  const again = await machine.next(
-    (f) => f.type === "req" && f.op === "settings" && f !== frame,
-  );
+  const again = await machine.next((f) => f.type === "req" && f.op === "settings" && f !== frame);
   expect(again).toMatchObject({ args: { keepAwake: "connected" } });
 });
 
@@ -161,9 +159,7 @@ it("PATCH keepAwake is refused on a device without an owner", async () => {
     payload: { keepAwake: "off" },
   });
   expect(res.statusCode).toBe(400);
-  expect((res.json() as { error: { code: string } }).error.code).toBe(
-    "device.setting_not_allowed",
-  );
+  expect((res.json() as { error: { code: string } }).error.code).toBe("device.setting_not_allowed");
   const view = await owner({ method: "GET", url: `${base()}/${deviceId}` });
   expect((view.json() as { device: { keepAwake: string | null } }).device.keepAwake).toBeNull();
   // an unknown value is a validation error

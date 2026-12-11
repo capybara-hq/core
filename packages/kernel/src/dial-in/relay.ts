@@ -267,7 +267,11 @@ export class DialInRelay {
         connectionId: current.connectionId,
         maxFrameBytes: current.maxFrameBytes,
       };
-      await this.push(deviceId, JSON.stringify(queued), this.graceMs() + deadlineMs + LIST_TTL_MARGIN_MS);
+      await this.push(
+        deviceId,
+        JSON.stringify(queued),
+        this.graceMs() + deadlineMs + LIST_TTL_MARGIN_MS,
+      );
       this.nudge(deviceId, id);
       return true;
     } catch (e) {

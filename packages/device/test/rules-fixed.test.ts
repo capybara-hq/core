@@ -3,11 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOperationRules } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { fixedRules, gitIncludeTargets, MACHINE_PROTECTED_HOME_PATHS } from "../src/rules/fixed.js";
+import { separateGitdirs, writeRuleParts } from "../src/exec/runtime-config.js";
+import { WritePolicy } from "../src/exec/write-vetting.js";
+import { assertMainThread } from "../src/files/ops.js";
+import {
+  fixedRules,
+  gitIncludeTargets,
+  MACHINE_PROTECTED_HOME_PATHS,
+  otherConnectionDirs,
+} from "../src/rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../src/rules/write-roots.js";
 
 const home = "/Users/someone";
-const stateDir = `${home}/.config/capybara-device`;
+const stateDir = `${home}/.capybara/device`;
 const synthetic = () =>
   fixedRules({
     home,
@@ -142,7 +150,7 @@ describe("fixed machine rules", () => {
     const f = synthetic();
     expect(f.home).toBe(home);
     expect(f.stateDir).toBe(stateDir);
-    for (const p of [`${home}/.ssh`, `${home}/.zsh_history`, `${home}/.config/capybara-device`])
+    for (const p of [`${home}/.ssh`, `${home}/.zsh_history`, `${home}/.capybara/device`])
       expect(f.denyRead).toContain(p);
     expect(f.protectedWrite).toContain(`${home}/.zshrc`);
     expect(f.protectedWrite).toContain(`${home}/bin`);
@@ -188,5 +196,142 @@ describe("fixed machine rules", () => {
       roots: [join(h, "code")],
       refused: [{ root: join(h, "code", "aws-link"), reason: "denied" }],
     });
+  });
+});
+
+describe("~/.capybara, other connections and the machine's own workspace", () => {
+  const layout = () => {
+    scratch = realpathSync(mkdtempSync(join(tmpdir(), "cap-capy-")));
+    const h = join(scratch, "home");
+    const machine = join(h, ".capybara", "device");
+    for (const d of [
+      join(machine, "connections", "dev1"),
+      join(machine, "connections", "dev2"),
+      join(h, ".capybara", "devices", "dev1"),
+      join(h, ".capybara", "devices", "dev2"),
+      join(h, ".capybara", "devices", ".install-cache"),
+      join(h, ".capybara", "workspace", "dev1"),
+      join(h, ".capybara", "workspace", "dev2"),
+      join(scratch, "tmp", "capybara-op-dev1"),
+      join(scratch, "tmp", "capybara-op-dev2"),
+    ])
+      mkdirSync(d, { recursive: true });
+    return { h, machine, own: join(h, ".capybara", "workspace", "dev1") };
+  };
+
+  it("other connections' state, device directory, workspace and temp dir go on the deny list", () => {
+    const { h, machine } = layout();
+    const others = otherConnectionDirs({
+      machineDir: machine,
+      deviceId: "dev1",
+      tempBase: join(scratch as string, "tmp"),
+    });
+    expect(others.sort()).toEqual(
+      [
+        join(machine, "connections", "dev2"),
+        join(h, ".capybara", "devices", "dev2"),
+        join(h, ".capybara", "workspace", "dev2"),
+        join(scratch as string, "tmp", "capybara-op-dev2"),
+      ].sort(),
+    );
+  });
+
+  it("the machine exempts only the workspace it computes itself, never one the kernel names", () => {
+    const { h, machine, own } = layout();
+    const f = fixedRules({
+      home: h,
+      stateDir: machine,
+      connectionDir: join(machine, "connections", "dev1"),
+      otherConnectionDirs: otherConnectionDirs({ machineDir: machine, deviceId: "dev1" }),
+      ownFreeRoot: own,
+    });
+    const { roots, refused } = effectiveWriteRoots(
+      rules([
+        own,
+        join(own, "app"),
+        join(h, ".capybara", "workspace", "dev2"),
+        join(h, ".capybara", "devices", "dev1"),
+        join(h, ".capybara", "device"),
+        join(h, ".capybara"),
+      ]),
+      f,
+    );
+    expect(roots).toEqual([own, join(own, "app")]);
+    expect(refused.map((r) => r.reason)).toEqual(["denied", "denied", "denied", "denied"]);
+    // without its own workspace computed, nothing under ~/.capybara is writable
+    const none = fixedRules({
+      home: h,
+      stateDir: machine,
+      connectionDir: join(machine, "connections", "dev1"),
+      otherConnectionDirs: [],
+    });
+    expect(writeRootRefusal(own, none)).toBe("denied");
+  });
+
+  it("protects the editor, terminal, direnv and REPL startup locations of the home", () => {
+    for (const p of [
+      "~/.vim",
+      "~/.emacs",
+      "~/.emacs.d",
+      "~/.config/emacs",
+      "~/.config/direnv",
+      "~/.config/wezterm",
+      "~/.config/kitty",
+      "~/.config/alacritty",
+      "~/.config/zed",
+      "~/.condarc",
+      "~/.Rprofile",
+      "~/.Renviron",
+      "~/.digrc",
+      "~/.screenrc",
+    ])
+      expect(MACHINE_PROTECTED_HOME_PATHS, p).toContain(p);
+    const f = synthetic();
+    expect(writeRootRefusal(`${home}/.config/direnv`, f)).toBe("protected");
+    expect(writeRootRefusal(`${home}/.emacs.d/lisp`, f)).toBe("protected");
+  });
+});
+
+describe("in-process file operations", () => {
+  it("run only on the main thread", () => {
+    expect(() => assertMainThread(true)).not.toThrow();
+    expect(() => assertMainThread(false)).toThrow(/only on the main thread/);
+  });
+});
+
+describe("separate gitdirs", () => {
+  it("a write root's gitdir and common dir with other names get the bare-repository protections", () => {
+    scratch = realpathSync(mkdtempSync(join(tmpdir(), "cap-sepgit-")));
+    const root = join(scratch, "app");
+    const storage = join(scratch, "meta", "storage");
+    const common = join(scratch, "meta", "common");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(storage, { recursive: true });
+    mkdirSync(common, { recursive: true });
+    writeFileSync(join(root, ".git"), "gitdir: ../meta/storage\n");
+    writeFileSync(join(storage, "commondir"), "../common\n");
+    expect(separateGitdirs(root)).toEqual([storage, common]);
+    const f = synthetic();
+    const parts = writeRuleParts([root], f);
+    for (const name of [
+      "config",
+      "config.worktree",
+      "commondir",
+      "gitdir",
+      "hooks",
+      "info/attributes",
+    ])
+      expect(parts.denyWrite).toContain(join(storage, name));
+    expect(
+      parts.writeRegexRules.some((r) => r.action === "deny" && new RegExp(r.regex).test(storage)),
+    ).toBe(true);
+    // the shared matcher (Linux merges) refuses the same writes, allows objects
+    const policy = new WritePolicy([root, storage], f, false);
+    expect(policy.allows(join(storage, "config"), "write", "file")).toBe(false);
+    expect(policy.allows(join(storage, "hooks", "pre-commit"), "write", "file")).toBe(false);
+    // a gitdir the name rules cover is left to them
+    writeFileSync(join(root, ".git"), "gitdir: ../meta/x.git\n");
+    mkdirSync(join(scratch, "meta", "x.git"));
+    expect(separateGitdirs(root)).toEqual([]);
   });
 });

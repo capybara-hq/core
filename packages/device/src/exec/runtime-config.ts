@@ -16,9 +16,10 @@
  */
 
 import type { Dirent } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, rmdir } from "node:fs/promises";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
 import {
   DEVICE_METADATA_CIDRS,
@@ -395,14 +396,76 @@ export function writeRuleParts(
   f: FixedRules,
   anyCase = true,
 ): { denyWrite: string[]; writeRegexRules: SeatbeltWriteRule[] } {
+  const separate = writable.flatMap(separateGitdirs);
   return {
     denyWrite: [
       ...f.protectedWrite,
       ...runtimeDefaultWritePaths(f.home),
       ...writable.flatMap(mandatoryDenyPatterns),
+      ...separate.flatMap((g) => GITDIR_TRUSTED.map((name) => join(g, name))),
     ],
-    writeRegexRules: gitWriteRules(writable, anyCase),
+    writeRegexRules: [
+      ...gitWriteRules(writable, anyCase),
+      // the separate gitdir node itself is never created, removed or renamed
+      ...separate.map(
+        (g): SeatbeltWriteRule => ({
+          action: "deny",
+          operations: ALL_WRITES,
+          regex: `^${regexEscape(g)}$`,
+        }),
+      ),
+    ],
   };
+}
+
+/** What git trusts in a gitdir: never writable in a gitdir the name rules do not cover. */
+const GITDIR_TRUSTED: readonly string[] = Object.freeze([
+  "config",
+  "config.worktree",
+  "commondir",
+  "gitdir",
+  "hooks",
+  "info/attributes",
+]);
+
+/** Whether a directory's name is one the git name rules cover (`.git`, `<x>.git`, any case). */
+const coveredGitName = (dir: string) => /\.git$/i.test(basename(dir));
+
+/** The first line of a small regular file (a `.git` file, `commondir`), or undefined. */
+function firstLine(path: string): string | undefined {
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.size > 64 * 1024) return undefined;
+    return readFileSync(path, "utf8").split(/\r?\n/, 1)[0]?.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The gitdirs of the repository at `root` that the git name rules do not protect: the target of a
+ * top-level `.git` file (`gitdir: <path>`, relative to the root) and that gitdir's common
+ * directory (its `commondir`, relative to the gitdir), when their names are not `.git` or
+ * `<x>.git`. git trusts their `config`, hooks and the rest as it does a `.git` directory's, so
+ * they get the same protections (and the bare-repository ones). Read when the rules are built.
+ */
+export function separateGitdirs(root: string): string[] {
+  const out: string[] = [];
+  const line = firstLine(join(root, ".git"));
+  const m = line === undefined ? null : /^gitdir:\s*(.+)$/.exec(line);
+  if (!m) return out;
+  const gitdir = resolve(root, m[1] as string);
+  const common = firstLine(join(gitdir, "commondir"));
+  for (const dir of [gitdir, ...(common ? [resolve(gitdir, common)] : [])]) {
+    let real: string;
+    try {
+      real = resolveMachinePath(dir);
+    } catch {
+      continue;
+    }
+    if (!coveredGitName(real) && !out.includes(real)) out.push(real);
+  }
+  return out;
 }
 
 export function runtimeConfig(
