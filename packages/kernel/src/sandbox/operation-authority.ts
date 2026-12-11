@@ -574,6 +574,8 @@ export class SandboxOperationAuthority {
    *   call; `stat` and `readFile` of exactly the one path, which must lie strictly inside that
    *   working root, never the root itself (a path a `Write` reaches only by escalation gets no
    *   base).
+   * - `git_root` (a device with an owner only, whose reads are machine-wide): `stat` of
+   *   `<ancestor>/.git` of its directory, which may lie outside the working root.
    * The restricted {@link KERNEL_READ_PROFILE} whenever the runtime enforces it (the runtime then
    * enforces the read root, symlinks included); the conversation's admitted Full access only on an
    * isolated Full-only runtime; a host machine without restricted enforcement throws
@@ -588,7 +590,11 @@ export class SandboxOperationAuthority {
     path: string,
     signal: AbortSignal,
   ): Promise<SandboxOperationScope> {
-    if (read.purpose !== "project_root" && read.purpose !== "write_base")
+    if (
+      read.purpose !== "project_root" &&
+      read.purpose !== "write_base" &&
+      read.purpose !== "git_root"
+    )
       throw new ApiError("forbidden", "Unknown kernel read purpose");
     const covering = kernelReadCovering(read, method, path);
     if (covering === null)
@@ -596,7 +602,9 @@ export class SandboxOperationAuthority {
         "forbidden",
         read.purpose === "project_root"
           ? "A kernel read reaches only the project's root, its AGENTS.md and its .agents/skills"
-          : "A write base read reaches only its one file, by stat or readFile",
+          : read.purpose === "git_root"
+            ? "A git root read reaches only <directory>/.git of its directory and ancestors, by stat"
+            : "A write base read reaches only its one file, by stat or readFile",
       );
     const f = await this.snapshot(
       ctx,
@@ -620,6 +628,11 @@ export class SandboxOperationAuthority {
           "forbidden",
           "The kernel read's root is not the conversation's usable project root",
         );
+    } else if (read.purpose === "git_root") {
+      // a device with an owner reads the whole machine (its deny list aside, the machine's rule):
+      // only there is a directory outside the working root looked up
+      if (!f.owner)
+        throw new ApiError("forbidden", "A git root read is for a device with an owner only");
     } else if (
       // exactly one file inside the working root, never the root directory itself
       canonicalRoot(covering) === canonicalRoot(f.workingRoot) ||
@@ -647,6 +660,7 @@ export class SandboxOperationAuthority {
     }
     const profile = this.scopeOf(ctx, method, f);
     if (
+      read.purpose !== "git_root" &&
       (profile.rules !== undefined || profile.filesystem.kind === "scoped") &&
       !withinDirectory(covering, f.workingRoot)
     )

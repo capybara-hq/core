@@ -603,18 +603,23 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     }
 
     const grants = await grantsOf(conv);
-    // a grant per crossing; the sensitive command has no reach to grant
-    expect(grants.map((g) => g.scope_kind)).toEqual([
-      "directories-and-hosts",
-      "sandbox-escalation",
-    ]);
-    const source =
-      profile === "request-approval"
-        ? "human"
-        : profile === "approve-for-me"
-          ? "review-model"
-          : "full-access";
-    expect(grants.map((g) => g.source)).toEqual([source, source]);
+    // a grant per crossing; the sensitive command has no reach to grant. The person's approval of
+    // a directory on a device with an owner is the conversation's directory instead (24 h), not a
+    // grant of the one call
+    const person = profile === "request-approval";
+    expect(grants.map((g) => g.scope_kind)).toEqual(
+      person ? ["sandbox-escalation"] : ["directories-and-hosts", "sandbox-escalation"],
+    );
+    const source = person ? "human" : profile === "approve-for-me" ? "review-model" : "full-access";
+    expect(grants.map((g) => g.source)).toEqual(person ? [source] : [source, source]);
+    const directories = await db
+      .selectFrom("conversation_device_directories")
+      .select(["path", "granted_by"])
+      .where("root_conversation_id", "=", conv)
+      .execute();
+    expect(directories).toEqual(
+      person ? [{ path: `/srv/cap-${profile}`, granted_by: ownerId }] : [],
+    );
     const audits = await autoGrantAudits(d.deviceId);
     const approvals = await db
       .selectFrom("approvals")

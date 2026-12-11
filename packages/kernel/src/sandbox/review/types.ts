@@ -81,6 +81,12 @@ export interface ReviewFacts {
   /** The directory the command runs in; default: the workspace. */
   cwd?: string;
   /**
+   * The other directories the enforced scope lets this call write besides the workspace (a device
+   * with an owner: the home in free mode and the conversation's approved directories): a command
+   * writing there is no outside write. Absent: none.
+   */
+  writeRoots?: readonly string[];
+  /**
    * The owner's home directory, which `~` and the home-level sensitive paths (shell rc files,
    * SSH, credentials) are judged against. The pipeline passes it from the machine (or the device's
    * workspace), never from a project root, so a project outside the home keeps every home rule

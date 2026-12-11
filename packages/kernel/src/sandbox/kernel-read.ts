@@ -12,6 +12,11 @@ import type { ExecutionClaim } from "../runtime/run-execution.js";
  *   read only to show the person a live diff (streaming tool input spec §4.1): the run `running`,
  *   `stat` and `readFile` of exactly `path`, never making, waking or resuming an instance, no path
  *   lease. Display only: it never reaches the model, the log or a hook.
+ * - `git_root`: whether a directory a call would write in, or one of its ancestors, holds `.git`,
+ *   read only to propose the directory of a conversation-scoped write approval on a device with an
+ *   owner (device model simplification design, §6.2): the run `running`, `stat` of
+ *   `<ancestor>/.git` for `dir` and at most {@link GIT_ROOT_MAX_LEVELS} levels above it, on the
+ *   device's running instance only. Never reaches the model: only the proposal it decides does.
  */
 export type KernelReadInvocation =
   | {
@@ -25,12 +30,34 @@ export type KernelReadInvocation =
       purpose: "write_base";
       /** The one clean, absolute file path the read may reach. */
       path: string;
+    }
+  | {
+      claim: ExecutionClaim;
+      purpose: "git_root";
+      /** The clean, absolute directory whose nearest git root is looked up. */
+      dir: string;
     };
 
 /** What a kernel read reaches, without its claim. */
 export type KernelReadTarget =
   | Omit<Extract<KernelReadInvocation, { purpose: "project_root" }>, "claim">
-  | Omit<Extract<KernelReadInvocation, { purpose: "write_base" }>, "claim">;
+  | Omit<Extract<KernelReadInvocation, { purpose: "write_base" }>, "claim">
+  | Omit<Extract<KernelReadInvocation, { purpose: "git_root" }>, "claim">;
+
+/** How many directories a `git_root` read walks: the directory itself and its ancestors. */
+export const GIT_ROOT_MAX_LEVELS = 12;
+
+/**
+ * The directories a `git_root` read of `dir` looks at, nearest first: `dir` and its ancestors,
+ * at most {@link GIT_ROOT_MAX_LEVELS}, never `/`. Empty for a path that is not clean and absolute.
+ */
+export function gitRootCandidates(dir: string): string[] {
+  if (validateSandboxPathShape(dir).length > 0 || posix.normalize(dir) !== dir) return [];
+  const out: string[] = [];
+  for (let d = dir; d !== "/" && out.length < GIT_ROOT_MAX_LEVELS; d = posix.dirname(d))
+    out.push(d);
+  return out;
+}
 
 /** The directory of a project's skills, relative to its root (project root spec §4.7). */
 export const PROJECT_SKILLS_DIR = ".agents/skills";
@@ -68,7 +95,8 @@ export function kernelReadRoot(
  * The one path a kernel read of `read` may reach with `method` that covers `path`, the
  * operation's only read root; null when the read is outside it. `project_root`: {@link
  * kernelReadRoot}. `write_base`: `stat` or `readFile` of exactly its clean, absolute path, nothing
- * else (no `list`, no other path, no parent or child).
+ * else (no `list`, no other path, no parent or child). `git_root`: `stat` of `<d>/.git` for one of
+ * {@link gitRootCandidates}, nothing else.
  */
 export function kernelReadCovering(
   read: KernelReadTarget,
@@ -76,6 +104,10 @@ export function kernelReadCovering(
   path: string,
 ): string | null {
   if (read.purpose === "project_root") return kernelReadRoot(read.root, method, path);
+  if (read.purpose === "git_root") {
+    if (method !== "stat") return null;
+    return gitRootCandidates(read.dir).some((d) => path === `${d}/.git`) ? path : null;
+  }
   if (read.purpose !== "write_base") return null;
   if (method !== "stat" && method !== "readFile") return null;
   if (validateSandboxPathShape(read.path).length > 0 || posix.normalize(read.path) !== read.path)

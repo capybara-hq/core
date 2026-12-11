@@ -288,6 +288,12 @@ export interface CommandAskDetail {
    * model's justification. An approval grants full execution for exactly this call.
    */
   escalation?: PermissionEscalation;
+  /**
+   * A directory crossing on a device with an owner: an approval makes the directory writable for
+   * the conversation (24 h), not for this one call. The card reads 「允许智能体在本次会话中写入
+   * {path}？」 / "Allow writing in {path} for this conversation?" (the proposed directory).
+   */
+  lifetime?: "conversation";
   deviceId: string;
   deviceName: string;
   mode: "auto" | "sandbox";
@@ -1486,6 +1492,7 @@ export class ApprovalsService {
                     : {}),
                 }
               : {}),
+            ...(detail.lifetime !== undefined && { lifetime: detail.lifetime }),
             kind: detail.kind,
             // the profile the call was reviewed under: the card words the ask from it, never from
             // the kernel's English reason
@@ -2140,9 +2147,20 @@ export class ApprovalsService {
       this.decideIn(orgId, id, accountId, body, actorTokenId, undefined, undefined, command);
     const subject = await this.commandSubject(orgId, ask.conversationId, ask.command.deviceId);
     const permissionLocks = this.permissionLocks;
+    // approving a directory may write the conversation's directory and bump its root epoch
+    // (`grantDirectoriesLocked`): the root write lock, taken before the conversation rows
+    const scope = ask.command.permissionCandidate?.permissionScope;
+    const directory =
+      body.decision === "approve" &&
+      ask.command.permissionCandidate?.scopeKind === "directories-and-hosts" &&
+      (scope?.writeDirectories.length ?? 0) > 0;
     const decided = permissionLocks
       ? await withTransactionFencePrelude(
-          () => permissionLocks.acquire(subject, { kind: "admit" }),
+          () =>
+            permissionLocks.acquire(
+              subject,
+              directory ? { kind: "write", level: "root" } : { kind: "admit" },
+            ),
           decide,
         )
       : await decide();
@@ -2452,11 +2470,12 @@ export class ApprovalsService {
     this.hintApproval(before);
     if (approved && before.command?.permissionCandidate) {
       if (!this.permissionGrants) throw new Error("Permission grants are unavailable");
-      await this.permissionGrants.issueLocked(before.command.permissionCandidate, {
-        source: "human",
-        approvalId: id,
-        decidedBy: accountId,
-      });
+      // a device with an owner: an approved directory is the conversation's for 24 h (written,
+      // audited and its root epoch bumped here); anything else is a grant of this one call
+      const candidate = before.command.permissionCandidate;
+      const decision = { approvalId: id, decidedBy: accountId };
+      if (!(await this.permissionGrants.grantDirectoriesLocked(candidate, decision)))
+        await this.permissionGrants.issueLocked(candidate, { source: "human", ...decision });
     }
     // 授权绑定所批准的定义指纹与来源连接器（同 slug 重新安装的连接器 id 不同，不继承）
     const hash = before.specHash;

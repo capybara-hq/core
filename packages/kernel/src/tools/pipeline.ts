@@ -1539,7 +1539,10 @@ export class ToolPipeline {
     /** Starts a cloud device before its first managed call is reviewed (absent: never). */
     @Optional()
     @Inject(SandboxService)
-    private readonly sandboxes?: Pick<SandboxService, "ensureRunning" | "hostRefusal">,
+    private readonly sandboxes?: Pick<
+      SandboxService,
+      "ensureRunning" | "hostRefusal" | "nearestGitRoots"
+    >,
     /**
      * The profile of an ask addressed to the conversation's person (profiles govern every
      * approval, R1); absent with {@link toolReview} (hand-built pipelines): every ask asks.
@@ -3419,17 +3422,37 @@ export class ToolPipeline {
     else if (tool.key === "Bash" && facts.escalationRefusal && !escalated)
       note.refusal = facts.escalationRefusal;
     // candidate building runs for every profile: the profile only chooses who approves
-    const built = buildPermissionCandidate(
-      {
-        toolKey: tool.key,
-        specHash: tool.specHash,
-        rawInput: call.input,
-        validatedInput: input,
-      },
-      facts,
-      [device.home, device.deviceHome],
-      { backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()) },
-    );
+    const buildCandidate = (gitRoots?: ReadonlyMap<string, string>) =>
+      buildPermissionCandidate(
+        {
+          toolKey: tool.key,
+          specHash: tool.specHash,
+          rawInput: call.input,
+          validatedInput: input,
+        },
+        facts,
+        [device.home, device.deviceHome],
+        {
+          backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()),
+          ...(gitRoots !== undefined && { gitRoots }),
+        },
+      );
+    let built = buildCandidate();
+    // a device with an owner: a directory outside the write roots is proposed as its nearest git
+    // root, looked up on the device (device model simplification design, §6.2)
+    if (
+      facts.owner === true &&
+      built.kind === "proposal" &&
+      built.candidate.scopeKind === "directories-and-hosts" &&
+      built.candidate.permissionScope.writeDirectories.length > 0
+    ) {
+      const gitRoots = await this.gitRootsOf(
+        ctx,
+        device.deviceId,
+        built.candidate.permissionScope.writeDirectories,
+      );
+      if (gitRoots.size > 0) built = buildCandidate(gitRoots);
+    }
     if (built.kind === "unsupported") {
       // a Bash reach the restricted scope cannot grant: retrying outside the sandbox may (a
       // protected location's text names the escalation itself)
@@ -3447,6 +3470,15 @@ export class ToolPipeline {
       crossing: candidate ? crossingOfCandidate(candidate) : "sensitive",
       subAgent: ctx.parent !== undefined,
     });
+    // a device with an owner: the person's approval of a directory wrote the conversation's
+    // directory, which now covers the call, so no proposal is left; the approval settles it
+    if (
+      facts.owner === true &&
+      previous?.status === "approved" &&
+      !candidate &&
+      previous.command?.permissionCandidate?.scopeKind === "directories-and-hosts"
+    )
+      return this.settledCommandAsk(previous, tool.key);
     // a sensitive-command consent the person settled (no proposed reach): the call runs under
     // the base scope it was asked under; the approval adds nothing
     if (
@@ -3549,6 +3581,9 @@ export class ToolPipeline {
       input,
       mode: device.mode,
       workspace: facts.workingRoot,
+      // a device with an owner writes its rules' roots: a command writing in one (the home in
+      // free mode, an approved directory) is no outside write
+      ...(facts.owner === true && { writeRoots: facts.baseWriteDirectories }),
       home: device.home,
       deviceHome: device.deviceHome,
       attended: true,
@@ -3651,6 +3686,11 @@ export class ToolPipeline {
               permissionCandidate: candidate,
               permissionScope: candidate.permissionScope,
               candidateHash: candidate.candidateHash,
+              // a device with an owner: an approved directory is the conversation's
+              ...(facts.owner === true &&
+                crossingOfCandidate(candidate) === "directory" && {
+                  lifetime: "conversation" as const,
+                }),
               ...(candidate.targetPath
                 ? { targetPath: candidate.targetPath, path: candidate.targetPath }
                 : {}),
@@ -3689,6 +3729,42 @@ export class ToolPipeline {
       const admitted = r.state === "revoked" ? r.outcome_unknown : r.state !== "pending";
       return admitted && scope.filesystem?.kind === "device";
     });
+  }
+  /**
+   * The nearest git root of each of `dirs` on a device with an owner, read under the run's
+   * current claim (`SandboxService.nearestGitRoots`). A directory without one, or a lookup that
+   * cannot run (no claim, the device not running, a refused read), is left out: its proposal is
+   * the directory itself.
+   */
+  private async gitRootsOf(
+    ctx: ToolStepContext,
+    deviceId: string,
+    dirs: readonly string[],
+  ): Promise<Map<string, string>> {
+    const claim = currentExecutionClaim();
+    if (!this.sandboxes || !claim || claim.conversationId !== ctx.conversationId) return new Map();
+    try {
+      return await this.sandboxes.nearestGitRoots(
+        {
+          orgId: ctx.orgId,
+          deviceId,
+          holderConversationId: ctx.conversationId,
+          silent: true,
+          actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+        },
+        claim,
+        dirs,
+        ctx.signal,
+      );
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      this.deps.log.warn("git root not looked up; proposing the directory", {
+        conversationId: ctx.conversationId,
+        deviceId,
+        err,
+      });
+      return new Map();
+    }
   }
   @Transactional()
   private findPermissionGrant(candidate: PermissionCandidate) {
