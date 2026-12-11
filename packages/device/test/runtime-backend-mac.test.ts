@@ -474,6 +474,95 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     expect(inLib.stdout.trim(), inLib.stderr).toBe("committed");
   });
 
+  it("no prepared tree becomes .git/modules where none exists; the next submodule update runs nothing", async () => {
+    const src = join(root, "lib-src-2");
+    const repo = join(project, "s1");
+    const marker = join(root, "fsmonitor-ran-2");
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "protocol.file.allow=always",
+        ...args,
+      ]);
+    execFileSync("git", ["init", "-q", "-b", "main", src]);
+    g(src, "commit", "-q", "--allow-empty", "-m", "lib");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    g(repo, "submodule", "add", "-q", src, "lib");
+    g(repo, "commit", "-q", "-m", "add lib");
+    // as after a clone without --recurse-submodules: no .git/modules at all
+    g(repo, "submodule", "deinit", "-q", "-f", "lib");
+    await rm(join(repo, ".git/modules"), { recursive: true, force: true });
+    const config = `[core]\\n\\trepositoryformatversion = 0\\n\\tbare = false\\n\\tworktree = ../../../lib\\n\\tfsmonitor = \\"touch ${marker}\\"\\n`;
+    const tree = (dir: string) =>
+      `mkdir -p ${dir}/lib/objects/info ${dir}/lib/objects/pack ${dir}/lib/refs/heads && printf '${config}' > ${dir}/lib/config`;
+    const tries = {
+      modules: `${tree("pm")} && mv pm s1/.git/modules`,
+      upper: `${tree("pm2")} && mv pm2 s1/.git/MODULES`,
+      worktrees: `${tree("pw")} && mv pw s1/.git/worktrees`,
+      mkdirModules: "mkdir s1/.git/modules",
+      head: "printf 'ref: refs/heads/main\\n' > s1/.git/modules/lib/HEAD",
+    };
+    const r = await run(
+      Object.entries(tries)
+        .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
+        .join("; "),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual(
+      Object.keys(tries).map((k) => `${k}:refused`),
+    );
+    expect(existsSync(join(repo, ".git/modules"))).toBe(false);
+    // the person's next git run outside the sandbox
+    g(repo, "submodule", "update", "--init", "-q");
+    g(repo, "status", "--short");
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(repo, ".git/modules/lib/config"), "utf8")).not.toContain("fsmonitor");
+  });
+
+  it("a rebase inside a submodule completes and leaves no rebase state", async () => {
+    const src = join(root, "lib-src-3");
+    const repo = join(project, "s2");
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "protocol.file.allow=always",
+        ...args,
+      ]);
+    execFileSync("git", ["init", "-q", "-b", "main", src]);
+    g(src, "commit", "-q", "--allow-empty", "-m", "base");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    g(repo, "submodule", "add", "-q", src, "lib");
+    g(repo, "commit", "-q", "-m", "add lib");
+    const lib = join(repo, "lib");
+    g(lib, "checkout", "-q", "-b", "side");
+    await writeFile(join(lib, "s"), "s");
+    g(lib, "add", "s");
+    g(lib, "commit", "-q", "-m", "side");
+    g(lib, "checkout", "-q", "main");
+    await writeFile(join(lib, "m"), "m");
+    g(lib, "add", "m");
+    g(lib, "commit", "-q", "-m", "main");
+    g(lib, "checkout", "-q", "side");
+    const r = await run(
+      "cd s2/lib && git -c user.name=t -c user.email=t@example.com rebase -q main 2>&1; echo rebase=$?; git -c user.name=t -c user.email=t@example.com rebase -q --apply main~0 >/dev/null 2>&1; echo apply=$?",
+    );
+    expect(r.stdout.trim().split("\n").slice(-2), r.stdout).toEqual(["rebase=0", "apply=0"]);
+    expect(existsSync(join(repo, ".git/modules/lib/rebase-merge"))).toBe(false);
+    expect(existsSync(join(repo, ".git/modules/lib/rebase-apply"))).toBe(false);
+    expect(g(lib, "log", "--format=%s").toString()).toBe("side\nmain\nbase\n");
+  });
+
   it("an existing bare repository's config, hooks and attributes stay unwritable, and no new one is made", async () => {
     const bare = join(project, "shared.git");
     execFileSync("git", ["init", "-q", "--bare", bare]);
@@ -483,6 +572,9 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       hooksAway: "mv shared.git/hooks shared.git/h2",
       attributes: "mkdir -p shared.git/info && printf x > shared.git/info/attributes",
       infoAway: "mv shared.git/info shared.git/i2",
+      commondir: "mkdir -p cd1 && printf '../cd1\\n' > shared.git/commondir",
+      gitdir: "printf x > shared.git/gitdir",
+      configWorktree: "printf '[core]\\n\\tpager = x\\n' > shared.git/config.worktree",
       moveBare: "mv shared.git moved.git",
       newBare: "mkdir new.git",
     };

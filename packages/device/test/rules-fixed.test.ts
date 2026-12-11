@@ -94,7 +94,7 @@ describe("fixed machine rules", () => {
     );
     writeFileSync(join(h, "dots/a.inc"), "[include] path = ../dots/c.inc\n");
     writeFileSync(join(h, ".config/git/config"), "[include]\n\tpath = /abs/d.inc\n");
-    const targets = gitIncludeTargets(h);
+    const targets = gitIncludeTargets(h, {});
     expect(targets.sort()).toEqual(
       [join(h, "dots/a.inc"), join(h, "rel/b.inc"), join(h, "dots/c.inc"), "/abs/d.inc"].sort(),
     );
@@ -107,7 +107,26 @@ describe("fixed machine rules", () => {
     for (const t of targets) expect(f.protectedWrite).toContain(t);
     expect(f.protectedWrite).toContain(join(h, ".config/starship.toml"));
     // no configuration at all: nothing to add
-    expect(gitIncludeTargets(join(scratch, "nobody"))).toEqual([]);
+    expect(gitIncludeTargets(join(scratch, "nobody"), {})).toEqual([]);
+    // the files the environment names are global configuration too, and followed
+    mkdirSync(join(scratch, "xdg/git"), { recursive: true });
+    writeFileSync(join(scratch, "xdg/git/config"), "[include]\n\tpath = x.inc\n");
+    writeFileSync(join(scratch, "global"), "");
+    expect(
+      gitIncludeTargets(join(scratch, "nobody"), {
+        XDG_CONFIG_HOME: join(scratch, "xdg"),
+        GIT_CONFIG_GLOBAL: join(scratch, "global"),
+        // a relative value names nothing
+        HOME: "relative",
+      }).sort(),
+    ).toEqual(
+      [
+        join(scratch, "global"),
+        join(scratch, "xdg/git/config"),
+        join(scratch, "xdg/git/x.inc"),
+      ].sort(),
+    );
+    expect(gitIncludeTargets(join(scratch, "nobody"), { XDG_CONFIG_HOME: "rel" })).toEqual([]);
   });
 
   it("other connections' directories are denied", () => {
