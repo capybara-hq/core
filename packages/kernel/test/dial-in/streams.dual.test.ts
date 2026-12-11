@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createDualReplicaHarness,
@@ -35,7 +35,8 @@ import { enableExtensions, PW, waitFor } from "../helpers/runs.js";
  * the machine's socket opens a stream (frames never go through Redis); every other replica finds
  * the holder's internal address under `capk:device-holder-addr:<deviceId>`. Replica A (index 0)
  * runs only the gateway role; replica B (index 1) runs api, worker and gateway. Neither sets
- * `gateway.internalUrl`, so the address is the default `http://<hostname>:<port>`.
+ * `gateway.internalUrl`, so the address is the default: `http://127.0.0.1:<port>`, the harness's
+ * loopback `http.host`.
  */
 
 const PLUGIN = "fake-dial-in";
@@ -134,7 +135,7 @@ async function signIn() {
 }
 
 const wsUrl = (replica: 0 | 1) => `ws://127.0.0.1:${h.replicas[replica].port}/device/connect`;
-const addressOf = (replica: 0 | 1) => `http://${hostname()}:${h.replicas[replica].port}`;
+const addressOf = (replica: 0 | 1) => `http://127.0.0.1:${h.replicas[replica].port}`;
 
 /** `ctx.dialIn.openStream` made by the fixture on `replica`, echoing one message. */
 async function streamOn(replica: 0 | 1, deviceId: string) {

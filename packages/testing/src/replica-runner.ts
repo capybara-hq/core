@@ -66,7 +66,8 @@ async function startKernel(c: RunnerConfig): Promise<void> {
     db: { url: c.dbUrl, poolMax: 3, connectTimeoutMs: 30_000 },
     redis: { url: c.redisUrl },
     masterKey: c.masterKey,
-    http: { port: 0, replicaId: c.replicaId },
+    // loopback only: the harness reaches its replicas on 127.0.0.1 (config overrides `http.host`)
+    http: { port: 0, host: "127.0.0.1", replicaId: c.replicaId },
     roles: c.roles,
     extensions: c.extensions,
     extensionConfig: c.extensionConfig,

@@ -111,9 +111,10 @@ export function runConfig(
     db?: Partial<KernelConfig["db"]>;
     runtime?: Partial<KernelConfig["runtime"]>;
     marketplaces?: Record<string, unknown> & { official?: Record<string, unknown> };
+    http?: Partial<KernelConfig["http"]>;
   } = {},
 ): KernelConfig {
-  const { db, runtime, marketplaces, ...rest } = overrides;
+  const { db, runtime, marketplaces, http, ...rest } = overrides;
   return KernelConfigSchema.parse({
     db: {
       url: urls.pg,
@@ -125,7 +126,8 @@ export function runConfig(
     },
     redis: { url: urls.redis },
     masterKey: Buffer.alloc(32, 7).toString("base64"),
-    http: { port: 0 },
+    // loopback only, as the testing package's kernels; other `http` fields are merged in
+    http: { port: 0, host: "127.0.0.1", ...http },
     extensions: [MODEL_FAKE, MODEL_LOOPER],
     extensionPermissions: { autoApprove: true },
     runtime: { jobLockMs: 2000, stalledIntervalMs: 1000, ...runtime },

@@ -64,7 +64,8 @@ export async function waitFor<T>(
 }
 
 /**
- * A kernel config for tests: the given PG / Redis, a fixed master key, an ephemeral HTTP port,
+ * A kernel config for tests: the given PG / Redis, a fixed master key, an ephemeral HTTP port on
+ * loopback (`http.host` 127.0.0.1; `http` is merged, so a test can widen the host),
  * auto-approved extension permissions, `net.allowInsecureLoopback` (fake servers on loopback),
  * short run-lock timings and the official marketplace off
  * (it is on by default and its address is on the internet). `overrides` are top-level config keys
@@ -77,15 +78,18 @@ export function testKernelConfig(
     extensions: string[];
     runtime?: Record<string, unknown>;
     marketplaces?: Record<string, unknown> & { official?: Record<string, unknown> };
+    http?: Record<string, unknown>;
   },
 ): KernelConfig {
-  const { runtime, marketplaces, ...rest } = overrides;
+  const { runtime, marketplaces, http, ...rest } = overrides;
   return KernelConfigSchema.parse({
     // a database prepared for split roles needs the matching db.mode
     db: { url: urls.pg, poolMax: 5, ...testDbModeConfig(urls.pg) },
     redis: { url: urls.redis },
     masterKey: TEST_MASTER_KEY,
-    http: { port: 0 },
+    // loopback only: a test kernel is reached from this machine; `http.host` widens it for a test
+    // that reaches the kernel from elsewhere (a container), other `http` fields are merged in
+    http: { port: 0, host: "127.0.0.1", ...http },
     extensionPermissions: { autoApprove: true },
     runtime: { jobLockMs: 2000, stalledIntervalMs: 1000, ...runtime },
     marketplaces: {
