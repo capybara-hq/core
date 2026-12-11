@@ -24,13 +24,26 @@ const unused = <T>(): T =>
     },
   ) as T;
 
+const ROUTE_CEILINGS = {
+  publicPerMinute: 300,
+  accountPerMinute: 600,
+  publicConcurrent: 4,
+  accountConcurrent: 16,
+  publicStreamSeconds: 900,
+  accountStreamSeconds: 3600,
+  messageBytes: 65536,
+  messagesPerSecond: 50,
+};
+
 const access = (config: EffectiveConfig) =>
   new PluginRouteAccess(
     unused<KernelDb>(),
     unused<AccountsService>(),
     unused<ApiTokenService>(),
     { get: async () => config },
+    // the storage fails, so the route limit lets the request through (a non-isolated route)
     unused<ThrottlerStorage>(),
+    { get: () => ({ extensionHost: { routes: ROUTE_CEILINGS } }) } as never,
   );
 
 const route: Route = {

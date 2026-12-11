@@ -121,7 +121,7 @@ class FakeWs extends EventEmitter implements WsSocket {
   readyState = 1;
   bufferedAmount = 0;
   sent: { data: string | Buffer; binary: boolean }[] = [];
-  closed: { code?: number; reason?: string } | undefined;
+  closed: { code: number | undefined; reason: string | undefined } | undefined;
   pings = 0;
   terminated = false;
   send(data: string | Buffer, opts: { binary: boolean }) {

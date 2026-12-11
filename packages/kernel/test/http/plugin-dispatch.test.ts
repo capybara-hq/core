@@ -1031,7 +1031,7 @@ describe("streamed responses: slots and deadlines (plan task 3.2b)", () => {
     await (open.body as ReadableStream<Uint8Array>).getReader().read();
     const second = await fetch(`http://127.0.0.1:${port}/plugins/p/s`);
     expect(second.status).toBe(429);
-    expect((await second.json()).error.code).toBe("rate_limited");
+    expect(((await second.json()) as { error: { code: string } }).error.code).toBe("rate_limited");
     ac.abort();
     await first.aborted;
     // the slot is free again once the first stream closed
