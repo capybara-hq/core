@@ -3,8 +3,9 @@ import { performance } from "node:perf_hooks";
 /**
  * The replica's event-loop utilization in fixed windows, for one isolated extension's kernel
  * admission (plan 2.2h, 2.2i). It is sampled when admission runs, never by a timer: each call to
- * {@link LoopSaturation.advance} past a window's end closes that window and tells every listener
- * its utilization, so the callback scheduler and the adaptive principal cap adjust together.
+ * {@link LoopSaturation.advance} past a window's end closes that window and tells its listeners
+ * the utilization. The callback scheduler and the adaptive principal cap use the same
+ * measurement through separate instances, each with its own target.
  */
 
 export const LOOP_WINDOW_MS = 250;

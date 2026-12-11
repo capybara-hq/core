@@ -547,27 +547,30 @@ it("caps the dominant principal's calls while the replica is saturated and lets 
   handleInvocation = async (_method, payload) => {
     const [name] = (payload as Request).args as [string];
     started.push(name);
-    if (name.startsWith("heavy")) await release.promise;
+    if (name.startsWith("heavy") || name === "member-held") await release.promise;
     return name;
   };
   const as = (accountId: string): Invocation => ({ ...org("a"), admission: { accountId } });
+  // A member keeps one call in flight: the heavy principal is not alone on the extension.
+  const held = lanes.invoke("run", ["member-held"], as("member"));
   const heavy = ["heavy-1", "heavy-2", "heavy-3"].map((name) =>
     lanes.invoke("run", [name], as("heavy")),
   );
-  await vi.waitFor(() => expect(started).toHaveLength(3));
-  // A window closes above the target: the heavy principal holds every reserved call, so its
-  // cap falls from 8 to 6 while it dominates.
+  await vi.waitFor(() => expect(started).toHaveLength(4));
+  // A window closes above the target: the heavy principal holds 3 of the 4 reserved calls, so
+  // its cap falls from 8 to 6 while it dominates.
   now += 250;
   heavy.push(
     ...["heavy-4", "heavy-5", "heavy-6", "heavy-7"].map((name) =>
       lanes.invoke("run", [name], as("heavy")),
     ),
   );
-  await vi.waitFor(() => expect(started).toHaveLength(6));
+  await vi.waitFor(() => expect(started).toHaveLength(7));
   await expect(lanes.invoke("run", ["member"], as("member"))).resolves.toBe("member");
   expect(started).not.toContain("heavy-7");
   release.resolve();
   await expect(Promise.all(heavy)).resolves.toHaveLength(7);
+  await expect(held).resolves.toBe("member-held");
   expect(started).toContain("heavy-7");
 });
 

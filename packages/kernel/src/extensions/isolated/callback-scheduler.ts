@@ -42,7 +42,7 @@ export interface CallbackSchedulerOptions {
   now?: () => number;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
-  /** Shared with the adaptive principal cap; built from `target`, `utilization` and `now` if absent. */
+  /** The utilization windows to follow; built from `target`, `utilization` and `now` if absent. */
   saturation?: LoopSaturation;
 }
 

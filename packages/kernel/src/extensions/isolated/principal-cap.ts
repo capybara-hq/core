@@ -5,7 +5,8 @@ import type { LoopSaturation } from "./loop-saturation.js";
  *
  * Most of the kernel's work per isolated call is call-level: preflight, admission, dispatch and
  * response frames. So while the replica's event loop stays above its target, the principal that
- * holds most of the extension's reserved unary calls gets a lower in-flight cap, adjusted per
+ * holds most of the extension's reserved unary calls, while other principals use it too, gets a
+ * lower in-flight cap, adjusted per
  * window (AIMD). Every other principal keeps `maxUnaryPerPrincipal`, and calls over a cap wait
  * in the fair queue as at the fixed cap: nothing is refused.
  *
@@ -47,7 +48,10 @@ export class AdaptivePrincipalCap {
     this.saturation.advance();
     if (this.factor >= 1) return base;
     const window = this.saturation.window;
-    if (reserved >= CAP_FLOOR && reserved * 2 >= totalReserved) {
+    // Dominant: at least half of the extension's reserved calls, and others are using it too. A
+    // principal alone on the extension has no one here to protect; saturation from elsewhere is
+    // left to each extension's own dominant principal.
+    if (reserved >= CAP_FLOOR && totalReserved > reserved && reserved * 2 >= totalReserved) {
       this.dominantUntil.set(principal, window + 1);
     }
     const until = this.dominantUntil.get(principal);

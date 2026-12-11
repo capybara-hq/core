@@ -334,14 +334,8 @@ export class IsolatedExtensionQuota {
       (limit) => new IsolatedRejection("preflight_limit", undefined, limit),
       callbackTiming,
     );
-    const saturation = new LoopSaturation({
-      target: () => this.limits().callbackLoopTargetPercent / 100,
-      ...(callbackTiming?.utilization && { utilization: callbackTiming.utilization }),
-      ...(callbackTiming?.now && { now: callbackTiming.now }),
-    });
     this.callbacks = new CallbackScheduler({
       ...callbackTiming,
-      saturation,
       hardLimit: SERVING_CALLBACKS_PER_EXTENSION,
       target: () => this.limits().callbackLoopTargetPercent / 100,
     });

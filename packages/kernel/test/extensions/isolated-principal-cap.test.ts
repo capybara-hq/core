@@ -86,6 +86,18 @@ describe("saturation-adaptive principal cap", () => {
     expect(cap.active).toBe(false);
   });
 
+  it("leaves a principal alone on the extension at the base cap while saturated", () => {
+    const { cap, load, nextWindow } = harness();
+    load(0.9);
+    for (let window = 0; window < 3; window++) {
+      nextWindow();
+      // It holds every reserved call: there is no other principal here to protect.
+      expect(cap.limit("solo", 8, 6, 6)).toBe(8);
+    }
+    // Once another principal uses the extension, the same principal is dominant.
+    expect(cap.limit("solo", 8, 6, 7)).toBeLessThan(8);
+  });
+
   it("does not count a principal with one call as dominant", () => {
     const { cap, load, nextWindow } = harness();
     load(0.9);
