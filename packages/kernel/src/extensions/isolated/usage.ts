@@ -8,7 +8,10 @@ import { asPlatform } from "../../infra/database/org-scope.js";
  * Isolated extension usage counters (isolation capacity spec 2026-12-04, §7 "Usage counters";
  * plan task 1.2c): invocations, busy lane time, stream frames, broker callbacks by family and
  * `ctx.net` bytes out and in per (org, plugin), in hourly buckets of `capybara.extension_usage`.
- * Work with no org (deployment mode) is not metered here; the metrics cover it.
+ * Since plan task 3.1c the `net_bytes_*` counters also count in-process extensions' `ctx.net`
+ * egress made for an org (fetch bodies and upgraded connections, `ctx/net.ts`). Work with no org
+ * (deployment mode, an in-process extension's own requests) is not metered here; the metrics
+ * cover it (`capybara.extension.net.bytes` for in-process egress).
  *
  * A replica-local timer flushes this replica's own in-process increments, as AGENTS.md
  * "Multi-replica discipline" allows when the flush is:

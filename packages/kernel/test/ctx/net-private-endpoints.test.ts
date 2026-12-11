@@ -677,6 +677,8 @@ describe("net.privateEndpoints config", () => {
       pathPrefix: "/",
       plugins: ["object-store-s3"],
       allowLoopback: false,
+      // an existing alias stays a fetch-only alias
+      operations: ["fetch"],
     });
   });
 

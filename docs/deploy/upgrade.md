@@ -247,6 +247,34 @@ net:
 - The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep
   its origin equal to `CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT` if you change it.
 
+**WebSockets and upgrades through an alias.** From the release that adds `ctx.net.websocket` and
+`ctx.net.upgrade`, an alias also says which operations it admits with `operations`: `fetch` (plain
+requests, the default, so existing aliases are unchanged), `websocket`, and `upgrade` (an HTTP/1.1
+`Upgrade`, with the allowed tokens in `upgradeTokens`, e.g. `[tcp]`). A plugin that moves a long
+connection onto `ctx.net` (Slack Socket Mode, Lark's long connection) needs no alias for a public
+`wss:` endpoint; an internal one needs an alias with `websocket` before that plugin version is
+installed. `limits` tightens the per-connection ceilings for the alias (`maxConnections` through
+the alias per replica, `maxBytesIn`, `maxBytesOut`, `maxDurationSeconds`, `idleSeconds`):
+
+```yaml
+net:
+  privateEndpoints:
+    events:
+      origin: https://events.corp.internal
+      plugins: [slack]
+      operations: [websocket]
+      limits: { maxConnections: 4, idleSeconds: 120 }
+```
+
+The deployment-wide caps live in `net.upgrades` (handshake timeout 10 s, idle 5 minutes with a
+kernel ping every 30 s, 1 MiB messages, 16 concurrent per extension instance and organization,
+32 per extension and 64 per organization on each replica, 64 MiB per minute per extension). They
+apply to upgraded connections only, never to plain `ctx.net.fetch`. A super admin may lower one
+extension's share for one organization with its capacity override `maxUpgrades` (never above
+`net.upgrades.perOrg`). A refused connection says `egress.upgrade_limit`. Isolated extensions
+cannot open upgraded connections yet (`egress.upgrade_isolated_unsupported`); run such a plugin in
+process.
+
 `capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
 before they install anything. If its platform endpoint is private and has no alias, they log a
 warning while the pinned version still uses the global fetch. Once the pin moves to the `ctx.net`

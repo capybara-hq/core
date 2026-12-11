@@ -1,4 +1,5 @@
-import { isIP, type Socket } from "node:net";
+import { isIP, connect as netConnect, type Socket } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { Agent, buildConnector } from "undici";
 import { NetDeniedError, normalizeHost } from "./public-address.js";
 
@@ -138,15 +139,96 @@ function readConnectResponse(socket: Socket): Promise<number> {
  * then speaks TLS to the target over it (SNI and certificate checks for the target's hostname).
  * The target is never resolved locally. One agent per download, like `pinnedAgent`.
  */
+/** The proxy URL's credentials as a Basic `Proxy-Authorization` value, or undefined. */
+function proxyAuthorization(proxy: URL): string | undefined {
+  return proxy.username !== "" || proxy.password !== ""
+    ? `Basic ${Buffer.from(
+        `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
+      ).toString("base64")}`
+    : undefined;
+}
+
+/** The proxy's answer to `CONNECT` as the refusal it means, for a status outside 2xx. */
+function connectRefusal(status: number, target: string, label: string, authority: string) {
+  return new NetDeniedError(
+    status === 405 || status === 501 ? "egress.proxy_unsupported" : "net.proxy_refused",
+    target,
+    `The egress proxy ${label} refused the connection to ${authority} (HTTP ${status}).`,
+  );
+}
+
+/**
+ * A raw `CONNECT` tunnel to `host:port` through `proxyUrl` (the upgrade connector's, `upgrade.ts`;
+ * `proxyAgent` is fetch's): resolves with the proxy socket once the proxy answered 2xx, the
+ * target never resolved locally. One deadline covers connecting to the proxy and its whole answer
+ * (`timeoutMs`); `signal` destroys the socket. A non-2xx answer rejects with the same
+ * {@link NetDeniedError} as fetch's tunnel; messages name the proxy by host and port only.
+ */
+export function connectTunnel(
+  proxyUrl: string,
+  host: string,
+  port: number,
+  opts: { signal: AbortSignal; timeoutMs: number; proxyCa?: string | string[] },
+): Promise<Socket> {
+  const proxy = new URL(proxyUrl);
+  const label = proxyLabel(proxy);
+  const auth = proxyAuthorization(proxy);
+  const target = normalizeHost(host);
+  const authority = `${isIP(target) === 6 ? `[${target}]` : target}:${port}`;
+  const proxyPort = Number(proxy.port || (proxy.protocol === "https:" ? "443" : "80"));
+  return new Promise<Socket>((resolve, reject) => {
+    const socket: Socket =
+      proxy.protocol === "https:"
+        ? tlsConnect({
+            host: normalizeHost(proxy.hostname),
+            port: proxyPort,
+            servername: isIP(normalizeHost(proxy.hostname)) === 0 ? proxy.hostname : undefined,
+            ...(opts.proxyCa !== undefined && { ca: opts.proxyCa }),
+          })
+        : netConnect({ host: normalizeHost(proxy.hostname), port: proxyPort });
+    let settled = false;
+    const finish = (error: Error | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal.removeEventListener("abort", onAbort);
+      socket.off("error", onError);
+      if (error) {
+        socket.destroy();
+        reject(error);
+      } else resolve(socket);
+    };
+    const onAbort = () => finish(opts.signal.reason ?? new Error("aborted"));
+    const onError = (e: Error) => finish(new Error(`egress proxy ${label}: ${e.message}`));
+    const timer = setTimeout(
+      () => finish(new Error(`egress proxy ${label}: the proxy did not answer CONNECT in time`)),
+      opts.timeoutMs,
+    );
+    socket.on("error", onError);
+    if (opts.signal.aborted) {
+      onAbort();
+      return;
+    }
+    opts.signal.addEventListener("abort", onAbort, { once: true });
+    socket.once(proxy.protocol === "https:" ? "secureConnect" : "connect", () => {
+      const lines = [`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`];
+      if (auth !== undefined) lines.push(`Proxy-Authorization: ${auth}`);
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+      readConnectResponse(socket).then(
+        (status) =>
+          finish(
+            status < 200 || status > 299 ? connectRefusal(status, target, label, authority) : null,
+          ),
+        (e: Error) => finish(new Error(`egress proxy ${label}: ${e.message}`)),
+      );
+    });
+  });
+}
+
 export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
   const proxy = new URL(proxyUrl);
   const label = proxyLabel(proxy);
-  const auth =
-    proxy.username !== "" || proxy.password !== ""
-      ? `Basic ${Buffer.from(
-          `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
-        ).toString("base64")}`
-      : undefined;
+  const auth = proxyAuthorization(proxy);
   const tunnelTimeoutMs = tls.tunnelTimeoutMs ?? TUNNEL_TIMEOUT_MS;
   const proxyConnect = buildConnector({
     timeout: tunnelTimeoutMs,
@@ -205,15 +287,7 @@ export function proxyAgent(proxyUrl: string, tls: ProxyTls = {}): Agent {
             clearTimeout(timer);
             if (status < 200 || status > 299) {
               s.destroy();
-              fail(
-                new NetDeniedError(
-                  status === 405 || status === 501
-                    ? "egress.proxy_unsupported"
-                    : "net.proxy_refused",
-                  target,
-                  `The egress proxy ${label} refused the connection to ${authority} (HTTP ${status}).`,
-                ),
-              );
+              fail(connectRefusal(status, target, label, authority));
               return;
             }
             pending = targetConnect(

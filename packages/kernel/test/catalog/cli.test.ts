@@ -256,7 +256,13 @@ describe("loadCliObjectStore", () => {
         const cli = await cliOf([file], [name], false, [], refusedKeys);
         const read = vi.spyOn(cli.revisionApprovals, "decideRevision");
         cli.config.net.privateEndpoints = {
-          "object-store": { origin, pathPrefix: "/", plugins: [name], allowLoopback: true },
+          "object-store": {
+            origin,
+            pathPrefix: "/",
+            plugins: [name],
+            allowLoopback: true,
+            operations: ["fetch"],
+          },
         };
         const { store } = await loadCliObjectStore(cli, log, syncDir);
         expect(store).toBeDefined();
@@ -306,7 +312,13 @@ describe("loadCliObjectStore", () => {
       const storeFor = async (fixture: Installed, refusedKeys: string[] = []) => {
         const cli = await cliOf([], [name], false, [fixture], refusedKeys);
         cli.config.net.privateEndpoints = {
-          "object-store": { origin, pathPrefix: "/", plugins: [name], allowLoopback: true },
+          "object-store": {
+            origin,
+            pathPrefix: "/",
+            plugins: [name],
+            allowLoopback: true,
+            operations: ["fetch"],
+          },
         };
         const result = await loadCliObjectStore(cli, log, syncDir);
         expect(result.store).toBeDefined();
@@ -351,7 +363,13 @@ describe("loadCliObjectStore", () => {
       const cliFor = async (fixture: Installed) => {
         const cli = await cliOf([], [name], false, [fixture]);
         cli.config.net.privateEndpoints = {
-          "object-store": { origin, pathPrefix: "/", plugins: [name], allowLoopback: true },
+          "object-store": {
+            origin,
+            pathPrefix: "/",
+            plugins: [name],
+            allowLoopback: true,
+            operations: ["fetch"],
+          },
         };
         return cli;
       };

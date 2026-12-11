@@ -22,6 +22,21 @@ function instruments(meter: Meter) {
       description: "HTTP throttler decisions by policy",
       unit: "{decision}",
     }),
+    upgradesOpen: meter.createUpDownCounter("capybara.extension.net.upgrades_open", {
+      description:
+        "Open upgraded connections of in-process extensions (ctx.net) by plugin and kind",
+      unit: "{connection}",
+    }),
+    upgradeCloses: meter.createCounter("capybara.extension.net.upgrade_closes", {
+      description:
+        "Closed upgraded connections of in-process extensions by plugin, kind and reason",
+      unit: "{connection}",
+    }),
+    netBytes: meter.createCounter("capybara.extension.net.bytes", {
+      description:
+        "Bytes in-process extensions moved through ctx.net (fetch bodies and upgraded connections) by plugin and direction",
+      unit: "By",
+    }),
   };
 }
 
@@ -79,4 +94,42 @@ export function recordThrottle(
   outcome: "allowed" | "limited" | "unavailable",
 ): void {
   counters().throttles.add(1, { policy, outcome });
+}
+
+/** The kind of an upgraded `ctx.net` connection. */
+export type UpgradeKind = "websocket" | "upgrade";
+/**
+ * Why an upgraded connection closed: by the extension (`caller`), the server (`peer`), a
+ * revocation, the instance's retirement or the kernel's shutdown (`retired`), the idle timeout,
+ * a message too large (`too_big`), a byte or duration ceiling (`limit`), or an error.
+ */
+export type UpgradeCloseReason =
+  | "caller"
+  | "peer"
+  | "revoked"
+  | "retired"
+  | "idle"
+  | "too_big"
+  | "limit"
+  | "error";
+
+export function recordUpgradeOpened(plugin: string, kind: UpgradeKind): void {
+  counters().upgradesOpen.add(1, { plugin, kind });
+}
+
+export function recordUpgradeClosed(
+  plugin: string,
+  kind: UpgradeKind,
+  reason: UpgradeCloseReason,
+): void {
+  counters().upgradesOpen.add(-1, { plugin, kind });
+  counters().upgradeCloses.add(1, { plugin, kind, reason });
+}
+
+export function recordExtensionNetBytes(
+  plugin: string,
+  direction: "in" | "out",
+  bytes: number,
+): void {
+  if (bytes > 0) counters().netBytes.add(bytes, { plugin, direction });
 }

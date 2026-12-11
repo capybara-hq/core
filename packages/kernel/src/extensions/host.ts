@@ -107,6 +107,7 @@ import type { KernelLogger } from "../log.js";
 import { ModelEmbeddings } from "../models/embeddings.js";
 import { ModelImages } from "../models/images.js";
 import { testResolutionOf } from "../net/safe-fetch.js";
+import { UpgradeLimiter } from "../net/upgrade-limits.js";
 import { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
@@ -1367,7 +1368,21 @@ export class ExtensionHost {
       // ctx.models.embed and generateImage fire model.request through the same registry
       hooks: this.hooks,
       shares,
-      net: { config, allowances, ...(seams !== undefined && { seams }) },
+      net: {
+        config,
+        allowances,
+        ...(seams !== undefined && { seams }),
+        // one replica-wide set of upgrade caps for every instance this host loads
+        upgrades: new UpgradeLimiter(),
+        upgradeOverride: async (plugin, orgId) => {
+          if (!this.capacityOverrides) return undefined;
+          return (await this.capacityOverrides.readFor(plugin, orgId)).org?.maxUpgrades;
+        },
+        usage: (orgId, plugin, direction, bytes) => {
+          this.usageFlusher.start();
+          this.usageCounters.add(orgId, plugin, `net_bytes_${direction}`, bytes);
+        },
+      },
       dialIn,
       devices,
       deviceAccess: () => {

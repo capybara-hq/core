@@ -14,8 +14,10 @@ import { LOG_FORMATS, LOG_LEVELS } from "../log.js";
 import {
   PRIVATE_ENDPOINT_ALIAS_RE,
   PRIVATE_ENDPOINT_METHODS,
+  PRIVATE_ENDPOINT_OPERATIONS,
   privateEndpointOriginProblem,
   privateEndpointPathPrefixProblem,
+  UPGRADE_TOKEN_RE,
 } from "../net/private-endpoints.js";
 import { noProxyEntryProblem, proxyUrlProblem } from "../net/proxy.js";
 import {
@@ -1081,10 +1083,60 @@ export const KernelConfigSchema = z.strictObject({
             methods: z.array(z.enum(PRIVATE_ENDPOINT_METHODS)).min(1).optional(),
             plugins: z.array(z.string().regex(EXTENSION_NAME_RE)).min(1).max(100),
             allowLoopback: z.boolean().default(false),
+            operations: z
+              .array(z.enum(PRIVATE_ENDPOINT_OPERATIONS))
+              .min(1)
+              .refine((ops) => new Set(ops).size === ops.length, "must not repeat an operation")
+              .default(["fetch"]),
+            upgradeTokens: z
+              .array(
+                z
+                  .string()
+                  .regex(UPGRADE_TOKEN_RE, "must be an HTTP token such as tcp")
+                  .refine(
+                    (token) => token.toLowerCase() !== "websocket",
+                    "websocket is the websocket operation, not an upgrade token",
+                  ),
+              )
+              .min(1)
+              .max(16)
+              .optional(),
+            limits: z
+              .strictObject({
+                maxConnections: z.number().int().min(1).max(4096).optional(),
+                maxBytesIn: z.number().int().min(1).optional(),
+                maxBytesOut: z.number().int().min(1).optional(),
+                maxDurationSeconds: z.number().positive().max(604_800).optional(),
+                idleSeconds: z.number().positive().max(86_400).optional(),
+              })
+              .optional(),
           }),
         )
         .superRefine((endpoints, ctx) => {
           for (const [alias, e] of Object.entries(endpoints)) {
+            const upgrades = e.operations.includes("upgrade");
+            if (upgrades && e.upgradeTokens === undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: [alias, "upgradeTokens"],
+                message: "an alias whose operations include upgrade lists its upgradeTokens",
+              });
+            }
+            if (!upgrades && e.upgradeTokens !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: [alias, "upgradeTokens"],
+                message: "upgradeTokens need upgrade among the alias's operations",
+              });
+            }
+            if (e.limits !== undefined && !upgrades && !e.operations.includes("websocket")) {
+              ctx.addIssue({
+                code: "custom",
+                path: [alias, "limits"],
+                message:
+                  "limits apply to upgraded connections: add websocket or upgrade to the alias's operations",
+              });
+            }
             if (privateEndpointOriginProblem(e.origin) !== undefined) continue;
             const host = normalizeHost(new URL(e.origin).hostname);
             const loopback = isLoopbackHost(host) || (isIP(host) !== 0 && isLoopbackAddress(host));
@@ -1104,7 +1156,105 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              'Named private destinations that extensions\' ctx.net.fetch requests made outside an organization may reach, e.g. {"llm-gateway":{"origin":"https://llm.corp.internal:8443","pathPrefix":"/v1","methods":["GET","POST"],"plugins":["anthropic","openai"]}} for a model provider pointed at an internal gateway. A request is admitted when it comes from a listed plugin (its extension name), carries no organization, and goes to exactly the origin (scheme, host and port; http allowed when the origin says http) under pathPrefix (default /; under a narrower prefix, encoded slashes or percent signs, ; parameters and encoded dot segments are refused) with one of methods (unset: any; when set, method-override headers and a _method query parameter are refused). Its host is still resolved and checked and the connection pinned to the checked addresses; link-local and cloud metadata addresses stay refused, loopback unless allowLoopback, and no alias may use the port of the extension isolation Engine API (extensionHost.isolation.engineUrl) on any host. Alias requests never use net.httpsProxy, so no net.noProxy entry is needed. Redirects are not followed. An organization\'s own URLs use its allowed internal endpoints, never an alias. Loopback, link-local, metadata and the Engine are judged on the resolved addresses at request time',
+              'Named private destinations that extensions\' ctx.net.fetch requests made outside an organization may reach, e.g. {"llm-gateway":{"origin":"https://llm.corp.internal:8443","pathPrefix":"/v1","methods":["GET","POST"],"plugins":["anthropic","openai"]}} for a model provider pointed at an internal gateway. A request is admitted when it comes from a listed plugin (its extension name), carries no organization, and goes to exactly the origin (scheme, host and port; http allowed when the origin says http) under pathPrefix (default /; under a narrower prefix, encoded slashes or percent signs, ; parameters and encoded dot segments are refused) with one of methods (unset: any; when set, method-override headers and a _method query parameter are refused). Its host is still resolved and checked and the connection pinned to the checked addresses; link-local and cloud metadata addresses stay refused, loopback unless allowLoopback, and no alias may use the port of the extension isolation Engine API (extensionHost.isolation.engineUrl) on any host. Alias requests never use net.httpsProxy, so no net.noProxy entry is needed. Redirects are not followed. An organization\'s own URLs use its allowed internal endpoints, never an alias. Loopback, link-local, metadata and the Engine are judged on the resolved addresses at request time. operations (default ["fetch"]) says what the alias admits: fetch (plain requests), websocket (ctx.net.websocket) and upgrade (ctx.net.upgrade, with the Upgrade tokens listed in upgradeTokens, e.g. ["tcp"]); limits sets the alias\'s ceilings on each upgraded connection (maxConnections through the alias per replica, maxBytesIn, maxBytesOut, maxDurationSeconds, idleSeconds), which only tighten net.upgrades',
+          }),
+        ),
+      upgrades: z
+        .strictObject({
+          handshakeTimeoutMs: z
+            .number()
+            .int()
+            .min(100)
+            .max(120_000)
+            .default(10_000)
+            .meta(
+              meta({
+                description:
+                  "How long an extension's ctx.net.websocket / ctx.net.upgrade may take to connect and complete its handshake (each redirect hop has its own)",
+              }),
+            ),
+          idleSeconds: z
+            .number()
+            .positive()
+            .max(86_400)
+            .default(300)
+            .meta(
+              meta({
+                description:
+                  "An upgraded connection with no traffic in either direction for this long is closed (1001). The kernel pings WebSockets every pingSeconds, so a live quiet WebSocket answers and stays open; a private endpoint alias's limits.idleSeconds may only shorten it",
+              }),
+            ),
+          pingSeconds: z
+            .number()
+            .positive()
+            .max(3_600)
+            .default(30)
+            .meta(meta({ description: "How often the kernel pings an open WebSocket" })),
+          maxMessageBytes: z
+            .number()
+            .int()
+            .min(1_024)
+            .max(64 * 1024 * 1024)
+            .default(1024 * 1024)
+            .meta(
+              meta({
+                description:
+                  "The largest WebSocket message an extension may send or receive; a larger one closes the connection (1009)",
+              }),
+            ),
+          perInstancePerOrg: z
+            .number()
+            .int()
+            .min(1)
+            .max(4_096)
+            .default(16)
+            .meta(
+              meta({
+                description:
+                  "Concurrent upgraded connections one extension instance holds for one organization (or for the deployment, without one); past it a new one is refused with egress.upgrade_limit",
+              }),
+            ),
+          perExtension: z
+            .number()
+            .int()
+            .min(1)
+            .max(4_096)
+            .default(32)
+            .meta(
+              meta({
+                description:
+                  "Concurrent upgraded connections of one extension on one replica, across its instances and organizations; past it a new one is refused with egress.upgrade_limit",
+              }),
+            ),
+          perOrg: z
+            .number()
+            .int()
+            .min(1)
+            .max(4_096)
+            .default(64)
+            .meta(
+              meta({
+                description:
+                  "Concurrent upgraded connections made for one organization on one replica, across extensions; past it a new one is refused with egress.upgrade_limit. A super admin may lower one extension's share for one organization with its capacity override maxUpgrades, never above this value",
+              }),
+            ),
+          bytesPerMinutePerExtension: z
+            .number()
+            .int()
+            .min(64 * 1024)
+            .default(64 * 1024 * 1024)
+            .meta(
+              meta({
+                description:
+                  "Bytes one extension's upgraded connections may move per minute on one replica (in and out together, a token bucket): past it the kernel slows reads and sends (backpressure), it never drops data. Plain ctx.net.fetch requests are not counted",
+              }),
+            ),
+        })
+        .prefault({})
+        .meta(
+          meta({
+            description:
+              "Caps on extensions' upgraded connections (ctx.net.websocket, ctx.net.upgrade); none of them applies to plain ctx.net.fetch requests",
           }),
         ),
     })
@@ -1118,6 +1268,18 @@ export const KernelConfigSchema = z.strictObject({
       });
       if (refused !== undefined)
         ctx.addIssue({ code: "custom", path: ["allowInsecureLoopback"], message: refused });
+    })
+    .superRefine((v, ctx) => {
+      for (const [alias, e] of Object.entries(v.privateEndpoints)) {
+        const idle = e.limits?.idleSeconds;
+        if (idle !== undefined && idle > v.upgrades.idleSeconds) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["privateEndpoints", alias, "limits", "idleSeconds"],
+            message: `may only tighten net.upgrades.idleSeconds (${v.upgrades.idleSeconds})`,
+          });
+        }
+      }
     })
     .prefault({} as never),
   extensionPermissions: z

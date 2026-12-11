@@ -63,6 +63,9 @@ const LOG_METHODS = {
   "log.error": "error",
 } as const;
 
+/** `ctx.net` upgrade methods an isolated child cannot call through the broker. */
+const UPGRADE_METHODS = new Set(["net.websocket", "net.upgrade"]);
+
 const ACKNOWLEDGED_WRITES = new Set([
   "bus.publish",
   "inbox.post",
@@ -767,6 +770,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
     const org = scope.orgId;
     const name = method.slice("broker.".length);
+    // Upgraded connections are not brokered for isolated code (plan task 3.1c; invocation-scoped
+    // frames are plan row 4.2b): refused whatever the scope, before any other check.
+    if (UPGRADE_METHODS.has(name)) return refuse();
     const run = async () => {
       if (!isCurrent(signal)) return refuse();
       if (name === "secrets.configReference") {

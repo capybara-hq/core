@@ -148,6 +148,7 @@ import {
   createPushEgress,
   type ExtensionNetServices,
   type KernelExtensionNet,
+  unavailableUpgrades,
 } from "./net.js";
 import { createPeopleContext } from "./people.js";
 import { createQueue } from "./queue.js";
@@ -2051,6 +2052,7 @@ export function createExtensionContext(
           async fetch() {
             throw new Error(`plugin ${name}: ctx.net is not available`);
           },
+          ...unavailableUpgrades(() => new Error(`plugin ${name}: ctx.net is not available`)),
         },
     bus: {
       async publish(topic, payload) {
