@@ -21,6 +21,12 @@ interface ProbeConfig {
   /** Hooks of the mount points in `sleepIn` wait this long (they stop early when aborted). */
   sleepMs?: number;
   sleepIn?: AvailableHook[];
+  /**
+   * Hooks of the mount points in `recordLateIn` wait this long before they record the call (a
+   * delivery that lands late, as under load); a test waits for observe hooks to settle.
+   */
+  recordLateMs?: number;
+  recordLateIn?: AvailableHook[];
   /** usage.report throws on the first delivery of each event (succeeds on the retry). */
   usageThrowOnce?: boolean;
   /** usage.report blocks on the first delivery of each event until its signal aborts. */
@@ -104,6 +110,10 @@ export default defineExtension({
       payload: unknown,
       signal: AbortSignal,
     ): Promise<ProbeConfig> => {
+      const late = await config(orgId);
+      if (late.recordLateMs && late.recordLateIn?.includes(mount)) {
+        await sleep(late.recordLateMs, signal);
+      }
       await record(mount, orgId, payload);
       const cfg = await config(orgId);
       if (cfg.throwIn?.includes(mount)) throw new Error(`probe failure in ${mount}`);
