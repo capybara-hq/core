@@ -289,7 +289,7 @@ describe("ApprovalBlock, private network variant (device model simplification §
     const { container } = wrap(<ApprovalBlock {...priv({ onApprove })} />);
     const group = screen.getByRole("group", { name: "允许在这台设备上访问 2 个内网地址？" });
     expect(group.getAttribute("data-variant")).toBe("private");
-    expect(screen.getByText("这条命令要访问内网地址，需要你允许。")).toBeTruthy();
+    expect(screen.getByText("这条命令访问内网地址时被拦下了，需要你允许。")).toBeTruthy();
     // the addresses as requested, no registrable domain set apart, no checkboxes
     expect(
       [...container.querySelectorAll('[data-part="network-host"]')].map((e) => e.textContent),
