@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOperationRules } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { fixedRules } from "../src/rules/fixed.js";
+import { fixedRules, MACHINE_PROTECTED_HOME_PATHS } from "../src/rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../src/rules/write-roots.js";
 
 const home = "/Users/someone";
@@ -45,6 +45,33 @@ describe("fixed machine rules", () => {
     expect(writeRootRefusal(`${home}/.config/fish`, f)).toBe("protected");
     expect(writeRootRefusal(`${home}/code/app/.git/hooks`, f)).toBe("protected");
     expect(writeRootRefusal(`${home}/bin`, f)).toBe("protected");
+  });
+
+  it("protects the shells', editors' and git's home locations, and what they link to", () => {
+    const f = synthetic();
+    for (const e of MACHINE_PROTECTED_HOME_PATHS)
+      expect(f.protectedWrite, e).toContain(join(home, e.slice(2)));
+    expect(f.protectedWrite).toContain(`${home}/.config/fish`);
+    expect(f.protectedWrite).toContain(`${home}/.ipython/profile_default/startup`);
+    // covered by the SDK tables already, so listed once
+    expect(f.protectedWrite).toContain(`${home}/.gitconfig`);
+    expect(f.protectedWrite).toContain(`${home}/library/launchagents`);
+    expect(MACHINE_PROTECTED_HOME_PATHS).not.toContain("~/.gitconfig");
+    expect(writeRootRefusal(`${home}/.config/nvim`, f)).toBe("protected");
+    expect(writeRootRefusal(`${home}/.oh-my-zsh/custom`, f)).toBe("protected");
+    if (process.platform === "win32") return;
+    scratch = realpathSync(mkdtempSync(join(tmpdir(), "cap-fixed-link-")));
+    const linked = join(scratch, "home");
+    mkdirSync(join(scratch, "dotfiles/nvim"), { recursive: true });
+    mkdirSync(join(linked, ".config"), { recursive: true });
+    symlinkSync(join(scratch, "dotfiles/nvim"), join(linked, ".config/nvim"));
+    const g = fixedRules({
+      home: linked,
+      stateDir: join(linked, "capybara-device"),
+      connectionDir: join(linked, "capybara-device/connections/a"),
+      otherConnectionDirs: [],
+    });
+    expect(g.protectedWrite).toContain(join(scratch, "dotfiles/nvim"));
   });
 
   it("other connections' directories are denied", () => {

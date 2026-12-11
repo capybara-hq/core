@@ -23,8 +23,8 @@ import {
  *   link to), this program's state directory, this connection's directory, and every other
  *   connection's state and working directory.
  * - `protectedWrite`: never written, besides `denyRead` and the path patterns the SDK checks
- *   anywhere (`isSandboxWriteDenied`): the home-anchored write denies and the targets they link to,
- *   and the system write denies. Pattern rules that apply under any directory (`.git/hooks`,
+ *   anywhere (`isSandboxWriteDenied`): the home-anchored write denies,
+ *   {@link MACHINE_PROTECTED_HOME_PATHS}, the targets they link to, and the system write denies. Pattern rules that apply under any directory (`.git/hooks`,
  *   `.zshrc` in a project) cannot be listed here; a consumer applies them through the SDK.
  */
 export interface FixedRules {
@@ -86,6 +86,27 @@ export function coveredBy(path: string, list: readonly string[]): boolean {
   });
 }
 
+/**
+ * Home locations the machine never writes besides the SDK's tables (`SANDBOX_MANDATORY_WRITE_DENIES`,
+ * `SANDBOX_HOME_WRITE_DENIES`, and the secret paths, `~/.ssh` and `~/.gnupg` among them): the whole
+ * fish and zsh configuration directories and git's, and the startup files and directories shells,
+ * editors and REPLs run from later, outside the sandbox. Each is denied with what lies beneath it
+ * and the target of a link it is.
+ */
+export const MACHINE_PROTECTED_HOME_PATHS: readonly string[] = Object.freeze([
+  "~/.config/fish",
+  "~/.config/git",
+  "~/.config/zsh",
+  "~/.oh-my-zsh",
+  "~/.cargo/env",
+  "~/.vimrc",
+  "~/.config/nvim",
+  "~/.tmux.conf",
+  "~/.inputrc",
+  "~/.pythonrc",
+  "~/.ipython/profile_default/startup",
+]);
+
 const unique = (paths: string[]) => [...new Set(paths)];
 
 /** `entry` and, when it differs, the path it resolves to. */
@@ -110,6 +131,7 @@ export function fixedRules(input: FixedRulesInput): FixedRules {
     ...[...SANDBOX_MANDATORY_WRITE_DENIES, ...SANDBOX_HOME_WRITE_DENIES].flatMap((names) =>
       withTarget(join(home, ...names)),
     ),
+    ...MACHINE_PROTECTED_HOME_PATHS.flatMap((e) => withTarget(underHome(home, e))),
     ...SANDBOX_SYSTEM_WRITE_DENIES,
     ...denyRead,
   ]);

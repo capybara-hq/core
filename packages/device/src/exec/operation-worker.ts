@@ -12,6 +12,7 @@ import type { FixedRules } from "../rules/fixed.js";
 import type { LocalExecAuthority } from "./operation-types.js";
 import {
   askAllFor,
+  emptyGitSequencers,
   networkReport,
   PRIVATE_HOST_GUARD_SOURCE,
   privateHostSpec,
@@ -438,6 +439,8 @@ export async function startMacOperationWorker(
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) abort();
   let sealed: SealedRuntime | undefined;
+  // the places a sandboxed command may write, for the clean-up after it ended
+  let writable: readonly string[] = [];
   const full = request.rules.outsideSandbox === true;
   const completion = (async (): Promise<ExecResult> => {
     try {
@@ -506,6 +509,9 @@ export async function startMacOperationWorker(
           Object.assign(config.network, macServiceMachRules(config.network));
         }
         if (javaAgent) Object.assign(config, { javaAgentJarPath: javaAgent });
+        writable = [...(config.filesystem.allowWrite ?? [])].filter(
+          (p): p is string => typeof p === "string",
+        );
       }
       const initialized = message(runtime, "ready");
       runtime.send({
@@ -675,6 +681,12 @@ export async function startMacOperationWorker(
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }
+      // the sandbox keeps git from removing `.git/sequencer`: once the command is gone, the
+      // trusted process removes it where empty
+      if (!full && execStarted)
+        await emptyGitSequencers(writable).catch((error) =>
+          request.onDiagnostic?.(`Removing empty git sequencer directories: ${error}`),
+        );
     }
   })();
   void completion.catch(() => {});

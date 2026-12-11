@@ -15,7 +15,8 @@
  *   closed; listening allowed, with `HOST=127.0.0.1` ({@link sandboxEnv}).
  */
 
-import { chmod, lstat, mkdir } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { chmod, lstat, mkdir, readdir, rmdir } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import type { SandboxRuntimeConfig } from "@anthropic-ai/sandbox-runtime";
@@ -179,6 +180,100 @@ export function runtimeDefaultWritePaths(home: string): string[] {
   ];
 }
 
+/** One raw Seatbelt write rule of the patched runtime (`filesystem.writeRegexRules`, macOS). */
+export interface SeatbeltWriteRule {
+  action: "allow" | "deny";
+  operations: ("file-write*" | "file-write-create" | "file-write-unlink")[];
+  regex: string;
+  /** Only directory vnodes (the patched runtime's `directoryOnly`). */
+  directoryOnly?: true;
+}
+
+/** Every write operation by name: Seatbelt lets a specific allow win over a later wildcard deny. */
+const ALL_WRITES: SeatbeltWriteRule["operations"] = [
+  "file-write*",
+  "file-write-create",
+  "file-write-unlink",
+];
+
+const regexEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** `.git` in any case, as a regex. */
+const DOT_GIT = "\\.[gG][iI][tT]";
+
+/**
+ * Seatbelt write rules (macOS) for the repository attacks the deny globs cannot express, in this
+ * order (later rules decide):
+ *
+ * 1. The `.git` node itself, anywhere, in any case: never created, written, removed or renamed (to
+ *    or from). No `gitdir:` file is planted or rewritten, no repository's `.git` is moved away to
+ *    plant a hook and moved back, no prepared directory is moved in under the name. Writes beneath
+ *    an existing `.git` stay as the globs allow (commit, checkout); `git init`, `git clone`,
+ *    `git worktree add` and a submodule's checkout are refused with it.
+ * 2. A file named `HEAD` (any case), anywhere: with `objects/` and `refs/` it would make a
+ *    bare-repository lookalike whose configuration git honours. Then, inside each of `writable`
+ *    only, git's own `HEAD` files are allowed again: `.git/HEAD`, `logs/HEAD`,
+ *    `refs/remotes/<remote>/HEAD`, its `logs/` twin and `sequencer/head`, in `.git` and in the
+ *    gitdirs under `.git/modules` and `.git/worktrees`.
+ * 3. Moving or removing a directory that holds one of those `HEAD` files (`logs`, `refs`,
+ *    `refs/remotes/<remote>`, `sequencer`, the gitdirs under `modules` and `worktrees`, and what
+ *    leads to them): moved out of `.git`, it would be a lookalike whose `config` is no longer
+ *    protected. Git cannot remove `.git/sequencer` after a cherry-pick range; the worker removes it
+ *    when empty once the command ended ({@link emptyGitSequencers}).
+ */
+export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] {
+  const head =
+    "(HEAD|logs/HEAD|refs/remotes/[^/]+/HEAD|logs/refs/remotes/[^/]+/HEAD|sequencer/head)";
+  const gitdirs = `${DOT_GIT}(/(modules|worktrees)/.+)?`;
+  const carriers =
+    "(logs|logs/refs|logs/refs/remotes|logs/refs/remotes/[^/]+|refs|refs/remotes|refs/remotes/[^/]+|sequencer|modules|modules/.+|worktrees|worktrees/.+)";
+  return [
+    { action: "deny", operations: ALL_WRITES, regex: `^(/.*)?/${DOT_GIT}$` },
+    { action: "deny", operations: ALL_WRITES, regex: "^(/.*)?/[hH][eE][aA][dD]$" },
+    ...writable.map(
+      (root): SeatbeltWriteRule => ({
+        action: "allow",
+        operations: ALL_WRITES,
+        regex: `^${regexEscape(root)}(/.*)?/${gitdirs}/${head}$`,
+      }),
+    ),
+    {
+      action: "deny",
+      operations: ["file-write-unlink"],
+      regex: `^(/.*)?/${DOT_GIT}/${carriers}$`,
+      directoryOnly: true,
+    },
+  ];
+}
+
+/**
+ * Removes the empty `sequencer` directories of the repositories at `roots` (their `.git` and the
+ * gitdirs under `.git/modules` and `.git/worktrees`), which the sandbox keeps git from removing
+ * ({@link gitWriteRules}). A directory that is not empty, missing or a link is left alone. Run
+ * by the trusted process after a sandboxed command ended.
+ */
+export async function emptyGitSequencers(roots: readonly string[]): Promise<void> {
+  const visit = async (gitdir: string, depth: number) => {
+    await rmdir(join(gitdir, "sequencer")).catch(() => {});
+    if (depth > 6) return;
+    for (const sub of ["modules", "worktrees"]) {
+      let entries: Dirent[];
+      try {
+        entries = await readdir(join(gitdir, sub), { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries.slice(0, 500))
+        if (e.isDirectory()) await visit(join(gitdir, sub, e.name), depth + 1);
+    }
+  };
+  for (const root of roots) {
+    const git = join(root, ".git");
+    const info = await lstat(git).catch(() => undefined);
+    if (info?.isDirectory()) await visit(git, 0);
+  }
+}
+
 /** The Mach service a sandboxed macOS command looks up for TLS trust (LibreSSL's fallback). */
 const MAC_TLS_TRUST_SERVICES: readonly string[] = Object.freeze(["com.apple.TrustEvaluationAgent"]);
 
@@ -223,6 +318,7 @@ export function runtimeConfig(
         ...runtimeDefaultWritePaths(f.home),
         ...writable.flatMap(mandatoryDenyPatterns),
       ],
+      writeRegexRules: gitWriteRules(writable),
     },
     network: {
       allowedDomains: rules.publicNetwork === "open" ? [] : [...rules.publicNetwork.allowlist],
@@ -255,6 +351,8 @@ export interface PrivateHostSpec {
   metadata: string[];
   private: string[];
   hosts: PrivateHostEntry[];
+  /** Host names never reported (the cloud metadata names `validatePrivateHost` refuses). */
+  unreportable: string[];
 }
 
 /** One `privateHosts` entry (already valid: `validatePrivateHost`) as a {@link PrivateHostEntry}. */
@@ -278,6 +376,13 @@ export function privateHostSpec(privateHosts: readonly string[]): PrivateHostSpe
     metadata: [...DEVICE_METADATA_CIDRS],
     private: [...DEVICE_PRIVATE_CIDRS],
     hosts: privateHosts.filter((h) => validatePrivateHost(h).length === 0).map(parsePrivateHost),
+    unreportable: [
+      "metadata",
+      "metadata.google.internal",
+      "metadata.goog",
+      "instance-data",
+      "instance-data.ec2.internal",
+    ],
   };
 }
 
@@ -291,7 +396,10 @@ export function privateHostSpec(privateHosts: readonly string[]): PrivateHostSpe
  * refused it for another reason: this host's public address, multicast, …); a private address is
  * admitted when an entry matches it (the name the client asked for, or the address for an IP
  * entry, and the port when the entry names one) and recorded as `privateAccess`, otherwise refused
- * and recorded as `asks`.
+ * and recorded as `asks`. Only a `host:port` that could be a private host entry is recorded (a
+ * lowercase host name of valid labels, none spelling hexadecimal, not a metadata name, or an IP
+ * literal; a port from 1 to 65535), so names a command makes up cannot fill the bounded lists
+ * before a real access is recorded. The device checks each entry again (`networkReport`).
  */
 export const PRIVATE_HOST_GUARD_SOURCE = `((spec,net,record)=>{
 const fam=a=>net.isIP(a)===6?'ipv6':'ipv4';
@@ -299,13 +407,15 @@ const set=list=>{const b=new net.BlockList();for(const c of list){const i=c.last
 const has=(b,a)=>{try{return b.check(a,fam(a));}catch{return false;}};
 const metadata=set(spec.metadata),priv=set(spec.private),loop=set(['127.0.0.0/8','::1','::ffff:127.0.0.0/104']);
 const hosts=spec.hosts.map(h=>({name:h.name,port:h.port,ips:h.ip?set([h.ip]):undefined}));
+const label=/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const reportable=(n,p)=>{if(!Number.isInteger(p)||p<1||p>65535)return false;if(net.isIP(n))return !n.includes('%');if(n.length===0||n.length>253||/^[0-9.]+$/.test(n)||spec.unreportable.includes(n))return false;const parts=n.split('.');return parts.every(l=>label.test(l)&&!/^0x[0-9a-f]*$/.test(l));};
 return (hostname,address,port)=>{
 if(typeof address!=='string'||!net.isIP(address)||has(metadata,address))return false;
 if(has(loop,address))return true;
 if(!has(priv,address))return false;
 const n=String(hostname).toLowerCase().replace(/^\\[(.*)\\]$/,'$1').replace(/\\.$/,'');const p=Number(port);
 const ok=hosts.some(h=>(h.port===undefined||h.port===p)&&(h.name!==undefined?h.name===n:has(h.ips,address)));
-record(ok?'privateAccess':'asks',(n.includes(':')?'['+n+']':n)+':'+p);
+if(reportable(n,p))record(ok?'privateAccess':'asks',(n.includes(':')?'['+n+']':n)+':'+p);
 return ok;};})`;
 
 /**

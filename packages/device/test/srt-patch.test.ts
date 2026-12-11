@@ -125,7 +125,7 @@ describe("sandbox-runtime allowResolved patch", () => {
     expect(shape).not.toHaveProperty("allowedLoopbackPorts");
     const fs = FilesystemConfigSchema.shape as Record<string, unknown>;
     expect(fs).not.toHaveProperty("allowReadExact");
-    expect(fs).not.toHaveProperty("writeRegexRules");
+    expect(fs).toHaveProperty("writeRegexRules");
     expect(
       NetworkConfigSchema.safeParse({
         allowedDomains: [],
@@ -137,5 +137,43 @@ describe("sandbox-runtime allowResolved patch", () => {
       NetworkConfigSchema.safeParse({ allowedDomains: [], deniedDomains: [], allowResolved: true })
         .success,
     ).toBe(false);
+  });
+});
+
+// Ordered raw Seatbelt write rules (`filesystem.writeRegexRules`): what the deny globs cannot say
+// (the `.git` node, HEAD files outside git's own places, directories holding them).
+describe("sandbox-runtime write regex rules patch", () => {
+  it("renders each rule last, in order, a directory-only one with a vnode-type filter", async () => {
+    const { wrapCommandWithSandboxMacOS } = await import(pathToFileURL(macUtils).href);
+    const out = wrapCommandWithSandboxMacOS({
+      command: "true",
+      needsNetworkRestriction: false,
+      readConfig: { denyOnly: [] },
+      writeConfig: {
+        allowOnly: ["/w"],
+        denyWithinAllow: [],
+        regexRules: [
+          { action: "deny", operations: ["file-write*", "file-write-create"], regex: "^/w/a$" },
+          { action: "allow", operations: ["file-write*"], regex: "^/w/a/b$" },
+          {
+            action: "deny",
+            operations: ["file-write-unlink"],
+            regex: "^/w/d$",
+            directoryOnly: true,
+          },
+        ],
+      },
+      binShell: "bash",
+    }) as string;
+    const deny = out.indexOf('(deny file-write* file-write-create\n  (regex "^/w/a$")');
+    const allow = out.indexOf('(allow file-write*\n  (regex "^/w/a/b$")');
+    const dir = out.indexOf(
+      '(deny file-write-unlink\n  (require-all (vnode-type DIRECTORY) (regex "^/w/d$"))',
+    );
+    expect(deny).toBeGreaterThan(0);
+    expect(allow).toBeGreaterThan(deny);
+    expect(dir).toBeGreaterThan(allow);
+    // nothing about writes after them
+    expect(out.slice(dir)).not.toMatch(/\(allow file-write/);
   });
 });
