@@ -183,9 +183,12 @@ it("revokes silent invocation on both replicas without interrupting the admitted
     await r.confirmSilentOnBoth(name);
     stale.mockRestore();
     read.mockRestore();
+    // What the pipeline decides by (pipeline.ts: silentDefault.confirm(), which reads the grant
+    // epoch afresh), not the listing's defaultPolicy: that is a snapshot of the epoch a replica
+    // last polled, "ask" whenever that poll is behind, as on a loaded runner
     const before = await tool(r.siblingTools);
-    expect(before.defaultPolicy).toBe("allow");
-    expect((await tool(r.primaryTools)).defaultPolicy).toBe("allow");
+    expect(await before.silentDefault?.confirm()).toBe(true);
+    expect(await (await tool(r.primaryTools)).silentDefault?.confirm()).toBe(true);
     const ctx = {
       orgId: r.orgId,
       accountId: account.id,

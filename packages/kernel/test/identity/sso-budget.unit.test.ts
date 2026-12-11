@@ -87,6 +87,35 @@ describe("SsoFlow authorize budget", () => {
     });
     expect(set).not.toHaveBeenCalled();
   });
+
+  it("logs its own time limit ending an isolated call as caller_timeout, not the call's code", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      // An isolated call ended by its caller's signal answers `cancelled`.
+      const { sso, warn } = flow(
+        isolated({
+          label,
+          authorizeUrl: ({ signal }: { signal: AbortSignal }) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(new IsolatedRpcError("cancelled")), {
+                once: true,
+              });
+            }),
+          callback: vi.fn(),
+        } as unknown as IdentitySource),
+      );
+      const started = sso.start("idp", "/", "binding");
+      await vi.advanceTimersByTimeAsync(SSO_AUTHORIZE_TIMEOUT_MS + LANE_COLD_START_BUDGET_MS);
+      expect(await started).toContain("error=sso.unavailable");
+      expect(warn).toHaveBeenCalledExactlyOnceWith("Isolated identity request refused", {
+        stage: "authorize",
+        code: "caller_timeout",
+        elapsedMs: expect.any(Number),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("SsoFlow isolated refusal diagnostics", () => {

@@ -265,8 +265,8 @@ export class SsoFlow {
       return fail("sso.unavailable");
     }
     const startedAt = performance.now();
+    const signal = AbortSignal.timeout(isolatedCallBudget(src, SSO_AUTHORIZE_TIMEOUT_MS));
     try {
-      const signal = AbortSignal.timeout(isolatedCallBudget(src, SSO_AUTHORIZE_TIMEOUT_MS));
       url = await src.authorizeUrl({
         signal,
         config: this.registry.deploymentConfig(plugin),
@@ -284,7 +284,8 @@ export class SsoFlow {
         // Closed fields only (the code, a lane cold start, the elapsed time), never a message
         this.log.warn("Isolated identity request refused", {
           stage: "authorize",
-          ...isolatedFailureFields(err, startedAt),
+          // the kernel's own time limit ended the call: whatever the call left behind
+          ...isolatedFailureFields(err, startedAt, { callerTimedOut: signal.aborted }),
         });
       } else {
         this.log.warn("identity source authorizeUrl failed", { plugin, err });
@@ -373,12 +374,13 @@ export class SsoFlow {
     if (!entry) return fail("sso.unavailable");
     let identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>;
     const startedAt = performance.now();
+    let signal: AbortSignal | undefined;
     try {
       if (this.isolatedBinding(plugin, entry.source) !== rec.isolatedBinding) {
         this.log.warn("Isolated identity request refused", { stage: "binding" });
         return fail("sso.state_invalid");
       }
-      const signal = AbortSignal.timeout(isolatedCallBudget(entry.source, SSO_CALLBACK_TIMEOUT_MS));
+      signal = AbortSignal.timeout(isolatedCallBudget(entry.source, SSO_CALLBACK_TIMEOUT_MS));
       const result = await entry.source.callback({
         config: this.registry.deploymentConfig(plugin),
         redirectUri: rec.redirectUri,
@@ -405,7 +407,7 @@ export class SsoFlow {
         }
         this.log.warn("Isolated identity request refused", {
           stage: "callback",
-          ...isolatedFailureFields(err, startedAt),
+          ...isolatedFailureFields(err, startedAt, { callerTimedOut: signal?.aborted === true }),
         });
         return fail("sso.provider_error");
       }

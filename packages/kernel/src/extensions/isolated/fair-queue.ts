@@ -5,7 +5,18 @@ export interface AdmissionIdentity {
   accountId?: string | undefined;
   connectionId?: string | undefined;
   conversationId?: string | undefined;
+  /**
+   * An identity-source call of a sign-in (start or callback): anyone on the internet can cause one
+   * (`GET /auth/sso/:plugin/start` is public), so these calls queue under a principal of their own
+   * in the deployment scope, never the service principal other deployment calls (a push
+   * provider's, say) wait under. A signed-in link or reauthentication start shares it: the
+   * identity point's calls carry no account.
+   */
+  signIn?: boolean | undefined;
 }
+
+/** The principal of every identity-source sign-in call ({@link AdmissionIdentity.signIn}). */
+export const ANONYMOUS_IDENTITY_PRINCIPAL = "anonymous-identity";
 
 export interface OrgAdmissionPolicy {
   weight?: number | undefined;
@@ -19,6 +30,9 @@ interface FairKey {
 }
 
 export function fairnessKey(org: string | undefined, identity?: AdmissionIdentity): FairKey {
+  if (identity?.signIn) {
+    return { org, principal: ANONYMOUS_IDENTITY_PRINCIPAL, conversation: undefined };
+  }
   if (identity?.connectionId) {
     return {
       org,

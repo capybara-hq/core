@@ -17,6 +17,7 @@ import { assertReturnSchemeAllowed, HandoffRequestSchema } from "../handoff/app-
 import { HandoffTickets } from "../handoff/handoff-tickets.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
+import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody } from "../infra/validation/zod-params.js";
 import { type Account, AccountsService } from "./accounts.js";
@@ -154,6 +155,7 @@ export class SsoController {
    */
   @Get("sso/:plugin/start")
   @Public()
+  @Throttled("sso-start-ip")
   async start(
     @Param("plugin") plugin: string,
     @Query("returnTo") returnTo: unknown,
@@ -189,6 +191,7 @@ export class SsoController {
    */
   @Post("sso/:plugin/start")
   @SessionOnly()
+  @Throttled("sso-start-ip")
   @HttpCode(200)
   async startSessionSso(
     @Param("plugin") plugin: string,

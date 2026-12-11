@@ -699,6 +699,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
 
 type Effective = RevisionOptions["effective"];
 type Authorize = RevisionOptions["authorize"];
+/** Sign-in calls queue apart from the deployment's service principal (fair-queue.ts). */
+const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
+
 type CodecCall = {
   point: ExtensionPointRef;
   method: string;
@@ -709,6 +712,8 @@ type CodecCall = {
   privateSearch?: boolean;
   credentialOperation?: CredentialConfig["operation"];
   confirmResult?: () => Promise<void>;
+  /** The kernel's scheduling identity of a call without tool dispatch metadata (a sign-in's). */
+  admission?: AdmissionIdentity;
 };
 
 type Meta = {
@@ -863,11 +868,14 @@ async function bind(
           },
         )
       : undefined;
-    // Scheduling identity comes only from trusted tool dispatch metadata.
-    const admission: AdmissionIdentity | undefined = dispatchCall && {
-      accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
-      conversationId: dispatchCall.rootConversationId,
-    };
+    // Scheduling identity comes only from trusted tool dispatch metadata, or from the kernel's own
+    // codec call (an identity-source sign-in).
+    const admission: AdmissionIdentity | undefined = dispatchCall
+      ? {
+          accountId: facts?.unattended ? dispatchCall.ownerAccountId : dispatchCall.accountId,
+          conversationId: dispatchCall.rootConversationId,
+        }
+      : codecCall?.admission;
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
@@ -1412,6 +1420,7 @@ async function bind(
                 method: "authorizeUrl",
                 deployment: true,
                 roles: ["api"],
+                admission: SIGN_IN_ADMISSION,
               },
               finish: (value) => checkIdentityAuthorizeUrl(value, policy, config.clientId, args),
             },
@@ -1442,6 +1451,7 @@ async function bind(
                   method: "callback",
                   deployment: true,
                   roles: ["api"],
+                  admission: SIGN_IN_ADMISSION,
                 },
                 async finish(value) {
                   try {
