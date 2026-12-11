@@ -28,7 +28,11 @@ import {
   type SupervisorOwnership,
 } from "./operation-supervisor.js";
 import { digest, within } from "./operation-types.js";
-import type { MacWorkerHandle, MacWorkerRequest } from "./operation-worker.js";
+import {
+  discardSpareWorker,
+  type MacWorkerHandle,
+  type MacWorkerRequest,
+} from "./operation-worker.js";
 
 /** Trusted construction input of the operation backend; nothing here comes off the wire. */
 export interface MacOperationBackendOptions {
@@ -129,12 +133,6 @@ export type MacOperationBackend = Required<
     dispose(): void;
   };
 };
-
-/** Ends the operation worker's spare process, if one was started (loaded only when present). */
-async function discardSpare(): Promise<void> {
-  const { discardSpareWorker } = await import("./operation-worker.js");
-  discardSpareWorker();
-}
 
 const PENDING = "Sandboxed execution on this machine is not proven yet; retry after the self-check";
 const MAX_TRANSFER_BYTES = 16 * 1024 * 1024;
@@ -309,6 +307,8 @@ export async function createMacOperationBackend(
       ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
       beforeLaunch: async () => signal.throwIfAborted(),
       onLaunch: async () => {},
+      // no spare for the next command once this backend is superseded
+      spareWorker: () => !disposed,
     };
     // the admission hash binds the operation id to its exact input
     const hash = digest({ scope, args, background });
@@ -473,9 +473,10 @@ export async function createMacOperationBackend(
       settleOrphans: () => supervisor.settleOrphans(),
       dispose: () => {
         supervisor.close();
-        // a spare worker of this generation's runtime serves no later backend
-        if (dependencies.startWorker) void discardSpare();
+        // final: no spare is started or kept for this backend from here on (a start in flight
+        // ends at its next step, an idle spare is ended now)
         disposed = true;
+        discardSpareWorker();
         stopWatch?.();
         stopWatch = undefined;
       },

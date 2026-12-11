@@ -140,6 +140,12 @@ export interface MacWorkerRequest {
   overlaySeams?: OverlaySeams;
   /** Linux: the connection's case-folding answers per write root (`ignoresCase`, probed once). */
   caseFolding?: Map<string, boolean>;
+  /**
+   * Whether this command's backend still wants a spare worker for its next command (trusted
+   * construction; false once the backend is disposed, read again after every step of a spare's
+   * start). Absent: it does.
+   */
+  spareWorker?: () => boolean;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -459,12 +465,17 @@ interface SpareWorker {
 
 /** How long an unused spare worker waits for a command before it ends. */
 export const SPARE_WORKER_IDLE_MS = 120_000;
-/** How long a command waits for a spare worker still importing the runtime. */
-const SPARE_LOAD_WAIT_MS = 10_000;
+/**
+ * How long a command waits for a spare worker still importing the runtime before it forks its
+ * own: a fresh worker would take about as long.
+ */
+export const SPARE_LOAD_WAIT_MS = 1_000;
 
 let spare: SpareWorker | undefined;
 /** A spare worker being started: a command arriving meanwhile waits for it rather than racing it. */
 let warming: Promise<void> | undefined;
+/** Moved by every discard: a spare whose start began before it is never kept. */
+let spareEpoch = 0;
 
 const workerEnv = () => ({
   PATH: process.env.PATH,
@@ -481,8 +492,12 @@ function forkWorker(source: string, cwd: string | undefined): ChildProcess {
   });
 }
 
-/** Ends the spare worker, if any (a superseded backend, a test's clean-up). */
+/**
+ * Ends the spare worker, if any, and any spare still starting (a superseded backend, a test's
+ * clean-up).
+ */
 export function discardSpareWorker(): void {
+  spareEpoch++;
   const s = spare;
   spare = undefined;
   if (!s) return;
@@ -494,24 +509,37 @@ export function discardSpareWorker(): void {
  * The spare worker for `key` once it has loaded the runtime, or undefined (none, another key, or
  * one that failed or ended): a spare is taken once, whatever the answer.
  */
-async function takeSpareWorker(key: string): Promise<ChildProcess | undefined> {
-  if (warming) await warming;
-  const s = spare;
-  if (!s) return undefined;
-  spare = undefined;
-  clearTimeout(s.timer);
-  // a spare still loading is waited for briefly; one that never answers is not waited on again
-  const ok =
-    s.key === key &&
-    (await Promise.race([
-      s.loaded,
-      new Promise<boolean>((r) => setTimeout(() => r(false), SPARE_LOAD_WAIT_MS).unref()),
-    ]));
-  if (ok && s.child.connected && s.child.exitCode === null && s.child.signalCode === null)
-    return s.child;
-  if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
-  return undefined;
+async function takeSpareWorker(
+  key: string,
+  signal: AbortSignal,
+): Promise<ChildProcess | undefined> {
+  // a spare still starting or loading is waited for briefly (and never past an abort); one that
+  // is not ready by then is ended and the command forks its own
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const bound = new Promise<false>((r) => {
+    timer = setTimeout(() => r(false), SPARE_LOAD_WAIT_MS);
+    onAbort = () => r(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    if (warming) await Promise.race([warming, bound]);
+    const s = spare;
+    if (!s || signal.aborted) return undefined;
+    spare = undefined;
+    clearTimeout(s.timer);
+    const ok = s.key === key && (await Promise.race([s.loaded, bound]));
+    if (ok && !signal.aborted && workerAlive(s.child)) return s.child;
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
 }
+
+const workerAlive = (child: ChildProcess) =>
+  child.connected && child.exitCode === null && child.signalCode === null;
 
 /**
  * Starts a spare worker for the sealed runtime `runtimeHash` (best effort, never throws): the
@@ -522,9 +550,10 @@ function warmSpareWorker(
   runtimeHash: string | undefined,
   stateDir: string,
   cwd: string | undefined,
+  wanted: () => boolean,
 ): void {
-  if (spare || warming) return;
-  warming = startSpareWorker(runtimeHash, stateDir, cwd).finally(() => {
+  if (spare || warming || !wanted()) return;
+  warming = startSpareWorker(runtimeHash, stateDir, cwd, wanted).finally(() => {
     warming = undefined;
   });
 }
@@ -533,11 +562,18 @@ async function startSpareWorker(
   runtimeHash: string | undefined,
   stateDir: string,
   cwd: string | undefined,
+  wanted: () => boolean,
 ): Promise<void> {
+  // a discard or the backend's dispose during any step below ends the start: nothing is forked
+  // after it, and nothing is kept
+  const epoch = spareEpoch;
+  const live = () => epoch === spareEpoch && wanted();
   let sealed: SealedRuntime | undefined;
   try {
     sealed = await acquireSealedRuntime(runtimeHash);
+    if (!live()) return;
     const source = await stagePrivateSource(stateDir, "mac-worker.mjs", WORKER);
+    if (!live()) return;
     const key = spareKey(source, sealed.entry, cwd);
     const child = forkWorker(source, cwd);
     child.on("error", () => {});
@@ -562,6 +598,7 @@ async function startSpareWorker(
         spare = undefined;
       }
     });
+    // forked and recorded in one step (no await since the last check): a later discard ends it
     spare = { key, child, loaded, timer };
   } catch {
     // no spare: the next command forks its own worker
@@ -693,8 +730,11 @@ export async function startMacOperationWorker(
       const cwd = process.platform === "linux" ? join(request.stateDir, "worker-cwd") : undefined;
       if (cwd) await mkdir(cwd, { recursive: true, mode: 0o700 });
       // a sandboxed command takes the spare worker that already imported this runtime, if any
-      const reused =
-        !full && sealed ? await takeSpareWorker(spareKey(source, sealed.entry, cwd)) : undefined;
+      let reused =
+        !full && sealed
+          ? await takeSpareWorker(spareKey(source, sealed.entry, cwd), controller.signal)
+          : undefined;
+      controller.signal.throwIfAborted();
       if (reused) {
         reused.ref();
         (reused as unknown as { channel?: { ref(): void } }).channel?.ref();
@@ -702,7 +742,6 @@ export async function startMacOperationWorker(
       }
       clock.mark("prepare");
       runtime = reused ?? forkWorker(source, cwd);
-      spareFor = !full ? { cwd } : undefined;
       // A send to a worker that has just exited fails asynchronously (EPIPE, a closed channel) as
       // an `error` event; without a listener it would take the whole device program down with
       // every other operation. The operation itself learns of the exit from `exit`.
@@ -780,16 +819,37 @@ export async function startMacOperationWorker(
           }
         }
       }
-      const initialized = message(runtime, "ready");
-      runtime.send({
+      const init = {
         type: "init",
         full,
         runtime: runtimeEntry,
         config,
         askAll: askAllFor(request.rules),
         privateHosts: privateHostSpec(request.rules.privateHosts),
-      });
-      const initializedInfo = await initialized;
+      };
+      const initialize = (worker: ChildProcess) => {
+        const ready = message(worker, "ready");
+        worker.send(init, () => {});
+        return ready;
+      };
+      let initializedInfo: Record<string, unknown>;
+      try {
+        initializedInfo = await initialize(runtime);
+      } catch (error) {
+        // a spare that ended between its take and this command's init: the command forks its own
+        // (nothing of it ran; a spare that is alive and refused the init fails the command)
+        if (!reused || workerAlive(runtime)) throw error;
+        controller.signal.throwIfAborted();
+        reused = undefined;
+        delete clock.timings.reused;
+        runtime = forkWorker(source, cwd);
+        runtime.on("error", (e) =>
+          request.onDiagnostic?.(`Operation worker channel: ${e.message}`),
+        );
+        initializedInfo = await initialize(runtime);
+      }
+      // only a worker that initialized leaves a spare behind (no churn on failing launches)
+      if (!full) spareFor = { cwd };
       clock.mark("worker");
       const workerTimes = (initializedInfo.t ?? {}) as Record<string, number>;
       clock.set("import", Number(workerTimes.import));
@@ -991,7 +1051,13 @@ export async function startMacOperationWorker(
         clock.mark("teardown");
         attachExecTimings(outcome, clock.finish());
       }
-      if (spareFor) warmSpareWorker(request.runtimeHash, request.stateDir, spareFor.cwd);
+      if (spareFor)
+        warmSpareWorker(
+          request.runtimeHash,
+          request.stateDir,
+          spareFor.cwd,
+          request.spareWorker ?? (() => true),
+        );
     }
   })();
   void completion.catch(() => {});
