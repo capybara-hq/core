@@ -126,9 +126,9 @@ function supervisor(
     sandbox: {
       engineUrl: "http://engine-proxy",
       image: "test-image",
-      postgresSocket: "/db/.s.PGSQL.5432",
       packageRoot: "/test-extension",
     },
+    postgres: { kind: "socket", path: "/db/.s.PGSQL.5432", port: 5432 },
     credential: {
       login: "test",
       url: "postgresql://test@localhost:5432/db?host=%2Frun%2Fextension-postgres",

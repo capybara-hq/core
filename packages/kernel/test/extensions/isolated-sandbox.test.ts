@@ -18,6 +18,7 @@ import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { guardCapacity, SandboxAdmission } from "../../src/extensions/isolated/engine-admission.js";
 import { EngineVaults } from "../../src/extensions/isolated/engine-vaults.js";
+import { PLAINTEXT_REFUSAL } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { IsolatedRpcPeer, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import {
   ExtensionSandboxCapacityError,
@@ -26,6 +27,7 @@ import {
   startExtensionSandbox,
   sweepExtensionSandboxOrphans,
 } from "../../src/extensions/isolated/sandbox.js";
+import { selfSigned } from "../net/self-signed.js";
 
 const IMAGE = `sha256:${"a".repeat(64)}`;
 const ID = "b".repeat(64);
@@ -247,6 +249,8 @@ describe("supervisor readiness checks (plan task 1.4j)", () => {
       image: IMAGE,
       socketDir: root,
       postgresSocket,
+      databaseUrl: "postgresql://capybara@db.example.com/capybara",
+      allowInsecureLoopback: false,
       ...over,
     });
 
@@ -270,6 +274,37 @@ describe("supervisor readiness checks (plan task 1.4j)", () => {
     expect(await probe()).toMatchObject({ ok: false, check: "image" });
     imageVolumes = null;
     expect(await probe({ postgresSocket: join(root, "missing.sock") })).toMatchObject({
+      ok: false,
+      check: "postgres_socket",
+      message: "The isolated runtime requires a real local socket",
+    });
+  });
+
+  it("checks a TCP upstream's TLS settings on db.url when no PostgreSQL socket is set (plan task 3.1d)", async () => {
+    const tcp = (query: string, allowInsecureLoopback = false, host = "db.example.com") =>
+      probe({
+        postgresSocket: undefined,
+        databaseUrl: `postgresql://capybara:db-password@${host}/capybara${query}`,
+        allowInsecureLoopback,
+      });
+    const ca = join(root, "postgres-ca.pem");
+    await writeFile(ca, selfSigned(["db.example.com"], []).cert);
+    expect(await tcp(`?sslmode=verify-full&sslrootcert=${ca}`)).toEqual({ ok: true });
+    expect(await tcp("?sslmode=verify-full")).toEqual({ ok: true });
+    for (const query of ["", "?sslmode=require", "?sslmode=verify-ca"]) {
+      const failed = await tcp(query);
+      expect(failed).toEqual({ ok: false, check: "postgres_socket", message: PLAINTEXT_REFUSAL });
+    }
+    const unreadable = await tcp(
+      `?sslmode=verify-full&sslrootcert=${join(root, "missing-ca.pem")}`,
+    );
+    expect(unreadable).toMatchObject({ ok: false, check: "postgres_socket" });
+    expect(JSON.stringify(unreadable)).toContain("sslrootcert");
+    expect(JSON.stringify(unreadable)).not.toContain("missing-ca.pem");
+    expect(JSON.stringify(unreadable)).not.toContain("db-password");
+    // the loopback exemption (dev and tests) passes; a socket host parameter is checked as a path
+    expect(await tcp("", true, "localhost")).toEqual({ ok: true });
+    expect(await tcp(`?host=${encodeURIComponent(root)}`)).toMatchObject({
       ok: false,
       check: "postgres_socket",
       message: "The isolated runtime requires a real local socket",

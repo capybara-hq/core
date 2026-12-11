@@ -4957,7 +4957,7 @@
           "guard_reachability": "无法连接隔离守护进程",
           "engine_runtime": "专用容器引擎运行时检查失败",
           "image": "运行时镜像检查失败",
-          "postgres_socket": "PostgreSQL 套接字检查失败",
+          "postgres_socket": "PostgreSQL 连接检查失败",
           "unknown": "隔离检查失败"
         },
         "replicaNotConfigured": "副本 {replica} 未配置隔离守护进程",

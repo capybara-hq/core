@@ -695,10 +695,11 @@ export const KernelConfigSchema = z.strictObject({
           postgresSocket: z
             .string()
             .min(1)
+            .optional()
             .meta(
               meta({
                 description:
-                  "Absolute path to the dedicated PostgreSQL Unix socket exposed to extension containers.",
+                  "Absolute path to the PostgreSQL Unix socket (.s.PGSQL.<port>) the kernel's isolated PostgreSQL multiplexer logs in through. Optional: when unset, the multiplexer connects over TCP to the host and port of db.url with TLS, and only with sslmode=verify-full on db.url (sslrootcert names the CA file; without it Node's default CA bundle applies; the host name is always verified), as for managed PostgreSQL without a socket; any other sslmode refuses isolated starts. A db.url host parameter naming a directory (?host=/var/run/postgresql) is a socket there. Children always reach the multiplexer through their lane's own socket.",
               }),
             ),
         })
@@ -1126,7 +1127,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Local development and tests only: lift every loopback and unspecified-address refusal for in-process extensions' ctx.net.fetch (127.0.0.0/8, ::1, 0.0.0.0/8, ::), including plain http to them (fake servers in test stacks). It never applies to an isolated extension. Link-local and cloud metadata addresses stay refused. It also lifts the loopback refusal for the extension isolation Engine API's port, so never set it where the Engine listens on loopback. Refused (the configuration does not load) in the official images and with NODE_ENV=production",
+              "Local development and tests only: lift every loopback and unspecified-address refusal for in-process extensions' ctx.net.fetch (127.0.0.0/8, ::1, 0.0.0.0/8, ::), including plain http to them (fake servers in test stacks). It never applies to an isolated extension's network access. It also lets the isolated PostgreSQL multiplexer reach a loopback db.url host over TCP without TLS when sslmode is not verify-full. Link-local and cloud metadata addresses stay refused. It also lifts the loopback refusal for the extension isolation Engine API's port, so never set it where the Engine listens on loopback. Refused (the configuration does not load) in the official images and with NODE_ENV=production",
           }),
         ),
       allowPrivateHosts: z

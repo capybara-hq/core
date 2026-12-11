@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CreateBucketCommand,
   DeleteObjectCommand,
@@ -154,11 +157,22 @@ async function closePublicConnect(adminUrl: string): Promise<void> {
  * tests (no fsync). `socketDir` binds a host directory (writable by the container's postgres
  * user) over the server's Unix socket directory, so host processes can also reach it through
  * `<socketDir>/.s.PGSQL.5432` (Linux hosts); local logins then need a password (SCRAM-SHA-256).
+ * `tls` turns on `ssl=on` with that server certificate and key (PEM); clients may still connect
+ * without TLS.
  */
 export async function startPostgresContainer(
-  opts: { tuned?: boolean; image?: string; socketDir?: string } = {},
+  opts: { tuned?: boolean; image?: string; socketDir?: string; tls?: TestPostgresTls } = {},
 ): Promise<TestContainer> {
   const image = new PostgreSqlContainer(opts.image ?? TEST_PG_IMAGE);
+  let tlsDir: string | undefined;
+  if (opts.tls !== undefined) {
+    if (opts.tuned) throw new Error("A tuned test PostgreSQL has no TLS option");
+    // the module copies the files in and hands the key to the server's own user
+    tlsDir = await mkdtemp(join(tmpdir(), "cap-test-pg-tls-"));
+    await writeFile(join(tlsDir, "server.crt"), opts.tls.cert);
+    await writeFile(join(tlsDir, "server.key"), opts.tls.key, { mode: 0o600 });
+    image.withSSL(join(tlsDir, "server.crt"), join(tlsDir, "server.key"));
+  }
   if (opts.socketDir !== undefined) {
     image.withBindMounts([{ source: opts.socketDir, target: "/var/run/postgresql" }]);
     // A socket host processes reach asks for passwords, as the isolation host requires; the
@@ -178,7 +192,9 @@ export async function startPostgresContainer(
       "full_page_writes=off",
     ]);
   }
-  const container = await withStartSlot(() => image.start());
+  const container = await withStartSlot(() => image.start()).finally(async () => {
+    if (tlsDir !== undefined) await rm(tlsDir, { recursive: true, force: true });
+  });
   const url = container.getConnectionUri();
   await closePublicConnect(url);
   disposableDatabases.add(url);
@@ -189,6 +205,12 @@ export async function startPostgresContainer(
       await container.stop();
     },
   };
+}
+
+/** A test PostgreSQL's server certificate and key (PEM), for `ssl=on`. */
+export interface TestPostgresTls {
+  cert: string;
+  key: string;
 }
 
 /** Start a throwaway Valkey 8 container, returning `redis://host:port`. */
@@ -250,9 +272,13 @@ export async function createFreshDatabase(
  * A PostgreSQL for one test file. Under the vitest globalSetup (shared mode) this is a fresh random
  * database on the run-wide server and `stop()` drops it; otherwise (no globalSetup, or
  * `CAPYBARA_TEST_NO_SHARED=1`) it starts a dedicated PostgreSQL 17 container and `stop()` stops it.
- * Either way the URL points at an empty database the caller owns.
+ * Either way the URL points at an empty database the caller owns. With `tls` it always starts a
+ * dedicated container with `ssl=on` and that server certificate (the shared server has no TLS).
  */
-export async function startTestPostgres(): Promise<TestContainer> {
+export async function startTestPostgres(
+  opts: { tls?: TestPostgresTls } = {},
+): Promise<TestContainer> {
+  if (opts.tls !== undefined) return startPostgresContainer({ tls: opts.tls });
   const adminUrl = sharedPgAdminUrl();
   if (adminUrl === undefined) return startPostgresContainer();
   const db = await createFreshDatabase(adminUrl);

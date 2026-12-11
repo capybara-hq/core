@@ -469,6 +469,30 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   (the cancel landed); one whose cancel is not confirmed within a second is destroyed. A backend
   left with extended-protocol messages after its last Sync (a Flush pipeline) is destroyed, never
   rolled back and pooled.
+- **Upstream: a Unix socket or TCP with TLS** (plan task 3.1d). With
+  `extensionHost.isolation.postgresSocket` set, the multiplexer logs in through that socket.
+  Without it (managed PostgreSQL such as RDS or Cloud SQL, Kubernetes without a node socket
+  forwarder), it connects over TCP to the host and port of the dedicated login's URL, which is
+  built from `db.url` and keeps its query string: one configuration source for the kernel's pools
+  and the multiplexer. TCP always sends the SSLRequest first and continues only on `S`, then runs
+  TLS with full verification: `sslmode=verify-full` on the URL, `sslrootcert` as the CA bundle
+  (Node's default bundle without it) and the host name checked (SNI and the certificate's names,
+  or its IP names for an address). Any other `sslmode`, an unreadable `sslrootcert`, an `N`
+  answer, bytes after the `S`, or a certificate that does not verify refuses: the configuration
+  ones refuse the isolated start (and fail the readiness check `postgres_socket`, its stored name
+  kept), the server ones refuse the login (`upstream_tls_refused`, a network failure stays
+  `upstream_failed`). Plain TCP is only for a loopback host under `net.allowInsecureLoopback`,
+  which production configurations refuse. Logins, cancel requests (a new connection, the
+  SSLRequest and the TLS handshake, then the CancelRequest: the backend key never crosses in
+  clear), the credential's recovery probes and the start's database verification all share one
+  transport. The login budget key is the target's identity (`socket:<path>` or
+  `tcp:<host>:<port>`) with the database and login; lane sockets keep `.pg-<sandbox>.<port>` with
+  the target's port, and children always reach the multiplexer through them. TLS adds no session:
+  the connection budget below is unchanged.
+- **Non-goal: SCRAM channel binding.** Over TLS, `SCRAM-SHA-256-PLUS` with `tls-server-end-point`
+  would become possible, but the multiplexer keeps SCRAM without channel binding and refuses a
+  server that offers only the `-PLUS` mechanism. Full certificate verification already binds the
+  session to the server; evaluate channel binding if a need appears.
 
 Connection budget for the reference large deployment, assuming 8 plugins with database access:
 13 replicas × 8 logins × 8 = 832 backends at the ceiling. Most logins idle to 0 to 2 backends,

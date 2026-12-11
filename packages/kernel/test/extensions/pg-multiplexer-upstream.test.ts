@@ -67,7 +67,7 @@ beforeEach(async () => {
   };
   mux = await startPgMultiplexer({
     directory: root,
-    upstreamSocket: join(root, ".s.PGSQL.5432"),
+    upstream: { kind: "socket", path: join(root, ".s.PGSQL.5432"), port: 5432 },
     login: LOGIN,
     database: DB,
     schema: "plugin_alpha",

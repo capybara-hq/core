@@ -1917,7 +1917,12 @@ export class ExtensionHost {
     }
     let result: SandboxProbe;
     try {
-      result = await probeExtensionSandboxChecks(isolation);
+      const config = this.config.get();
+      result = await probeExtensionSandboxChecks({
+        ...isolation,
+        databaseUrl: config.db.url,
+        allowInsecureLoopback: config.net.allowInsecureLoopback,
+      });
     } catch (err) {
       // a probe that could not run is no readiness signal: never keep an earlier `available`
       this.isolationState = "failing";
@@ -4294,6 +4299,8 @@ export class ExtensionHost {
             postgresSocket: isolation.postgresSocket,
             packageRoot: spec.isolated.root,
           },
+          // a TCP upstream without TLS only for a loopback PostgreSQL in dev and tests
+          allowInsecureLoopback: this.config.get().net.allowInsecureLoopback,
           socketDir: isolation.socketDir,
           nodeBudget,
           runtimeUrl: this.config.get().db.url,

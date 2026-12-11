@@ -22,6 +22,8 @@ import {
   type PgUpstreamSecret,
   SOCKET_NAME,
   type UpstreamLogin,
+  type UpstreamTarget,
+  upstreamIdentity,
 } from "./pg-upstream.js";
 
 /**
@@ -29,9 +31,12 @@ import {
  * "PostgreSQL"). One per replica and extension login, in the kernel process, in place of the
  * per-lane gates that each held their own backend sessions.
  *
+ * - **Upstream.** A Unix socket, or TCP with TLS and full verification for a server without one
+ *   (plan task 3.1d; `pg-upstream-target.ts`). Logins, cancel requests and the credential's
+ *   recovery probes all connect through `connectUpstream`.
  * - **Lane sockets.** Each org lane gets its own Unix socket (`.pg-<sandbox>.<port>` in the stage
- *   directory, bound into its container as before), so the multiplexer knows the lane of every
- *   client connection.
+ *   directory, `<port>` the upstream's, bound into its container as before), so the multiplexer
+ *   knows the lane of every client connection. Children always connect there, whatever the upstream.
  * - **Leases.** A client connection authenticates with a single-use lease token, issued by the
  *   kernel for one live invocation on that lane and bound to its org and signal. The connection is
  *   bound to that invocation and closed when it ends; a token from another lane, a spent one, an
@@ -77,7 +82,8 @@ export interface PgMultiplexerLimits {
 export interface PgMultiplexerOptions {
   /** A kernel-owned local directory at the same absolute path on the daemon host. */
   directory: string;
-  upstreamSocket: string;
+  /** The server: a Unix socket, or TCP with verified TLS (`pg-upstream-target.ts`). */
+  upstream: UpstreamTarget;
   login: string;
   database: string;
   /** The extension's own schema: first on every borrow's search path. */
@@ -585,7 +591,11 @@ class BackendPool {
 
   constructor(private readonly options: PgMultiplexerOptions) {
     this.budgets = options.budgets ?? PROCESS_BUDGETS;
-    this.key = JSON.stringify([options.upstreamSocket, options.database, options.login]);
+    this.key = JSON.stringify([
+      upstreamIdentity(options.upstream),
+      options.database,
+      options.login,
+    ]);
     this.budget = this.budgets.join(this.key, this);
   }
 
@@ -746,7 +756,7 @@ class BackendPool {
     const attempt = async (secret: PgUpstreamSecret, probe?: AbortSignal) => {
       try {
         return await loginUpstream(
-          options.upstreamSocket,
+          options.upstream,
           options.login,
           options.database,
           secret,
@@ -937,7 +947,7 @@ class BackendPool {
     if (!backend.key || backend.outstanding === 0 || backend.mode === "closed") {
       return Promise.resolve();
     }
-    const cancelling = cancelBackend(this.options.upstreamSocket, backend.key).then((confirmed) => {
+    const cancelling = cancelBackend(this.options.upstream, backend.key).then((confirmed) => {
       backend.cancelling = undefined;
       // a cancel still in flight could land on a later borrower's statement
       if (!confirmed) this.destroy(backend);
@@ -1615,21 +1625,25 @@ class Lane {
 
 /** Starts the multiplexer of one login on this replica. */
 export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise<PgMultiplexer> {
-  const name = basename(options.upstreamSocket);
-  const port = Number(SOCKET_NAME.exec(name)?.[1]);
+  const { upstream } = options;
+  const port = upstream.port;
   if (
     options.signal?.aborted ||
     !isAbsolute(options.directory) ||
-    !isAbsolute(options.upstreamSocket) ||
     !Number.isInteger(port) ||
+    port < 1 ||
     port > 65535 ||
+    (upstream.kind === "socket"
+      ? !isAbsolute(upstream.path) ||
+        Number(SOCKET_NAME.exec(basename(upstream.path))?.[1]) !== port
+      : !upstream.host) ||
     !options.login ||
     !options.database ||
     !options.schema ||
     /\0/.test(options.login + options.database + options.schema) ||
     Buffer.byteLength(options.login) > 63 ||
     Buffer.byteLength(options.database) > 63 ||
-    !(await lstat(options.upstreamSocket)).isSocket()
+    (upstream.kind === "socket" && !(await lstat(upstream.path)).isSocket())
   ) {
     throw new Error("invalid PostgreSQL multiplexer configuration");
   }

@@ -43,6 +43,8 @@ import {
   SANDBOX_LABEL,
   SHA256,
 } from "./engine-policy.js";
+import type { UpstreamTarget } from "./pg-upstream.js";
+import { PgUpstreamConfigError, resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { RPC_CREDENTIAL_BYTES, readRpcCredential } from "./rpc.js";
 
 export { SANDBOX_POSTGRES_DIR } from "./engine-policy.js";
@@ -312,14 +314,21 @@ export type SandboxProbe = { ok: true } | { ok: false; check: SandboxCheck; mess
  * The supervisor's readiness as named checks (plan task 1.4j's isolation status), read-only and
  * under the Engine deadline: the Engine guard answers (`guard_reachability`), the daemon provides
  * the mandatory isolation (`engine_runtime`), the runtime image is a local Linux image without
- * volumes (`image`), and the staged PostgreSQL socket and the socket directory are real local
- * paths (`postgres_socket`). The same checks a sandbox start runs; never throws.
+ * volumes (`image`), and the PostgreSQL connection is usable (`postgres_socket`, its stored name):
+ * the socket directory is a real local directory, and the upstream is a real local socket, or TCP
+ * whose TLS settings on `db.url` are full verification with a readable `sslrootcert` (or the
+ * loopback exemption). The same checks a sandbox start runs; never throws.
  */
 export async function probeExtensionSandboxChecks(isolation: {
   engineUrl: string;
   image: string;
   socketDir: string;
-  postgresSocket: string;
+  /** `extensionHost.isolation.postgresSocket`; absent: the upstream follows `databaseUrl`. */
+  postgresSocket?: string | undefined;
+  /** `db.url`: the dedicated logins' URLs keep its host, port and TLS parameters. */
+  databaseUrl: string;
+  /** `net.allowInsecureLoopback` as loaded. */
+  allowInsecureLoopback: boolean;
 }): Promise<SandboxProbe> {
   const failed = (check: SandboxCheck, err: unknown): SandboxProbe => ({
     ok: false,
@@ -348,7 +357,25 @@ export async function probeExtensionSandboxChecks(isolation: {
   }
   try {
     await verifiedPath(isolation.socketDir, "directory");
-    await verifiedPath(isolation.postgresSocket, "socket");
+    if (isolation.postgresSocket !== undefined) {
+      await verifiedPath(isolation.postgresSocket, "socket");
+    } else {
+      let upstream: UpstreamTarget;
+      try {
+        upstream = await resolveUpstreamTarget({
+          url: isolation.databaseUrl,
+          allowInsecureLoopback: isolation.allowInsecureLoopback,
+        });
+      } catch (err) {
+        // its message names the settings to change, never the URL or a file's content
+        throw new ExtensionSandboxError(
+          err instanceof PgUpstreamConfigError
+            ? err.message
+            : "The isolated PostgreSQL connection settings could not be read",
+        );
+      }
+      if (upstream.kind === "socket") await verifiedPath(upstream.path, "socket");
+    }
   } catch (err) {
     return failed("postgres_socket", err);
   }

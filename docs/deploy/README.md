@@ -1245,7 +1245,14 @@ Set these fields on the serving roles through the deployment override.
   short-lived package archive and the private per-lane PostgreSQL socket in this directory.
 - `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
   database as the dedicated logins. The kernel verifies that database and mounts only its
-  per-lane socket of the PostgreSQL multiplexer into each workload.
+  per-lane socket of the PostgreSQL multiplexer into each workload. It is optional: leave it unset
+  when PostgreSQL has no socket the kernel can reach (managed PostgreSQL such as RDS or Cloud SQL).
+  The multiplexer then connects over TCP to the host and port of `db.url`, always with TLS and full
+  verification: set `sslmode=verify-full&sslrootcert=/path/ca.pem` on `db.url` (the provider's CA
+  file; without `sslrootcert` Node's default CA bundle applies). Any other `sslmode` refuses
+  isolated starts, and the isolation status names the setting to change; an unreadable
+  `sslrootcert` does too. Cancel requests go over TLS as well. Workloads still get only their
+  per-lane socket.
 - `extensionHost.dir` is a per-replica cache private to the kernel. The guard only
   sees the staged transport files. The runtime sees the guarded package snapshot read-only.
 
@@ -1257,8 +1264,8 @@ never holds that login's password. Each replica runs one PostgreSQL multiplexer 
 extension login, in the kernel process: each lane gets its own socket from it, and each child
 connection authenticates with a single-use lease token the kernel issues for one invocation (the
 connection serves only that invocation and closes when it ends). The multiplexer logs in to
-PostgreSQL by SCRAM-SHA-256 with the sealed password, following rotations. The upstream socket must
-ask for SCRAM-SHA-256; the multiplexer refuses trust, password, MD5 and other methods, and verifiers
+PostgreSQL by SCRAM-SHA-256 with the sealed password, following rotations (without channel binding: a server
+that offers only `SCRAM-SHA-256-PLUS` is refused). The upstream must ask for SCRAM-SHA-256; the multiplexer refuses trust, password, MD5 and other methods, and verifiers
 above 16384 iterations (each refusal is a warning naming the plugin and the reason).
 
 The multiplexer pools transactions: each client transaction borrows one of the login's backends
@@ -2051,6 +2058,13 @@ this:
   until they finish, and a liveness probe must not kill it halfway. A swallowed fatal event (an
   unhandled rejection) makes `/readyz` answer 503, then the process stops gracefully and exits 1, and
   the pod's restart policy starts it again; `/healthz` stays 200.
+- **Isolated extensions with database access:** the kernel's PostgreSQL multiplexer reaches the
+  database over TCP with TLS, so no socket forwarder runs on the nodes. Leave
+  `extensionHost.isolation.postgresSocket` unset, set `sslmode=verify-full&sslrootcert=<path>` on
+  `db.url`, and mount the provider's CA file from a Secret or ConfigMap at that path in the kernel
+  pods. The connection budget is unchanged: each extension login's `db.extensionConnectionLimit`
+  is at least `replicas × backendsPerLogin + db.extensionPoolMax + 3` (see
+  [Supervised third-party extensions](#supervised-third-party-extensions)).
 - **Secrets:** pass `CAPYBARA_MASTER_KEY`, the database URL and extension credentials from Kubernetes
   Secrets as environment variables
   (`CAPYBARA_EXTENSION_CONFIG__<PLUGIN_UPPER_SNAKE>__<FIELD>` for extension deployment config).
