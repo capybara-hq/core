@@ -13,7 +13,7 @@ import { fakeExtensionEntry } from "../fixtures.js";
 import { createLocalAccount, testKernelConfig } from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
 import type { MetricPoint } from "./host-metrics.js";
-import { FIXTURE_NAMES, type Infra, type Workload } from "./infra.js";
+import { FIXTURE_NAMES, type Infra, upstreamUrls, type Workload } from "./infra.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { CallResult } from "./process-protocol.js";
@@ -143,11 +143,12 @@ export async function startArm(opts: {
       await raw.destroy();
     }
     const orgId = await workerFor(0).request("createOrg", { login: ownerLogin });
+    const urls = upstreamUrls(infra, kind);
     await allowFakeOrigins(fresh.url, orgId, [
-      infra.model.url,
-      infra.channel.url,
-      infra.mcp.url,
-      ...(infra.heavyUpstream ? [infra.heavyUpstream.ready.mcp] : []),
+      urls.model,
+      urls.channel,
+      urls.mcp,
+      ...(urls.heavyMcp !== undefined ? [urls.heavyMcp] : []),
     ]);
 
     return {

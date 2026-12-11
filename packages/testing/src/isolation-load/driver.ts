@@ -6,6 +6,7 @@ import type { Arm, ArmKind } from "./arm.js";
 import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
+import { upstreamUrls } from "./infra.js";
 import {
   type OfferedLoad,
   poissonGapMs,
@@ -180,6 +181,7 @@ export async function drive(opts: {
   onPhase(phase: Phase | null): Promise<void>;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
+  const urls = upstreamUrls(infra, arm.kind);
   const failure = new AbortController();
   const signal = AbortSignal.any([infra.processes.signal, failure.signal]);
   const pause = (ms: number) => delay(ms, undefined, { signal });
@@ -207,12 +209,12 @@ export async function drive(opts: {
 
   const inputs: Record<Workload, (heavy: boolean, diagnosticId?: string) => unknown> = {
     model: () => ({
-      url: `${infra.model.url}/stream`,
+      url: `${urls.model}/stream`,
       deltas: profile.load.model.streamLength,
       intervalMs,
     }),
     channel: () => ({
-      url: infra.channel.url,
+      url: urls.channel,
       appId: "isolation-load",
       chatId: `chat-${zipf()}`,
       text: "Inbound event",
@@ -220,7 +222,7 @@ export async function drive(opts: {
       key: `inbound-${++sequence}`,
     }),
     connector: (heavy, diagnosticId) => ({
-      url: (heavy ? infra.heavyUpstream?.ready.mcp : undefined) ?? infra.mcp.url,
+      url: (heavy ? urls.heavyMcp : undefined) ?? urls.mcp,
       key: `${heavy ? "heavy" : "key"}-${Math.floor((heavy ? heavyRandom : random)() * 500)}`,
       ...(diagnosticId && { diagnosticId }),
     }),

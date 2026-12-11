@@ -7,7 +7,7 @@ import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
 import { classify, drive } from "./driver.js";
 import { dockerUnavailable, type IsolationProfile, probeIsolationProfile } from "./environment.js";
-import { type Infra, startInfra } from "./infra.js";
+import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
 import { type Phase, type ProcessReport, processMeter } from "./process-metrics.js";
@@ -391,7 +391,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               const result = await arm.call(
                 replica,
                 "connector",
-                { url: infra.mcp.url, key: "revocation" },
+                { url: upstreamUrls(infra, arm.kind).mcp, key: "revocation" },
                 "revocation-probe",
               );
               if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);

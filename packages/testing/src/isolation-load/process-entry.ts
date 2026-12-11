@@ -25,7 +25,10 @@ async function start(config: WorkerStart) {
     const upstream = await startMcpUpstream(config.diagnostics, config.host);
     return {
       replica: null,
-      ready: { mcp: upstream.url },
+      ready: {
+        mcp: upstream.url,
+        ...(upstream.isolatedUrl !== undefined && { isolatedMcp: upstream.isolatedUrl }),
+      },
       stop: upstream.stop,
       observations: upstream.takeObservations,
     };

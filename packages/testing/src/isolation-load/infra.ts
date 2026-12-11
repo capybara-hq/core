@@ -40,6 +40,7 @@ export interface IsolationStack {
 export interface Infra {
   pgAdminUrl: string;
   redisUrl: string;
+  /** The fakes on loopback (the in-process control arm). */
   model: { url: string };
   channel: { url: string };
   mcp: { url: string };
@@ -49,6 +50,33 @@ export interface Infra {
   diagnostics?: true;
   isolation?: IsolationStack;
   stop(): Promise<void>;
+}
+
+/** The fakes' URLs an arm uses ({@link upstreamUrls}). */
+export interface ArmUpstreams {
+  model: string;
+  channel: string;
+  mcp: string;
+  heavyMcp?: string;
+}
+
+/**
+ * The fakes' URLs for an arm: the isolated arm's on the host address an isolated extension
+ * reaches (never loopback), the control arm's on loopback.
+ */
+export function upstreamUrls(infra: Infra, kind: "control" | "isolated"): ArmUpstreams {
+  const isolated = kind === "isolated" ? infra.upstream.ready.isolated : undefined;
+  const heavy = infra.heavyUpstream?.ready;
+  if (isolated) {
+    const heavyMcp = heavy?.isolatedMcp;
+    return { ...isolated, ...(heavyMcp !== undefined && { heavyMcp }) };
+  }
+  return {
+    model: infra.model.url,
+    channel: infra.channel.url,
+    mcp: infra.mcp.url,
+    ...(heavy && { heavyMcp: heavy.mcp }),
+  };
 }
 
 // The harness runs from a core checkout: it runs the checkout's guard entry under tsx (HAProxy and
