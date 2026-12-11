@@ -192,7 +192,7 @@ export interface StagedDevice {
    * Takes new admissions again after {@link cancelOwners} when the program goes on serving: the
    * deployment's stop was followed by the provider turning off (close 4004), not by an end.
    */
-  resumeAdmission(): void;
+  resumeAdmission(): Promise<void>;
   /**
    * The program's end: stops every service, host services included, and releases what
    * construction acquired. `start` calls it on every terminal end, never on a network loss.
@@ -498,6 +498,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   });
   const owner: StagedOwner = { log: new CommandLog(stateDir), running };
   const backend = () => binder.current()?.backend ?? UNBOUND_BACKEND;
+  /** The machine stop in flight or last made ({@link StagedDevice.cancelOwners}). */
+  let cancelling: Promise<unknown> = Promise.resolve();
   let lastEpoch = "unreadable";
   const consentReport = (): MachineConsent => {
     try {
@@ -568,19 +570,28 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       await services.stopAll({ includeHost: false, signal });
       return { roots };
     },
-    async cancelOwners(signal) {
-      // a suspension or machine stop ends sandboxed work only: host services keep running
-      await services.stopAll({ includeHost: false, signal });
-      const bound = binder.current();
-      if (!bound) return [];
-      bound.backend.lifecycle.beginDrain();
-      return bound.backend.lifecycle.stopOwned({
-        backgroundOnly: false,
-        graceMs: MACHINE_STOP_GRACE_MS,
-        signal,
-      });
+    cancelOwners(signal) {
+      // admits nothing new from the first moment (a `stop` drain, which a provider-off close may
+      // end again once this settles); a machine stop ends sandboxed work only: host services
+      // keep running
+      binder.current()?.backend.lifecycle.beginDrain("stop");
+      const run = (async () => {
+        await services.stopAll({ includeHost: false, signal });
+        const bound = binder.current();
+        if (!bound) return [];
+        bound.backend.lifecycle.beginDrain("stop");
+        return bound.backend.lifecycle.stopOwned({
+          backgroundOnly: false,
+          graceMs: MACHINE_STOP_GRACE_MS,
+          signal,
+        });
+      })();
+      cancelling = run.catch(() => []);
+      return run;
     },
-    resumeAdmission() {
+    async resumeAdmission() {
+      // a machine stop still in flight drains first: its drain is ended only after it settled
+      await cancelling;
       binder.current()?.backend.lifecycle.endDrain();
     },
     async dispose() {

@@ -201,6 +201,8 @@ export interface SupervisorOwnership {
   /** Deferred control/journal persistence not yet written. */
   persistence: number;
 }
+/** Why a supervisor refuses new admissions (see {@link MacOperationSupervisor.beginDrain}). */
+export type DrainReason = "drain" | "generation" | "stop";
 /** A drain gave up before everything it owns settled; the supervisor stays draining. */
 export class DrainPendingError extends Error {
   override name = "DrainPendingError";
@@ -264,7 +266,11 @@ export class MacOperationSupervisor {
   private now: () => number;
   /** The latest time this supervisor judged retention at: pruning and commits never go back. */
   private judgedAt = 0;
-  private draining = false;
+  /** Why new admissions are refused ({@link DrainReason}); none: admitting. */
+  private readonly drains = new Set<DrainReason>();
+  private get draining(): boolean {
+    return this.closed || this.drains.size > 0;
+  }
   /** Set by {@link close}: a superseded supervisor never writes the shared journal again. */
   private closed = false;
   private readonly helpers: HelperLauncher;
@@ -1181,9 +1187,13 @@ export class MacOperationSupervisor {
       persistence: this.controlWrites.size + this.dirtyControls.size,
     };
   }
-  /** Starts a graceful drain: no new admission from now on, for the rest of this process. */
-  beginDrain(): void {
-    this.draining = true;
+  /**
+   * Starts a drain: no new admission while it lasts. `drain` (the owner's or the deployment's
+   * drain) and `generation` (a newer instance generation takes over) last for this supervisor's
+   * life; `stop` (the deployment's machine stop) ends with {@link endDrain}.
+   */
+  beginDrain(reason: DrainReason = "drain"): void {
+    this.drains.add(reason);
   }
   /**
    * Ends a drain that the deployment's stop began when the program goes on serving (the provider
@@ -1191,7 +1201,7 @@ export class MacOperationSupervisor {
    * supervisor stays closed.
    */
   endDrain(): void {
-    if (!this.closed) this.draining = false;
+    this.drains.delete("stop");
   }
   get isDraining(): boolean {
     return this.draining;
@@ -1204,7 +1214,6 @@ export class MacOperationSupervisor {
     const o = this.ownership();
     if (o.workers + o.cancellations + o.collectors + o.persistence > 0)
       throw new SandboxWorkUnsettledError("The supervisor still owns work; settle it first");
-    this.draining = true;
     this.closed = true;
   }
   get isClosed(): boolean {

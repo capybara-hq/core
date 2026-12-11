@@ -664,9 +664,7 @@ describe("staged device parts (W3-M)", () => {
       // never refuses; not now and no answer leave the question open (consent_needed)
       const code = answer === "never" ? /^outside_sandbox_refused:/ : /^consent_needed:/;
       await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(code);
-      await expect(s.startTask(`task-${answer}`)).rejects.toThrow(
-        answer === "never" ? /^outside_sandbox_refused:/ : /consent_needed|outside_sandbox_refused/,
-      );
+      await expect(s.startTask(`task-${answer}`)).rejects.toThrow(code);
       expect(s.launched).toHaveLength(0);
       expect(s.device.consent.readFile().outsideSandbox).toBe(answer === "never" ? "never" : "off");
     },
@@ -990,6 +988,54 @@ describe("staged connection (W3-M)", () => {
     expect(ended).toBe(false);
     // the provider is on again: new work is admitted
     ready(k, 2);
+    await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
+    for (const f of s.finishers) f();
+    conn.stop();
+    expect(await conn.done).toBe(0);
+  });
+
+  it("close 4004 while the kernel stop still stops services: work is admitted after reconnect", async () => {
+    const k = await kernel();
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    // the kernel stop's service stop is held until the test releases it
+    let holding = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const stopAll = s.device.services.stopAll.bind(s.device.services);
+    const spy = vi.spyOn(s.device.services, "stopAll").mockImplementation(async (opts) => {
+      if (holding && !opts.includeHost) await held;
+      return stopAll(opts);
+    });
+    const conn = connectStaged(s.device, {
+      err: () => {},
+      bootId: null,
+      sleep: async () => {},
+      closeTimeoutMs: 50,
+      lang: "en",
+    });
+    await k.waitFor("hello", () => k.of("hello", 0)[0]);
+    ready(k, 0);
+    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    await res(k, "b1");
+    await s.startTask("task-1");
+    holding = true;
+    k.send(0, { type: "stop", reason: "stop" });
+    await vi.waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ includeHost: false })),
+    );
+    // 4004 arrives while the stop's stopAll is still pending
+    k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await vi.waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ includeHost: true })),
+    );
+    expect(s.cancelled).toEqual([]);
+    release();
+    await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+    ready(k, 1);
+    // the stop's drain ended after the stop settled: new work is admitted
     await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
     for (const f of s.finishers) f();
     conn.stop();

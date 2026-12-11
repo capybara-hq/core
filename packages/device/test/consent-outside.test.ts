@@ -94,6 +94,28 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
     );
     expect(ask).not.toHaveBeenCalled();
   });
+
+  it("an aborted call stops waiting; the dialog stays open and its answer is kept", async () => {
+    const consent = new ConsentStore(dir);
+    const held = heldDialog();
+    const gate = outsideSandboxGate({
+      consent,
+      dialog: () => held.dialog,
+      budget: new DialogBudget(),
+    });
+    const abort = new AbortController();
+    const call = gate({ admitBeforeMs: Date.now() + 600_000 }, abort.signal);
+    await vi.waitFor(() => expect(held.ask).toHaveBeenCalled());
+    abort.abort(new Error("call aborted"));
+    await expect(call).rejects.toThrow("call aborted");
+    // an already aborted call asks nothing
+    await expect(gate({ admitBeforeMs: Date.now() + 600_000 }, abort.signal)).rejects.toThrow(
+      "call aborted",
+    );
+    expect(held.ask).toHaveBeenCalledTimes(1);
+    held.answer({ answer: "allow" });
+    await vi.waitFor(() => expect(consent.readFile().outsideSandbox).toBe("on"));
+  });
 });
 
 describe("the runtime backend", () => {

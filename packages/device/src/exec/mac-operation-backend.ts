@@ -22,6 +22,7 @@ import { effectiveWriteRoots } from "../rules/write-roots.js";
 import type { ConnectionNetns } from "./linux-netns.js";
 import type { OrphanProcesses } from "./mac-orphans.js";
 import {
+  type DrainReason,
   MacOperationSupervisor,
   type SupervisorOptions,
   type SupervisorOwnership,
@@ -45,7 +46,7 @@ export interface MacOperationBackendOptions {
    * resolves when this call may run outside, after the machine's dialog when the switch is off;
    * throws (`outside_sandbox_refused`) otherwise. Called before anything of the call is admitted.
    */
-  outsideSandbox: (scope: SandboxOperationScope) => Promise<void>;
+  outsideSandbox: (scope: SandboxOperationScope, signal?: AbortSignal) => Promise<void>;
   /** The runtime hash this generation's binding attested; sandboxed launches run only it. */
   runtimeHash?: string;
   /** The device's sandbox home (`<device dir>/home`): HOME of a sandboxed command. */
@@ -107,8 +108,8 @@ export type MacOperationBackend = Required<
 > & {
   /** The owner lifecycle: graceful drain over what the supervisor owns (never a PID scan). */
   lifecycle: {
-    beginDrain(): void;
-    /** Takes new admissions again after a drain the program does not end with. */
+    beginDrain(reason?: DrainReason): void;
+    /** Ends a `stop` drain the program does not end with; other drains stay. */
     endDrain(): void;
     ownership(): SupervisorOwnership;
     settle(signal: AbortSignal): Promise<void>;
@@ -260,7 +261,7 @@ export async function createMacOperationBackend(
     }
     // a call outside the sandbox runs only with the owner's consent on this machine, asked
     // (when off) before anything of the call is admitted or launched
-    if (outside) await options.outsideSandbox(scope);
+    if (outside) await options.outsideSandbox(scope, signal);
     else
       for (const r of refused)
         options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);
@@ -454,7 +455,7 @@ export async function createMacOperationBackend(
       return supervisor.revokeOperation(ref, signal);
     },
     lifecycle: {
-      beginDrain: () => supervisor.beginDrain(),
+      beginDrain: (reason) => supervisor.beginDrain(reason),
       endDrain: () => supervisor.endDrain(),
       ownership: () => supervisor.ownership(),
       settle: (signal) => supervisor.settle(signal),

@@ -111,6 +111,8 @@ beforeEach(() => {
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
 const ourPs = () => ({ command: "node /x/bin/capybara-device.mjs start", started: new Date(0) });
 
+/** The environment the CLI sees (a test sets it and puts it back). */
+let runEnv: Record<string, string> = {};
 const run = (
   argv: string[],
   platform: NodeJS.Platform = "linux",
@@ -120,7 +122,7 @@ const run = (
     ...(kill && { kill }),
     ps: ourPs,
     sandboxAvailable: () => sandbox,
-    env: {},
+    env: runEnv,
     home,
     platform,
     out: (l) => out.push(l),
@@ -612,6 +614,51 @@ describe("login", () => {
     expect(existsSync(join(other, "policy.json"))).toBe(false);
     expect(existsSync(join(other, "operation-runtime"))).toBe(false);
     expect(existsSync(credFile())).toBe(true);
+  });
+
+  it("with XDG_CONFIG_HOME=$HOME, a ~/capybara-device holding work is left in place", async () => {
+    // old releases kept people's working directories in ~/capybara-device
+    const work = join(home, "capybara-device");
+    mkdirSync(join(work, "project", "src"), { recursive: true });
+    writeFileSync(join(work, "project", "src", "main.ts"), "work");
+    runEnv = { XDG_CONFIG_HOME: home };
+    try {
+      tokenAnswers = [granted];
+      expect(await run(["login", "--url", base])).toBe(0);
+    } finally {
+      runEnv = {};
+    }
+    expect(existsSync(join(work, "project", "src", "main.ts"))).toBe(true);
+    expect(out.join("\n")).toContain(`Left ${work} in place`);
+    expect(out.join("\n")).not.toContain(
+      `Removed the state directory of an earlier release: ${work}`,
+    );
+  });
+
+  it("leaves a capybara-device directory without old-state markers, or a symlinked one", async () => {
+    // a directory without markers, and a connections entry that is a symlink to a credential
+    const old = join(home, ".config", "capybara-device");
+    const elsewhere = join(home, "elsewhere");
+    mkdirSync(join(elsewhere, "dev-x"), { recursive: true });
+    writeFileSync(join(elsewhere, "dev-x", "credential.json"), "{}");
+    mkdirSync(join(old, "connections"), { recursive: true });
+    symlinkSync(join(elsewhere, "dev-x"), join(old, "connections", "dev-x"));
+    writeFileSync(join(old, "notes.txt"), "mine");
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(existsSync(join(old, "notes.txt"))).toBe(true);
+    expect(existsSync(join(elsewhere, "dev-x", "credential.json"))).toBe(true);
+    expect(out.join("\n")).toContain(`Left ${old} in place`);
+    // a symlinked old state directory is not followed either
+    rmSync(old, { recursive: true });
+    mkdirSync(join(elsewhere, "state"), { recursive: true });
+    writeFileSync(join(elsewhere, "state", "machine.json"), "{}");
+    symlinkSync(join(elsewhere, "state"), old);
+    out.length = 0;
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(existsSync(join(elsewhere, "state", "machine.json"))).toBe(true);
+    expect(out.join("\n")).toContain(`Left ${old} in place`);
   });
 
   it("tightens a machine directory other users can read to 0700", async () => {

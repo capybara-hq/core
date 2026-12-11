@@ -384,6 +384,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         if (served?.ready()) providerOffSaid = false;
         if (code === DEVICE_CLOSE_PROVIDER_OFF) {
           const message = PROVIDER_OFF_MESSAGE[lang];
+          let resumed: Promise<void> = Promise.resolve();
           // a kernel `stop` right before this close does not end the program: it reconnects and
           // admits work again once the provider is on (a drain the owner asked for stays)
           if (kernelStopped) {
@@ -392,7 +393,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             if (!draining) {
               cancelling = undefined;
               state.draining = false;
-              device.resumeAdmission();
+              resumed = device.resumeAdmission();
             }
           }
           setState("offline", message);
@@ -402,10 +403,12 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             err(message);
             logProviderOff(message);
           }
-          void device.services
-            .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
-            .catch((error: unknown) => err(`Stopping host services failed: ${String(error)}`))
-            .finally(() => endSession({ reconnect: true }));
+          void Promise.all([
+            device.services
+              .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
+              .catch((error: unknown) => err(`Stopping host services failed: ${String(error)}`)),
+            resumed,
+          ]).finally(() => endSession({ reconnect: true }));
           return;
         }
         if (code === 4003) {

@@ -43,7 +43,7 @@ export interface RuntimeBackendOptions {
    * call with `rules.outsideSandbox` reaches the worker; it throws when the call may not run.
    * Required, so no construction can run such a call ungated.
    */
-  outsideSandbox: (scope: SandboxOperationScope) => Promise<void>;
+  outsideSandbox: (scope: SandboxOperationScope, signal?: AbortSignal) => Promise<void>;
   stateDir: string;
   /** The runtime hash the instance binding attested; sandboxed commands run only that runtime. */
   runtimeHash?: string;
@@ -113,7 +113,7 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
           );
       }
       // a call outside the sandbox runs only with the owner's consent on this machine
-      if (rules.outsideSandbox) await options.outsideSandbox(op.scope);
+      if (rules.outsideSandbox) await options.outsideSandbox(op.scope, signal);
       else {
         const { refused } = effectiveWriteRoots(rules, options.fixed);
         for (const r of refused)

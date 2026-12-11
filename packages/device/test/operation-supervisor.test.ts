@@ -842,6 +842,26 @@ it.each(["stale", "invalid"])(
     expect(f.cancelled()).toBe(1);
   },
 );
+it("endDrain ends only a kernel stop's drain, never a generation switch's", async () => {
+  const f = await fixture();
+  const req = request(f.stateDir);
+  // a kernel stop's drain ends when the provider-off close resumes admission
+  f.supervisor.beginDrain("stop");
+  await expect(f.supervisor.start(req, "hash", 2000, signal)).rejects.toThrow(/draining/);
+  f.supervisor.endDrain();
+  await f.supervisor.start(req, "hash", 2000, signal);
+  // a generation switch keeps draining through endDrain
+  f.supervisor.beginDrain("generation");
+  f.supervisor.endDrain();
+  const fresh = {
+    ...req,
+    scope: { ...scope, operationId: "fresh", tag: "fresh" },
+    managedOutput: { artifactRoot: f.stateDir, outputPath: join(f.stateDir, "fresh.out") },
+  };
+  await expect(f.supervisor.start(fresh, "hash", 2000, signal)).rejects.toThrow(/draining/);
+  f.finish();
+});
+
 // Phase 8.4: graceful drain. A start RPC that already answered is not the task's owner: the
 // supervisor keeps owning the worker, and a drain waits for it.
 const idle = () => new Promise<void>((r) => setImmediate(r));
