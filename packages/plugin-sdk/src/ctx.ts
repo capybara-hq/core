@@ -451,8 +451,8 @@ export type DeviceAccessErrorCode =
 /**
  * Why the machine refused a host service start for its owner's consent, as `capybara-device`
  * reports it: `never` (host services are refused without asking), `not-now` (the owner answered
- * Not now, or the machine has no display and queued the question), `timeout` (nobody answered the
- * dialog in time), `declined` (the owner refused it a moment ago, so no dialog is shown for a
+ * Not now), `timeout` (nobody answered the dialog in time, or the machine has no display; the
+ * question then waits in `capybara-device prompts`, named by `prompt`), `declined` (the owner refused it a moment ago, so no dialog is shown for a
  * while), `changed` (the owner's approval covers other files of the service), `revoked` (the owner
  * withdrew the permission or turned host services off), `full` (the machine approves as many host
  * services as it can) and `rate_limited` (the machine shows no more dialogs for now: the plugin
@@ -470,8 +470,8 @@ export type DeviceConsentRefusalReason =
 
 /**
  * The structured part of a `host_consent_missing` refusal a device provider throws: the machine's
- * reason and, for a machine without a display, the id of the queued question (`capybara-device
- * prompts allow <id>`). The kernel reads only these fields, never the provider's message.
+ * reason and, when the machine queued the question (no display, or a dialog nobody answered in
+ * time), the id of the queued question (`capybara-device prompts allow <id>`). The kernel reads only these fields, never the provider's message.
  */
 export interface DeviceConsentRefusalDetails {
   reason: DeviceConsentRefusalReason;

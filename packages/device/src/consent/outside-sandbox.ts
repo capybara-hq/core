@@ -39,11 +39,11 @@ function outsideMessage(reason: OutsideSandboxReason, prompt: string | undefined
   const head = "This machine's owner has not allowed running commands outside the sandbox";
   if (reason === "never") return `${head}: they chose not to be asked again on this machine`;
   if (prompt !== undefined)
-    return `${head}: the machine has no display, so the question waits there; run capybara-device prompts allow ${prompt}`;
+    return `${head}: nobody answered the question on the machine, so it waits there as prompt ${prompt}; the owner answers it on the machine (in a terminal or over ssh) with capybara-device prompts allow ${prompt}, then retry the call`;
   if (reason === "rate_limited")
     return `${head}: the machine showed as many consent dialogs as it may for now; try again in a few minutes`;
   if (reason === "timeout")
-    return `${head}: nobody answered the dialog on the machine before the call's deadline; retry the call after answering it`;
+    return `${head}: nobody answered the dialog on the machine before the call's deadline; retry the call after answering it (a dialog left unanswered waits in capybara-device prompts list on the machine)`;
   if (reason === "unreadable") return `${head}: its consent file cannot be read`;
   return `${head}: they answered Not now in the dialog on the machine`;
 }

@@ -17,10 +17,13 @@ export const DIALOG_TIMEOUT_MS = 90_000;
 
 export type DialogAnswer = "allow" | "not-now" | "never" | "timeout";
 
-/** A dialog's answer; a headless machine's `timeout` names the queued prompt. */
+/**
+ * A dialog's answer. A `timeout` names the prompt queued for the same question when there is one:
+ * a headless machine queues every question, a shown dialog nobody answered in time queues it too.
+ */
 export interface DialogResult {
   answer: DialogAnswer;
-  /** The id of the prompt queued for `capybara-device prompts` (a headless machine). */
+  /** The id of the prompt queued for `capybara-device prompts allow|deny <id>`. */
   prompt?: string;
 }
 
@@ -96,18 +99,25 @@ interface DialogProgram {
 /**
  * A dialog shown by a system program. Every value goes in as its own argv entry: never into a
  * script's text, never through a shell, never as markup. When the program cannot show the dialog
- * (missing, no session to show it in), the question goes to `fallback` (the prompts queue).
+ * (missing, no session to show it in), the question goes to the prompts queue. When the dialog
+ * was shown but nobody answered it in time, the answer is still `timeout`, and the question is
+ * queued as well, so the owner can answer it with `capybara-device prompts` (over ssh, say); an
+ * answer given in the dialog drops a queued copy of the same question.
  */
 export class CommandDialog implements Dialog {
+  private readonly headless: HeadlessDialog;
+
   constructor(
     private readonly program: DialogProgram,
     private readonly o: {
       lang: ConsentLanguage;
-      fallback: Dialog;
+      queue: PromptsQueue;
       spawn?: DialogSpawn;
       timeoutMs?: number;
     },
-  ) {}
+  ) {
+    this.headless = new HeadlessDialog(o.queue);
+  }
 
   async ask(q: DialogQuestion): Promise<DialogResult> {
     const buttons = DIALOG_BUTTONS[this.o.lang];
@@ -119,12 +129,30 @@ export class CommandDialog implements Dialog {
       args,
       timeoutMs,
     );
-    if (outcome.kind === "timeout") return { answer: "timeout" };
     const answer =
-      outcome.kind === "exit"
-        ? this.program.answer(outcome.code, outcome.stdout.trim(), buttons)
-        : "failed";
-    return answer === "failed" ? this.o.fallback.ask(q) : { answer };
+      outcome.kind === "timeout"
+        ? "timeout"
+        : outcome.kind === "exit"
+          ? this.program.answer(outcome.code, outcome.stdout.trim(), buttons)
+          : "failed";
+    if (answer === "failed") return this.headless.ask(q);
+    if (answer === "timeout") return this.queueUnanswered(q);
+    // answered in the dialog: a copy queued by an earlier unanswered dialog is answered too
+    try {
+      this.o.queue.drop(q);
+    } catch {
+      // a queue it cannot read keeps its copy; `prompts list` says why
+    }
+    return { answer };
+  }
+
+  /** Queues a question nobody answered in the dialog; `timeout` alone when it cannot be queued. */
+  private queueUnanswered(q: DialogQuestion): DialogResult {
+    try {
+      return { answer: "timeout", prompt: this.o.queue.enqueue(q) };
+    } catch {
+      return { answer: "timeout" };
+    }
   }
 }
 
@@ -252,7 +280,7 @@ export function onPath(name: string, env: Record<string, string | undefined>): b
 /**
  * The dialog of this machine: `osascript` on macOS; on Linux with a display session (`DISPLAY` or
  * `WAYLAND_DISPLAY`) `zenity`, else `kdialog`; otherwise (or when the program cannot show it)
- * the prompts queue ({@link HeadlessDialog}).
+ * the prompts queue ({@link HeadlessDialog}). A shown dialog nobody answers in time is queued too.
  */
 export function pickDialog(o: {
   queue: PromptsQueue;
@@ -268,7 +296,7 @@ export function pickDialog(o: {
   const headless = new HeadlessDialog(o.queue);
   const opts = () => ({
     lang: o.lang ?? consentLanguage({ env, platform }),
-    fallback: headless,
+    queue: o.queue,
     ...(o.spawn && { spawn: o.spawn }),
     ...(o.timeoutMs !== undefined && { timeoutMs: o.timeoutMs }),
   });

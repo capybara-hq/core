@@ -1,10 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Writable } from "node:stream";
+import { PassThrough, type Writable } from "node:stream";
 import {
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_INSTALL_ENV,
@@ -19,8 +20,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
 import { CONSENT_FILE, ConsentStore, validHostPath } from "../src/consent/consent-store.js";
-import type { Dialog, DialogAnswer } from "../src/consent/dialog.js";
-import { HeadlessDialog } from "../src/consent/dialog.js";
+import type { Dialog, DialogAnswer, DialogChild, DialogSpawn } from "../src/consent/dialog.js";
+import { HeadlessDialog, pickDialog } from "../src/consent/dialog.js";
 import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import type { DialogQuestion } from "../src/consent/texts.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
@@ -722,6 +723,56 @@ it("prompts allow admits exactly the queued digest", async () => {
     { kind: "service", updated: true, service: { id: KEY, digest: digestOf(v2) } },
   ]);
   expect(host.calls).toHaveLength(1);
+});
+
+it("a macOS dialog nobody answered queues the question for prompts allow over ssh", async () => {
+  // osascript gave up: the dialog was shown, and nobody answered it
+  const shown: string[][] = [];
+  const gaveUp: DialogSpawn = (_command, args) => {
+    shown.push(args);
+    const child = new EventEmitter() as EventEmitter & DialogChild;
+    const stdout = new PassThrough();
+    Object.assign(child, { stdout, kill: () => true });
+    setImmediate(() => {
+      stdout.write("capybara:gave-up\n");
+      setImmediate(() => child.emit("exit", 0));
+    });
+    return child;
+  };
+  const { connDir, supervisor, host, queue } = await fixture({
+    dialog: (q) => pickDialog({ queue: q, platform: "darwin", lang: "en", spawn: gaveUp }),
+  });
+  const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
+  const prompt = (refused as { error: { prompt?: string } }).error.prompt as string;
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      kind: "consent_needed",
+      reason: "timeout",
+      prompt: expect.stringMatching(/^[0-9a-f]{8}$/),
+    },
+  });
+  expect(shown).toHaveLength(1);
+  expect(queue.list()).toMatchObject([{ id: prompt, kind: "host-services", service: { id: KEY } }]);
+  // while it waits, a start is refused naming it, without another dialog
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    error: { reason: "declined", prompt },
+  });
+  expect(shown).toHaveLength(1);
+  // the owner answers over ssh
+  const { promptsCommand } = await import("../src/commands/prompts.js");
+  expect(
+    await promptsCommand(
+      { command: "prompts", action: "allow", id: prompt },
+      { stateDir: connDir, out: () => {}, err: () => {} },
+    ),
+  ).toBe(0);
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running" },
+  });
+  expect(host.calls).toHaveLength(1);
+  expect(shown).toHaveLength(1);
 });
 
 it("consent survives a supervisor restart", async () => {

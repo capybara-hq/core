@@ -25,9 +25,10 @@ function apply(store: ConsentStore, p: QueuedPrompt): string {
 }
 
 /**
- * `prompts list | allow <id> | deny <id>`: the questions a machine without a display session
- * queued for its owner instead of showing a dialog (device model spec §6.1). `allow` records
- * exactly what the prompt named; `deny` drops it (Not now).
+ * `prompts list | allow <id> | deny <id>`: the questions queued for the machine's owner, by a
+ * machine without a display session instead of showing a dialog, or after a dialog nobody
+ * answered in time (device model spec §6.1); it needs no display, so it works over ssh. `allow`
+ * records exactly what the prompt named; `deny` drops it (Not now).
  */
 export async function promptsCommand(
   cmd: Extract<Command, { command: "prompts" }>,

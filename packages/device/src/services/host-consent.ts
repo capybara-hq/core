@@ -43,8 +43,8 @@ export const HOST_CONSENT_REASONS: readonly HostConsentReason[] = Object.freeze(
 
 /**
  * A host service the owner has not allowed on this machine with these files (`consent_needed`):
- * `reason` says why, `prompt` names the question a headless machine queued for `capybara-device
- * prompts allow <id>`.
+ * `reason` says why, `prompt` names the question queued for `capybara-device prompts allow <id>`
+ * (a headless machine, or a dialog nobody answered in time).
  */
 export class HostConsentNeededError extends Error {
   constructor(
@@ -72,7 +72,7 @@ function hostConsentMessage(
   if (reason === "full")
     return `${head}: the machine already approves as many host services as it can; its owner revokes one with capybara-device services revoke`;
   if (prompt !== undefined)
-    return `${head}: the machine has no display, so the question waits there; run capybara-device prompts allow ${prompt}`;
+    return `${head}: nobody answered the question on the machine, so it waits there as prompt ${prompt}; its owner answers it on the machine (in a terminal or over ssh) with capybara-device prompts allow ${prompt}`;
   if (reason === "declined")
     return `${head}: its owner declined or did not answer a moment ago; try again in a few minutes`;
   if (reason === "timeout")
@@ -127,7 +127,8 @@ export class HostConsent {
    * Admits a host start of `service` (its id, the digest of its files and its entry), in order:
    * `hostServices` never refuses without a dialog; off shows the combined dialog; then the
    * per-service approval of exactly this digest and entry, asked again (worded "updated") for
-   * other ones; a headless machine refuses naming the queued prompt. Allow writes the consent,
+   * other ones; a question queued for `capybara-device prompts` (a headless machine, or a dialog
+   * nobody answered) refuses naming the prompt. Allow writes the consent,
    * Don't ask again sets `hostServices` to never, Not now and no answer refuse, and the service is
    * then refused without a dialog for {@link HOST_CONSENT_DECLINED_MS}, whatever files or entry
    * it names; the machine's {@link DialogBudget} bounds the dialogs shown (`rate_limited`).
@@ -148,7 +149,7 @@ export class HostConsent {
       throw new HostConsentNeededError(service.id, service.digest, "never");
     if (c.hostServices === "on" && c.services.some((s) => sameApproval(s, service))) return true;
     const refused = this.declined.get(service.id);
-    // a headless refusal stands only while its prompt waits (an answered one asks afresh)
+    // a refusal with a queued prompt stands only while it waits (an answered one asks afresh)
     if (refused?.prompt !== undefined && this.promptGone(refused.prompt))
       this.declined.delete(service.id);
     else if (refused && refused.until > this.now())

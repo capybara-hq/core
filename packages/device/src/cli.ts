@@ -3,6 +3,7 @@ import { parseCommandLine, USAGE, UsageError } from "./args.js";
 import { drain, drainAndWait } from "./commands/drain.js";
 import { login } from "./commands/login.js";
 import { logout } from "./commands/logout.js";
+import { outsideSandboxCommand } from "./commands/outside-sandbox.js";
 import { promptsCommand } from "./commands/prompts.js";
 import { serviceCommand } from "./commands/service.js";
 import { servicesCommand } from "./commands/services.js";
@@ -291,8 +292,20 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
       if (dir === undefined) return 1;
       return servicesCommand(cmd, { stateDir: dir, out, err });
     }
+    case "outside-sandbox": {
+      // consent is per device registration: the connection's own file
+      const dir = connected()?.stateDir;
+      if (dir === undefined) return 1;
+      return outsideSandboxCommand(cmd, {
+        stateDir: dir,
+        out,
+        err,
+        lang: consentLanguage({ env: io.env ?? process.env, platform }),
+        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
+      });
+    }
     case "prompts": {
-      // the questions a headless machine queued, per connection
+      // the questions queued for the owner (headless, or a dialog nobody answered), per connection
       const dir = connected()?.stateDir;
       if (dir === undefined) return 1;
       return promptsCommand(cmd, {

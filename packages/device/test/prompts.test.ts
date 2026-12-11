@@ -37,11 +37,20 @@ it("queues each question once in a private file, the newest kept", () => {
   const queue = new PromptsQueue(dir);
   const a = queue.enqueue({ kind: "host-services", service: service() });
   expect(queue.enqueue({ kind: "host-services", service: service() })).toBe(a);
-  // other files are another question
+  // other files are a newer question about the same service: it replaces the older one
   const b = queue.enqueue({ kind: "service", service: service(D2), updated: true });
   expect(b).not.toBe(a);
+  expect(queue.list().map((p) => p.id)).toEqual([b]);
   expect(statSync(join(dir, PROMPTS_FILE)).mode & 0o777).toBe(0o600);
   expect(queue.pendingDigest("ext.agents")).toBe(D2);
+  // one outside-sandbox prompt, whatever asks it
+  const o = queue.enqueue({ kind: "outside-sandbox" });
+  expect(queue.enqueue({ kind: "outside-sandbox" })).toBe(o);
+  expect(queue.list().map((p) => p.id)).toEqual([b, o]);
+  // a question answered elsewhere drops its subject's prompt
+  expect(queue.drop({ kind: "outside-sandbox" })).toBe(1);
+  expect(queue.drop({ kind: "outside-sandbox" })).toBe(0);
+  expect(queue.list().map((p) => p.id)).toEqual([b]);
   for (let i = 0; i < PROMPTS_MAX; i++)
     queue.enqueue({ kind: "host-services", service: service(D1, `ext.s${i}`) });
   expect(queue.list()).toHaveLength(PROMPTS_MAX);
@@ -118,4 +127,17 @@ it("prompts deny drops the question and changes nothing", async () => {
   expect(await run({ action: "deny", id })).toBe(0);
   expect(queue.list()).toEqual([]);
   expect(new ConsentStore(dir).readFile()).toMatchObject({ revision: 0, hostServices: "off" });
+});
+
+it("allowing a prompt whose service's files changed since approves only the files it named", async () => {
+  const queue = new PromptsQueue(dir);
+  const store = new ConsentStore(dir);
+  // queued for files D1; the service's files are D2 by the time the owner answers
+  const id = queue.enqueue({ kind: "host-services", service: service(D1) });
+  expect(await run({ action: "allow", id })).toBe(0);
+  expect(lines.join("\n")).toContain(D1);
+  expect(store.holds("ext.agents", D1, "main.js")).toBe(true);
+  expect(store.holds("ext.agents", D2, "main.js")).toBe(false);
+  // nor another entry with the same files
+  expect(store.holds("ext.agents", D1, "other.js")).toBe(false);
 });

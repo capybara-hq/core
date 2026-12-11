@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -94,13 +94,14 @@ describe("pickDialog", () => {
     for (const [stdout, answer] of [
       ["不再询问\n", "never"],
       ["暂不\n", "not-now"],
-      ["capybara:gave-up\n", "timeout"],
     ] as const) {
       const { spawn } = fakeSpawn({ code: 0, stdout });
       expect(await pickDialog({ queue, platform: "darwin", lang: "zh", spawn }).ask(hostQ)).toEqual(
         { answer },
       );
     }
+    // an answered dialog queues nothing
+    expect(queue.list()).toEqual([]);
     // no GUI session to show it in: queued for capybara-device prompts
     const { spawn } = fakeSpawn({ code: 1 });
     const res = await pickDialog({ queue, platform: "darwin", lang: "en", spawn }).ask(hostQ);
@@ -183,16 +184,17 @@ describe("pickDialog", () => {
     expect(queue.list().map((p) => p.id)).toEqual([first.prompt, other.prompt]);
   });
 
-  it("times out after 90 s", async () => {
+  it("times out after 90 s and queues the unanswered question", async () => {
     vi.useFakeTimers();
     const { spawn, calls } = fakeSpawn();
+    const queue = new PromptsQueue(dir);
     const dialog = new CommandDialog(
       {
         command: "zenity",
         args: () => [],
         answer: () => "allow",
       },
-      { lang: "en", fallback: new HeadlessDialog(new PromptsQueue(dir)), spawn },
+      { lang: "en", queue, spawn },
     );
     let settled: unknown;
     const p = dialog.ask(hostQ).then((r) => {
@@ -202,8 +204,73 @@ describe("pickDialog", () => {
     expect(settled).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     await p;
-    expect(settled).toEqual({ answer: "timeout" });
+    const prompt = queue.list()[0]?.id;
+    expect(settled).toEqual({ answer: "timeout", prompt });
+    expect(prompt).toMatch(/^[0-9a-f]{8}$/);
     expect(calls[0]?.killed).toBe(true);
+  });
+
+  describe("a shown dialog nobody answered goes to the prompts queue", () => {
+    it("osascript gave up: timeout naming the queued prompt, the same question keeps its id", async () => {
+      const queue = new PromptsQueue(dir);
+      const gaveUp = () => {
+        const { spawn } = fakeSpawn({ code: 0, stdout: "capybara:gave-up\n" });
+        return pickDialog({ queue, platform: "darwin", lang: "en", spawn });
+      };
+      const first = await gaveUp().ask(hostQ);
+      expect(first).toEqual({ answer: "timeout", prompt: expect.stringMatching(/^[0-9a-f]{8}$/) });
+      expect(await gaveUp().ask(hostQ)).toEqual(first);
+      const outside = await gaveUp().ask({ kind: "outside-sandbox" });
+      expect(outside.answer).toBe("timeout");
+      expect(queue.list()).toMatchObject([
+        { id: first.prompt, kind: "host-services", service },
+        { id: outside.prompt, kind: "outside-sandbox" },
+      ]);
+    });
+
+    it("zenity's own timeout (exit 5) is queued too", async () => {
+      const queue = new PromptsQueue(dir);
+      const { spawn } = fakeSpawn({ code: 5 });
+      const dialog = pickDialog({
+        queue,
+        platform: "linux",
+        env: { DISPLAY: ":0" },
+        lang: "en",
+        spawn,
+        which: (name) => name === "zenity",
+      });
+      const res = await dialog.ask({ kind: "outside-sandbox" });
+      expect(res).toEqual({ answer: "timeout", prompt: queue.list()[0]?.id });
+    });
+
+    it("an answer in a later dialog drops the queued copy of the question", async () => {
+      const queue = new PromptsQueue(dir);
+      const ask = (stdout: string, q: DialogQuestion) =>
+        pickDialog({
+          queue,
+          platform: "darwin",
+          lang: "en",
+          spawn: fakeSpawn({ code: 0, stdout }).spawn,
+        }).ask(q);
+      await ask("capybara:gave-up\n", hostQ);
+      const outside = await ask("capybara:gave-up\n", { kind: "outside-sandbox" });
+      expect(queue.list()).toHaveLength(2);
+      expect(await ask("Not now\n", hostQ)).toEqual({ answer: "not-now" });
+      expect(queue.list()).toMatchObject([{ id: outside.prompt, kind: "outside-sandbox" }]);
+      expect(await ask("Allow\n", { kind: "outside-sandbox" })).toEqual({ answer: "allow" });
+      expect(queue.list()).toEqual([]);
+    });
+
+    it("a question it cannot queue still answers timeout", async () => {
+      const queue = new PromptsQueue(dir);
+      // a prompts file other users can write is refused
+      writeFileSync(join(dir, "prompts.json"), '{"version":1,"prompts":[]}', { mode: 0o666 });
+      chmodSync(join(dir, "prompts.json"), 0o666);
+      const { spawn } = fakeSpawn({ code: 0, stdout: "capybara:gave-up\n" });
+      expect(await pickDialog({ queue, platform: "darwin", lang: "en", spawn }).ask(hostQ)).toEqual(
+        { answer: "timeout" },
+      );
+    });
   });
 });
 

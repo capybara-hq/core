@@ -75,8 +75,8 @@ device on its next use.
 
 Commands: `login --url <url> [--no-browser] [--json]`, `logout`, `status [--json]`, `start`, `stop`,
 `drain [--wait] [--timeout <seconds>]`, `service install|uninstall|start|stop|restart|status`,
-`services list | enable | revoke <extension>.<service> | revoke --all` and
-`prompts list | allow <id> | deny <id>`. The old `ceiling`, `policy`, `keep-awake` and `mode`
+`services list | enable | revoke <extension>.<service> | revoke --all`,
+`outside-sandbox status | on [--yes] | off | never` and `prompts list | allow <id> | deny <id>`. The old `ceiling`, `policy`, `keep-awake` and `mode`
 commands and the `--mode` and `--dir` options are gone: keep awake is a setting on the device page,
 and the rules below replace the owner ceiling.
 
@@ -132,7 +132,11 @@ on this machine: off at first, the first such call shows a system dialog ("Allow
 commands you approve in conversations outside the sandbox on this computer?": Allow, Not now,
 Don't ask again). After Allow such calls run as you, with the program's environment minus every
 `CAPYBARA_*` variable; after Don't ask again they are refused (`outside_sandbox_refused`) without a
-dialog. On a machine without a display the question waits for `prompts allow <id>`.
+dialog. On a machine without a display, and when nobody answers the dialog in time, the question
+waits for `prompts allow <id>` (in a terminal on the machine, or over ssh). `outside-sandbox on`
+answers ahead of time from a terminal: it prints what it lets through and asks to confirm (without
+a terminal it needs `--yes`); `outside-sandbox off` asks in a dialog again, `outside-sandbox never`
+refuses without asking, and `outside-sandbox status` shows the switch.
 
 **macOS** runs every sandboxed command in `@anthropic-ai/sandbox-runtime` (Seatbelt). **Linux**
 runs it in bubblewrap inside the connection's one network namespace (so a dev server started in one
@@ -179,7 +183,10 @@ ten minutes, and at most three per plugin; past that a request is refused `rate_
 dialog. kdialog offers only Not now (the default) and Allow. A host service's file and entry paths
 use only letters, digits and `. _ - / @ +` (at most 200 characters, no empty, `.` or `..` part).
 The dialog is `osascript` on macOS and `zenity` or `kdialog` on Linux with a display; a machine
-without one queues the question for `prompts list` and `prompts allow|deny <id>`. `services list`
+without one queues the question for `prompts list` and `prompts allow|deny <id>`; so does a dialog
+nobody answered in time (the request is refused `timeout` naming the prompt), so the owner can
+answer it over ssh. One question waits per service: a newer one (other files) replaces it, and
+allowing a prompt approves exactly the files it names. `services list`
 shows the consent, `services revoke <extension>.<service>` removes one approval and
 `services revoke --all` turns host services off: the running program stops what no longer holds at
 once (it watches the file, connected or not). A host service takes no environment from the

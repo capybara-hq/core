@@ -82,6 +82,23 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
     await vi.waitFor(() => expect(consent.readFile().outsideSandbox).toBe("on"));
   });
 
+  it("a dialog nobody answered names its queued prompt, to answer over ssh", async () => {
+    const consent = new ConsentStore(dir);
+    const ask = vi.fn(
+      async (): Promise<DialogResult> => ({ answer: "timeout", prompt: "0a1b2c3d" }),
+    );
+    const gate = outsideSandboxGate({
+      consent,
+      dialog: () => ({ ask }),
+      budget: new DialogBudget(),
+    });
+    const error = await gate({ admitBeforeMs: Date.now() + 60_000 }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "timeout", prompt: "0a1b2c3d", code: "consent_needed" });
+    expect((error as Error).message).toContain("capybara-device prompts allow 0a1b2c3d");
+    expect((error as Error).message).toContain("over ssh");
+    expect(consent.readFile().outsideSandbox).toBe("off");
+  });
+
   it("a deadline already past asks nothing", async () => {
     const ask = vi.fn();
     const gate = outsideSandboxGate({
