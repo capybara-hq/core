@@ -27,9 +27,33 @@ import { currentScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
+/**
+ * Counts zod schemas built after import (2.7c(a)): a schema built per call cost the broker about
+ * 37% of its CPU on the isolation-load heavy phase. The wrappers keep zod's behaviour.
+ */
+const zodBuilt = vi.hoisted(() => ({ count: 0 }));
+vi.mock("zod", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("zod")>();
+  const counted = <F extends (...args: never[]) => unknown>(build: F): F =>
+    ((...args: Parameters<F>) => {
+      zodBuilt.count++;
+      return build(...args);
+    }) as F;
+  return {
+    ...actual,
+    z: {
+      ...actual.z,
+      strictObject: counted(actual.z.strictObject),
+      string: counted(actual.z.string),
+      number: counted(actual.z.number),
+    },
+  };
+});
+
 const current = new AbortController();
 const lookup = vi.fn(async () => currentScope());
 const put = vi.fn(async () => {});
+const increment = vi.fn(async () => 1);
 const owe = vi.fn(async () => {});
 const emit = vi.fn(async () => {});
 const post = vi.fn(async () => {});
@@ -51,7 +75,7 @@ const log = createLogger("info", { write: (line) => logs.push(line) });
 log.addOrgSecrets(["org-credential-value"]);
 const modelData = { vectors: Array.from({ length: 120 }, () => Array(128).fill(1.25)) };
 const ctx = {
-  kv: { set: put },
+  kv: { set: put, incr: increment },
   people: { get: lookup },
   net: { fetch: fetcher },
   storage: { get: getObject, put: putObject },
@@ -120,6 +144,26 @@ it("denies setup writes, stale admission and undeclared network calls", async ()
   expect(put).not.toHaveBeenCalled();
   expect(lookup).not.toHaveBeenCalled();
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("builds no zod schema while serving callbacks (2.7c(a))", async () => {
+  // The first calls may load lazily what the broker needs; the counted calls are the steady ones.
+  const serve = async () => {
+    await broker("broker.kv.set", ["key", "value", { ttlSeconds: 10 }], org, current.signal);
+    await broker("broker.kv.incr", ["count", { ttlSeconds: 10 }], org, current.signal);
+    await broker(
+      "broker.queue.add",
+      ["registered", { unchanged: true }, { jobId: "caller-key" }],
+      org,
+      current.signal,
+    );
+  };
+  await serve();
+  const before = zodBuilt.count;
+  for (let call = 0; call < 5; call++) await serve();
+  expect(zodBuilt.count - before).toBe(0);
+  expect(put).toHaveBeenCalledWith("org-a:key", "value", { ttlSeconds: 10 });
+  expect(increment).toHaveBeenCalledWith("org-a:count", { ttlSeconds: 10 });
 });
 
 it("keeps keys scoped to the admitted organization", async () => {

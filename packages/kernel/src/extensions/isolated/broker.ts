@@ -216,6 +216,23 @@ const requestInit = z.strictObject({
 });
 
 const leaseInput = z.strictObject({ ttlMs: z.number().int().min(100).max(60_000) });
+// Built once: a zod schema costs far more to build than to apply, and these run per callback
+// (2.7c(a): building them per call was about a third of the broker's CPU).
+const kvWriteOptions = z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) });
+const queueAddOptions = z.strictObject({
+  jobId: z.string().min(1).max(256).optional(),
+  delayMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(365 * 24 * 60 * 60 * 1_000)
+    .optional(),
+});
+const secretValue = z.string().max(SECRET_VALUE_MAX);
+const storagePutOptions = z.strictObject({
+  contentType: z.string().min(1).max(256),
+  size: z.number().int().nonnegative().optional(),
+});
 const bytes = (value: unknown) => {
   const text = string(value);
   if (text.length > 4 * Math.ceil(CHUNK_BYTES / 3) || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) {
@@ -227,10 +244,7 @@ const bytes = (value: unknown) => {
 };
 
 function incrementIsolatedKv(ctx: KernelExtensionContext, [key, opts]: unknown[], org: string) {
-  return ctx.kv.incr(
-    `${org}:${string(key)}`,
-    z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
-  );
+  return ctx.kv.incr(`${org}:${string(key)}`, kvWriteOptions.parse(opts));
 }
 
 export interface BrokerOptions {
@@ -533,11 +547,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const dispatch: Record<string, Dispatch> = {
     "kv.get": ([key], org) => ctx.kv.get(`${org}:${string(key)}`),
     "kv.set": ([key, value, opts], org) =>
-      ctx.kv.set(
-        `${org}:${string(key)}`,
-        string(value),
-        z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
-      ),
+      ctx.kv.set(`${org}:${string(key)}`, string(value), kvWriteOptions.parse(opts)),
     "kv.del": ([key], org) => ctx.kv.del(`${org}:${string(key)}`),
     "kv.incr": (args, org) => incrementIsolatedKv(ctx, args, org),
     "bus.publish": ([topic, payload], org) =>
@@ -546,17 +556,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     "queue.add": ([name, data, opts], org) => {
       const queue = string(name);
       if (!ctx.hasEffectQueue(queue)) return refuse();
-      const { jobId, delayMs } = z
-        .strictObject({
-          jobId: z.string().min(1).max(256).optional(),
-          delayMs: z
-            .number()
-            .int()
-            .min(0)
-            .max(365 * 24 * 60 * 60 * 1_000)
-            .optional(),
-        })
-        .parse(opts ?? {});
+      const { jobId, delayMs } = queueAddOptions.parse(opts ?? {});
       const idempotencyKey =
         jobId === undefined
           ? randomUUID()
@@ -660,7 +660,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       if (args.length !== 3) return refuse();
       own(org, args[0]);
       const name = scopedSecretName.parse(args[1]);
-      const value = z.string().max(SECRET_VALUE_MAX).parse(args[2]);
+      const value = secretValue.parse(args[2]);
       protect(scope, value);
       const { store } = custody();
       return store.write(org, name, value).catch(() => refuse());
@@ -680,12 +680,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     },
     "storage.openPut": ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
-      const { contentType, size } = z
-        .strictObject({
-          contentType: z.string().min(1).max(256),
-          size: z.number().int().nonnegative().optional(),
-        })
-        .parse(opts);
+      const { contentType, size } = storagePutOptions.parse(opts);
       const stream = new TransformStream<Uint8Array, Uint8Array>();
       const writer = stream.writable.getWriter();
       const result = ctx.storage.put(org, string(key), stream.readable, {
