@@ -312,7 +312,7 @@ export class PermissionCallGrants {
     });
     if (permissionScopeHash(normalized) !== permissionScopeHash(candidate.permissionScope))
       throw new ApiError("forbidden", "Permission scope is not normalized");
-    const { home } = await this.facts.readWorkingFacts({
+    const { home, workspace } = await this.facts.readWorkingFacts({
       orgId: b.orgId,
       rootConversationId: b.rootConversationId,
       holderConversationId: b.conversationId,
@@ -320,7 +320,10 @@ export class PermissionCallGrants {
     });
     // never a root the machine refuses whatever the kernel sends, whatever approved it
     for (const dir of normalized.writeDirectories)
-      if (runtimeWriteRootRefusal(dir) !== null || (home && ownerRootRefusal(dir, home) !== null))
+      if (
+        runtimeWriteRootRefusal(dir) !== null ||
+        (home && ownerRootRefusal(dir, home, workspace) !== null)
+      )
         throw new ApiError("forbidden", `The device never lets sandboxed work write ${dir}`);
     await this.verifyEvidence(candidate, { source: "human", ...decision });
     for (const path of normalized.writeDirectories)

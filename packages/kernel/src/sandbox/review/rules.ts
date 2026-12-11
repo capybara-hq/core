@@ -1460,7 +1460,10 @@ const isGitConfigForm = (t: string): boolean =>
 const isLaunchForm = (t: string): boolean => /^(~|)\/library\/launch(agents|daemons)/.test(t);
 
 const DEVICE_DIRS = [
+  // capybara-device's state and per-device directories (never the whole ~/.capybara: a
+  // conversation without a project writes in ~/.capybara/workspace/<deviceId>)
   "~/.capybara/device",
+  "~/.capybara/devices",
   "~/.config/capybara-device",
   "~/.capybara-device",
   "~/.local/share/capybara-device",

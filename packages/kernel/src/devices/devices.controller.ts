@@ -8,6 +8,7 @@ import {
 } from "../identity/principal.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
+import { type DevicePrivateHost, DevicePrivateHosts } from "../sandbox/private-hosts.js";
 import { DeviceProjectFilesService, type ProjectFileList } from "./device-project-files.service.js";
 import {
   type DeviceProjectCandidates,
@@ -23,6 +24,8 @@ import {
   DeviceParamsDto,
   type DevicePatchBody,
   DevicePatchBodyDto,
+  type DevicePrivateHostParams,
+  DevicePrivateHostParamsDto,
   type DeviceProjectAddBody,
   DeviceProjectAddBodyDto,
   type DeviceProjectFilesQuery,
@@ -58,7 +61,11 @@ import {
  *   `DELETE /:id/projects/:name` → 204 (idempotent);
  *   `GET /:id/projects/:name/files?path=&q=` → `{ entries, truncated }`: one directory of the
  *   project (path relative to its root; 422 `device.path_outside_project` for one leaving it),
- *   read through the owner browse scope (composer menus §5).
+ *   read through the owner browse scope (composer menus §5);
+ * - a device's remembered private hosts (device model simplification design §5.2), its owner or an
+ *   org admin (anyone else: `device.not_found`): `GET /:id/private-hosts` → `{ items }`
+ *   (`{ id, host, approvalId, grantedBy, createdAt }`); `DELETE /:id/private-hosts/:hostId` → 204
+ *   (the device's running commands are killed; 404 `device.private_host_not_found` when not live).
  */
 @Controller("api/v1/orgs/:orgId/devices")
 export class DevicesController {
@@ -66,6 +73,7 @@ export class DevicesController {
     @Inject(DevicesService) private readonly devices: DevicesService,
     @Inject(DeviceProjectsService) private readonly projects: DeviceProjectsService,
     @Inject(DeviceProjectFilesService) private readonly files: DeviceProjectFilesService,
+    @Inject(DevicePrivateHosts) private readonly privateHosts: DevicePrivateHosts,
   ) {}
 
   @Get()
@@ -225,5 +233,41 @@ export class DevicesController {
   ): Promise<void> {
     const p = requireUser(principal);
     await this.projects.remove(org.orgId, p.account.id, params.id, params.name, patTokenId(p));
+  }
+
+  @Get(":id/private-hosts")
+  @OrgAction("agents.use")
+  async listPrivateHosts(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZParam(DeviceParamsDto) params: z.infer<typeof DeviceParams>,
+  ): Promise<{ items: DevicePrivateHost[] }> {
+    const p = requireUser(principal);
+    return this.privateHosts.listFor({
+      orgId: org.orgId,
+      accountId: p.account.id,
+      role: org.role,
+      deviceId: params.id,
+    });
+  }
+
+  @Delete(":id/private-hosts/:hostId")
+  @HttpCode(204)
+  @OrgAction("agents.use")
+  async revokePrivateHost(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZParam(DevicePrivateHostParamsDto) params: z.infer<typeof DevicePrivateHostParams>,
+  ): Promise<void> {
+    const p = requireUser(principal);
+    const tokenId = patTokenId(p);
+    await this.privateHosts.revokeFor({
+      orgId: org.orgId,
+      accountId: p.account.id,
+      role: org.role,
+      deviceId: params.id,
+      hostId: params.hostId,
+      ...(tokenId !== undefined && { auditDetail: { tokenId } }),
+    });
   }
 }

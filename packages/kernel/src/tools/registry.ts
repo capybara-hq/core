@@ -4,7 +4,6 @@ import type {
   ConversationSource,
   HookParentScope,
   InputRequired,
-  NetworkBlockedHost,
   ToolCallContext,
   ToolResult,
   ToolSpec,
@@ -60,7 +59,7 @@ import { connectorSetups } from "./connector-setup.js";
 import { type ConnectorAuth, Credentials } from "./credentials.js";
 import { extensionToolPolicies } from "./default-policy.js";
 import { toolKeyIssue } from "./naming.js";
-import type { DenialHint } from "./network-asks.js";
+import type { DenialHint, ReportedHost } from "./network-asks.js";
 import { OrgToolSwitches, toolTurnedOffReason } from "./org-tool-switches.js";
 
 export { BUILTIN_TOOL_NAMES } from "./builtin-names.js";
@@ -190,7 +189,16 @@ export type BuiltinResult =
        * `denialHint`: the sandbox denial line, left out of the content; the pipeline appends the
        * form that goes with its notes (`denialHintFor`).
        */
-      networkReport?: { deviceId: string; blocked: NetworkBlockedHost[]; denialHint?: DenialHint };
+      networkReport?: {
+        deviceId: string;
+        blocked: ReportedHost[];
+        denialHint?: DenialHint;
+        /**
+         * A device with an owner: the private hosts the command reached (its report's
+         * `network.privateAccess`), audited once per (operation, host).
+         */
+        privateAccess?: string[];
+      };
       /**
        * Kernel-internal (never written to the log or sent to the model): `gh auth login --web`'s
        * device code an exec printed (`Bash`; auto mode spec §6, P-D13). The pipeline turns it into

@@ -11,7 +11,7 @@ import { buildPermissionCandidate } from "../../../src/sandbox/review/permission
  */
 const HOME = "/Users/ann";
 const PROJECT = `${HOME}/code/app`;
-const WORKSPACE = `${HOME}/.capybara-device/workspaces/c1`;
+const WORKSPACE = `${HOME}/.capybara/workspace/device-1`;
 
 function facts(over: Partial<PermissionReviewSnapshot> = {}): PermissionReviewSnapshot {
   return {
@@ -139,5 +139,24 @@ describe("the git root kernel read", () => {
     expect(kernelReadCovering(read, "stat", "/a/b/c/.git")).toBeNull();
     expect(kernelReadCovering(read, "stat", "/.git")).toBeNull();
     expect(kernelReadCovering(read, "stat", "/a/b")).toBeNull();
+  });
+});
+
+describe("capybara-device's own tree", () => {
+  it("never proposes ~/.capybara/device or another connection's workspace", () => {
+    const opts = { workspace: WORKSPACE };
+    for (const target of [
+      `${HOME}/.capybara/device/state.json`,
+      `${HOME}/.capybara/devices/device-1/log.txt`,
+      `${HOME}/.capybara/workspace/device-2/a.txt`,
+      `${HOME}/.capybara/x.txt`,
+    ]) {
+      const r = buildPermissionCandidate(write(target), facts(), [HOME], opts);
+      expect(r, target).toMatchObject({ kind: "unsupported", code: "protected-path" });
+    }
+    // the device's own workspace is a write root: nothing to propose
+    expect(buildPermissionCandidate(write(`${WORKSPACE}/n.txt`), facts(), [HOME], opts)).toEqual({
+      kind: "in-scope",
+    });
   });
 });

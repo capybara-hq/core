@@ -100,6 +100,7 @@ import {
   isSandboxOperationOutcomeUnknownError,
   isStaleFenceError,
   rootsOf,
+  SANDBOX_TAG_RE,
   type SandboxActor,
   type SandboxHandle,
   type SandboxLimits,
@@ -2905,6 +2906,37 @@ export class SandboxService {
    * The owed revocation job of one crashed holder (`sandbox-holder-revoke`): revokes its intents
    * still admitted, dispatching or started-or-unknown and owes each its exact revoke job.
    */
+  /**
+   * Kills the device's commands tagged with `tags` (their exec tags, the operation ids) through its
+   * provider's `killTagged` (a revoked private host, `DevicePrivateHosts.revoke`). Lifecycle work:
+   * the provider only needs to be loaded. A device or instance that is gone has nothing left to
+   * kill; any other failure (the machine offline) throws, so the owed job is retried.
+   */
+  async killTags(
+    orgId: string,
+    deviceId: string,
+    tags: readonly string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const valid = tags.filter((t) => SANDBOX_TAG_RE.test(t));
+    if (valid.length === 0) return;
+    let p: DeviceProviderEntry;
+    try {
+      p = await this.loadedFor(deviceId);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "device.not_found") return;
+      throw error;
+    }
+    const row = await this.readRow({ orgId, deviceId });
+    if (row?.handle == null) return;
+    try {
+      await p.impl.killTagged(row.handle as SandboxHandle, [...valid], signal);
+    } catch (error) {
+      if (isSandboxGoneError(error)) return;
+      throw error;
+    }
+  }
+
   async revokeDeadHolder(deviceId: string, token: string): Promise<void> {
     await this.operationIntents.revokeHolders(deviceId, [token]);
   }

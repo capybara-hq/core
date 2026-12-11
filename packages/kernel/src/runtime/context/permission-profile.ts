@@ -187,7 +187,7 @@ function ownerLines(
   const approver = ownerApprover(p);
   lines.push(
     `Writing outside the writable directories: ${approver}.`,
-    "Without a project, keep new work in ~/Capybara; request any other directory first: a Write or Edit there, or a Bash call after a literal `cd` into it, asks for that directory (its git root when it has one) for this conversation.",
+    "With no project, the writable place is this device's workspace, the working directory above. Request any other directory first: a Write or Edit there, or a Bash call after a literal `cd` into it, asks for that directory (its git root when it has one) for this conversation.",
     `A private address: ${approver}.`,
   );
   if (box.outsideSandbox) {

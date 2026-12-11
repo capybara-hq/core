@@ -596,6 +596,20 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `sandbox/private-hosts.ts` PRIVATE_HOST_REVOKE_JOB: owed by the transaction that revokes a
+  // remembered private host (`DevicePrivateHosts.revoke`), under `privateHostRevokeJobId`
+  "device-private-host-revoke": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "kills the device's commands by their exec tags; killing a tag that no longer runs is a no-op, and the job is acknowledged only once the provider answered",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `device-access/host-service-stop.ts` HOST_SERVICES_STOP_JOB: owed by the transaction that
   // switches an extension off in an org (`OrgExtensionConfigs`) or on the deployment
   // (`ExtensionAdminOps`), under `hostServicesStopJobId` (local agents spec, call 5)

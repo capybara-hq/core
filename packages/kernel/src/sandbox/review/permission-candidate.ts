@@ -6,7 +6,6 @@ import {
   isSandboxHomeWriteDenied,
   isSandboxWriteDenied,
   type MachineWriteRootRefusal,
-  machineWriteRootRefusal,
   type PermissionProfile,
   sandboxRuntimeDirectoryOf,
   validateAllowHost,
@@ -27,6 +26,7 @@ import type {
 
 export type { PermissionCrossingKind };
 
+import { machineWriteRootRefusalFor } from "../machine-write-roots.js";
 import { hostsWithinOuter, permissionScopeHash } from "../permission-facts.js";
 import { parseCommand, reviewRules } from "./rules.js";
 import type { ReviewFacts } from "./types.js";
@@ -298,16 +298,18 @@ export function runtimeWriteRootRefusal(
 }
 /**
  * Why a device with an owner never lets sandboxed work write `path`, whatever any approval says
- * (`machineWriteRootRefusal` against each of `homes`, as `ownerRootRefusal` of the owner rules),
- * or null. Without a known home: null (the machine still refuses).
+ * (`machineWriteRootRefusalFor` against each of `homes` with the device's reported `workspace`,
+ * as `ownerRootRefusal` of the owner rules), or null. Without a known home: null (the machine
+ * still refuses).
  */
 function ownerWriteRefusal(
   path: string,
   homes: readonly string[],
+  workspace: string | undefined,
 ): MachineWriteRootRefusal | "invalid" | null {
   for (const home of homes) {
     try {
-      const why = machineWriteRootRefusal(path, home);
+      const why = machineWriteRootRefusalFor(path, home, workspace);
       if (why !== null) return why;
     } catch {
       return "invalid";
@@ -410,6 +412,8 @@ export function buildPermissionCandidate(
      * is that root when the device lets sandboxed work write it, else the directory.
      */
     gitRoots?: ReadonlyMap<string, string>;
+    /** A device with an owner: the workspace it reports (`rootsOf(handle).workspace`). */
+    workspace?: string | undefined;
   } = {},
 ): PermissionCandidateResult {
   const homeRoots = [
@@ -481,7 +485,7 @@ export function buildPermissionCandidate(
   // a device with an owner: a root its machine refuses whatever the kernel sends is never
   // proposed (protected paths, system directories, `/`, an ancestor of the home), refused instead
   const refuseOwner = (target: string) => {
-    const why = owner ? ownerWriteRefusal(target, homeRoots) : null;
+    const why = owner ? ownerWriteRefusal(target, homeRoots, opts.workspace) : null;
     if (why !== null)
       throw new ProtectedPathError(ownerRefusedText(target, why, facts.escalationRefusal));
   };
@@ -496,7 +500,7 @@ export function buildPermissionCandidate(
       return dir;
     }
     const refused =
-      ownerWriteRefusal(root, homeRoots) !== null ||
+      ownerWriteRefusal(root, homeRoots, opts.workspace) !== null ||
       isSandboxWriteDenied(root) ||
       homeRoots.some((home) => isSandboxHomeWriteDenied(root, home)) ||
       runtimeWriteRootRefusal(root) !== null ||
@@ -542,7 +546,7 @@ export function buildPermissionCandidate(
           refuseWriteDenied(target);
           refuseOwner(target);
           proposeWriteDirectory(path.posix.dirname(target));
-        } else if (owner && ownerWriteRefusal(target, homeRoots) === "protected")
+        } else if (owner && ownerWriteRefusal(target, homeRoots, opts.workspace) === "protected")
           // inside a write root too (free mode writes the home): the machine never writes a
           // protected path, so the call is refused with that reason instead of failing there
           throw new ProtectedPathError(protectedWriteText(target, facts.escalationRefusal));
