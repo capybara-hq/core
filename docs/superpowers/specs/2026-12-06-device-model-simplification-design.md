@@ -235,12 +235,18 @@ and the machine verifies it before pinning K. The person can also re-enroll on t
 
 ```
 { v: 1, origin, orgId, deviceId, kind: "outside-sandbox" | "private-host" | "directory" |
-  "host-service" | "delegation" | "key-add" | "key-remove",
+  "host-service" | "host-call" | "delegation" | "key-add" | "key-remove",
   subject,                 // the command and cwd digest | host | absolute path |
-                           // ext.service + files digest | delegation body | key
-  scope: "call" | "conversation" | "device",
+                           // files digest | scope digest | delegation body | key
+  lifetime: "call" | "conversation" | "device",
+  service?,                // "<extension>.<service>": host-service and host-call (§6.10)
+  scope?,                  // the plugin's opaque claims: host-service and host-call (§6.10)
+  text?,                   // { zh, en }: the plain-language text the signer was shown (§6.10)
   conversationId?, toolCallId?, issuedAt, expiresAt, nonce }
 ```
+
+(Amended 2026-12-11: the lifetime field is named `lifetime`, so that `scope` names the plugin's
+claims of §6.10; `host-call`, `service`, `scope` and `text` are added.)
 
 For WebAuthn the hash is the challenge. The machine checks all of the following before acting:
 
@@ -257,9 +263,9 @@ the operation with `approval_signature_invalid`, logs it in `commands.log`, and 
 
 **Lifetimes (designer's call).**
 
-| Scope | Lifetime |
+| `lifetime` | Duration |
 |---|---|
-| `call` | 15 minutes, used once |
+| `call` | 15 minutes, used once (a `host-call` is used when its service verifies it, §6.10) |
 | `conversation` (directories) | 24 hours. The conversation can ask again after that, because the machine cannot verify which conversation a request belongs to. |
 | `device` (private hosts) | Until revoked |
 
@@ -270,6 +276,7 @@ the operation with `approval_signature_invalid`, logs it in `commands.log`, and 
   directories?: [root],    // directories inside these roots only
   hosts?: [host],          // private hosts listed only
   services?: [ext.service],
+  serviceScopes?: { [ext.service]: scope },  // per listed service, enforced by the service (§6.10)
   conversationId? | taskId?, notBefore, expiresAt }
 ```
 
@@ -445,7 +452,8 @@ plugin **(decided)**.
     answers it.
   - The approval is remembered per service and bound to the files digest. A changed digest asks
     again, worded "updated" **(designer's call)**.
-- **From phase 2,** each start also carries a signature or a delegation naming the service.
+- **From phase 2,** each start also carries a signature or a delegation naming the service, and a
+  running service can have signed statements verified by the machine (§6.10).
 
 **Docker mode** (`--mode docker`) is removed **(decided)**. That deletes `exec/docker*.ts`,
 `docker-host.ts`, `docker-image.ts`, the `mode` credential field and the 0131 column's meaning. A
@@ -705,6 +713,21 @@ with the kernel text "The owner of this computer has not allowed trusted plugins
 it." The new-conversation page shows the same text. From phase 2, starting a session from the page
 signs the start, or uses a delegation that names the service.
 
+From phase 2 the daemon uses §6.10 to keep §5.5's baseline for what happens inside the running
+service (amendment 2026-12-11, core#1556 comment of 2026-12-07):
+
+- A session in a mode that asks nothing (Claude Code `bypassPermissions`, Codex `full-access`,
+  Antigravity `yolo`) starts only with a signed `host-call` or a delegation whose scope for
+  `local-agents.agents` allows that mode, initiator and project directory.
+- On a device with enrolled keys, "allow" on a CLI permission request is a signed `host-call`
+  (`lifetime: call`), and the daemon refuses an unsigned allow. "Deny" needs no signature.
+- **Sessions started by an agent default to the mode that asks nothing (decided, 2026-12-08)**, bounded
+  by a delegation that names `local-agents.agents`, the project directories and an expiry (at most
+  24 hours for a conversation, 30 days for an automation). Its dialog says plainly that this mode
+  gives the agent the owner's full power on this computer inside those directories until the expiry,
+  and offers the narrower modes first. Peer starts themselves are local agents plan 4, not this
+  design.
+
 ### 6.8 Web UI (`apps/web`)
 
 There is no "local" or "cloud" wording anywhere. A device shows its name and its provider's display
@@ -758,6 +781,75 @@ name **(decided)**.
 The machine's `commands.log` records each operation's rules and the signatures that admitted it,
 every refused signature, and every consent and key change.
 
+### 6.10 Signatures inside host services (amendment 2026-12-11, phase 2)
+
+From core#1556's comment of 2026-12-07. Once a host service runs, its requests are plugin protocol
+the machine does not read, so a start signature alone does not bound what a compromised deployment
+can make the service do. Three generic pieces close that. capybara-device still knows no plugin.
+
+**1. Verification for running host services.** A host service sends
+`{ op: "verify", id, approval }` on its event socket (`CAPYBARA_SERVICE_EVENT_SOCKET`). The answer
+is `{ op: "verified", id, result }`. The machine checks the approval exactly as in §5.4, against
+`keys.json`, and also checks:
+
+- `service` equals the calling service's id. The machine knows which service owns the socket, so
+  one service cannot use another's statements.
+- The statement or delegation is not revoked (§6.2: revocations reach the machine as owed
+  operations).
+- A `lifetime: call` statement is used once. The machine spends the nonce at the first `verify`.
+
+`result` is either `{ valid: true, kind, service, scope, lifetime, issuedAt, expiresAt,
+conversationId?, taskId?, keyId, clientName }` or `{ valid: false, reason }`. `reason` is one of
+`bad_signature | unknown_key | wrong_device | wrong_service | expired | not_yet_valid | replayed |
+revoked | malformed`. For a delegation, `scope` is the delegation's `serviceScopes` entry for the
+calling service. A refusal is written to `commands.log` and reported to the kernel, which audits
+`device.signature_refused`.
+
+**2. Plugin-scoped claims.** `host-service` and `host-call` statements carry an optional `scope`,
+and delegations carry `serviceScopes`. A scope is canonical JSON (sorted keys, no floats), at most
+4 KiB, defined by the plugin. The machine checks only the signature and the time, then hands `scope`
+to the service unchanged. The service enforces it. A local agents example:
+`{ "modes": ["ask"], "roots": ["~/src/app"], "initiators": ["person", "agent"] }`.
+
+- **The text the signer sees** comes from the plugin's manifest:
+  `permissions.deviceAccess.signingTexts: { [id]: { zh, en } }`. There are at most 16 templates,
+  each at most 300 characters, with `{field}` placeholders naming top-level scope fields. The
+  templates are part of the reviewed permission display, so they are reviewed with the revision.
+- **Rendering.** The kernel renders the text. It escapes each value and cuts it at 120 characters.
+  A string array is joined with the locale's list separator.
+- **The statement records the rendered text** in `text`, so the audit and the service see what the
+  person was shown.
+- **Scope variables.** A scope may use two variables that the kernel substitutes before signing:
+  `$project` (the conversation's project directory, or the home directory in free mode) and
+  `$conversationId`. A plugin that lists options before a conversation exists can therefore still
+  bind the directory.
+
+**3. Per-call statements.** `host-call` is a decision for a running service, such as an answer to
+a CLI permission request. It always has `lifetime: call` (15 minutes, used once at `verify`), a
+`service`, a `scope`, and `subject` = the SHA-256 of the canonical scope.
+
+**How a plugin obtains signatures (kernel and SDK).** No new extension point is added. These are
+additions to existing contracts:
+
+- `ctx.deviceAccess.hostRequest(at, { …, approvals? })` and `ensureHostService(at, spec,
+  { approvals? })`. The kernel passes the approvals to the machine with the request. The machine
+  passes them to the service unread, in the request envelope, and the service verifies each one.
+- `ctx.deviceAccess.requestSignature(at, { service, kind: "host-call" | "delegation", scope, text,
+  expiresInMs? })`. It is only for a tool call scope. It raises a signing ask in the conversation
+  (the §6.2 approval machinery, kind `signature`) and resolves with the signed approval. It throws
+  `approval_denied` when the person declines, and `signature_unavailable` when the device has no
+  owner or no enrolled key. An IM thread links to the web or the app (§5.4).
+- `ctx.deviceAccess.delegations(at, { service })`: the person's live delegations for this device
+  and service.
+- `conversation-target@1` options. `TargetOption.signing?: { scope, text }`, on the modes offered
+  for a device and on the options of an `external_request`. When the person picks such an option on
+  a device with enrolled keys, the client signs a `host-call` before submitting. `start` and
+  `answer` then receive `approval`.
+
+Without enrolled keys, nothing is signed. That is a device without an owner, or an owner device
+before enrollment. A service then sees no approval and applies its own rule for that case. The
+local agents rule is in §6.7.
+
 ## 7. What is deleted
 
 **`packages/device`**
@@ -776,7 +868,8 @@ every refused signature, and every consent and key change.
 - `device-operation.ts` (the scoped surface);
 - `sandbox-runtime-source.ts`, `sandbox-linux-runtime-source.ts`, `sandbox-native-runtime-source.ts`;
 - `permissionSupport` v2;
-- `DeviceReport.limitedBy` and `changeHint`;
+- `SandboxPermissionSupport.limitedBy` (with the rest of `permissionSupport`) and
+  `DeviceReport.changeHint`;
 - the owner ceiling, `projectReach` and `loopbackPorts` parts of `device-protocol.ts`;
 - `device-provider@1`.
 
@@ -806,7 +899,9 @@ every refused signature, and every consent and key change.
 
 - `device_loopback_grants`;
 - `devices.network_mode` / `network_hosts`;
-- `org_network_allowances` and the member-to-admin network request flow;
+- the member-to-admin network request flow (catalog request kind `network_allowlist`).
+  `org_network_allowances` stays: it holds the extensions' `ctx.net` private endpoints, not device
+  settings (corrected 2026-12-11);
 - the `device_machines` columns that carried the owner report and policy ops.
 
 **Plugins**
@@ -972,7 +1067,55 @@ never publish the socket proxy on a host address". The skill's full text drops:
 
 ## Open questions for the maintainer
 
-None open. Every question raised in review is answered above. New questions from planning go here.
+Every question raised in review is answered above. Planning raised one new question:
+
+- **Project directories on a device with an owner are not signed.** The kernel names the project
+  root in `writeRoots`, and adding a project is not one of the four widening crossings. A
+  compromised server could therefore name any unprotected directory as a project.
+  - **Recommendation:** from phase 2, adding a project on a device with an owner signs a
+    `directory` statement with `lifetime: device`, revoked when the project is removed.
+  - Phase 2 plan Task 5 step 3b depends on this ruling. Without it, §5.5 states the residual.
+
+**Planning notes (2026-12-11).** Corrections and calls made while planning, recorded here so the
+plans can cite them:
+
+- §6.10 and the §5.4 field rename (`scope` → `lifetime`) add the core#1556 comment's three asks to
+  phase 2.
+- `org_network_allowances` is not a device table (§7 corrected).
+- `limitedBy` lives on `SandboxPermissionSupport`, not on `DeviceReport` (§7 corrected).
+- Today a `Write` / `Edit` directory grant is bound to one call (`callInputHash`). The
+  conversation-scoped directory of §5.2 is a new grant record, not a reuse of
+  `permission_call_grants`.
+- The machine reports its consent revision (hello and a `consent` event) from phase 1. Today
+  nothing reports host-service consent to the kernel, so a revocation on the machine owed no stop.
+- Revoking an extension's revision grant, or its `permissions.deviceaccess.host:*` key, owes a
+  host-service stop in the revoking transaction. Agreed with the permission model line on
+  2026-12-11, delivered in phase 1.
+- The permission model plan's 5.1b (`device-provider` codec) and 5.1e (device-access controls)
+  depend on phases 1–3. 5.1e also depends on phase 2's signature parameters, 5.1b targets `@2`, and
+  5.1e drops `grantLoopbackPort`. Agreed 2026-12-11.
+- Phase 3 stops sending `loopbackPorts` with the SDK change of §6.4. The grants are then inert, and
+  phase 4 deletes them, with a contract migration that also strips the key from stored revision
+  grants.
+- For `device-local`, the "side of the trust boundary" of §6.4 is the machine:
+  `capybara-device` verifies, and the provider passes approvals through unread.
+- `@2` background execution is three named methods (`startBackground`, `backgroundStatus`,
+  `backgroundTail`) keyed by the exec tag, which is the builder's call. The kernel tracks live
+  tags, so `kill({ tags })` replaces `killAll`.
+- The org's narrowing for devices without an owner intersects the platform's allowlist and never
+  widens it. Clearing an org allowlist widens, so only the interactive web route may do it, not the
+  Platform tool.
+- On Linux, bubblewrap gives each command its own PID namespace, so a shell `&` does not outlive
+  its call. Long-running dev servers are the kernel's managed background execs. The model's
+  sandbox facts say so.
+- The Linux shared loopback (§6.1 spike) works like this:
+  - each connection has a holder network namespace with `pasta -T auto -U auto`, and every
+    sandboxed command and service joins it;
+  - the namespace has no route except loopback, so egress goes only through the proxy;
+  - a device-side forwarder bound to `127.0.0.1` lets the host open the agent's servers;
+  - the sandbox-runtime patch adds `linuxNetworkNamespacePid`, per-command relay ports, and a
+    `NO_PROXY` without private ranges.
+  - The phase 1 plan records the result table.
 
 ## Left to the builder
 
