@@ -153,9 +153,17 @@ export function aliasConfigHint(alias: string, origin: string, plugin: string): 
 
 const defaultLookup: LookupFn = (host) => dnsLookup(host, { all: true, verbatim: true });
 
+/**
+ * Whether `net.allowInsecureLoopback` lifts the loopback refusals for `caller`: only for an
+ * extension known to run in-process (`ctx/net.ts` never applies it to an isolated one). Unknown
+ * counts as isolated, so a diagnosis never reports ok what an isolated lane refuses.
+ */
+const insecureLoopbackFor = (net: { allowInsecureLoopback?: boolean }, caller: Caller) =>
+  net.allowInsecureLoopback === true && caller.inProcess === true;
+
 /** The address check the runtime applies to a no-org request without an alias. */
-const noAliasPolicy = (net: { allowInsecureLoopback?: boolean }): NetPolicy => ({
-  allowInsecureLoopback: net.allowInsecureLoopback === true,
+const noAliasPolicy = (net: { allowInsecureLoopback?: boolean }, caller: Caller): NetPolicy => ({
+  allowInsecureLoopback: insecureLoopbackFor(net, caller),
   allowPrivateHosts: [],
   trustedOrigins: [],
   extension: { privateHint: "" },
@@ -165,8 +173,11 @@ type PreflightConfig = Pick<KernelConfig, "net"> & {
   extensionHost?: Pick<KernelConfig["extensionHost"], "isolation">;
 };
 
-/** Who makes the requests and with which methods (an alias must admit them all). */
-type Caller = { plugin: string; methods: readonly string[] };
+/**
+ * Who makes the requests and with which methods (an alias must admit them all), and whether that
+ * extension is known to run in-process.
+ */
+type Caller = { plugin: string; methods: readonly string[]; inProcess?: boolean };
 
 type Verdict =
   | { kind: "ok" }
@@ -235,20 +246,20 @@ async function verdictFor(
   if (
     !anyAlias &&
     target.protocol === "http:" &&
-    !(config.net.allowInsecureLoopback === true && isLoopbackHost(host))
+    !(insecureLoopbackFor(config.net, pin) && isLoopbackHost(host))
   ) {
     return missing(true);
   }
   const policies: { alias?: string; policy: NetPolicy }[] = [];
   try {
     if (!anyAlias) {
-      policies.push({ policy: noAliasPolicy(config.net) });
+      policies.push({ policy: noAliasPolicy(config.net, pin) });
     } else {
       for (const match of matches.values()) {
         policies.push({
           alias: match.alias,
           policy: {
-            ...noAliasPolicy(config.net),
+            ...noAliasPolicy(config.net, pin),
             privateEndpoint: aliasNetPolicy(match, config.extensionHost?.isolation?.engineUrl),
           },
         });
@@ -392,6 +403,11 @@ export async function privateEndpointGaps(o: {
   lookup?: LookupFn;
   /** Defaults to {@link BROKERED_ENDPOINT_PINS}. */
   brokered?: readonly BrokeredEndpointPin[];
+  /**
+   * Whether the plugin runs in-process here (`net.allowInsecureLoopback` applies only then); unknown
+   * or isolated when absent or false.
+   */
+  inProcess?: (plugin: string) => boolean;
 }): Promise<PrivateEndpointGap[]> {
   const gaps: PrivateEndpointGap[] = [];
   for (const pin of o.brokered ?? BROKERED_ENDPOINT_PINS) {
@@ -403,7 +419,7 @@ export async function privateEndpointGaps(o: {
     if (target === undefined) continue;
     const ctxNet = routesThroughCtxNet(pin, entry.version);
     const verdict = await verdictFor(
-      pin,
+      { plugin: pin.plugin, methods: pin.methods, inProcess: o.inProcess?.(pin.plugin) === true },
       target,
       o.config,
       o.lookup ?? defaultLookup,
@@ -557,6 +573,11 @@ export async function platformUrlGaps(o: {
   extensions: readonly ScannedExtension[];
   lookup?: LookupFn;
   skip?: readonly string[];
+  /**
+   * Whether the plugin runs in-process here (`net.allowInsecureLoopback` applies only then); unknown
+   * or isolated when absent or false.
+   */
+  inProcess?: (plugin: string) => boolean;
 }): Promise<PrivateEndpointGap[]> {
   const skip = new Set(o.skip ?? BROKERED_ENDPOINT_PINS.map((p) => p.plugin));
   const gaps: PrivateEndpointGap[] = [];
@@ -575,7 +596,11 @@ export async function platformUrlGaps(o: {
       if (target.protocol !== "http:" && target.protocol !== "https:") continue;
       if (seen.has(target.origin)) continue;
       seen.add(target.origin);
-      const caller: Caller = { plugin: ext.name, methods: GENERIC_METHODS };
+      const caller: Caller = {
+        plugin: ext.name,
+        methods: GENERIC_METHODS,
+        inProcess: o.inProcess?.(ext.name) === true,
+      };
       const verdict = await verdictFor(caller, target, o.config, o.lookup ?? defaultLookup);
       if (verdict.kind === "ok") continue;
       gaps.push(
@@ -677,6 +702,8 @@ export async function storedDeploymentConfig(
 export async function readDeploymentPrivateEndpointGaps(
   db: KernelSchemaDb,
   config: KernelConfig,
+  /** Whether the plugin runs in-process on this replica (see {@link privateEndpointGaps}). */
+  inProcess?: (plugin: string) => boolean,
 ): Promise<PrivateEndpointGap[]> {
   const installed = await db
     .selectFrom("extension_installs")
@@ -692,9 +719,10 @@ export async function readDeploymentPrivateEndpointGaps(
       config,
       pins: installed,
       storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
+      ...(inProcess && { inProcess }),
     }),
     enabledExtensionsForScan(db).then(async (extensions) => [
-      ...(await platformUrlGaps({ config, extensions })),
+      ...(await platformUrlGaps({ config, extensions, ...(inProcess && { inProcess }) })),
       ...undeclaredAliasGaps({ config, extensions }),
     ]),
   ]);

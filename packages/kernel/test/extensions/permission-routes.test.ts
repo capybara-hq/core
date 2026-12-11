@@ -29,6 +29,7 @@ import {
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import {
   ExtensionRevisionGrants,
   effectiveKeys,
@@ -219,6 +220,11 @@ describe("access", () => {
 });
 
 describe("private endpoints beside the review", () => {
+  it("reads whether a plugin runs in-process from the app's extension registry", () => {
+    const service = k.app.get(ExtensionPermissions) as unknown as { registry: unknown };
+    expect(service.registry).toBe(k.app.get(ExtensionRegistry));
+  });
+
   it("shows the declared alias's origin and flags an alias the plugin does not declare", async () => {
     const bytes = await pluginTgz({
       manifest: { name: "pr-alias", version: "1.0.0" },

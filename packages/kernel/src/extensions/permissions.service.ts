@@ -48,6 +48,7 @@ import type {
   PermissionReviewView,
   PermissionRevokeResult,
 } from "./permissions.schemas.js";
+import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
 import {
   type ApprovalScope,
@@ -192,6 +193,8 @@ export class ExtensionPermissions {
     /** The plugin scope sync an approval of an enabled extension owes (it now loads). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    /** Whether an extension runs in-process here (the private endpoint diagnosis). */
+    @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "current">,
     /** Only for the isolation test seam (`testIsolatedPointsFor`); a test passes it, never config. */
     @Optional()
     @Inject(KERNEL_APP_OPTIONS)
@@ -765,7 +768,11 @@ export class ExtensionPermissions {
     if (state === "not_configured") return { state };
     // org-filter: deployment-wide: the installed brokered pins and enabled extensions' config
     const privateEndpointGaps = await asPlatform("read the private endpoint gaps", () =>
-      readDeploymentPrivateEndpointGaps(this.kdb.db, this.config.get()),
+      readDeploymentPrivateEndpointGaps(
+        this.kdb.db,
+        this.config.get(),
+        (plugin) => this.registry.current(plugin)?.isolated === false,
+      ),
     );
     return { state, replicas, paused, privateEndpointGaps };
   }

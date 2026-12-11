@@ -57,3 +57,43 @@ describe("net.allowInsecureLoopback refusal", () => {
     }
   });
 });
+
+describe("the kernel's own plain-http loopback switches", () => {
+  const cases = [
+    {
+      setting: "marketplaces.allowInsecureLoopback",
+      raw: { marketplaces: { allowInsecureLoopback: true } },
+      env: "CAPYBARA_MARKETPLACES__ALLOW_INSECURE_LOOPBACK",
+      read: (c: ReturnType<typeof resolveConfig>) => c.marketplaces.allowInsecureLoopback,
+    },
+    {
+      setting: "tools.oauthAllowInsecureLoopback",
+      raw: { tools: { oauthAllowInsecureLoopback: true } },
+      env: "CAPYBARA_TOOLS__OAUTH_ALLOW_INSECURE_LOOPBACK",
+      read: (c: ReturnType<typeof resolveConfig>) => c.tools.oauthAllowInsecureLoopback,
+    },
+  ] as const;
+
+  it.each(cases)("$setting is refused in production and allowed in development", (c) => {
+    const pattern = new RegExp(`${c.setting.replace(".", "\\.")}: .*NODE_ENV=production`);
+    expect(() => resolveConfig({ ...base, ...c.raw }, { NODE_ENV: "production" })).toThrow(pattern);
+    expect(() => resolveConfig(base, { NODE_ENV: "production", [c.env]: "true" })).toThrow(pattern);
+    expect(c.read(resolveConfig({ ...base, ...c.raw }, { NODE_ENV: "development" }))).toBe(true);
+    expect(c.read(resolveConfig(base, { NODE_ENV: "production" }))).toBe(false);
+    expect(insecureLoopbackRefusal({ nodeEnv: undefined, officialImage: true }, c.setting)).toMatch(
+      /official images/,
+    );
+  });
+
+  it.each(cases)("$setting fails schema validation in production", (c) => {
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const parsed = KernelConfigSchema.safeParse({ ...base, ...c.raw });
+      expect(parsed.success).toBe(false);
+      expect(JSON.stringify(parsed.error?.issues)).toContain(c.setting.split(".")[1]);
+    } finally {
+      process.env.NODE_ENV = before;
+    }
+  });
+});
