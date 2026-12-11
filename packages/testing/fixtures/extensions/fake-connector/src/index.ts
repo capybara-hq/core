@@ -90,9 +90,11 @@ const DeploymentConfig = platformOnly(
      * extension can name it `mcp`, so clients that know only the official kinds (the web install
      * wizard) drive it like an MCP connector.
      */
+    // a refinement, not a regex: its JSON Schema stays in the isolated config subset (no `pattern`)
     kind: z
       .string()
-      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .max(32)
+      .refine((kind) => /^[a-z][a-z0-9-]{0,31}$/.test(kind), "a lowercase connector kind")
       .default("fake")
       .meta({
         purpose: {

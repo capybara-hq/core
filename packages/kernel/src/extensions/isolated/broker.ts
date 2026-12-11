@@ -29,6 +29,7 @@ import {
   isConnectorReference,
 } from "../../tools/connector-references.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
+import { CONNECTOR_CALLBACK_METHOD } from "./codecs/connector.js";
 import { pullPreview } from "./codecs/file-preview.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope } from "./codecs/index.js";
@@ -873,6 +874,20 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         )
           return refuse();
         return options.pushBroker.deliver(scope.codec, requester, args[0], args[1], signal);
+      }
+      if (name === CONNECTOR_CALLBACK_METHOD) {
+        // a kernel-issued session callback, accepted only as a broker call of the session call
+        // the invocation is (its scope carries the call); anything else is refused
+        if (
+          scope.mode !== "org" ||
+          org === undefined ||
+          !scope.connector ||
+          scope.providerProbe ||
+          args.length < 1 ||
+          args.length > 2
+        )
+          return refuse();
+        return scope.connector.callback(args[0], args[1], signal);
       }
       if (name === "preview.read") {
         if (args.length !== 1 || scope.mode !== "org") return refuse();

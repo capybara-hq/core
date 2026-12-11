@@ -197,6 +197,18 @@ type JsonSchema = Record<string, unknown>;
 /** Each connector's endpoint schema as JSON Schema, built once per connector object. */
 const endpointSchemas = new WeakMap<Connector, JsonSchema>();
 
+/**
+ * Records the endpoint JSON Schema an isolated connector registered (plan task 3.2d): its kernel
+ * adapter's zod schema is compiled from it and carries no credential-origin mark, so the credential
+ * origins are read from the registered schema itself.
+ */
+export function registerConnectorEndpointJsonSchema(
+  connector: Connector,
+  schema: JsonSchema,
+): void {
+  endpointSchemas.set(connector, schema);
+}
+
 function endpointJsonSchema(connector: Connector): JsonSchema {
   let schema = endpointSchemas.get(connector);
   if (schema === undefined) {

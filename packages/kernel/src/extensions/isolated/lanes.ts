@@ -153,6 +153,33 @@ export interface Invocation {
   receivedAt?: number;
   /** Whether the grant was checked against PostgreSQL for this call (a cold grant). */
   grantChecked?: boolean;
+  /**
+   * The connector session call this invocation is (plan task 3.2d): the only way the child's
+   * `connector.callback` broker calls reach the session's kernel callbacks, and only while this
+   * invocation is live.
+   */
+  connector?: IsolatedConnectorCallScope | undefined;
+}
+
+/** A connector session call's kernel side, as the broker reaches it (isolated/connector-adapter). */
+export interface IsolatedConnectorCallScope {
+  callback(id: unknown, payload: unknown, signal: AbortSignal): Promise<unknown>;
+}
+
+/**
+ * A session lease (plan task 3.2d): one admitted serving slot held on one lane for a pinned
+ * session, across the session's calls ({@link IsolatedLanes.invokeOn}). It counts toward the lane's
+ * capacity and keeps the lane from idle reaping and eviction while it lasts; it ends at its deadline
+ * (the parent operation's, at most {@link ISOLATED_CALL_TIMEOUT_MS}), on `release()`, and at once
+ * when its lane stops, dies or is revoked, or the lanes close: then `signal` aborts and every call
+ * on it fails `closed`. It holds no database connection and no broker authority.
+ */
+export interface IsolatedSessionLease {
+  readonly orgId: string;
+  readonly signal: AbortSignal;
+  /** Absolute, on the `performance.now()` clock. */
+  readonly deadline: number;
+  release(): void;
 }
 export type BrokerCall = (
   method: string,
@@ -574,6 +601,11 @@ export class IsolatedExtensionQuota {
     principal?: string,
     signal?: AbortSignal,
     deadlineAt?: number,
+    /**
+     * Whether the preflight also holds a call budget. A call on a session lease does not: the
+     * lease already holds one for the session (3.2d), so its calls never compete with it.
+     */
+    callBudget = true,
   ): (() => void) | Promise<() => void> {
     if (!setupCheck) {
       const acquired = this.preflightSlots.acquire(
@@ -583,6 +615,7 @@ export class IsolatedExtensionQuota {
         signal,
         deadlineAt,
       );
+      if (!callBudget) return acquired;
       return acquired instanceof Promise
         ? acquired.then((slot) => this.withCallBudget(slot))
         : this.withCallBudget(acquired);
@@ -707,6 +740,8 @@ interface Lane {
   close(reason?: LaneExitReason): Promise<void>;
   ready: unknown;
   invocations: Map<string, BoundInvocation>;
+  /** Aborts when the lane starts closing, for any reason (session leases end with it). */
+  ended: AbortSignal;
 }
 
 interface LaneProcess {
@@ -1246,6 +1281,166 @@ export class IsolatedLanes {
       } else if (lane) {
         await lane.close();
       }
+    }
+  }
+
+  /** The lanes the live session leases pin (only {@link leaseSession} creates entries). */
+  private readonly pinned = new WeakMap<IsolatedSessionLease, Lane>();
+
+  /**
+   * Admits a session lease on a serving lane of `scope`'s org (plan task 3.2d): the same admission
+   * as a unary call, waiting for a cold lane within {@link LANE_COLD_START_BUDGET_MS}, but the
+   * reserved slot is kept until the lease ends instead of when one call settles. See
+   * {@link IsolatedSessionLease}. The caller checks the grant first; each call on the lease is its
+   * own invocation ({@link invokeOn}) with its own grant check, deadline and database lease.
+   */
+  async leaseSession(scope: Invocation): Promise<IsolatedSessionLease> {
+    if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
+    const { mode, orgId, role } = scope;
+    if (
+      mode !== "org" ||
+      !orgId ||
+      (role !== "api" && role !== "worker" && role !== "gateway") ||
+      scope.codec !== undefined
+    ) {
+      throw new IsolatedRpcError("refused");
+    }
+    if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
+    const now = performance.now();
+    // never longer than one call may last, and never past the parent operation's deadline
+    const deadlineAt = Math.min(scope.deadline ?? Infinity, now + ISOLATED_CALL_TIMEOUT_MS);
+    remainingCallMs(deadlineAt);
+    const labels = this.servingLabels(mode, role, orgId);
+    const queueUntil = now + this.limits.maxQueueWaitMs;
+    const deadline: QueueDeadline = {
+      at: Math.min(queueUntil, deadlineAt),
+      caller: deadlineAt <= queueUntil,
+    };
+    const wait = linkSignals([this.lifetime, scope.signal]);
+    let reserved: ServingReservation | undefined;
+    let lane: Lane | undefined;
+    try {
+      reserved = await this.admit(mode, orgId, role, "unary", wait.signal, deadline, scope);
+      const serving = reserved.slot;
+      if (serving.stop.signal.aborted) throw new IsolatedRpcError("refused");
+      lane =
+        serving.lane ??
+        (await this.waitForServingLane(
+          serving,
+          labels,
+          {
+            at: Math.min(performance.now() + LANE_COLD_START_BUDGET_MS, deadlineAt),
+            caller: true,
+          },
+          wait.signal,
+        ));
+      remainingCallMs(deadlineAt);
+      if (lane.ended.aborted || serving.stop.signal.aborted) throw new IsolatedRpcError("closed");
+    } catch (error) {
+      if (reserved) this.endReservation(reserved);
+      throw error;
+    } finally {
+      wait.dispose();
+    }
+    const held = reserved;
+    // The lease ends with its lane (stopped, dead, revoked), with the lanes, or at its deadline.
+    const life = linkSignals([this.lifetime, held.slot.stop.signal, lane.ended]);
+    life.deadline(Math.max(1, Math.ceil(deadlineAt - performance.now())));
+    let released = false;
+    const end = () => {
+      if (released) return;
+      released = true;
+      life.abort(new IsolatedRpcError("closed"));
+      this.endReservation(held);
+    };
+    life.signal.addEventListener("abort", end, { once: true });
+    const lease: IsolatedSessionLease = Object.freeze({
+      orgId,
+      signal: life.signal,
+      deadline: deadlineAt,
+      release: end,
+    });
+    this.pinned.set(lease, lane);
+    if (life.signal.aborted) end();
+    return lease;
+  }
+
+  /** Gives a reservation back, as an invocation's `finally` does. */
+  private endReservation(reserved: ServingReservation): void {
+    reserved.release();
+    const serving = reserved.slot;
+    serving.lastUsed = ++this.sequence;
+    if (this.callsOn(serving) === 0) {
+      serving.idleSince = performance.now();
+      this.bookBusy(serving);
+    }
+    this.schedule();
+  }
+
+  /**
+   * One invocation on the lane a session lease pins (plan task 3.2d): bound, sent and cleaned up
+   * like {@link invoke}'s, without a new reservation (the lease holds the slot). Fails `closed` when
+   * the lease has ended or ends during the call: a session never moves to another lane.
+   */
+  async invokeOn(
+    lease: IsolatedSessionLease,
+    callback: string,
+    args: readonly unknown[] | (() => readonly unknown[]),
+    scope: Invocation,
+  ): Promise<unknown> {
+    const lane = this.pinned.get(lease);
+    if (!lane || lease.signal.aborted || this.lifetime.aborted || lane.ended.aborted)
+      throw new IsolatedRpcError("closed");
+    if (scope.mode !== "org" || scope.orgId !== lease.orgId) throw new IsolatedRpcError("refused");
+    if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
+    const { codec } = scope;
+    const now = performance.now();
+    const deadlineAt = Math.min(
+      (codec ? codec.deadline : scope.deadline) ?? Infinity,
+      now + ISOLATED_CALL_TIMEOUT_MS,
+      lease.deadline,
+    );
+    const invocation = codec?.scope.invocation ?? randomUUID();
+    const cleanup = new Set<() => Promise<unknown> | undefined>();
+    const call = linkSignals([this.lifetime, codec?.signal, scope.signal, lease.signal]);
+    try {
+      call.deadline(remainingCallMs(deadlineAt));
+      const ingressUpdate = lane.prepareIngress(this.limits);
+      if (ingressUpdate) await waitForLane(ingressUpdate, call.signal);
+      remainingCallMs(deadlineAt);
+      const bound: BoundInvocation = Object.freeze({
+        ...scope,
+        ...(codec && { deadline: deadlineAt }),
+        id: invocation,
+        signal: call.signal,
+        cleanup,
+      });
+      codec?.bindLane(codecScope(lane.identity, bound));
+      lane.invocations.set(invocation, bound);
+      return await this.sendInvoke(
+        lane,
+        callback,
+        invocation,
+        args,
+        scope.config,
+        call.signal,
+        deadlineAt,
+        () => this.options.observer?.invoked(scope.orgId),
+      );
+    } catch (error) {
+      // the session's lane is gone (stopped, dead, revoked) or its lease was released: `closed`;
+      // a lease that ran out is the parent operation's deadline
+      if (lane.ended.aborted) throw new IsolatedRpcError("closed");
+      if (lease.signal.aborted)
+        throw new IsolatedRpcError(performance.now() >= lease.deadline ? "deadline" : "closed");
+      throw error;
+    } finally {
+      call.abort();
+      lane.invocations.delete(invocation);
+      for (const dispose of cleanup)
+        void Promise.resolve()
+          .then(dispose)
+          .catch(() => {});
     }
   }
 
@@ -2133,6 +2328,7 @@ export class IsolatedLanes {
       revision: this.options.revision,
     });
     const invocations = new Map<string, BoundInvocation>();
+    const ended = new AbortController();
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
     let sandboxCheck: ReturnType<typeof readSandboxCheck> | undefined;
     let pgLane: PgLaneSocket | undefined;
@@ -2339,6 +2535,7 @@ export class IsolatedLanes {
       close = (reason?: LaneExitReason) => {
         if (closing) return closing;
         exitReason = reason;
+        ended.abort();
         retiring();
         end.removeEventListener("abort", tearDown);
         closing = Promise.resolve().then(async () => {
@@ -2426,6 +2623,7 @@ export class IsolatedLanes {
         ready,
         invocations,
         prepareIngress,
+        ended: ended.signal,
       };
     } catch (error) {
       const failure = startFailure(error, admission);

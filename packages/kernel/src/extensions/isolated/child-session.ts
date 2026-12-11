@@ -26,6 +26,7 @@ import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { ChildConnectorSessions } from "./child-connector.js";
 import { childDb, type DbInvocation } from "./child-db.js";
 import {
   CHILD_INGRESS_UPDATE,
@@ -128,10 +129,17 @@ export function createChildSession(
 ) {
   const scope = new AsyncLocalStorage<Invocation>();
   const lifecycle = new AbortController();
+  // The connector sessions of this lane (plan task 3.2d): bound to the lane nonce and org the
+  // kernel initialized it with; their callbacks are broker calls of the current invocation.
+  const connectors = new ChildConnectorSessions(
+    () => ({ lane: laneNonce, orgId, mode }),
+    (id, payload) => broker("connector", "callback", payload === undefined ? [id] : [id, payload]),
+  );
   const ledger = new ChildRegistrationLedger(
     (handle, size) => readPreview(size, () => broker("preview", "read", [handle])),
     (handle, template) => broker("push", "deliver", [handle, template]),
     (domain, method, args, signal, bytes) => broker(domain, method, args, signal, bytes),
+    connectors,
   );
   const transactions = new WeakMap<object, Kysely<unknown>>();
   // This session never changes its org or mode after initialization.
@@ -141,6 +149,7 @@ export function createChildSession(
   let ready = false;
   let mode: ChildInit["mode"];
   let orgId: string | undefined;
+  let laneNonce: string | undefined;
   let manifest: ExtensionManifest | undefined;
   let context: ExtensionContext | undefined;
   let pool: ReturnType<typeof dbFor>;
@@ -475,6 +484,7 @@ export function createChildSession(
     if (init.receiveBudget) options.raiseReceiveBudget?.(init.receiveBudget);
     mode = init.mode;
     orgId = init.orgId;
+    laneNonce = init.nonce;
     if ((mode === "registration" || mode === "deployment") && orgId !== undefined)
       throw new IsolatedRpcError("invalid");
     if (mode !== "org" && init.db)
@@ -613,6 +623,8 @@ export function createChildSession(
     lifecycle.abort();
     configs.clear();
     try {
+      // every connector session ends with its lane
+      await connectors.closeAll();
       if (ready && context) await manifest?.dispose?.(context);
     } finally {
       await destroyPool();

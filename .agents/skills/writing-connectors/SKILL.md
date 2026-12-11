@@ -69,6 +69,43 @@ Null-check every optional callback and method: an older kernel does not provide 
 
 For every `listTools` (install / refresh / drift check), every tool call, and every resource or prompt read, the kernel does `open` -> use -> `close`. The connector **does not cache connections and holds no in-process session** (with multiple replicas the next call may land on another replica, so no in-process state at all). `close` should return quickly: the kernel waits at most 5 seconds, and an error only logs a warn without affecting the result. Respect `signal` (both `open`'s and `callTool`'s); the timeout is decided by the kernel's `tools.timeoutMs`, so set any SDK-built-in request timeout long enough that it does not fire before the kernel's.
 
+## On the isolated tier (plan task 3.2d)
+
+`connector@1` has a kernel adapter for the isolated tier, but the catalog does **not** mark the point
+isolatable yet (a later phase-3 task with its own evidence): only tests run it, through the
+`connectorFixture` admission of the isolation test seam. How it works:
+
+- **Static shape.** The child registers `kind`, `inspect` and the endpoint schema as JSON Schema
+  (`connectorEndpointJsonSchema`, descriptor `connector` in `isolated/child-connector.ts`). The
+  kernel compiles it to the bounded subset (`isolatedEndpointSchema` in `isolated/admission.ts`:
+  string maps and the credential-origin mark; refinements stay in the child, which parses the
+  endpoint again at `open`) and reads the credential origins from the registered JSON Schema
+  (`registerConnectorEndpointJsonSchema`).
+- **Pinned sessions.** A session lives in the child that opened it. `open` admits a **session
+  lease** (`IsolatedLanes.leaseSession`): one serving slot on one lane, held across the session's
+  calls, so the lane is not idle-reaped or evicted under it; it ends at the parent operation's
+  deadline (at most 60 s), on `close`, and at once when the lane stops, dies, is revoked or the
+  revision retires: then every call fails `closed` (no silent reopen). Each call (`open`, a list
+  page, `callTool`, `readResource`, `getPrompt`, a result chunk, `close`, `inspect`) is its own
+  invocation (`IsolatedLanes.invokeOn`) with its own preflight, grant check, deadline and database
+  lease; the lease holds the slot and its call budget, never a connection or broker authority.
+- **Handles.** The child keeps sessions per lane under a 32-byte handle bound to the lane and the
+  org; another lane does not know it, another org is refused, and it expires after 60 s. The child
+  closes every session when its lane closes.
+- **Callbacks.** `open` sends kernel-issued, session-bound IDs for `auth`, `onUnauthorized` and,
+  only when the kernel provides them, `onElicit` and `onToolsChanged`; the child wraps each back into
+  a function that makes the broker call `connector.callback`. The kernel runs it only as a broker
+  call of a live call of that session (`isolated/connector-adapter.ts`): a forged, stale or foreign
+  ID, or one after its call ended, is refused. `auth` answers only a `ccr_` reference (the kernel
+  keeps the injection, as in process). A kernel callback's own error (a missing credential, a
+  disabled connector, an elicitation to ask) is what the call fails with, unless the plugin turned
+  it into a ToolError.
+- **Paging and results** (`isolated/codecs/connector.ts`). The plugin keeps returning whole arrays;
+  the child caches each list per handle (stable pages within one listing) and the kernel pulls
+  pages that fit one Control frame, checks every entry and refuses a list past
+  `CONNECTOR_LIST_LIMITS` with an actionable ToolError. A result too large for one reply is read in
+  128 KiB chunks (at most 16 MiB). A plugin's ToolError crosses as its message and kind.
+
 ## Rules for outbound requests
 
 - **Call `auth()` before every request** and pass its `secretRef` to `ctx.net.fetch(url, init, { orgId, secretRef })`; do not fetch it once at session start and reuse it (a reference is spent by one request, and credentials may refresh). `{}` (no `secretRef`) means the connection authenticates with nothing. The token or key never reaches connector code, on either tier: the kernel keeps the injection (`AuthInjection`, `tools/credentials.ts`) and `ConnectorReferences` (`tools/connector-references.ts`, process-local, tied to the operation on this replica) issues a reference (`ccr_` + 32 random bytes) bound to the connector's plugin, the org, the operation's signal and the credential origins, valid until the operation's deadline and at most 60 s. The shared adapter `connectorAuth` builds `auth` for every kernel caller (the pipeline, drift / listing, connector content) over each caller's own cached injection, so the `injected` list for result redaction and the 401 `stale` logic are unchanged.
