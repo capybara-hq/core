@@ -22,7 +22,7 @@ import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
-import { liveGrantServesLocked } from "../extensions/revision-grants.js";
+import { grantServesLocked, instanceRevision } from "../extensions/revision-grants.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
@@ -342,17 +342,15 @@ export class HostServiceAccess {
           return { ...found, name };
         }
         // intent first: the row exists before the machine is asked to start anything, so a
-        // switch-off committing from here on marks it owed; one committed before is seen below
+        // switch-off, revocation or promotion committing from here on marks it owed; one
+        // committed before is seen below
         await this.place(a, caller.extension, name, null);
-        if (!(await this.enabledNow(a.orgId, caller.extension))) {
+        const refused = await this.startRefusal(caller, a.orgId, name);
+        if (refused !== null) {
+          // nothing ran: no row; a service running on other files: its stop is owed
           if (found.state !== "running") await this.unplace(a, caller.extension, name);
-          throw notEnabled(caller.extension);
-        }
-        // the revision's grant still serves the host key, read after the intent: a revocation
-        // committing from here on finds the row and owes its stop; one before is seen here
-        if (!(await this.grantServes(caller, name))) {
-          if (found.state !== "running") await this.unplace(a, caller.extension, name);
-          throw hostKeyRevoked(caller.extension, name);
+          else await this.oweStop(a.orgId, a.deviceId, caller.extension, name);
+          throw refused;
         }
         let started: DeviceServiceStatus;
         try {
@@ -735,63 +733,78 @@ export class HostServiceAccess {
   }
 
   /**
-   * Whether the extension is on in the org and on the deployment now, read in a short transaction
-   * of its own that takes `FOR SHARE` on the org row and the
-   * `extension_installs` row: an org switch-off locks the org and a deployment switch-off updates the install before it marks placements owed,
-   * so a switch-off still open waits this read out and is then seen (never a stale "enabled" while
-   * its placement UPDATE missed a row inserted meanwhile). Called with the placement lock held,
-   * never the other way round.
+   * Why a host service of `caller` may not start or keep running now, or null. In a short
+   * transaction of its own:
+   * - the extension is on in the org and on the deployment, read with `FOR SHARE` on the org row
+   *   and the `extension_installs` row: an org switch-off locks the org and a deployment
+   *   switch-off or a promotion updates the install before it marks placements owed, so one still
+   *   open waits this read out and is then seen (never a stale answer while its placement UPDATE
+   *   missed a row inserted meanwhile);
+   * - the calling revision's live grant still serves `permissions.deviceaccess.host:<service>`,
+   *   read with its grant row `FOR SHARE` (a revocation still open is waited out and seen);
+   * - when the install's approved revision is another one (a draining instance of an older
+   *   revision, a promotion committed meanwhile), its grant serves the key too: a promotion to a
+   *   revision that drops the service owes the stops of the rows it saw, and a start after it
+   *   is refused here.
+   * An instance with no revision record is governed by no grant (only the switches apply).
+   * Called with the placement lock held, never the other way round.
    */
   @Transactional()
-  private async enabledNow(orgId: string, extension: string): Promise<boolean> {
+  private async startRefusal(
+    caller: DeviceAccessCaller,
+    orgId: string,
+    service: string,
+  ): Promise<DeviceAccessError | null> {
     await this.db
       .selectFrom("orgs")
       .select("id")
       .where("id", "=", orgId)
       .forShare()
       .executeTakeFirst();
-    // deployment-wide: the extension's install record (none for a dev-loaded extension)
+    // deployment-wide: the extension's install record (none for a config-declared extension)
     const install = await this.db
       .selectFrom("extension_installs")
-      .select("desired_state")
-      .where("name", "=", extension)
+      .select(["desired_state", "approved_version", "approved_sha512"])
+      .where("name", "=", caller.extension)
       .forShare()
       .executeTakeFirst();
-    if (install !== undefined && install.desired_state !== "enabled") return false;
-    return isExtensionEnabled(this.db, orgId, extension);
+    if (install !== undefined && install.desired_state !== "enabled")
+      return notEnabled(caller.extension);
+    if (!(await isExtensionEnabled(this.db, orgId, caller.extension)))
+      return notEnabled(caller.extension);
+    const own = await instanceRevision(this.db, caller.extension, {
+      ...(caller.sha256 !== undefined && { sha256: caller.sha256 }),
+      ...(caller.revision !== undefined && { revision: caller.revision }),
+    });
+    if (own === undefined) return null;
+    const key = `${DEVICE_HOST_KEY_PREFIX}${service}`;
+    if (own === null || !(await grantServesLocked(this.db, own, key)))
+      return hostKeyRevoked(caller.extension, service);
+    const approved =
+      install?.approved_version != null && install.approved_sha512 != null
+        ? {
+            plugin: caller.extension,
+            version: install.approved_version,
+            sha512: install.approved_sha512,
+          }
+        : undefined;
+    if (
+      approved !== undefined &&
+      (approved.version !== own.version || approved.sha512 !== own.sha512) &&
+      !(await grantServesLocked(this.db, approved, key))
+    )
+      return hostKeyDropped(caller.extension, service);
+    return null;
   }
 
   /**
-   * After a start or a found running service: when the extension is off now (switched off while
-   * the machine worked) or its revision's grant no longer serves the host key (revoked meanwhile),
-   * the placement is marked owed and its delivery owed, so the stop is never lost.
+   * After a start or a found running service: when it may not run now ({@link startRefusal}: the
+   * extension switched off, the host key revoked, or a promotion dropped it while the machine
+   * worked), the placement is marked owed and its delivery owed, so the stop is never lost.
    */
   private async oweIfOff(caller: DeviceAccessCaller, a: Admitted, service: string): Promise<void> {
-    if (
-      (await this.enabledNow(a.orgId, caller.extension)) &&
-      (await this.grantServes(caller, service))
-    )
-      return;
+    if ((await this.startRefusal(caller, a.orgId, service)) === null) return;
     await this.oweStop(a.orgId, a.deviceId, caller.extension, service);
-  }
-
-  /**
-   * Whether the calling revision's live grant still serves `permissions.deviceaccess.host:<service>`
-   * now, in a short transaction of its own that locks the grant row `FOR SHARE`: a revocation still
-   * open (it holds the row) is waited out and then seen. True for an instance no grant governs.
-   */
-  @Transactional()
-  private async grantServes(caller: DeviceAccessCaller, service: string): Promise<boolean> {
-    const serves = await liveGrantServesLocked(
-      this.db,
-      caller.extension,
-      {
-        ...(caller.sha256 !== undefined && { sha256: caller.sha256 }),
-        ...(caller.revision !== undefined && { revision: caller.revision }),
-      },
-      `${DEVICE_HOST_KEY_PREFIX}${service}`,
-    );
-    return serves !== false;
   }
 
   @Transactional()
@@ -1119,6 +1132,13 @@ function hostKeyRevoked(extension: string, service: string): DeviceAccessError {
   return new DeviceAccessError(
     "capability_missing",
     `The platform revoked the host service ${service} for this revision of ${extension}; a super admin can restore it.`,
+  );
+}
+
+function hostKeyDropped(extension: string, service: string): DeviceAccessError {
+  return new DeviceAccessError(
+    "capability_missing",
+    `The approved revision of ${extension} does not run the host service ${service}; this older revision is being replaced.`,
   );
 }
 
