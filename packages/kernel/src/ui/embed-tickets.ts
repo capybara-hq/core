@@ -11,9 +11,9 @@ import type { Keyring } from "../ctx/secrets.js";
 import { KEYRING } from "../infra/tokens.js";
 import { ORG_ROLES } from "../orgs/roles.js";
 
-/** 嵌入令牌的有效期（秒）。网页在过期前 60 秒续期。 */
+/** An embed ticket's lifetime in seconds; the web app renews it 60 seconds before it expires. */
 export const EMBED_TICKET_TTL_SECONDS = 300;
-/** 校验 `exp` 时容许的副本间时钟偏差（秒）。 */
+/** The clock skew between replicas `exp` allows when verified, in seconds. */
 export const EMBED_TICKET_SKEW_SECONDS = 30;
 /**
  * The HKDF purpose of the ticket key (`capybara:capybara-embed-ticket/1` in the keyring
@@ -81,8 +81,8 @@ function parseSkillFile(v: unknown): OrgEmbedClaims["skillFile"] | null {
 }
 
 /**
- * 严格解码 base64url：只允许字母表内字符、不带填充，且必须是规范编码（解码后再编码与原文相同），
- * 同一份字节只有一种写法。
+ * Strict base64url decoding: only the alphabet, no padding, and the canonical encoding (decoding
+ * and encoding again gives the input back), so the same bytes have exactly one spelling.
  */
 function decodeStrict(s: string): Buffer | null {
   if (!B64URL.test(s)) return null;
@@ -91,7 +91,8 @@ function decodeStrict(s: string): Buffer | null {
 }
 
 /**
- * 逐字段核对声明：只认已知字段、类型正确，返回只含已知字段的新对象。The scope decides the shape:
+ * Checks the claims field by field: known fields only, each of the right type; returns a new
+ * object with the known fields only. The scope decides the shape:
  * `"platform"` exactly when `orgId` is absent and `role` is `"superAdmin"`, with no
  * `conversationId` / `agentId` / `fileId`; `"org"` needs an `orgId` and one of the org roles (a
  * `fileId` names a file of `conversationId`, or without one a library file of the account's own);
@@ -217,7 +218,7 @@ export class EmbedTickets {
     this.keys = ids.map((id) => derived.byId(id)).filter((k): k is Buffer => k !== undefined);
   }
 
-  /** 签发：`exp` = 现在 + {@link EMBED_TICKET_TTL_SECONDS}。 */
+  /** Issues a ticket: `exp` is now plus {@link EMBED_TICKET_TTL_SECONDS}. */
   issue(
     c:
       | Omit<OrgEmbedClaims, "exp">
@@ -238,7 +239,7 @@ export class EmbedTickets {
     return { token, claims, expiresAt: new Date(exp * 1000) };
   }
 
-  /** 校验令牌并要求它签给 `plugin`；不通过返回 null。 */
+  /** Verifies a ticket and requires it to be signed for `plugin`; null when it is not valid. */
   verify(ticket: unknown, plugin: string): EmbedClaims | null {
     if (typeof ticket !== "string" || ticket.length > TOKEN_MAX) return null;
     if (!ticket.startsWith(EMBED_TICKET_PREFIX)) return null;
@@ -249,7 +250,7 @@ export class EmbedTickets {
     const sig = decodeStrict(token.slice(dot + 1));
     const body = decodeStrict(payload);
     if (sig === null || body === null || sig.length !== MAC_LEN) return null;
-    // 每把候选密钥都算一遍、常量时间比较（不因第一把匹配就提前返回）
+    // every candidate key is computed and compared in constant time (no early return on a match)
     let ok = false;
     for (const key of this.keys) ok = timingSafeEqual(mac(key, payload), sig) || ok;
     if (!ok) return null;
