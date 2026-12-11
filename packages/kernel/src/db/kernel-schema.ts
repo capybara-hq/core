@@ -1500,6 +1500,48 @@ export interface DeviceMachinesTable {
   last_seen_at: TsNullable;
   created_at: Ts;
   revoked_at: TsNullable;
+  /** 0257: the consent the machine last reported (`MachineConsent`); null: none reported yet. */
+  consent: ColumnType<unknown | null, string | null | undefined, string | null>;
+  /** 0257: the revision of that consent report. */
+  consent_revision: ColumnType<number | null, number | null | undefined, number | null>;
+}
+
+/**
+ * 0257: a private host the owner let their device reach, remembered until revoked. At most one
+ * live row (null `revoked_at`) per (device, host).
+ */
+export interface DevicePrivateHostsTable {
+  id: string;
+  org_id: string;
+  device_id: string;
+  host: string;
+  /** The approval card that granted it; null when the owner added it in the device panel. */
+  approval_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The signed approval, when one was given. */
+  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
+  /** The account that granted it (the device's owner). */
+  granted_by: string;
+  created_at: Ts;
+  revoked_at: TsNullable;
+}
+
+/**
+ * 0257: a directory outside the device's projects that one conversation tree may use until it
+ * expires or is revoked. At most one live row per (root conversation, device, path).
+ */
+export interface ConversationDeviceDirectoriesTable {
+  id: string;
+  org_id: string;
+  /** The tree's root conversation. */
+  root_conversation_id: string;
+  device_id: string;
+  path: string;
+  approval_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The account that decided; null when no person did. */
+  granted_by: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Ts;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  revoked_at: TsNullable;
 }
 
 /** 0133: a device's projects (project root design §4.1), written only by the kernel. */
@@ -2677,6 +2719,8 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_private_hosts: DevicePrivateHostsTable;
+  conversation_device_directories: ConversationDeviceDirectoriesTable;
   device_host_services: DeviceHostServicesTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
