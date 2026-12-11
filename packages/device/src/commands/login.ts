@@ -5,11 +5,13 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   DEVICE_PROTOCOL_VERSION,
@@ -43,6 +45,7 @@ import {
   DEFAULT_MAX_FRAME_BYTES,
   deviceDir,
   deviceWorkspace,
+  OLD_FORMAT_FILES,
   readCredential,
   removeOldFormatFiles,
   writeCredential,
@@ -452,8 +455,12 @@ export async function login(
             continue;
           }
           try {
-            rmSync(old, { recursive: true, force: true });
-            out(`Removed the state directory of an earlier release: ${old}`);
+            const left = removeOldState(old);
+            out(
+              left.length === 0
+                ? `Removed the state directory of an earlier release: ${old}`
+                : `Removed the state of an earlier release. Left ${old} (holds files that are not state: ${left.join(", ")})`,
+            );
           } catch (e) {
             err(
               `Cannot remove the state directory of an earlier release ${old}: ${(e as Error).message}`,
@@ -552,4 +559,86 @@ export function isOldStateDir(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The top-level entries an earlier release's state directory held: the only ones removed. */
+const OLD_STATE_TOP_FILES: readonly string[] = ["machine.json"];
+const OLD_STATE_TOP_DIRS: readonly string[] = ["run", ".install-cache", "operation-runtime"];
+/** The files an earlier release kept in each `connections/<id>`: the only ones removed there. */
+const OLD_STATE_CONNECTION_FILES: readonly string[] = [
+  "credential.json",
+  "state.lock",
+  "pid",
+  "commands.log",
+  "service.log",
+  "operation-files.lock",
+  ...OLD_FORMAT_FILES,
+];
+
+/** `name`, or a leftover temporary copy of it (`<name>.<anything>.tmp`). */
+function isOwnedName(name: string, owned: readonly string[]): boolean {
+  return owned.some((o) => name === o || (name.startsWith(`${o}.`) && name.endsWith(".tmp")));
+}
+
+/** Removes `path` when it is an empty real directory; whether it is gone. */
+function rmdirIfEmpty(path: string): boolean {
+  try {
+    if (!isOwnDirectory(path) || readdirSync(path).length > 0) return false;
+    rmdirSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Removes an earlier release's state from `dir` ({@link isOldStateDir}) without ever deleting
+ * recursively what the program did not own: only `machine.json`, the program's own trees (`run`,
+ * `.install-cache`, `operation-runtime`) and each connection's own files go. Old releases could keep
+ * working directories in the same place (`XDG_CONFIG_HOME=$HOME` names `~/capybara-device`, also
+ * the old working-directory root): a path that equals or contains a working directory a stored
+ * credential names is never removed, and neither is a symlink. The directory itself goes only once
+ * empty. Returns the top-level names left behind (empty when `dir` is gone).
+ */
+export function removeOldState(dir: string): string[] {
+  const connections = join(dir, "connections");
+  const ids = isOwnDirectory(connections) ? readdirSync(connections) : [];
+  // the working directories the stored credentials name (best effort)
+  const workDirs: string[] = [];
+  for (const id of ids) {
+    const file = join(connections, id, "credential.json");
+    if (!isOwnDirectory(join(connections, id)) || !isRegularFile(file)) continue;
+    try {
+      const stored = (JSON.parse(readFileSync(file, "utf8")) as { dir?: unknown }).dir;
+      if (typeof stored === "string" && isAbsolute(stored)) workDirs.push(resolve(stored));
+    } catch {
+      // unreadable: it names no directory
+    }
+  }
+  const holdsWork = (path: string): boolean => {
+    const p = resolve(path);
+    return workDirs.some((w) => w === p || w.startsWith(`${p}${sep}`));
+  };
+  const removeFile = (path: string): void => {
+    if (isRegularFile(path) && !holdsWork(path)) rmSync(path, { force: true });
+  };
+  for (const id of ids) {
+    const conn = join(connections, id);
+    if (!isOwnDirectory(conn) || holdsWork(conn)) continue;
+    for (const name of readdirSync(conn)) {
+      if (isOwnedName(name, OLD_STATE_CONNECTION_FILES)) removeFile(join(conn, name));
+    }
+    rmdirIfEmpty(conn);
+  }
+  if (!holdsWork(connections)) rmdirIfEmpty(connections);
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (isOwnedName(name, OLD_STATE_TOP_FILES)) removeFile(path);
+    // the program's own trees: real directories only, never one holding a working directory
+    else if (OLD_STATE_TOP_DIRS.includes(name) && isOwnDirectory(path) && !holdsWork(path)) {
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
+  if (rmdirIfEmpty(dir)) return [];
+  return readdirSync(dir).sort();
 }

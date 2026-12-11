@@ -635,6 +635,66 @@ describe("login", () => {
     );
   });
 
+  it("with XDG_CONFIG_HOME=$HOME, removes the old state and keeps the working directories beside it", async () => {
+    // the merge-base layout: state and working directories both in ~/capybara-device
+    const old = join(home, "capybara-device");
+    const conn = join(old, "connections", "dev");
+    mkdirSync(conn, { recursive: true });
+    writeFileSync(join(old, "machine.json"), "{}");
+    writeFileSync(join(conn, "credential.json"), JSON.stringify({ dir: join(old, "dev") }));
+    writeFileSync(join(conn, "policy.json"), "{}");
+    writeFileSync(join(conn, "service.log"), "log");
+    writeFileSync(join(conn, "credential.json.123.tmp"), "{}");
+    mkdirSync(join(old, "run"), { recursive: true });
+    writeFileSync(join(old, "run", "x.sock"), "");
+    mkdirSync(join(old, ".install-cache", "pkg"), { recursive: true });
+    mkdirSync(join(old, "dev", "workspace"), { recursive: true });
+    writeFileSync(join(old, "dev", "workspace", "f"), "work");
+    // a file in a connection directory that is not the program's stays too
+    writeFileSync(join(conn, "notes.txt"), "mine");
+    runEnv = { XDG_CONFIG_HOME: home };
+    try {
+      tokenAnswers = [granted];
+      expect(await run(["login", "--url", base])).toBe(0);
+    } finally {
+      runEnv = {};
+    }
+    expect(readFileSync(join(old, "dev", "workspace", "f"), "utf8")).toBe("work");
+    expect(readFileSync(join(conn, "notes.txt"), "utf8")).toBe("mine");
+    for (const gone of [
+      "machine.json",
+      "run",
+      ".install-cache",
+      "connections/dev/credential.json",
+      "connections/dev/policy.json",
+      "connections/dev/service.log",
+      "connections/dev/credential.json.123.tmp",
+    ]) {
+      expect(existsSync(join(old, gone)), gone).toBe(false);
+    }
+    expect(out.join("\n")).toContain(
+      `Left ${old} (holds files that are not state: connections, dev)`,
+    );
+    expect(out.join("\n")).not.toContain(
+      `Removed the state directory of an earlier release: ${old}`,
+    );
+  });
+
+  it("never removes a program directory that holds a stored working directory", async () => {
+    const old = join(home, ".config", "capybara-device");
+    const conn = join(old, "connections", "dev");
+    mkdirSync(conn, { recursive: true });
+    // a credential naming a working directory inside the old program's `run` tree
+    writeFileSync(join(conn, "credential.json"), JSON.stringify({ dir: join(old, "run", "w") }));
+    mkdirSync(join(old, "run", "w"), { recursive: true });
+    writeFileSync(join(old, "run", "w", "f"), "work");
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(readFileSync(join(old, "run", "w", "f"), "utf8")).toBe("work");
+    expect(existsSync(join(conn, "credential.json"))).toBe(false);
+    expect(out.join("\n")).toContain(`Left ${old} (holds files that are not state: run)`);
+  });
+
   it("leaves a capybara-device directory without old-state markers, or a symlinked one", async () => {
     // a directory without markers, and a connections entry that is a symlink to a credential
     const old = join(home, ".config", "capybara-device");
