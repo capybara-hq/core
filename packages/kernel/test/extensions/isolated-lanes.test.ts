@@ -26,6 +26,7 @@ import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
 } from "../../src/extensions/isolated/diagnostics.js";
+import { LaunchScheduler } from "../../src/extensions/isolated/engine-admission.js";
 import { LaneGroup, laneClassOf, laneSlots } from "../../src/extensions/isolated/lane-groups.js";
 import {
   type BrokerCall,
@@ -33,6 +34,7 @@ import {
   IsolatedExtensionQuota,
   type IsolatedLaneOptions,
   IsolatedLanes,
+  launchPriority,
   type ServingRole,
   warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
@@ -1756,7 +1758,10 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     const lanes = supervisor(undefined, "revision-d", onCrash, undefined, observer);
     await lanes.register();
     vi.mocked(startExtensionSandbox).mockRejectedValueOnce(
-      new ExtensionSandboxCapacityError("The extension Engine guard is at its launch limit"),
+      new ExtensionSandboxCapacityError(
+        "The extension Engine guard is at its launch limit",
+        "launches",
+      ),
     );
     await expect(lanes.invoke("run", ["a"], org("big"))).rejects.toBeInstanceOf(
       ExtensionSandboxCapacityError,
@@ -1788,19 +1793,22 @@ describe("capacity limits and metrics (task 1.2c)", () => {
 
 describe("cold calls across replicas at the guard's launch limit (2.7c(b))", () => {
   /**
-   * The guard as it is today (engine-proxy.ts): `MAX_CONCURRENT_LAUNCHES` (2) launch slots shared
-   * by every owner, so every replica of the deployment; a launch beyond them is refused at once
-   * with a `launches` capacity error. Launches stay in flight until `release()`, so the overlap
-   * is exact.
+   * The guard's launch rules since 3.1b (engine-admission.ts `LaunchScheduler`): `slots` launch
+   * slots shared by every replica on the node; a launch beyond them waits for a slot (demand
+   * before prewarm) and is refused with a `launches` capacity error only if none frees within the
+   * wait. Launches stay in flight until `release()`, so the overlap is exact.
    */
   function sharedGuard(slots = 2) {
     const held: (() => void)[] = [];
     let inFlight = 0;
+    const scheduler = new LaunchScheduler(slots);
     const real = vi.mocked(startExtensionSandbox).getMockImplementation();
     vi.mocked(startExtensionSandbox).mockImplementation(async (...args) => {
-      if (inFlight >= slots) {
+      const slot = await scheduler.acquire("node", args[0].priority);
+      if (!slot) {
         throw new ExtensionSandboxCapacityError(
           `The extension Engine guard is at its limit of ${slots} concurrent launches`,
+          "launches",
         );
       }
       inFlight++;
@@ -1809,6 +1817,7 @@ describe("cold calls across replicas at the guard's launch limit (2.7c(b))", () 
         return await (real as NonNullable<typeof real>)(...args);
       } finally {
         inFlight--;
+        slot();
       }
     });
     return {
@@ -1818,7 +1827,7 @@ describe("cold calls across replicas at the guard's launch limit (2.7c(b))", () 
     };
   }
 
-  it.fails("lets the second replica's cold call wait for a launch slot instead of refusing it", async () => {
+  it("lets the second replica's cold call wait for a launch slot instead of refusing it", async () => {
     const replica0 = supervisor(undefined, "revision-a");
     const replica1 = supervisor(undefined, "revision-a");
     await replica0.register();
@@ -1836,34 +1845,15 @@ describe("cold calls across replicas at the guard's launch limit (2.7c(b))", () 
     try {
       await expect(first).resolves.toBe("a");
       await expect(second).resolves.toBe("b");
-      // The contract: the caller waits for a slot and gets its result. Today it gets the guard's
-      // refusal, ExtensionSandboxCapacityError, as in the 2.7a prod runs (one per engine_capacity
-      // start failure, on both replicas, during warm-up only). Hence it.fails until the fix.
+      // The contract: the caller waits for a slot and gets its result. Before 3.1b it got the
+      // guard's refusal, ExtensionSandboxCapacityError, as in the 2.7a prod runs (one per
+      // engine_capacity start failure, on both replicas, during warm-up only).
       const result = await third;
       expect(result).not.toBeInstanceOf(ExtensionSandboxCapacityError);
       expect(result).toBe("c");
     } finally {
       clearInterval(pump);
     }
-  });
-
-  it("refuses the second replica's cold call with the guard's capacity error today", async () => {
-    const replica0 = supervisor(undefined, "revision-a");
-    const replica1 = supervisor(undefined, "revision-a");
-    await replica0.register();
-    await replica1.register();
-    const guard = sharedGuard();
-    const first = replica0.invoke("run", ["a"], org("org-a"));
-    const second = replica0.invoke("run", ["b"], org("org-b"));
-    await vi.waitFor(() => expect(guard.launching()).toBe(2));
-    // Nothing on replica 1 is queued or overloaded: the refusal is the guard's, not admission's.
-    await expect(replica1.invoke("run", ["c"], org("org-c"))).rejects.toBeInstanceOf(
-      ExtensionSandboxCapacityError,
-    );
-    guard.release();
-    guard.release();
-    await expect(first).resolves.toBe("a");
-    await expect(second).resolves.toBe("b");
   });
 });
 
@@ -2876,5 +2866,125 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
     lane.release();
     await expect(pending).resolves.toEqual([0, 1, 2, 3, 4]);
     expect(created.filter(({ org }) => org === "cold")).toHaveLength(1);
+  });
+});
+
+describe("the node budget and launch priority (plan task 3.1b)", () => {
+  it("asks the guard for demand on work and prewarm on warm-ups, with the lane's class", async () => {
+    expect(
+      (["demand", "pressure", "crash", "registration", "setup_check"] as const).map(launchPriority),
+    ).toEqual(["demand", "demand", "demand", "demand", "demand"]);
+    expect((["prewarm", "cutover"] as const).map(launchPriority)).toEqual(["prewarm", "prewarm"]);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      demand: {
+        configuredFloor: () => 0,
+        report: vi.fn(),
+        forget: vi.fn(),
+        authorize: vi.fn(async () => true),
+      },
+    });
+    await lanes.register();
+    vi.mocked(startExtensionSandbox).mockClear();
+    const warm = lanes.prewarm(
+      [{ mode: "org", orgId: "a", count: 1 }],
+      new AbortController().signal,
+      "prewarm",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(warm).resolves.toBe(true);
+    await lanes.invoke("run", ["b"], org("b"));
+    expect(
+      vi.mocked(startExtensionSandbox).mock.calls.map(([o]) => [o.laneClass, o.priority]),
+    ).toEqual([
+      ["standard", "prewarm"],
+      ["standard", "demand"],
+    ]);
+  });
+
+  it("starts a group's first lane on a full node but grows and prewarms only with room", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    let room = false;
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      servingLanes: 2,
+      maxLanesPerGroup: 2,
+      callsPerLane: 2,
+    }));
+    const lanes = supervisor(quota, undefined, undefined, undefined, undefined, {
+      nodeBudget: {
+        admits: (laneClass) => laneClass === "standard" && room,
+        refresh: async () => {},
+      },
+      demand: {
+        configuredFloor: () => 0,
+        report: vi.fn(),
+        forget: vi.fn(),
+        authorize: vi.fn(async () => true),
+      },
+    });
+    await lanes.register();
+    // the guard decides a first lane: the reading does not block it
+    await lanes.invoke("run", ["first"], org("a"));
+    expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    // a busy group would grow, but the node has no room: the calls queue on the lane it has
+    const started = gate();
+    const release = gate();
+    let count = 0;
+    handleInvocation = async () => {
+      if (++count === 2) started.resolve();
+      await release.promise;
+    };
+    const active = Promise.all([
+      lanes.invoke("run", [], org("a")),
+      lanes.invoke("run", [], org("a")),
+    ]);
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await active;
+    }
+    // a prewarm is a warm-up start: it waits for room too
+    const warm = lanes.prewarm(
+      [{ mode: "org", orgId: "b", count: 1 }],
+      new AbortController().signal,
+      "prewarm",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(created.filter(({ org: id }) => id === "b")).toHaveLength(0);
+    room = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(warm).resolves.toBe(true);
+    expect(created.filter(({ org: id }) => id === "b")).toHaveLength(1);
+  });
+
+  it("holds every start for a second after the guard refuses one for the node's budget (M4)", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const refresh = vi.fn(async () => {});
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      nodeBudget: { admits: () => true, refresh },
+    });
+    await lanes.register();
+    const start = vi.mocked(startExtensionSandbox);
+    start.mockClear();
+    start.mockImplementation(async () => {
+      throw new ExtensionSandboxCapacityError("Extension sandbox memory budget reached", "budget");
+    });
+    // new calls keep arriving for a group with no lane; the guard keeps refusing its first lane
+    // for the node's budget, which each refused call is told
+    const calls: Promise<unknown>[] = [];
+    for (let i = 0; i < 50; i++) {
+      calls.push(lanes.invoke("run", ["a"], org("a")).catch((error: unknown) => error));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    // at most one start per recheck interval (5 s: about 5), not one per call or start token
+    expect(start.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(start.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(refresh).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.all(calls);
   });
 });

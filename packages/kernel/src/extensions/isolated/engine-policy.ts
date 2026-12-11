@@ -1,13 +1,31 @@
 import { createHash } from "node:crypto";
+import type { ClassResources, SandboxClass } from "./engine-admission.js";
 
 export const EXTENSION_ENGINE_REQUEST_TIMEOUT_MS = 10_000;
 export const EXTENSION_ENGINE_CAPACITY_CODE = "extension_sandbox_capacity";
-export type ExtensionEngineCapacityKind = "launches" | "vaults";
+/**
+ * Why the guard refused a launch for capacity (a 503 `extension_sandbox_capacity` reply with
+ * `kind` and `limit`):
+ * - `launches`: no concurrent launch slot freed within the guard's wait (5 s). Transient: slots
+ *   free as launches finish, so the caller may queue the call again within its deadline.
+ * - `sandboxes`: the node's live sandbox count (`maxSandboxes`, keeping other live owners'
+ *   floors) is reached. Lasts until sandboxes end.
+ * - `budget`: the node's sandbox memory budget (keeping other live owners' floors) has no room
+ *   for this class. Lasts until sandboxes end.
+ */
+export type ExtensionEngineCapacityKind = "launches" | "sandboxes" | "budget";
+export const EXTENSION_ENGINE_CAPACITY_KINDS: readonly ExtensionEngineCapacityKind[] = [
+  "launches",
+  "sandboxes",
+  "budget",
+];
 
+/** `limit`: the count for `vaults` and `launches`, bytes for `budget`. */
 export function extensionEngineCapacityMessage(kind: ExtensionEngineCapacityKind, limit: number) {
-  return kind === "vaults"
-    ? `Extension sandbox capacity reached (${limit})`
-    : `Concurrent extension sandbox launch capacity reached (${limit})`;
+  if (kind === "sandboxes") return `Extension sandbox capacity reached (${limit})`;
+  if (kind === "budget")
+    return `Extension sandbox memory budget reached (${Math.floor(limit / (1024 * 1024))} MiB)`;
+  return `Concurrent extension sandbox launch capacity reached (${limit})`;
 }
 
 export const EXTENSION_ENGINE_API = "/v1.44";
@@ -25,14 +43,14 @@ export const SANDBOX_POSTGRES_DIR = "/run/extension-postgres";
 export const SANDBOX_LABEL = "com.capybara.extension-sandbox";
 export const OWNER_LABEL = "com.capybara.extension-sandbox.owner";
 export const PROXY_OWNER_LABEL = "com.capybara.extension-sandbox.proxy-owner";
+/** The sandbox class the guard sized the container for; rebuilds its reservation at startup. */
+export const CLASS_LABEL = "com.capybara.extension-sandbox.class";
 export const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const CONTAINER_ID = /^[a-f0-9]{64}$/;
 export const SANDBOX_NAME = /^capybara-extension-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const SHA256 = /^sha256:[a-f0-9]{64}$/;
 export const POSTGRES_SOCKET = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/;
 
-const MEMORY_BYTES = 192 * 1024 * 1024;
-const NANO_CPUS = 500_000_000;
 const PROCESS_LIMIT = 32;
 const FD_LIMIT = 128;
 const SANDBOX_USER = "10001:10001";
@@ -47,10 +65,13 @@ export function sandboxBind(source: string, target: string) {
   };
 }
 
+/** The create request of one sandbox of class `cls`, sized by the guard (`resources`). */
 export function extensionContainerOptions(
   image: string,
   mounts: ReturnType<typeof sandboxBind>[],
   owner: string,
+  cls: SandboxClass,
+  resources: ClassResources,
 ) {
   return {
     Image: image,
@@ -58,7 +79,7 @@ export function extensionContainerOptions(
     Hostname: "extension",
     WorkingDir: SANDBOX_PACKAGE_ROOT,
     Entrypoint: ["/usr/local/bin/node", "/app/sandbox-entry.mjs"],
-    Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: owner },
+    Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: owner, [CLASS_LABEL]: cls },
     Cmd: [],
     Env: [],
     Healthcheck: { Test: ["NONE"] },
@@ -78,12 +99,12 @@ export function extensionContainerOptions(
       Init: false,
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges=true", "seccomp=builtin"],
-      Memory: MEMORY_BYTES,
+      Memory: resources.memoryBytes,
       // Docker counts RAM plus swap. runc 1.1.x with systemd drops the explicit zero
       // difference from the scope (opencontainers/cgroups#74). One byte makes systemd
       // retain MemorySwapMax, while Linux cgroup v2 rounds it down to zero swap pages.
-      MemorySwap: MEMORY_BYTES + 1,
-      NanoCpus: NANO_CPUS,
+      MemorySwap: resources.memoryBytes + 1,
+      NanoCpus: resources.nanoCpus,
       PidsLimit: PROCESS_LIMIT,
       Ulimits: [
         { Name: "nofile", Soft: FD_LIMIT, Hard: FD_LIMIT },

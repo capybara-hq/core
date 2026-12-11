@@ -74,7 +74,9 @@ export type RejectionReason =
   | "preflight_limit"
   | "crash_backoff"
   | "callback_budget"
-  | "callback_limit";
+  | "callback_limit"
+  /** A scale-up lane start skipped: the node's sandbox budget has no room (plan task 3.1b). */
+  | "node_budget";
 export type StreamKind = "net" | "storage" | "models" | "upload";
 
 export interface CallLabels {
@@ -118,6 +120,7 @@ interface Instruments {
   lanes: ObservableGauge;
   utilization: ObservableGauge;
   epochLag: ObservableGauge;
+  nodeSandboxBytes: ObservableGauge;
 }
 
 function create(meter: Meter): Instruments {
@@ -217,11 +220,17 @@ function create(meter: Meter): Instruments {
       description:
         "Age of the replica's last successful grant epoch read (absent until isolated work starts)",
     }),
+    nodeSandboxBytes: meter.createObservableGauge("capybara.isolation.node_sandbox_bytes", {
+      unit: "By",
+      description:
+        "The node's sandbox memory from its Engine guard: reserved (kind=used) and the budget (kind=budget)",
+    }),
   };
 }
 
 type LaneSource = () => Iterable<LaneSnapshot>;
 type LagSource = () => number | undefined;
+type NodeBudgetSource = () => { usedBytes: number; budgetBytes: number } | undefined;
 
 /**
  * Per-process registry behind the observable gauges. Several kernel applications in one process
@@ -229,6 +238,7 @@ type LagSource = () => number | undefined;
  */
 const laneSources = new Map<LaneSource, { plugin: string; revision: string; org: OrgLabeler }>();
 const lagSources = new Set<LagSource>();
+const nodeBudgetSources = new Set<NodeBudgetSource>();
 let state: { meter: Meter; instruments: Instruments; detach: (() => void) | undefined } | undefined;
 
 function instruments(): Instruments {
@@ -271,8 +281,16 @@ function instruments(): Instruments {
       if (value !== undefined) lag = Math.max(lag ?? 0, value);
     }
     if (lag !== undefined) result.observe(created.epochLag, lag);
+    // one guard per node: every source of a process reads the same node, so the first reading is it
+    for (const source of nodeBudgetSources) {
+      const reading = source();
+      if (!reading) continue;
+      result.observe(created.nodeSandboxBytes, reading.usedBytes, { kind: "used" });
+      result.observe(created.nodeSandboxBytes, reading.budgetBytes, { kind: "budget" });
+      break;
+    }
   };
-  const gauges = [created.lanes, created.utilization, created.epochLag];
+  const gauges = [created.lanes, created.utilization, created.epochLag, created.nodeSandboxBytes];
   meter.addBatchObservableCallback(observe, gauges);
   state = {
     meter,
@@ -288,6 +306,15 @@ export function observeGrantEpochLag(source: LagSource): () => void {
   lagSources.add(source);
   return () => {
     lagSources.delete(source);
+  };
+}
+
+/** Reports the node's sandbox memory (from the guard) until the returned function is called. */
+export function observeNodeSandboxBytes(source: NodeBudgetSource): () => void {
+  instruments();
+  nodeBudgetSources.add(source);
+  return () => {
+    nodeBudgetSources.delete(source);
   };
 }
 

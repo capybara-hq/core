@@ -52,6 +52,12 @@ services:
       EXTENSION_ENGINE_SOCKET_GID: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}
       EXTENSION_RUNTIME_IMAGE_ID: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}
       EXTENSION_ENGINE_STATE_DIRECTORY: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY:?Set the dedicated Engine state directory}
+      # Node capacity (docs/deploy/README.md, "Engine guard capacity"): unset values are computed
+      # from the Engine's memory and CPUs. Set the budget explicitly when the host also runs other
+      # workloads (the Engine reports the whole host's memory).
+      # EXTENSION_ENGINE_SANDBOX_BUDGET: 50%
+      # EXTENSION_ENGINE_MAX_SANDBOXES: <budget / 192 MiB>
+      # EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES: <2 x CPUs, 2 to 8>
     volumes:
       - type: bind
         source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?Set the dedicated Engine socket}

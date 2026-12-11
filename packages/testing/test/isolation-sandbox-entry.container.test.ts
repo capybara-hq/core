@@ -182,6 +182,8 @@ describe.skipIf(isolationSkip !== null)(
         packageRoot: root,
         stagingDir: isolation.socketDir,
         sandboxId,
+        laneClass: "standard",
+        priority: "demand",
       });
       sandboxes.push(sandbox);
       const chunks: Buffer[] = [];

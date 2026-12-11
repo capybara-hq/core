@@ -1,11 +1,24 @@
 import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
+import {
+  type GuardCapacity,
+  guardCapacity,
+  LAUNCH_PRIORITIES,
+  type LaunchPriority,
+  LaunchScheduler,
+  SANDBOX_CLASSES,
+  SandboxAdmission,
+  type SandboxClass,
+  type SchedulerTimers,
+} from "./engine-admission.js";
 import { stageBinds } from "./engine-binds.js";
 import {
   ATTACH_QUERY,
+  CLASS_LABEL,
   CONTAINER_ID,
   EXTENSION_ENGINE_API,
   EXTENSION_ENGINE_CAPACITY_CODE,
@@ -25,9 +38,8 @@ import {
   SHA256,
   sandboxBind,
 } from "./engine-policy.js";
-import { EngineVaults, MAX_ENGINE_VAULTS } from "./engine-vaults.js";
+import { EngineVaults, VAULT_CLASS_FILE } from "./engine-vaults.js";
 
-const MAX_CONCURRENT_LAUNCHES = 2;
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
 const MAX_INVENTORY_RESPONSE = 4 * 1024 * 1024;
@@ -45,7 +57,24 @@ export interface EngineProxyOptions {
   socket: string;
   image: string;
   stateDirectory: string;
+  /** The guard's environment: the node capacity settings (`guardCapacity`). */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** Test seam: the capacity instead of the one computed from the Engine's `/info` and `env`. */
+  capacity?: GuardCapacity;
+  /** Test seams: the clock of owner liveness and the launch scheduler's timers. */
+  now?: () => number;
+  timers?: SchedulerTimers;
 }
+
+/** The guard's node state: live sandboxes and launch slots. */
+interface Node {
+  vaults: EngineVaults;
+  launches: LaunchScheduler;
+  capacity: GuardCapacity;
+}
+
+/** The guard's own route: the node budget as the calling owner sees it. */
+const BUDGET_PATH = "/capybara/budget";
 
 class Refused extends Error {}
 
@@ -82,7 +111,16 @@ function hasBody(req: IncomingMessage): boolean {
   );
 }
 
-async function launchBody(req: IncomingMessage) {
+/** A launch request's body: exact keys, validated values; anything else is refused. */
+interface LaunchBody {
+  digest: string;
+  incarnation: string;
+  class: SandboxClass;
+  priority: LaunchPriority;
+  postgresPort?: string;
+}
+
+async function launchBody(req: IncomingMessage): Promise<LaunchBody> {
   const length = req.headers["content-length"];
   if (
     req.headers["content-type"] !== "application/json" ||
@@ -95,38 +133,54 @@ async function launchBody(req: IncomingMessage) {
   try {
     const text = (await bodyBytes(req, MAX_BODY)).toString("utf8");
     const raw = JSON.parse(text);
-    const { digest, incarnation, postgresPort } = raw;
+    const { digest, incarnation, postgresPort, class: cls, priority } = raw;
     if (
       text !== JSON.stringify(raw) ||
       typeof digest !== "string" ||
       !CONTAINER_ID.test(digest) ||
       typeof incarnation !== "string" ||
       !OWNER_ID.test(incarnation) ||
+      !SANDBOX_CLASSES.includes(cls) ||
+      !LAUNCH_PRIORITIES.includes(priority) ||
       (postgresPort !== undefined &&
         (typeof postgresPort !== "string" ||
           !/^[1-9][0-9]{0,4}$/.test(postgresPort) ||
           Number(postgresPort) > 65535)) ||
-      !isDeepStrictEqual(raw, { digest, incarnation, ...(postgresPort && { postgresPort }) })
+      !isDeepStrictEqual(raw, {
+        digest,
+        incarnation,
+        class: cls,
+        priority,
+        ...(postgresPort && { postgresPort }),
+      })
     )
       refuse();
-    return { digest, incarnation, postgresPort } as {
-      digest: string;
-      incarnation: string;
-      postgresPort?: string;
+    return {
+      digest,
+      incarnation,
+      class: cls,
+      priority,
+      ...(postgresPort !== undefined && { postgresPort }),
     };
   } catch {
     refuse();
   }
 }
 
+/** The caller closed its request before the launch finished: the launch is not needed. */
+class Abandoned extends Error {}
+
 async function launch(
   options: EngineProxyOptions,
-  req: IncomingMessage,
+  capacity: GuardCapacity,
+  body: LaunchBody,
   owner: string,
   name: string,
   state: { createdVault: boolean; attempted: boolean },
+  gone: AbortSignal,
 ) {
-  const { digest, incarnation, postgresPort } = await launchBody(req);
+  const { digest, incarnation, postgresPort } = body;
+  if (gone.aborted) throw new Abandoned();
   const prepared = await stageBinds(
     join(options.stateDirectory, "stage"),
     join(options.stateDirectory, "binds"),
@@ -142,8 +196,24 @@ async function launch(
   if (prepared.socket)
     mounts.push(sandboxBind(prepared.socket, `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`));
   mounts.push(sandboxBind(prepared.rpcSocket, SANDBOX_RPC_SOCKET));
-  const container = extensionContainerOptions(options.image, mounts, incarnation);
+  const container = extensionContainerOptions(
+    options.image,
+    mounts,
+    incarnation,
+    body.class,
+    capacity.classes[body.class],
+  );
+  // the class, for the reservation after a guard restart while no container exists yet
+  await writeFile(
+    join(options.stateDirectory, "binds", owner, name, VAULT_CLASS_FILE),
+    body.class,
+    {
+      flag: "wx",
+      mode: 0o444,
+    },
+  ).catch(() => refuse());
   await prepared.verify();
+  if (gone.aborted) throw new Abandoned();
   state.attempted = true;
   const created = await docker(options, "POST", `/containers/create?name=${name}`, {
     ...container,
@@ -153,10 +223,28 @@ async function launch(
   const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
   if (!CONTAINER_ID.test(Id ?? "") || Warnings?.length)
     throw new Error("Engine did not confirm isolated resources");
+  if (gone.aborted) return discard(options, Id, state);
   await prepared.verify();
   const started = await docker(options, "POST", `/containers/${Id}/start`);
   if (started.status !== 204) throw new Error("Engine start failed");
+  if (gone.aborted) return discard(options, Id, state);
   return { status: 201, data: Buffer.from(JSON.stringify({ Id })) };
+}
+
+/**
+ * Removes a container its caller no longer waits for, so it holds no reservation. Once the Engine
+ * confirms, the vault goes too (`attempted` reset); otherwise the vault stays for the sweep.
+ */
+async function discard(
+  options: EngineProxyOptions,
+  id: string,
+  state: { attempted: boolean },
+): Promise<never> {
+  const removed = await docker(options, "DELETE", `/containers/${id}?force=true&v=true`).catch(
+    () => undefined,
+  );
+  if (removed?.status === 204 || removed?.status === 404) state.attempted = false;
+  throw new Abandoned();
 }
 
 interface Inspect {
@@ -265,7 +353,8 @@ async function listTerminal(options: EngineProxyOptions, path: string) {
   return { status: response.status, data: Buffer.from(JSON.stringify(terminal)) };
 }
 
-async function startupInventory(options: EngineProxyOptions): Promise<Set<string>> {
+/** Every sandbox the Engine has, by name, with the class it was sized for (`standard` if unlabelled). */
+async function startupInventory(options: EngineProxyOptions): Promise<Map<string, SandboxClass>> {
   try {
     const result = await docker(
       options,
@@ -277,18 +366,30 @@ async function startupInventory(options: EngineProxyOptions): Promise<Set<string
     if (result.status !== 200) throw new Error();
     const rows = JSON.parse(result.data.toString("utf8")) as ListedSandbox[];
     if (!Array.isArray(rows)) throw new Error();
-    const names = new Set<string>();
+    const names = new Map<string, SandboxClass>();
     for (const row of rows) {
       if (!Array.isArray(row?.Names) || row.Names.some((name) => typeof name !== "string"))
         throw new Error();
+      const label = row.Labels?.[CLASS_LABEL];
+      const cls = SANDBOX_CLASSES.find((c) => c === label) ?? "standard";
       for (const name of row.Names) {
-        if (name.startsWith("/") && SANDBOX_NAME.test(name.slice(1))) names.add(name.slice(1));
+        if (name.startsWith("/") && SANDBOX_NAME.test(name.slice(1))) names.set(name.slice(1), cls);
       }
     }
     return names;
   } catch (cause) {
     throw new Error("The extension Engine guard could not verify its startup inventory", { cause });
   }
+}
+
+/** The node's memory and CPUs as the Engine reports them (`/info`). */
+async function engineNode(
+  options: EngineProxyOptions,
+): Promise<{ memTotal: unknown; ncpu: unknown }> {
+  const result = await docker(options, "GET", "/info");
+  if (result.status !== 200) throw new Error("The extension Engine guard could not read /info");
+  const info = JSON.parse(result.data.toString("utf8")) as { MemTotal?: unknown; NCPU?: unknown };
+  return { memTotal: info?.MemTotal, ncpu: info?.NCPU };
 }
 
 const INFO_FIELDS = [
@@ -357,10 +458,11 @@ async function dispatch(
   options: EngineProxyOptions,
   launching: Set<string>,
   removing: Set<string>,
-  vaults: EngineVaults,
+  node: Node,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
+  const { vaults, launches, capacity } = node;
   const owner = ownerHash(req);
   const path = requestPath(req);
   const method = req.method;
@@ -375,37 +477,66 @@ async function dispatch(
       res.writeHead(409).end();
       return;
     }
+    const body = await launchBody(req);
+    if (launching.has(name) || removing.has(name)) {
+      res.writeHead(409).end();
+      return;
+    }
     const vault = vaults.path(owner, name);
-    const admission = vaults.reserve(vault);
+    const admission = vaults.reserve(vault, owner, body.class);
     if (admission === "held") {
       res.writeHead(409).end();
       return;
     }
-    if (admission === "full") {
-      writeCapacity(res, "vaults", vaults.limit);
+    if (admission === "sandboxes") {
+      writeCapacity(res, "sandboxes", capacity.maxSandboxes);
       return;
     }
-    if (launching.size >= MAX_CONCURRENT_LAUNCHES) {
-      vaults.release(vault);
-      writeCapacity(res, "launches", MAX_CONCURRENT_LAUNCHES);
+    if (admission === "budget") {
+      writeCapacity(res, "budget", capacity.budgetBytes);
       return;
     }
+    // In the launch pipeline from here: a removal of the name waits for it (409).
     launching.add(name);
     const state = { createdVault: false, attempted: false };
-    const outcome = await launch(options, req, owner, name, state).finally(async () => {
+    // the caller gave up (its request closed before the response): stop waiting, skip a launch
+    // not yet created, and remove a container created after it left
+    const gone = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) gone.abort();
+    });
+    let releaseSlot: (() => void) | undefined;
+    try {
+      releaseSlot = await launches.acquire(owner, body.priority, gone.signal);
+      if (gone.signal.aborted) return;
+      if (!releaseSlot) {
+        writeCapacity(res, "launches", capacity.maxLaunches);
+        return;
+      }
+      try {
+        finish(res, await launch(options, capacity, body, owner, name, state, gone.signal));
+      } catch (error) {
+        if (!(error instanceof Abandoned)) throw error;
+      }
+    } finally {
       try {
         if (!state.attempted) {
           if (state.createdVault) await vaults.remove(vault);
           else vaults.release(vault);
         }
       } finally {
+        releaseSlot?.();
         launching.delete(name);
       }
-    });
-    finish(res, outcome);
+    }
     return;
   }
   if (hasBody(req)) refuse();
+  if (method === "GET" && path === BUDGET_PATH) {
+    const view = vaults.admission.view(owner, launches.stats());
+    finish(res, { status: 200, data: Buffer.from(JSON.stringify(view)) });
+    return;
+  }
   if (method === "GET" && path === "/info") {
     const result = await docker(options, method, path);
     if (result.status !== 200) finish(res, result);
@@ -498,23 +629,35 @@ async function attach(
   upstream.end();
 }
 
-export async function createEngineProxy(
-  options: EngineProxyOptions,
-  maxVaults = MAX_ENGINE_VAULTS,
-) {
+/**
+ * The guard: a restricted Engine API for kernels on this node. Its capacity comes from the node
+ * (`/info` and `options.env`, see `guardCapacity`) unless `options.capacity` is given.
+ */
+export async function createEngineProxy(options: EngineProxyOptions) {
   if (
     !SHA256.test(options.image) ||
     ![options.socket, options.stateDirectory].every((path) => isAbsolute(path) && path !== "/")
   )
     throw new Error("Invalid Engine proxy settings");
-  const vaults = new EngineVaults(options.stateDirectory, maxVaults);
-  await vaults.recover(await startupInventory(options));
+  const capacity = options.capacity ?? guardCapacity(options.env ?? {}, await engineNode(options));
+  const admission = new SandboxAdmission(capacity, options.now);
+  const node: Node = {
+    vaults: new EngineVaults(options.stateDirectory, admission),
+    launches: new LaunchScheduler(
+      capacity.maxLaunches,
+      options.timers,
+      undefined,
+      () => admission.liveOwners().length,
+    ),
+    capacity,
+  };
+  await node.vaults.recover(await startupInventory(options));
   const launching = new Set<string>();
   const removing = new Set<string>();
   const server = createServer(
     { requestTimeout: EXTENSION_ENGINE_REQUEST_TIMEOUT_MS, maxHeaderSize: 4096 },
     (req, res) => {
-      void dispatch(options, launching, removing, vaults, req, res).catch((error: unknown) => {
+      void dispatch(options, launching, removing, node, req, res).catch((error: unknown) => {
         if (!res.headersSent)
           res.writeHead(error instanceof Refused ? 403 : 502, { Connection: "close" }).end();
       });

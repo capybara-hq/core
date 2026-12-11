@@ -181,11 +181,18 @@ import {
   type WarmLaneTarget,
   warningWindow,
 } from "./isolated/lanes.js";
-import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
+import {
+  IsolationObserver,
+  OrgLabels,
+  observeGrantEpochLag,
+  observeNodeSandboxBytes,
+} from "./isolated/metrics.js";
 import { isolatedDestinationAllowed } from "./isolated/network-allowance.js";
+import { NodeBudgetReader } from "./isolated/node-budget.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
   probeExtensionSandboxChecks,
+  readNodeBudget,
   type SandboxProbe,
   sweepExtensionSandboxOrphans,
 } from "./isolated/sandbox.js";
@@ -1034,6 +1041,8 @@ export class ExtensionHost {
   private readonly usageCounters = new ExtensionUsageCounters();
   private readonly usageFlusher: ExtensionUsageFlusher;
   private readonly unobserveEpochLag: () => void;
+  /** This replica's view of its node's sandbox budget (3.1b), started with the first isolated instance. */
+  private nodeBudget: { reader: NodeBudgetReader; unobserve: () => void } | undefined;
   private capacityCache: { from: unknown; limits: IsolatedCapacity } | undefined;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
@@ -4117,6 +4126,7 @@ export class ExtensionHost {
           this.quota.set(name, quota);
         }
         this.usageFlusher.start();
+        const nodeBudget = this.startNodeBudget(isolation.engineUrl);
         const revision = spec.sha256 ?? spec.entryUrl;
         const observer = new IsolationObserver(
           name,
@@ -4216,6 +4226,7 @@ export class ExtensionHost {
             packageRoot: spec.isolated.root,
           },
           socketDir: isolation.socketDir,
+          nodeBudget,
           runtimeUrl: this.config.get().db.url,
           signal: AbortSignal.any([this.abort.signal, authority.signal]),
           quota,
@@ -5312,6 +5323,9 @@ export class ExtensionHost {
     this.grantEpoch.stop();
     const demandStopped = this.laneDemand?.stop();
     this.unobserveEpochLag();
+    this.nodeBudget?.reader.stop();
+    this.nodeBudget?.unobserve();
+    this.nodeBudget = undefined;
     await this.epochReader
       .close()
       .catch((err: unknown) => this.log.warn("closing the grant epoch connection failed", { err }));
@@ -5359,6 +5373,19 @@ export class ExtensionHost {
     }
     // Every isolated call has ended: book and flush this replica's last usage increments.
     await this.usageFlusher.stop();
+  }
+
+  /** The replica's node budget reader for `engineUrl`, started once (the guard of this node). */
+  private startNodeBudget(engineUrl: string): NodeBudgetReader {
+    if (!this.nodeBudget) {
+      const reader = new NodeBudgetReader({
+        read: () => readNodeBudget(engineUrl),
+        onError: (err) => this.log.warn("reading the node's sandbox budget failed", { err }),
+      });
+      reader.start();
+      this.nodeBudget = { reader, unobserve: observeNodeSandboxBytes(() => reader.bytes()) };
+    }
+    return this.nodeBudget.reader;
   }
 
   /**
