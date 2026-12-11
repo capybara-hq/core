@@ -99,6 +99,9 @@ const SECONDS_BUCKETS = [
   0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30,
 ];
 
+/** Why a lane stopped starting again after launch-limit refusals (the `reason` of `gave_up`). */
+export type LaunchGiveUpReason = "timeout" | "no_waiters" | "stopped" | "no_lease" | "limit";
+
 interface Instruments {
   queue: Histogram;
   callbackQueue: Histogram;
@@ -504,8 +507,16 @@ export class IsolationObserver {
     instruments().startFailures.add(1, { ...this.labels(call), reason });
   }
 
-  launchRetry(call: CallLabels, outcome: "retried" | "started" | "gave_up"): void {
-    instruments().launchRetries.add(1, { ...this.labels(call), outcome });
+  launchRetry(
+    call: CallLabels,
+    outcome: "retried" | "started" | "gave_up",
+    reason?: LaunchGiveUpReason,
+  ): void {
+    instruments().launchRetries.add(1, {
+      ...this.labels(call),
+      outcome,
+      ...(reason !== undefined && { reason }),
+    });
   }
 
   cutoverColdFallback(): void {

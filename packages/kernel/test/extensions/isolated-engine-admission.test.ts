@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   type GuardCapacity,
@@ -8,6 +11,7 @@ import {
   SandboxAdmission,
   type SchedulerTimers,
 } from "../../src/extensions/isolated/engine-admission.js";
+import { EngineVaults, VAULT_CLASS_FILE } from "../../src/extensions/isolated/engine-vaults.js";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -129,6 +133,22 @@ describe("sandbox admission", () => {
       floorSandboxes: 2,
       floorBytes: Math.floor(GIB / 2),
     });
+  });
+
+  it("does not count an owner whose launches were all refused as live (#1838 review L1)", () => {
+    const now = 0;
+    const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
+    for (let i = 1; i <= 4; i++) {
+      expect(admission.reserve(`a${i}`, "a", "standard")).toBe("reserved");
+    }
+    // b asks while the node is full: refused, and it takes no floor share from a.
+    expect(admission.reserve("b1", "b", "standard")).toBe("sandboxes");
+    expect(admission.liveOwners()).toEqual(["a"]);
+    expect(admission.view("a", { max: 2, active: 0, waiting: 0 }).liveOwners).toBe(1);
+    // An admitted launch does make its owner live.
+    admission.release("a4");
+    expect(admission.reserve("b1", "b", "standard")).toBe("reserved");
+    expect(admission.liveOwners()).toEqual(["a", "b"]);
   });
 
   it("lets a busy replica use the whole node while another replica on it is idle (M2)", () => {
@@ -401,5 +421,47 @@ describe("launch scheduler", () => {
     held?.();
     expect(scheduler.stats().active).toBe(0);
     expect(await scheduler.acquire("b", "demand", AbortSignal.abort())).toBeUndefined();
+  });
+});
+
+describe("vault recovery with the class file (#1838 review L2)", () => {
+  const owner = "a".repeat(64);
+  const sandbox = (n: number) => `capybara-extension-0000000${n}-0000-0000-0000-000000000000`;
+
+  it("reads a vault's class back, falls back to standard, and sweeps it with its vault", async () => {
+    const state = await realpath(await mkdtemp(join(tmpdir(), "vault-class-")));
+    try {
+      await mkdir(join(state, "stage"), { mode: 0o755 });
+      const ownerDir = join(state, "binds", owner);
+      await mkdir(ownerDir, { recursive: true, mode: 0o755 });
+      const vault = async (n: number, cls?: string) => {
+        const path = join(ownerDir, sandbox(n));
+        await mkdir(path, { mode: 0o755 });
+        if (cls !== undefined) {
+          await writeFile(join(path, VAULT_CLASS_FILE), cls, { mode: 0o444 });
+        }
+        return path;
+      };
+      // A recent vault whose create may still be under way: reserved as the class it records.
+      await vault(1, "stream");
+      // A recent vault without the file (staged before it existed): reserved as standard.
+      await vault(2);
+      // An old vault with no container: abandoned, removed with its class file.
+      const old = await vault(3, "standard");
+      const longAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      await utimes(old, longAgo, longAgo);
+
+      const admission = new SandboxAdmission(small({ maxSandboxes: 100 }));
+      await new EngineVaults(state, admission).recover(new Map());
+
+      const capacity = small({ maxSandboxes: 100 });
+      expect(admission.view(owner, { max: 2, active: 0, waiting: 0 }).owner).toMatchObject({
+        sandboxes: 2,
+        reservedBytes: capacity.classes.stream.memoryBytes + capacity.classes.standard.memoryBytes,
+      });
+      expect((await readdir(ownerDir)).sort()).toEqual([sandbox(1), sandbox(2)]);
+    } finally {
+      await rm(state, { recursive: true, force: true });
+    }
   });
 });

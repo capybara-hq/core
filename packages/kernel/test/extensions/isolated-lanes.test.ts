@@ -37,6 +37,8 @@ import {
   LAUNCH_RETRY_MS,
   launchPriority,
   launchRetryPauseMs,
+  MAX_LAUNCH_RETRY_MS,
+  NODE_BUDGET_RECHECK_MS,
   type ServingRole,
   warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
@@ -1814,10 +1816,46 @@ describe("capacity limits and metrics (task 1.2c)", () => {
       vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     });
 
-    it("draws each pause from 50% to 150% of the mean", () => {
-      expect(launchRetryPauseMs(() => 0)).toBe(LAUNCH_RETRY_MS * 0.5);
-      expect(launchRetryPauseMs(() => 0.5)).toBe(LAUNCH_RETRY_MS);
-      expect(launchRetryPauseMs(() => 0.999)).toBeLessThan(LAUNCH_RETRY_MS * 1.5);
+    it("doubles each pause up to 2 s and draws it from 50% to 150% of that", () => {
+      const middle = () => 0.5;
+      expect([0, 1, 2, 3, 4, 9].map((retry) => launchRetryPauseMs(retry, middle))).toEqual([
+        LAUNCH_RETRY_MS,
+        500,
+        1_000,
+        MAX_LAUNCH_RETRY_MS,
+        MAX_LAUNCH_RETRY_MS,
+        MAX_LAUNCH_RETRY_MS,
+      ]);
+      expect(launchRetryPauseMs(0, () => 0)).toBe(LAUNCH_RETRY_MS * 0.5);
+      expect(launchRetryPauseMs(9, () => 0.999)).toBeLessThan(MAX_LAUNCH_RETRY_MS * 1.5);
+    });
+
+    it("holds a retry while a node limit refusal holds every start (3.1b M4)", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const lanes = await registered(supervisor());
+      vi.mocked(startExtensionSandbox)
+        .mockRejectedValueOnce(refusal())
+        .mockRejectedValueOnce(
+          new ExtensionSandboxCapacityError(
+            "The extension Engine guard is at its budget",
+            "budget",
+          ),
+        );
+      // Org a's lane is refused at the launch limit and will retry after 250 ms.
+      const waiting = lanes.invoke("run", ["a"], org("retrying"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(servingStarts()).toBe(1);
+      // Meanwhile org b's lane is refused for the node budget: every start holds for 1 s.
+      await expect(lanes.invoke("run", ["b"], org("budget"))).rejects.toMatchObject({
+        kind: "budget",
+      });
+      expect(servingStarts()).toBe(2);
+      // Org a's retry is due at 250 ms but waits for the hold: no launch before it ends.
+      await vi.advanceTimersByTimeAsync(NODE_BUDGET_RECHECK_MS - 10);
+      expect(servingStarts()).toBe(2);
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(waiting).resolves.toBe("a");
+      expect(servingStarts()).toBe(3);
     });
 
     it("starts one lane again after refusals and serves every call waiting on it", async () => {
@@ -1831,7 +1869,8 @@ describe("capacity limits and metrics (task 1.2c)", () => {
       // Two calls of one org wait on the same starting lane.
       const first = lanes.invoke("run", ["a"], org("burst"));
       const second = lanes.invoke("run", ["b"], org("burst"));
-      await vi.advanceTimersByTimeAsync(2 * LAUNCH_RETRY_MS * 1.5);
+      // The first pause is at most 375 ms and the second at most 750 ms.
+      await vi.advanceTimersByTimeAsync(1_200);
       await expect(first).resolves.toBe("a");
       await expect(second).resolves.toBe("b");
       // One retry in flight for the lane, not one per waiting call: three launches in all.
@@ -1899,6 +1938,7 @@ describe("capacity limits and metrics (task 1.2c)", () => {
         await total("capybara.isolation.launch_retries", {
           plugin: "launch-c",
           outcome: "gave_up",
+          reason: "no_waiters",
         }),
       ).toBe(1);
     });

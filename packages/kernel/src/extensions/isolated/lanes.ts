@@ -67,6 +67,7 @@ import type {
   LaneSnapshot,
   LaneStartFailure,
   LaneStartReason,
+  LaunchGiveUpReason,
   RejectionReason,
 } from "./metrics.js";
 import {
@@ -212,7 +213,7 @@ export interface IsolatedLaneOptions {
 }
 
 /** How long scale-up starts wait after the node budget refused one before they check again. */
-const NODE_BUDGET_RECHECK_MS = 1_000;
+export const NODE_BUDGET_RECHECK_MS = 1_000;
 
 /** The guard's launch priority for a start reason: work waits on `demand`, not on warm-ups. */
 export function launchPriority(reason: LaneStartReason): LaunchPriority {
@@ -230,14 +231,17 @@ const CANCELLATION_GRACE_MS = 250;
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
 /**
- * The mean pause before a lane starts again after the guard refused its launch at the launch
- * limit; each pause is drawn from ±50% of it, so lanes refused together do not return together.
+ * The first pause before a lane starts again after the guard refused its launch at the launch
+ * limit. Each next pause doubles up to {@link MAX_LAUNCH_RETRY_MS}, and each is drawn from ±50%
+ * of its value, so lanes refused together do not return together.
  */
 export const LAUNCH_RETRY_MS = 250;
+export const MAX_LAUNCH_RETRY_MS = 2_000;
 
-/** A pause drawn uniformly from 50% to 150% of {@link LAUNCH_RETRY_MS}. */
-export function launchRetryPauseMs(random: () => number = Math.random): number {
-  return LAUNCH_RETRY_MS * (0.5 + random());
+/** The pause before retry `retry` (0 first): 250 ms × 2^retry, at most 2 s, ±50% jitter. */
+export function launchRetryPauseMs(retry: number, random: () => number = Math.random): number {
+  const base = Math.min(MAX_LAUNCH_RETRY_MS, LAUNCH_RETRY_MS * 2 ** retry);
+  return base * (0.5 + random());
 }
 
 /**
@@ -1677,11 +1681,12 @@ export class IsolatedLanes {
   /**
    * Starts a serving lane, and starts it again while the guard refuses its launch at the launch
    * limit (kind `launches`: freed within seconds). One retry per lane is in flight, after
-   * {@link LAUNCH_RETRY_MS} ± 50% jitter; the calls reserved on the lane keep waiting for the same
-   * opening, each within its own deadline and cold start budget (waitForColdLane). It gives up when
-   * no call is reserved on the lane any more, when the lane is stopped, after
-   * {@link LANE_COLD_START_BUDGET_MS}, or when no process lease is free; a capacity limit
-   * (`sandboxes`, `budget`) fails at once.
+   * {@link launchRetryPauseMs} (exponential with jitter); the calls reserved on the lane keep
+   * waiting for the same opening, each within its own deadline and cold start budget
+   * (waitForColdLane). A retry also waits out a hold of every start after a node limit refusal
+   * (`budgetBlockedUntil`), never starting during it. It gives up when no call is reserved on the
+   * lane any more, when the lane is stopped, once {@link LANE_COLD_START_BUDGET_MS} would pass, or
+   * when no process lease is free; a capacity limit (`sandboxes`, `budget`) fails at once.
    */
   private async openWithLaunchRetry(
     group: ServingGroup,
@@ -1695,36 +1700,46 @@ export class IsolatedLanes {
     const observer = this.options.observer;
     const giveUpAt = performance.now() + LANE_COLD_START_BUDGET_MS;
     let attemptLease = lease;
-    let retried = false;
+    let retries = 0;
     for (;;) {
       try {
         const lane = await attempt(attemptLease);
         settle(false);
-        if (retried) observer?.launchRetry(labels, "started");
+        if (retries > 0) observer?.launchRetry(labels, "started");
         return lane;
       } catch (error) {
         const transient = isLaunchLimitRefusal(error);
         const waiting = this.callsOn(slot()) > 0;
-        const pause = launchRetryPauseMs();
-        const inTime = performance.now() + pause < giveUpAt;
-        const next =
-          transient && waiting && !end.aborted && inTime
-            ? await this.pauseForLaunch(pause, end).then(() =>
-                end.aborted ? undefined : this.options.quota.process("serving", this.laneClass),
-              )
-            : undefined;
-        if (!next) {
+        const giveUp = (reason: LaunchGiveUpReason): never => {
           settle(false);
-          if (retried) observer?.launchRetry(labels, "gave_up");
+          if (retries > 0) observer?.launchRetry(labels, "gave_up", reason);
           // Calls still waiting see a lane that could not start in time, as a deadline (a codec
           // call: its cold start error), never the guard's transient refusal itself.
-          if (transient && waiting && !end.aborted) throw new IsolatedRpcError("deadline");
+          if (transient && reason !== "no_waiters" && reason !== "stopped") {
+            throw new IsolatedRpcError("deadline");
+          }
           throw error;
+        };
+        if (!transient) giveUp("limit");
+        if (!waiting) giveUp("no_waiters");
+        if (end.aborted) giveUp("stopped");
+        // Wait for the pause, then for any hold of every start (M4 of 3.1b); another lane may
+        // extend the hold meanwhile, so check again after each wait.
+        let resumeAt = performance.now() + launchRetryPauseMs(retries);
+        for (;;) {
+          resumeAt = Math.max(resumeAt, this.budgetBlockedUntil);
+          if (resumeAt >= giveUpAt) giveUp("timeout");
+          await this.pauseForLaunch(resumeAt - performance.now(), end);
+          if (end.aborted) giveUp("stopped");
+          if (performance.now() >= this.budgetBlockedUntil) break;
         }
+        if (this.callsOn(slot()) === 0) giveUp("no_waiters");
+        const next = this.options.quota.process("serving", this.laneClass);
+        if (!next) giveUp("no_lease");
         settle(true);
         observer?.launchRetry(labels, "retried");
-        retried = true;
-        attemptLease = next;
+        retries++;
+        attemptLease = next as ProcessLease;
       }
     }
   }
