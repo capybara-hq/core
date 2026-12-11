@@ -131,7 +131,9 @@ The maintainer picked A on 2026-11-17.
 - Connections: one pinned agent per request, as `safeFetch` does today; pooling is out of scope.
 - Logging: a refusal is logged at `warn` with plugin, org, host and code (never the full URL query
   or headers).
-- Multi-replica: the org list is read from PG per call (small indexed read; no in-process cache).
+- Multi-replica: the org list is read from PG, through a per-replica cache keyed by the grant
+  epoch (plan task 2.7c): an allowance change advances the epoch (migration 0261), so it applies
+  on every replica within the 5 s revocation bound; at a stale or unknown epoch every call reads PG.
   `net.*` config fields stay restart-applied (not hot).
 ### Official plugins (capybara-hq/plugins)
 

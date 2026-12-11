@@ -371,8 +371,10 @@ function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsC
  * supplied. Per call:
  * - the policy is built fresh: `net.allowInsecureLoopback` (local development and tests, in-process
  *   instances only; never an isolated one), the org's allowances read from
- *   PG when `opts.orgId` is given (no cache: a removal applies to the next request on every
- *   replica; another org's allowances never apply), public addresses only without an org, and the
+ *   PG when `opts.orgId` is given (the host reads them through its per-replica cache keyed by the
+ *   grant epoch, `isolated/network-policy-cache.ts`: a change applies on every replica within the
+ *   5 s revocation bound; another org's allowances never apply), public addresses only without an
+ *   org, and the
  *   deployment's egress proxy (`net.httpsProxy` / `net.noProxy`: a proxied https request is
  *   resolved by the proxy, which then owns SSRF protection; IP-literal targets are still checked);
  * - without an org, a `net.privateEndpoints` alias granted to this plugin admits its exact origin,

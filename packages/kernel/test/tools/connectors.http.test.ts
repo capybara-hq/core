@@ -16,12 +16,13 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { Agent, buildConnector } from "undici";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EXTENSION_NET_SEAMS } from "../../src/ctx/net.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -980,19 +981,19 @@ describe("an http connector endpoint behind an org's origin allowance (ctx.net)"
     const allowed = await createOrg(req, "Allowed");
     const other = await createOrg(req, "Other");
     const port = new URL(mcp.url).port;
-    await withOrgScope(allowed, () =>
+    const allowance = await withOrgScope(allowed, () =>
       k.app
         .get(OrgNetworkAllowances)
         .add(allowed, `http://${INTERNAL}:${port}`, { accountId: owner.id }),
     );
 
-    const install = (orgId: string) =>
+    const install = (orgId: string, slug = "internal") =>
       req({
         method: "POST",
         url: `/api/v1/orgs/${orgId}/connectors`,
         payload: {
           name: "Internal docs",
-          slug: "internal",
+          slug,
           connector: "fake",
           endpoint: { url: `http://${INTERNAL}:${port}/mcp` },
           auth: { type: "none" },
@@ -1017,6 +1018,21 @@ describe("an http connector endpoint behind an org's origin allowance (ctx.net)"
     // refused before any connection: nothing pinned, nothing reached the server
     expect(pinned.length).toBe(pinnedBefore);
     expect(mcp.requests.length).toBe(requestsAfterInstall);
+
+    // The allowance is removed: ctx.net reads org policies per grant epoch (plan task 2.7c, B2),
+    // so the allowed org is refused within the 5 s revocation bound.
+    await withOrgScope(allowed, () =>
+      k.app.get(OrgNetworkAllowances).remove(allowed, allowance.id, { accountId: owner.id }),
+    );
+    let attempt = 0;
+    await vi.waitFor(
+      async () => {
+        const again = await install(allowed, `internal_${++attempt}`);
+        expect(again.json()).toMatchObject({ error: { code: "connector.connect_failed" } });
+        expect(again.body).toContain("NetDeniedError");
+      },
+      { timeout: REVOCATION_BOUND_MS, interval: 250 },
+    );
   });
 });
 
