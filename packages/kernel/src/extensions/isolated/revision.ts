@@ -1314,7 +1314,7 @@ async function bind(
             exchange.reportRefusal("callback");
             // the kernel's allowed-tenants check refused the account: so answered, whatever the
             // child made of the refused exchange
-            if (exchange.accountRefused) throw new IsolatedIdentityRefused();
+            if (exchange.accountRefused) throw new IsolatedIdentityRefused("allowed_tenants");
             throw error;
           }
         },

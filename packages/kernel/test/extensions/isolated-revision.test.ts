@@ -1344,7 +1344,8 @@ it.each([
     }));
     const verifySso = vi.fn();
     const createLinkTicket = vi.fn(async () => "password-link-ticket");
-    const logger = createLogger("error", { write() {} });
+    const ssoLogs: string[] = [];
+    const logger = createLogger("warn", { write: (line: string) => ssoLogs.push(line) });
     const emailCheck = unverifiedEmailCases.includes(scenario);
     const settings = {
       plugin: "isolated",
@@ -1453,10 +1454,15 @@ it.each([
               ? "sso.account_not_allowed"
               : "sso.provider_error",
         });
-        // a refusal's text crosses neither the RPC reply, the response nor the log
+        // a refusal's text crosses neither the RPC reply, the response nor the logs
         expect(
-          JSON.stringify({ response, brokerReplies, callbackReplies, logs: adapter.logs }),
+          JSON.stringify({ response, brokerReplies, callbackReplies, logs: adapter.logs, ssoLogs }),
         ).not.toContain(REFUSAL_TEXT);
+        // the SSO log names who refused, with a closed value
+        if (accountRefusals.includes(scenario)) {
+          const by = scenario.startsWith("disallowedTenant") ? "allowed_tenants" : "plugin";
+          expect(ssoLogs.join("\n")).toContain(`"by":"${by}"`);
+        }
         // the plugin's refusal crosses as the one closed reply; a forged one never leaves the child
         if (scenario === "childRefused" || scenario === "childRefusedAfterEvidence") {
           expect(callbackReplies).toEqual([{ refused: "account_not_allowed" }]);

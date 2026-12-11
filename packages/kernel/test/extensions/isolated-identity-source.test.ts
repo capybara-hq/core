@@ -306,7 +306,7 @@ it("refuses the account on a closed refusal reply even after a successful exchan
 
 it("marks an account the kernel's allowed tenants refuse", async () => {
   const exchange = new IdentityExchange(async () => {
-    throw new IsolatedIdentityRefused();
+    throw new IsolatedIdentityRefused("allowed_tenants");
   });
   await expect(exchange.run(new AbortController().signal)).rejects.toMatchObject({
     code: "refused",

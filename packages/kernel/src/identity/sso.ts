@@ -389,7 +389,8 @@ export class SsoFlow {
         // Only the kernel's own refusal type counts: a child's error, whatever its name or text,
         // is a provider error
         if (err instanceof IsolatedIdentityRefused) {
-          this.log.warn("isolated identity source refused the account", { plugin });
+          // a closed field: who refused, never the plugin's message
+          this.log.warn("isolated identity source refused the account", { plugin, by: err.by });
           return fail("sso.account_not_allowed");
         }
         return fail("sso.provider_error");
