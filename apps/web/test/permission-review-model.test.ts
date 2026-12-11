@@ -84,6 +84,7 @@ describe("permissionReviewModel", () => {
         server: [
           "host.no-isolation",
           "execution.provider.unsupported:context@1",
+          "execution.identity.unsupported",
           "permissions.http:GET /a",
           "permissions.http:GET /b",
         ],
@@ -100,6 +101,7 @@ describe("permissionReviewModel", () => {
       reasons: [
         { kind: "host" },
         { kind: "provider", point: "context@1" },
+        { kind: "identity" },
         { kind: "family", family: "permissions.http", count: 2 },
       ],
     });

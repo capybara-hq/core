@@ -69,9 +69,9 @@ await stack.stop();
     closes the kernel and throws. A returned kernel runs every archive isolated.
   - `net.allowInsecureLoopback` is off (and cannot be turned on): the isolated lanes' `ctx.net` gets
     no plain-http loopback exemption. Reach a fake through `net` below (https with the test CA).
-  - `admission`: per plugin, `identitySourceFixture` admits `identity-source@1` isolated before
-    the catalog marks it isolatable (`pushProviderFixture` is still accepted and changes nothing:
-    the catalog marks `push-provider@1` isolatable since catalog 10);
+  - `admission`: per plugin, `identitySourceFixture` and `pushProviderFixture` are still accepted
+    and change nothing: the catalog marks `identity-source@1` (catalog 11) and `push-provider@1`
+    (catalog 10) isolatable;
     `browserFullAccess` lets a client entry run in the page beside an isolated server. Nothing widens
     the server realm.
   - `net`: `{ hosts: { "api.vendor.example": ["127.0.0.1"] }, ca }` maps reviewed hostnames to

@@ -725,15 +725,29 @@ validates and records returned text before including it in the model's context a
 
 ### `counter@1`
 
-The point has no callable SDK interface or kernel consumer today. A typed counter can receive the same
-billing metadata as `usage.report`: provider, model, usage, purpose, opaque account and run identifiers
-where applicable, and occurrence time. The kernel remains the usage ledger and excludes prompts,
-outputs and credentials. The counter uses the existing durable `usage.report` delivery and retries.
-For a revision that registers both adapters, the kernel selects one delivery per usage event.
+The SDK's `CounterProvider` defines the point: at least one of `readUsageCounters` and `report`, and
+an optional `configured` (`COUNTER_PROVIDER_METHODS`). `readUsageCounters` feeds the admin overview's
+usage counters. `report` receives the same billing metadata as `usage.report`: provider, model,
+usage, purpose, opaque account and run identifiers where applicable, and occurrence time. The kernel
+remains the usage ledger and excludes prompts, outputs and credentials. `report` uses the existing
+durable `usage.report` delivery and retries; for a revision that registers both adapters, the
+kernel selects one delivery per usage event.
+
+A counter@1 provider object may carry only these three functions, its prototype chain included;
+helper functions live outside the object. The kernel cannot tell a helper from a custom method (one
+another extension would call), so on the isolated tier any other function fails the registration
+with the closed code `contract_refused` when the revision activates; the method's name stays in the
+child, and the code itself is the child's report (diagnostic only, it grants nothing). There is no
+in-process fallback: from catalog 11 a counter runs isolated on a host with isolation, and once its
+full access is retired it cannot run in process again without a new revision. Cross-extension
+custom methods are not part of the isolated contract. The overview drops a source whose reply is
+invalid or whose call fails, with a warning (the error's class and code only); the report stands.
 
 | Method | Frame | Lane / role | Config and secrets | Deadline | Size cap |
 |---|---|---|---|---|---|
-| `report(UsageReportPayload)` (new) | Unary with `eventId` for idempotent consumption | Org / worker | Effective config and approved credential references | `hooks.timeoutMs` | Control, one usage event per delivery |
+| `readUsageCounters({ orgId, tz, days })` | Unary | Org / API | Effective config, bound by the host | The overview's per-source deadline (2.5 s) | Control, `USAGE_COUNTER_MAX_OBSERVATIONS` (128) validated observations |
+| `configured(config)` | Unary provider probe | Org / API or worker | Public fields only; secret fields as presence flags | 2 s | Control, a boolean |
+| `report(UsageReportPayload)` | Unary with `eventId` for idempotent consumption | Org / worker | Effective config and approved credential references | `hooks.timeoutMs` | Control, one usage event per delivery |
 
 ### `conversation-target@1`
 

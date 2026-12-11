@@ -20,15 +20,15 @@ import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
  * decision and the review hash are unchanged.
  */
 
-const purpose = { en: "Signs people in", zh: "登录用户" };
-const PROVIDER = "execution.provider.unsupported:identity-source@1";
+const purpose = { en: "Serves models", zh: "提供模型" };
+const PROVIDER = "execution.provider.unsupported:model-provider@2";
 const providerSet = buildPermissionSet({
-  provides: ["identity-source@1"],
+  provides: ["model-provider@2"],
   config: { deployment: [] },
   tables: [],
   permissions: { network: ["api.example.com"] },
   purposes: new Map([
-    ["provides:identity-source@1", purpose],
+    ["provides:model-provider@2", purpose],
     ["permissions.network:api.example.com", purpose],
   ]),
 });
@@ -50,7 +50,7 @@ describe("executionDecision without the isolation test seam", () => {
   it("keeps an unmarked provider in server full access with its provider forcing key", () => {
     expect(PROVIDER_KEYS).toEqual([
       "permissions.network:api.example.com",
-      "provides:identity-source@1",
+      "provides:model-provider@2",
     ]);
     expect(executionDecision({ keys: PROVIDER_KEYS, server: true, host: "available" })).toEqual({
       kind: "code",
@@ -73,18 +73,18 @@ describe("executionDecision without the isolation test seam", () => {
       realms: { server: [PROVIDER] },
       confirmable: true,
     });
-    // pinned: without the seam the hash is what the catalog alone gives (catalog 10)
+    // pinned: without the seam the hash is what the catalog alone gives (catalog 11)
     expect(revisionReviewHash(display)).toBe(
-      "review:v1:43dffee39928bbf702848463523dbfbc6201a5fafe682b3e03b8746579f202ad",
+      "review:v1:92ef31aa24823b126579fde77053009bc98c0e80dab2046271b95f2ddfe47342",
     );
     expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(
-      "review:v1:43dffee39928bbf702848463523dbfbc6201a5fafe682b3e03b8746579f202ad",
+      "review:v1:92ef31aa24823b126579fde77053009bc98c0e80dab2046271b95f2ddfe47342",
     );
   });
 });
 
 describe("executionDecision with the isolation test seam", () => {
-  const points = ["identity-source@1"];
+  const points = ["model-provider@2"];
 
   it("places the named fixture point's server isolated", () => {
     expect(

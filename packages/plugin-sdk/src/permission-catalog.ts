@@ -197,10 +197,10 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
  * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
- * plan task 2.5b marks isolatable, see {@link ISOLATED_SINCE}). Both targeted version 8 during
- * development.
+ * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
+ * {@link ISOLATED_SINCE}). Both targeted version 8 during development.
  */
-export const PERMISSION_CATALOG_VERSION = 10;
+export const PERMISSION_CATALOG_VERSION = 11;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -500,6 +500,12 @@ export const PERMISSION_CATALOG = {
     risk: "fullAccess",
     reason: "The deployment config schema is outside the isolated tier's declarative subset.",
   },
+  "execution.identity.unsupported": {
+    pattern: /^execution\.identity\.unsupported$/,
+    risk: "fullAccess",
+    reason:
+      "The identity source declares more than the isolated sign-in slice: a reviewed identity policy, network access and setup checks.",
+  },
   "execution.provider.unsupported": {
     pattern: /^execution\.provider\.unsupported:(.+)$/,
     risk: "fullAccess",
@@ -587,6 +593,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "execution.full-access": "kernel",
     "host.no-isolation": "kernel",
     "execution.config.unsupported": "kernel",
+    "execution.identity.unsupported": "kernel",
     "execution.provider.unsupported": "kernel",
     "permissions.fullaccess.rawegress": "server",
   });
@@ -617,6 +624,13 @@ export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   // 2.5b: the isolated file preview codec and its read grant; the isolation-file-preview fixture
   // renders from the sandboxed child (isolation-points.container.test.ts)
   "file-preview@1": 10,
+  // 2.5c: readUsageCounters, report and configured bridged, a custom method refused in isolation;
+  // the isolation-counter fixture reads from the sandboxed child (isolation-points.container.test.ts)
+  "counter@1": 11,
+  // 2.5a: sign-in isolated through the identity broker (identityConfig projection,
+  // probeIdentityPolicy; #1764 #1794 #1812 #1815); Google's 13 isolated SSO end-to-end checks pass
+  // (P2.2, #1519)
+  "identity-source@1": 11,
 });
 
 /**

@@ -525,7 +525,8 @@ it("only admits reviewed identity and network permissions for an isolated identi
   const section = { manifest, entry: "./dist/index.js" };
   const grant = { identitySourceFixture: true } as const;
   expect(() => assertIsolatedSection(section, grant)).not.toThrow();
-  expect(() => assertIsolatedSection(section)).toThrow(/trusted execution/);
+  // catalog 11 marks identity-source@1 (2.5a): the fixture flag changes nothing any more
+  expect(() => assertIsolatedSection(section)).not.toThrow();
   // The reviewed outbound hosts and read-only setup checks fit the slice: the hosts are each a
   // sensitive review key, and a setup check receives only the policy projection (revision.ts).
   const withChecks = {
@@ -540,17 +541,14 @@ it("only admits reviewed identity and network permissions for an isolated identi
     },
   };
   expect(() => assertIsolatedSection(withChecks, grant)).not.toThrow();
-  expect(() => assertIsolatedSection(withChecks)).toThrow(/trusted execution/);
+  expect(() => assertIsolatedSection(withChecks)).not.toThrow();
   for (const extra of [{ storage: true }, { secrets: true }, { kv: true }, { queue: true }]) {
-    expect(() =>
-      assertIsolatedSection(
-        {
-          ...section,
-          manifest: { ...manifest, permissions: { ...manifest.permissions, ...extra } },
-        },
-        grant,
-      ),
-    ).toThrow(/only network permissions/);
+    const wider = {
+      ...section,
+      manifest: { ...manifest, permissions: { ...manifest.permissions, ...extra } },
+    };
+    expect(() => assertIsolatedSection(wider, grant)).toThrow(/only network permissions/);
+    expect(() => assertIsolatedSection(wider)).toThrow(/only network permissions/);
   }
 });
 
@@ -619,5 +617,63 @@ it("coalesces concurrent unknown-kid callbacks and rate limits further forced re
   } finally {
     release();
     clock.mockRestore();
+  }
+});
+
+it("keeps an identity source outside the sign-in slice in process: decision and admission agree", async () => {
+  const { executionDecision, IDENTITY_SHAPE_UNSUPPORTED_KEY } = await import(
+    "../../src/extensions/execution-realm.js"
+  );
+  const { permissionSetOfSection } = await import("../../src/extensions/package.js");
+  const { permissionKeys } = await import("../../src/extensions/permission-set.js");
+  type Shape = {
+    provides?: `${string}@${number}`[];
+    permissions?: Record<string, unknown>;
+    ui?: { id: string; title: { zh: string; en: string }; slot: string; kind: "view" }[];
+  };
+  const shaped = (over: Shape) => {
+    const manifest = staticManifestOf({
+      name: "identity-shape",
+      version: "1.0.0",
+      sdk: "*",
+      provides: over.provides ?? ["identity-source@1"],
+      permissions: (over.permissions ?? { identityPolicy: policy }) as never,
+      ...(over.ui && { ui: over.ui }),
+      setup() {},
+    });
+    const section = { manifest, entry: "./dist/index.js" };
+    const keys = permissionKeys(permissionSetOfSection(section, []));
+    return { section, decision: executionDecision({ keys, server: true, host: "available" }) };
+  };
+  // the slice: placed isolated and admitted
+  const fits = shaped({});
+  expect(fits.decision.server).toEqual({ mode: "isolated" });
+  expect(() => assertIsolatedSection(fits.section)).not.toThrow();
+  const view = {
+    id: "v",
+    title: { zh: "视图", en: "View" },
+    slot: "org.page",
+    kind: "view" as const,
+  };
+  const cases: [string, Shape][] = [
+    // identity and directory: both points isolatable, but not the sign-in slice
+    ["identity + directory", { provides: ["identity-source@1", "directory@1"] }],
+    ["identity + kv", { permissions: { identityPolicy: policy, kv: true } }],
+    ["identity + storage", { permissions: { identityPolicy: policy, storage: true } }],
+    [
+      "identity + ui",
+      { permissions: { identityPolicy: policy, ui: { views: ["v"] } }, ui: [view] },
+    ],
+    ["no identity policy", { permissions: {} }],
+  ];
+  for (const [label, over] of cases) {
+    const { section, decision } = shaped(over);
+    // server full access forced by the kernel's shape key, never isolated and then refused
+    expect(decision.server, label).toEqual({
+      mode: "full-access",
+      forcingKeys: [IDENTITY_SHAPE_UNSUPPORTED_KEY],
+    });
+    expect(decision.fullAccess, label).toEqual({ server: [IDENTITY_SHAPE_UNSUPPORTED_KEY] });
+    expect(() => assertIsolatedSection(section), label).toThrow(/only network permissions/);
   }
 });

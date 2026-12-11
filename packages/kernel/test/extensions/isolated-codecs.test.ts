@@ -8,8 +8,11 @@ import { HookRegistry, type HookSource } from "../../src/extensions/hooks.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
 import { contextCodec, contextReply } from "../../src/extensions/isolated/codecs/context.js";
 import {
+  COUNTER_READ_TIMEOUT_MS,
   counterAck,
   counterCodec,
+  counterReadReply,
+  counterReadRequest,
   counterRequest,
 } from "../../src/extensions/isolated/codecs/counter.js";
 import { directoryCodec, directoryReply } from "../../src/extensions/isolated/codecs/directory.js";
@@ -490,6 +493,56 @@ it("delivers one report per revision and preserves the hook-only adapter", async
   expect(oldHook).toHaveBeenCalledTimes(2);
   expect(report).toHaveBeenCalledTimes(3);
   expect(hook).not.toHaveBeenCalled();
+});
+
+describe("counter read codec", () => {
+  const day = {
+    day: "2026-12-10",
+    from: "2026-12-10T00:00:00.000Z",
+    to: "2026-12-11T00:00:00.000Z",
+  };
+  const row = {
+    day: "2026-12-10",
+    metric: "messages",
+    unit: "count",
+    count: 3,
+    observedAt: "2026-12-10T01:00:00.000Z",
+  };
+
+  it("bounds the read by the overview's source deadline and up to seven days", () => {
+    expect(counterCodec.methods.readUsageCounters.maxTimeoutMs).toBe(COUNTER_READ_TIMEOUT_MS);
+    expect(counterReadRequest({ orgId: "org", tz: "UTC", days: [day] })).toEqual({
+      orgId: "org",
+      tz: "UTC",
+      days: [day],
+    });
+    for (const bad of [
+      { orgId: "org", tz: "UTC", days: [] },
+      { orgId: "org", tz: "UTC", days: Array.from({ length: 8 }, () => day) },
+      { orgId: "", tz: "UTC", days: [day] },
+      // the host binds config and the signal: they never cross as request fields
+      { orgId: "org", tz: "UTC", days: [day], config: { token: "secret" } },
+    ]) {
+      expect(() => counterReadRequest(bad)).toThrow(expect.objectContaining({ code: "invalid" }));
+    }
+  });
+
+  it("accepts bounded observations and refuses anything else as invalid", () => {
+    expect(counterReadReply([row])).toEqual([row]);
+    expect(counterReadReply([])).toEqual([]);
+    for (const bad of [
+      Array.from({ length: 129 }, () => row),
+      [{ ...row, metric: "Bad Metric" }],
+      [{ ...row, unit: "" }],
+      [{ ...row, count: -1 }],
+      [{ ...row, day: "yesterday" }],
+      [{ ...row, extra: true }],
+      { observations: [row] },
+      null,
+    ]) {
+      expect(() => counterReadReply(bad)).toThrow(expect.objectContaining({ code: "invalid" }));
+    }
+  });
 });
 
 describe("directory and web search codecs", () => {

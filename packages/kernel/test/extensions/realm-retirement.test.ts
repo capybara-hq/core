@@ -446,6 +446,79 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(await retirement.catalogFloor()).toBe(PERMISSION_CATALOG_VERSION);
   });
 
+  it("retires identity-source@1's provider key once every live replica runs catalog 11 (2.5a, #1458)", async () => {
+    await clearReplicas();
+    const IDENTITY = "execution.provider.unsupported:identity-source@1";
+    const rev = revision("extra-pin-signin");
+    const granted = await record(rev, { server: [IDENTITY] });
+    // a replica from after #1817 runs catalog 10, which does not mark identity-source@1
+    await replica("new", { catalog: 11, status: true });
+    await replica("catalog-10", { catalog: 10, status: true });
+    expect(await retirement.retireIsolatedPoints()).toEqual([]);
+    expect((await grants.live(rev))?.retiredForcing).toEqual({});
+    // it is replaced by a catalog 11 replica: the key and the server full access retire
+    await sql`UPDATE capybara.extension_replica_isolation
+      SET catalog_version = 11, catalog_reported_at = now(), heartbeat_at = now()
+      WHERE replica_id = 'catalog-10'`.execute(raw);
+    const out = await retirement.retireIsolatedPoints();
+    expect(out.filter((r) => r.revision.plugin === rev.plugin)).toEqual([
+      {
+        revision: rev,
+        generation: granted.generation,
+        retired: [IDENTITY],
+        realmRetired: true,
+        remaining: [],
+      },
+    ]);
+    const after = await grants.live(rev);
+    // no live server realm: an extra-manifest pin's tier is isolated from now on (extraPinTier)
+    if (after) {
+      expect(leaseStateOf(after).realmsRevoked).toEqual(["server"]);
+      expect(realmAfterRevocation(after, "server")).toBe("isolated");
+    }
+  });
+
+  it("keeps the server full access of an identity source outside the sign-in slice", async () => {
+    await clearReplicas();
+    await replica("new", { catalog: 11, status: true });
+    const IDENTITY = "execution.provider.unsupported:identity-source@1";
+    const SHAPE = "execution.identity.unsupported";
+    const rev = revision("identity-and-directory");
+    // a grant reviewed on catalog 11 carries the shape key beside the provider key a review on
+    // an older catalog recorded
+    await record(rev, { server: [IDENTITY, SHAPE] });
+    const out = await retirement.retireIsolatedPoints();
+    expect(out.find((r) => r.revision.plugin === rev.plugin)).toMatchObject({
+      retired: [IDENTITY],
+      realmRetired: false,
+      remaining: [SHAPE],
+    });
+    const after = await grants.live(rev);
+    expect(after?.retiredKeys).toEqual([]);
+    // the server realm stays: an extra-manifest pin keeps its in-process tier
+    if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
+  });
+
+  it("retires only the identity and directory keys of a Lark-shaped grant: the channel keeps the realm", async () => {
+    await clearReplicas();
+    await replica("new", { catalog: 11, status: true });
+    const CHANNEL = "execution.provider.unsupported:channel@1";
+    const DIRECTORY = "execution.provider.unsupported:directory@1";
+    const IDENTITY = "execution.provider.unsupported:identity-source@1";
+    const rev = revision("lark-shaped");
+    // reviewed on catalog 10: every provider key forced the server, no shape key
+    await record(rev, { server: [CHANNEL, DIRECTORY, IDENTITY] });
+    const out = await retirement.retireIsolatedPoints();
+    expect(out.find((r) => r.revision.plugin === rev.plugin)).toMatchObject({
+      retired: [DIRECTORY, IDENTITY],
+      realmRetired: false,
+      remaining: [CHANNEL],
+    });
+    const after = await grants.live(rev);
+    expect(after?.retiredKeys).toEqual([]);
+    if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
+  });
+
   it("retires nothing without a marked point", async () => {
     await clearReplicas();
     await replica("new", { catalog: 10, status: true });

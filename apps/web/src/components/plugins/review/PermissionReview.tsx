@@ -430,6 +430,8 @@ function reasonText(
       return t("reason.provider", { point: reason.point });
     case "config":
       return t("reason.config");
+    case "identity":
+      return t("reason.identity");
     case "host":
       return t("hostNoIsolation");
   }

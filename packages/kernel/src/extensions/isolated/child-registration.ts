@@ -1,7 +1,9 @@
 import type { IdentityExchangeReference, IdentitySource } from "@capybara-hq/plugin-sdk";
 import {
   type BrokeredPushProvider,
+  COUNTER_PROVIDER_METHODS,
   type ContextProvider,
+  type CounterProvider,
   type Directory,
   type ExtensionContext,
   type FilePreviewArgs,
@@ -13,13 +15,12 @@ import {
   type SetupCheckArgs,
   TRIGGER_SOURCE_EXTENSION_POINT,
   type TriggerSource,
-  type UsageCounterReporter,
   validateToolSpec,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import { contextReply, contextRequest } from "./codecs/context.js";
-import { counterRequest } from "./codecs/counter.js";
+import { counterReadRequest, counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
 import { previewMetadata, previewReply, previewRequest } from "./codecs/file-preview.js";
 import { checkControlReply } from "./codecs/framing.js";
@@ -312,17 +313,47 @@ export class ChildRegistrationLedger {
           return;
         }
         if (point === "counter@1") {
-          const provider = impl as UsageCounterReporter;
-          if (typeof provider?.report !== "function") throw new Error("Invalid usage reporter");
-          this.add({ kind: "counter", id: "counter.report" }, [
-            [
+          const provider = impl as CounterProvider;
+          if (provider === null || typeof provider !== "object")
+            throw new Error("Invalid counter provider");
+          // only the SDK's methods cross the boundary: a custom method is refused, by name
+          const custom = functionKeys(provider).find(
+            (key) => !(COUNTER_PROVIDER_METHODS as readonly string[]).includes(key),
+          );
+          if (custom !== undefined) {
+            throw new IsolatedContractRefusal(
+              `An isolated counter@1 provider may offer only ${COUNTER_PROVIDER_METHODS.join(", ")} (custom method: ${custom})`,
+            );
+          }
+          const report = provider.report?.bind(provider);
+          const read = provider.readUsageCounters?.bind(provider);
+          if (!report && !read) throw new Error("Invalid counter provider");
+          const handlers = this.configured("counter", provider);
+          const configured = handlers.length === 1;
+          if (report)
+            handlers.push([
               "counter.report",
               async ([value], signal, config) => {
-                await provider.report(counterRequest(value), signal, { config });
+                await report(counterRequest(value), signal, { config });
                 return null;
               },
-            ],
-          ]);
+            ]);
+          if (read)
+            handlers.push([
+              "counter.readUsageCounters",
+              async ([value], signal, config) =>
+                checkControlReply(await read({ ...counterReadRequest(value), config, signal })),
+            ]);
+          this.add(
+            {
+              kind: "counter",
+              id: "counter",
+              ...(report && { reportId: "counter.report" as const }),
+              ...(read && { readId: "counter.readUsageCounters" as const }),
+              configured,
+            },
+            handlers,
+          );
           return;
         }
         if (point === "push-provider@1") {
@@ -451,4 +482,33 @@ export class ChildRegistrationLedger {
     const at = this.callbacks.findIndex((callback) => callback.id === id);
     if (at >= 0) this.callbacks.splice(at, 1);
   }
+}
+
+/**
+ * A provider registration that offers a method its extension point does not define (a custom
+ * method). Setup fails with the closed code `contract_refused`: the method's name stays in the
+ * child, as every string the extension chose does.
+ */
+export class IsolatedContractRefusal extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IsolatedContractRefusal";
+  }
+}
+
+/** The function-valued properties of a provider, own and inherited (not Object.prototype's). */
+function functionKeys(value: object): string[] {
+  const keys = new Set<string>();
+  for (
+    let o: object | null = value;
+    o !== null && o !== Object.prototype;
+    o = Object.getPrototypeOf(o) as object | null
+  ) {
+    for (const key of Object.getOwnPropertyNames(o)) {
+      if (key === "constructor") continue;
+      const descriptor = Object.getOwnPropertyDescriptor(o, key);
+      if (descriptor && typeof descriptor.value === "function") keys.add(key);
+    }
+  }
+  return [...keys];
 }

@@ -431,7 +431,7 @@ async function expectDiagnostics(
 describe.skipIf(isolationSkip !== null)(
   `isolation-load ci profile smoke${isolationSkip ? ` (skipped: ${isolationSkip})` : ""}`,
   () => {
-    it("keeps both counter contracts trusted on an isolation-capable host", async () => {
+    it("runs the counter contract isolated and refuses a custom method (2.5c)", async () => {
       if (!probe.ok) throw new Error(probe.reason);
       const extension = "isolation-load-counter";
       const legacy = "isolation-load-legacy-counter";
@@ -486,13 +486,23 @@ describe.skipIf(isolationSkip !== null)(
           await host.converge();
           expect(host.isolationRecord().probe?.result).toMatchObject({ ok: true });
           const registry = app.get(ExtensionRegistry);
-          expect(registry.current(extension)?.isolated).toBe(false);
-          const legacyInstance = registry.current(legacy);
-          expect(legacyInstance?.isolated).toBe(false);
-          const legacyProvider = legacyInstance?.provided.get("counter@1") as
-            | { get(): Promise<number> }
-            | undefined;
-          if (!legacyProvider) throw new Error("The custom counter registration was lost");
+          // catalog 11 marks counter@1: the SDK contract runs isolated
+          expect(registry.current(extension)?.isolated).toBe(true);
+          // a counter that offers a custom method is refused there, with the closed reason
+          expect(registry.current(legacy)).toBeUndefined();
+          const statusDb = createDb(db.url, 1);
+          const legacyStatus = await kernelDb(statusDb)
+            .selectFrom("extension_replica_status")
+            .select(["state", "detail"])
+            .where("plugin", "=", legacy)
+            .executeTakeFirst()
+            .finally(() => statusDb.destroy());
+          expect(legacyStatus).toMatchObject({
+            state: "failed",
+            detail: expect.stringContaining(
+              "setup refused a provider method its extension point does not define",
+            ),
+          });
           await app.get(AccountsService).createLocal({
             login: "counter-admin",
             password: TEST_PASSWORD,
@@ -502,8 +512,6 @@ describe.skipIf(isolationSkip !== null)(
           const admin = await login({ http: kernelAppHttp(app) }, "counter-admin");
           const a = await createOrg(admin, "Usage A");
           const b = await createOrg(admin, "Usage B");
-          await enableOrgExtension(admin, a, legacy);
-          await expect(withOrgScope(a, () => legacyProvider.get())).resolves.toBe(17);
           for (const [orgId, count] of [
             [a, 8],
             [b, 54],
@@ -528,13 +536,10 @@ describe.skipIf(isolationSkip !== null)(
             expect(report.statusCode, report.body).toBe(200);
             expect(report.json()).toMatchObject({
               orgId,
-              sources:
-                orgId === a
-                  ? [
-                      { extension, status: "ready", observations: [{ metric: "messages", count }] },
-                      { extension: legacy, status: "unsupported", observations: [] },
-                    ]
-                  : [{ extension, status: "ready", observations: [{ metric: "messages", count }] }],
+              // the refused counter serves nothing, so the overview lists only the other one
+              sources: [
+                { extension, status: "ready", observations: [{ metric: "messages", count }] },
+              ],
             });
           }
         } finally {

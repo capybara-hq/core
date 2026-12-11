@@ -6,8 +6,10 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { UsageCountersService } from "../../src/admin/usage-counters.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -207,6 +209,55 @@ it("leaves an existing trusted counter without reporting as an unsupported sourc
   expect(result.json()).toMatchObject({
     sources: [{ extension: legacy, status: "unsupported", observations: [] }],
   });
+});
+
+it("drops only the failing source and logs it: the report and the other sources stand", async () => {
+  const orgId = await createOrg(owner, "Resilient counters");
+  const legacy = "fake-dep-provider";
+  await enableExtensions(pool, orgId, provider, legacy);
+  const registry = k.app.get(ExtensionRegistry);
+  const entries = registry.list("counter");
+  const real = entries.find((entry) => entry.plugin === provider);
+  const other = entries.find((entry) => entry.plugin === legacy);
+  if (!real || !other) throw new Error("The counter fixtures are missing");
+  const warn = vi.spyOn(
+    (k.app.get(UsageCountersService) as unknown as { log: { warn: (...a: unknown[]) => void } })
+      .log,
+    "warn",
+  );
+  const failing = (readUsageCounters: () => Promise<unknown>) =>
+    vi.spyOn(registry, "list").mockReturnValue([real, { ...other, impl: { readUsageCounters } }]);
+  try {
+    for (const [fail, status] of [
+      // an isolated adapter refuses an oversized or malformed reply as invalid
+      [() => Promise.reject(new IsolatedRpcError("invalid")), "invalid"],
+      [() => Promise.reject(new Error("provider down")), "unavailable"],
+      [async () => Array.from({ length: 129 }, () => ({ day: "x" })), "invalid"],
+    ] as const) {
+      warn.mockClear();
+      const list = failing(fail);
+      try {
+        const res = await read(orgId);
+        expect(res.statusCode, res.body).toBe(200);
+        expect(res.json()).toMatchObject({
+          sources: [
+            { extension: legacy, status, observations: [] },
+            { extension: provider, status: "ready" },
+          ],
+        });
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/^usage counter source (failed|returned invalid observations)/),
+          expect.objectContaining({ orgId, extension: legacy }),
+        );
+        // never the provider's own message (it may carry what the provider read)
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("provider down");
+      } finally {
+        list.mockRestore();
+      }
+    }
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it("passes seven contiguous days in the requested reporting zone", async () => {

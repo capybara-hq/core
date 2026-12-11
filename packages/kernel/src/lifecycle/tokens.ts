@@ -17,7 +17,11 @@ export interface IsolationTestAdmission {
    * stands for no review outcome.
    */
   browserFullAccess?: true;
-  /** `identity-source@1` runs isolated before the catalog marks it isolatable (2.5a). */
+  /**
+   * `identity-source@1` ran isolated before the catalog marked it isolatable. Since catalog 11
+   * (2.5a) it changes nothing; it stays accepted, like `pushProviderFixture`, until the plugins
+   * repository's isolated tests stop passing it.
+   */
   identitySourceFixture?: true;
   /**
    * `push-provider@1` ran isolated before the catalog marked it isolatable. Since catalog 10

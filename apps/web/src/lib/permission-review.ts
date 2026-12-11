@@ -258,6 +258,7 @@ export const ISOLATION_HOST_CHECK = "capybara doctor isolation";
 /** The kernel's own forcing keys, which name no declared permission. */
 const HOST_NO_ISOLATION = "host.no-isolation";
 const CONFIG_UNSUPPORTED = "execution.config.unsupported";
+const IDENTITY_UNSUPPORTED = "execution.identity.unsupported";
 const PROVIDER_UNSUPPORTED = "execution.provider.unsupported:";
 const FULL_ACCESS_ROW = "execution.full-access:";
 
@@ -266,7 +267,8 @@ export type ForcingReason =
   | { kind: "family"; family: string; count: number }
   | { kind: "provider"; point: string }
   | { kind: "host" }
-  | { kind: "config" };
+  | { kind: "config" }
+  | { kind: "identity" };
 
 export interface RealmRow {
   realm: ReviewRealm;
@@ -345,6 +347,7 @@ export function realmRows(
       for (const key of forcing ?? []) {
         if (key === HOST_NO_ISOLATION) reasons.push({ kind: "host" });
         else if (key === CONFIG_UNSUPPORTED) reasons.push({ kind: "config" });
+        else if (key === IDENTITY_UNSUPPORTED) reasons.push({ kind: "identity" });
         else if (key.startsWith(PROVIDER_UNSUPPORTED)) {
           reasons.push({ kind: "provider", point: key.slice(PROVIDER_UNSUPPORTED.length) });
         } else {

@@ -100,16 +100,24 @@ describe("executionDecision: spec rows", () => {
     });
   });
 
-  it("keeps a counter with no other forcing permissions in the server realm", () => {
+  it("places a counter with no other forcing permissions isolated (2.5c)", () => {
     expect(
       executionDecision({
         keys: ["provides:counter@1"],
         server: true,
         host: "available",
       }).server,
+    ).toEqual({ mode: "isolated" });
+    // a point still outside the catalog keeps its provider forcing key
+    expect(
+      executionDecision({
+        keys: ["provides:model-provider@2"],
+        server: true,
+        host: "available",
+      }).server,
     ).toEqual({
       mode: "full-access",
-      forcingKeys: ["execution.provider.unsupported:counter@1"],
+      forcingKeys: ["execution.provider.unsupported:model-provider@2"],
     });
   });
 

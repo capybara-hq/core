@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type CounterProvider,
   configJsonSchema,
   type Directory,
   type ExtensionPointRef,
@@ -941,6 +942,78 @@ it("adapts configuration probes without sending credential values or allowing eg
       providerProbe: true,
     });
     expect(JSON.stringify(invocation)).not.toContain("secret canary");
+  } finally {
+    await adapter.dispose();
+  }
+});
+
+it("adapts an isolated counter: observations read on the org lane, probes with presence flags only", async () => {
+  const signal = new AbortController().signal;
+  transport.register.mockResolvedValue([
+    { kind: "counter", id: "counter", readId: "counter.readUsageCounters", configured: true },
+  ]);
+  const adapter = await fixture(["api"]);
+  try {
+    await adapter.setup();
+    const counter = adapter.providers.get("counter@1") as CounterProvider;
+    // only the methods the child registered
+    expect(counter.report).toBeUndefined();
+    // configured: the projection carries presence flags, never a secret value
+    transport.invoke.mockResolvedValueOnce(true as never);
+    await expect(
+      withOrgScope("org-a", () =>
+        (counter.configured as (c: unknown, p?: unknown, o?: string) => Promise<boolean>)(
+          { token: "secret canary" },
+          undefined,
+          "org-a",
+        ),
+      ),
+    ).resolves.toBe(true);
+    const [probeId, probeArgs, probe] = transport.invoke.mock.calls.at(-1) ?? [];
+    expect(probeId).toBe("counter.configured");
+    expect(probeArgs).toEqual([{ config: {}, credentialPresent: { token: true } }]);
+    expect(probe).toMatchObject({ orgId: "org-a", providerProbe: true, config: {} });
+    expect(JSON.stringify([probeArgs, probe])).not.toContain("secret canary");
+    // readUsageCounters: the days cross Control, the org's config is bound by the host
+    const days = [
+      { day: "2026-12-10", from: "2026-12-10T00:00:00.000Z", to: "2026-12-11T00:00:00.000Z" },
+    ];
+    const row = {
+      day: "2026-12-10",
+      metric: "messages",
+      unit: "count",
+      count: 3,
+      observedAt: "2026-12-10T01:00:00.000Z",
+    };
+    transport.invoke.mockResolvedValueOnce([row] as never);
+    const read = counter.readUsageCounters;
+    if (!read) throw new Error("readUsageCounters was not adapted");
+    await expect(
+      read({ orgId: "org-a", tz: "UTC", days, config: { region: "eu" }, signal }),
+    ).resolves.toEqual([row]);
+    const [readId, readArgs, invocation] = transport.invoke.mock.calls.at(-1) ?? [];
+    expect(readId).toBe("counter.readUsageCounters");
+    expect(readArgs).toEqual([{ orgId: "org-a", tz: "UTC", days }]);
+    expect(invocation).toMatchObject({ orgId: "org-a", role: "api", config: { region: "eu" } });
+    // more observations than USAGE_COUNTER_MAX_OBSERVATIONS, or a malformed row: invalid
+    transport.invoke.mockResolvedValueOnce(Array.from({ length: 129 }, () => row) as never);
+    await expect(
+      read({ orgId: "org-a", tz: "UTC", days, config: {}, signal }),
+    ).rejects.toMatchObject({ code: "invalid" });
+    transport.invoke.mockResolvedValueOnce([{ ...row, metric: "Bad Metric" }] as never);
+    await expect(
+      read({ orgId: "org-a", tz: "UTC", days, config: {}, signal }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  } finally {
+    await adapter.dispose();
+  }
+});
+
+it("refuses a counter descriptor with neither a read nor a report", async () => {
+  transport.register.mockResolvedValue([{ kind: "counter", id: "counter", configured: false }]);
+  const adapter = await fixture(["api"]);
+  try {
+    await expect(adapter.setup()).rejects.toThrow();
   } finally {
     await adapter.dispose();
   }

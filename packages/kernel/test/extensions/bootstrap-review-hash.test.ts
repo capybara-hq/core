@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { type IdentityPolicy, identityPolicySchema, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { MergedBootstrapManifest } from "../../src/extensions/bootstrap-extra.js";
 import {
@@ -123,7 +123,7 @@ describe("bootstrap batch hash", () => {
 });
 
 /** A sign-in provider like Google: identity-source@1, which the isolated tier cannot serve. */
-async function signInTgz(): Promise<Uint8Array> {
+async function signInTgz(identityPolicy?: IdentityPolicy): Promise<Uint8Array> {
   return pluginTgz({
     manifest: { name: "fake-signin", version: "1.0.0" },
     extension: {
@@ -131,10 +131,31 @@ async function signInTgz(): Promise<Uint8Array> {
         provides: [
           { value: "identity-source@1", purpose: { zh: "提供登录", en: "Provides sign-in" } },
         ],
-      },
+        ...(identityPolicy && { permissions: { identityPolicy } }),
+      } as never,
     },
   });
 }
+
+const SIGN_IN_POLICY = identityPolicySchema.parse({
+  label: { en: "Example", zh: "示例" },
+  authorizeUrl: "https://identity.example/authorize",
+  tokenUrl: "https://identity.example/token",
+  body: "form",
+  clientIdField: "clientId",
+  clientSecretField: "clientSecret",
+  publicFields: [],
+  pkce: true,
+  purpose: { en: "Sign in with Example.", zh: "使用示例登录。" },
+  verification: {
+    kind: "oidc",
+    issuers: ["https://identity.example"],
+    jwksUrl: "https://identity.example/jwks",
+    algorithms: ["RS256"],
+    requiredClaims: [],
+  },
+  mapping: { subject: "sub", tenant: { kind: "claim", field: "hd" } },
+});
 
 async function inputOf(
   tgz: Uint8Array,
@@ -157,24 +178,32 @@ async function inputOf(
 }
 
 describe("#1371: an extra-manifest sign-in pin under the common review", () => {
-  it("needs explicit server full access, forced by the provider contract, from either manifest", async () => {
-    const tgz = await signInTgz();
+  it("is reviewed for the isolated tier from either manifest (catalog 11 marks identity-source@1)", async () => {
+    const tgz = await signInTgz(SIGN_IN_POLICY);
     for (const origin of ["extra", "manifest"] as const) {
       const display = bootstrapRevisionDisplay(await inputOf(tgz, origin), {
         host: "available",
         authority: "operator",
         previous: undefined,
       });
-      expect(display.execution.server).toBe("full-access");
-      expect(display.execution.realms).toEqual({
-        server: ["execution.provider.unsupported:identity-source@1"],
-      });
-      expect(display.rows.map((r) => r.key)).toEqual(
-        expect.arrayContaining(["execution.full-access:server", "provides:identity-source@1"]),
-      );
+      expect(display.execution.server).toBe("isolated");
+      expect(display.execution.realms).toEqual({});
+      const keys = display.rows.map((r) => r.key);
+      expect(keys).toContain("provides:identity-source@1");
+      expect(keys).not.toContain("execution.full-access:server");
       expect(display.missingPurposes).toEqual([]);
       expect(display.publisher).toEqual({ evidence: "pin_only" });
     }
+  });
+
+  it("without an identity policy, stays in process under the kernel's shape key", async () => {
+    const display = bootstrapRevisionDisplay(await inputOf(await signInTgz(), "extra"), {
+      host: "available",
+      authority: "operator",
+      previous: undefined,
+    });
+    expect(display.execution.server).toBe("full-access");
+    expect(display.execution.realms).toEqual({ server: ["execution.identity.unsupported"] });
   });
 
   it("is admitted in process only under a live server full-access grant of its exact revision", async () => {
@@ -241,9 +270,18 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
         get: async () => new Uint8Array([1]),
       }),
     ).toBe("refused");
-    // full access forced only by a missing supervisor: trusted on such a host, but no longer
-    // once a supervisor is configured
+    // a grant approved before catalog 11 marked the point keeps the pin in process until 2.5b's
+    // ForcingKeyRetirement retires its provider key (#1458): then the realm is gone, and so is the
+    // in-process tier
     const forced = { server: ["execution.provider.unsupported:identity-source@1"] };
+    expect(
+      await tier(
+        grant(forced, {
+          retiredForcing: { server: ["execution.provider.unsupported:identity-source@1"] },
+          retiredKeys: ["execution.full-access:server"],
+        }),
+      ),
+    ).toBe("isolated");
     // only a grant a human made places it in process: never an automatic or continuity one
     expect(await tier(grant(forced, { source: "auto" }))).toBe("isolated");
     expect(await tier(grant(forced, { source: "continuity" }))).toBe("isolated");

@@ -107,7 +107,7 @@ export class ExtensionPointServing {
       let ok: boolean;
       try {
         ok =
-          (await (point === "directory" || point === "web-search"
+          (await (point === "directory" || point === "web-search" || point === "counter"
             ? configured.call(impl, effective.config, undefined, orgId)
             : configured.call(impl, effective.config))) !== false;
       } catch (err) {

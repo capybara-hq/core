@@ -182,7 +182,7 @@ export interface IsolatedLaneOptions {
         mode: LaneMode;
         orgId?: string;
         failure: LaneStartFailure;
-        category?: "initialization_failed" | "setup_failed";
+        category?: "initialization_failed" | "setup_failed" | "contract_refused";
         isolationCheck?: SandboxCheck;
       }) => void)
     | undefined;
@@ -2082,7 +2082,9 @@ export class IsolatedLanes {
             mode,
             ...(orgId !== undefined && { orgId }),
             failure,
-            ...((code === "initialization_failed" || code === "setup_failed") && {
+            ...((code === "initialization_failed" ||
+              code === "setup_failed" ||
+              code === "contract_refused") && {
               category: code,
             }),
             ...(isolationCheck !== undefined && { isolationCheck }),

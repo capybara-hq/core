@@ -46,7 +46,7 @@ import {
   ISOLATED_MODEL_RESULT_BYTES,
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
-import { ChildRegistrationLedger } from "./child-registration.js";
+import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./lane-limits.js";
@@ -479,8 +479,11 @@ export function createChildSession(
     try {
       return await start(value, remoteSignal);
     } catch (error) {
-      if (error instanceof IsolatedRpcError && error.code === "setup_failed") {
-        throw new IsolatedRpcError("setup_failed");
+      if (
+        error instanceof IsolatedRpcError &&
+        (error.code === "setup_failed" || error.code === "contract_refused")
+      ) {
+        throw new IsolatedRpcError(error.code);
       }
       throw new IsolatedRpcError("initialization_failed");
     }
@@ -525,9 +528,11 @@ export function createChildSession(
     try {
       await manifest.setup(context);
       signal.throwIfAborted();
-    } catch {
+    } catch (error) {
       await destroyPool();
-      throw new IsolatedRpcError("setup_failed");
+      throw new IsolatedRpcError(
+        error instanceof IsolatedContractRefusal ? "contract_refused" : "setup_failed",
+      );
     } finally {
       ledger.seal();
     }
@@ -617,7 +622,9 @@ export function createChildSession(
         call.configVersion === undefined ? {} : structuredClone(configs.get(call.configVersion)),
       active: true,
       providerProbe:
-        call.callback === "directory.configured" || call.callback === "web-search.configured",
+        call.callback === "directory.configured" ||
+        call.callback === "web-search.configured" ||
+        call.callback === "counter.configured",
       signal,
     };
     try {
