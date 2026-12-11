@@ -63,6 +63,11 @@ import {
  *   command that ignores the proxy variables is not confined: the documented residual.
  * - **Time limits** are the provider-side timer only (no in-sandbox limit).
  *
+ * Because of these residuals, the conformance suite runs against it with `policyFixture: true`:
+ * its bypass probes (a program's own write, `curl --noproxy`, a raw TCP connect) fail here by
+ * design, and a policyFixture run is not proof of conformance. Abort and kill do kill the whole
+ * process group for real.
+ *
  * The "provider side" lives under `root` (kernel replicas sharing one root share the devices):
  * - `root/filesystems/<fsId>/{workspace,skills,meta.json}`: a device's files (`meta.json`:
  *   `{ name }`), kept until `destroyFileSystem`; `create` on a missing one throws
@@ -303,8 +308,6 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   const fsDir = (id: string) => join(root, "filesystems", id);
   const instDir = (id: string) => join(root, "instances", id);
   const tagsDir = (id: string) => join(instDir(id), "tags");
-  /** The latest public network of each instance this provider object applied. */
-  const publicNetworks = new Map<string, OperationRules["publicNetwork"]>();
   /** The commands this provider object runs, by `<instance>/<tag>`. */
   const live = new Map<
     string,
@@ -334,13 +337,14 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     return meta;
   };
   const applyRules = async (id: string, rules: OperationRules) => {
-    publicNetworks.set(id, rules.publicNetwork);
     await writeAtomic(join(instDir(id), "network.json"), JSON.stringify(rules.publicNetwork));
   };
-  /** The latest public network of an instance; null (nothing public) before any rules. */
+  /**
+   * The latest public network of an instance, read from its `network.json` at every connection (so
+   * a narrowing another provider object applied holds at once); null (nothing public) before any
+   * rules.
+   */
   const publicNetworkOf = (id: string): OperationRules["publicNetwork"] | null => {
-    const known = publicNetworks.get(id);
-    if (known !== undefined) return known;
     try {
       return JSON.parse(readFileSync(join(instDir(id), "network.json"), "utf8"));
     } catch {
@@ -669,7 +673,6 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   };
   const removeInstance = async (id: string) => {
     await killEverything(id);
-    publicNetworks.delete(id);
     await rm(instDir(id), { recursive: true, force: true });
   };
   const fsIdByName = async (name: string): Promise<string | null> => {

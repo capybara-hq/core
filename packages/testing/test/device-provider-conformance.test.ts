@@ -11,18 +11,23 @@ import {
   type SandboxLimits,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDeviceFakeV2 } from "../../kernel/test/fixtures/plugins/device-fake/v2.js";
+import {
+  createDeviceFakeV2,
+  DEVICE_FAKE_V2_DECLARATIONS,
+} from "../../kernel/test/fixtures/plugins/device-fake/v2.js";
 import {
   type ConformanceOutcome,
   collectFailures,
+  DEVICE_PROVIDER_BYPASS_PROBES,
   type DeviceProviderConformanceOptions,
+  POLICY_FIXTURE_SKIP,
   runDeviceProviderConformance,
 } from "../src/device-provider-conformance.js";
 
 /**
- * The `device-provider@2` conformance suite itself: it passes the device-fake `@2` fixture (which
- * enforces the rules by policy) and fails a provider that ignores `rules.writeRoots` in exactly
- * the case that checks them.
+ * The `device-provider@2` conformance suite itself: the device-fake `@2` fixture (which enforces
+ * the rules by policy) passes it as a policy fixture and, run strictly, fails exactly the bypass
+ * probes; each broken variant of it fails exactly the case meant to catch it.
  */
 
 /** An HTTP server answering every request with 200 and `body`. */
@@ -100,54 +105,161 @@ async function freshInstance(provider: DeviceProvider) {
   };
 }
 
-/** device-fake with every rule except `writeRoots` honoured: it writes anywhere in the instance. */
-function ignoresWriteRoots(p: DeviceProvider): DeviceProvider {
-  const wide = (r: OperationRules): OperationRules => ({ ...r, writeRoots: "instance" });
+/** device-fake with the rules of exec, startBackground and writeFile changed by `change`. */
+function withRules(p: DeviceProvider, change: (r: OperationRules) => OperationRules, files = true) {
   return {
     ...p,
-    exec: (h, req, signal) => p.exec(h, { ...req, rules: wide(req.rules) }, signal),
+    exec: (h, req, signal) => p.exec(h, { ...req, rules: change(req.rules) }, signal),
     startBackground: (h, req, signal) =>
-      p.startBackground(h, { ...req, rules: wide(req.rules) }, signal),
-    writeFile: (h, args, signal) => p.writeFile(h, { ...args, rules: wide(args.rules) }, signal),
-  };
+      p.startBackground(h, { ...req, rules: change(req.rules) }, signal),
+    ...(files && {
+      writeFile: (h, args, signal) =>
+        p.writeFile(h, { ...args, rules: change(args.rules) }, signal),
+    }),
+  } satisfies DeviceProvider;
 }
 
+const privateTarget: DeviceProviderConformanceOptions["privateTarget"] =
+  privateEcho !== undefined && privateHost !== undefined
+    ? { host: privateHost, port: privateEcho.port }
+    : {
+        unavailable:
+          "this machine has no private-range IPv4 interface (10/8, 172.16/12, 192.168/16) to bind the echo server on",
+      };
+
 const options: DeviceProviderConformanceOptions = {
-  name: "device-fake v2",
+  name: "device-fake v2 (policy fixture)",
   provider: fake,
   handle: freshInstance,
   // device-fake declares no owner, so the suite would send "instance"; scoped roots drive its
   // policy write checks
   writeRoots: "scoped",
-  ...(privateEcho !== undefined &&
-    privateHost !== undefined && { privateTarget: { host: privateHost, port: privateEcho.port } }),
+  privateTarget,
+  // device-fake enforces by policy: its bypass probes are skipped here and checked below
+  policyFixture: true,
 };
 
 runDeviceProviderConformance(options);
 
-describe("a provider that ignores rules.writeRoots", () => {
+const NON_BYPASS = [
+  "metadata is refused",
+  "a private host is refused, then admitted",
+  "a loopback listener is reached from a second exec",
+  "writes are refused outside writeRoots",
+  "abort kills",
+  "gone",
+  "the allowlist holds",
+];
+const PRIVATE_CASE = "a private host is refused, then admitted";
+const hasPrivateTarget = "host" in privateTarget;
+
+describe("device-fake without policyFixture", () => {
   let outcome: ConformanceOutcome;
   beforeAll(async () => {
-    outcome = await collectFailures({ ...options, provider: () => ignoresWriteRoots(fake()) });
+    const { policyFixture: _, ...strict } = options;
+    outcome = await collectFailures(strict);
   });
 
-  it("fails exactly the writeRoots case", () => {
-    expect(outcome.failed.map((f) => f.name)).toEqual(["writes are refused outside writeRoots"]);
-    expect(String(outcome.failed[0]?.error)).toMatch(/SandboxScopeDeniedError/);
+  it("fails exactly the bypass probes that ran (they are not vacuous)", () => {
+    const skipped = outcome.skipped.map((s) => s.name);
+    const ranBypass = DEVICE_PROVIDER_BYPASS_PROBES.filter((n) => !skipped.includes(n));
+    expect(outcome.failed.map((f) => f.name)).toEqual(ranBypass);
+    // the program write needs no harness support, so at least it always runs and fails
+    expect(ranBypass).toContain("writes are refused outside writeRoots, also by a program");
   });
 
-  it("runs the other cases (none fails, none is silently dropped)", () => {
-    const ran = [...outcome.passed, ...outcome.skipped.map((s) => s.name)];
-    expect(ran).toEqual(
-      expect.arrayContaining([
-        "metadata is refused",
-        "a private host is refused, then admitted",
-        "a loopback listener is reached from a second exec",
-        "abort kills",
-        "gone",
-        "the allowlist holds",
-      ]),
+  it("passes every other case and skips only for a stated missing harness", () => {
+    expect(outcome.passed).toEqual(
+      NON_BYPASS.filter((n) => hasPrivateTarget || n !== PRIVATE_CASE),
     );
+    for (const s of outcome.skipped) expect(s.reason).not.toBe(POLICY_FIXTURE_SKIP);
     expect(outcome.todo).toEqual([]);
   });
+});
+
+/** Broken variants of device-fake, each with the only cases it must fail (policy fixture runs). */
+const broken: { label: string; provider: () => DeviceProvider; fails: string[]; error?: RegExp }[] =
+  [
+    {
+      label: "ignores writeRoots",
+      provider: () => withRules(fake(), (r) => ({ ...r, writeRoots: "instance" })),
+      fails: ["writes are refused outside writeRoots"],
+      error: /SandboxScopeDeniedError/,
+    },
+    {
+      label: "ignores writeRoots in exec only",
+      provider: () => withRules(fake(), (r) => ({ ...r, writeRoots: "instance" }), false),
+      fails: ["writes are refused outside writeRoots"],
+      error: /Bash write/,
+    },
+    {
+      label: "opens the public network",
+      provider: () => withRules(fake(), (r) => ({ ...r, publicNetwork: "open" })),
+      fails: ["the allowlist holds"],
+    },
+    {
+      label: "admits every private host",
+      provider: () =>
+        withRules(fake(), (r) => ({
+          ...r,
+          privateHosts: hasPrivateTarget ? [privateTarget.host] : [],
+        })),
+      // without a private target the case is skipped, so this variant fails nothing
+      fails: hasPrivateTarget ? [PRIVATE_CASE] : [],
+    },
+    {
+      label: "ignores abort",
+      provider: () => {
+        const p = fake();
+        return { ...p, exec: (h, req) => p.exec(h, req, new AbortController().signal) };
+      },
+      fails: ["abort kills"],
+      error: /within 5 s/,
+    },
+    {
+      label: "throws a plain Error when gone",
+      provider: () => {
+        const p = fake();
+        return {
+          ...p,
+          exec: async (h, req, signal) => {
+            try {
+              return await p.exec(h, req, signal);
+            } catch (e) {
+              throw new Error(String(e));
+            }
+          },
+        };
+      },
+      fails: ["gone"],
+    },
+    {
+      label: "declares owner but gets no signing option",
+      provider: () => ({
+        ...fake(),
+        declarations: { ...DEVICE_FAKE_V2_DECLARATIONS, owner: true },
+      }),
+      fails: ["owner providers refuse bad signatures"],
+      error: /needs the signing option/,
+    },
+  ];
+
+describe("broken providers fail exactly their cases", () => {
+  const outcomes = new Map<string, ConformanceOutcome>();
+  beforeAll(async () => {
+    await Promise.all(
+      broken.map(async (b) =>
+        outcomes.set(b.label, await collectFailures({ ...options, provider: b.provider })),
+      ),
+    );
+  });
+
+  for (const b of broken) {
+    it(b.label, () => {
+      const outcome = outcomes.get(b.label) as ConformanceOutcome;
+      expect(outcome.failed.map((f) => f.name)).toEqual(b.fails);
+      if (b.error !== undefined) expect(String(outcome.failed[0]?.error)).toMatch(b.error);
+      expect(outcome.todo).toEqual([]);
+    });
+  }
 });

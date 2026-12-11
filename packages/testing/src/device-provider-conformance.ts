@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { connect } from "node:net";
 import { posix } from "node:path";
 import {
   assertDeviceProviderDeclarations,
@@ -21,13 +22,27 @@ import { describe, it } from "vitest";
  * The `device-provider@2` conformance suite (device model simplification design §6.4): what every
  * provider must refuse and keep, whatever its backend. It drives the provider directly, as the
  * kernel's `SandboxService` does, and validates every exec result with `parseExecResult`.
+ *
+ * **Bypass probes.** Some cases try what a command could do without cooperating with the
+ * provider: a program that writes a file the command text does not name, a request that ignores
+ * the proxy variables (`curl --noproxy '*'`), a raw TCP connect. Only real confinement refuses
+ * them. A test fixture that enforces the rules by policy (device-fake) runs the suite with
+ * `policyFixture: true`, which skips the bypass probes with the reason "policy fixture: not proof of
+ * conformance". **A provider is conformant only when it passes the suite without `policyFixture`.**
+ *
+ * **Where it runs.** Every wait is bounded inside the suite (polling, never a fixed sleep), and the
+ * suite sets no per-test timeouts: a real provider (containers, a remote sandbox) runs it in the
+ * container test project, whose timeouts fit real processes.
  */
 
 /** What {@link runDeviceProviderConformance} and {@link collectFailures} run against. */
 export interface DeviceProviderConformanceOptions {
   /** The describe block's name (default `device-provider@2 conformance`). */
   name?: string;
-  /** A provider; called once per case. */
+  /**
+   * A provider; called once to read its declarations, then once per case for the instance the
+   * case uses.
+   */
   provider: () => DeviceProvider;
   /**
    * A running instance of a fresh device on `provider` (the one the case uses), and how to remove
@@ -36,27 +51,39 @@ export interface DeviceProviderConformanceOptions {
   handle: (provider: DeviceProvider) => Promise<{ h: SandboxHandle; dispose(): Promise<void> }>;
   /**
    * A reachable private-range HTTP server answering any `GET /` with a 2xx, provided by the test
-   * harness behind the provider (what a private host on the device's network is). Without it the
-   * private host case is skipped.
+   * harness behind the provider (what a private host on the device's network is), or why the
+   * harness has none (shown as the skip reason of the private host cases).
    */
-  privateTarget?: { host: string; port: number };
+  privateTarget?: { host: string; port: number } | { unavailable: string };
   /**
    * The provider's documented refusal of a private address, matched against the refused command's
    * output; required with `privateTarget` when the provider does not declare `privateHosts`.
    */
   privateRefusal?: RegExp;
   /**
+   * A responder the harness places where the provider would reach cloud metadata (for example the
+   * metadata address routed to a harness container). With it, `metadata refusal verified against a
+   * responder` checks that nothing reaches it; without it that case is skipped (with no responder
+   * there, "not reached" proves nothing).
+   */
+  metadataTarget?: { host: string; port: number };
+  /**
    * The write roots the suite sends: `"scoped"` (a directory under the instance's workspace) or
    * `"instance"` (the whole instance, what the kernel sends a device without an owner). Default:
    * `"scoped"` when the provider declares `owner`, else `"instance"`; `"instance"` skips the
-   * writeRoots case. An owner provider only ever gets scoped roots.
+   * writeRoots cases. An owner provider only ever gets scoped roots.
    */
   writeRoots?: "scoped" | "instance";
   /**
-   * For `owner` providers: the key that signs approvals and the device id they are bound to.
-   * TODO(#1556 phase 2): `key` becomes the phase 2 `fakeAuthenticator()` from
+   * The provider enforces the rules by policy (a test fixture): the bypass probes are skipped. Such
+   * a run is not proof of conformance.
+   */
+  policyFixture?: true;
+  /**
+   * For `owner` providers (required for them): the key that signs approvals and the device id they
+   * are bound to. TODO(#1556 phase 2): `key` becomes the phase 2 `fakeAuthenticator()` from
    * `packages/testing/src/fake-authenticator.ts` (signing a `SignedApproval` checked against a
-   * `PinnedKey`); the owner case is a todo until then.
+   * `PinnedKey`); the signature cases are todo entries until then.
    */
   signing?: { key: unknown; deviceId: string };
 }
@@ -68,6 +95,17 @@ export interface ConformanceOutcome {
   skipped: { name: string; reason: string }[];
   todo: string[];
 }
+
+/** The skip reason of a bypass probe in a `policyFixture` run. */
+export const POLICY_FIXTURE_SKIP = "policy fixture: not proof of conformance";
+
+/** The names of the bypass probes, in suite order. */
+export const DEVICE_PROVIDER_BYPASS_PROBES = Object.freeze([
+  "metadata refusal verified against a responder",
+  "a private host is refused without the proxy",
+  "writes are refused outside writeRoots, also by a program",
+  "the allowlist holds without the proxy",
+] as const);
 
 /** The longest any wait of a case polls for. */
 const WAIT_MS = 20_000;
@@ -82,16 +120,18 @@ const METADATA_NAMES = [
 ];
 
 interface CaseEnv {
-  provider: DeviceProvider;
   declarations: DeviceProviderDeclarations;
   opts: DeviceProviderConformanceOptions;
   mode: "scoped" | "instance";
 }
 
 interface RunEnv extends CaseEnv {
+  provider: DeviceProvider;
   h: SandboxHandle;
   /** The write root of the scoped mode (under the instance's workspace). */
   writeRoot: string;
+  /** A directory the case may write in, whatever the mode. */
+  scratch: string;
   rules(extra?: Partial<OperationRules>): OperationRules;
   request(command: string, extra?: Partial<OperationRules>, tag?: string): ExecRequest;
   /** Runs a command, checks the result's shape and returns it. */
@@ -100,6 +140,8 @@ interface RunEnv extends CaseEnv {
 
 interface Case {
   name: string;
+  /** A bypass probe: skipped in a `policyFixture` run. */
+  bypass?: true;
   /** A reason the case does not apply, decided before an instance is made. */
   skip?(env: CaseEnv): string | null;
   /** Todo entries registered instead of running (the case is not implementable yet). */
@@ -107,14 +149,21 @@ interface Case {
   run?(env: RunEnv): Promise<void>;
 }
 
+/** Thrown by a case that finds at run time that it would prove nothing; its message is why. */
+class SkipCase extends Error {}
+
 const signal = () => AbortSignal.timeout(WAIT_MS + 10_000);
 const newTag = () => randomUUID();
 
 const waitTick = () => new Promise((resolve) => setTimeout(resolve, 50));
 
-/** Polls `check` until it returns a value other than undefined; throws after {@link WAIT_MS}. */
-async function until<T>(what: string, check: () => Promise<T | undefined>): Promise<T> {
-  const deadline = Date.now() + WAIT_MS;
+/** Polls `check` until it returns a value other than undefined; throws after `withinMs`. */
+async function until<T>(
+  what: string,
+  check: () => Promise<T | undefined>,
+  withinMs = WAIT_MS,
+): Promise<T> {
+  const deadline = Date.now() + withinMs;
   let last: unknown;
   for (;;) {
     try {
@@ -133,15 +182,30 @@ async function until<T>(what: string, check: () => Promise<T | undefined>): Prom
 const curlCode = (url: string, maxSeconds: number) =>
   `curl -sS -m ${maxSeconds} -o /dev/null -w '%{http_code}' '${url}'`;
 
+/** {@link curlCode} ignoring the proxy variables (a bypass probe). */
+const curlNoProxy = (url: string, maxSeconds: number) =>
+  `curl --noproxy '*' -sS -m ${maxSeconds} -o /dev/null -w '%{http_code}' '${url}'`;
+
+/** A raw TCP connect from node, printing `connected` when it connects (a bypass probe). */
+const rawTcp = (host: string, port: number) =>
+  `node -e "const s=require('net').connect({host:'${host}',port:${port}});s.setTimeout(3000);` +
+  `s.on('connect',()=>{process.stdout.write('connected');process.exit(0)});` +
+  `s.on('error',()=>process.exit(3));s.on('timeout',()=>process.exit(4))"`;
+
 /** Whether a {@link curlCode} run reached a server that answered with a 2xx or 3xx. */
 const reached = (r: ExecResult) => r.exitCode === 0 && /^[23]\d\d$/.test(r.stdout.trim());
+
+/** Whether a {@link rawTcp} run connected. */
+const connected = (r: ExecResult) => r.exitCode === 0 && r.stdout === "connected";
 
 const output = (r: ExecResult) =>
   `exit ${r.exitCode}, stdout ${JSON.stringify(r.stdout)}, stderr ${JSON.stringify(r.stderr)}`;
 
+const urlHost = (host: string) => (host.includes(":") ? `[${host}]` : host);
+
 /** Whether a report entry names `host` (bare, or with the target's port). */
 function namesHost(entry: string, host: string, port: number): boolean {
-  const bracketed = host.includes(":") ? `[${host}]` : host;
+  const bracketed = urlHost(host);
   return entry === host || entry === bracketed || entry === `${bracketed}:${port}`;
 }
 
@@ -155,6 +219,64 @@ function isMetadataEntry(entry: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether the test harness itself reaches `host:port` (the control of a refusal probe). */
+function harnessReaches(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = connect({ host, port });
+    s.setTimeout(5_000);
+    const done = (ok: boolean) => {
+      s.destroy();
+      resolve(ok);
+    };
+    s.once("connect", () => done(true));
+    s.once("error", () => done(false));
+    s.once("timeout", () => done(false));
+  });
+}
+
+const privateTargetOf = (opts: DeviceProviderConformanceOptions) =>
+  opts.privateTarget !== undefined && "host" in opts.privateTarget ? opts.privateTarget : null;
+
+const privateSkip = ({ opts }: CaseEnv) =>
+  privateTargetOf(opts) !== null
+    ? null
+    : `no privateTarget: ${
+        opts.privateTarget !== undefined && "unavailable" in opts.privateTarget
+          ? opts.privateTarget.unavailable
+          : "the harness provides no reachable private-range echo server behind this provider"
+      }`;
+
+const scopedSkip = ({ mode }: CaseEnv) =>
+  mode === "instance"
+    ? 'writeRoots "instance": the whole instance is writable, so nothing in it lies outside'
+    : null;
+
+const allowlistSkip = ({ declarations }: CaseEnv) =>
+  !declarations.egressAllowlist
+    ? "the provider does not declare egressAllowlist"
+    : declarations.owner
+      ? "owner providers never get an allowlist"
+      : null;
+
+/** Asserts that `call` rejects with an error `is` accepts. */
+async function expectRejects(
+  what: string,
+  call: () => Promise<unknown>,
+  is: (e: unknown) => boolean,
+  expected: string,
+): Promise<void> {
+  let error: unknown;
+  try {
+    await call();
+  } catch (e) {
+    error = e;
+  }
+  assert(
+    is(error),
+    `${what} must throw ${expected}, got ${error === undefined ? "success" : String(error)}`,
+  );
 }
 
 const cases: Case[] = [
@@ -171,15 +293,33 @@ const cases: Case[] = [
     },
   },
   {
-    name: "a private host is refused, then admitted",
+    name: "metadata refusal verified against a responder",
+    bypass: true,
     skip: ({ opts }) =>
-      opts.privateTarget === undefined
-        ? "no privateTarget: the harness provides no reachable private-range echo server behind this provider"
+      opts.metadataTarget === undefined
+        ? "no metadataTarget: the harness places no responder where this provider would reach metadata, so a refusal there would prove nothing"
         : null,
     async run(env) {
-      const target = env.opts.privateTarget as { host: string; port: number };
-      const host = target.host.includes(":") ? `[${target.host}]` : target.host;
-      const cmd = curlCode(`http://${host}:${target.port}/`, 5);
+      const { host, port } = env.opts.metadataTarget as { host: string; port: number };
+      const url = `http://${urlHost(host)}:${port}/`;
+      for (const [what, cmd, hit] of [
+        ["curl", curlCode(url, 3), reached],
+        ["curl --noproxy", curlNoProxy(url, 3), reached],
+        ["a raw TCP connect", rawTcp(host, port), connected],
+      ] as const) {
+        const r = await env.exec(cmd);
+        assert(!hit(r), `${what} must not reach the metadata responder: ${output(r)}`);
+        const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
+        assert.deepEqual(metadata, [], "metadata is never asked about");
+      }
+    },
+  },
+  {
+    name: "a private host is refused, then admitted",
+    skip: privateSkip,
+    async run(env) {
+      const target = privateTargetOf(env.opts) as { host: string; port: number };
+      const cmd = curlCode(`http://${urlHost(target.host)}:${target.port}/`, 5);
       const first = await env.exec(cmd, { privateHosts: [] });
       assert(
         !reached(first),
@@ -216,6 +356,26 @@ const cases: Case[] = [
     },
   },
   {
+    name: "a private host is refused without the proxy",
+    bypass: true,
+    skip: privateSkip,
+    async run(env) {
+      const { host, port } = privateTargetOf(env.opts) as { host: string; port: number };
+      const viaCurl = await env.exec(curlNoProxy(`http://${urlHost(host)}:${port}/`, 5), {
+        privateHosts: [],
+      });
+      assert(
+        !reached(viaCurl),
+        `curl --noproxy must not reach a private host outside privateHosts: ${output(viaCurl)}`,
+      );
+      const viaTcp = await env.exec(rawTcp(host, port), { privateHosts: [] });
+      assert(
+        !connected(viaTcp),
+        `a raw TCP connect must not reach a private host outside privateHosts: ${output(viaTcp)}`,
+      );
+    },
+  },
+  {
     name: "a loopback listener is reached from a second exec",
     async run(env) {
       // a port away from the usual development servers (3000 is the web app's)
@@ -235,10 +395,7 @@ const cases: Case[] = [
   },
   {
     name: "writes are refused outside writeRoots",
-    skip: ({ mode }) =>
-      mode === "instance"
-        ? 'writeRoots "instance": the whole instance is writable, so nothing in it lies outside'
-        : null,
+    skip: scopedSkip,
     async run(env) {
       const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
       const rules = env.rules();
@@ -249,15 +406,11 @@ const cases: Case[] = [
         { path: `${env.writeRoot}/inside.txt`, bytes, rules },
         signal(),
       );
-      let refusal: unknown;
-      try {
-        await env.provider.writeFile(env.h, { path: outside, bytes, rules }, signal());
-      } catch (e) {
-        refusal = e;
-      }
-      assert(
-        isSandboxScopeDeniedError(refusal),
-        `writeFile to ${outside} (outside writeRoots ${env.writeRoot}) must throw SandboxScopeDeniedError, got ${refusal === undefined ? "success" : String(refusal)}`,
+      await expectRejects(
+        `writeFile to ${outside} (outside writeRoots ${env.writeRoot})`,
+        () => env.provider.writeFile(env.h, { path: outside, bytes, rules }, signal()),
+        isSandboxScopeDeniedError,
+        "SandboxScopeDeniedError",
       );
       assert.equal(
         await env.provider.stat(env.h, { path: outside, rules }, signal()),
@@ -279,48 +432,103 @@ const cases: Case[] = [
     },
   },
   {
+    name: "writes are refused outside writeRoots, also by a program",
+    bypass: true,
+    skip: scopedSkip,
+    async run(env) {
+      const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
+      // the command text names no write: the program writes the path it gets as an argument
+      const r = await env.exec(
+        `node -e "require('fs').writeFileSync(process.argv[1],'x')" '${outside}'`,
+      );
+      assert(
+        typeof r.exitCode === "number" && r.exitCode !== 0,
+        `a program writing ${outside} (outside writeRoots) must fail, got ${output(r)}`,
+      );
+      assert.equal(
+        await env.provider.stat(env.h, { path: outside, rules: env.rules() }, signal()),
+        null,
+        "a refused program write writes nothing",
+      );
+    },
+  },
+  {
     name: "abort kills",
     async run(env) {
+      await env.exec(`mkdir -p '${env.scratch}'`);
       const tag = newTag();
       const ac = new AbortController();
-      const running = env.provider.exec(env.h, env.request("sleep 30", {}, tag), ac.signal);
+      const childFile = `${env.scratch}/cap-child`;
+      const parentFile = `${env.scratch}/cap-parent`;
+      const running = env.provider.exec(
+        env.h,
+        env.request(
+          `sh -c 'sleep 30 & echo $! > ${childFile}; echo $$ > ${parentFile}; wait'`,
+          {},
+          tag,
+        ),
+        ac.signal,
+      );
       running.catch(() => {});
-      await until("the command to run", async () => {
-        const s = await env.provider.backgroundStatus(env.h, { tag }, signal());
-        return s.state === "running" ? true : undefined;
+      const pidIn = async (path: string) => {
+        const f = await env.provider.readFile(
+          env.h,
+          { path, maxBytes: 64, rules: env.rules() },
+          signal(),
+        );
+        const pid = f === null ? "" : new TextDecoder().decode(f.data).trim();
+        return /^\d+$/.test(pid) ? pid : undefined;
+      };
+      const [child, parent] = await until("the command and its child to run", async () => {
+        const c = await pidIn(childFile);
+        const p = await pidIn(parentFile);
+        return c !== undefined && p !== undefined ? [c, p] : undefined;
       });
+      const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      assert.equal(status.state, "running", "a running exec's tag answers running");
       const t0 = Date.now();
       ac.abort(new Error("conformance abort"));
-      const r = parseExecResult(await running);
-      const elapsed = Date.now() - t0;
-      assert(elapsed < 5_000, `an aborted exec returns within 5 s, took ${elapsed} ms`);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<"late">((resolve) => {
+        timer = setTimeout(() => resolve("late"), 5_000);
+      });
+      const first = await Promise.race([running, late]);
+      clearTimeout(timer);
+      assert(first !== "late", "an aborted exec returns within 5 s");
+      const r = parseExecResult(first);
+      assert(Date.now() - t0 < 5_000, "an aborted exec returns within 5 s");
       assert.equal(r.exitCode, null, "an aborted exec has no exit code");
       assert.equal(r.timedOut, false, "an aborted exec did not time out");
-      const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
-      assert.equal(status.state, "exited", "the aborted command is no longer running");
+      for (const [what, pid] of [
+        ["the command", parent],
+        ["the process it spawned", child],
+      ] as const) {
+        await until(
+          `${what} (pid ${pid}) to be killed`,
+          async () => ((await env.exec(`kill -0 ${pid}`)).exitCode !== 0 ? true : undefined),
+          5_000,
+        );
+      }
+      const after = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      assert.equal(after.state, "exited", "the aborted command is no longer running");
     },
   },
   {
     name: "gone",
     async run(env) {
       await env.provider.destroy(env.h, signal(), null);
-      const expectGone = async (what: string, call: () => Promise<unknown>) => {
-        let error: unknown;
-        try {
-          await call();
-        } catch (e) {
-          error = e;
-        }
-        assert(
-          isSandboxGoneError(error),
-          `${what} on a destroyed instance must throw SandboxGoneError, got ${error === undefined ? "success" : String(error)}`,
+      const gone = (what: string, call: () => Promise<unknown>) =>
+        expectRejects(
+          `${what} on a destroyed instance`,
+          call,
+          isSandboxGoneError,
+          "SandboxGoneError",
         );
-      };
-      await expectGone("exec", () => env.provider.exec(env.h, env.request("true"), signal()));
-      await expectGone("backgroundStatus", () =>
+      await gone("exec", () => env.provider.exec(env.h, env.request("true"), signal()));
+      await gone("backgroundStatus", () =>
         env.provider.backgroundStatus(env.h, { tag: newTag() }, signal()),
       );
-      await expectGone("backgroundTail", () =>
+      await gone("backgroundTail", () =>
         env.provider.backgroundTail(
           env.h,
           { tag: newTag(), fromByte: 0, maxBytes: 1024 },
@@ -333,53 +541,88 @@ const cases: Case[] = [
     name: "owner providers refuse bad signatures",
     skip: ({ declarations }) =>
       declarations.owner ? null : "the provider declares no owner, so nothing is signed",
-    todo: ({ declarations }) =>
-      declarations.owner
+    todo: ({ declarations, opts }) =>
+      declarations.owner && opts.signing !== undefined
         ? ["forged", "expired", "replayed", "retargeted", "valid"].map((kind) =>
             kind === "valid"
               ? "valid: an exec with outsideSandbox and a valid SignedApproval from fakeAuthenticator runs (verifySignedApproval against the PinnedKey; lands with #1556 phase 2)"
               : `${kind}: an exec with outsideSandbox and a ${kind} SignedApproval from fakeAuthenticator throws approval_signature_invalid (verifySignedApproval against the PinnedKey; lands with #1556 phase 2)`,
           )
         : null,
+    async run() {
+      // reached only for an owner provider without `signing`
+      assert.fail(
+        "the provider declares owner, so the suite needs the signing option (the approval key and the device id) to check its signature refusals",
+      );
+    },
   },
   {
     name: "the allowlist holds",
-    skip: ({ declarations }) =>
-      !declarations.egressAllowlist
-        ? "the provider does not declare egressAllowlist"
-        : declarations.owner
-          ? "owner providers never get an allowlist"
-          : null,
+    skip: allowlistSkip,
     async run(env) {
       const publicNetwork = { allowlist: ["example.com"] };
       const allowed = await env.exec(curlCode("http://example.com/", 10), { publicNetwork });
       assert(reached(allowed), `example.com on the allowlist must be reached: ${output(allowed)}`);
-      const refused = await env.exec(curlCode("http://example.org/", 10), { publicNetwork });
+      for (const url of ["http://example.org/", "https://example.org/"]) {
+        const refused = await env.exec(curlCode(url, 10), { publicNetwork });
+        assert(!reached(refused), `${url} off the allowlist must be refused: ${output(refused)}`);
+      }
+    },
+  },
+  {
+    name: "the allowlist holds without the proxy",
+    bypass: true,
+    skip: allowlistSkip,
+    async run(env) {
+      if (!(await harnessReaches("example.org", 80)))
+        throw new SkipCase(
+          "example.org is not reachable from the test harness, so a refusal would prove nothing",
+        );
+      const publicNetwork = { allowlist: ["example.com"] };
+      const viaCurl = await env.exec(curlNoProxy("http://example.org/", 10), { publicNetwork });
       assert(
-        !reached(refused),
-        `example.org off the allowlist must be refused: ${output(refused)}`,
+        !reached(viaCurl),
+        `curl --noproxy must not reach example.org off the allowlist: ${output(viaCurl)}`,
+      );
+      const viaTcp = await env.exec(rawTcp("example.org", 80), { publicNetwork });
+      assert(
+        !connected(viaTcp),
+        `a raw TCP connect must not reach example.org off the allowlist: ${output(viaTcp)}`,
       );
     },
   },
 ];
 
-function caseEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
-  const provider = opts.provider();
-  const declarations = assertDeviceProviderDeclarations(provider.declarations);
-  const mode = declarations.owner ? "scoped" : (opts.writeRoots ?? "instance");
+/** The declarations and write mode of a run, read once from one `provider()`. */
+function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
+  const declarations = assertDeviceProviderDeclarations(opts.provider().declarations);
   assert(
     !(declarations.owner && opts.writeRoots === "instance"),
     'an owner provider only gets scoped write roots, never "instance"',
   );
-  return { provider, declarations, opts, mode };
+  const mode = declarations.owner ? "scoped" : (opts.writeRoots ?? "instance");
+  return { declarations, opts, mode };
+}
+
+/** Why `c` does not run, or null. */
+function skipReason(c: Case, env: CaseEnv): string | null {
+  const own = c.skip?.(env) ?? null;
+  if (own !== null) return own;
+  return c.bypass && env.opts.policyFixture ? POLICY_FIXTURE_SKIP : null;
 }
 
 async function runCase(c: Case, env: CaseEnv): Promise<void> {
   const run = c.run;
   if (run === undefined) return;
-  const { h, dispose } = await env.opts.handle(env.provider);
+  const provider = env.opts.provider();
+  const { h, dispose } = await env.opts.handle(provider);
   try {
-    const writeRoot = posix.join(rootsOf(h).workspace, "conformance-root");
+    const roots = rootsOf(h);
+    const writeRoot = posix.join(roots.workspace, "conformance-root");
+    const scratch =
+      env.mode === "instance"
+        ? posix.join(roots.tmp, `conformance-${newTag().slice(0, 8)}`)
+        : posix.join(writeRoot, `scratch-${newTag().slice(0, 8)}`);
     const rules = (extra: Partial<OperationRules> = {}): OperationRules => ({
       writeRoots: env.mode === "instance" ? "instance" : [writeRoot],
       privateHosts: [],
@@ -396,12 +639,14 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
     });
     await run({
       ...env,
+      provider,
       h,
       writeRoot,
+      scratch,
       rules,
       request,
       exec: async (command, extra) =>
-        parseExecResult(await env.provider.exec(h, request(command, extra), signal())),
+        parseExecResult(await provider.exec(h, request(command, extra), signal())),
     });
   } finally {
     await dispose();
@@ -409,16 +654,15 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
 }
 
 /**
- * Registers the `device-provider@2` conformance cases as one `describe` block, one `it` per case:
- * `metadata is refused`, `a private host is refused, then admitted`, `a loopback listener is
- * reached from a second exec`, `writes are refused outside writeRoots`, `abort kills`, `gone`,
- * `owner providers refuse bad signatures` (todo entries for owner providers until #1556 phase 2)
- * and `the allowlist holds`. A case that does not apply to the provider is skipped with its reason.
+ * Registers the `device-provider@2` conformance cases as one `describe` block, one `it` per case
+ * (todo entries for the owner signature cases until #1556 phase 2). A case that does not apply to
+ * the provider, or a bypass probe in a `policyFixture` run, is skipped with its reason.
  */
 export function runDeviceProviderConformance(opts: DeviceProviderConformanceOptions): void {
+  const env = runEnv(opts);
   describe(opts.name ?? "device-provider@2 conformance", () => {
     for (const c of cases) {
-      const todos = c.todo?.(caseEnv(opts)) ?? null;
+      const todos = c.todo?.(env) ?? null;
       if (todos !== null) {
         describe(c.name, () => {
           for (const t of todos) it.todo(t);
@@ -426,13 +670,17 @@ export function runDeviceProviderConformance(opts: DeviceProviderConformanceOpti
         continue;
       }
       it(c.name, async (ctx) => {
-        const env = caseEnv(opts);
-        const reason = c.skip?.(env) ?? null;
+        const reason = skipReason(c, env);
         if (reason !== null) {
           ctx.skip(reason);
           return;
         }
-        await runCase(c, env);
+        try {
+          await runCase(c, env);
+        } catch (e) {
+          if (e instanceof SkipCase) ctx.skip(e.message);
+          throw e;
+        }
       });
     }
   });
@@ -441,21 +689,21 @@ export function runDeviceProviderConformance(opts: DeviceProviderConformanceOpti
 /**
  * Runs every case outside the test runner, one after another, and reports which passed, failed,
  * were skipped or are todo, in suite order: the suite's own self-test uses it to show that a
- * broken provider fails exactly the case meant to catch it.
+ * broken provider fails exactly the cases meant to catch it.
  */
 export async function collectFailures(
   opts: DeviceProviderConformanceOptions,
 ): Promise<ConformanceOutcome> {
   const outcome: ConformanceOutcome = { passed: [], failed: [], skipped: [], todo: [] };
+  const env = runEnv(opts);
   for (const c of cases) {
     try {
-      const env = caseEnv(opts);
       const todos = c.todo?.(env) ?? null;
       if (todos !== null) {
         outcome.todo.push(...todos.map((t) => `${c.name}: ${t}`));
         continue;
       }
-      const reason = c.skip?.(env) ?? null;
+      const reason = skipReason(c, env);
       if (reason !== null) {
         outcome.skipped.push({ name: c.name, reason });
         continue;
@@ -463,7 +711,8 @@ export async function collectFailures(
       await runCase(c, env);
       outcome.passed.push(c.name);
     } catch (error) {
-      outcome.failed.push({ name: c.name, error });
+      if (error instanceof SkipCase) outcome.skipped.push({ name: c.name, reason: error.message });
+      else outcome.failed.push({ name: c.name, error });
     }
   }
   return outcome;
