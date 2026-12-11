@@ -775,6 +775,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     if (UPGRADE_METHODS.has(name)) return refuse();
     const run = async () => {
       if (!isCurrent(signal)) return refuse();
+      // an HTTP route invocation's body, written response and socket (plan task 3.2b): only on
+      // the invocation the kernel opened for that request
+      if (name.startsWith("http.")) {
+        if (!scope.http) return refuse();
+        return scope.http.dispatch(name, args, signal);
+      }
       if (name === "secrets.configReference") {
         if (
           args.length !== 1 ||

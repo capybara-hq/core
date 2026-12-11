@@ -204,5 +204,18 @@ export function createRouteSocket(
       closeListeners.push(AsyncResource.bind(listener));
     },
   };
+  Object.defineProperty(socket, KERNEL_CLOSE, { value: end });
   return { socket, end };
+}
+
+/** The kernel's own close of a socket it created (any code); never on the SDK surface. */
+const KERNEL_CLOSE = Symbol("kernelClose");
+
+/** Closes a kernel-created socket with a kernel close code (1001, 1008, …). */
+export function closeByKernel(socket: RouteSocket, code: number, reason: string): void {
+  const end = (socket as unknown as Record<symbol, ((c: number, r: string) => void) | undefined>)[
+    KERNEL_CLOSE
+  ];
+  if (end) end(code, reason);
+  else socket.close(1000, reason);
 }

@@ -131,6 +131,7 @@ export function createChildSession(
   const ledger = new ChildRegistrationLedger(
     (handle, size) => readPreview(size, () => broker("preview", "read", [handle])),
     (handle, template) => broker("push", "deliver", [handle, template]),
+    (domain, method, args, signal, bytes) => broker(domain, method, args, signal, bytes),
   );
   const transactions = new WeakMap<object, Kysely<unknown>>();
   // This session never changes its org or mode after initialization.

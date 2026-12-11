@@ -2655,6 +2655,24 @@ it("keeps the 60-second RPC budget for calls without a codec deadline", async ()
   expect(call?.[2]?.timeoutMs ?? 60_000).toBeLessThanOrEqual(60_000);
 });
 
+it("leases a stream invocation past the unary ceiling in unary terms (plan task 3.2b)", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  await expect(
+    lanes.invoke("run", ["answer"], {
+      ...org("leased"),
+      work: "stream",
+      lease: { hardMs: 900_000 },
+    }),
+  ).resolves.toBe("answer");
+  const options = calls.mock.calls.find(([method]) => method === "invoke")?.[2];
+  // each term is at most the unary ceiling; the hard limit is the lease's
+  expect(options?.timeoutMs).toBeLessThanOrEqual(60_000);
+  expect(options?.lease?.hardMs).toBeGreaterThan(899_000);
+  expect(options?.lease?.hardMs).toBeLessThanOrEqual(900_000);
+});
+
 it("dispatches a queued codec with only its remaining budget and drops an expired waiter", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const lanes = supervisor(

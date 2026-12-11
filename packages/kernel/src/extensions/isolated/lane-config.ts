@@ -18,6 +18,13 @@ export function remainingCallMs(deadlineAt: number): number {
   return Math.min(ISOLATED_CALL_TIMEOUT_MS, remaining);
 }
 
+/** The milliseconds left of a leased call before `deadlineAt` (no unary cap). */
+export function leaseRemainingMs(deadlineAt: number): number {
+  const remaining = Math.floor(deadlineAt - performance.now());
+  if (remaining <= 0) throw new IsolatedRpcError("deadline");
+  return remaining;
+}
+
 type ConfigUpdate = { fingerprint?: string | undefined; done: Promise<void> };
 
 function configJson(config: unknown): string {
