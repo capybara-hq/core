@@ -133,6 +133,31 @@ export interface HeavyRateStats {
  * Offer times (ms after the heavy phase starts) of a fixed-rate heavy principal: evenly spaced,
  * so two runs with the same rate and duration offer the identical stream.
  */
+/**
+ * Poisson arrivals at `perSecond` until `active()` turns false or the returned stop is called.
+ * A rate of zero schedules nothing: a burst adds no inbound events (they scale with members, not
+ * runs), and an infinite gap handed to a timer would fire every millisecond instead.
+ */
+export function scheduleArrivals(
+  perSecond: number,
+  random: () => number,
+  onArrival: () => void,
+  active: () => boolean,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const next = () => {
+    if (!active()) return;
+    const gap = poissonGapMs(perSecond, random);
+    if (!Number.isFinite(gap)) return;
+    timer = setTimeout(() => {
+      onArrival();
+      next();
+    }, gap);
+  };
+  next();
+  return () => clearTimeout(timer);
+}
+
 export function heavyOfferTimes(perSecond: number, durationMs: number): number[] {
   if (!(perSecond > 0)) throw new Error("The heavy rate must be positive");
   const gap = 1000 / perSecond;
@@ -342,21 +367,13 @@ export async function drive(opts: {
     }
   };
 
-  const arrivals = (perSecond: number, workload: Workload) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const next = () => {
-      if (!running || signal.aborted) return;
-      timer = setTimeout(
-        () => {
-          void issue(workload, "member", zipf(), nextReplica(), "warm");
-          next();
-        },
-        poissonGapMs(perSecond, random),
-      );
-    };
-    next();
-    return () => clearTimeout(timer);
-  };
+  const arrivals = (perSecond: number, workload: Workload) =>
+    scheduleArrivals(
+      perSecond,
+      random,
+      () => void issue(workload, "member", zipf(), nextReplica(), "warm"),
+      () => running && !signal.aborted,
+    );
 
   // An automation: back-to-back connector calls at a fixed concurrency.
   const heavyWorker = async (principal: number) => {
