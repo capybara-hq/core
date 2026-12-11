@@ -35,6 +35,7 @@ import {
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import type { LookupFn } from "../../src/net/public-address.js";
+import { pushCredentialPaths } from "../../src/push/credential-mask.js";
 import { BROKERED_PUSH_SEND, type KernelPushProvider } from "../../src/push/isolated-delivery.js";
 import { selfSigned } from "../net/self-signed.js";
 
@@ -422,6 +423,20 @@ describe("in-process brokered push", () => {
     } finally {
       await h.ctx.close();
     }
+  });
+
+  it("finds the credential paths whatever form the provides declaration takes", () => {
+    const base = {
+      permissions: { pushDelivery: [bearerEndpoint()] },
+      config: { deployment: Config },
+    };
+    for (const provides of [
+      [PUSH_PROVIDER_EXTENSION_POINT],
+      [{ value: PUSH_PROVIDER_EXTENSION_POINT, purpose: { en: "Push", zh: "推送" } }],
+    ]) {
+      expect(pushCredentialPaths({ ...base, provides } as never)).toEqual(["credential"]);
+    }
+    expect(pushCredentialPaths({ ...base, provides: [] } as never)).toEqual([]);
   });
 
   it("leaves ctx.config as it is for a revision that declares no push endpoint", async () => {

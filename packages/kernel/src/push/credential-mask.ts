@@ -1,5 +1,6 @@
 import {
   type ExtensionManifest,
+  extensionPointRefs,
   PUSH_PROVIDER_EXTENSION_POINT,
   pushCredentialFields,
 } from "@capybara-hq/plugin-sdk";
@@ -18,8 +19,13 @@ export function pushCredentialPaths(
   manifest: Pick<ExtensionManifest, "provides" | "permissions" | "config">,
 ): string[] {
   const endpoints = manifest.permissions?.pushDelivery ?? [];
-  const provides = manifest.provides as readonly unknown[];
-  if (endpoints.length === 0 || !provides.includes(PUSH_PROVIDER_EXTENSION_POINT)) return [];
+  // the declaration may name the point in object form ({ value, purpose } or { covers })
+  if (
+    endpoints.length === 0 ||
+    !extensionPointRefs(manifest.provides).includes(PUSH_PROVIDER_EXTENSION_POINT)
+  ) {
+    return [];
+  }
   const schema = manifest.config?.deployment;
   const secretInSchema = new Set(
     schema === undefined
@@ -35,6 +41,17 @@ export function pushCredentialPaths(
     }
   }
   return [...paths];
+}
+
+/**
+ * The deployment config paths an extension instance never sees: {@link pushCredentialPaths} for an
+ * in-process instance; none for an isolated one (its child only gets the public projection).
+ */
+export function hiddenConfigPaths(
+  manifest: Pick<ExtensionManifest, "provides" | "permissions" | "config">,
+  inProcess: boolean,
+): string[] {
+  return inProcess ? pushCredentialPaths(manifest) : [];
 }
 
 /** A copy of `config` without `paths` (dotted); `config` itself when there is nothing to remove. */

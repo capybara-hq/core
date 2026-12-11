@@ -116,7 +116,7 @@ import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import type { PluginReadsService } from "../plugin-reads/plugin-reads.service.js";
-import { pushCredentialPaths, withoutPaths } from "../push/credential-mask.js";
+import { hiddenConfigPaths, withoutPaths } from "../push/credential-mask.js";
 import { inProcessBrokeredPush } from "../push/in-process-brokered.js";
 import type { HookRunner } from "../runtime/hook-calls.js";
 import type { DeviceReports } from "../sandbox/device-reports.js";
@@ -750,7 +750,7 @@ export function createExtensionContext(
     deploymentConfig instanceof LiveConfig ? deploymentConfig : new LiveConfig(deploymentConfig);
   // An in-process push provider with reviewed push endpoints never reads their credentials: the
   // kernel's push broker does (decided from the manifest, so from the first read in setup)
-  const hiddenPaths = identity.inProcess === false ? [] : pushCredentialPaths(manifest);
+  const hiddenPaths = hiddenConfigPaths(manifest, identity.inProcess !== false);
   let shown: { source: unknown; view: unknown } | undefined;
   /** The deployment config as the extension sees it (a copy without hidden paths, per value). */
   const extensionConfig = (): unknown => {

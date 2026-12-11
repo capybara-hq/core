@@ -150,8 +150,13 @@ export interface ProviderHost {
     version?: string;
     configHash?: string;
   }[];
-  /** The running instance: its manifest (deployment schema) and platform config. */
-  current?(plugin: string): { manifest: ExtensionManifest; config: unknown } | undefined;
+  /**
+   * The running instance: its manifest (deployment schema), its platform config and that config
+   * as the extension sees it (what a platform call passes).
+   */
+  current?(
+    plugin: string,
+  ): { manifest: ExtensionManifest; config: unknown; extensionConfig: unknown } | undefined;
 }
 
 const CAPABILITY = "model-provider";
@@ -620,7 +625,7 @@ export class ProviderRegistry {
       if (schema && missingOverridable(schema, inst?.config).length > 0) {
         return { ok: false, reason: "org_configured" };
       }
-      return { ok: true, call: { config: inst?.config }, hash: p.configHash };
+      return { ok: true, call: { config: inst?.extensionConfig }, hash: p.configHash };
     }
     if (!on.has(p.plugin)) return { ok: false, reason: "not_enabled" };
     const eff = await this.effective.get(orgId, p.plugin);

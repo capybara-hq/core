@@ -26,6 +26,7 @@ import { fenceExtensionNet } from "../ctx/net.js";
 import type { extensionDbPool } from "../db/extension-db.js";
 import type { ServiceEventHandler } from "../device-access/service-events.js";
 import { asPlatform } from "../infra/database/org-scope.js";
+import { hiddenConfigPaths, withoutPaths } from "../push/credential-mask.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
 import type { RegisteredHook } from "./hooks.js";
 import { InflightTracker } from "./inflight.js";
@@ -197,6 +198,14 @@ export class ExtensionInstance {
    */
   get extensionConfig(): unknown {
     return this.ctx.config;
+  }
+
+  /**
+   * `config` (another deployment config of this extension, e.g. an org's merged copy) as the
+   * extension may see it: without the paths its `ctx.config` hides.
+   */
+  extensionView(config: unknown): unknown {
+    return withoutPaths(config, hiddenConfigPaths(this.manifest, !this.isolated));
   }
 
   /** 部署配置摘要（见 `deploymentConfigHash`；hot 改动后随之更新）。 */
