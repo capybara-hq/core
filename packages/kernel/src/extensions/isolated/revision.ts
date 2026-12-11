@@ -78,6 +78,7 @@ import {
   checkIdentityAuthorizeUrl,
   IdentityJwks,
   IdentityProbeLimiter,
+  IsolatedIdentityRefused,
   identityConfig,
   identityExchange,
   identitySourceCodec,
@@ -1309,6 +1310,9 @@ async function bind(
             );
           } catch (error) {
             exchange.reportRefusal("callback");
+            // the kernel's allowed-tenants check refused the account: so answered, whatever the
+            // child made of the refused exchange
+            if (exchange.accountRefused) throw new IsolatedIdentityRefused();
             throw error;
           }
         },

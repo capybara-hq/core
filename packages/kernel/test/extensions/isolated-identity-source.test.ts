@@ -19,7 +19,10 @@ import {
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   checkIdentityAuthorizeUrl,
+  IdentityExchange,
   IdentityJwks,
+  IsolatedIdentityRefused,
+  identityCallbackReply,
   identityConfig,
   identityExchange,
 } from "../../src/extensions/isolated/codecs/identity-source.js";
@@ -266,6 +269,54 @@ it.each([
     code: "refused",
   });
   expect(() => exchange.redeem({ evidence: "a".repeat(32) })).toThrow();
+});
+
+it("accepts only the evidence or the one closed refusal as a callback reply", () => {
+  const evidence = "0".repeat(32);
+  expect(identityCallbackReply({ evidence })).toEqual({ evidence });
+  expect(identityCallbackReply({ refused: "account_not_allowed" })).toEqual({
+    refused: "account_not_allowed",
+  });
+  for (const forged of [
+    { refused: "custom text" },
+    { refused: "account_not_allowed", message: "custom text" },
+    { evidence, refused: "account_not_allowed" },
+    { refused: true },
+  ]) {
+    expect(() => identityCallbackReply(forged)).toThrow();
+  }
+});
+
+it("refuses the account on a closed refusal reply even after a successful exchange", async () => {
+  const exchange = new IdentityExchange(async () => ({
+    source: "isolated:team",
+    externalId: "verified",
+    tenantId: "team",
+    emailVerified: false,
+    displayName: "verified",
+  }));
+  const { evidence } = await exchange.run(new AbortController().signal);
+  expect(evidence).toMatch(/^[0-9a-f]{32}$/);
+  // the plugin may refuse an identity the kernel verified, never turn a refusal into a sign-in
+  expect(() => exchange.redeem({ refused: "account_not_allowed" })).toThrow(
+    IsolatedIdentityRefused,
+  );
+  expect(() => exchange.redeem({ evidence })).toThrow(); // consumed: no identity afterwards
+});
+
+it("marks an account the kernel's allowed tenants refuse", async () => {
+  const exchange = new IdentityExchange(async () => {
+    throw new IsolatedIdentityRefused();
+  });
+  await expect(exchange.run(new AbortController().signal)).rejects.toMatchObject({
+    code: "refused",
+  });
+  expect(exchange.accountRefused).toBe(true);
+  const other = new IdentityExchange(async () => {
+    throw new Error("exchange failed");
+  });
+  await expect(other.run(new AbortController().signal)).rejects.toMatchObject({ code: "refused" });
+  expect(other.accountRefused).toBe(false);
 });
 
 it("refuses a fabricated identity reply even after a successful exchange", async () => {

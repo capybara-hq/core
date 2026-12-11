@@ -1035,6 +1035,17 @@ const oidcCases = [
 ];
 const unverifiedEmailCases = ["consumer", "stringEmailVerified", "missingEmailVerified"];
 const exchangeErrors = ["exchangeFailure", "exchangeRedirect", "exchangeOversize"];
+/** Refusals by policy: the kernel's allowed tenants, or the plugin's closed refusal. */
+const accountRefusals = [
+  "disallowedTenant",
+  "disallowedTenantSwallowed",
+  "childRefused",
+  "childRefusedAfterEvidence",
+];
+/** A child trying to send anything but the closed refusal: a provider error. */
+const forgedRefusals = ["childRefusedText", "childRefusedExtra"];
+/** Text a hostile or careless plugin puts in its refusal: it never reaches a response or a log. */
+const REFUSAL_TEXT = "custom refusal <b>text</b>";
 
 it.each([
   "success",
@@ -1042,6 +1053,10 @@ it.each([
   "configChanged",
   "wrongTenant",
   "disallowedTenant",
+  "disallowedTenantSwallowed",
+  "childRefused",
+  "childRefusedAfterEvidence",
+  ...forgedRefusals,
   "revokedDuringExchange",
   "revokedBeforeEvidence",
   "exchangeNetworkDenied",
@@ -1061,7 +1076,9 @@ it.each([
   const policy = identityPolicySchema.parse({
     label: { en: "Identity", zh: "身份" },
     tenant: { label: { en: "Tenant", zh: "租户" }, neverTrusted: ["consumer"] },
-    ...(scenario === "disallowedTenant" && { allowedTenantsField: "allowed" }),
+    ...((scenario === "disallowedTenant" || scenario === "disallowedTenantSwallowed") && {
+      allowedTenantsField: "allowed",
+    }),
     authorizeUrl: "https://identity.example/authorize",
     tokenUrl: "https://identity.example/token",
     body: "json",
@@ -1187,6 +1204,7 @@ it.each([
   const brokerReplies: unknown[] = [];
   const brokerErrors: unknown[] = [];
   const calls: unknown[] = [];
+  const callbackReplies: unknown[] = [];
   const child = createChildSession(root, async (method, frame, { signal }) => {
     if (!bound || frame instanceof RpcByteChunk || !transport.broker) {
       throw new Error("Unexpected broker frame");
@@ -1220,7 +1238,25 @@ it.each([
               return url.href;
             },
             async callback({exchange, config}) {
-              const { evidence } = await ctx.net.exchangeIdentity(exchange);
+              const scenario = ${JSON.stringify(scenario)};
+              const refusal = () => {
+                const error = new Error(${JSON.stringify(REFUSAL_TEXT)});
+                error.name = "IdentitySourceRefused";
+                return error;
+              };
+              if (scenario === "childRefused") throw refusal();
+              let evidence;
+              try {
+                ({ evidence } = await ctx.net.exchangeIdentity(exchange));
+              } catch (error) {
+                if (scenario === "disallowedTenantSwallowed") return { evidence: "0".repeat(32) };
+                throw error;
+              }
+              if (scenario === "childRefusedAfterEvidence") throw refusal();
+              if (scenario === "childRefusedText") return { refused: ${JSON.stringify(REFUSAL_TEXT)} };
+              if (scenario === "childRefusedExtra") {
+                return { refused: "account_not_allowed", message: ${JSON.stringify(REFUSAL_TEXT)} };
+              }
               if (config.forge) return { source: "isolated:team", tenantId: "team", externalId: "forged" };
               return { evidence };
             },
@@ -1263,6 +1299,7 @@ it.each([
           },
           call.signal,
         );
+        if (callback === "identity-source.callback") callbackReplies.push(reply);
         if (
           callback === "identity-source.authorizeUrl" &&
           Object.hasOwn(authorizeVariants, scenario)
@@ -1410,8 +1447,21 @@ it.each([
         const bindingChanged = scenario === "revisionChanged" || scenario === "configChanged";
         expect(response).toMatchObject({
           ok: false,
-          error: bindingChanged ? "sso.state_invalid" : "sso.provider_error",
+          error: bindingChanged
+            ? "sso.state_invalid"
+            : accountRefusals.includes(scenario)
+              ? "sso.account_not_allowed"
+              : "sso.provider_error",
         });
+        // a refusal's text crosses neither the RPC reply, the response nor the log
+        expect(
+          JSON.stringify({ response, brokerReplies, callbackReplies, logs: adapter.logs }),
+        ).not.toContain(REFUSAL_TEXT);
+        // the plugin's refusal crosses as the one closed reply; a forged one never leaves the child
+        if (scenario === "childRefused" || scenario === "childRefusedAfterEvidence") {
+          expect(callbackReplies).toEqual([{ refused: "account_not_allowed" }]);
+        }
+        if (forgedRefusals.includes(scenario)) expect(callbackReplies).toEqual([]);
         if (bindingChanged || scenario === "exchangeNetworkDenied") {
           expect(request).not.toHaveBeenCalled();
         }

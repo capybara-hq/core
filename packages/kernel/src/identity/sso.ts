@@ -3,7 +3,10 @@ import { type IdentitySource, isIdentitySourceRefused, type Logger } from "@capy
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { ApiError } from "../errors.js";
-import { isolatedIdentityRevision } from "../extensions/isolated/codecs/identity-source.js";
+import {
+  IsolatedIdentityRefused,
+  isolatedIdentityRevision,
+} from "../extensions/isolated/codecs/identity-source.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { type HandoffRecord, handoffDonePath } from "../handoff/handoff-paths.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -382,7 +385,15 @@ export class SsoFlow {
       }
       identity = result;
     } catch (err) {
-      if (isolatedIdentityRevision in entry.source) return fail("sso.provider_error");
+      if (isolatedIdentityRevision in entry.source) {
+        // Only the kernel's own refusal type counts: a child's error, whatever its name or text,
+        // is a provider error
+        if (err instanceof IsolatedIdentityRefused) {
+          this.log.warn("isolated identity source refused the account", { plugin });
+          return fail("sso.account_not_allowed");
+        }
+        return fail("sso.provider_error");
+      }
       // A deliberate refusal gets its own code; its message goes to the log only, never the URL
       if (isIdentitySourceRefused(err)) {
         this.log.warn("identity source refused the account", {

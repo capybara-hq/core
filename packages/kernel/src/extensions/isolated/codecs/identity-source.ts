@@ -45,7 +45,28 @@ const callback = z.strictObject({
   redirectUri: url,
   nonce: oauthId,
 });
-const proof = z.strictObject({ evidence: reference });
+/**
+ * The isolated callback's reply: the evidence of the kernel's exchange, or the one closed refusal
+ * a plugin may report (an `IdentitySourceRefused` in the child). No message text crosses.
+ */
+const proof = z.union([
+  z.strictObject({ evidence: reference }),
+  z.strictObject({ refused: z.literal("account_not_allowed") }),
+]);
+/** The closed refusal an isolated child sends for an `IdentitySourceRefused` (no message text). */
+export const IDENTITY_REFUSED_REPLY = Object.freeze({ refused: "account_not_allowed" as const });
+
+/**
+ * Host-only: an isolated sign-in refused by policy, by the kernel's allowed-tenants check or by
+ * the plugin's closed refusal ({@link IDENTITY_REFUSED_REPLY}). Built only by kernel code, never
+ * from a child's data; the SSO flow answers it with `sso.account_not_allowed`.
+ */
+export class IsolatedIdentityRefused extends Error {
+  constructor() {
+    super("The isolated identity source refused the account");
+    this.name = "IsolatedIdentityRefused";
+  }
+}
 const claims = z.record(z.string(), z.unknown());
 const idTokenResponse = z.object({ id_token: token });
 const accessTokenResponse = z.object({ access_token: token, token_type: z.string().optional() });
@@ -284,7 +305,7 @@ function deriveIdentity(
       z.array(oauthId).max(MAX_PUBLIC_LIST),
       projection[policy.allowedTenantsField],
     );
-    if (allowed.length > 0 && !allowed.includes(tenantId)) return refuse();
+    if (allowed.length > 0 && !allowed.includes(tenantId)) throw new IsolatedIdentityRefused();
   }
   // The reviewed tenant pattern labels tenant settings. Runtime identities use a bounded ID shape.
   if (!/^[a-zA-Z0-9._-]{1,160}$/.test(tenantId)) return refuse();
@@ -331,6 +352,12 @@ export class IdentityExchange {
   private claimed = false;
   private reported = false;
   private result: IdentityExchangeResult | undefined;
+  private refusedAccount = false;
+
+  /** Whether the kernel's allowed-tenants check refused the verified account. */
+  get accountRefused(): boolean {
+    return this.refusedAccount;
+  }
 
   constructor(
     private readonly perform: (signal: AbortSignal) => Promise<ExternalIdentity>,
@@ -346,7 +373,8 @@ export class IdentityExchange {
       const evidence = randomBytes(16).toString("hex") as IdentityEvidence;
       this.result = { evidence, identity };
       return this.result;
-    } catch {
+    } catch (error) {
+      if (error instanceof IsolatedIdentityRefused) this.refusedAccount = true;
       this.reportRefusal();
       return refuse();
     }
@@ -362,6 +390,8 @@ export class IdentityExchange {
     const result = this.result;
     this.result = undefined;
     const received = identityCallbackReply(value);
+    // the plugin's closed refusal: refused, whatever the exchange gave
+    if ("refused" in received) throw new IsolatedIdentityRefused();
     if (result === undefined || received.evidence !== result.evidence) return refuse();
     return result.identity;
   }
