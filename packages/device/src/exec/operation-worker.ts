@@ -191,8 +191,9 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
  * (zombies not yet reaped, or processes exiting), so `signalGroup` counts EPERM as gone when a
  * process snapshot shows no live member of the group; EPERM with a live member still fails.
  * A runtime without the network patch (`resolvedAddressStrict`, `fakeIpDoh` and `allowResolved`
- * in its schema) is refused before it starts: its proxy would skip the address rules, so the
- * self-check fails and the device reports no sandbox support.
+ * in its schema) or the write rules patch (`writeRegexRules` keeping a rule's `vnodeType`) is
+ * refused before it starts: its proxy would skip the address rules, or its profile would drop the
+ * git rules, so the self-check fails and the device reports no sandbox support.
  * The worker sets the runtime's `network.allowResolved` to the private-host predicate
  * ({@link PRIVATE_HOST_GUARD_SOURCE}) built from the init message's `privateHosts`; what it records
  * (deduplicated, at most 20 per list) comes back with the completion as `network`.
@@ -265,7 +266,7 @@ process.on('message',async message=>{try{
   if(credit && credit.seq===message.seq){const pending=credit;credit=undefined;if(message.ok)pending.resolve();else{outputFailed=true;pending.reject(Error('Managed sink failed'));child?.stdout.resume();}}
  }else if(message.type==='init'){
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
-  if(!full){let schema;({SandboxManager:manager,NetworkConfigSchema:schema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported macOS sandbox runtime');await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);}
+  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported macOS sandbox runtime');await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);}
   send({event:'ready',proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;

@@ -1,5 +1,5 @@
 diff --git a/dist/sandbox/macos-sandbox-utils.js b/dist/sandbox/macos-sandbox-utils.js
-index 0e598b6..61bca02 100644
+index 0e598b6..c6bfecb 100644
 --- a/dist/sandbox/macos-sandbox-utils.js
 +++ b/dist/sandbox/macos-sandbox-utils.js
 @@ -745,12 +745,20 @@ function generateWriteRules(config, logTag, allowGitConfig, writeRoots) {
@@ -7,10 +7,10 @@ index 0e598b6..61bca02 100644
      }
      rules.push(...renderRule('deny', ['file-write-unlink', 'file-write-create'], moveFilters, logTag));
 +    // capybara patch: ordered raw regex rules, last, so each decides over everything before it;
-+    // `directoryOnly` narrows a rule to directory vnodes
++    // `vnodeType` narrows a rule to directory or symbolic link vnodes
 +    for (const rule of config.regexRules ?? []) {
-+        const filter = rule.directoryOnly
-+            ? `(require-all (vnode-type DIRECTORY) (regex ${escapePath(rule.regex)}))`
++        const filter = rule.vnodeType
++            ? `(require-all (vnode-type ${rule.vnodeType}) (regex ${escapePath(rule.regex)}))`
 +            : `(regex ${escapePath(rule.regex)})`;
 +        rules.push(...renderRule(rule.action, rule.operations, new Set([filter]), logTag));
 +    }
@@ -385,7 +385,7 @@ index 54970f7..f691443 100644
      };
  }
 diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
-index 76b00b1..8a11bcb 100644
+index 76b00b1..2bf2440 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
 @@ -608,6 +608,28 @@ export const NetworkConfigSchema = z.object({
@@ -447,7 +447,7 @@ index 76b00b1..8a11bcb 100644
 +        action: z.enum(['allow', 'deny']),
 +        operations: z.array(z.enum(['file-write*', 'file-write-unlink', 'file-write-create'])).min(1),
 +        regex: z.string().min(2),
-+        directoryOnly: z.boolean().optional(),
++        vnodeType: z.enum(['DIRECTORY', 'SYMLINK']).optional(),
 +    }))
 +        .optional()
 +        .describe('macOS only: ordered raw SBPL regex write rules applied after all other write rules'),

@@ -119,40 +119,47 @@ describe("the private-host predicate's records", () => {
 
 describe("the git write rules", () => {
   const rules = gitWriteRules(["/Users/a/my.proj"]);
-  const matches = (regex: string, path: string) => new RegExp(regex).test(path);
-  const decide = (path: string, op: "file" | "dir-unlink" = "file") => {
+  type Op = "create" | "write" | "unlink";
+  type Kind = "file" | "dir" | "symlink";
+  /** The last matching rule decides, as in Seatbelt (default: allowed). */
+  const decide = (path: string, op: Op = "create", kind: Kind = "file") => {
     let verdict = "allow";
+    const vnode = { file: undefined, dir: "DIRECTORY", symlink: "SYMLINK" }[kind];
     for (const r of rules) {
-      if (op === "file" && r.directoryOnly) continue;
-      if (op === "dir-unlink" && !r.directoryOnly && r.action === "allow") continue;
-      if (matches(r.regex, path)) verdict = r.action;
+      if (r.vnodeType && r.vnodeType !== vnode) continue;
+      const named =
+        r.operations.includes("file-write*") ||
+        (op === "create" && r.operations.includes("file-write-create")) ||
+        (op === "unlink" && r.operations.includes("file-write-unlink"));
+      if (named && new RegExp(r.regex).test(path)) verdict = r.action;
     }
     return verdict;
   };
+  const P = "/Users/a/my.proj";
 
   it("denies the .git node and HEAD files, then allows git's own HEAD files inside the roots", () => {
     for (const p of [
-      "/Users/a/my.proj/.git",
-      "/Users/a/my.proj/sub/.GIT",
-      "/Users/a/my.proj/bare/HEAD",
-      "/Users/a/my.proj/bare/head",
-      "/Users/a/my.proj/.git/foo/HEAD",
+      `${P}/.git`,
+      `${P}/sub/.GIT`,
+      `${P}/bare/HEAD`,
+      `${P}/bare/head`,
+      `${P}/.git/foo/HEAD`,
       "/Users/b/other/.git/HEAD",
       "/Users/a/myXproj/.git/HEAD",
     ])
       expect(decide(p), p).toBe("deny");
     for (const p of [
-      "/Users/a/my.proj/.git/HEAD",
-      "/Users/a/my.proj/.git/logs/HEAD",
-      "/Users/a/my.proj/.git/refs/remotes/origin/HEAD",
-      "/Users/a/my.proj/.git/logs/refs/remotes/origin/HEAD",
-      "/Users/a/my.proj/.git/sequencer/head",
-      "/Users/a/my.proj/.git/modules/lib/a/HEAD",
-      "/Users/a/my.proj/.git/worktrees/w/HEAD",
-      "/Users/a/my.proj/nested/.git/HEAD",
-      "/Users/a/my.proj/.git/ORIG_HEAD",
-      "/Users/a/my.proj/.git/hooks-not/x",
-      "/Users/a/my.proj/HEADS",
+      `${P}/.git/HEAD`,
+      `${P}/.git/logs/HEAD`,
+      `${P}/.git/refs/remotes/origin/HEAD`,
+      `${P}/.git/logs/refs/remotes/origin/HEAD`,
+      `${P}/.git/sequencer/head`,
+      `${P}/.git/modules/lib/a/HEAD`,
+      `${P}/.git/worktrees/w/HEAD`,
+      `${P}/nested/.git/HEAD`,
+      `${P}/.git/ORIG_HEAD`,
+      `${P}/.git/hooks-not/x`,
+      `${P}/HEADS`,
     ])
       expect(decide(p), p).toBe("allow");
   });
@@ -166,9 +173,40 @@ describe("the git write rules", () => {
       "modules/m",
       "worktrees/w",
     ])
-      expect(decide(`/Users/a/my.proj/.git/${d}`, "dir-unlink"), d).toBe("deny");
+      expect(decide(`${P}/.git/${d}`, "unlink", "dir"), d).toBe("deny");
     for (const d of ["rebase-merge", "objects/ab", "refs/heads/topic"])
-      expect(decide(`/Users/a/my.proj/.git/${d}`, "dir-unlink"), d).toBe("allow");
+      expect(decide(`${P}/.git/${d}`, "unlink", "dir"), d).toBe("allow");
+  });
+
+  it("lets no directory or link become a gitdir under modules or worktrees, but git's own below one", () => {
+    for (const d of ["modules/lib", "modules/a/b", "worktrees/w", "info", "modules/lib/info"])
+      expect(decide(`${P}/.git/${d}`, "create", "dir"), d).toBe("deny");
+    expect(decide(`${P}/.git/modules/lib`, "create", "symlink")).toBe("deny");
+    expect(decide(`${P}/.git/info/x`, "create", "symlink")).toBe("deny");
+    for (const d of [
+      "modules/lib/objects/ab",
+      "modules/lib/refs/heads/topic",
+      "modules/a/b/logs/refs/heads",
+      "worktrees/w/rebase-merge",
+      "objects/ab",
+      "refs/heads/topic",
+      "worktrees",
+    ])
+      expect(decide(`${P}/.git/${d}`, "create", "dir"), d).toBe("allow");
+    // files inside an existing submodule gitdir stay git's
+    expect(decide(`${P}/.git/modules/lib/index.lock`, "create")).toBe("allow");
+  });
+
+  it("keeps a bare repository's config, hooks and attributes, and no *.git directory is made or moved", () => {
+    for (const p of ["shared.git/config", "shared.git/hooks/post-update", "x.GIT/Info/Attributes"])
+      expect(decide(`${P}/${p}`, "write"), p).toBe("deny");
+    for (const op of ["create", "unlink"] as const) {
+      expect(decide(`${P}/shared.git`, op, "dir"), op).toBe("deny");
+      expect(decide(`${P}/shared.git/hooks`, op, "dir"), op).toBe("deny");
+      expect(decide(`${P}/shared.git/info`, op, "dir"), op).toBe("deny");
+    }
+    expect(decide(`${P}/shared.git/description`, "write")).toBe("allow");
+    expect(decide(`${P}/notes.git.md`, "create")).toBe("allow");
   });
 });
 

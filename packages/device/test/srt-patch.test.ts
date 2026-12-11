@@ -143,7 +143,7 @@ describe("sandbox-runtime allowResolved patch", () => {
 // Ordered raw Seatbelt write rules (`filesystem.writeRegexRules`): what the deny globs cannot say
 // (the `.git` node, HEAD files outside git's own places, directories holding them).
 describe("sandbox-runtime write regex rules patch", () => {
-  it("renders each rule last, in order, a directory-only one with a vnode-type filter", async () => {
+  it("renders each rule last, in order, a vnode-type one with its filter", async () => {
     const { wrapCommandWithSandboxMacOS } = await import(pathToFileURL(macUtils).href);
     const out = wrapCommandWithSandboxMacOS({
       command: "true",
@@ -159,7 +159,7 @@ describe("sandbox-runtime write regex rules patch", () => {
             action: "deny",
             operations: ["file-write-unlink"],
             regex: "^/w/d$",
-            directoryOnly: true,
+            vnodeType: "DIRECTORY",
           },
         ],
       },
