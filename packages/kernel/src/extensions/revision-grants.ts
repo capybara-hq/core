@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
+import { DEVICE_HOST_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
+import { oweHostServicesStopOfExtension } from "../device-access/host-service-stop.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
@@ -147,6 +150,23 @@ export function effectiveRealms(
 export function isLive(state: RevisionGrantState): boolean {
   return state === "approved" || state === "partially_revoked";
 }
+
+/**
+ * The host services a grant lets its plugin run (`permissions.deviceaccess.host:<service>` among
+ * its serving keys), none unless it is live.
+ */
+export function grantHostServices(
+  grant: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">,
+): string[] {
+  if (!isLive(grant.state)) return [];
+  return effectiveKeys(grant)
+    .filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX))
+    .map((key) => key.slice(DEVICE_HOST_KEY_PREFIX.length));
+}
+
+/** Whether `orgId` lies in an approval scope (an org opts in or out of `all` / `optional` itself). */
+const inScope = (scope: ApprovalScope, orgId: string): boolean =>
+  scope.mode !== "named" || scope.orgs.includes(orgId);
 
 /** A whole-grant revocation stops every remaining key and requires a new review. */
 export function canRestoreRevisionKeys(
@@ -393,12 +413,26 @@ export function continuityProblem(
 const sortedUnion = (a: readonly string[], b: readonly string[]) =>
   [...new Set([...a, ...b])].sort();
 
-/** The revision grants and the approved / candidate revision of each install (PG). */
+/**
+ * The revision grants and the approved / candidate revision of each install (PG).
+ *
+ * A grant that stops covering a host service of its plugin owes that service's stop in the same
+ * transaction (device model simplification design, planning notes: agreed with the permission
+ * model line). Every state or key change of a stored generation goes through {@link update}, the
+ * one writer of `extension_revision_grants` besides the insert of a new generation (which only
+ * adds authority): it compares the host services the generation covered before and after
+ * ({@link grantHostServices}) and owes the stop of those it lost, in every org. A generation
+ * superseded by the next one (a scope replacement, a review replacing an automatic grant) is
+ * compared once the successor is written instead, with the successor's narrowed approval scope
+ * too, so a service the successor keeps is not stopped.
+ */
 @Injectable()
 export class ExtensionRevisionGrants {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    /** The host service stops a grant change owes, in its transaction. */
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -450,7 +484,7 @@ export class ExtensionRevisionGrants {
     ) {
       throw new RevisionGrantError("conflict", "The live grant changed while reviewing its scope");
     }
-    await this.update(live, input.approvedBy, { state: "retired" });
+    await this.update(live, input.approvedBy, { state: "retired" }, { superseded: true });
     let next = (await this.recordReporting(input, { superseding: true })).grant;
     const keys = new Set(next.keys);
     // Revocations always carry over: a review never restores a key a person revoked (a key is
@@ -464,19 +498,25 @@ export class ExtensionRevisionGrants {
       const remaining = next.keys.filter(
         (key) => !disabled.includes(key) && !retired.includes(key),
       );
-      next = await this.update(await this.requireLive(input.revision), input.approvedBy, {
-        state:
-          disabled.length === 0
-            ? "approved"
-            : remaining.length === 0
-              ? "revoked"
-              : "partially_revoked",
-        revoked_by_keys: disabled.length > 0 && remaining.length === 0,
-        disabled_keys: disabled,
-        retired_keys: retired,
-        retired_forcing: retiredForcing,
-      });
+      next = await this.update(
+        await this.requireLive(input.revision),
+        input.approvedBy,
+        {
+          state:
+            disabled.length === 0
+              ? "approved"
+              : remaining.length === 0
+                ? "revoked"
+                : "partially_revoked",
+          revoked_by_keys: disabled.length > 0 && remaining.length === 0,
+          disabled_keys: disabled,
+          retired_keys: retired,
+          retired_forcing: retiredForcing,
+        },
+        { superseded: true },
+      );
     }
+    await this.oweLostHostServices(previous, next, "a revision grant's scope replaced");
     // the install never points at a generation that does not serve
     if (isLive(next.state)) await this.advanceApprovedGeneration(next, previous.generation);
     return next;
@@ -517,6 +557,8 @@ export class ExtensionRevisionGrants {
     let superseding = internal.superseding === true;
     /** The revocations of a replaced automatic generation: they carry over to the review's. */
     let carried: string[] = [];
+    /** The automatic generation this review replaced (its host services compared below). */
+    let replacedAuto: RevisionGrant | undefined;
     if (live && live.authority === "auto" && SUPERSEDING_AUTO.has(input.source)) {
       // A person's or the operator's review supersedes an automatic grant (which never counts in
       // production or an official image, and elsewhere only stands in until someone reviews): the
@@ -524,9 +566,10 @@ export class ExtensionRevisionGrants {
       if (live.review_hash === input.reviewHash) {
         return { grant: await this.sameReview(live, input.reviewHash), created: false };
       }
-      await this.update(live, input.approvedBy, { state: "retired" });
+      await this.update(live, input.approvedBy, { state: "retired" }, { superseded: true });
       superseding = true;
       carried = live.disabled_keys;
+      replacedAuto = await this.withOrgs(live);
     } else if (live) {
       return { grant: await this.sameReview(live, input.reviewHash), created: false };
     }
@@ -624,17 +667,28 @@ export class ExtensionRevisionGrants {
     if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
     const keep = carried.filter((key) => (stored as GrantRow).keys.includes(key));
     if (keep.length > 0) {
-      // the replaced automatic generation's revocations stand
-      await this.update(stored, input.approvedBy, {
-        state: keep.length === (stored as GrantRow).keys.length ? "revoked" : "partially_revoked",
-        revoked_by_keys: keep.length === (stored as GrantRow).keys.length,
-        disabled_keys: keep,
-      });
+      // the replaced automatic generation's revocations stand (the new generation never served
+      // without them: compared with what it replaced below, not with its own insert)
+      await this.update(
+        stored,
+        input.approvedBy,
+        {
+          state: keep.length === (stored as GrantRow).keys.length ? "revoked" : "partially_revoked",
+          revoked_by_keys: keep.length === (stored as GrantRow).keys.length,
+          disabled_keys: keep,
+        },
+        { superseded: true },
+      );
       const carriedGrant = await this.get(revision);
       if (!carriedGrant) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+      if (replacedAuto)
+        await this.oweLostHostServices(replacedAuto, carriedGrant, "an automatic grant replaced");
       return { grant: carriedGrant, created: true };
     }
-    return { grant: await this.withOrgs(stored), created: true };
+    const grant = await this.withOrgs(stored);
+    if (replacedAuto)
+      await this.oweLostHostServices(replacedAuto, grant, "an automatic grant replaced");
+    return { grant, created: true };
   }
 
   /** The newest generation of a revision's grant in any state, or undefined. */
@@ -975,6 +1029,11 @@ export class ExtensionRevisionGrants {
     }
   }
 
+  /**
+   * The one update of a stored generation. Unless the generation is `superseded` (its caller
+   * compares it with its successor), the host services it stopped covering are owed a stop here
+   * ({@link oweLostHostServices}).
+   */
   private async update(
     row: GrantRow,
     actor: string | null,
@@ -985,6 +1044,7 @@ export class ExtensionRevisionGrants {
       retired_keys?: readonly string[];
       retired_forcing?: Record<string, string[]>;
     },
+    opts: { superseded?: boolean } = {},
   ): Promise<RevisionGrant> {
     await this.db
       .updateTable("extension_revision_grants")
@@ -1009,7 +1069,58 @@ export class ExtensionRevisionGrants {
       .where("generation", "=", row.generation)
       .executeTakeFirst()) as GrantRow | undefined;
     if (!stored) throw new RevisionGrantError("not_found", "The grant is missing");
-    return this.withOrgs(stored);
+    const after = await this.withOrgs(stored);
+    if (opts.superseded !== true) {
+      const before = {
+        state: row.state,
+        keys: row.keys,
+        disabledKeys: row.disabled_keys,
+        retiredKeys: row.retired_keys,
+        approvalScope: after.approvalScope,
+      };
+      await this.oweLostHostServices(before, after, `a revision grant ${after.state}`);
+    }
+    return after;
+  }
+
+  /**
+   * Owes the stop of the host services `before` covered and `after` does not, in every org, and,
+   * when `after` narrowed its approval scope to named orgs, of those it still covers in the orgs
+   * that left it (each org that runs one of the plugin's host services); in the caller's
+   * transaction. Called with the plugin's grant row locked, so concurrent changes of one grant
+   * owe in order.
+   */
+  private async oweLostHostServices(
+    before: Pick<
+      RevisionGrant,
+      "state" | "keys" | "disabledKeys" | "retiredKeys" | "approvalScope"
+    >,
+    after: RevisionGrant,
+    reason: string,
+  ): Promise<void> {
+    const plugin = after.revision.plugin;
+    const had = grantHostServices(before);
+    if (had.length === 0) return;
+    const kept = new Set(grantHostServices(after));
+    const lost = had.filter((service) => !kept.has(service));
+    if (lost.length > 0)
+      await oweHostServicesStopOfExtension(this.db, this.outbox, null, plugin, reason, lost);
+    if (kept.size === 0 || after.approvalScope.mode !== "named") return;
+    // org-filter: deployment-wide: the orgs where the plugin runs host services, to stop them in
+    // the orgs a grant's narrowed approval scope no longer names
+    const placed = await asPlatform("find the orgs running a plugin's host services", () =>
+      this.db
+        .selectFrom("device_host_services")
+        .select("org_id")
+        .distinct()
+        .where("extension", "=", plugin)
+        .execute(),
+    );
+    for (const { org_id } of placed)
+      if (!inScope(after.approvalScope, org_id) && inScope(before.approvalScope, org_id))
+        await oweHostServicesStopOfExtension(this.db, this.outbox, org_id, plugin, reason, [
+          ...kept,
+        ]);
   }
 
   private async requireLive(revision: RevisionIdentity): Promise<GrantRow> {

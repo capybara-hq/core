@@ -501,7 +501,12 @@ export class OrgExtensionConfigs {
       if (before)
         await cancelEnableRequestsOfProvider(t, this.hints, orgId, plugin, actorAccountId);
       // its host services on the org's machines stop (local agents spec, call 5)
-      await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
+      await oweHostServicesStop(
+        t,
+        this.outbox,
+        { orgId, extension: plugin },
+        "an extension switched off in an org",
+      );
     }
     // Switched on: it may provide the connector kind of a template whose plugin is installed in
     // the org without its connector; a worker creates the connectors it never had, once the
@@ -638,7 +643,12 @@ export class OrgExtensionConfigs {
     const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
     if (row?.enabled === false) return false;
     await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
-    await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
+    await oweHostServicesStop(
+      t,
+      this.outbox,
+      { orgId, extension: plugin },
+      "an extension switched off in an org",
+    );
     await audit(t, {
       actorAccountId,
       orgId,

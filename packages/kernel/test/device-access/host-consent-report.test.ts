@@ -1,0 +1,470 @@
+import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import {
+  DEVICE_HOST_KEY_PREFIX,
+  DeviceAccessError,
+  type DevicePersonScope,
+  deviceServiceFilesDigest,
+  type MachineConsent,
+} from "@capybara-hq/plugin-sdk";
+import {
+  FakeDialInMachine,
+  fakeHostServiceHandler,
+  fakeHostServiceRunning,
+  setFakeHostConsent,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
+import { Redis } from "ioredis";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import {
+  type DeviceAccessCaller,
+  DeviceAccessService,
+} from "../../src/device-access/device-access.service.js";
+import { HOST_CONSENT_NEVER_TEXT } from "../../src/device-access/host-services.js";
+import { issuePersonHandle } from "../../src/device-access/person-handles.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import {
+  type ApprovalScope,
+  ExtensionRevisionGrants,
+  type RevisionIdentity,
+} from "../../src/extensions/revision-grants.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
+import { legacyDbFor } from "../helpers/conversations.js";
+import { accountsFor } from "../helpers/identity.js";
+import { testMembers } from "../helpers/members.js";
+import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import {
+  createOrg,
+  createOrgWithProviders,
+  enableExtensions,
+  PW,
+  type Req,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+  waitFor,
+} from "../helpers/runs.js";
+
+/**
+ * The machine's consent as the kernel records it, and the host service stops it owes (device
+ * model simplification design §6.2, §6.9; phase 1 plan, task 12): a consent report in the hello or
+ * in a mid-connection `consent` event is stored when its revision is higher, audited, and owes the
+ * stop of every host service it withdraws; `hostServices: "never"` refuses the next start without
+ * reaching the machine. Revoking an extension's revision grant, or its
+ * `permissions.deviceaccess.host:*` key, owes the stop of the host services it covered, in the
+ * revoking transaction.
+ */
+
+const EXT = "fake-device-access";
+const FAKE_DEVICE_ACCESS = fileURLToPath(
+  new URL("../fixtures/extensions/fake-device-access/index.ts", import.meta.url),
+);
+const KEY = `${EXT}.echo-host`;
+const HOST_KEY = `${DEVICE_HOST_KEY_PREFIX}echo-host`;
+const DIGEST = deviceServiceFilesDigest(echoHostServiceSpec().files);
+const CALLER: DeviceAccessCaller = {
+  extension: EXT,
+  services: ["echo", "echo-host"],
+  hostServices: ["echo-host"],
+  loopbackPorts: false,
+};
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let redis: Redis;
+let k: TestKernel;
+let ownerId: string;
+let orgId: string;
+let wsUrl: string;
+let access: DeviceAccessService;
+let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
+const open: FakeDialInMachine[] = [];
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 3);
+  db = legacyDbFor(raw);
+  redis = new Redis(rd.url);
+  bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
+  k = await startKernel(
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        roles: ["api", "worker", "gateway"],
+        extensions: [MODEL_FAKE, FAKE_DEVICE_ACCESS],
+        devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
+      },
+    ),
+    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+  );
+  const service = k.app.get(DeviceAccessService);
+  access = new Proxy(service, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function"
+        ? (...args: unknown[]) => withOrgScope(orgId, () => value.apply(target, args))
+        : value;
+    },
+  });
+  ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
+    .id;
+  orgId = await createOrgWithProviders(k, await session(k, "owner"));
+  await enableExtensions(raw, orgId, "fake-dial-in", EXT);
+  await waitFor(async () => k.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
+  wsUrl = `ws://127.0.0.1:${k.port}/device/connect`;
+});
+
+afterEach(async () => {
+  for (const m of open.splice(0)) await m.close();
+});
+
+afterAll(async () => {
+  await k?.close();
+  redis?.disconnect();
+  await raw?.destroy();
+  await bootstrap?.cleanup();
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+const consentOf = (over: Partial<MachineConsent> = {}): MachineConsent => ({
+  revision: 1,
+  outsideSandbox: "off",
+  hostServices: "on",
+  services: [{ id: KEY, digest: DIGEST }],
+  ...over,
+});
+
+interface Member {
+  accountId: string;
+  login: string;
+  req: Req;
+}
+
+const newMember = async (): Promise<Member> => {
+  const login = `m-${randomUUID().slice(0, 8)}`;
+  const accountId = (
+    await accountsFor(db).createLocal({ login, password: PW, displayName: `Dev ${login}` })
+  ).id;
+  await testMembers(db).add(orgId, accountId, "member", ownerId);
+  return { accountId, login, req: await session(k, login) };
+};
+
+/** A connected fake machine of a new member's device, whose hello reports `consent`. */
+async function machineWith(consent: MachineConsent | undefined) {
+  const me = await newMember();
+  const device = await withOrgScope(orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await k.app
+        .get(DevicesService)
+        .createDialIn(orgId, me.accountId, "fake-dial-in", `Box ${randomUUID().slice(0, 6)}`);
+      const issued = await k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId: me.accountId,
+        name: "box",
+        os: "darwin",
+        arch: "arm64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, credential: issued.credential };
+    }),
+  );
+  const requests: string[] = [];
+  const machine = await FakeDialInMachine.connect({
+    url: wsUrl,
+    credential: device.credential,
+    hello: { revision: "r1", outsideSandbox: true, ...(consent !== undefined && { consent }) },
+  });
+  open.push(machine);
+  const handler = fakeHostServiceHandler(device.deviceId, EXT);
+  machine.onRequest((body) => {
+    const op = (body as { op?: unknown }).op;
+    if (typeof op === "string") requests.push(op);
+    return handler(body);
+  });
+  await waitFor(
+    async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
+    10_000,
+    "lease held",
+  );
+  const at: DevicePersonScope = {
+    person: issuePersonHandle(orgId, me.accountId),
+    deviceId: device.deviceId,
+  };
+  return { me, deviceId: device.deviceId, machine, requests, at };
+}
+
+/** Starts the host service on the machine (its consent set on the fake machine). */
+async function started(consent: MachineConsent | undefined = consentOf()) {
+  const m = await machineWith(consent);
+  setFakeHostConsent(m.deviceId, KEY, true);
+  expect(await access.ensureHostService(CALLER, m.at, echoHostServiceSpec())).toMatchObject({
+    state: "running",
+  });
+  expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+  return m;
+}
+
+const placements = (deviceId: string) =>
+  db
+    .selectFrom("device_host_services")
+    .select(["extension", "service", "stop_owed_at"])
+    .where("device_id", "=", deviceId)
+    .execute();
+
+const stored = (deviceId: string) =>
+  db
+    .selectFrom("device_machines")
+    .select(["consent", "consent_revision"])
+    .where("device_id", "=", deviceId)
+    .where("revoked_at", "is", null)
+    .executeTakeFirstOrThrow();
+
+const consentAudits = (deviceId: string) =>
+  db
+    .selectFrom("audit_events")
+    .select(["actor_account_id", "detail"])
+    .where("action", "=", "device.consent_reported")
+    .where("target", "=", deviceId)
+    .orderBy("at")
+    .execute();
+
+/** Waits until the machine stopped the host service and its placement row is gone. */
+async function stoppedOn(deviceId: string): Promise<void> {
+  await waitFor(async () => !fakeHostServiceRunning(deviceId, KEY), 30_000, "host service stopped");
+  await waitFor(async () => (await placements(deviceId)).length === 0, 10_000, "placement removed");
+}
+
+/** Sends a consent event and waits until the kernel stored its revision. */
+async function report(m: { machine: FakeDialInMachine; deviceId: string }, c: MachineConsent) {
+  await m.machine.send({ type: "consent", consent: c });
+  await waitFor(
+    async () => (await stored(m.deviceId)).consent_revision === c.revision,
+    10_000,
+    "consent recorded",
+  );
+}
+
+const refusal = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(DeviceAccessError);
+    return { code: (e as DeviceAccessError).code, message: (e as DeviceAccessError).message };
+  }
+  throw new Error("expected a DeviceAccessError");
+};
+
+describe("machine consent reports", () => {
+  it("records the hello's consent and audits it", async () => {
+    const { me, deviceId } = await machineWith(consentOf({ revision: 3 }));
+    await waitFor(async () => (await stored(deviceId)).consent_revision === 3, 10_000, "stored");
+    expect((await stored(deviceId)).consent).toEqual(consentOf({ revision: 3 }));
+    const audits = await consentAudits(deviceId);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      actor_account_id: me.accountId,
+      detail: { deviceId, revision: 3, hostServices: "on", services: [KEY] },
+    });
+  });
+
+  it("consent report withdrawing a service owes its stop", async () => {
+    const m = await started();
+    await report(m, consentOf({ revision: 2, services: [] }));
+    await stoppedOn(m.deviceId);
+    expect(m.requests).toContain("service.stop");
+    expect(await consentAudits(m.deviceId)).toHaveLength(2);
+  });
+
+  it("a consent event setting hostServices to never stops the running service and refuses the next start", async () => {
+    const m = await started();
+    await report(m, consentOf({ revision: 2, hostServices: "never" }));
+    // (2) the running host service is owed a stop, delivered to the machine
+    await stoppedOn(m.deviceId);
+    // (1) the next start is refused by the kernel, without asking the machine anything
+    const before = m.requests.length;
+    expect(await refusal(access.ensureHostService(CALLER, m.at, echoHostServiceSpec()))).toEqual({
+      code: "host_consent_missing",
+      message: HOST_CONSENT_NEVER_TEXT,
+    });
+    expect(m.requests.slice(before)).toEqual([]);
+    expect(await placements(m.deviceId)).toEqual([]);
+    // a stop still reaches the machine (no gate on stops)
+    await access.stopHostService(CALLER, m.at, "echo-host");
+  });
+
+  it("ignores a stale or replayed revision", async () => {
+    const m = await started(consentOf({ revision: 5 }));
+    // an older report (a late frame of an earlier state) changes nothing
+    await m.machine.send({
+      type: "consent",
+      consent: consentOf({ revision: 4, hostServices: "never" }),
+    });
+    // the same revision again (a reconnect's hello) is no change either; a newer one marks the
+    // point the kernel reached
+    await m.machine.send({ type: "consent", consent: consentOf({ revision: 5, services: [] }) });
+    await report(m, consentOf({ revision: 6 }));
+    expect((await stored(m.deviceId)).consent).toEqual(consentOf({ revision: 6 }));
+    expect(
+      (await consentAudits(m.deviceId)).map((a) => (a.detail as { revision: number }).revision),
+    ).toEqual([5, 6]);
+    expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({ service: "echo-host", stop_owed_at: null }),
+    ]);
+  });
+
+  it("closes the connection on an invalid consent event, recording nothing", async () => {
+    const m = await machineWith(consentOf());
+    await waitFor(async () => (await stored(m.deviceId)).consent_revision === 1, 10_000, "stored");
+    await m.machine.send({ type: "consent", consent: { revision: 2, hostServices: "maybe" } });
+    expect((await m.machine.closed).code).toBe(4400);
+    expect((await stored(m.deviceId)).consent_revision).toBe(1);
+  });
+});
+
+describe("host service stops on grant revocation", () => {
+  const purposes = [
+    { key: "permissions.kv", zh: "缓存", en: "Caches" },
+    { key: HOST_KEY, zh: "在电脑上运行回显服务", en: "Runs the echo service on the computer" },
+  ];
+
+  /** A live grant of a revision of the fixture extension that covers its host service. */
+  async function granted(): Promise<RevisionIdentity> {
+    const revision = {
+      plugin: EXT,
+      version: `9.${Math.floor(Math.random() * 1e6)}.0`,
+      sha512: createHash("sha512").update(randomUUID()).digest("hex"),
+    };
+    await asPlatform("grant a test revision", () =>
+      k.app.get(ExtensionRevisionGrants).record({
+        revision,
+        purposes,
+        realms: {},
+        reviewHash: `review-${revision.version}`,
+        approvalScope: { mode: "all" },
+        source: "review",
+        publisher: { evidence: "none" },
+        approvedBy: ownerId,
+      }),
+    );
+    return revision;
+  }
+
+  it("revokeKeys of host key owes stops", async () => {
+    const m = await started();
+    const revision = await granted();
+    // another key alone owes nothing
+    await asPlatform("revoke a key", () =>
+      k.app.get(ExtensionRevocations).revokeKeys(revision, ["permissions.kv"], { accountId: null }),
+    );
+    expect(await placements(m.deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+    // the host key: owed in the revoking transaction (rolled back, nothing is owed)
+    const rolledBack = new Error("roll back");
+    await expect(
+      asPlatform("revoke the host key, then roll back", () =>
+        k.app.get(TransactionHost).run(async () => {
+          await k.app
+            .get(ExtensionRevocations)
+            .revokeKeys(revision, [HOST_KEY], { accountId: null });
+          const owed = await withOrgScope(orgId, () =>
+            k.app
+              .get(KernelDb)
+              .db.selectFrom("device_host_services")
+              .select("stop_owed_at")
+              .where("device_id", "=", m.deviceId)
+              .executeTakeFirstOrThrow(),
+          );
+          expect(owed.stop_owed_at).not.toBeNull();
+          throw rolledBack;
+        }),
+      ),
+    ).rejects.toBe(rolledBack);
+    expect(await placements(m.deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+    // committed: delivered to the machine
+    await asPlatform("revoke the host key", () =>
+      k.app.get(ExtensionRevocations).revokeKeys(revision, [HOST_KEY], { accountId: null }),
+    );
+    await stoppedOn(m.deviceId);
+  });
+
+  it("whole revoke owes stops", async () => {
+    const m = await started();
+    const revision = await granted();
+    await asPlatform("revoke the grant", () =>
+      k.app.get(ExtensionRevocations).revoke(revision, { accountId: null }),
+    );
+    await stoppedOn(m.deviceId);
+  });
+
+  it("org-level revoke owes stops (the super admin permissions route)", async () => {
+    const m = await started();
+    const revision = await granted();
+    const login = `sa-${randomUUID().slice(0, 8)}`;
+    await accountsFor(db).createLocal({
+      login,
+      password: PW,
+      displayName: "Platform admin",
+      superAdmin: true,
+    });
+    const res = await (await session(k, login))({
+      method: "POST",
+      url: `/api/v1/admin/extension-permissions/${EXT}/revoke`,
+      payload: { revision: { version: revision.version, sha512: revision.sha512 } },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ grant: { state: "revoked" } });
+    await stoppedOn(m.deviceId);
+  });
+
+  it("a scope replacement owes stops only in the orgs it leaves out", async () => {
+    const m = await started();
+    const revision = await granted();
+    const otherOrg = await createOrg(
+      await session(k, "owner"),
+      `Other ${randomUUID().slice(0, 6)}`,
+    );
+    const grants = k.app.get(ExtensionRevisionGrants);
+    const replace = (approvalScope: ApprovalScope, reviewHash: string) =>
+      asPlatform("replace the approval scope", () =>
+        k.app.get(TransactionHost).run(async () => {
+          const live = await grants.live(revision);
+          if (live === undefined) throw new Error("no live grant");
+          return grants.replaceApprovalScope(
+            {
+              revision,
+              purposes,
+              realms: {},
+              reviewHash,
+              approvalScope,
+              source: "review",
+              publisher: { evidence: "none" },
+              approvedBy: ownerId,
+            },
+            live,
+          );
+        }),
+      );
+    // the next generation keeps the host key and the org: the running service is not stopped
+    await replace({ mode: "optional" }, `${revision.version}-optional`);
+    expect(await placements(m.deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+    // narrowed to another org: this org's host service stops
+    await replace({ mode: "named", orgs: [otherOrg] }, `${revision.version}-named`);
+    await stoppedOn(m.deviceId);
+  });
+});

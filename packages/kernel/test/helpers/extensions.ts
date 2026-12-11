@@ -31,6 +31,7 @@ import type { KernelLogger } from "../../src/log.js";
 import { OrgNetworkAllowances } from "../../src/orgs/network-allowances.service.js";
 import type { StorageService } from "../../src/storage/storage.service.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { NO_OUTBOX } from "./database.js";
 import { handlesFor, orgLockFor } from "./identity.js";
 
 /** The hand-wired host's options, mapped onto the config the provider reads. */
@@ -131,7 +132,7 @@ export function testHost(
         };
   };
   const effectiveConfig = opts.effectiveConfig ?? following;
-  const grants = new ExtensionRevisionGrants(h.db, h.txHost);
+  const grants = new ExtensionRevisionGrants(h.db, h.txHost, NO_OUTBOX);
   return new ExtensionHost(
     registry,
     installs,

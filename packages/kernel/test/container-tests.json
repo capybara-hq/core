@@ -25,6 +25,7 @@
   "conversations/titles.dual.test.ts",
   "ctx/durable-relay.dual.test.ts",
   "device-access/conversation-notices.test.ts",
+  "device-access/host-stop-on-revocation.container.test.ts",
   "device-access/loopback-grants.dual.test.ts",
   "device-access/viewer.dual.test.ts",
   "dial-in/gateway.dual.test.ts",

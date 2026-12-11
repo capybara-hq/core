@@ -1313,9 +1313,6 @@ export class OrgSettingsService {
         },
         resetConsent,
       );
-      // running outside the sandbox switched off closes the host gate on the org's devices
-      if (effOutside(before) === "allowed" && effOutside(reread) === "off")
-        await this.ceilings.oweHostServiceStopsLocked({ orgId }, "org");
     }
     return after;
   }

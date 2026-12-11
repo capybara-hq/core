@@ -1,6 +1,7 @@
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   DeviceAccessError,
+  type DeviceConsentRefusalReason,
   DeviceOfflineError,
   type DeviceProvider,
   type DeviceReport,
@@ -78,7 +79,8 @@ import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
  * filesDigest, host?, ifRunning? }`), `service.stop`, `service.status` and `service.request`
  * (`{ name, body (base64), timeoutMs }`); the machine answers `{ ok: true, result }` or
  * `{ ok: false, error: { kind, message } }`. A `consent_needed` answer (a host service the owner
- * has not allowed on the machine) is thrown as `DeviceAccessError("host_consent_missing")`, any
+ * has not allowed on the machine) is thrown as `DeviceAccessError("host_consent_missing")` with
+ * the machine's `reason` and `prompt` as its details, any
  * other refusal as an ordinary error with its message. `FakeDialInMachine` answers them with
  * `fakeHostServiceHandler` from `@capybara-hq/testing`.
  *
@@ -91,6 +93,11 @@ const HELLO_TTL_SECONDS = 3600;
 /** The time a machine has to answer a relayed operation beyond the operation's own limit. */
 const SLACK_MS = 5000;
 const DEFAULT_TIMEOUT_MS = 30000;
+/**
+ * A host start's limit: the machine may wait up to 90 s for its owner's answer in a dialog, then
+ * starts the service.
+ */
+const HOST_START_TIMEOUT_MS = 100_000;
 
 interface StoredHello {
   revision: string;
@@ -214,8 +221,15 @@ export default defineExtension(
         if (answer.ok === true) return answer.result;
         const error = isRecord(answer.error) ? answer.error : {};
         const message = typeof error.message === "string" ? error.message : "refused";
+        // the machine's reason and prompt passed through unread, as device-local does: the kernel
+        // validates them and writes its own text
         if (error.kind === "consent_needed")
-          throw new DeviceAccessError("host_consent_missing", message);
+          throw new DeviceAccessError("host_consent_missing", message, {
+            details: {
+              reason: error.reason as DeviceConsentRefusalReason,
+              ...(typeof error.prompt === "string" && { prompt: error.prompt }),
+            },
+          });
         throw new Error(message);
       };
       const b64 = (b: Uint8Array): string => Buffer.from(b).toString("base64");
@@ -515,6 +529,7 @@ export default defineExtension(
               ...(spec.host === true && { host: true }),
             },
             signal,
+            spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
           )) as DeviceServiceStatus;
         },
         async stopService(h, name, signal) {

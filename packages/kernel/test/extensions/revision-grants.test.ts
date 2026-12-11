@@ -22,7 +22,7 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
-import { databaseHandles } from "../helpers/database.js";
+import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 
 /**
  * The revision grant store (plan task 1.2a): grants bound to an exact package revision and its
@@ -110,7 +110,7 @@ beforeAll(async () => {
   await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   raw = createDb(pgc.url, 4);
   const handles = databaseHandles(raw, createLogger("error"));
-  grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
+  grants = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
   txHost = handles.txHost;
   await sql`INSERT INTO capybara.accounts (id, display_name)
     VALUES ('admin', 'Admin'), ('leaver', 'Leaver')`.execute(raw);
@@ -849,7 +849,7 @@ describe("databases", () => {
       await sql`INSERT INTO capybara.extension_permission_snapshots (plugin, version, permissions, source)
         VALUES ('cutover', '0.9.0', '{}', 'bootstrap')`.execute(db);
       const handles = databaseHandles(db, createLogger("error"));
-      const store = new ExtensionRevisionGrants(handles.db, handles.txHost);
+      const store = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
       const rev = revision("cutover", "1.0.0");
       const recorded = await store.record(grant(rev, { approvedBy: null }));
       await store.promote(rev);
@@ -921,7 +921,7 @@ describe("databases", () => {
         VALUES ('legacy', '1.0.0', '{}', 'bootstrap')`.execute(db);
       await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
       const handles = databaseHandles(db, createLogger("error"));
-      const store = new ExtensionRevisionGrants(handles.db, handles.txHost);
+      const store = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
       expect(await store.installRevisions("legacy")).toEqual({
         approved: undefined,
         candidate: undefined,

@@ -10,8 +10,11 @@ import {
   DialInStreamElsewhereError,
   decodeDialInStreamData,
   type ExtensionContext,
+  type MachineConsent,
   parseDialInMachineFrame,
+  parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
@@ -36,6 +39,7 @@ import {
   deviceTakeoverTopic,
   deviceTransportKey,
 } from "./keys.js";
+import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
 import { LIST_TTL_MARGIN_MS } from "./relay.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
@@ -188,6 +192,25 @@ const closeReason = (text: string): string => {
 /** A host service event body (`{ op: "service.event", … }`), which the device sends again. */
 const isServiceEvent = (body: unknown): boolean =>
   typeof body === "object" && body !== null && (body as { op?: unknown }).op === "service.event";
+
+/** A machine's consent report (`{ type: "consent", consent }`, device protocol's event body). */
+const isConsentEvent = (body: unknown): boolean =>
+  typeof body === "object" && body !== null && (body as { type?: unknown }).type === "consent";
+
+/**
+ * The machine's consent in a hello body: required by the device protocol
+ * (`DEVICE_DIAL_IN_PROTOCOL`), read when present for another dial-in protocol (every dial-in device
+ * has an owner); parsed strictly, a `TypeError` naming the field otherwise.
+ */
+function helloConsent(protocol: string, body: unknown): MachineConsent | undefined {
+  const value =
+    typeof body === "object" && body !== null ? (body as { consent?: unknown }).consent : undefined;
+  if (value === undefined) {
+    if (protocol === DEVICE_DIAL_IN_PROTOCOL) throw new TypeError("consent is required");
+    return undefined;
+  }
+  return parseMachineConsent(value);
+}
 
 /** Why a provider's `onClose` is called. */
 type CloseReason = "offline" | "replaced" | "revoked" | "deleted";
@@ -433,12 +456,23 @@ class DeviceConnection {
         this.close(DEVICE_CLOSE.protocol, "Check frame limits: hello cannot fit");
         return;
       }
+      let consent: MachineConsent | undefined;
+      try {
+        consent = helloConsent(this.protocol, frame.body);
+      } catch (e) {
+        this.gw.log.warn("device sent an invalid consent in its hello", {
+          deviceId: this.deviceId,
+          error: errMsg(e),
+        });
+        this.close(DEVICE_CLOSE.protocol, "invalid consent");
+        return;
+      }
       clearTimeout(this.helloTimer);
       this.programRunId = frame.programRunId;
       this.state = "claiming";
       // set before the first await: an event that follows is handled after the hello
       const hello = frame;
-      this.handled = this.welcome(hello);
+      this.handled = this.welcome(hello, consent);
       await this.handled;
       return;
     }
@@ -464,11 +498,26 @@ class DeviceConnection {
         this.close(DEVICE_CLOSE.protocol, "too many events in flight; slow down and reconnect");
         return;
       }
+      // the machine's consent report, parsed here: an invalid one ends the connection like a bad
+      // hello, before anything of it is recorded or reaches the provider
+      let consent: MachineConsent | undefined;
+      if (isConsentEvent(frame.body)) {
+        try {
+          consent = parseDeviceFrame(frame.body, "event").consent;
+        } catch (e) {
+          this.gw.log.warn("device sent an invalid consent event", {
+            deviceId: this.deviceId,
+            error: errMsg(e),
+          });
+          this.close(DEVICE_CLOSE.protocol, "invalid consent");
+          return;
+        }
+      }
       this.eventsInFlight++;
       // after the hello and the earlier events, in the order they came
       const body = frame.body;
       this.handled = this.handled
-        .then(() => this.dispatchEvent(body))
+        .then(() => this.dispatchEvent(body, consent))
         .finally(() => {
           this.eventsInFlight--;
         });
@@ -490,19 +539,28 @@ class DeviceConnection {
   }
 
   /**
-   * The accepted hello: claims the lease, records the program facts, then asks the provider
-   * (`onHello`, within {@link HELLO_TIMEOUT_MS}); only an accepted hello gets `ready`. A refusal, a
-   * failure or the timeout releases the lease and closes 4400 with the provider's code.
+   * The accepted hello: claims the lease, records the program facts and the machine's consent,
+   * then asks the provider (`onHello`, within {@link HELLO_TIMEOUT_MS}); only an accepted hello
+   * gets `ready`. A refusal, a failure or the timeout releases the lease and closes 4400 with the
+   * provider's code. A consent the kernel could not record closes the connection (1011): the
+   * machine connects again and reports it again, so no admission reads a consent it replaced.
    */
-  private async welcome(hello: Extract<DialInMachineFrame, { type: "hello" }>): Promise<void> {
+  private async welcome(
+    hello: Extract<DialInMachineFrame, { type: "hello" }>,
+    consent: MachineConsent | undefined,
+  ): Promise<void> {
     if (!(await this.claim())) return;
     try {
-      await this.gw.machines.recordConnect(this.identity.machineId, hello.program);
+      await this.gw.machines.recordConnect(this.identity.machineId, hello.program, consent);
     } catch (e) {
       this.gw.log.warn("could not record a device connection", {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
+      if (consent !== undefined) {
+        await this.close(DEVICE_CLOSE.internal, "internal error");
+        return;
+      }
     }
     if (this.state !== "holding") return;
     let serving: DialInServing | DialInUnavailable;
@@ -580,8 +638,24 @@ class DeviceConnection {
     }
   }
 
-  /** Hands one event body to the provider that accepted the hello (dropped otherwise). */
-  private async dispatchEvent(body: unknown): Promise<void> {
+  /**
+   * Hands one event body to the provider that accepted the hello (dropped otherwise). A consent
+   * report is recorded first ({@link MachineConsents.record}), then forwarded; one the kernel
+   * could not record closes the connection (1011) and is not forwarded.
+   */
+  private async dispatchEvent(body: unknown, consent: MachineConsent | undefined): Promise<void> {
+    if (consent !== undefined && this.state !== "closed") {
+      try {
+        await this.gw.consents.record(this.identity.machineId, consent);
+      } catch (e) {
+        this.gw.log.warn("could not record a device's consent report", {
+          deviceId: this.deviceId,
+          error: errMsg(e),
+        });
+        await this.close(DEVICE_CLOSE.internal, "internal error");
+        return;
+      }
+    }
     if (this.state === "closed" || this.accepted === undefined) return;
     try {
       // read again: a provider switched off (or replaced) since the hello gets no more frames
@@ -1001,7 +1075,9 @@ export type DialInAdmission =
  * request taken for its device (`capk:device-taken:<id>`, TTL the reconnect grace plus the
  * request's deadline plus a margin). A `res` is accepted only for a request taken for the socket's
  * device: it is stored under `capk:device-res:<id>` for the rest of that TTL and published on
- * `device.res.<id>`. An `event` goes to the provider's `onFrame`; the close to its `onClose`.
+ * `device.res.<id>`. An `event` goes to the provider's `onFrame` (a machine's consent report,
+ * in the hello and in a `consent` event, is recorded first, `MachineConsents`); the close to its
+ * `onClose`.
  * `device.revoked.<deviceId>` closes the connection of that machine only (ruling R16). Device
  * streams ({@link DialInStreams}) run straight over the socket, so only the holder opens them; it
  * writes its internal address under `capk:device-holder-addr:<deviceId>` next to the lease for
@@ -1033,6 +1109,8 @@ export class DialInGateway {
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KERNEL_LOGGER) readonly log: Pick<KernelLogger, "info" | "warn">,
     @Inject(DialInAccess) access: Pick<DialInAccess, "serveStreams">,
+    /** The consent reports of connected machines (mid-connection `consent` events). */
+    @Inject(MachineConsents) readonly consents: Pick<MachineConsents, "record">,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);
