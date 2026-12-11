@@ -82,6 +82,70 @@ await stack.stop();
   `not_loaded`. Both read the serving instance, the runtime fact for config archives and installs
   alike.
 
+## Two replicas
+
+```ts
+import { expectStopsServing, startIsolatedDualReplica } from "@capybara-hq/testing/isolation";
+
+const harness = await startIsolatedDualReplica({ stack, extensions: [file] });
+const [a, b] = harness.replicas;
+await b.dropHints(); // only the grant epoch can reach replica b now
+await a.revokeGrant("my-plugin"); // the admin route, as the harness's super admin
+await expectStopsServing(b, "my-plugin", { withinMs: 15_000 });
+await harness.stop();
+```
+
+- `startIsolatedDualReplica({ ...startIsolatedTestKernel's options, roles? })` starts two kernel
+  replicas, each in its own child process, on one database, Redis and isolation stack, with the
+  same guarantees as `startIsolatedTestKernel`: no fixture trust, no auto-approval (the isolated
+  grants are recorded once, before the start), no insecure loopback, and `expectIsolated` for every
+  archive, asserted inside each child before it reports ready. A start that fails on either
+  replica stops both and throws.
+- **How the seams reach a child.** `KERNEL_ISOLATION_TEST_SEAMS` is a symbol-keyed option of
+  `startKernelApp`: it cannot cross a process boundary as an object. The harness sends the
+  `admission` / `net` input as JSON inside the replica runner's `start` IPC message (the same
+  channel that already carries the config and its secrets), and the runner, a module of this
+  package, rebuilds the option with `isolationTestSeams` (validated against the archives' plugin
+  names) and passes it to `startKernelApp`. The kernel reads no config field, environment variable
+  or argv for it: a production kernel cannot be given the seams, only code that creates a kernel in
+  process can.
+- Each replica handle: `request(path, init)` (HTTP to it), `executionTier(plugin)`,
+  `expectIsolated(plugin)`, `fenceGrant(orgId)` (refresh its isolated grant state for an org now,
+  what a revocation hint triggers), `dropHints()` (drop its revocation hints and periodic
+  revalidation so only the grant epoch acts, as isolation-load's revocation check does),
+  `revokeGrant(plugin, { keys?, reason? })` (`POST /api/v1/admin/extension-permissions/:name/revoke`
+  on that replica as the harness's super admin, `admin.login`) and `kill()`. The tier and fence
+  operations run in the child over its IPC channel.
+- `expectStopsServing(replica, plugin, { withinMs })` polls the replica until it serves no instance
+  of `plugin` and resolves with the time it took, or rejects naming the tier it still has.
+
+## Push and the net seam
+
+`net.hosts` takes two kinds of entries: `hostname -> [ips]` (every port of that hostname) and
+`hostname:port -> { address, port }` (that origin only), so a reviewed origin on 443 can reach a fake
+on a random port; the URL, the Host header and TLS SNI keep the reviewed hostname, and another port
+of the same hostname is not redirected.
+
+`isolation-push` (in `fixtures/extensions`) is a brokered push provider with one reviewed bearer
+endpoint, `https://push.isolation.test` on port 443. Admitted with
+`admission: { "isolation-push": { pushProviderFixture: true } }` and
+`net: { hosts: { "push.isolation.test:443": { address: "127.0.0.1", port } }, ca }`, its deliveries
+reach an HTTPS fake on that random port, with the device token and the bearer credential placed by
+the kernel's push broker. For a message whose title or body contains `undeclared`, its template
+names `https://undeclared.isolation.test`, which no endpoint declares: the broker refuses that
+delivery even when the seam maps the origin to the fake (an attempt that fails as a thrown provider
+error, never reaching the fake).
+
+`revokeGrant` of `startIsolatedDualReplica` signs in as a super admin the harness creates on its
+first call, with a random password the harness never returns, exports or logs (the replicas bind
+127.0.0.1 unless a config widens `http.host`).
+
+`isolation-trigger-source`'s UI action (`POST /api/v1/orgs/:orgId/ui/actions/isolation-trigger-source/notify`,
+`{ actionId: "ping", payload: { nonce, title } }`) posts an inbox item to the caller, a real event
+that pushes. Core's `isolation-replicas.container.test.ts` drives the whole path through the public
+API: sign-in, an org, the device registration, the UI action, then the kernel's own fanout and
+delivery jobs.
+
 ## Host setup (a CI job)
 
 Linux with cgroup v2 (GitHub's `ubuntu-24.04`), Docker for the test containers, and a second,
@@ -151,7 +215,8 @@ share a state directory.
   needs Docker Engine 25 or later on the default daemon; an older Engine refuses it and the stack
   fails to start (fail closed), never falling back to a wider network.
 
-- One in-process kernel per call; dual replicas and fence or revocation hooks are not here yet.
+- `startIsolatedTestKernel` runs one kernel in process; `startIsolatedDualReplica` runs two in
+  child processes, whose kernels a test reaches only over HTTP and the handle's operations.
 - The runtime image is the core release's (the `apps/capybara` version at this package's release):
   the guard and the sandbox entry come from it, the kernel from `@capybara-hq/kernel`, which this
   package depends on at the exact version of its release.

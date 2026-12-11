@@ -527,6 +527,8 @@ describe("isolation-load workflow triggers", () => {
       /^ {2}pull_request:\n(?: {4}.*\n)* {4}paths:\n((?: {6}- .*\n)+)/m,
     )?.[1];
     expect(paths).toContain("packages/kernel/src/extensions/isolated/**");
+    expect(paths).toContain("packages/kernel/src/net/safe-fetch.ts");
+    expect(paths).toContain("packages/kernel/src/net/pinned-client-pool.ts");
     expect(paths).toContain("packages/testing/test/extension-engine-proxy.container.test.ts");
   });
 });

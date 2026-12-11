@@ -106,7 +106,7 @@ import {
 import type { KernelLogger } from "../log.js";
 import { ModelEmbeddings } from "../models/embeddings.js";
 import { ModelImages } from "../models/images.js";
-import { normalizeHost } from "../net/public-address.js";
+import { testResolutionOf } from "../net/safe-fetch.js";
 import { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import { packagePath } from "../packages/tgz.js";
 import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
@@ -1352,12 +1352,7 @@ export class ExtensionHost {
         ? netSeams
         : {
             ...netSeams,
-            testResolution: {
-              hosts: new Map(
-                Object.entries(testNet.hosts).map(([host, ips]) => [normalizeHost(host), ips]),
-              ),
-              ...(testNet.ca !== undefined && { ca: testNet.ca }),
-            },
+            testResolution: testResolutionOf(testNet.hosts, testNet.ca),
           };
     this.deps = {
       db: kdb.pool,

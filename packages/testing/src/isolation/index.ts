@@ -11,16 +11,31 @@ export {
   type ExecutionTier,
   executionTierOf,
   expectIsolated,
+  type IsolatedKernelConfigOptions,
   type IsolatedTestKernel,
   type IsolatedTestKernelInput,
+  type IsolationNetTarget,
   type IsolationSeamsInput,
   type IsolationTestAdmission,
   isolatedKernelConfig,
+  isolatedKernelConfigInput,
   isolationTestSeams,
   startIsolatedTestKernel,
   type UngrantedRevision,
   ungrantedRealms,
 } from "./kernel.js";
+export {
+  type IsolatedReplicaStart,
+  isolatedReplicaConfig,
+  type ReplicaOp,
+} from "./replica-ops.js";
+export {
+  expectStopsServing,
+  type IsolatedDualReplica,
+  type IsolatedDualReplicaInput,
+  type IsolatedReplica,
+  startIsolatedDualReplica,
+} from "./replicas.js";
 export { ISOLATION_RUNTIME_IMAGE } from "./runtime-image.js";
 export {
   assertInternalOnly,

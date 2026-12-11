@@ -85,8 +85,14 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
 
 - **Triggers:** nightly at 19:25 UTC on the default branch (`main`), pushes to `main`,
   `workflow_dispatch`, and PRs (not drafts) that touch
-  `packages/kernel/src/extensions/isolated/**`, `packages/testing/src/isolation-load/**`,
-  `packages/testing/fixtures/extensions/isolation-load-*/**`, `packages/testing/test/isolation-load*.ts`,
+  `packages/kernel/src/extensions/isolated/**`, the kernel files the isolation test seam's network
+  resolution and push delivery go through (`net/safe-fetch.ts`, `net/pinned-client-pool.ts`,
+  `net/public-address.ts`, `lifecycle/tokens.ts`, `push/**`), `packages/testing/src/isolation-load/**`,
+  `packages/testing/src/isolation/**`, `packages/testing/isolation/**`,
+  `packages/testing/src/kernel-helpers.ts`, `packages/testing/src/replica-runner.ts`,
+  `packages/testing/src/dual-replica.ts`, the fixtures `isolation-trigger-source`, `isolation-push`
+  and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
+  `packages/testing/test/isolation-replicas.container.test.ts`, `packages/testing/test/isolation-load*.ts`,
   `packages/testing/test/isolation-sandbox-entry.container.test.ts`,
   `packages/testing/test/extension-engine-proxy.container.test.ts`, `docker/extension-engine-proxy/**`,
   `docker/compose.extension-isolation.yaml`, `docker/extension-sandbox-entry.mjs`,

@@ -22,6 +22,7 @@ let work: string;
 let owned: TestContainer[] = [];
 let fullAccess: PromiseSettledResult<unknown>;
 let probeFails: PromiseSettledResult<unknown>;
+let pushAdmitted: PromiseSettledResult<unknown>;
 
 beforeAll(async () => {
   work = await realpath(await mkdtemp(join(tmpdir(), "isolation-kernel-")));
@@ -41,13 +42,17 @@ beforeAll(async () => {
     },
   };
   const postgres = { adminUrl, socket: join(work, ".s.PGSQL.5432") };
-  const start = async (fixture: "fake-push" | "isolation-trigger-source") => {
+  const start = async (
+    fixture: "fake-push" | "isolation-trigger-source" | "isolation-push",
+    admission?: Record<string, { pushProviderFixture: true }>,
+  ) => {
     const archive = await packFixture(fixture, work);
     const kernel = await startIsolatedTestKernel({
       stack,
       postgres,
       redisUrl: redis.url,
       extensions: [archive.file],
+      ...(admission !== undefined && { admission }),
       config: { roles: ["api"] },
     });
     // not expected: close what started so the file does not leak a kernel
@@ -60,6 +65,12 @@ beforeAll(async () => {
     (reason: unknown) => ({ status: "rejected", reason }) as const,
   );
   probeFails = await start("isolation-trigger-source").then(
+    (value) => ({ status: "fulfilled", value }) as const,
+    (reason: unknown) => ({ status: "rejected", reason }) as const,
+  );
+  pushAdmitted = await start("isolation-push", {
+    "isolation-push": { pushProviderFixture: true },
+  }).then(
     (value) => ({ status: "fulfilled", value }) as const,
     (reason: unknown) => ({ status: "rejected", reason }) as const,
   );
@@ -86,6 +97,13 @@ describe("startIsolatedTestKernel fails closed", () => {
     expect(probeFails.status).toBe("rejected");
     expect(messageOf(probeFails)).toMatch(
       /expected isolation-trigger-source to run isolated, but the isolation supervisor fails its \w+ check/,
+    );
+  });
+
+  it("admits the brokered push fixture with pushProviderFixture: it fails only on the probe", () => {
+    expect(messageOf(pushAdmitted)).not.toContain("needs full access");
+    expect(messageOf(pushAdmitted)).toMatch(
+      /expected isolation-push to run isolated, but the isolation supervisor fails its \w+ check/,
     );
   });
 });
