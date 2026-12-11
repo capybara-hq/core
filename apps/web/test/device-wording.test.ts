@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import en from "../messages/en.json";
+import zh from "../messages/zh.json";
+
+// Device model simplification (#1556, spec 6.8): a device is named with its provider, never
+// classified as "local" or "cloud".
+
+type Tree = { [key: string]: Tree | string };
+
+const EN = /\blocal\b|\bcloud\b(?!-metadata)/i;
+const ZH = /本地|云端|本机/;
+
+/** Every leaf whose key path is in a device scope. */
+function deviceLeaves(tree: Tree, path: string[] = []): { path: string; text: string }[] {
+  const out: { path: string; text: string }[] = [];
+  for (const [key, value] of Object.entries(tree)) {
+    const next = [...path, key];
+    if (typeof value === "string") {
+      const full = next.join(".");
+      const inScope =
+        next.some((segment) => /^devices?($|[A-Z])/.test(segment)) || full === "chat.deviceOffline";
+      if (inScope) out.push({ path: full, text: value });
+    } else {
+      out.push(...deviceLeaves(value, next));
+    }
+  }
+  return out;
+}
+
+describe("device strings", () => {
+  it('no "local"/"cloud" wording in device strings', () => {
+    const found = [
+      ...deviceLeaves(en as Tree)
+        .filter((l) => EN.test(l.text))
+        .map((l) => `en ${l.path}`),
+      ...deviceLeaves(zh as Tree)
+        .filter((l) => ZH.test(l.text))
+        .map((l) => `zh ${l.path}`),
+    ];
+    expect(found).toEqual([]);
+  });
+});
