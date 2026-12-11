@@ -58,9 +58,10 @@ const present = (path: string) => {
 /** The pathname sockets in a `/proc/net/unix` text (abstract and unnamed ones left out). */
 export function boundSocketPaths(procNetUnix: string): string[] {
   const out = new Set<string>();
+  // seven fixed columns, then the path: the rest of the line (it may hold spaces)
   for (const line of procNetUnix.split("\n").slice(1)) {
-    const f = line.trim().split(/\s+/);
-    const path = f[7];
+    const m = /^\s*(?:\S+\s+){7}(.+)$/.exec(line);
+    const path = m?.[1];
     if (path?.startsWith("/")) out.add(path);
   }
   return [...out];
