@@ -264,11 +264,22 @@ describe("directory crossing at conversation scope", () => {
     const ask = await nextAsk();
     expect(ask.detail).toMatchObject({
       permissionScope: { writeDirectories: [REPO], hosts: [] },
-      lifetime: "conversation",
+      directoryScope: "conversation",
       targetPath: `${REPO}/src/a.txt`,
     });
     const requested = ofType(await eventsOf(db, s.conversationId), "approval_requested");
-    expect(requested[0]?.payload.command).toMatchObject({ lifetime: "conversation" });
+    expect(requested[0]?.payload.command).toMatchObject({
+      directoryScope: "conversation",
+      permissionScope: { writeDirectories: [REPO], hosts: [] },
+    });
+    // the approvals API shows the same marker
+    const api = await s.req({ method: "GET", url: `/api/v1/orgs/${orgId}/approvals/${ask.id}` });
+    expect(api.statusCode, api.body).toBe(200);
+    expect(api.json()).toMatchObject({
+      approval: {
+        command: { directoryScope: "conversation", permissionScope: { writeDirectories: [REPO] } },
+      },
+    });
     // the git root was looked up on the machine
     expect(
       s.machine.frames.some(

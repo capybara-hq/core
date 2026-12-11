@@ -179,8 +179,8 @@ export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
   /**
    * `private`: a private address a device with an owner refused (device model simplification
    * design §6.2). It offers "Allow on this device" (`always`: remembered on the device, only when
-   * the person approves) or "Deny"; the card reads 「允许在这台设备上访问内网地址 {host}？」 /
-   * "Allow reaching the private address {host} on this device?". Absent: a public host.
+   * the person approves) or "Deny"; the card reads "Allow reaching the private address {host} on
+   * this device?" (and its Chinese translation). Absent: a public host.
    */
   class?: "private";
   hosts: { host: string; port: number }[];
@@ -305,11 +305,11 @@ export interface CommandAskDetail {
    */
   escalation?: PermissionEscalation;
   /**
-   * A directory crossing on a device with an owner: an approval makes the directory writable for
-   * the conversation (24 h), not for this one call. The card reads 「允许智能体在本次会话中写入
-   * {path}？」 / "Allow writing in {path} for this conversation?" (the proposed directory).
+   * A directory crossing: how long an approval makes the proposed directory writable.
+   * `conversation`: the conversation tree for 24 h (a device with an owner; the card reads "Allow
+   * writing in {path} for this conversation?" and its Chinese translation); `call`: this one call.
    */
-  lifetime?: "conversation";
+  directoryScope?: "conversation" | "call";
   deviceId: string;
   deviceName: string;
   mode: "auto" | "sandbox";
@@ -1230,7 +1230,13 @@ export class ApprovalsService {
                     origin: input.detail.origin,
                   },
                 }
-              : { network: { hosts: networkAskHosts(input.detail) } }),
+              : {
+                  network: {
+                    hosts: networkAskHosts(input.detail),
+                    ...(input.detail.kind !== "service" &&
+                      input.detail.class === "private" && { class: "private" as const }),
+                  },
+                }),
           requestedFor: rec.requestedFor,
           approverRole: null,
         },
@@ -1512,7 +1518,7 @@ export class ApprovalsService {
                     : {}),
                 }
               : {}),
-            ...(detail.lifetime !== undefined && { lifetime: detail.lifetime }),
+            ...(detail.directoryScope !== undefined && { directoryScope: detail.directoryScope }),
             kind: detail.kind,
             // the profile the call was reviewed under: the card words the ask from it, never from
             // the kernel's English reason

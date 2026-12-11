@@ -11,6 +11,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -901,5 +902,51 @@ describe("device projects", () => {
         (p) => p.name,
       ),
     ).toEqual(["app", "ws"]);
+  });
+});
+
+describe("the device view's host services consent", () => {
+  const view = async (req: Req, id: string) => {
+    const res = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices/${id}` });
+    expect(res.statusCode, res.body).toBe(200);
+    return (res.json() as { device: { hostServices: unknown } }).device.hostServices;
+  };
+  const DIGEST = `sha256:${"a".repeat(64)}`;
+
+  it("an owner device shows its machine's stored consent; none stored, unreadable or no machine is a null state", async () => {
+    const d = await owned();
+    // signed in, no consent reported yet
+    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+    await sql`UPDATE capybara.device_machines SET consent = ${JSON.stringify({
+      epoch: "e1",
+      revision: 3,
+      outsideSandbox: "off",
+      hostServices: "on",
+      services: [{ id: "local-agents.claude", digest: DIGEST }],
+    })}::jsonb WHERE device_id = ${d.deviceId}`.execute(raw);
+    expect(await view(d.req, d.deviceId)).toEqual({
+      state: "on",
+      services: [{ id: "local-agents.claude", digest: DIGEST }],
+    });
+    // a stored consent the kernel cannot read is never a 500
+    await sql`UPDATE capybara.device_machines SET consent = '{"epoch": 1}'::jsonb
+      WHERE device_id = ${d.deviceId}`.execute(raw);
+    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+    // the machine signed out: no machine row
+    await sql`UPDATE capybara.device_machines SET revoked_at = now()
+      WHERE device_id = ${d.deviceId}`.execute(raw);
+    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+  });
+
+  it("a device without an owner has none", async () => {
+    const d = await owned();
+    const created = await d.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/devices`,
+      payload: { name: "Cloud", provider: "device-fake" },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = (created.json() as { device: { id: string } }).device.id;
+    expect(await view(d.req, id)).toBeNull();
   });
 });

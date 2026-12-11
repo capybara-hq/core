@@ -3732,11 +3732,11 @@ export class ToolPipeline {
               permissionCandidate: candidate,
               permissionScope: candidate.permissionScope,
               candidateHash: candidate.candidateHash,
-              // a device with an owner: an approved directory is the conversation's
-              ...(facts.owner === true &&
-                crossingOfCandidate(candidate) === "directory" && {
-                  lifetime: "conversation" as const,
-                }),
+              // a directory: the conversation's on a device with an owner, else this call's
+              ...(crossingOfCandidate(candidate) === "directory" && {
+                directoryScope:
+                  facts.owner === true ? ("conversation" as const) : ("call" as const),
+              }),
               ...(candidate.targetPath
                 ? { targetPath: candidate.targetPath, path: candidate.targetPath }
                 : {}),

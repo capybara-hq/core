@@ -538,10 +538,12 @@ export const CommandAskSchema = z
     /** The directory the command runs in (an escalation shows it). */
     workingRoot: z.string().max(4096).optional(),
     /**
-     * A directory crossing on a device with an owner: the approval lasts for the conversation, so
-     * the card reads "Allow writing in {path} for this conversation?".
+     * A directory crossing: how long the approval makes the proposed directory writable.
+     * `conversation`: the conversation tree, 24 h (a person's approval on a device with an owner;
+     * the card reads "Allow writing in {path} for this conversation?"); `call`: this one call (a
+     * per-call grant). Absent: no directory crossing.
      */
-    lifetime: z.literal("conversation").optional(),
+    directoryScope: z.enum(["conversation", "call"]).optional(),
     /** A shell command, a file write or a file read. */
     kind: z.enum(["command", "write", "read"]),
     /** The profile the call was reviewed under (a permission ask), for the card's wording. */
@@ -1717,6 +1719,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
             .array(z.string().min(1).max(NETWORK_HOST_MAX_CHARS))
             .min(1)
             .max(NETWORK_ASK_MAX_HOSTS),
+          /**
+           * `private`: a private address a device with an owner refused; the card offers "Allow on
+           * this device" or "Deny". Absent: a public host.
+           */
+          class: z.literal("private").optional(),
         })
         .optional(),
       /**
