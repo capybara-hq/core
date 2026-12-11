@@ -1,5 +1,47 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.71
+
+### Minor Changes
+
+- 1cc7765: New config `http.host` (platform-only, default `0.0.0.0`): the address the kernel's HTTP server listens on; a gateway's default internal address uses it when it names one address. Kernels started by `@capybara-hq/testing` (`startTestKernel` / `testKernelConfig`, the dual-replica and isolation-load replicas) listen on 127.0.0.1 unless a test sets `http.host`.
+
+### Patch Changes
+
+- 1ce0faf: `pidOwningLocalPort` matches the whole connection to the fake platform (local port and the server's port), not the local port number alone: Linux reuses an ephemeral port for connections to different remote endpoints, so another replica's PostgreSQL or Redis socket could be taken for the platform connection.
+- 6a12d64: `@capybara-hq/testing/isolation` runs two isolated replicas: `startIsolatedDualReplica` starts two
+  kernels in child processes on one database, Redis and isolation stack, with the isolated-only
+  grants, no fixture trust or auto-approval, and `expectIsolated` asserted in each child. The
+  isolation test seams reach a child as JSON in the replica runner's start IPC message, never through
+  config, environment or argv. Each replica handle offers `executionTier`, `expectIsolated`,
+  `fenceGrant` (also after `dropHints`), `dropHints` and `revokeGrant` (the admin route, as a super
+  admin the harness creates on the first call with a random password it never exposes);
+  `expectStopsServing` waits until a replica stops serving a plugin. The `net` seam takes
+  `hostname:port` -> `{ address, port }` entries for fakes on random ports. New fixture
+  `isolation-push`, a brokered push provider for the admission and net seams (a message containing
+  `undeclared` names an origin no endpoint declares); `isolation-trigger-source` gains a UI action
+  that posts an inbox item (a public way to make a pushing event). `createLocalAccount` takes an
+  optional `password`.
+- 1e7e992: Add the `@capybara-hq/testing/isolation` subpath: run packed plugins on the real isolated extension
+  tier from published packages only. `startIsolationStack` starts the Engine guard from the release's
+  runtime image (`ISOLATION_RUNTIME_IMAGE`, synced at release), HAProxy with a shipped copy of the
+  Engine API policy and a PostgreSQL with a host socket, the guard on an internal network only and
+  HAProxy published on 127.0.0.1 only, both hardened as in compose; `startIsolatedTestKernel` starts
+  a kernel without fixture trust or auto-approval on a split-role, RLS-enforced database with the
+  isolation test seams (`admission`, `net`), grants only isolated placement and fails unless every
+  archive runs isolated; `expectIsolated` / `executionTierOf` read where a plugin really runs;
+  `packPluginArchive` packs a plugin directory. The host setup (a dedicated user-namespaced dockerd)
+  is in `isolation/README.md`. `@capybara-hq/testing` now depends on `@capybara-hq/kernel` at the
+  exact version of its release.
+- Updated dependencies [a851596]
+- Updated dependencies [1cc7765]
+- Updated dependencies [73ec04a]
+- Updated dependencies [6a12d64]
+- Updated dependencies [cd67264]
+- Updated dependencies [3891f61]
+  - @capybara-hq/kernel@0.1.0-rc.165
+  - @capybara-hq/plugin-tools@0.1.0-rc.43
+
 ## 0.1.0-rc.70
 
 ### Patch Changes

@@ -1,5 +1,28 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.193
+
+### Patch Changes
+
+- a851596: The admin extension isolation view reports a config-declared isolated archive as isolated, from the serving instance itself, instead of in_process (only installs recorded an execution tier).
+- 1cc7765: New config `http.host` (platform-only, default `0.0.0.0`): the address the kernel's HTTP server listens on; a gateway's default internal address uses it when it names one address. Kernels started by `@capybara-hq/testing` (`startTestKernel` / `testKernelConfig`, the dual-replica and isolation-load replicas) listen on 127.0.0.1 unless a test sets `http.host`.
+- cd67264: An in-process push provider with reviewed push endpoints no longer receives their credentials in
+  any config the kernel hands it: `ctx.config`, setup checks, org and platform effective configs
+  (tools, hooks, views, actions, routes, providers, previewers, directory sync) and lifecycle hooks
+  omit the secret fields the endpoints take credentials from. Requires push plugins that no longer
+  read raw credentials: push-apns 0.1.0-rc.7, push-fcm 0.1.0-rc.7, push-jpush 0.1.0-rc.6 or later;
+  an older trusted release cannot read its credential when it runs in-process.
+- 04e46f0: Update the official marketplace pin to the plugins release with Sign in with Google 0.1.0-rc.9,
+  whose isolated setup checks use the kernel's identity policy probe. Refresh the Compose sandbox
+  build contexts and the bootstrap review preseed's manifest hash; no bootstrap plugin version moves.
+- Updated dependencies [a851596]
+- Updated dependencies [1cc7765]
+- Updated dependencies [73ec04a]
+- Updated dependencies [6a12d64]
+- Updated dependencies [cd67264]
+- Updated dependencies [3891f61]
+  - @capybara-hq/kernel@0.1.0-rc.165
+
 ## 0.1.0-rc.192
 
 ### Patch Changes
