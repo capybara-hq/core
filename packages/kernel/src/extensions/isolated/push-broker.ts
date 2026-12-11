@@ -312,8 +312,9 @@ export class PushBroker {
       codec.remainingMs();
       const { value, fingerprint } = this.config();
       // The configuration, the revision and the grants outlive the delivery. Its signals are
-      // linked (linked-signal.ts): `signal` follows the codec too and ends with it; `live` (read
-      // by confirmResponse within the codec run) is detached when the codec ends.
+      // linked (linked-signal.ts): `signal` (the request, which also follows the caller and the
+      // codec) and `live` (read by confirmResponse within the codec run) are both disposed
+      // explicitly when the codec ends.
       const sources = [
         this.configuration.signal,
         this.options.retired,
@@ -321,9 +322,16 @@ export class PushBroker {
       ];
       const liveLink = linkSignals(sources);
       const live = liveLink.signal;
-      if (codec.signal.aborted) liveLink.dispose();
-      else codec.signal.addEventListener("abort", () => liveLink.dispose(), { once: true });
-      const signal = linkSignals([...sources, caller, codec.signal]).signal;
+      const requestLink = linkSignals([...sources, caller, codec.signal]);
+      const signal = requestLink.signal;
+      // Both links end with the codec (complete and close both abort codec.signal): the response
+      // body and confirmResponse are read within the codec run, never after it.
+      const release = () => {
+        liveLink.dispose();
+        requestLink.dispose();
+      };
+      if (codec.signal.aborted) release();
+      else codec.signal.addEventListener("abort", release, { once: true });
       const active = () => {
         codec.remainingMs();
         signal.throwIfAborted();

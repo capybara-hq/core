@@ -83,6 +83,8 @@ export interface KernelNetCredential {
    * The credential's value and what bounds its use: the request (and a credentialed response's
    * lifetime) follows each of `sources` and ends after `timeoutMs`. Sources, not a composite: the
    * request links to them with listeners it detaches when it ends (linked-signal.ts, plan 2.7a-4).
+   * Credentialed requests come only from the isolated brokers, which serve through a client pool:
+   * the `abort-any(rare)` composites of the pool-less path rest on that.
    */
   resolve(): Promise<{
     value: string;
