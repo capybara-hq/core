@@ -35,7 +35,6 @@ import {
   runConfig,
   runsOf,
   session,
-  sleep,
   startKernel,
   type TestKernel,
   waitFor,
@@ -146,15 +145,35 @@ type Probe = {
   evalObserved: number;
 };
 
-/** `purpose`: `last` holds that purpose's last payload (a title call may follow the step). */
-async function counts(purpose?: string): Promise<Probe> {
+/**
+ * `purpose`: `last` holds that purpose's last payload (a title call may follow the step);
+ * `conversationId`: `last` holds that conversation's last payload per mount.
+ */
+async function counts(purpose?: string, conversationId?: string): Promise<Probe> {
+  const query = `${purpose ? `&purpose=${purpose}` : ""}${conversationId ? `&conversationId=${conversationId}` : ""}`;
   const res = await owner({
     method: "GET",
-    url: `/plugins/hooks-probe/counts?orgId=${orgId}${purpose ? `&purpose=${purpose}` : ""}`,
+    url: `/plugins/hooks-probe/counts?orgId=${orgId}${query}`,
   });
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as Probe;
 }
+
+/**
+ * Waits until no observe hook of the probe is in flight on this replica (the dispatcher's own
+ * count): observe hooks are fire-and-forget, so an earlier turn's may still be landing.
+ */
+const observeSettled = () =>
+  waitFor(
+    async () => {
+      const hooks = k.app.get(ExtensionHost).hooks as unknown as {
+        observing: Map<string, number>;
+      };
+      return hooks.observing.has("hooks-probe") ? null : true;
+    },
+    10_000,
+    "the probe's observe hooks settled",
+  );
 
 /** Waits until a mount's count reaches `n` (observe hooks are fire-and-forget). */
 const countReaches = (mount: string, n: number) =>
@@ -427,18 +446,18 @@ describe("tool hooks", () => {
 
 describe("scope", () => {
   it("after the organization disables the plugin, a turn does not fire its hooks", async () => {
+    // an earlier turn whose observe hooks are still landing (late, as under load): they never
+    // count against this turn
+    await probe({ recordLateMs: 600, recordLateIn: ["model.response", "tool.postExecute"] });
+    await turn(`tool:${TOOL}:{"text":"late observe"}`);
     await probe({});
-    await sleep(300); // let earlier observe hooks settle
-    const before = (await counts()).counts;
     await enableProbe(false);
     try {
       // without the plugin its tool is unavailable; a plain turn still runs model calls
-      await turn("echo:disabled");
-      await sleep(300);
-      const after = (await counts()).counts;
-      expect(after["model.request"]).toBe(before["model.request"]);
-      expect(after["model.response"]).toBe(before["model.response"]);
-      expect(after["tool.preExecute"]).toBe(before["tool.preExecute"]);
+      const { conv } = await turn("echo:disabled");
+      await observeSettled();
+      // no hook of this conversation was called, whatever earlier turns still delivered
+      expect((await counts(undefined, conv)).last).toEqual({});
     } finally {
       await enableProbe(true);
     }
@@ -449,18 +468,20 @@ describe("scope", () => {
     const { conv } = await turn(`tool:${TOOL}:{"text":"for eval"}`);
     const [src] = await runsOf(db, conv);
     const setId = await createEvalSet(conv, src?.id);
-    await sleep(300);
+    await observeSettled();
     const before = (await counts()).counts;
 
     const r = await runEval(setId, "run");
     expect(r?.status, JSON.stringify(r?.error)).toBe("done");
     const evalEvents = await eventsOf(db, r?.evalConversationId as string);
     expect(evalEvents.some((e) => e.type === "model_call")).toBe(true);
-    // The replay sends model requests and reports their usage with eval scope.
+    // The replay sends model requests and reports their usage with eval scope (read for the eval
+    // conversation itself: the source turn's deliveries may still be landing).
+    const evalConv = r?.evalConversationId as string;
     const after = await waitFor(
       async () => {
-        const c = await counts();
-        return (c.counts["usage.report"] ?? 0) > (before["usage.report"] ?? 0) ? c : null;
+        const c = await counts(undefined, evalConv);
+        return c.last["usage.report"] !== undefined ? c : null;
       },
       15_000,
       "eval usage reported",
@@ -468,7 +489,7 @@ describe("scope", () => {
     expect(after.counts["model.request"]).toBeGreaterThan(before["model.request"] ?? 0);
     expect((await counts("eval")).last["model.request"]).toMatchObject({ purpose: "eval", orgId });
     for (const mount of ["model.response", "tool.preExecute", "tool.postExecute"]) {
-      expect(after.counts[mount]).toBe(before[mount]);
+      expect(after.last[mount]).toBeUndefined();
     }
     expect((after.last["usage.report"] as { conversationKind: string }).conversationKind).toBe(
       "eval",

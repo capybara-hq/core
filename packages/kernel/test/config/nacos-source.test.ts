@@ -177,6 +177,9 @@ describe("nacos source robustness", () => {
       backoffMs: 1,
       fetch: async (input, init) => {
         if (String(input).includes("/listener")) {
+          // as the real fetch: a request whose signal is already aborted is never sent (a retry
+          // that was past its backoff when cancel ran reaches here aborted)
+          init?.signal?.throwIfAborted();
           listenerCalls++;
           return new Response("x", { status: 500 });
         }
@@ -198,9 +201,6 @@ describe("nacos source robustness", () => {
     expect(warnings).not.toContain("MaxListenersExceededWarning");
     expect(errors[0]).toBeInstanceOf(ConfigError);
     cancel();
-    // Settle the retry already scheduled by the 1 ms backoff before taking the baseline count, so
-    // only calls that start after cancel are judged.
-    await new Promise((r) => setTimeout(r, 20));
     // Nothing-happened window: after cancel no listener call may follow (the 1 ms backoff would
     // produce dozens in this window if the loop were still running).
     const n = listenerCalls;

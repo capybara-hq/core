@@ -138,6 +138,7 @@ function setup(
   const sources: Src[] = [];
   const current = new Map<string, Src>();
   const enabled = opts.enabled;
+  const locks = new LockService(redis, createLogger("error"));
   const r = new HookRegistry({
     instances: () => sources,
     current: (p) => current.get(p),
@@ -149,7 +150,7 @@ function setup(
         : async () => new Set(enabled ?? ["alpha", "beta", "zeta"]),
     effectiveConfig:
       opts.effective ?? (async (_o, p) => ({ ok: true, config: { of: p }, source: "platform" })),
-    locks: new LockService(redis, createLogger("error")),
+    locks,
     config: () => ({ hooks: { timeoutMs: opts.timeoutMs ?? 1000 } }),
     log: opts.log ?? quiet,
   });
@@ -163,8 +164,14 @@ function setup(
     sources.splice(sources.indexOf(s), 1);
     if (current.get(s.name) === s) current.delete(s.name);
   };
-  return { r, plugin, remove, current, sources };
+  return { r, plugin, remove, current, sources, locks };
 }
+
+/** Resolves once no observe call of `r` is in flight (dispatch is synchronous within run()). */
+const observeSettled = (r: HookRegistry) =>
+  vi.waitFor(() =>
+    expect((r as unknown as { observing: Map<string, number> }).observing.size).toBe(0),
+  );
 
 const signal = () => new AbortController().signal;
 const warnSpy = () => {
@@ -566,7 +573,7 @@ describe("HookRegistry: listeners and detail", () => {
 describe("HookRegistry.run: a policy plugin not loaded on this replica (M-1)", () => {
   it("fails closed: generic reason, notLoaded, a throttled warning naming the plugin; no hook runs", async () => {
     const { warn, log } = warnSpy();
-    const { r, plugin } = setup({ expected: { beta: ["tool.preExecute"] }, log });
+    const { r, plugin, locks } = setup({ expected: { beta: ["tool.preExecute"] }, log });
     const alpha = vi.fn();
     const observed = vi.fn();
     plugin("alpha").on("tool.preExecute", alpha, { mode: "policy" });
@@ -588,9 +595,18 @@ describe("HookRegistry.run: a policy plugin not loaded on this replica (M-1)", (
         expect.objectContaining({ plugin: "beta", mount: "tool.preExecute" }),
       ),
     );
+    // a warning is logged only after its throttle lease resolves; the run starts the lease
+    // synchronously, so awaiting the leases it started settles any duplicate warning
+    const leases: Promise<unknown>[] = [];
+    const lease = locks.lease.bind(locks);
+    vi.spyOn(locks, "lease").mockImplementation((...a) => {
+      const p = lease(...a);
+      leases.push(p);
+      return p;
+    });
     await r.run("tool.preExecute", toolPre(), signal());
-    // quiescence window: a duplicate warning would land in this gap
-    await new Promise((res) => setTimeout(res, 20));
+    expect(leases.length).toBeGreaterThan(0);
+    await Promise.allSettled(leases);
     expect(warn.mock.calls.filter((c) => String(c[0]).includes("not loaded"))).toHaveLength(1);
   });
 
@@ -676,8 +692,7 @@ describe("HookRegistry: the effective config per organization (layering spec A Â
     const observe = vi.fn();
     plugin("guard").on("model.request", observe, { mode: "observe" });
     expect(await r.run("model.request", inOrg("org-a"), signal())).toEqual({ allowed: true });
-    // quiescence window: a stray observe call would land in this gap
-    await new Promise((res) => setTimeout(res, 20));
+    await observeSettled(r);
     expect(observe).not.toHaveBeenCalled();
     await r.run("model.request", inOrg("org-b"), signal());
     await vi.waitFor(() => expect(observe).toHaveBeenCalledOnce());
@@ -703,8 +718,7 @@ describe("HookRegistry: the effective config per organization (layering spec A Â
     expect(await observeOnly.r.run("model.request", inOrg("org-b"), signal())).toEqual({
       allowed: true,
     });
-    // quiescence window: a stray observe call would land in this gap
-    await new Promise((res) => setTimeout(res, 20));
+    await observeSettled(observeOnly.r);
     expect(observe).not.toHaveBeenCalled();
   });
 
