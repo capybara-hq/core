@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
+import { PrivateHostsModule } from "../sandbox/private-hosts.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxFileReader } from "../sandbox/sandbox-file-reader.js";
@@ -30,6 +31,7 @@ import { DevicesService } from "./devices.service.js";
     DeviceAccessModule,
     DeviceProviderSelectionModule,
     PermissionFactsModule,
+    PrivateHostsModule,
   ],
   // SandboxFileReader lives here, not in SandboxModule: it needs ConversationDevices, and this
   // module already imports SandboxModule (the other way would be a module cycle)
@@ -42,6 +44,7 @@ import { DevicesService } from "./devices.service.js";
   ],
   exports: [
     DeviceAccessModule,
+    PrivateHostsModule,
     DevicesService,
     ConversationDevices,
     SandboxFileReader,

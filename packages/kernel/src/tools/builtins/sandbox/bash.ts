@@ -28,6 +28,7 @@ import {
   SANDBOX_ESCALATED,
 } from "../../../sandbox/review/permission-candidate.js";
 import type { DenialHint } from "../../network-asks.js";
+import { privateAskHosts, type ReportedHost } from "../../private-asks.js";
 import type { BuiltinCallContext, BuiltinResult, BuiltinTool } from "../../registry.js";
 import {
   admissionUnavailableText,
@@ -534,6 +535,18 @@ const AUTH_FAILURE_RE =
 export const blockedHostsOf = (r: ExecResult): NetworkBlockedHost[] =>
   r.network !== undefined && "blocked" in r.network ? r.network.blocked : [];
 /**
+ * A device with an owner's network report (`ExecNetworkReport`): the private addresses the
+ * command was refused, asked as class `private` ({@link privateAskHosts}: never metadata), and the
+ * private hosts it reached. Empty lists for any other report.
+ */
+export const ownerNetworkOf = (r: ExecResult): { asks: ReportedHost[]; privateAccess: string[] } =>
+  r.network !== undefined && "asks" in r.network
+    ? {
+        asks: privateAskHosts(r.network.asks),
+        privateAccess: [...new Set(r.network.privateAccess.map((h) => h.toLowerCase()))],
+      }
+    : { asks: [], privateAccess: [] };
+/**
  * How a finished command failed in a way the OS sandbox may have caused: `network` for a host the
  * device refused (`network.blocked`), the proxy's refusal or a direct connect to a closed address;
  * `other` for a sandbox-specific message; null when neither, or on a credential or auth failure.
@@ -544,6 +557,7 @@ export const sandboxDenial = (r: ExecResult): "network" | "other" | null => {
   if (AUTH_FAILURE_RE.test(out)) return null;
   if (
     blockedHostsOf(r).length > 0 ||
+    ownerNetworkOf(r).asks.length > 0 ||
     SANDBOX_PROXY_REFUSED_RE.test(out) ||
     [...out.matchAll(DIRECT_CONNECT_FAILED_RE)].some((m) => closedAddress(m[1] as string))
   )
@@ -651,7 +665,8 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
           });
         }),
       );
-      const blocked = blockedHostsOf(r);
+      const owner = ownerNetworkOf(r);
+      const blocked: ReportedHost[] = [...blockedHostsOf(r), ...owner.asks];
       // kernel-internal (auto mode spec §6, P-D13): `gh auth login --web`'s device code, which the
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
@@ -700,7 +715,14 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
                 `Ran command (exit ${r.exitCode}): ${shown}`,
               ),
         // kernel-internal: the pipeline asks the device owner or writes notes (spec §6.2)
-        ...(reported && { networkReport: { deviceId, blocked, denialHint } }),
+        ...((reported || (owner.privateAccess.length > 0 && deviceId !== "")) && {
+          networkReport: {
+            deviceId,
+            blocked,
+            ...(reported && { denialHint }),
+            ...(owner.privateAccess.length > 0 && { privateAccess: owner.privateAccess }),
+          },
+        }),
         // kernel-internal: the pipeline writes the display-only `device_code` event (auto mode §6)
         ...(loginCode !== null && { loginCode }),
       };

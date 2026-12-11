@@ -1,4 +1,8 @@
-import { type SandboxLimits, validateAllowHost } from "@capybara-hq/plugin-sdk";
+import {
+  type SandboxLimits,
+  validateAllowHost,
+  validatePrivateHost,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { taskGrantsRunOf } from "../automations/unattended.js";
@@ -40,16 +44,25 @@ export interface NetworkRunState {
 const exactHost = (h: unknown): h is string =>
   typeof h === "string" && !h.startsWith("*.") && validateAllowHost(h).length === 0;
 
+/** A single private host (a name, an IP literal or `host:port`) a private address ask granted. */
+const privateHost = (h: unknown): h is string =>
+  typeof h === "string" && validatePrivateHost(h).length === 0;
+
 /** `detail.deviceId` of a network ask: the device it asked about. */
 function deviceOf(detail: unknown): string | undefined {
   const d = (detail as { deviceId?: unknown } | null)?.deviceId;
   return typeof d === "string" ? d : undefined;
 }
 
-/** `detail.grantedHosts` of a decided network ask: what the decision allowed (absent: none). */
+/**
+ * `detail.grantedHosts` of a decided network ask: what the decision allowed (absent: none), exact
+ * public hosts, or exactly the private hosts of a private address ask.
+ */
 function grantedOf(detail: unknown): string[] {
-  const g = (detail as { grantedHosts?: unknown } | null)?.grantedHosts;
-  return Array.isArray(g) ? g.filter(exactHost) : [];
+  const d = detail as { grantedHosts?: unknown; class?: unknown } | null;
+  const g = d?.grantedHosts;
+  // a private address ask (a device with an owner) grants exactly its private hosts
+  return Array.isArray(g) ? g.filter(d?.class === "private" ? privateHost : exactHost) : [];
 }
 
 /**
@@ -166,7 +179,14 @@ export class NetworkGrants {
       .where("org_id", "=", input.orgId)
       .where("status", "=", "approved")
       .where("scope", "=", "once")
-      .where("decided_by", "is not", null)
+      // a person's decision, or a private address ask the review model or Full access approved
+      // (a run grant, `detail.decisionSource`)
+      .where((eb) =>
+        eb.or([
+          eb("decided_by", "is not", null),
+          eb(sql<string>`detail->>'decisionSource'`, "in", ["review-model", "full-access"]),
+        ]),
+      )
       .where(sql<string>`detail->>'deviceId'`, "=", input.deviceId)
       .where("run_id", "in", this.treeOf(root))
       .orderBy("decided_at", "desc")
@@ -174,8 +194,19 @@ export class NetworkGrants {
       .execute();
     const hosts = [...new Set(rows.flatMap((r) => grantedOf(r.detail)))].slice(0, MAX_GRANT_HOSTS);
     const latest = rows.find((r) => grantedOf(r.detail).length > 0);
-    if (hosts.length === 0 || latest?.decided_by == null) return undefined;
-    return { hosts, source: { kind: "run", id: root, accountId: latest.decided_by } };
+    if (hosts.length === 0 || latest === undefined) return undefined;
+    // an automatic decision has no decider: the run tree's own account answers for it
+    const accountId =
+      latest.decided_by ??
+      (
+        await this.db
+          .selectFrom("runs")
+          .select("trigger_account_id")
+          .where("id", "=", root)
+          .executeTakeFirst()
+      )?.trigger_account_id;
+    if (accountId == null) return undefined;
+    return { hosts, source: { kind: "run", id: root, accountId } };
   }
 
   /**

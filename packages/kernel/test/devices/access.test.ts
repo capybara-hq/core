@@ -180,6 +180,47 @@ describe("device access", () => {
     expect(pass).toEqual({ done: true });
   });
 
+  it("erases the owner's device with its remembered private hosts (revoked ones too); a foreign granted_by blocks it", async () => {
+    const me = await newMember("erase-hosts");
+    const devices = k.app.get(DevicesService);
+    const deviceId = await withOrgScope(orgId, () => devices.ensureDefault(orgId, me.id));
+    if (!deviceId) throw new Error("expected default device");
+    // the owner's own rows, as DevicePrivateHosts writes them: one live, one revoked
+    await sql`INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by,revoked_at)
+      VALUES (${randomUUID()},${orgId},${deviceId},'db.corp:5432',${me.id},NULL),
+             (${randomUUID()},${orgId},${deviceId},'10.0.0.7',${me.id},now())`.execute(raw);
+    // a row naming another account: the remember path refuses to write it (the owner check is in
+    // its insert), and erasure treats it as a foreign reference
+    const foreign = randomUUID();
+    await sql`INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by)
+      VALUES (${foreign},${orgId},${deviceId},'10.0.0.8',${ownerId})`.execute(raw);
+    await sql`DELETE FROM capybara.memberships WHERE org_id=${orgId} AND account_id=${me.id}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.accounts SET erasure_requested=true,status='disabled' WHERE id=${me.id}`.execute(
+      raw,
+    );
+    const tx = k.app.get(TransactionHost);
+    const cleanup = new AccountDeviceCleanup(k.app.get(KernelDb), tx, devices);
+    const batch = () => withOrgScope(orgId, () => tx.run(() => cleanup.batch(orgId, me.id)));
+    expect(await batch()).toMatchObject({ blocked: "personal-device-dependency" });
+    // without the foreign row the owner's own rows go with the device
+    await sql`DELETE FROM capybara.device_private_hosts WHERE id=${foreign}`.execute(raw);
+    expect(await batch()).toEqual({ done: false });
+    expect(await batch()).toEqual({ done: false });
+    await withOrgScope(orgId, () => k.app.get(SandboxService).destroyDevice(deviceId));
+    let pass = await batch();
+    for (let n = 0; n < 16 && !pass.done && !pass.blocked; n++) pass = await batch();
+    expect(pass).toEqual({ done: true });
+    expect(
+      await db
+        .selectFrom("device_private_hosts")
+        .select("id")
+        .where("device_id", "=", deviceId)
+        .execute(),
+    ).toEqual([]);
+  });
+
   it("revokes only the erased person's historical machine binding on a surviving device", async () => {
     const me = await newMember("old-machine");
     const survivor = await withOrgScope(orgId, () =>

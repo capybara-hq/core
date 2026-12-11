@@ -175,9 +175,10 @@ export interface CommandAsk {
 
 /**
  * Which layer refused a network host (network ask spec §4.1): the device's own policy, the org's
- * egress, a private or local address, or unknown.
+ * egress, a private or local address, or unknown; `private`: a private address a device with an
+ * owner asks about (its port is 0 when the request named none).
  */
-export type NetworkBlockedLayer = "device" | "org" | "address" | "unknown";
+export type NetworkBlockedLayer = "device" | "org" | "address" | "unknown" | "private";
 
 /** One stored image of a call's result (`tool_result.media`): a `read` attachment of the conversation. */
 export interface ToolResultImage {

@@ -20,7 +20,7 @@ import {
  */
 
 const HOME = "/Users/me";
-const WORKSPACE = "/Users/me/capybara/work";
+const WORKSPACE = "/Users/me/.capybara/workspace/device-1";
 const NOW = new Date("2026-12-11T12:00:00Z");
 
 const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
@@ -49,10 +49,10 @@ const support: SandboxPermissionSupport = {
 };
 
 describe("owner operation rules", () => {
-  it("free mode writes ~/Capybara and the workspace, not the whole home", () => {
-    expect(ownerWriteRoots(free())).toEqual([`${HOME}/Capybara`, WORKSPACE]);
+  it("free mode writes only the reported workspace, not the home", () => {
+    expect(ownerWriteRoots(free())).toEqual([WORKSPACE]);
     expect(ownerOperationRules({ ...free(), remembered: [], runGrants: [] })).toEqual({
-      writeRoots: [`${HOME}/Capybara`, WORKSPACE],
+      writeRoots: [WORKSPACE],
       privateHosts: [],
       publicNetwork: "open",
     });
@@ -146,7 +146,7 @@ describe("owner operation rules", () => {
       privateHosts: ownerPrivateHosts(["db.corp:5432"], []),
     });
     expect(scope.rules).toEqual({
-      writeRoots: [`${HOME}/Capybara`, WORKSPACE],
+      writeRoots: [WORKSPACE],
       privateHosts: ["db.corp:5432"],
       publicNetwork: "open",
     });
@@ -175,12 +175,12 @@ describe("owner operation rules", () => {
     });
     expect(escalated.rules).toMatchObject({
       outsideSandbox: true,
-      writeRoots: [`${HOME}/Capybara`, WORKSPACE],
+      writeRoots: [WORKSPACE],
     });
   });
 
   it("never names a root the machine refuses: a project at /etc", () => {
-    expect(ownerRootRefusal("/etc", HOME)).toBe("system");
+    expect(ownerRootRefusal("/etc", HOME, WORKSPACE)).toBe("system");
     // the project is dropped (admission and the context then refuse its working root); the
     // workspace, the connection's own directory, stays
     expect(ownerWriteRoots(project("/etc"))).toEqual([WORKSPACE]);
@@ -190,18 +190,14 @@ describe("owner operation rules", () => {
       { path: "/opt/homebrew", expiresAt: new Date(NOW.getTime() + 60_000) },
       { path: `${HOME}/code/lib`, expiresAt: new Date(NOW.getTime() + 60_000) },
     ];
-    expect(ownerWriteRoots(free({ directories }))).toEqual([
-      `${HOME}/Capybara`,
-      WORKSPACE,
-      `${HOME}/code/lib`,
-    ]);
+    expect(ownerWriteRoots(free({ directories }))).toEqual([WORKSPACE, `${HOME}/code/lib`]);
   });
 
   it("never names a root the machine refuses: a free-mode home of /", () => {
     const rootHome = free({
       place: { workingRoot: "/work", projectRoot: null, workspace: "/work", home: "/" },
     });
-    expect(ownerRootRefusal("/", "/")).toBe("root");
+    expect(ownerRootRefusal("/", "/", null)).toBe("root");
     expect(ownerWriteRoots(rootHome)).toEqual(["/work"]);
   });
 
@@ -212,5 +208,28 @@ describe("owner operation rules", () => {
         ["*.example.com", "db.corp:5432", "169.254.169.254", "build.local"],
       ),
     ).toEqual(["10.0.0.7", "build.local", "db.corp:5432"]);
+  });
+
+  it("capybara-device's own tree is refused outside the reported workspace", () => {
+    // TODO(1556 T6): these hold through the SDK's opts.ownFreeRoot after the rebase
+    expect(ownerRootRefusal(WORKSPACE, HOME, WORKSPACE)).toBeNull();
+    expect(ownerRootRefusal(`${WORKSPACE}/notes`, HOME, WORKSPACE)).toBeNull();
+    for (const path of [
+      `${HOME}/.capybara`,
+      `${HOME}/.capybara/device`,
+      `${HOME}/.capybara/devices/device-1/state`,
+      `${HOME}/.capybara/workspace`,
+      `${HOME}/.capybara/workspace/device-2`,
+      `${HOME}/.capybara/workspace/device-2/src`,
+      `${HOME}/.Capybara/Workspace/Device-2`,
+    ])
+      expect(ownerRootRefusal(path, HOME, WORKSPACE), path).toBe("denied");
+    // without a reported workspace the whole tree is refused
+    expect(ownerRootRefusal(WORKSPACE, HOME, null)).toBe("denied");
+    // an approved directory there is dropped from the rules
+    const directories = [
+      { path: `${HOME}/.capybara/workspace/device-2`, expiresAt: new Date(NOW.getTime() + 60_000) },
+    ];
+    expect(ownerWriteRoots(free({ directories }))).toEqual([WORKSPACE]);
   });
 });

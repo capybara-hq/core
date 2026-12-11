@@ -92,6 +92,7 @@ import {
 import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
 import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
+import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/private-hosts.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import {
@@ -158,7 +159,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(SandboxService)
     private readonly sandbox: Pick<
       SandboxService,
-      "destroyDevice" | "resetFileSystem" | "revokeDeadHolder"
+      "destroyDevice" | "resetFileSystem" | "revokeDeadHolder" | "killTags"
     >,
     @Inject(ToolDrift) private readonly drift: Pick<ToolDrift, "check">,
     @Inject(DirectorySync) private readonly directory: Pick<DirectorySync, "runSyncJob">,
@@ -418,6 +419,15 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           AbortSignal.timeout(LOOPBACK_REFRESH_TIMEOUT_MS),
         );
         return;
+      // a revoked private host: the device's commands that may hold it are killed by their exec
+      // tags; a failure throws, so the job stays owed until the provider answered
+      case PRIVATE_HOST_REVOKE_JOB: {
+        const data = job.data as PrivateHostRevokeData;
+        await withOrgScope(data.orgId, () =>
+          this.sandbox.killTags(data.orgId, data.deviceId, data.tags, AbortSignal.timeout(30_000)),
+        );
+        return;
+      }
       // a switched-off extension's host services on the machines that run them (local agents
       // spec, call 5)
       case HOST_SERVICES_STOP_JOB:

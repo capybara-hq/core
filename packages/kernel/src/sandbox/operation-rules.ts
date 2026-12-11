@@ -1,5 +1,4 @@
 import {
-  machineWriteRootRefusal,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
   type OperationRules,
@@ -19,6 +18,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { liveConversationDirectories } from "./conversation-directories.js";
+import { machineWriteRootRefusalFor } from "./machine-write-roots.js";
 import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
@@ -55,27 +55,30 @@ const plainRoot = (path: string): boolean =>
 
 /**
  * Why the machine refuses `path` as a write root whatever the kernel sends
- * ({@link machineWriteRootRefusal}: `/`, a system directory, an ancestor of the home, the deny
- * list, a protected path), or null. A path the check cannot read counts as refused.
+ * ({@link machineWriteRootRefusalFor}: `/`, a system directory, an ancestor of the home, the deny
+ * list, a protected path, capybara-device's own tree outside `workspace`), or null. `workspace`
+ * is the device's reported workspace. A path the check cannot read counts as refused.
  */
-export function ownerRootRefusal(path: string, home: string): string | null {
+export function ownerRootRefusal(
+  path: string,
+  home: string,
+  workspace: string | null | undefined,
+): string | null {
   try {
-    return machineWriteRootRefusal(path, home);
+    return machineWriteRootRefusalFor(path, home, workspace);
   } catch {
     return "invalid";
   }
 }
-
-/** The one directory of the home a conversation without a project writes: `<home>/Capybara`. */
-export const ownerFreeRoot = (home: string): string => `${home}/Capybara`;
 
 /**
  * The directories an operation on a device with an owner may write (device model simplification
  * design, §5.2), sorted and deduplicated:
  * - a conversation with a project: its working root (the project directory, or the workspace while
  *   the project cannot be used) and the workspace;
- * - a conversation without a project (free mode): `~/Capybara` ({@link ownerFreeRoot}, the machine
- *   creates it) and the workspace; the rest of the home is asked for like any other directory;
+ * - a conversation without a project (free mode): only the device's workspace
+ *   (`~/.capybara/workspace/<deviceId>` on the machine, as the device reports it); the rest of
+ *   the home is asked for like any other directory;
  * - in both, the conversation's approved directories until they expire.
  *
  * Temporary files are the machine's own rule. A root the machine always refuses (system
@@ -85,11 +88,8 @@ export const ownerFreeRoot = (home: string): string => `${home}/Capybara`;
  * {@link OPERATION_RULES_MAX_WRITE_ROOTS}.
  */
 export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
-  const base =
-    // an implausible home of `/` names no free root at all
-    f.bound || f.place.home === null || f.place.home === "/"
-      ? [f.place.workingRoot, f.place.workspace]
-      : [ownerFreeRoot(f.place.home), f.place.workingRoot, f.place.workspace];
+  // free mode: the working root is the workspace itself, so only the workspace
+  const base = [f.place.workingRoot, f.place.workspace];
   const approved = f.directories
     .filter((d) => d.expiresAt.getTime() > f.now.getTime())
     .map((d) => d.path)
@@ -99,7 +99,11 @@ export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
   for (const root of [...base, ...approved]) {
     if (roots.length >= OPERATION_RULES_MAX_WRITE_ROOTS) break;
     if (!plainRoot(root) || roots.includes(root)) continue;
-    if (root !== f.place.workspace && home !== null && ownerRootRefusal(root, home) !== null)
+    if (
+      root !== f.place.workspace &&
+      home !== null &&
+      ownerRootRefusal(root, home, f.place.workspace) !== null
+    )
       continue;
     roots.push(root);
   }
