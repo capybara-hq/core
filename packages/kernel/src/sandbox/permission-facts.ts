@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
+  machineWriteRootRefusal,
   type PermissionProfile,
   rootsOf,
   type SandboxHandle,
@@ -12,7 +13,12 @@ import { permissionCodePointCompare } from "../conversations/events.js";
 import type { PermissionRoot } from "../conversations/permission-profile-store.js";
 import { DeviceAccess } from "../devices/access.js";
 import { deviceNotFound, projectsUnsupported } from "../devices/errors.js";
-import { type DeviceProjectScope, projectNotFound, tooBroad } from "../devices/project-rules.js";
+import {
+  type DeviceProjectScope,
+  machineRefusal,
+  projectNotFound,
+  tooBroad,
+} from "../devices/project-rules.js";
 import { aboveHome, canonicalRoot, type WorkingProject } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -41,6 +47,7 @@ import {
   effectiveAllowedProfiles,
   readDeviceSandboxSettings,
 } from "./device-sandbox-settings.js";
+import { ownerRefusalOpts } from "./machine-write-roots.js";
 import {
   appliedOf,
   appliedWider,
@@ -548,6 +555,22 @@ export class PermissionFacts {
     // a home reported after the project was added can put it above the home: the working root
     // would fall back for it, so it is not bound (the add rule, project root §4.3)
     if (aboveHome(row.path, scope.home)) throw tooBroad(row.name);
+    // a device with an owner: a stored project its machine now refuses as a write root (a home
+    // reported after it was added, the home itself) is refused as adding it would be
+    // (`device.project_refused` with the machine's reason), never bound
+    if (scope.owner === true && scope.home !== null) {
+      let refusal: string | null;
+      try {
+        refusal = machineWriteRootRefusal(
+          row.path,
+          scope.home,
+          ownerRefusalOpts(scope.home, scope.workspace),
+        );
+      } catch {
+        refusal = "invalid";
+      }
+      if (refusal !== null) throw machineRefusal(row.path, refusal);
+    }
     if (scope.projectReach === "workspace") {
       const path = canonicalRoot(row.path),
         workspace = canonicalRoot(scope.workspace);

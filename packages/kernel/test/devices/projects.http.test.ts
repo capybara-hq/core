@@ -504,6 +504,28 @@ describe("device projects", () => {
     expect(await storedOf(d.deviceId)).toEqual([]);
   });
 
+  it("never binds a stored project the machine now refuses as a write root", async () => {
+    // stored before the rule (or before the home was reported): the home itself, and ~/.ssh
+    const d = await owned();
+    await connect(d);
+    await db
+      .insertInto("device_projects")
+      .values([
+        { device_id: d.deviceId, name: "home", path: HOME, created_by: d.accountId },
+        { device_id: d.deviceId, name: "keys", path: `${HOME}/.ssh`, created_by: d.accountId },
+        { device_id: d.deviceId, name: "src", path: `${HOME}/src`, created_by: d.accountId },
+      ])
+      .execute();
+    const bind = (name: string) =>
+      withOrgScope(orgId, () => projects.resolveForBinding(orgId, d.deviceId, d.accountId, name));
+    await expect(bind("home")).rejects.toMatchObject({
+      code: "device.project_refused",
+      details: [{ reason: { en: expect.stringContaining("the home directory itself") } }],
+    });
+    await expect(bind("keys")).rejects.toMatchObject({ code: "device.project_refused" });
+    await expect(bind("src")).resolves.toEqual({ name: "src", path: `${HOME}/src` });
+  });
+
   it("refuses every ancestor of a home outside /home and /Users", async () => {
     const d = await owned();
     const machine = await connect(d, "/var/lib/svc");
