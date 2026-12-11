@@ -10,7 +10,8 @@ implements `exec(h, req, signal)` with an `ExecRequest` that carries the call's 
 `startBackground` / `backgroundStatus` / `backgroundTail` and `kill({ tags })` by tag, and
 `readFile` / `writeFile` / `stat` under the same rules (a write outside `rules.writeRoots` throws
 `SandboxScopeDeniedError`). `create`, `resume` and `ensureService` take `rules` too: the instance's
-public network is the one from the latest rules the provider received, fail closed before any.
+public network is the one from the latest rules the provider received, applied before any process
+in the instance can connect, and a narrowing call terminates open connections it no longer allows.
 New `parseExecRequest` (env capped at `EXEC_ENV_MAX_ENTRIES`) and `parseExecResult` (`ExecResult.network` is
 the `ExecNetworkReport`, capped at `EXEC_NETWORK_REPORT_MAX` per list; new `writeRefused`),
 `ExecStatus`, `ExecTail`, `DEVICE_BACKGROUND_TAIL_MIN_BYTES` / `DEVICE_BACKGROUND_TAIL_MAX_BYTES`; `SandboxActor` is renamed
