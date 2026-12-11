@@ -36,7 +36,7 @@ export const ROUTE_REQUEST_ORIGIN = "https://extension.invalid";
 /** Every extension route lives under this prefix (`ctx.http.route` adds `/plugins/<name>`). */
 export const PLUGIN_PREFIX = "/plugins/";
 /** The one Fastify route every extension request is dispatched through. */
-export const PLUGIN_DISPATCH_ROUTE = `${PLUGIN_PREFIX}*`;
+export const PLUGIN_DISPATCH_ROUTE = "/plugins/*";
 
 /** The limits of one streamed response or socket (`RouteAccessResolver.streamLimits`). */
 export interface StreamLimits {
