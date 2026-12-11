@@ -126,7 +126,7 @@ async function giveUp(stateDir: string, fetchFn: FetchFn, out: (line: string) =>
     await logoutAtDeployment(fetchFn, cred.url.replace(/\/+$/, ""), cred.credential);
   } catch (e) {
     out(
-      `The deployment could not be told about this logout (${(e as Error).message}); the device stays listed there until you remove it on its page.`,
+      `The deployment could not be told about this logout (${(e as Error).message}). The credential is removed from this computer, but it stays valid at ${cred.url} until the device is removed there: open Devices on ${cred.url}, choose this device and delete it.`,
     );
   }
 }

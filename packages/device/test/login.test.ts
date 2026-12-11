@@ -890,7 +890,10 @@ describe("status and logout", () => {
     out.length = 0;
     expect(await run(["logout"])).toBe(0);
     expect(existsSync(join(connDir, "credential.json"))).toBe(false);
-    expect(out.join("\n")).toContain("The deployment could not be told about this logout");
+    const said = out.join("\n");
+    expect(said).toContain("The deployment could not be told about this logout");
+    expect(said).toContain(`it stays valid at ${base} until the device is removed there`);
+    expect(said).toContain("choose this device and delete it");
   });
 
   it("logout stops the running program before forgetting the credential", async () => {

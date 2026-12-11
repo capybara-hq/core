@@ -120,14 +120,6 @@ export class DialInMachines {
     // no stop frame: it would wait on the list and could reach the replacement machine instead
     await this.revokeActive(input.deviceId, "replaced");
     await this.resetInstance(input.orgId, input.deviceId, moved);
-    // a login to the device ends its logged-out state (another device's stays as it is)
-    await this.db
-      .updateTable("devices")
-      .set({ logged_out_at: null })
-      .where("id", "=", input.deviceId)
-      .where("org_id", "=", input.orgId)
-      .where("logged_out_at", "is not", null)
-      .execute();
     const credential = MACHINE_CREDENTIAL_PREFIX + randomBytes(32).toString("base64url");
     const row = await this.db
       .insertInto("device_machines")
@@ -292,6 +284,15 @@ export class DialInMachines {
       .returning(["org_id", "device_id"])
       .executeTakeFirst();
     if (machine === undefined) return;
+    // a machine connected with its credential ends the device's logged-out state (a sign-in
+    // confirmed on the web whose credential never reached a program leaves it)
+    await this.db
+      .updateTable("devices")
+      .set({ logged_out_at: null })
+      .where("id", "=", machine.device_id)
+      .where("org_id", "=", machine.org_id)
+      .where("logged_out_at", "is not", null)
+      .execute();
     if (
       program.runId !== undefined &&
       before?.program_run_id != null &&
@@ -425,7 +426,7 @@ export class DialInMachines {
   /**
    * `capybara-device logout` (#1556 e4): revokes the machine (its program has stopped, so no stop
    * frame), records the device as logged out (`devices.logged_out_at`: shown as logged out, not
-   * offline, until a login to the same device), owes the stop of its host services (the machine
+   * offline, until a machine signed in to the same device connects, {@link recordConnect}), owes the stop of its host services (the machine
    * stops them as its program exits; a later machine of the device confirms), and audits
    * `device.machine_revoked` with reason `logged_out`. Runs in the machine's org scope. False
    * when the machine was no longer active.

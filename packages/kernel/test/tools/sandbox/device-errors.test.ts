@@ -312,6 +312,17 @@ describe("sandbox tool errors", () => {
         new SandboxScopeDeniedError("consent_needed[timeout prompt=0a1b2c3d]: x"),
       ),
     ).toEqual({ reason: "timeout", prompt: "0a1b2c3d" });
+    // the code must be its reason's family's
+    for (const head of [
+      "outside_sandbox_refused[timeout]: x",
+      "outside_sandbox_refused[not-now]: x",
+      "consent_needed[never]: x",
+      "consent_needed[unreadable]: x",
+    ])
+      expect(outsideSandboxConsentOf(new SandboxScopeDeniedError(head))).toBeUndefined();
+    expect(
+      outsideSandboxConsentOf(new SandboxScopeDeniedError("outside_sandbox_refused[never]: x")),
+    ).toEqual({ reason: "never" });
     // a prompt id of another shape is never written into the head
     expect(outsideSandboxConsentMessage({ reason: "timeout", prompt: "x; rm" }, "t")).toBe(
       "consent_needed[timeout]: t",

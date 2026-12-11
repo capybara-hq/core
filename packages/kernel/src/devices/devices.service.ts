@@ -101,8 +101,9 @@ export interface DeviceView {
   /** A dial-in device: some replica holds its machine's connection now; null for any other. */
   online: boolean | null;
   /**
-   * A dial-in device whose machine logged out (`capybara-device logout`) and none signed in to it
-   * since: shown as logged out, not offline (#1556 e4). False for any other.
+   * A dial-in device whose machine logged out (`capybara-device logout`) and no machine signed in
+   * to it since (one whose credential is not yet used keeps it logged out until it connects):
+   * shown as logged out, not offline (#1556 e4). False for any other.
    */
   loggedOut: boolean;
   /** The machine signed in to a dial-in device (its unrevoked one); null for any other or none. */
@@ -1530,7 +1531,7 @@ export class DevicesService {
           (r.instance_provider === null || r.instance_provider === provider),
         report: device?.report ?? null,
         online: dialIn.has(r.id) ? (online.get(r.id) ?? false) : null,
-        loggedOut: dialIn.has(r.id) && r.logged_out_at !== null && r.machine_id === null,
+        loggedOut: dialIn.has(r.id) && r.logged_out_at !== null,
         machine:
           dialIn.has(r.id) &&
           r.machine_id !== null &&

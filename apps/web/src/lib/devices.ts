@@ -179,9 +179,9 @@ export interface DeviceList {
 }
 
 /**
- * What a device is doing, in the order the page decides: a missing provider wins, then lost files,
- * then a dial-in device whose machine logged out, then a dial-in device is online or offline
- * according to its machine's connection.
+ * What a device is doing, in the order the page decides (and the kernel's `devices.list` states): a
+ * missing provider wins, then a dial-in device whose machine logged out, then lost files, then a
+ * dial-in device is online or offline according to its machine's connection.
  */
 export type DeviceState =
   | "unavailable"
@@ -195,8 +195,8 @@ export type DeviceState =
 
 export function deviceState(e: Device): DeviceState {
   if (!e.available) return "unavailable";
-  if (e.filesLost) return "filesLost";
   if (e.loggedOut) return "loggedOut";
+  if (e.filesLost) return "filesLost";
   if (e.online !== null) return e.online ? "online" : "offline";
   return e.instance?.status ?? "notStarted";
 }

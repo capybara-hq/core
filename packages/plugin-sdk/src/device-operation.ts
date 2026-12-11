@@ -114,7 +114,11 @@ const OUTSIDE_CONSENT_REASONS: readonly string[] = [
   "allowed-late",
 ];
 const OUTSIDE_CONSENT_RE =
-  /^(?:consent_needed|outside_sandbox_refused)\[([a-z_-]+)(?: prompt=([0-9a-f]{8}))?\]: /;
+  /^(consent_needed|outside_sandbox_refused)\[([a-z_-]+)(?: prompt=([0-9a-f]{8}))?\]: /;
+
+/** The code of a refusal's reason: refused for good (`never`, `unreadable`), else still open. */
+const outsideConsentCode = (reason: OutsideSandboxConsentReason) =>
+  reason === "never" || reason === "unreadable" ? "outside_sandbox_refused" : "consent_needed";
 
 /**
  * The message of a {@link SandboxScopeDeniedError} for an outside-sandbox consent refusal: a
@@ -127,10 +131,7 @@ export function outsideSandboxConsentMessage(
   refusal: OutsideSandboxConsentRefusal,
   text: string,
 ): string {
-  const code =
-    refusal.reason === "never" || refusal.reason === "unreadable"
-      ? "outside_sandbox_refused"
-      : "consent_needed";
+  const code = outsideConsentCode(refusal.reason);
   const prompt =
     refusal.prompt !== undefined && /^[0-9a-f]{8}$/.test(refusal.prompt)
       ? ` prompt=${refusal.prompt}`
@@ -141,15 +142,18 @@ export function outsideSandboxConsentMessage(
 /**
  * The outside-sandbox consent refusal a scope denial carries in its message's head
  * ({@link outsideSandboxConsentMessage}), or undefined for any other error. Only the head is read:
- * a known reason and a prompt id of the queued shape.
+ * a known reason under the code of its family (`outside_sandbox_refused[timeout]` is no refusal
+ * head) and a prompt id of the queued shape.
  */
 export function outsideSandboxConsentOf(e: unknown): OutsideSandboxConsentRefusal | undefined {
   if (!isSandboxScopeDeniedError(e)) return undefined;
   const m = OUTSIDE_CONSENT_RE.exec(e.message);
-  if (!m?.[1] || !OUTSIDE_CONSENT_REASONS.includes(m[1])) return undefined;
+  const reason = m?.[2];
+  if (reason === undefined || !OUTSIDE_CONSENT_REASONS.includes(reason)) return undefined;
+  if (m?.[1] !== outsideConsentCode(reason as OutsideSandboxConsentReason)) return undefined;
   return {
-    reason: m[1] as OutsideSandboxConsentReason,
-    ...(m[2] !== undefined && { prompt: m[2] }),
+    reason: reason as OutsideSandboxConsentReason,
+    ...(m[3] !== undefined && { prompt: m[3] }),
   };
 }
 

@@ -753,12 +753,35 @@ describe("logout", () => {
     expect((await envView(m.req, fresh.deviceId)).loggedOut).toBe(false);
     expect((await envView(m.req, g.deviceId)).loggedOut).toBe(true);
 
-    // a login to the old device itself ends its logged-out state
+    // a sign-in to the old device confirmed on the web whose credential never reached a program
+    // (the parking failed, so the machine is revoked again) leaves it logged out
+    const lost = await authorize();
+    interceptParking(async () => {
+      throw new Error("injected Redis failure");
+    });
+    const failed = await confirm(m.req, { userCode: lost.userCode, deviceId: g.deviceId });
+    expect(failed.statusCode).toBe(503);
+    vi.restoreAllMocks();
+    expect((await envView(m.req, g.deviceId)).loggedOut).toBe(true);
+
+    // a login to the old device: still logged out once confirmed and redeemed, until its machine
+    // connects with the new credential
     const a = await authorize();
     const c = await confirm(m.req, { userCode: a.userCode, deviceId: g.deviceId });
     expect(c.statusCode, c.body).toBe(200);
-    expect((await token(a.deviceCode)).statusCode).toBe(200);
-    expect((await envView(m.req, g.deviceId)).loggedOut).toBe(false);
+    const t = await token(a.deviceCode);
+    expect(t.statusCode).toBe(200);
+    expect((await envView(m.req, g.deviceId)).loggedOut).toBe(true);
+    const machine = await FakeDialInMachine.connect({
+      url: connectUrl(),
+      credential: (t.json() as Granted).credential,
+      hello: HELLO,
+    });
+    try {
+      expect((await envView(m.req, g.deviceId)).loggedOut).toBe(false);
+    } finally {
+      await machine.close();
+    }
   });
 
   it("the owner can remove a logged-out device", async () => {

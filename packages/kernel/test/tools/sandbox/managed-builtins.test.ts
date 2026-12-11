@@ -5,6 +5,8 @@ import { join } from "node:path";
 import {
   DEFAULT_SANDBOX_ROOTS,
   type DeviceProvider,
+  type ExecResult,
+  outsideSandboxConsentMessage,
   type SandboxExecutionRef,
   SandboxScopeDeniedError,
   ToolError,
@@ -72,6 +74,10 @@ let watched = "";
 let watchedDevice = "";
 /** Set: the provider refuses a background start with its own words. */
 let startRefuses = false;
+/** Set: the provider refuses a background start with this error instead. */
+let startRefusesWith: Error | undefined;
+/** Set: what the device reports beside a foreground exec's result (an overlay merge report). */
+let execReport: Partial<ExecResult> | undefined;
 /**
  * Set: the provider reads only inside the operation's admitted file scope (the project root and
  * the write roots), as a provider enforcing its read rule does; a read elsewhere is refused.
@@ -128,7 +134,8 @@ beforeAll(async () => {
       return {
         exec: async (args) => {
           await reach("exec");
-          return base.exec(h, { ...args, actor: scope.actor, tag: scope.tag });
+          const r = await base.exec(h, { ...args, actor: scope.actor, tag: scope.tag });
+          return execReport === undefined ? r : { ...r, ...execReport };
         },
         readFile: async (path, opts) => {
           await reach("readFile");
@@ -160,6 +167,7 @@ beforeAll(async () => {
     background: {
       async start(h, scope) {
         await reach("backgroundStart");
+        if (startRefusesWith !== undefined) throw startRefusesWith;
         if (startRefuses)
           throw new SandboxScopeDeniedError("provider secret: /etc/provider/config denied");
         const row = await kernelDb(raw)
@@ -201,6 +209,8 @@ beforeEach(async () => {
   reached.length = 0;
   stored.clear();
   startRefuses = false;
+  startRefusesWith = undefined;
+  execReport = undefined;
   readsInScope = false;
   await truncateTables(raw, "capybara.accounts, capybara.orgs");
 });
@@ -625,6 +635,23 @@ describe("builtin tools on the managed route", () => {
     expectManaged(["exec"]);
   });
 
+  // #1556 e1: the device's merge report reaches the model's tool result through the Bash tool
+  it("foreground Bash tells the model which writes the computer did not keep", async () => {
+    const f = await seed();
+    execReport = {
+      dropped: ["/workspace/x/.git"],
+      droppedCount: 1,
+      conflicts: ["/workspace/a.txt"],
+      conflictCount: 1,
+    };
+    const r = await runTool(f, "Bash", { command: "echo made-repo", description: "Init" });
+    const text = textOf(r);
+    expect(text).toContain("made-repo");
+    expect(text).toContain("[Not kept on the computer (protected paths): /workspace/x/.git.");
+    expect(text).toContain("[Not merged, changed on the computer meanwhile: /workspace/a.txt.");
+    expectManaged(["exec"]);
+  });
+
   it("background Bash launches through the managed start after the marked paths", async () => {
     const f = await seed();
     const r = await runTool(f, "Bash", {
@@ -661,6 +688,35 @@ describe("builtin tools on the managed route", () => {
     expect(task.status).toBe("failed");
     expect(task.lost_reason).toMatch(/^launch refused: /);
     expect(task.lost_reason).not.toContain("provider secret");
+  });
+
+  // #1556 e2: the machine owner's consent refusal of a background start names what to do
+  it("a background start refused for the owner's consent says what the owner and the model can do", async () => {
+    const f = await seed();
+    startRefusesWith = new SandboxScopeDeniedError(
+      outsideSandboxConsentMessage(
+        { reason: "timeout", prompt: "0a1b2c3d" },
+        "device words (check the path or command and retry)",
+      ),
+    );
+    const err = await failure(
+      runTool(f, "Bash", { command: "sleep 30", description: "Wait", run_in_background: true }),
+    );
+    expect(err).toBeInstanceOf(ToolError);
+    const message = (err as ToolError).message;
+    expect(message).toMatch(/^The background task was not started\. /);
+    expect(message).toContain(
+      "the owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh",
+    );
+    expect(message).toContain("Do not retry it in a loop");
+    expect(message).not.toContain("device words");
+    const task = await f.db
+      .selectFrom("background_tasks")
+      .select(["status", "lost_reason"])
+      .where("conversation_id", "=", f.conversationId)
+      .executeTakeFirstOrThrow();
+    expect(task.status).toBe("failed");
+    expect(task.lost_reason).toContain("capybara-device prompts allow 0a1b2c3d");
   });
 
   it("a background start the scope refuses invites an escalation only where one is possible", async () => {
