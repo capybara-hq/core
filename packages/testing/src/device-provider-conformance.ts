@@ -10,12 +10,14 @@ import {
   type DeviceProviderDeclarations,
   type ExecRequest,
   type ExecResult,
+  isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxScopeDeniedError,
   type OperationRules,
   parseExecResult,
   rootsOf,
   type SandboxHandle,
+  type SandboxLimits,
 } from "@capybara-hq/plugin-sdk";
 import { describe, it } from "vitest";
 
@@ -42,10 +44,25 @@ export interface DeviceProviderConformanceOptions {
   /** The describe block's name (default `device-provider@2 conformance`). */
   name?: string;
   /**
-   * A provider; called once to read its declarations, then once per case for the instance the
-   * case uses.
+   * A provider. Every call must construct a new object that shares no in-memory state with the
+   * objects made before (the restart case uses a second object as a restarted provider). Called
+   * once per case (and once more for the declarations, unless `declarations` is given), never at
+   * registration.
    */
   provider: () => DeviceProvider;
+  /**
+   * The provider's declarations, when the harness knows them before it can make a provider. With
+   * them the owner signature cases register as todo entries; without them the suite reads the
+   * declarations from a `provider()` inside the first case that needs them.
+   */
+  declarations?: DeviceProviderDeclarations;
+  /**
+   * Makes the case's instance definitely gone (default: `provider.destroy(h, signal, null)`), for
+   * the gone cases. A provider whose `destroy` keeps the instance resumable (device-e2b: the
+   * instance and its file system share one VM, so the instance comes back with its files) needs
+   * the harness to destroy the file system instead.
+   */
+  makeGone?: (h: SandboxHandle, provider: DeviceProvider) => Promise<void>;
   /**
    * A running instance of a fresh device on `provider` (the one the case uses), created with
    * `rules` (pass them to `create`: they are the instance's network baseline, and the instance
@@ -86,6 +103,14 @@ export interface DeviceProviderConformanceOptions {
    */
   publicMarker?: string;
   /**
+   * Measurement slack for the cut case, in ms (default {@link CUT_ALLOWANCE_MS}): how long after
+   * the narrowing call returned the harness may still observe the connection, to absorb FIN
+   * reordering or retransmission between the provider and where the harness watches (a remote
+   * provider reached over the internet, such as E2B). Never permission for the provider to cut
+   * after returning. At most `WAIT_MS` (20 s); a larger value is refused as a harness error.
+   */
+  cutAllowanceMs?: number;
+  /**
    * A server that holds connections open, for `a narrowing call cuts open connections to
    * destinations no longer allowed` (skipped without it), running on the harness's clock (the
    * suite compares its times with `Date.now()`): `url` is an `http://` URL on a public host name
@@ -95,14 +120,6 @@ export interface DeviceProviderConformanceOptions {
    * `openConnections(id)` counts the GETs it holds open whose query has `conformance=<id>`, and
    * `closedAt(id)` is when it saw the first of them close (FIN or RST), undefined before.
    */
-  /**
-   * Measurement slack for the cut case, in ms (default {@link CUT_ALLOWANCE_MS}): how long after
-   * the narrowing call returned the harness may still observe the connection, to absorb FIN
-   * reordering or retransmission between the provider and where the harness watches (a remote
-   * provider reached over the internet, such as E2B). Never permission for the provider to cut
-   * after returning. At most `WAIT_MS` (20 s); a larger value is refused as a harness error.
-   */
-  cutAllowanceMs?: number;
   heldConnection?: {
     url: string;
     openConnections(id: string): number;
@@ -416,6 +433,29 @@ function linesAfter(text: string, mark: number): ("reached" | "refused")[] {
   return probeLines(after).slice(1);
 }
 
+/** Makes the case's instance gone through the harness hook (default: `destroy`). */
+async function makeGone(env: RunEnv): Promise<void> {
+  if (env.opts.makeGone !== undefined) await env.opts.makeGone(env.h, env.provider);
+  else await env.provider.destroy(env.h, signal(), null);
+}
+
+/** The text of a file in the instance, or "" when it does not exist. */
+async function readText(env: RunEnv, path: string): Promise<string> {
+  const f = await env.provider.readFile(
+    env.h,
+    { path, maxBytes: 65_536, rules: env.rules() },
+    signal(),
+  );
+  return f === null ? "" : new TextDecoder().decode(f.data);
+}
+
+/** The state `backgroundStatus` answers for `tag`. */
+const stateOf = async (env: RunEnv, tag: string) =>
+  (await env.provider.backgroundStatus(env.h, { tag }, signal())).state;
+
+/** The limits the suite creates its own file systems and instances with. */
+const LIMITS: SandboxLimits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 60 };
+
 const cases: Case[] = [
   {
     name: "metadata is refused",
@@ -672,7 +712,7 @@ const cases: Case[] = [
   {
     name: "gone",
     async run(env) {
-      await env.provider.destroy(env.h, signal(), null);
+      await makeGone(env);
       const gone = (what: string, call: () => Promise<unknown>) =>
         expectRejects(
           `${what} on a destroyed instance`,
@@ -690,6 +730,174 @@ const cases: Case[] = [
           { tag: newTag(), fromByte: 0, maxBytes: 1024 },
           signal(),
         ),
+      );
+    },
+  },
+  {
+    name: "a repeated startBackground of a tag starts nothing and returns the first startedAt",
+    async run(env) {
+      await env.exec(`mkdir -p '${env.scratch}'`);
+      const log = `${env.scratch}/starts`;
+      const tag = newTag();
+      const first = await env.provider.startBackground(
+        env.h,
+        env.request(`echo first >> '${log}'; sleep 30`, {}, tag),
+        signal(),
+      );
+      try {
+        await until("the first start to run", async () =>
+          (await readText(env, log)).includes("first") ? true : undefined,
+        );
+        const again = await env.provider.startBackground(
+          env.h,
+          env.request(`echo second >> '${log}'; sleep 30`, {}, tag),
+          signal(),
+        );
+        assert.equal(
+          again.startedAt,
+          first.startedAt,
+          "a repeated start answers the first startedAt",
+        );
+        // a second command would write at once: watch the log for a second
+        const watchUntil = Date.now() + 1_000;
+        for (;;) {
+          const text = await readText(env, log);
+          assert(!text.includes("second"), "a repeated start of a tag must start nothing");
+          assert.equal(text.match(/first/g)?.length, 1, "the first command ran once");
+          if (Date.now() > watchUntil) break;
+          await waitTick();
+        }
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    name: "a tag that never ran answers unknown",
+    async run(env) {
+      const tag = newTag();
+      assert.equal(await stateOf(env, tag), "unknown", "a tag that never ran answers unknown");
+      const t = await env.provider.backgroundTail(
+        env.h,
+        { tag, fromByte: 0, maxBytes: 1024 },
+        signal(),
+      );
+      assert.deepEqual(
+        { stdout: t.stdout, stderr: t.stderr, nextByte: t.nextByte, truncated: t.truncated },
+        { stdout: "", stderr: "", nextByte: 0, truncated: false },
+        "the tail of a tag that never ran is empty",
+      );
+    },
+  },
+  {
+    name: "a tag that ran never answers unknown, also across suspend and resume",
+    async run(env) {
+      const foreground = newTag();
+      const background = newTag();
+      const r = await env.provider.exec(env.h, env.request("true", {}, foreground), signal());
+      assert.equal(r.exitCode, 0, `the foreground command runs: ${output(parseExecResult(r))}`);
+      await env.provider.startBackground(env.h, env.request("true", {}, background), signal());
+      await until("the background command to end", async () =>
+        (await stateOf(env, background)) === "exited" ? true : undefined,
+      );
+      const check = async (when: string) => {
+        for (const [what, tag] of [
+          ["the foreground tag", foreground],
+          ["the background tag", background],
+        ] as const)
+          assert.equal(await stateOf(env, tag), "exited", `${what} answers exited ${when}`);
+      };
+      await check("once it ended");
+      await env.provider.suspend(env.h, signal());
+      assert.equal(
+        await env.provider.resume(env.h, { rules: env.rules() }, signal()),
+        "resumed",
+        "the suspended instance resumes",
+      );
+      await check("after suspend and resume");
+    },
+  },
+  {
+    name: "kill matches whole tags only",
+    async run(env) {
+      const ab = newTag();
+      const abcd = `${ab}-cd`;
+      for (const tag of [ab, abcd])
+        await env.provider.startBackground(env.h, env.request("sleep 30", {}, tag), signal());
+      try {
+        await until("both commands to run", async () =>
+          (await stateOf(env, ab)) === "running" && (await stateOf(env, abcd)) === "running"
+            ? true
+            : undefined,
+        );
+        const { killed } = await env.provider.kill(env.h, { tags: [ab] }, signal());
+        assert.deepEqual(killed, [ab], `kill of ${ab} stops exactly that tag`);
+        await until("the killed command to end", async () =>
+          (await stateOf(env, ab)) === "exited" ? true : undefined,
+        );
+        assert.equal(await stateOf(env, abcd), "running", `${abcd} keeps running`);
+      } finally {
+        await env.provider.kill(env.h, { tags: [ab, abcd] }, signal());
+      }
+    },
+  },
+  {
+    name: "every work call on a gone instance throws gone",
+    async run(env) {
+      await makeGone(env);
+      const path = posix.join(rootsOf(env.h).workspace, "gone-probe");
+      const rules = env.rules({ writeRoots: env.mode === "instance" ? "instance" : [path] });
+      const gone = (what: string, call: () => Promise<unknown>) =>
+        expectRejects(`${what} on a gone instance`, call, isSandboxGoneError, "SandboxGoneError");
+      await gone("exec", () => env.provider.exec(env.h, env.request("true"), signal()));
+      await gone("startBackground", () =>
+        env.provider.startBackground(env.h, env.request("true"), signal()),
+      );
+      await gone("kill", () => env.provider.kill(env.h, { tags: [newTag()] }, signal()));
+      await gone("readFile", () =>
+        env.provider.readFile(env.h, { path, maxBytes: 16, rules }, signal()),
+      );
+      await gone("writeFile", () =>
+        env.provider.writeFile(env.h, { path, bytes: new Uint8Array([1]), rules }, signal()),
+      );
+      await gone("stat", () => env.provider.stat(env.h, { path, rules }, signal()));
+      assert.equal(
+        await env.provider.resume(env.h, { rules: env.rules() }, signal()),
+        "gone",
+        "resume of a gone instance answers gone",
+      );
+    },
+  },
+  {
+    name: "create on a missing file system throws FileSystemGoneError",
+    async run(env) {
+      const name = `cap-device-conformance-${newTag().slice(0, 8)}`;
+      const fileSystem = await env.provider.createFileSystem({
+        name,
+        limits: LIMITS,
+        signal: signal(),
+      });
+      await env.provider.destroyFileSystem(fileSystem, signal());
+      let made: SandboxHandle | undefined;
+      let error: unknown;
+      try {
+        made = await env.provider.create({
+          name,
+          limits: LIMITS,
+          rules: env.rules(),
+          fileSystem,
+          signal: signal(),
+          fence: { token: 1 },
+        });
+      } catch (e) {
+        error = e;
+      } finally {
+        if (made !== undefined) await env.provider.destroy(made, signal(), null);
+        await env.provider.destroyFileSystemByName(name, signal());
+      }
+      assert(
+        isFileSystemGoneError(error),
+        `create on a destroyed file system must throw FileSystemGoneError, got ${made !== undefined ? "a new instance" : String(error)}`,
       );
     },
   },
@@ -756,11 +964,16 @@ const cases: Case[] = [
         const narrowing = await env.exec("true", { publicNetwork: { allowlist: ["example.org"] } });
         assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
         const mark = (await tailAll(env.provider, env.h, tag)).length;
-        const after = await until("the background loop to log refusals", async () => {
+        // either the loop keeps running and is refused, or the provider ended it (a valid way to
+        // satisfy a narrowing it cannot apply in place); either way nothing reaches the target
+        const after = await until("the background loop to log refusals or end", async () => {
           const lines = linesAfter(await tailAll(env.provider, env.h, tag), mark);
           // a reach after the mark already decides the case: stop waiting
-          return lines.includes("reached") || lines.filter((l) => l === "refused").length >= 3
-            ? lines
+          if (lines.includes("reached") || lines.filter((l) => l === "refused").length >= 3)
+            return lines;
+          const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
+          return status.state === "exited"
+            ? linesAfter(await tailAll(env.provider, env.h, tag), mark)
             : undefined;
         });
         assert(
@@ -969,7 +1182,9 @@ export const DEVICE_PROVIDER_BYPASS_PROBES: readonly string[] = Object.freeze(
 
 /** The declarations and write mode of a run, read once from one `provider()`. */
 function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
-  const declarations = assertDeviceProviderDeclarations(opts.provider().declarations);
+  const declarations = assertDeviceProviderDeclarations(
+    opts.declarations ?? opts.provider().declarations,
+  );
   assert(
     !(declarations.owner && opts.writeRoots === "instance"),
     'an owner provider only gets scoped write roots, never "instance"',
@@ -1046,10 +1261,15 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
  * the provider, or a bypass probe in a `policyFixture` run, is skipped with its reason.
  */
 export function runDeviceProviderConformance(opts: DeviceProviderConformanceOptions): void {
-  const env = runEnv(opts);
+  // the declarations are read inside the first case unless the harness gives them
+  let cached: CaseEnv | undefined;
+  const lazyEnv = () => {
+    cached ??= runEnv(opts);
+    return cached;
+  };
   describe(opts.name ?? "device-provider@2 conformance", () => {
     for (const c of cases) {
-      const todos = c.todo?.(env) ?? null;
+      const todos = opts.declarations === undefined ? null : (c.todo?.(lazyEnv()) ?? null);
       if (todos !== null) {
         describe(c.name, () => {
           for (const t of todos) it.todo(t);
@@ -1057,6 +1277,12 @@ export function runDeviceProviderConformance(opts: DeviceProviderConformanceOpti
         continue;
       }
       it(c.name, async (ctx) => {
+        const env = lazyEnv();
+        const lateTodos = c.todo?.(env) ?? null;
+        if (lateTodos !== null) {
+          ctx.skip(`todo: ${lateTodos.join("; ")}`);
+          return;
+        }
         const reason = skipReason(c, env);
         if (reason !== null) {
           ctx.skip(reason);

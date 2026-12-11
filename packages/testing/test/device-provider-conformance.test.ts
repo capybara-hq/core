@@ -7,6 +7,8 @@ import { join } from "node:path";
 import {
   classifyAddress,
   type DeviceProvider,
+  isFileSystemGoneError,
+  isSandboxGoneError,
   type OperationRules,
   type SandboxLimits,
 } from "@capybara-hq/plugin-sdk";
@@ -186,6 +188,12 @@ const NON_BYPASS = [
   "writes are refused outside writeRoots",
   "abort kills",
   "gone",
+  "a repeated startBackground of a tag starts nothing and returns the first startedAt",
+  "a tag that never ran answers unknown",
+  "a tag that ran never answers unknown, also across suspend and resume",
+  "kill matches whole tags only",
+  "every work call on a gone instance throws gone",
+  "create on a missing file system throws FileSystemGoneError",
   "the allowlist holds",
   "a narrower allowlist applies to running background work",
   "a narrowing call cuts open connections to destinations no longer allowed",
@@ -293,7 +301,8 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
           },
         };
       },
-      fails: ["gone"],
+      // both gone cases check exec
+      fails: ["gone", "every work call on a gone instance throws gone"],
     },
     {
       label: "keeps each command's network from its start",
@@ -344,6 +353,124 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
       fails: ["a narrowing call cuts open connections to destinations no longer allowed"],
     },
     {
+      label: "starts a repeated tag again",
+      provider: () => {
+        const p = fake();
+        const seen = new Set<string>();
+        return {
+          ...p,
+          startBackground: (h, req, signal) => {
+            if (!seen.has(req.tag)) {
+              seen.add(req.tag);
+              return p.startBackground(h, req, signal);
+            }
+            return p.startBackground(h, { ...req, tag: `${req.tag}-again` }, signal);
+          },
+        };
+      },
+      fails: ["a repeated startBackground of a tag starts nothing and returns the first startedAt"],
+    },
+    {
+      label: "answers exited for a tag that never ran",
+      provider: () => {
+        const p = fake();
+        return {
+          ...p,
+          backgroundStatus: async (h, args, signal) => {
+            const s = await p.backgroundStatus(h, args, signal);
+            return s.state === "unknown" ? { state: "exited", exitCode: null } : s;
+          },
+        };
+      },
+      fails: ["a tag that never ran answers unknown"],
+    },
+    {
+      label: "forgets its tags on suspend",
+      provider: () => {
+        const p = fake();
+        let suspended = false;
+        return {
+          ...p,
+          suspend: async (h, signal) => {
+            await p.suspend(h, signal);
+            suspended = true;
+          },
+          backgroundStatus: async (h, args, signal) =>
+            suspended ? { state: "unknown" } : p.backgroundStatus(h, args, signal),
+        };
+      },
+      fails: ["a tag that ran never answers unknown, also across suspend and resume"],
+    },
+    {
+      label: "kills by tag prefix",
+      provider: () => {
+        const p = fake();
+        const started: string[] = [];
+        return {
+          ...p,
+          startBackground: (h, req, signal) => {
+            started.push(req.tag);
+            return p.startBackground(h, req, signal);
+          },
+          kill: (h, { tags }, signal) =>
+            p.kill(
+              h,
+              {
+                tags: [
+                  ...new Set([
+                    ...tags,
+                    ...started.filter((t) => tags.some((k) => t.startsWith(k))),
+                  ]),
+                ],
+              },
+              signal,
+            ),
+        };
+      },
+      fails: ["kill matches whole tags only"],
+    },
+    {
+      label: "reads nothing instead of throwing gone",
+      provider: () => {
+        const p = fake();
+        return {
+          ...p,
+          readFile: async (h, args, signal) => {
+            try {
+              return await p.readFile(h, args, signal);
+            } catch (e) {
+              if (isSandboxGoneError(e)) return null;
+              throw e;
+            }
+          },
+        };
+      },
+      fails: ["every work call on a gone instance throws gone"],
+    },
+    {
+      label: "creates an empty file system in place of a missing one",
+      provider: () => {
+        const p = fake();
+        return {
+          ...p,
+          create: async (args) => {
+            try {
+              return await p.create(args);
+            } catch (e) {
+              if (!isFileSystemGoneError(e)) throw e;
+              const fileSystem = await p.createFileSystem({
+                name: args.name,
+                limits: args.limits,
+                signal: args.signal,
+              });
+              return p.create({ ...args, fileSystem });
+            }
+          },
+        };
+      },
+      fails: ["create on a missing file system throws FileSystemGoneError"],
+    },
+    {
       label: "declares owner but gets no signing option",
       provider: () => ({
         ...fake(),
@@ -354,22 +481,31 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
     },
   ];
 
-describe("broken providers fail exactly their cases", () => {
-  const outcomes = new Map<string, ConformanceOutcome>();
-  beforeAll(async () => {
-    await Promise.all(
-      broken.map(async (b) =>
-        outcomes.set(b.label, await collectFailures({ ...options, provider: b.provider })),
-      ),
-    );
-  });
-
-  for (const b of broken) {
-    it(b.label, () => {
-      const outcome = outcomes.get(b.label) as ConformanceOutcome;
-      expect(outcome.failed.map((f) => f.name)).toEqual(b.fails);
-      if (b.error !== undefined) expect(String(outcome.failed[0]?.error)).toMatch(b.error);
-      expect(outcome.todo).toEqual([]);
+/** The variants in groups, each group its own hook (and hook budget). */
+const GROUP_SIZE = 6;
+for (let g = 0; g * GROUP_SIZE < broken.length; g++) {
+  const group = broken.slice(g * GROUP_SIZE, (g + 1) * GROUP_SIZE);
+  describe(`broken providers fail exactly their cases (group ${g + 1})`, () => {
+    const outcomes = new Map<string, ConformanceOutcome>();
+    beforeAll(async () => {
+      // a few variants at a time: all at once loads the machine enough to break the suite's
+      // timing checks (abort within 5 s, the cut allowance), which are the provider's, not the
+      // variant's
+      const queue = [...group];
+      const worker = async () => {
+        for (let b = queue.shift(); b !== undefined; b = queue.shift())
+          outcomes.set(b.label, await collectFailures({ ...options, provider: b.provider }));
+      };
+      await Promise.all([worker(), worker(), worker()]);
     });
-  }
-});
+
+    for (const b of group) {
+      it(b.label, () => {
+        const outcome = outcomes.get(b.label) as ConformanceOutcome;
+        expect(outcome.failed.map((f) => f.name)).toEqual(b.fails);
+        if (b.error !== undefined) expect(String(outcome.failed[0]?.error)).toMatch(b.error);
+        expect(outcome.todo).toEqual([]);
+      });
+    }
+  });
+}

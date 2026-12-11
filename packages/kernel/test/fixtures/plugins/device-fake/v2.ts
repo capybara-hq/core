@@ -1059,9 +1059,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       return { killed };
     },
 
-    async readFile(h, { path, maxBytes }, signal) {
+    async readFile(h, { path, maxBytes, rules }, signal) {
       signal.throwIfAborted();
       const meta = await requireRunning(h);
+      // reads are not governed by rules, but the rules they carry are the latest the instance got
+      await applyRules(h.id, parseOperationRules(rules));
       const data = await readFile(hostPath(mounts(h.id, meta), path)).catch(() => null);
       if (data === null) return null;
       const truncated = data.byteLength > maxBytes;
@@ -1080,9 +1082,10 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       await writeFile(p, bytes);
     },
 
-    async stat(h, { path }, signal) {
+    async stat(h, { path, rules }, signal) {
       signal.throwIfAborted();
       const meta = await requireRunning(h);
+      await applyRules(h.id, parseOperationRules(rules));
       const s = await stat(hostPath(mounts(h.id, meta), path)).catch(() => null);
       return s === null ? null : { size: s.size, isDir: s.isDirectory() };
     },
