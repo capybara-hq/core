@@ -977,8 +977,10 @@ export interface DeviceStream {
  *   behaviour; the conformance suite does not.
  * - Narrowing cuts open connections: when the call carrying narrower rules returns, new
  *   connections to destinations no longer allowed are refused, and established connections to such
- *   destinations have been terminated within that same call. This holds for everything already
- *   running in the instance, background commands and device services included.
+ *   destinations have been terminated within that same call. Terminated means both endpoints
+ *   observe the connection closed (FIN or RST) before the call returns; silently dropping its
+ *   packets does not count. This holds for everything already running in the instance, background
+ *   commands and device services included.
  *
  * **File systems and instances.** `createFileSystem` makes a device's files; they live until
  * `destroyFileSystem` (the device is deleted). `create` makes an instance attached to an
