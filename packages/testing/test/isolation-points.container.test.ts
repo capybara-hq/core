@@ -3,8 +3,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
-import type { ContextProvider, Directory, WebSearchProvider } from "@capybara-hq/plugin-sdk";
+import type {
+  ContextProvider,
+  Directory,
+  FilePreviewArgs,
+  FilePreviewProvider,
+  WebSearchProvider,
+} from "@capybara-hq/plugin-sdk";
 import { afterAll, describe, expect, it } from "vitest";
+// the kernel's render entry point attaches the file's read source to the args it passes; the
+// harness's kernel runs from source, so this is the module instance its isolated adapter reads
+import { previewSources } from "../../kernel/src/extensions/isolated/codecs/file-preview.js";
 import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
 import {
   executionTierOf,
@@ -176,6 +185,55 @@ describe.skipIf(skip !== null)(
           },
         ]);
         expect(answeringProcess(results[0]?.title ?? "")).not.toBe(process.pid);
+      });
+    });
+
+    it("file-preview@1: the sandboxed previewer reads the file through its grant", async () => {
+      await withIsolatedPoint("isolation-file-preview", async (kernel, orgId) => {
+        const { previewers } = provided<FilePreviewProvider>(
+          kernel,
+          "isolation-file-preview",
+          "file-preview@1",
+        );
+        const [text] = previewers;
+        expect(text).toMatchObject({ id: "text", maxBytes: 1024 });
+        if (!text?.render) throw new Error("the text previewer renders no view");
+        const bytes = new TextEncoder().encode("hello points");
+        const signal = AbortSignal.timeout(30_000);
+        const args: FilePreviewArgs = {
+          source: "share",
+          orgId,
+          shareId: randomUUID(),
+          locale: "en",
+          file: {
+            id: randomUUID(),
+            name: "hello.txt",
+            contentType: "text/plain",
+            size: bytes.length,
+          },
+          config: {},
+          signal,
+          read: async () => bytes,
+        };
+        // as the kernel's render entry point does once it authorized the file
+        previewSources.set(args, {
+          open: async () =>
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes);
+                controller.close();
+              },
+            }),
+          deadline: performance.now() + 30_000,
+        });
+        const view = await text.render(args);
+        expect(view.blocks).toEqual([
+          { type: "text", markdown: expect.stringMatching(/^hello points from process \d+$/) },
+        ]);
+        const [block] = view.blocks;
+        expect(answeringProcess(block?.type === "text" ? block.markdown : "")).not.toBe(
+          process.pid,
+        );
       });
     });
   },

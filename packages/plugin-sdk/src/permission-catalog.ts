@@ -614,6 +614,9 @@ export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   // search URL; the isolation-web-search fixture searches from the sandboxed child
   // (isolation-points.container.test.ts)
   "web-search@1": 10,
+  // 2.5b: the isolated file preview codec and its read grant; the isolation-file-preview fixture
+  // renders from the sandboxed child (isolation-points.container.test.ts)
+  "file-preview@1": 10,
 });
 
 /**
