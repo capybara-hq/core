@@ -72,7 +72,10 @@ export class ExtensionPointDefaults {
     @Inject(OrgExtensionConfigs) private readonly orgConfigs: Pick<OrgExtensionConfigs, "get">,
     /** One provider's candidacy (shared with the access checks, below the extensions module). */
     @Inject(ExtensionPointServing)
-    private readonly serving: Pick<ExtensionPointServing, "evaluate" | "serves" | "providerOf">,
+    private readonly serving: Pick<
+      ExtensionPointServing,
+      "evaluate" | "serves" | "servesEnabled" | "providerOf"
+    >,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(CapabilityAvailability) private readonly availability: CapabilityAvailability,
     @Inject(InvalidationHints) private readonly hints: InvalidationHints,
@@ -370,6 +373,16 @@ export class ExtensionPointDefaults {
       );
     }
     return this.serving.serves(orgId, point, extension, this.log);
+  }
+
+  /**
+   * {@link serves} for a caller that has just read the extension's intent in `orgId` as on
+   * ({@link ExtensionPointServing.servesEnabled}); not for the web points, whose candidacy
+   * depends on the other providers.
+   */
+  async servesEnabled(orgId: string, point: string, extension: string): Promise<boolean> {
+    if (isWebPoint(point)) return this.serves(orgId, point, extension);
+    return this.serving.servesEnabled(orgId, point, extension, this.log);
   }
 
   /**

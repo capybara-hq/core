@@ -28,7 +28,7 @@ export interface DialInUnavailable {
 /**
  * The dial-in handlers of devices: the device's provider (`devices.provider`), the protocol its
  * manifest declares (`permissions.dialIn.protocol`) and its `DeviceProvider.dialIn`, served only
- * while the provider is on in the device's org ({@link DeviceProviderSelection.isOnInOrg}). Read
+ * while the provider is on in the device's org ({@link switchedOff}, {@link DeviceProviderSelection.isOnInOrgEnabled}). Read
  * at every call (PG and the process's extension registry; nothing cached).
  */
 @Injectable()
@@ -38,7 +38,10 @@ export class DialInHandlers {
     @Inject(DeviceProviders)
     private readonly providers: Pick<DeviceProviders, "forDevice" | "loaded" | "registered">,
     @Inject(DeviceProviderSelection)
-    private readonly selection: Pick<DeviceProviderSelection, "isOnInOrg" | "provisioningFor">,
+    private readonly selection: Pick<
+      DeviceProviderSelection,
+      "isOnInOrgEnabled" | "provisioningFor"
+    >,
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "current">,
   ) {}
 
@@ -58,7 +61,9 @@ export class DialInHandlers {
     if (entry !== undefined && protocol === undefined) return { unavailable: "not-dial-in" };
     if (await this.switchedOff(row.org_id, plugin)) return { unavailable: "off" };
     if (entry === undefined || protocol === undefined) return { unavailable: "unloaded" };
-    if (!(await this.selection.isOnInOrg(row.org_id, plugin)))
+    // switchedOff just read the intent as on (or the provider is kernel-internal): only its
+    // candidacy is checked here, the intent query does not run twice
+    if (!(await this.selection.isOnInOrgEnabled(row.org_id, plugin)))
       return { unavailable: "unconfigured" };
     return { plugin, protocol, handler: entry.impl.dialIn as DialInHandler };
   }
