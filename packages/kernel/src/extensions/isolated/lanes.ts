@@ -54,6 +54,7 @@ import {
   type ServingMode,
   type WorkKind,
 } from "./lane-groups.js";
+import { LoopSaturation } from "./loop-saturation.js";
 import type {
   AdmissionPath,
   CallLabels,
@@ -78,6 +79,7 @@ import {
   startPostgresGate,
 } from "./postgres-gate.js";
 import { PreflightSlots } from "./preflight-slots.js";
+import { AdaptivePrincipalCap } from "./principal-cap.js";
 import {
   createRpcBudget,
   IsolatedRpcError,
@@ -310,6 +312,7 @@ export class IsolatedExtensionQuota {
   private readonly calls = { unary: 0, stream: 0 };
   private readonly callbacks: CallbackScheduler;
   private readonly preflightSlots: PreflightSlots;
+  private readonly principalCap: AdaptivePrincipalCap;
   private readonly preflights = new Map<string, number>();
   private readonly starts: Record<StartKind, StartBudget>;
   private readonly ingress = new SharedIngress(() => this.limits());
@@ -336,6 +339,15 @@ export class IsolatedExtensionQuota {
       hardLimit: SERVING_CALLBACKS_PER_EXTENSION,
       target: () => this.limits().callbackLoopTargetPercent / 100,
     });
+    // Members queue on a loaded replica's event loop before it reaches the callback target, so
+    // the cap reads its own, lower target (2.2i).
+    this.principalCap = new AdaptivePrincipalCap(
+      new LoopSaturation({
+        target: () => this.limits().adaptiveCapLoopTargetPercent / 100,
+        ...(callbackTiming?.utilization && { utilization: callbackTiming.utilization }),
+        ...(callbackTiming?.now && { now: callbackTiming.now }),
+      }),
+    );
     const current = limits();
     this.starts = {
       serving: startBudget(current.startsPerSecond),
@@ -515,6 +527,25 @@ export class IsolatedExtensionQuota {
       release();
       slot();
     };
+  }
+
+  /**
+   * The unary in-flight cap for a call's principal: `maxUnaryPerPrincipal`, lowered for the
+   * dominant principal while the replica's event loop is saturated (plan 2.2i).
+   */
+  unaryLimit(call: { org: string | undefined; principal: string }, base: number): number {
+    return this.principalCap.limit(
+      `${call.org ?? ""}\u0000${call.principal}`,
+      base,
+      this.admission.principalReserved({
+        org: call.org,
+        principal: call.principal,
+        conversation: undefined,
+        work: "unary",
+        policy: undefined,
+      }),
+      this.admission.reserved("unary"),
+    );
   }
 
   /** Brokered callbacks waiting for dispatch on this replica. */
@@ -1283,10 +1314,14 @@ export class IsolatedLanes {
   ): "principal" | "org" | "capacity" | undefined {
     const { quota } = this.options;
     const limits = this.limits;
+    const unary =
+      request.work === "unary"
+        ? quota.unaryLimit(request, limits.maxUnaryPerPrincipal)
+        : limits.maxUnaryPerPrincipal;
     return (
       quota.admission.blockedBy(
         request,
-        limits,
+        unary === limits.maxUnaryPerPrincipal ? limits : { ...limits, maxUnaryPerPrincipal: unary },
         limits.servingLanes * laneSlots(limits, this.laneClass)[request.work],
       ) ?? (quota.hasCall(request.work, this.laneClass) ? undefined : "capacity")
     );
@@ -1307,7 +1342,11 @@ export class IsolatedLanes {
     if (blocked) {
       if (blocked === "principal" && !admission.principalDeferred) {
         admission.principalDeferred = true;
-        this.options.observer?.principalDeferred(admission.labels);
+        const adaptive =
+          admission.request.work === "unary" &&
+          this.options.quota.unaryLimit(admission.request, this.limits.maxUnaryPerPrincipal) <
+            this.limits.maxUnaryPerPrincipal;
+        this.options.observer?.principalDeferred(admission.labels, adaptive);
       }
       return false;
     }

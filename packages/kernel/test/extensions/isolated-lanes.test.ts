@@ -533,6 +533,47 @@ it("serves a light principal's callbacks ahead of a saturating one and drops wai
   await vi.waitFor(() => expect(quota.waitingCallbacks).toBe(0));
 });
 
+it("caps the dominant principal's calls while the replica is saturated and lets a member through", async () => {
+  let now = 0;
+  const quota = new IsolatedExtensionQuota(undefined, {
+    now: () => now,
+    // The replica's event loop stays above the 60% target.
+    utilization: () => 0.9,
+  });
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const release = gate();
+  const started: string[] = [];
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args as [string];
+    started.push(name);
+    if (name.startsWith("heavy") || name === "member-held") await release.promise;
+    return name;
+  };
+  const as = (accountId: string): Invocation => ({ ...org("a"), admission: { accountId } });
+  // A member keeps one call in flight: the heavy principal is not alone on the extension.
+  const held = lanes.invoke("run", ["member-held"], as("member"));
+  const heavy = ["heavy-1", "heavy-2", "heavy-3"].map((name) =>
+    lanes.invoke("run", [name], as("heavy")),
+  );
+  await vi.waitFor(() => expect(started).toHaveLength(4));
+  // A window closes above the target: the heavy principal holds 3 of the 4 reserved calls, so
+  // its cap falls from 8 to 6 while it dominates.
+  now += 250;
+  heavy.push(
+    ...["heavy-4", "heavy-5", "heavy-6", "heavy-7"].map((name) =>
+      lanes.invoke("run", [name], as("heavy")),
+    ),
+  );
+  await vi.waitFor(() => expect(started).toHaveLength(7));
+  await expect(lanes.invoke("run", ["member"], as("member"))).resolves.toBe("member");
+  expect(started).not.toContain("heavy-7");
+  release.resolve();
+  await expect(Promise.all(heavy)).resolves.toHaveLength(7);
+  await expect(held).resolves.toBe("member-held");
+  expect(started).toContain("heavy-7");
+});
+
 it("binds invocation handles to their admitted organization and serving role", async () => {
   const lanes = supervisor();
   await lanes.register();

@@ -146,6 +146,14 @@ export const CAPACITY_FIELDS = {
       "Event-loop utilization percentage above which a replica rate-limits brokered isolated callbacks and splits them fairly between principals",
     presets: { dev: 60, standard: 60, large: 60 },
   },
+  adaptiveCapLoopTargetPercent: {
+    min: 1,
+    max: 100,
+    hot: true,
+    description:
+      "Event-loop utilization percentage above which a replica lowers the in-flight cap of the principal holding most of an isolated extension's calls",
+    presets: { dev: 40, standard: 40, large: 40 },
+  },
   preflightsPerOrg: {
     min: 1,
     max: 1_024,

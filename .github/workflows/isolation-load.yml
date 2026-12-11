@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       comparison_order:
-        description: Run one shared profile or a paired upstream comparison
+        description: Run one shared profile, a paired upstream comparison, or the shared profile two or three times on one runner (repeat, repeat3)
         type: choice
         default: single
-        options: [single, shared-first, split-first]
+        options: [single, shared-first, split-first, repeat, repeat3]
       diagnostics:
         description: Enable optional timing and shared-resource probes
         type: boolean
@@ -229,6 +229,8 @@ jobs:
           case "$COMPARISON_ORDER" in
             shared-first) modes=(shared split) ;;
             split-first) modes=(split shared) ;;
+            repeat) modes=(shared repeat) ;;
+            repeat3) modes=(shared repeat repeat3) ;;
             *) modes=(shared) ;;
           esac
           if [ "$DIAGNOSTICS" = true ]; then
@@ -255,6 +257,10 @@ jobs:
             reports=("$OUT/unprobed/report.json" "$OUT/probed/report.json")
           elif [ "$STALL_MODE" = ab ]; then
             reports=("$OUT/base/report.json" "$OUT/head/report.json")
+          elif [ "${COMPARISON_ORDER:-single}" = repeat ]; then
+            reports=("$OUT/shared/report.json" "$OUT/repeat/report.json")
+          elif [ "${COMPARISON_ORDER:-single}" = repeat3 ]; then
+            reports=("$OUT/shared/report.json" "$OUT/repeat/report.json" "$OUT/repeat3/report.json")
           elif [ "${COMPARISON_ORDER:-single}" != single ]; then
             reports=("$OUT/shared/report.json" "$OUT/split/report.json")
           fi

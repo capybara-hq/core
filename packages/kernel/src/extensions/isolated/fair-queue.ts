@@ -82,6 +82,7 @@ export class FairQueue {
   private readonly orgs = new Map<string | undefined, Org>();
   private readonly waiting = new Map<string | undefined, Org>();
   private readonly activeOrgs = counts();
+  private readonly running = counts();
   private queued = 0;
 
   get size(): number {
@@ -95,6 +96,11 @@ export class FairQueue {
       (org !== undefined && total(org.queued) >= limits.maxQueuedPerOrg) ||
       (org?.principals.get(key.principal)?.queued ?? 0) >= limits.maxQueuedPerPrincipal
     );
+  }
+
+  /** Calls of this kind reserved across every org and principal. */
+  reserved(work: WorkKind): number {
+    return this.running[work];
   }
 
   principalReserved(call: Reservation): number {
@@ -170,10 +176,12 @@ export class FairQueue {
     if (org.queued[call.work] + org.running[call.work] === 0) this.activeOrgs[call.work]++;
     org.running[call.work]++;
     principal.running[call.work]++;
+    this.running[call.work]++;
     let held = true;
     return () => {
       if (!held) return;
       held = false;
+      this.running[call.work]--;
       org.running[call.work]--;
       if (org.queued[call.work] + org.running[call.work] === 0) this.activeOrgs[call.work]--;
       principal.running[call.work]--;

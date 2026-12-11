@@ -442,8 +442,12 @@ export class IsolationObserver {
     for (const seconds of samples) histogram.record(seconds, labels);
   }
 
-  principalDeferred(call: CallLabels): void {
-    instruments().principalDeferrals.add(1, this.labels(call));
+  /** `adaptive`: the principal's cap was lowered because the replica was saturated (2.2i). */
+  principalDeferred(call: CallLabels, adaptive = false): void {
+    instruments().principalDeferrals.add(1, {
+      ...this.labels(call),
+      cap: adaptive ? "adaptive" : "fixed",
+    });
   }
 
   overhead(call: CallLabels, seconds: number, cold: boolean): void {

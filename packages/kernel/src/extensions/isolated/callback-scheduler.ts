@@ -1,4 +1,4 @@
-import { performance } from "node:perf_hooks";
+import { LOOP_WINDOW_MS, LoopSaturation } from "./loop-saturation.js";
 import { IsolatedRpcError } from "./rpc.js";
 
 /**
@@ -18,7 +18,7 @@ import { IsolatedRpcError } from "./rpc.js";
  * or a queued one is due, and a timer runs only while callbacks wait.
  */
 
-export const CALLBACK_WINDOW_MS = 250;
+export const CALLBACK_WINDOW_MS = LOOP_WINDOW_MS;
 /** Callbacks of one principal that may wait per extension and replica. */
 export const CALLBACK_QUEUE_PER_PRINCIPAL = 64;
 /** Callbacks that may wait per extension and replica. */
@@ -42,6 +42,8 @@ export interface CallbackSchedulerOptions {
   now?: () => number;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
+  /** The utilization windows to follow; built from `target`, `utilization` and `now` if absent. */
+  saturation?: LoopSaturation;
 }
 
 export interface CallbackAdmission {
@@ -59,19 +61,8 @@ interface Waiter {
   detach: () => void;
 }
 
-function loopUtilization(): () => number {
-  let previous = performance.eventLoopUtilization();
-  return () => {
-    const current = performance.eventLoopUtilization();
-    const delta = performance.eventLoopUtilization(current, previous);
-    previous = current;
-    return delta.utilization;
-  };
-}
-
 export class CallbackScheduler {
   private inFlight = 0;
-  private windowStart: number;
   /** Dispatches and arrivals per principal in the current window. */
   private dispatched = new Map<string, number>();
   private demand = new Map<string, number>();
@@ -85,13 +76,21 @@ export class CallbackScheduler {
   private readonly queues = new Map<string, Waiter[]>();
   private queued = 0;
   private timer: unknown;
-  private readonly now: () => number;
-  private readonly utilization: () => number;
+  private readonly saturation: LoopSaturation;
 
   constructor(private readonly options: CallbackSchedulerOptions) {
-    this.now = options.now ?? (() => performance.now());
-    this.utilization = options.utilization ?? loopUtilization();
-    this.windowStart = this.now();
+    this.saturation =
+      options.saturation ??
+      new LoopSaturation({
+        target: options.target,
+        ...(options.utilization && { utilization: options.utilization }),
+        ...(options.now && { now: options.now }),
+      });
+    this.saturation.onWindow((utilization, target) => this.closeWindow(utilization, target));
+  }
+
+  private now(): number {
+    return this.saturation.now();
   }
 
   /** Whether dispatch is rate controlled (for tests and metrics). */
@@ -115,7 +114,7 @@ export class CallbackScheduler {
     // The signals are only listened to while the callback waits: no allocation on the fast path.
     if (signals.some((signal) => signal?.aborted)) throw new IsolatedRpcError("cancelled");
     const now = this.now();
-    this.roll(now);
+    this.saturation.advance(now);
     if (this.inFlight >= this.options.hardLimit) throw new IsolatedRpcError("overloaded");
     this.count(this.demand, principal);
     // Another principal's queue never holds up one that is within its own share.
@@ -176,11 +175,8 @@ export class CallbackScheduler {
     };
   }
 
-  /** Closes the window once it has run its length and adjusts the rate (AIMD). */
-  private roll(now: number): void {
-    if (now - this.windowStart < CALLBACK_WINDOW_MS) return;
-    const utilization = this.utilization();
-    const target = this.options.target();
+  /** At each window's close: adjusts the rate (AIMD) and starts the window's counts. */
+  private closeWindow(utilization: number, target: number): void {
     const active = Math.max(1, this.demand.size);
     if (this.rate === undefined) {
       if (utilization > target) {
@@ -198,7 +194,6 @@ export class CallbackScheduler {
     }
     this.share =
       this.rate === undefined ? Number.POSITIVE_INFINITY : fairShare(this.demand, this.rate);
-    this.windowStart = now;
     this.dispatched = new Map();
     this.demand = new Map();
     this.dispatchedTotal = 0;
@@ -208,7 +203,7 @@ export class CallbackScheduler {
 
   /** Dispatches queued callbacks round robin by principal while the window allows. */
   private drain(now: number): void {
-    this.roll(now);
+    this.saturation.advance(now);
     let progress = true;
     while (this.queued > 0 && progress) {
       progress = false;
@@ -253,7 +248,7 @@ export class CallbackScheduler {
     this.disarm();
     if (this.queued === 0) return;
     const now = this.now();
-    let next = this.windowStart + CALLBACK_WINDOW_MS;
+    let next = this.saturation.windowStart + CALLBACK_WINDOW_MS;
     for (const waiters of this.queues.values()) {
       const first = waiters[0];
       if (first) next = Math.min(next, first.expiresAt);
