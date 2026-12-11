@@ -2,10 +2,16 @@
  * The device protocol: the WebSocket frames between the kernel and a `capybara-device` program
  * (a connected machine that serves as a device). Pure types and hand-written guards.
  *
- * Protocol 8 maps `device-provider@2` one to one: each provider call is one request
- * ({@link DeviceOp}), and every work request carries the call's {@link OperationRules}. The bodies
- * of the dial-in envelope are parsed by {@link parseDeviceFrame}; the per-operation argument and
- * result guards are its value guards.
+ * Protocol 8 is the wire of an owner device's `device-provider@2` calls (only a dial-in provider,
+ * which declares `owner`, speaks it), and it is not one to one: the work calls and `create`,
+ * `resume`, `suspend` and `destroy` are one request each ({@link DeviceOp}), every work request
+ * carrying the call's {@link OperationRules}; `report`, `createFileSystem`,
+ * `destroyFileSystem[ByName]`, `destroyByName` and `openStream` have no op (the provider answers
+ * them itself or over the service stream); `create` and `destroy` carry no fence, name or image;
+ * `service.consent` and `service.event.ack` ({@link DEVICE_SERVICE_OPS}) have no provider method.
+ * The provider serving the device (device-local) handles those calls and the fence on its side.
+ * The bodies of the dial-in envelope are parsed by {@link parseDeviceFrame}; the per-operation
+ * argument and result guards are its value guards.
  */
 
 import {
@@ -678,6 +684,10 @@ export interface DeviceConsentChanged {
  */
 export interface DeviceHello {
   roots: SandboxRoots;
+  /**
+   * Read by no provider (capybara-device always sends `false`); kept on the wire until the
+   * device update that drops it.
+   */
   sessionIsolation: boolean;
   /** Optional capabilities (unknown entries are dropped by the parser). */
   features?: DeviceFeature[];

@@ -2,7 +2,11 @@
 "@capybara-hq/plugin-sdk": minor
 ---
 
-Device protocol 8 (`@capybara-hq/plugin-sdk/device-protocol`) maps `device-provider@2` one to one.
+Device protocol 8 (`@capybara-hq/plugin-sdk/device-protocol`) is the wire of an owner device's
+`device-provider@2` calls, not one to one: `report`, `createFileSystem`,
+`destroyFileSystem[ByName]`, `destroyByName` and `openStream` have no op, `create` and `destroy`
+carry no fence, name or image, and `service.consent` / `service.event.ack` have no provider method
+(the dial-in provider handles those and the fence on its side).
 `DEVICE_PROTOCOL_VERSION` is 8. The request ops are `exec`, `backgroundStart`, `backgroundStatus`,
 `backgroundTail`, `kill`, `readFile`, `writeFile`, `stat`, `list`, `scan`, `create`, `resume`,
 `suspend` and `destroy`; the work ops carry `rules` (an owner device's: write roots and an open

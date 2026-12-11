@@ -965,7 +965,9 @@ export interface DeviceStream {
  * its {@link OperationRules}, and the provider enforces them: writes only under
  * `rules.writeRoots` (or anywhere in the instance for `"instance"`), the private hosts named in
  * `rules.privateHosts` and no other private address, the public network as `rules.publicNetwork`
- * says. Whatever the rules say, it closes cloud metadata (`DEVICE_METADATA_CIDRS` and the
+ * says. A provider without an owner may refuse string `rules.writeRoots` it cannot enforce (it
+ * fails closed with {@link SandboxScopeDeniedError}); the kernel sends such a provider `"instance"`.
+ * Whatever the rules say, it closes cloud metadata (`DEVICE_METADATA_CIDRS` and the
  * metadata host names) for the whole instance and keeps loopback open inside the instance, so a
  * listener one command starts is reached from the next. A platform that serves metadata the
  * provider cannot close is an explicit residual the provider documents (for example device-e2b
@@ -990,7 +992,10 @@ export interface DeviceStream {
  *   and established connections to such destinations have been terminated within that same call.
  *   Terminated means both endpoints observe the connection closed (FIN or RST) before the call
  *   returns; silently dropping its packets does not count. This holds for everything already
- *   running in the instance, background commands and device services included.
+ *   running in the instance, background commands and device services included. Ending the work
+ *   is a valid way to satisfy a narrowing: a provider that cannot narrow what runs in place (a
+ *   creation-time allowlist such as E2B's `denyOut`) may end the running commands and services
+ *   instead, which then answer `exited`; nothing may reach a destination the narrowing removed.
  * - Private hosts: a provider may apply the union of the `rules.privateHosts` it was sent per tag
  *   or to the whole instance or connection (design §6.2). When a private host is revoked, the
  *   kernel enforces it by `kill({ tags })` of the tags that hold it, so the provider need not cut
