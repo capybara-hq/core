@@ -164,6 +164,23 @@ describe("device protocol value guards", () => {
     ).toThrow(/writeRoots\[0\] must be absolute/);
   });
 
+  it("refuses the rules of a device without an owner on the owner wire", () => {
+    const ownerless = [
+      [{ ...scope.rules, writeRoots: "instance" }, /never the instance/],
+      [{ ...scope.rules, publicNetwork: { allowlist: ["registry.npmjs.org"] } }, /network open/],
+    ] as const;
+    for (const [rules, message] of ownerless)
+      for (const [op, args] of [
+        ["exec", exec],
+        ["writeFile", { path: "/w/a", dataB64: "" }],
+        ["backgroundStart", { ...exec, taskId: "t", outputPath: "/w/out", retainUntilMs: 2000 }],
+      ] as const)
+        expect(
+          () => parseDeviceFrame({ op, args: { ...args, scope: { ...scope, rules } } }, "req"),
+          `${op} ${JSON.stringify(rules)}`,
+        ).toThrow(message);
+  });
+
   it("parseOpResult validates results per op", () => {
     const execRes = { exitCode: null, stdout: "", stderr: "", truncated: false, timedOut: true };
     expect(parseOpResult("exec", execRes)).toEqual(execRes);

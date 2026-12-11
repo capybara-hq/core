@@ -892,10 +892,18 @@ function requestBody(value: unknown): DeviceRequestBody {
   }
   return freeze({ op: op as DeviceOperation, args: a });
 }
-/** A device with an owner works only under the operation's rules: a scope without them is refused. */
+/**
+ * A device with an owner works only under the operation's rules: a scope without them is refused,
+ * and so are the rules of a device without an owner (instance write roots would mean the whole
+ * machine; a device with an owner keeps the public network open, never an allowlist).
+ */
 function withRules(scope: SandboxOperationScope): SandboxOperationScope {
   if (scope.rules === undefined)
     throw new DeviceProtocolError("An operation scope must carry the operation's rules");
+  if (scope.rules.writeRoots === "instance")
+    throw new DeviceProtocolError("A device with an owner takes write roots, never the instance");
+  if (scope.rules.publicNetwork !== "open")
+    throw new DeviceProtocolError("A device with an owner keeps the public network open");
   return scope;
 }
 /**
