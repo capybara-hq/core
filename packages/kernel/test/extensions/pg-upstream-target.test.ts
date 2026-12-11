@@ -73,7 +73,13 @@ describe("TCP upstream TLS settings", () => {
         url: url("DB.example.com:6432", `?sslmode=verify-full&sslrootcert=${caFile}`),
         allowInsecureLoopback: false,
       }),
-    ).toEqual({ kind: "tcp", host: "db.example.com", port: 6432, tls: { ca: CA } });
+    ).toEqual({
+      kind: "tcp",
+      host: "db.example.com",
+      port: 6432,
+      // the file is kept, so a CA rotation can be read again
+      tls: { ca: CA, file: { path: caFile, stamp: expect.any(String) } },
+    });
   });
 
   it("uses Node's default CA bundle for verify-full without sslrootcert (or sslrootcert=system)", async () => {
@@ -133,7 +139,7 @@ describe("TCP upstream TLS settings", () => {
         url: url("localhost", `?sslmode=verify-full&sslrootcert=${caFile}`),
         allowInsecureLoopback: true,
       }),
-    ).toEqual({ kind: "tcp", host: "localhost", port: 5432, tls: { ca: CA } });
+    ).toMatchObject({ kind: "tcp", host: "localhost", port: 5432, tls: { ca: CA } });
   });
 
   it("refuses a plaintext upstream in production: the configuration does not load, and the resolver refuses it too", async () => {
@@ -219,6 +225,36 @@ describe("socket upstreams", () => {
       ),
     ).toContain("port");
   });
+});
+
+it("gives the IPv6 forms of one address one target and one budget key, from the authority or ?host=", async () => {
+  const keys = new Set<string>();
+  for (const written of [
+    url("[::1]:5433"),
+    url("[0:0:0:0:0:0:0:1]:5433"),
+    url("ignored", "?host=0:0::1&port=5433"),
+    url("ignored", "?host=[0:0:0::1]&port=5433"),
+    url("ignored", "?host=0:0:0:0:0:0:0:1&port=5433"),
+  ]) {
+    const target = await resolveUpstreamTarget({ url: written, allowInsecureLoopback: true });
+    expect(target).toMatchObject({ kind: "tcp", host: "::1", port: 5433 });
+    keys.add(upstreamIdentity(target));
+  }
+  expect([...keys]).toEqual(["tcp:[::1]:5433"]);
+  const verified = await resolveUpstreamTarget({
+    url: url("ignored", "?host=2001:DB8:0:0::1&sslmode=verify-full"),
+    allowInsecureLoopback: false,
+  });
+  expect(verified).toMatchObject({ host: "2001:db8::1" });
+  // an IPv6 zone is no single host the kernel can verify a certificate for
+  expect(
+    await refusalOf(
+      resolveUpstreamTarget({
+        url: url("ignored", "?host=fe80::1%25eth0&sslmode=verify-full"),
+        allowInsecureLoopback: false,
+      }),
+    ),
+  ).toContain("one PostgreSQL host");
 });
 
 it("keys login budgets by the target's identity", () => {

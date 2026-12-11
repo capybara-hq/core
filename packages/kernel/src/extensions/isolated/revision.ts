@@ -536,6 +536,9 @@ interface RevisionOptions {
   codecSinkBudget?: CodecSinkBudget | undefined;
 }
 
+/** The start's database check: each connect and each query. */
+const VERIFY_DATABASE_MS = 5_000;
+
 /**
  * Connects to `upstream` as the dedicated login, through the same transport as the multiplexer
  * (over TCP: TLS with full verification), and checks it reaches the runtime's database.
@@ -549,13 +552,14 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
     // the stream is already TLS where the upstream is TCP: `pg` negotiates nothing itself
     stream: () => upstreamStream(upstream),
     ssl: false,
-    connectionTimeoutMillis: 2_000,
-    query_timeout: 2_000,
+    // over TCP the connect includes a TLS handshake, possibly across zones
+    connectionTimeoutMillis: VERIFY_DATABASE_MS,
+    query_timeout: VERIFY_DATABASE_MS,
   });
   const runtime = new pg.Client({
     connectionString: options.runtimeUrl,
-    connectionTimeoutMillis: 2_000,
-    query_timeout: 2_000,
+    connectionTimeoutMillis: VERIFY_DATABASE_MS,
+    query_timeout: VERIFY_DATABASE_MS,
   });
   try {
     await runtime.connect();

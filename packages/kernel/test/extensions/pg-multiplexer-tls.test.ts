@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import pg from "pg";
@@ -13,8 +13,11 @@ import {
   startPgMultiplexer,
 } from "../../src/extensions/isolated/pg-multiplexer.js";
 import {
+  CANCEL_MS,
+  cancelTimeoutMs,
   connectUpstream,
   PgUpstreamAuthError,
+  TCP_CANCEL_MS,
   type UpstreamTarget,
 } from "../../src/extensions/isolated/pg-upstream.js";
 import {
@@ -28,12 +31,14 @@ import {
   ok,
   startFakePgUpstream,
 } from "../helpers/fake-pg-upstream.js";
+import { selfSigned } from "../net/self-signed.js";
 
 // The multiplexer's TCP + TLS upstream (plan task 3.1d) against a scripted PostgreSQL on loopback
 // TCP: the SSLRequest, TLS with full verification, then the same SCRAM login, prelude and queries;
 // cancel requests over TLS too; the credential's recovery through the same transport. A server that
 // will not speak verified TLS is refused and reported (`upstream_tls_refused`), a network failure
-// stays `upstream_failed`, and plain TCP needs the loopback exemption.
+// stays `upstream_failed`, and plain TCP needs the loopback exemption. A CA rotation is picked up
+// from sslrootcert once a certificate fails verification after the file changed, never in a loop.
 const LOGIN = "extension_alpha";
 const DB = "capybara";
 const FIRST = "first-dedicated-password";
@@ -208,14 +213,17 @@ it("recovers a rotated password over TLS, probing through the same transport", a
   expect(new Set(fake.startupTransports)).toEqual(new Set(["tls"]));
 });
 
-it.each<[FakeSsl, string]>([
-  ["refuse", "a server that answers N"],
-  ["injected", "bytes sent after the S"],
-  ["other-ca", "a certificate from another CA"],
-  ["other-host", "a certificate for another host name"],
-])("refuses %s (%s) and reports it, sending no startup", async (ssl) => {
+it.each<[FakeSsl, string, string]>([
+  ["refuse", "a server that answers N", "localhost"],
+  ["injected", "bytes sent with the S, in its chunk", "localhost"],
+  ["injected-later", "plaintext bytes in the chunk after a lone S", "localhost"],
+  ["other-ca", "a certificate from another CA", "localhost"],
+  ["other-host", "a certificate for another host name", "localhost"],
+  ["other-host", "a certificate without the IP address among its IP names", "127.0.0.1"],
+  ["tls1.1", "a server that offers TLS 1.1 at most", "localhost"],
+])("refuses %s (%s, host %s) and reports it, sending no startup", async (ssl, _what, host) => {
   fake.ssl = ssl;
-  const { dir, mux } = await laneOn(tls());
+  const { dir, mux } = await laneOn(tls(host));
   const client = child(dir, fake.port);
   const error = await client.connect().then(
     () => undefined,
@@ -232,7 +240,7 @@ it.each<[FakeSsl, string]>([
     expect(reported).not.toContain(secret);
   }
   // the transport's own refusal is typed and names the reason only
-  const direct = await connectUpstream(tls(), new AbortController().signal).catch(
+  const direct = await connectUpstream(tls(host), new AbortController().signal).catch(
     (e: unknown) => e,
   );
   expect(direct).toBeInstanceOf(PgUpstreamAuthError);
@@ -281,4 +289,84 @@ it("resolves verify-full on the dedicated login's URL to a TLS upstream that log
   await client.connect();
   await client.query("select 1");
   expect(fake.startupTransports).toEqual(["tls"]);
+});
+
+it("gives a cancel request over TCP three seconds to be confirmed, one over a socket one second", () => {
+  expect(cancelTimeoutMs(tls())).toBe(TCP_CANCEL_MS);
+  expect(TCP_CANCEL_MS).toBe(3_000);
+  expect(cancelTimeoutMs({ kind: "socket", path: "/run/.s.PGSQL.5432", port: 5432 })).toBe(
+    CANCEL_MS,
+  );
+  expect(CANCEL_MS).toBe(1_000);
+});
+
+/** Replaces `path` as a deployment tool does: a new file renamed over the old one. */
+async function replaceFile(path: string, content: string): Promise<void> {
+  const next = `${path}.${randomUUID()}`;
+  await writeFile(next, content);
+  await rename(next, path);
+}
+
+async function verifyFullTarget(caFile: string): Promise<UpstreamTarget> {
+  return resolveUpstreamTarget({
+    url: `${connection(FIRST, 1).url}?sslmode=verify-full&sslrootcert=${encodeURIComponent(caFile)}`,
+    allowInsecureLoopback: false,
+  });
+}
+
+it.each([
+  ["a bundle of the old and the new CA", () => fake.ca + fake.rotatedCa],
+  ["the new CA alone", () => fake.rotatedCa],
+])("logs in after a CA rotation once sslrootcert holds %s", async (_what, content) => {
+  const caFile = join(root, "ca.pem");
+  await writeFile(caFile, fake.ca);
+  const upstream = await verifyFullTarget(caFile);
+  // the server now presents a certificate from the new CA, and the file was replaced
+  fake.ssl = "rotated";
+  await replaceFile(caFile, content());
+  const { dir } = await laneOn(upstream);
+  const client = child(dir, fake.port);
+  await client.connect();
+  await client.query("select 1");
+  expect(fake.startupTransports).toEqual(["tls"]);
+  expect(refusals).toEqual([]);
+  // one refused handshake, one with the new bundle; later logins start with the new bundle
+  expect(fake.sslRequests).toBe(2);
+  expect(upstream).toMatchObject({ tls: { ca: content() } });
+  const later = await connectUpstream(upstream, new AbortController().signal);
+  later.destroy();
+  expect(fake.sslRequests).toBe(3);
+});
+
+it("fails closed on a CA rotation when sslrootcert did not change, cannot be read, or does not verify either, trying once", async () => {
+  const caFile = join(root, "ca.pem");
+  await writeFile(caFile, fake.ca);
+  const upstream = await verifyFullTarget(caFile);
+  fake.ssl = "rotated";
+  const attempt = async () => {
+    const before = fake.sslRequests;
+    const error = await connectUpstream(upstream, new AbortController().signal).then(
+      (socket) => {
+        socket.destroy();
+        return undefined;
+      },
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(PgUpstreamAuthError);
+    expect((error as PgUpstreamAuthError).reason).toBe("upstream_tls_refused");
+    return fake.sslRequests - before;
+  };
+  // the file is as it was read: no retry
+  expect(await attempt()).toBe(1);
+  // the file is gone: nothing to re-read, the old bundle stays
+  await unlink(caFile);
+  expect(await attempt()).toBe(1);
+  expect(upstream).toMatchObject({ tls: { ca: fake.ca } });
+  // a new file without the server's CA: read once, tried once more, refused
+  const unrelated = selfSigned(["localhost"], ["127.0.0.1"]).cert;
+  await writeFile(caFile, unrelated);
+  expect(await attempt()).toBe(2);
+  // the same file again: not re-read, not retried
+  expect(await attempt()).toBe(1);
+  expect(fake.startups).toEqual([]);
 });

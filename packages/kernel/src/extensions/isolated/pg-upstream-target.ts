@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { isOfficialImage } from "../../config/auto-approve.js";
 import { insecureLoopbackRefusal } from "../../config/insecure-loopback.js";
 import { isLoopbackHost, normalizeHost } from "../../net/public-address.js";
-import { SOCKET_NAME, type UpstreamTarget } from "./pg-upstream.js";
+import { caFileStamp, PEM_CERTIFICATE, SOCKET_NAME, type UpstreamTarget } from "./pg-upstream.js";
 
 /**
  * Where the isolated tier's PostgreSQL multiplexer reaches the server (plan task 3.1d):
@@ -12,8 +13,10 @@ import { SOCKET_NAME, type UpstreamTarget } from "./pg-upstream.js";
  * - Otherwise the host and port of the dedicated login's URL (built from `db.url`, its query string
  *   kept). A `host` parameter naming a directory (`?host=/var/run/postgresql`) is a Unix socket
  *   there. Over TCP the URL's `sslmode` must be `verify-full`: the CA bundle is `sslrootcert` (a
- *   file, read here; `system` or absent: Node's default bundle) and the host name is always
- *   verified. The one exception is a loopback host under `net.allowInsecureLoopback` (refused in
+ *   file, read here and again when a certificate fails verification after the file changed: a CA
+ *   rotation; `system` or absent: Node's built-in Mozilla bundle, not libpq's
+ *   `~/.postgresql/root.crt` or the system store) and the host name is always verified. An IP
+ *   host is written in its canonical form, so one address is one target. The one exception is a loopback host under `net.allowInsecureLoopback` (refused in
  *   production by the config schema and again here), which connects without TLS unless
  *   `sslmode=verify-full` asks for it.
  *
@@ -70,6 +73,13 @@ export async function resolveUpstreamTarget(settings: UpstreamSettings): Promise
   }
   if (host.startsWith("/")) return socketTarget(join(host, `.s.PGSQL.${port}`));
   host = normalizeHost(host);
+  // `?host=` is taken as written: an IPv6 address gets the URL authority's canonical form
+  if (isIP(host) === 6) {
+    // a zone (`fe80::1%eth0`) does not parse: refused below with the other invalid hosts
+    host = URL.canParse(`http://[${host}]`)
+      ? new URL(`http://[${host}]`).hostname.slice(1, -1)
+      : "";
+  }
   if (host === "" || host.includes(",") || /[\s/]/.test(host)) {
     throw new PgUpstreamConfigError(
       "db.url must name one PostgreSQL host for isolated extensions (or set extensionHost.isolation.postgresSocket)",
@@ -82,19 +92,22 @@ export async function resolveUpstreamTarget(settings: UpstreamSettings): Promise
       return { kind: "tcp", host, port, tls: { ca: undefined } };
     }
     let ca: string;
+    let stamp: string;
     try {
+      // the stamp first: a file replaced meanwhile is read again on the next failed verification
+      stamp = await caFileStamp(rootcert);
       ca = await readFile(rootcert, "utf8");
     } catch {
       throw new PgUpstreamConfigError(
         "The file sslrootcert names on db.url cannot be read: isolated extensions verify PostgreSQL's certificate against it",
       );
     }
-    if (!ca.includes("-----BEGIN CERTIFICATE-----")) {
+    if (!ca.includes(PEM_CERTIFICATE)) {
       throw new PgUpstreamConfigError(
         "The file sslrootcert names on db.url holds no PEM certificate: isolated extensions verify PostgreSQL's certificate against it",
       );
     }
-    return { kind: "tcp", host, port, tls: { ca } };
+    return { kind: "tcp", host, port, tls: { ca, file: { path: rootcert, stamp } } };
   }
   if (
     settings.allowInsecureLoopback &&

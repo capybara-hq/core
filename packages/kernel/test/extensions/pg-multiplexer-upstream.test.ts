@@ -40,6 +40,8 @@ let lane: PgLaneSocket;
 let childDir: string;
 let candidates: ExtensionDbConnection[];
 let refusals: string[];
+/** The transports of backends destroyed for an unconfirmed cancel (the metric's calls). */
+let unconfirmed: string[];
 let limits: PgMultiplexerLimits;
 const clients: pg.Client[] = [];
 const raws: Socket[] = [];
@@ -59,6 +61,7 @@ beforeEach(async () => {
   fake.accepted.add(FIRST);
   candidates = [connection(FIRST, 1)];
   refusals = [];
+  unconfirmed = [];
   limits = {
     backendsPerLogin: 2,
     backendIdleMs: 60_000,
@@ -79,6 +82,7 @@ beforeEach(async () => {
     // small lane and multiplexer budgets, so a few connections reach them
     bufferLimits: { lane: 4 * MIB, multiplexer: 6 * MIB },
     onRefusal: (reason) => refusals.push(reason),
+    onCancelUnconfirmed: (transport) => unconfirmed.push(transport),
   });
   lane = await mux.openLane(randomUUID());
   childDir = join(root, "child");
@@ -377,6 +381,7 @@ it("hands a cancelled backend to the next borrower only after PostgreSQL took th
   await next;
   expect(preparedOrgs()).toEqual(["org-a", "org-b"]);
   expect(fake.logins.ok).toBe(1);
+  expect(unconfirmed).toEqual([]);
 });
 
 it("destroys a backend whose cancel PostgreSQL never confirms", async () => {
@@ -397,6 +402,8 @@ it("destroys a backend whose cancel PostgreSQL never confirms", async () => {
   await b.query("select 2");
   expect(fake.logins.ok).toBe(2);
   expect(mux.stats().backends).toBe(1);
+  // counted once, by transport only
+  expect(unconfirmed).toEqual(["socket"]);
 });
 
 it("serves waiting orgs in turn and refuses past an org's queue cap with an actionable error", async () => {

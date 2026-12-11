@@ -11,6 +11,7 @@ import {
   authentication,
   CANCEL_MS,
   cancelBackend,
+  cancelTimeoutMs,
   INVALID_PASSWORD,
   isStartup,
   loginUpstream,
@@ -52,7 +53,8 @@ import {
  *   state `pg-sql-guard.ts` names are refused with an SQLSTATE and an actionable message.
  * - **Watchdogs.** A transaction held beyond the login's statement timeout, or idle in a
  *   transaction beyond its idle timeout, is cancelled from the kernel (the child's own signal plays
- *   no part); a backend that does not come back idle within a second is destroyed.
+ *   no part); a backend that does not come back idle within the cancel time (1 s over a socket,
+ *   3 s over TCP: {@link cancelTimeoutMs}) is destroyed.
  * - **Cancel.** The child gets a fake backend key; a cancel request on its lane socket cancels only
  *   the backend its connection holds. The real key never leaves the kernel. A cancelled backend
  *   goes to no one else until PostgreSQL took the cancel; an unconfirmed cancel destroys it.
@@ -95,6 +97,8 @@ export interface PgMultiplexerOptions {
   limits: () => PgMultiplexerLimits;
   /** A refused upstream login, for the host's warning log (the reason only, never the secret). */
   onRefusal?: (reason: PgUpstreamRefusal) => void;
+  /** A backend destroyed because PostgreSQL did not confirm its cancel in time (a metric). */
+  onCancelUnconfirmed?: (transport: UpstreamTarget["kind"]) => void;
   /**
    * The logins' shared backend budgets: every multiplexer of one login in this process (a
    * revision's and the one of the revision it replaces) opens at most `backendsPerLogin` backends
@@ -889,7 +893,7 @@ class BackendPool {
 
   /**
    * A backend whose borrower left mid-transaction or mid-query: cancel what runs, roll back, and
-   * return it once it is idle; destroyed if that takes longer than {@link CANCEL_MS}, if its
+   * return it once it is idle; destroyed if that takes longer than {@link cancelTimeoutMs}, if its
    * cancel is not confirmed, or if it holds an extended-protocol pipeline no Sync closed.
    */
   abandon(backend: Backend): void {
@@ -900,7 +904,10 @@ class BackendPool {
       this.destroy(backend);
       return;
     }
-    const deadline = setTimeout(() => this.destroy(backend), CANCEL_MS);
+    const deadline = setTimeout(() => {
+      if (backend.cancelling) this.destroyUnconfirmed(backend);
+      else this.destroy(backend);
+    }, cancelTimeoutMs(this.options.upstream));
     deadline.unref();
     let rolledBack = false;
     let awaitingCancel = false;
@@ -950,10 +957,17 @@ class BackendPool {
     const cancelling = cancelBackend(this.options.upstream, backend.key).then((confirmed) => {
       backend.cancelling = undefined;
       // a cancel still in flight could land on a later borrower's statement
-      if (!confirmed) this.destroy(backend);
+      if (!confirmed) this.destroyUnconfirmed(backend);
     });
     backend.cancelling = cancelling;
     return cancelling;
+  }
+
+  /** Destroys a backend whose cancel PostgreSQL did not confirm in time, and counts it. */
+  private destroyUnconfirmed(backend: Backend): void {
+    if (backend.mode === "closed") return;
+    this.options.onCancelUnconfirmed?.(this.options.upstream.kind);
+    this.destroy(backend);
   }
 
   destroy(backend: Backend, graceful = false): void {

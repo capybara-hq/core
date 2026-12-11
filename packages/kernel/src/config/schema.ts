@@ -699,7 +699,7 @@ export const KernelConfigSchema = z.strictObject({
             .meta(
               meta({
                 description:
-                  "Absolute path to the PostgreSQL Unix socket (.s.PGSQL.<port>) the kernel's isolated PostgreSQL multiplexer logs in through. Optional: when unset, the multiplexer connects over TCP to the host and port of db.url with TLS, and only with sslmode=verify-full on db.url (sslrootcert names the CA file; without it Node's default CA bundle applies; the host name is always verified), as for managed PostgreSQL without a socket; any other sslmode refuses isolated starts. A db.url host parameter naming a directory (?host=/var/run/postgresql) is a socket there. Children always reach the multiplexer through their lane's own socket.",
+                  "Absolute path to the PostgreSQL Unix socket (.s.PGSQL.<port>) the kernel's isolated PostgreSQL multiplexer logs in through. Optional: when unset, the multiplexer connects over TCP to the host and port of db.url with TLS, and only with sslmode=verify-full on db.url (sslrootcert names the CA file, read again once when a certificate fails verification after the file changed; without it, or with sslrootcert=system, Node's built-in Mozilla CA bundle applies, which does not hold private CAs such as RDS or Cloud SQL ones, so name their CA file; the host name is always verified), as for managed PostgreSQL without a socket; any other sslmode refuses isolated starts. A db.url host parameter naming a directory (?host=/var/run/postgresql) is a socket there. Children always reach the multiplexer through their lane's own socket.",
               }),
             ),
         })

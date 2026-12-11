@@ -17,10 +17,21 @@ import { selfSigned } from "../net/self-signed.js";
 
 /**
  * The answer to an SSLRequest: `S` and the trusted certificate (`tls`), `N` (`refuse`), `S` with a
- * byte after it (`injected`), or `S` and a certificate from an untrusted issuer (`other-ca`) or for
- * another host name, trusted otherwise (`other-host`).
+ * byte after it in the same write (`injected`), `S` alone and plaintext bytes once the client's
+ * next bytes (its TLS ClientHello) arrived (`injected-later`), `S` and a certificate from an
+ * untrusted issuer (`other-ca`) or for another host name, trusted otherwise (`other-host`), `S` and
+ * TLS 1.1 at most (`tls1.1`), or `S` and a certificate from another CA whose PEM is `rotatedCa`
+ * (`rotated`: the server after a CA rotation).
  */
-export type FakeSsl = "tls" | "refuse" | "injected" | "other-ca" | "other-host";
+export type FakeSsl =
+  | "tls"
+  | "refuse"
+  | "injected"
+  | "injected-later"
+  | "other-ca"
+  | "other-host"
+  | "tls1.1"
+  | "rotated";
 /** How a session or cancel request reached the fake. */
 export type FakeTransport = "socket" | "plain" | "tls";
 
@@ -53,6 +64,8 @@ export interface FakePgUpstream {
   port: number;
   /** TCP only: the PEM bundle a client trusts (the `tls` and `other-host` certificates). */
   ca: string;
+  /** TCP only: the CA of the `rotated` certificate, in no other bundle. */
+  rotatedCa: string;
   ssl: FakeSsl;
   /** TCP only: SSLRequests received. */
   sslRequests: number;
@@ -120,6 +133,9 @@ export async function startFakePgUpstream(
         trusted: selfSigned(["localhost"], ["127.0.0.1"]),
         otherHost: selfSigned(["other-host.test"], ["192.0.2.1"]),
         otherCa: selfSigned(["localhost"], ["127.0.0.1"]),
+        // a subject of its own (the first name), as a real successor CA has: OpenSSL looks the
+        // issuer up by subject in a bundle
+        rotated: selfSigned(["rotated-ca.test", "localhost"], ["127.0.0.1"]),
       }
     : undefined;
   let live = 0;
@@ -141,6 +157,7 @@ export async function startFakePgUpstream(
     startupTransports: [],
     port: 0,
     ca: certificates ? certificates.trusted.cert + certificates.otherHost.cert : "",
+    rotatedCa: certificates ? certificates.rotated.cert : "",
     ssl: "tls",
     sslRequests: 0,
     logins: { ok: 0, refused: 0 },
@@ -318,16 +335,37 @@ export async function startFakePgUpstream(
         socket.write("SX");
         return;
       }
+      if (fake.ssl === "injected-later") {
+        socket.write("S");
+        // the client read the `S` alone (it answered with its ClientHello): now plaintext, as a
+        // man in the middle would inject it ahead of the server's TLS
+        socket.once("data", () => {
+          socket.write(Buffer.concat([frame("R", Buffer.alloc(4)), frame("Z", "I")]));
+        });
+        socket.resume();
+        return;
+      }
       const pair =
         fake.ssl === "other-ca"
           ? certificates.otherCa
           : fake.ssl === "other-host"
             ? certificates.otherHost
-            : certificates.trusted;
+            : fake.ssl === "rotated"
+              ? certificates.rotated
+              : certificates.trusted;
       socket.write("S");
       const secure = new TLSSocket(socket, {
         isServer: true,
-        secureContext: createSecureContext({ cert: pair.cert, key: pair.key }),
+        secureContext: createSecureContext({
+          cert: pair.cert,
+          key: pair.key,
+          ...(fake.ssl === "tls1.1" && {
+            minVersion: "TLSv1",
+            maxVersion: "TLSv1.1",
+            // OpenSSL 3 refuses TLS 1.1 at its default security level: offer it anyway
+            ciphers: "DEFAULT:@SECLEVEL=0",
+          }),
+        }),
       });
       serve(secure, "tls");
     });

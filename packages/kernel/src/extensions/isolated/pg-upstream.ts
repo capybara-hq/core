@@ -5,6 +5,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { createConnection, isIP, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { checkServerIdentity, connect as tlsConnect } from "node:tls";
@@ -23,7 +24,10 @@ import { isLoopbackAddress } from "../../net/public-address.js";
 
 const pbkdf2 = promisify(pbkdf2Callback);
 
+/** A cancel request over a Unix socket that PostgreSQL has not confirmed by then is not trusted. */
 export const CANCEL_MS = 1_000;
+/** The same over TCP: a new connection and a TLS handshake, across a network. */
+export const TCP_CANCEL_MS = 3_000;
 /** An upstream login (connect, TLS handshake, SCRAM, startup) that takes longer fails. */
 export const LOGIN_MS = 10_000;
 const SSL_REQUEST = 80877103;
@@ -82,7 +86,39 @@ export type PgUpstreamRefusal =
  */
 export type UpstreamTarget =
   | { kind: "socket"; path: string; port: number }
-  | { kind: "tcp"; host: string; port: number; tls: { ca: string | undefined } | false };
+  | { kind: "tcp"; host: string; port: number; tls: UpstreamTls | false };
+
+/**
+ * Full verification of a TCP upstream. `ca` is the PEM bundle (`undefined`: Node's built-in
+ * Mozilla bundle). With `file` (the `sslrootcert` it was read from), a certificate that fails
+ * verification re-reads the file once if it changed since, and the connection is tried once more
+ * with the new bundle; `ca` keeps the new bundle for every later connection to this target.
+ */
+export interface UpstreamTls {
+  ca: string | undefined;
+  file?: UpstreamCaFile;
+}
+
+export interface UpstreamCaFile {
+  path: string;
+  /** The file as last read (`stat`: modification time, size, inode). */
+  stamp: string;
+  /** @internal A re-read in progress: concurrent failures share it. */
+  reading?: Promise<void> | undefined;
+}
+
+export const PEM_CERTIFICATE = "-----BEGIN CERTIFICATE-----";
+
+/** The identity of a CA file's content as `stat` sees it: changes when the file is replaced. */
+export async function caFileStamp(path: string): Promise<string> {
+  const info = await stat(path);
+  return `${info.mtimeMs}:${info.size}:${info.ino}`;
+}
+
+/** How long a cancel request to `target` may take before the backend it targets is destroyed. */
+export function cancelTimeoutMs(target: UpstreamTarget): number {
+  return target.kind === "tcp" ? TCP_CANCEL_MS : CANCEL_MS;
+}
 
 /** The target's identity in login budget keys and logs: never a secret. */
 export function upstreamIdentity(target: UpstreamTarget): string {
@@ -104,22 +140,83 @@ const NETWORK_ERRORS = new Set([
   "EAI_AGAIN",
 ]);
 
+/**
+ * The server's certificate did not verify against the CA bundle (OpenSSL's verification codes:
+ * `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `SELF_SIGNED_CERT_IN_CHAIN`, `CERT_HAS_EXPIRED`, ...; not a
+ * host name mismatch or a protocol failure, whose codes start with `ERR_`).
+ */
+class CertificateRefused extends Error {}
+
 function tlsFailure(error: unknown): Error {
   const code = (error as { code?: unknown } | undefined)?.code;
   // never the TLS error itself: its message can quote the server's certificate names
-  return typeof code === "string" && NETWORK_ERRORS.has(code)
-    ? new Error("The PostgreSQL upstream connection failed")
+  if (typeof code === "string" && NETWORK_ERRORS.has(code)) {
+    return new Error("The PostgreSQL upstream connection failed");
+  }
+  return typeof code === "string" && /^[A-Z0-9_]+$/.test(code) && !code.startsWith("ERR_")
+    ? new CertificateRefused()
     : new PgUpstreamAuthError("upstream_tls_refused");
+}
+
+/**
+ * Re-reads `tls.file` if it changed since it was last read, and keeps its bundle in `tls.ca` when
+ * it holds a certificate. Never throws: an unreadable file leaves the bundle as it was.
+ */
+function rereadCa(tls: UpstreamTls): Promise<void> {
+  const file = tls.file;
+  if (!file) return Promise.resolve();
+  file.reading ??= (async () => {
+    try {
+      const stamp = await caFileStamp(file.path);
+      if (stamp === file.stamp) return;
+      const pem = await readFile(file.path, "utf8");
+      // this content is not read again until the file changes, whatever it holds
+      file.stamp = stamp;
+      if (pem.includes(PEM_CERTIFICATE)) tls.ca = pem;
+    } catch {
+      // unreadable: the login fails as it would have
+    } finally {
+      file.reading = undefined;
+    }
+  })();
+  return file.reading;
 }
 
 /**
  * Opens a connection to `target`, ready for a StartupMessage or a CancelRequest. Over TCP with TLS:
  * the SSLRequest, then the TLS handshake with the CA bundle and the host name verified (SNI for
  * names, IP SANs for addresses); an answer other than a lone `S`, or a failed verification, rejects
- * with {@link PgUpstreamAuthError} `upstream_tls_refused`. Plain TCP (loopback only) checks the
- * peer is a loopback address. Network failures reject with a plain error; `signal` cancels.
+ * with {@link PgUpstreamAuthError} `upstream_tls_refused`. A certificate the bundle does not verify
+ * re-reads `sslrootcert` once if the file changed (a CA rotation) and, if that changed the bundle,
+ * tries once more ({@link UpstreamTls}). Plain TCP (loopback only) checks the peer is a loopback
+ * address. Network failures reject with a plain error; `signal` cancels.
  */
-export function connectUpstream(target: UpstreamTarget, signal: AbortSignal): Promise<Socket> {
+export async function connectUpstream(
+  target: UpstreamTarget,
+  signal: AbortSignal,
+): Promise<Socket> {
+  const tls = target.kind === "tcp" ? target.tls : false;
+  const ca = tls ? tls.ca : undefined;
+  try {
+    return await connectOnce(target, signal);
+  } catch (error) {
+    if (!(error instanceof CertificateRefused)) throw error;
+    if (tls && !signal.aborted) {
+      await rereadCa(tls);
+      // one more attempt, only with a bundle this attempt did not have; never a loop
+      if (tls.ca !== ca && !signal.aborted) {
+        try {
+          return await connectOnce(target, signal);
+        } catch (retried) {
+          if (!(retried instanceof CertificateRefused)) throw retried;
+        }
+      }
+    }
+    throw new PgUpstreamAuthError("upstream_tls_refused");
+  }
+}
+
+function connectOnce(target: UpstreamTarget, signal: AbortSignal): Promise<Socket> {
   return new Promise<Socket>((resolve, reject) => {
     if (signal.aborted) {
       reject(new Error("PostgreSQL upstream connection cancelled"));
@@ -181,7 +278,7 @@ export function connectUpstream(target: UpstreamTarget, signal: AbortSignal): Pr
       secure.on("error", failed);
       secure.once("close", closed);
       secure.once("secureConnect", () => {
-        if (!secure.authorized) settle(undefined, new PgUpstreamAuthError("upstream_tls_refused"));
+        if (!secure.authorized) settle(undefined, tlsFailure(secure.authorizationError));
         else settle(secure);
       });
     };
@@ -745,8 +842,8 @@ export function loginUpstream(
  * Sends a cancel request for the backend with `key` on a new connection to `target` (over TCP,
  * after the SSLRequest and the TLS handshake, so the backend key never crosses in clear). Resolves
  * true once PostgreSQL closed the cancel connection (it signals the backend before closing it),
- * false when that took longer than {@link CANCEL_MS} from the connect, or failed: then the signal
- * may still arrive later.
+ * false when that took longer than {@link cancelTimeoutMs} from the connect, or failed: then the
+ * signal may still arrive later.
  */
 export async function cancelBackend(target: UpstreamTarget, key: Buffer): Promise<boolean> {
   const request = Buffer.allocUnsafe(16);
@@ -754,7 +851,7 @@ export async function cancelBackend(target: UpstreamTarget, key: Buffer): Promis
   request.writeUInt32BE(80877102, 4);
   key.copy(request, 8);
   const expired = new AbortController();
-  const deadline = setTimeout(() => expired.abort(), CANCEL_MS);
+  const deadline = setTimeout(() => expired.abort(), cancelTimeoutMs(target));
   deadline.unref();
   let cancel: Socket;
   try {

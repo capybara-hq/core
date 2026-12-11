@@ -26,6 +26,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
   const call = { laneClass: "standard", mode: "org", role: "api", orgId: "org-a" } as const;
   observer.queued(call, 0.001, "fast");
   observer.pgAcquire(call, [0.004, 0.035]);
+  observer.pgCancelUnconfirmed("tcp");
   observer.capacityOverrideReadFailed("timeout");
   observer.overhead(call, 0.002, false);
   observer.laneStarted(call, "demand", 0.5);
@@ -64,6 +65,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
       "capybara_isolation_lane_utilization",
       "capybara_isolation_lanes",
       "capybara_isolation_pg_acquire_seconds",
+      "capybara_isolation_pg_cancel_unconfirmed_total",
       "capybara_isolation_queue_seconds",
       "capybara_isolation_rejections_total",
       "capybara_isolation_search_logs_suppressed_total",
@@ -81,6 +83,11 @@ it("scrapes every isolation metric under its §7 name", async () => {
     expect(text).toContain('capybara_isolation_queue_seconds_bucket{plugin="fixture"');
     expect(text).toContain('admission_path="fast"');
     expect(text).toMatch(/capybara_isolation_pg_acquire_seconds_count\{[^}]*\} 2/);
+    const cancels = text
+      .split("\n")
+      .find((line) => line.startsWith("capybara_isolation_pg_cancel_unconfirmed_total{"));
+    expect(cancels).toMatch(/plugin="fixture".*transport="tcp".*} 1$/);
+    expect(cancels).not.toContain("org=");
     expect(text).toMatch(/capybara_isolation_lane_exits_total\{[^}]*reason="idle_reap"[^}]*\} 1/);
   } finally {
     stopLanes();

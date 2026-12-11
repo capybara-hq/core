@@ -932,6 +932,7 @@ export class IsolatedLanes {
         idleInTransactionMs: databaseTimeouts.idleInTransactionMs,
       }),
       ...(this.options.onPgUpstreamRefusal && { onRefusal: this.options.onPgUpstreamRefusal }),
+      onCancelUnconfirmed: (transport) => this.options.observer?.pgCancelUnconfirmed(transport),
       signal: this.lifetime,
     });
     this.multiplexer = started;
