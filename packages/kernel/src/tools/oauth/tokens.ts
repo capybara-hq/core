@@ -42,6 +42,31 @@ export interface OAuthTokenRecord {
   scope?: string;
   /** Kernel binding to the destination and client at the time the account linked. */
   audience?: string;
+  /**
+   * When the kernel last obtained this token from the token endpoint on its own, by a refresh or a
+   * client-credentials grant (epoch ms, wall clock: every replica reads it). Not set by a person's
+   * authorization-code exchange (connecting is their act), nor on a record written before the
+   * field existed: such a token's first forced refresh is not cooled.
+   */
+  refreshed_at?: number;
+}
+
+/**
+ * A forced refresh (after a 401) is skipped while the stored token is the one that was refused and
+ * the kernel obtained it less than this long ago (`refreshed_at`): a token that fresh being refused again is revoked or lacks
+ * permission, and refreshing it again would only hammer the authorization server (and some
+ * providers revoke a refresh token refreshed too often). Expiry-driven renewal is not affected.
+ */
+export const OAUTH_REFRESH_COOLDOWN_MS = 60_000;
+
+/** A forced refresh refused by {@link OAUTH_REFRESH_COOLDOWN_MS}: the call fails with this. */
+export class OAuthRefreshCooldown extends ToolError {
+  constructor() {
+    super(
+      "The app's credential was refreshed less than 60 s ago and was rejected again; reconnect the account if this persists.",
+    );
+    this.name = "OAuthRefreshCooldown";
+  }
 }
 
 export type OAuthOwner = { kind: "org" } | { kind: "user"; accountId: string };
@@ -333,7 +358,7 @@ export class OAuthTokens {
     const current = stale ?? (await this.store.readTokens(orgId, connectorId, owner))?.access_token;
     if (current === undefined && auth.type === "oauth_code")
       throw new OAuthReconnectRequired(owner);
-    await this.renew(orgId, connectorId, auth, owner, current ?? null, audience);
+    await this.renew(orgId, connectorId, auth, owner, current ?? null, audience, true);
   }
 
   private lockKey(orgId: string, connectorId: string, owner: OAuthOwner): string {
@@ -351,6 +376,8 @@ export class OAuthTokens {
     owner: OAuthOwner,
     stale: string | null,
     audience: ExpectedOAuthAudience | undefined,
+    /** A refresh forced by a 401 (not by the token's expiry): {@link OAUTH_REFRESH_COOLDOWN_MS}. */
+    forced = false,
   ): Promise<string> {
     const key = this.lockKey(orgId, connectorId, owner);
     const ttlMs = this.http().timeoutMs + 5_000;
@@ -372,6 +399,18 @@ export class OAuthTokens {
               if (done !== undefined) return done;
               if (rec === null && auth.type === "oauth_code")
                 throw new OAuthReconnectRequired(owner);
+              // decided under the lock on the shared record, so every replica agrees
+              if (
+                forced &&
+                rec?.refreshed_at !== undefined &&
+                Date.now() - rec.refreshed_at < OAUTH_REFRESH_COOLDOWN_MS
+              ) {
+                this.log.warn("oauth refresh skipped: a token obtained moments ago was refused", {
+                  connectorId,
+                  owner: owner.kind,
+                });
+                throw new OAuthRefreshCooldown();
+              }
               return this.obtain(
                 orgId,
                 connectorId,
@@ -484,7 +523,7 @@ export class OAuthTokens {
       this.log.warn("oauth token request failed", { connectorId, err: e });
       throw new OAuthUnavailable();
     }
-    await this.store.writeTokens(orgId, connectorId, owner, next);
+    await this.store.writeTokens(orgId, connectorId, owner, { ...next, refreshed_at: Date.now() });
     return next.access_token;
   }
 }

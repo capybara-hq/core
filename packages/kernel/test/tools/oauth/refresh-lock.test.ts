@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import type { Kysely } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../../src/config/schema.js";
 import { createKeyring } from "../../../src/ctx/secrets.js";
 import { kernelDb } from "../../../src/db/kernel-schema.js";
@@ -25,7 +25,7 @@ import {
   type Credentials,
 } from "../../../src/tools/credentials.js";
 import { oauthAudience } from "../../../src/tools/oauth/delegated-use.js";
-import type { OAuthClientRecord } from "../../../src/tools/oauth/tokens.js";
+import { type OAuthClientRecord, OAuthRefreshCooldown } from "../../../src/tools/oauth/tokens.js";
 import {
   seedCredentialActors,
   seedCredentialConnector,
@@ -197,6 +197,45 @@ describe("OAuth 刷新加锁（双副本）", () => {
     // 已经过期的旧 token 再报 401（另一个请求迟到）：重读到的已是新 token，不再刷新
     await unauthorized(b, "app_lock_1", stale);
     expect(refreshes(as)).toHaveLength(1);
+  });
+
+  it("skips a forced refresh within 60 s of the last one, on any replica, and allows it after", async () => {
+    const as = await startFakeOAuthServer({ clients: [pub] });
+    stops.push(() => as.stop());
+    const [a, b] = [replica(), replica()];
+    const t = await seed(a, as, "app_lock_cool");
+    // an operation's 401: the first forced refresh (a connected token has no refreshed_at)
+    as.revokeAccessTokens();
+    await unauthorized(a, "app_lock_cool", {
+      headers: { Authorization: `Bearer ${t.access_token}` },
+    });
+    expect(refreshes(as)).toHaveLength(1);
+    const fresh = (await injection(a, "app_lock_cool")).headers.Authorization as string;
+    // the next operation, on the other replica, is refused with that fresh token too: no refresh,
+    // an actionable error, and one warning without any token
+    const mark = lines.length;
+    const err = await unauthorized(b, "app_lock_cool", {
+      headers: { Authorization: fresh },
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OAuthRefreshCooldown);
+    expect((err as Error).message).toBe(
+      "The app's credential was refreshed less than 60 s ago and was rejected again; reconnect the account if this persists.",
+    );
+    expect(refreshes(as)).toHaveLength(1);
+    const warned = lines.slice(mark).filter((l) => l.includes("oauth refresh skipped"));
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).not.toContain(fresh.slice("Bearer ".length));
+    // the credential is kept: the token still stands for the next attempt
+    expect((await injection(b, "app_lock_cool")).headers.Authorization).toBe(fresh);
+    // past the cooldown a 401 refreshes again
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      await unauthorized(b, "app_lock_cool", { headers: { Authorization: fresh } });
+      expect(refreshes(as)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refresh 被拒（invalid_grant）→ 凭据删除，抛 CredentialMissing（personal）", async () => {
