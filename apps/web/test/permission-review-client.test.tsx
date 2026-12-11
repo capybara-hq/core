@@ -78,11 +78,11 @@ describe("PermissionReview with loopback port grants", () => {
     },
   ];
   for (const [locale, item, reason] of [
-    ["zh", "设备上的本地端口（回环）", "其设备服务可被授权访问本人设备上的本地端口"],
+    ["zh", "该设备上的端口（回环）", "其设备服务可被授权访问本人设备上的端口"],
     [
       "en",
-      "Local ports on the device (loopback)",
-      "its device services may be granted local ports of the person's own device",
+      "Ports on the device (loopback)",
+      "its device services may be granted ports on the person's own device",
     ],
   ] as const) {
     it(`${locale}: the loopback item and its reason are translated`, () => {

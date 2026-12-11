@@ -18,7 +18,12 @@ function deviceLeaves(tree: Tree, path: string[] = []): { path: string; text: st
     if (typeof value === "string") {
       const full = next.join(".");
       const inScope =
-        next.some((segment) => /^devices?($|[A-Z])/.test(segment)) || full === "chat.deviceOffline";
+        next.some((segment) => /^devices?($|[A-Z])/.test(segment)) ||
+        next.some((segment) => /loopback/i.test(segment)) ||
+        next.some((segment) => segment === "outsideSandbox") ||
+        full.startsWith("errors.sandbox.") ||
+        full.startsWith("errors.org.sandbox_egress_not_allowed.") ||
+        full === "chat.deviceOffline";
       if (inScope) out.push({ path: full, text: value });
     } else {
       out.push(...deviceLeaves(value, next));
@@ -28,6 +33,26 @@ function deviceLeaves(tree: Tree, path: string[] = []): { path: string; text: st
 }
 
 describe("device strings", () => {
+  it("scans the known device keys, so it cannot pass by scanning nothing", () => {
+    for (const tree of [en, zh]) {
+      const paths = deviceLeaves(tree as Tree).map((l) => l.path);
+      for (const known of [
+        "errors.device.files_lost",
+        "chat.deviceOffline",
+        "errors.sandbox.open_network_refused",
+        "errors.org.sandbox_egress_not_allowed.default",
+        "errors.approval.loopback_unavailable",
+        "approval.network.loopbackTitle",
+        "extensions.review.loopbackItem",
+        "orgSettings.outsideSandbox.description",
+        "admin.settings.outsideSandbox.description",
+        "catalog.admin.permissionReview.family.permissions_deviceaccess_loopbackports",
+      ]) {
+        expect(paths).toContain(known);
+      }
+    }
+  });
+
   it('no "local"/"cloud" wording in device strings', () => {
     const found = [
       ...deviceLeaves(en as Tree)
