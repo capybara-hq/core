@@ -392,11 +392,11 @@ describe("device projects", () => {
     );
     const res = await d.req({ method: "GET", url: `${base(d.deviceId)}/candidates` });
     expect(res.statusCode, res.body).toBe(200);
+    // the home itself (a dotfiles repo) is never a write root on an owner device: not offered
     expect(res.json()).toEqual({
       base: HOME,
       supported: true,
       candidates: [
-        { path: HOME, relativePath: "", suggestedName: "me" },
         { path: `${HOME}/src/capybara`, relativePath: "src/capybara", suggestedName: "capybara" },
       ],
     });

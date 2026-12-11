@@ -198,7 +198,14 @@ export class DeviceProjectsService {
           (c) =>
             validateSandboxPathShape(c.path).length === 0 &&
             (c.path === base || c.path.startsWith(base === "/" ? "/" : `${base}/`)) &&
-            isDeviceProjectName(c.suggestedName),
+            isDeviceProjectName(c.suggestedName) &&
+            // a directory the machine never writes (the home itself, a system directory) is no
+            // project on a device with an owner: not offered, as adding it would be refused
+            !(
+              scope.owner === true &&
+              scope.home !== null &&
+              ownerRootRefusal(c.path, scope.home, scope.workspace) !== null
+            ),
         )
         .slice(0, MAX_DEVICE_SCAN_RESULTS)
         .map((c) => ({
