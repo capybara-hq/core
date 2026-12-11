@@ -1035,3 +1035,57 @@ describe("the live process block", () => {
     );
   });
 });
+
+// A directory crossing (a write outside the project) asks with the kernel's English review reason,
+// model-facing text: the row words the ask from its facts in the page language instead.
+describe("the row of a directory crossing (device model simplification, phase 1 acceptance)", () => {
+  const KERNEL =
+    "Writes outside the workspace need approval. Approve the exact proposed directory and host access for this call. File-only grants are not supported: directory approval covers its descendants; otherwise choose an in-project path.";
+  const write = {
+    type: "tool_call",
+    id: "w1",
+    name: "Write",
+    input: { file_path: "/Users/grant/scratch/notes.md", content: "x" },
+  };
+  const asked = (directoryScope: "conversation" | "call") =>
+    ev(4, "approval_requested", {
+      step: 0,
+      callId: "w1",
+      approvalId: "ap1",
+      toolKey: "Write",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      command: {
+        kind: "write",
+        command: "Write",
+        path: "/Users/grant/scratch/notes.md",
+        targetPath: "/Users/grant/scratch/notes.md",
+        permissionScope: { writeDirectories: ["/Users/grant/scratch"], hosts: [] },
+        directoryScope,
+        profile: "request-approval",
+        rule: "ask.outside-write",
+        reason: KERNEL,
+        mode: "sandbox",
+      },
+    });
+  const WRITE_INFO = { ...BASH_INFO, key: "Write", kind: "write", keyArgs: ["file_path"] };
+
+  it.each([
+    ["en", "conversation", "Asks to write in /Users/grant/scratch for this conversation"],
+    ["en", "call", "Asks to write in /Users/grant/scratch for this call"],
+    ["zh", "conversation", "请求在本次会话中写入 /Users/grant/scratch"],
+    ["zh", "call", "请求在这次调用中写入 /Users/grant/scratch"],
+  ] as const)(
+    "%s, directoryScope %s: the facts, never the kernel's English",
+    async (locale, scope, row) => {
+      api(
+        [userMsg(1, "write it"), runStarted(2), step(3, 0, [write]), asked(scope)],
+        { [`GET ${ORG}/approvals/ap1`]: () => json(404, { error: { code: "not_found" } }) },
+        [WRITE_INFO],
+      );
+      await renderChatRoute({ locale });
+      await vi.waitFor(() => expect(document.body.textContent).toContain(row));
+      expect(document.body.textContent).not.toContain("Approve the exact proposed");
+      expect(document.body.textContent).not.toContain("Writes outside the workspace");
+    },
+  );
+});

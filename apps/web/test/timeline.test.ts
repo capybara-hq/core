@@ -1,10 +1,11 @@
 import { summarizeTools } from "@capybara-hq/design";
 import { describe, expect, it } from "vitest";
-import type { ConversationEvent, ToolInfo } from "../src/lib/conversations";
+import type { CommandAsk, ConversationEvent, ToolInfo } from "../src/lib/conversations";
 import {
   awaitingRun,
   buildEventTimeline,
   buildTimeline,
+  commandAskRowOf,
   composerWait,
   isIdleCompactRun,
   latestUsage,
@@ -2697,7 +2698,7 @@ describe("private network asks (device model simplification §6.2)", () => {
 });
 
 describe("command review asks and denials", () => {
-  it("the ask carries its detail and puts the reason on the row; the deny records it", () => {
+  it("the ask carries its detail and its facts on the row, never the reason; the deny records it", () => {
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
     const events = [
       user(1, "push it"),
@@ -2741,8 +2742,52 @@ describe("command review asks and denials", () => {
       mode: "auto",
     });
     const tool = tools(out)[0]?.rows[0];
-    expect(tool?.row.extra).toBe("Pushes to a default branch; this needs approval.");
+    // the row words the ask from its facts (the thread translates it); the kernel's English
+    // reason never reaches it, the person's deny reason does
+    expect(tool?.ask).toEqual({ key: "rule", rule: "ask.force-push" });
+    expect(tool?.row.extra).toBe("not today");
     expect(tool?.review).toMatchObject({ decision: "deny", by: "person", rule: "ask.force-push" });
+  });
+});
+
+describe("commandAskRowOf: a command ask's row from its facts", () => {
+  const base = {
+    command: "Write",
+    rule: "ask.outside-write",
+    reason: "English",
+    mode: "sandbox",
+  } as const;
+  const scope = (writeDirectories: string[], hosts: string[] = []) => ({ writeDirectories, hosts });
+
+  it.each([
+    [
+      { ...base, kind: "write", permissionScope: scope(["/s"]), directoryScope: "conversation" },
+      { key: "writeConversation", path: "/s" },
+    ],
+    [
+      { ...base, kind: "write", permissionScope: scope(["/s"]), directoryScope: "call" },
+      { key: "write", path: "/s" },
+    ],
+    [
+      { ...base, kind: "command", permissionScope: scope(["/s"], ["a.io"]) },
+      { key: "writeAndHosts", path: "/s", hosts: "a.io" },
+    ],
+    [
+      { ...base, kind: "command", permissionScope: scope([], ["a.io"]) },
+      { key: "hosts", hosts: "a.io" },
+    ],
+    [
+      { ...base, kind: "read", targetPath: "/r/x", permissionScope: scope([]) },
+      { key: "read", path: "/r/x" },
+    ],
+    [{ ...base, kind: "command", escalation: { justification: "docker" } }, { key: "escalation" }],
+    [
+      { ...base, kind: "command" },
+      { key: "rule", rule: "ask.outside-write" },
+    ],
+    [{ ...base, kind: "command", rule: null }, { key: "reviewModel" }],
+  ] as const)("%o", (ask, row) => {
+    expect(commandAskRowOf(ask as CommandAsk)).toEqual(row);
   });
 });
 

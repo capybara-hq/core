@@ -243,6 +243,11 @@ export interface TimelineTool {
   /** The command review's decision on the call (auto mode spec §5.4), when it was reviewed. */
   review?: ReviewRecord;
   /**
+   * A command ask on the call: what it asks, from its facts, which the thread words in the page
+   * language as the row's extra (the kernel's review reason is model-facing English).
+   */
+  ask?: CommandAskRow;
+  /**
    * A background `Bash` call (`run_in_background: true`): the thread labels it "In background"
    * through i18n, as the row's `extra` (it replaces any other extra, e.g. an extension's display
    * summary; a line range still wins), and links its task (`#bg-<taskId>`, the row's `link`) once
@@ -256,6 +261,43 @@ export interface TimelineTool {
    * draws each step's calls (one, or a parallel burst) as one rail step.
    */
   step?: StepRef;
+}
+
+/**
+ * What a command ask on a tool row asks (the `chat.askRow.*` copy and its values): built from the
+ * ask's facts (the directories and hosts it proposes, how long a directory lasts, an escalation,
+ * the rule), never from the kernel's English review reason.
+ */
+export type CommandAskRow =
+  | { key: "escalation" }
+  | { key: "read"; path: string }
+  | { key: "write" | "writeConversation"; path: string }
+  | { key: "hosts"; hosts: string }
+  | { key: "writeAndHosts" | "writeConversationAndHosts"; path: string; hosts: string }
+  | { key: "rule"; rule: string }
+  | { key: "reviewModel" };
+
+/** The row copy of a command ask, from its facts (see {@link CommandAskRow}). */
+export function commandAskRowOf(c: CommandAsk): CommandAskRow {
+  if (c.escalation !== undefined) return { key: "escalation" };
+  const reach = c.permissionScope;
+  if (reach !== undefined) {
+    const dirs = reach.writeDirectories.join(", ");
+    const hosts = reach.hosts.join(", ");
+    const target = c.targetPath ?? c.path;
+    if (c.kind === "read" && dirs === "" && target !== undefined)
+      return { key: "read", path: target };
+    const conversation = c.directoryScope === "conversation";
+    if (dirs !== "" && hosts !== "")
+      return {
+        key: conversation ? "writeConversationAndHosts" : "writeAndHosts",
+        path: dirs,
+        hosts,
+      };
+    if (dirs !== "") return { key: conversation ? "writeConversation" : "write", path: dirs };
+    if (hosts !== "") return { key: "hosts", hosts };
+  }
+  return c.rule === null ? { key: "reviewModel" } : { key: "rule", rule: c.rule };
 }
 
 export interface ApprovalItem {
@@ -2341,11 +2383,12 @@ export function buildEventTimeline(
         waitOn(e.runId, e.payload.callId, "approval", e.payload.approvalId, approverOf(e.payload));
         approvals.set(e.payload.approvalId, out.length);
         {
-          // a command ask's row carries the review's reason (the card shows the rest)
+          // a command ask's row says what it asks, worded by the thread from its facts (the
+          // card shows the rest); the kernel's reason is model-facing English, never shown here
           const asked = calls.get(callKey(e.runId, e.payload.callId));
           const command = e.payload.command;
           if (asked && command !== undefined && asked.tool.row.extra === undefined) {
-            asked.tool.row.extra = command.reason;
+            asked.tool.ask = commandAskRowOf(command);
           }
         }
         out.push({
