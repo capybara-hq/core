@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url";
  * | `fake-config-form` | display name 表单样例 / Form sample; no extension point: an openai-compatible-shaped deployment config (endpoints with a preset menu, an API key per endpoint in the secret record `apiKeys`, model rows, advanced fields, localized custom issues) carrying the config form hints of the extension config forms spec §6, for the web form e2e |
  * | `isolation-load-counter` / `isolation-load-legacy-counter` | `counter@1` reporting with org-configurable observations, and a counter with only a custom method to verify trusted placement |
  * | `isolation-load-model` / `isolation-load-channel` / `isolation-load-connector` | the isolation-load harness's workloads (`src/isolation-load`), each one tool whose I/O has the shape of a model provider (`stream`: paced server-sent deltas from `startFakeModelServer`), a channel (`relay`: a card and its updates on `startFakeChannelServer`) or a connector (`lookup`: `ctx.kv`, a counter table through `ctx.db` and one `tools/call` to `startFakeMcpServer`), all through `ctx.net`; each returns its wall-clock timings as JSON text |
+ * | `isolation-trigger-source` | the smallest isolatable extension (`trigger-source@1` declaring `ping.sent`, every account visible; no tools, tables, hooks or UI), for `@capybara-hq/testing/isolation` |
  */
 export const FAKE_EXTENSIONS = [
   "fake-connector",
@@ -66,6 +67,7 @@ export const FAKE_EXTENSIONS = [
   "isolation-load-connector",
   "isolation-load-counter",
   "isolation-load-legacy-counter",
+  "isolation-trigger-source",
 ] as const;
 
 /**
@@ -142,7 +144,7 @@ async function packer(): Promise<Packer> {
       String(err.message).includes("@capybara-hq/plugin-tools");
     if (!missing) throw e;
     throw new Error(
-      "packFixture needs the plugin packer: install @capybara-hq/plugin-tools (a devDependency)",
+      "packFixture and packPluginArchive need the plugin packer: install @capybara-hq/plugin-tools (a devDependency)",
     );
   }
   if (typeof mod.packPlugin !== "function") {
@@ -165,7 +167,16 @@ export async function packFixture(
     (FAKE_EXTENSIONS as readonly string[]).includes(name) ||
     (FAKE_PLUGINS as readonly string[]).includes(name);
   if (!known) throw new Error(`unknown fake extension or plugin ${String(name)}`);
+  return packPluginArchive(fakeExtensionDir(name), outDir);
+}
+
+/**
+ * Packs a plugin source directory (the plugin under test, in the pack layout) into a plugin tgz
+ * with the plugin packer, the same bytes `capybara-plugin pack` produces, and writes it to
+ * `outDir`. Needs the optional peer `@capybara-hq/plugin-tools`.
+ */
+export async function packPluginArchive(dir: string, outDir: string): Promise<PackedFixture> {
   const pack = await packer();
-  const r = await pack(fakeExtensionDir(name), outDir);
+  const r = await pack(dir, outDir);
   return { file: r.file, bytes: new Uint8Array(await readFile(r.file)), sha256: r.sha256 };
 }

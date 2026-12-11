@@ -28,11 +28,16 @@ function mustBePrivate(dir: string): boolean {
  * rejects a publish whose repository does not match), a `files` allowlist, a `README.md` (the npm
  * page) and, when the repository has a `NOTICE`, an identical copy of it listed in `files`
  * (Apache-2.0 4(d); pnpm pack copies the root LICENSE but not NOTICE).
- * Packages that must stay off npm must be private. Also runs `checkImageVersions` and `checkImageTag`
- * (the compose default image tag).
+ * Packages that must stay off npm must be private. Also runs `checkImageVersions`, `checkImageTag`
+ * (the compose default image tag) and `checkCopiedFiles`.
  */
 export function checkReleaseMetadata(root: string): Finding[] {
-  const out: Finding[] = [...checkImageVersions(root), ...checkImageTag(root)];
+  const out: Finding[] = [
+    ...checkImageVersions(root),
+    ...checkImageTag(root),
+    ...checkCopiedFiles(root),
+    ...checkKernelPins(root),
+  ];
   const rootNotice = existsSync(join(root, "NOTICE"))
     ? readFileSync(join(root, "NOTICE"), "utf8")
     : undefined;
@@ -98,6 +103,93 @@ export function checkReleaseMetadata(root: string): Finding[] {
           `${dir} is published and needs "repository": { "type": "git", "url": "${REPOSITORY_URL}", "directory": "${dir}" } (npm provenance requires it)`,
         );
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * Repository files a published package ships a copy of, because its consumers have no core
+ * checkout: `@capybara-hq/testing/isolation` starts HAProxy with the Engine API policy.
+ */
+export const COPIED_FILES = [
+  {
+    source: "docker/extension-engine-proxy/haproxy.cfg",
+    copy: "packages/testing/isolation/extension-engine-proxy.haproxy.cfg",
+  },
+] as const;
+
+/**
+ * Values a published package repeats from a repository file: the first capture of `re` in
+ * `source` must appear verbatim in `copy`. The isolation harness runs compose's HAProxy image,
+ * pinned by digest.
+ */
+export const COPIED_VALUES = [
+  {
+    source: "docker/compose.extension-isolation.yaml",
+    re: /^\s*image:\s*(haproxy:\S+@sha256:[a-f0-9]{64})\s*$/m,
+    copy: "packages/testing/src/isolation/stack.ts",
+  },
+] as const;
+
+/**
+ * Each {@link COPIED_FILES} copy is byte-identical to its source and each {@link COPIED_VALUES}
+ * value appears in its copy (rule `release-copied-file`). A missing source or copy is a finding (a
+ * move would otherwise drop out of the check); a root without apps/capybara (a check fixture that
+ * is not about this rule) is skipped.
+ */
+export function checkCopiedFiles(root: string): Finding[] {
+  const out: Finding[] = [];
+  if (!existsSync(join(root, "apps/capybara/package.json"))) return out;
+  const finding = (rel: string, message: string) =>
+    out.push({ file: join(root, rel), line: 1, rule: "release-copied-file", message });
+  for (const { source, copy } of COPIED_FILES) {
+    const from = join(root, source);
+    const to = join(root, copy);
+    if (!existsSync(from)) {
+      finding(source, `${source} is missing: update COPIED_FILES if it moved (copy: ${copy})`);
+    } else if (!existsSync(to) || !readFileSync(to).equals(readFileSync(from))) {
+      finding(copy, `${copy} must be a byte-identical copy of ${source}: cp ${source} ${copy}`);
+    }
+  }
+  for (const { source, re, copy } of COPIED_VALUES) {
+    const from = join(root, source);
+    const to = join(root, copy);
+    const value = existsSync(from) ? re.exec(readFileSync(from, "utf8"))?.[1] : undefined;
+    if (value === undefined) {
+      finding(source, `${source} has no value matching ${re}: update COPIED_VALUES if it moved`);
+    } else if (!existsSync(to) || !readFileSync(to, "utf8").includes(value)) {
+      finding(copy, `${copy} must name ${value} as ${source} does`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The packages whose kernel dependency must be the exact workspace version (`workspace:*`): the
+ * runtime image is tagged with `apps/capybara`'s version, and `@capybara-hq/testing/isolation`
+ * runs that image beside the kernel it depends on, so both must resolve to the kernel of the same
+ * release (a range would let an install pair a newer kernel with an older image).
+ */
+const EXACT_KERNEL_DEPENDENTS = ["apps/capybara", "packages/testing"];
+
+/** Each of {@link EXACT_KERNEL_DEPENDENTS} that exists depends on `@capybara-hq/kernel` at `workspace:*`. */
+export function checkKernelPins(root: string): Finding[] {
+  const out: Finding[] = [];
+  for (const dir of EXACT_KERNEL_DEPENDENTS) {
+    const file = join(root, dir, "package.json");
+    if (!existsSync(file)) continue;
+    const pkg = JSON.parse(readFileSync(file, "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    const spec = pkg.dependencies?.["@capybara-hq/kernel"];
+    if (spec !== "workspace:*") {
+      out.push({
+        file,
+        line: 1,
+        rule: "release-kernel-pin",
+        message: `${dir} must depend on @capybara-hq/kernel at workspace:* (found ${spec ?? "none"}): the runtime image and the kernel ship from the same release`,
+      });
     }
   }
   return out;

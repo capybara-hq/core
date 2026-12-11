@@ -402,9 +402,10 @@ When the enforcing release ships (plan row 1.5a), add:
 ### The compose image tag
 
 `docker/compose.yaml` pulls `${CAPYBARA_VERSION:-<version>}`, and `docker/.env.example` shows the
-same version. The workflow runs `pnpm version-packages` (`changeset version`, then `pnpm
-sync:image-tag`) for the Version Packages PR, so the PR rewrites both to the new `apps/capybara`
-version. `check:release-metadata` fails when they differ, for example after running `changeset
+same version, as does `ISOLATION_RUNTIME_IMAGE` of `@capybara-hq/testing/isolation` (the runtime
+image a plugins-repo CI job runs its plugins in). The workflow runs `pnpm version-packages`
+(`changeset version`, then `pnpm sync:image-tag`) for the Version Packages PR, so the PR rewrites
+all three to the new `apps/capybara` version. `check:release-metadata` fails when they differ, for example after running `changeset
 version` by hand: run `pnpm sync:image-tag`.
 
 ### The bootstrap review preseed

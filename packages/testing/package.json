@@ -28,6 +28,12 @@
       "import": "./dist/global-setup.js",
       "default": "./dist/global-setup.js"
     },
+    "./isolation": {
+      "@capybara-hq/source": "./src/isolation/index.ts",
+      "types": "./dist/isolation/index.d.ts",
+      "import": "./dist/isolation/index.js",
+      "default": "./dist/isolation/index.js"
+    },
     "./fixture-purposes": {
       "@capybara-hq/source": "./src/fixture-purposes.ts",
       "types": "./dist/fixture-purposes.d.ts",
@@ -47,6 +53,11 @@
         "import": "./dist/global-setup.js",
         "default": "./dist/global-setup.js"
       },
+      "./isolation": {
+        "types": "./dist/isolation/index.d.ts",
+        "import": "./dist/isolation/index.js",
+        "default": "./dist/isolation/index.js"
+      },
       "./fixture-purposes": {
         "types": "./dist/fixture-purposes.d.ts",
         "import": "./dist/fixture-purposes.js",
@@ -57,6 +68,7 @@
   "files": [
     "dist",
     "fixtures",
+    "isolation",
     "README.md",
     "NOTICE"
   ],
@@ -69,7 +81,7 @@
     "@aws-sdk/client-s3": "^3.1154.0",
     "@aws-sdk/s3-presigned-post": "^3.1154.0",
     "@aws-sdk/s3-request-presigner": "^3.1154.0",
-    "@capybara-hq/kernel": "workspace:^",
+    "@capybara-hq/kernel": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/sdk-metrics": "2.12.0",

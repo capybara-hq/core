@@ -7,8 +7,9 @@ import type { Finding } from "./source.js";
  * `apps/capybara` (release.yml), so every `${CAPYBARA_VERSION:-X}` in `docker/compose.yaml` and the
  * commented `# CAPYBARA_VERSION=X` in `docker/.env.example` must name that version: the README quick
  * start runs the compose file of the checkout, and a stale default would pull old images (or images
- * that were never published). `pnpm version-packages` (what the Version Packages PR runs) rewrites
- * them with `syncImageTag`; `check:release-metadata` fails when they drift.
+ * that were never published). The same version names the runtime image the published
+ * `@capybara-hq/testing/isolation` starts. `pnpm version-packages` (what the Version Packages PR
+ * runs) rewrites them with `syncImageTag`; `check:release-metadata` fails when they drift.
  */
 export const IMAGE_TAG_FILES = [
   {
@@ -22,6 +23,13 @@ export const IMAGE_TAG_FILES = [
     re: /^(#?[ \t]*CAPYBARA_VERSION=)(.*?)([ \t]*)$/gm,
     required: true,
   },
+  {
+    // `@capybara-hq/testing/isolation`'s ISOLATION_RUNTIME_IMAGE: the runtime image (and Engine
+    // guard) of the same release as the testing package, so a plugins-repo CI job never drifts
+    file: "packages/testing/src/isolation/runtime-image.ts",
+    re: /(ghcr\.io\/capybara-hq\/capybara-extension-runtime:)([^"]*)(")/g,
+    required: true,
+  },
 ] as const;
 
 /** The version of apps/capybara, or undefined when the app does not exist (check fixtures). */
@@ -32,14 +40,28 @@ export function imageVersion(root: string): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-/** Image tag defaults that differ from the apps/capybara version. Skipped when a file is missing. */
+/**
+ * Image tag defaults that differ from the apps/capybara version. A missing file is a finding too
+ * (a moved or renamed file would otherwise drop out of the check); a root without
+ * apps/capybara (a check fixture) is skipped.
+ */
 export function checkImageTag(root: string): Finding[] {
   const version = imageVersion(root);
   if (version === undefined) return [];
   const out: Finding[] = [];
   for (const { file: rel, re, required } of IMAGE_TAG_FILES) {
     const file = join(root, rel);
-    if (!existsSync(file)) continue;
+    if (!existsSync(file)) {
+      if (required) {
+        out.push({
+          file,
+          line: 1,
+          rule: "release-image-tag",
+          message: `${rel} is missing: it carries the image tag default (apps/capybara ${version}); update IMAGE_TAG_FILES if it moved`,
+        });
+      }
+      continue;
+    }
     const text = readFileSync(file, "utf8");
     let seen = 0;
     for (const m of text.matchAll(re)) {
