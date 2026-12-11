@@ -1247,6 +1247,7 @@ process.on("SIGTERM", () => process.exit(0));
     expect(alive(pid)).toBe(true);
     const proc = Object.assign(new EventEmitter(), { pid: pids++ });
     const errs: string[] = [];
+    const states: { connection: string; reason?: string }[] = [];
     const ended = start({
       stateDir: state,
       out: () => {},
@@ -1254,10 +1255,20 @@ process.on("SIGTERM", () => process.exit(0));
       proc: proc as never,
       createStaged: () => s.device,
       connectStaged: (device, opts) =>
-        connectStaged(device, { ...opts, bootId: null, sleep: async () => {} }),
+        connectStaged(device, {
+          ...opts,
+          bootId: null,
+          sleep: async () => {},
+          lang: "en",
+          // what the live status (`status`) is told, recorded too
+          onState: (st) => {
+            states.push(st);
+            opts?.onState?.(st);
+          },
+        }),
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    return { k, s, pid, proc, errs, ended };
+    return { k, s, pid, proc, errs, ended, states };
   }
   /** The host service and its process are gone, and so is its run record. */
   async function hostStopped(s: ReturnType<typeof staged>, pid: number) {
@@ -1310,18 +1321,41 @@ process.on("SIGTERM", () => process.exit(0));
   });
 
   it("provider off (4004) stops every host service, then reconnects with backoff", async () => {
-    const { k, s, pid, proc, errs, ended } = await serving();
+    const { k, s, pid, proc, errs, ended, states } = await serving();
+    k.ready(0);
     k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
     await vi.waitFor(() => expect(s.device.services.status(HOST_KEY).state).toBe("stopped"));
     await hostStopped(s, pid);
-    expect(errs.join("\n")).toContain(PROVIDER_OFF_MESSAGE);
-    // not a terminal end of the program: it reconnects, and an owed stop is answered ok
-    await k.waitFor("second hello", () => k.of("hello")[1]);
-    expect(
-      await serveServiceOp(s.device.services, { op: "service.stop", name: HOST_KEY }, signal()),
-    ).toMatchObject({ ok: true });
+    expect(errs.join("\n")).toContain(PROVIDER_OFF_MESSAGE.en);
+    expect(readFileSync(join(state, "commands.log"), "utf8")).toContain(
+      JSON.stringify(PROVIDER_OFF_MESSAGE.en),
+    );
+    // not a terminal end: it reconnects; while the provider stays off the kernel closes the
+    // hello with 4004 again, and status says why
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+    k.sockets[1]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await k.waitFor("third hello", () => k.of("hello", 2)[0]);
+    expect(states).toContainEqual({ connection: "offline", reason: PROVIDER_OFF_MESSAGE.en });
+    // the provider is on again: the kernel's owed stop of the already-stopped service answers ok
+    k.ready(2);
+    k.send(2, {
+      type: "req",
+      id: "owed-stop",
+      deadlineMs: 5000,
+      body: { op: "service.stop", name: HOST_KEY },
+    });
+    expect(await k.answer("owed-stop")).toMatchObject({ ok: true, result: null });
     proc.emit("SIGTERM");
     expect(await ended).toBe(0);
+  });
+
+  it("the provider-off line is said in the owner's language", () => {
+    expect(PROVIDER_OFF_MESSAGE.en).toBe(
+      "The organization has turned off the plugin that connects this computer (device-local). Host services were stopped. Ask an org admin to turn it back on; this computer reconnects by itself.",
+    );
+    expect(PROVIDER_OFF_MESSAGE.zh).toBe(
+      "组织关闭了连接这台电脑的插件（device-local），主机服务已停止。请联系组织管理员重新打开；这台电脑会自动重连。",
+    );
   });
 
   it("a network loss keeps host services running", async () => {

@@ -25,7 +25,7 @@ import {
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
 } from "@capybara-hq/plugin-sdk";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { InstallCache } from "../src/services/install-cache.js";
 import { macServiceLauncher } from "../src/services/mac-launcher.js";

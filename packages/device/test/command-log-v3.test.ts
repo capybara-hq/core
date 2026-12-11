@@ -8,7 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import type { KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";

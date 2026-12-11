@@ -342,8 +342,8 @@ export class DevicesOperations implements OnModuleInit {
         authz: { orgAction: "agents.use" },
         mirrors: ["PATCH /api/v1/orgs/:orgId/devices/:id"],
         renames: { deviceId: "id" },
-        // the network is devices.set-network's (narrow only)
-        omits: ["network"],
+        // the network is devices.set-network's (narrow only); keep awake is set on the device page
+        omits: ["network", "keepAwake"],
         confirm: "personal",
         errors: [
           {
@@ -395,7 +395,7 @@ export class DevicesOperations implements OnModuleInit {
         authz: { orgAction: "agents.use" },
         mirrors: ["PATCH /api/v1/orgs/:orgId/devices/:id"],
         renames: { deviceId: "id" },
-        omits: ["name"],
+        omits: ["name", "keepAwake"],
         confirm: "personal",
         errors: [
           {

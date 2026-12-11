@@ -38,7 +38,6 @@ const basePlan: Plan = {
   e2e: false,
   docker: false,
   bootstrapNetwork: false,
-  deviceImagePinNetwork: false,
 };
 const find = (plan: Plan, id: string) => verifySteps(plan, "abc").find((s) => s.id === id);
 
@@ -95,12 +94,7 @@ describe("verifySteps", () => {
     ]);
   });
 
-  it("runs the network half of check:device-image-pin when the plan says so", () => {
-    expect(
-      find({ ...basePlan, deviceImagePinNetwork: true }, "device-image-pin-network")?.cmd,
-    ).toEqual(["pnpm", "check:device-image-pin", "--network"]);
-    expect(find(basePlan, "device-image-pin-network")).toBeUndefined();
-  });
+
 
   it("runs the network half of check:bootstrap when the plan says so", () => {
     expect(find({ ...basePlan, bootstrapNetwork: true }, "bootstrap-network")?.cmd).toEqual([

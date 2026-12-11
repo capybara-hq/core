@@ -533,7 +533,10 @@ export function serveStagedSession(
       // operation, with a typed error for a malformed one
       if (isServiceOpBody(envelope.body)) {
         const id = envelope.id;
-        if (!bound()) {
+        // a stop (and a status read) is served unbound too: a host service is no instance's, and
+        // the stops the kernel owes (a provider turned off and on again) must always be answered
+        const op = (envelope.body as { op: string }).op;
+        if (!bound() && op !== "service.stop" && op !== "service.status") {
           refuse(
             id,
             "unsupported",

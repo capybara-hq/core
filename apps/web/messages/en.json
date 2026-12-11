@@ -690,7 +690,8 @@
       "outside_sandbox_not_allowed": "Running outside the sandbox is not allowed for this device by your platform, your organization, its owner or its provider.",
       "provider_unavailable": "This device's provider is off in this organization, paused by the platform, missing, or unable to accept machines. Ask a super admin to resume a paused provider or an org admin to check the organization settings.",
       "provider_required": "Choose a device provider. If none is offered, ask an org admin to switch one on or a super admin to resume a provider paused by the platform.",
-      "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device."
+      "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device.",
+      "setting_not_allowed": "Keep awake is a setting of a computer connected with capybara-device; this device has no owner machine."
     },
     "app_auth": {
       "code_invalid": "This sign-in link is invalid or has expired. Start signing in again from the {product} app.",
