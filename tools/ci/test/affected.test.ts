@@ -345,6 +345,48 @@ describe("planFromFiles: by diff", () => {
     expect(planAll("push").bootstrapNetwork).toBe(true);
   });
 
+  it("the device's OS sandbox jobs run only for the device and the SDK's device files", () => {
+    const device: Workspace = {
+      ...ws,
+      packages: [...ws.packages, pkg("packages/plugin-sdk"), pkg("packages/device")],
+    };
+    const devicePlan = (f: string) => planFromFiles([f], device);
+    for (const f of [
+      "packages/device/src/exec/linux-overlay.ts",
+      "packages/device/test/runtime-backend-linux.test.ts",
+      "packages/device/package.json",
+      "packages/device/tools/runtime-manifest.ts",
+      "packages/plugin-sdk/src/device-rules.ts",
+      "packages/plugin-sdk/src/device-protocol.ts",
+      "packages/plugin-sdk/src/dial-in.ts",
+      "packages/plugin-sdk/src/network-classes.ts",
+      "packages/plugin-sdk/src/sandbox-write-denies.ts",
+      "packages/plugin-sdk/src/sandbox-runtime-source.ts",
+    ]) {
+      expect(devicePlan(f).deviceOs, f).toBe(true);
+    }
+    for (const f of [
+      "packages/device/README.md",
+      "packages/device/CHANGELOG.md",
+      "packages/plugin-sdk/src/model.ts",
+      "packages/plugin-sdk/test/device-rules.test.ts",
+      "packages/kernel/src/devices/x.ts",
+      "docs/plan.md",
+    ]) {
+      expect(devicePlan(f).deviceOs, f).toBe(false);
+    }
+    // the runtime's patch and the CI files belong to no package: everything runs, these included
+    for (const f of [
+      "patches/@anthropic-ai__sandbox-runtime@0.0.81.patch",
+      ".github/workflows/ci.yml",
+      "tools/ci/src/affected.ts",
+    ]) {
+      expect(devicePlan(f).deviceOs, f).toBe(true);
+    }
+    expect(planAll("push").deviceOs).toBe(true);
+    expect(toOutputs(devicePlan("packages/device/src/cli.ts"))["device-os"]).toBe("true");
+  });
+
   it("packages without a test dir are not passed to vitest", () => {
     expect(plan("tools/no-tests/src/x.ts")).toMatchObject({ testDirs: ["tools/checks"] });
   });
@@ -410,6 +452,7 @@ describe("toOutputs", () => {
       e2e: "true",
       docker: "true",
       "bootstrap-network": "true",
+      "device-os": "true",
     });
   });
 

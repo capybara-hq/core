@@ -8,7 +8,8 @@
  * - otherwise tests run for the changed workspace packages, everything that depends on them
  *   (all dependency kinds, transitively), and every package whose tests load an affected plugin by
  *   path (tools/ci/test-plugins.json, kept honest by `pnpm check`); web / visual / e2e / docker run
- *   only when one of their input packages changed.
+ *   only when one of their input packages changed, the device's OS sandbox jobs only when the
+ *   device or the SDK's device files changed.
  *
  * Erasable TypeScript only (no enums, no parameter properties): CI runs this file with plain
  * `node`, before any `pnpm install`.
@@ -59,6 +60,13 @@ export interface Plan {
    * always on main.
    */
   bootstrapNetwork: boolean;
+  /**
+   * Run the device's real OS sandbox tests on their own runners (`device-linux`: ubuntu-24.04 with
+   * the sandbox's programs installed; `device-macos`: real Seatbelt), where a suite that would skip
+   * because the sandbox is unavailable fails instead. By diff on PRs ({@link DEVICE_OS_INPUTS});
+   * always on main.
+   */
+  deviceOs: boolean;
 }
 
 /**
@@ -223,6 +231,20 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
 ];
 const isBootstrapNetworkInput = (f: string) => BOOTSTRAP_NETWORK_INPUTS.some((m) => m(f.trim()));
 
+/**
+ * Inputs of the device's real OS sandbox jobs: the device package itself (but its Markdown), and the plugin SDK's
+ * device files it builds its rules and protocol from (`device-*.ts`, `dial-in.ts`,
+ * `network-classes.ts`, `sandbox-*.ts`). The sandbox runtime's patch
+ * (`patches/@anthropic-ai__sandbox-runtime*`) and the CI files belong to no package, so they
+ * already run everything (planAll), these jobs included, and need no entry here.
+ */
+const DEVICE_OS_INPUTS: ((f: string) => boolean)[] = [
+  (f) => f.startsWith("packages/device/") && !f.endsWith(".md"),
+  (f) =>
+    /^packages\/plugin-sdk\/src\/(device-[^/]*|dial-in|network-classes|sandbox-[^/]*)\.ts$/.test(f),
+];
+const isDeviceOsInput = (f: string) => DEVICE_OS_INPUTS.some((m) => m(f.trim()));
+
 /** Docs: no test, build or check reads them. Same rules as the former code-changed.sh. */
 function isDoc(f: string): boolean {
   if (GITHUB_NO_TESTS.has(f)) return true;
@@ -251,6 +273,7 @@ export function planAll(reason: string): Plan {
     e2e: true,
     docker: true,
     bootstrapNetwork: true,
+    deviceOs: true,
   };
 }
 
@@ -266,6 +289,7 @@ function planNone(reason: string): Plan {
     e2e: false,
     docker: false,
     bootstrapNetwork: false,
+    deviceOs: false,
   };
 }
 
@@ -374,6 +398,7 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
     e2e: manifestChanged || hits(["apps/web", "apps/capybara", ...e2ePlugins]),
     docker: manifestChanged || hits(DOCKER_ROOTS) || webImageChanged(files, ws, depsOf),
     bootstrapNetwork: files.some(isBootstrapNetworkInput),
+    deviceOs: files.some(isDeviceOsInput),
   };
 }
 
@@ -444,5 +469,6 @@ export function toOutputs(plan: Plan): Record<string, string> {
     e2e: String(plan.e2e),
     docker: String(plan.docker),
     "bootstrap-network": String(plan.bootstrapNetwork),
+    "device-os": String(plan.deviceOs),
   };
 }

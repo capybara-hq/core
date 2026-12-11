@@ -38,6 +38,7 @@ const basePlan: Plan = {
   e2e: false,
   docker: false,
   bootstrapNetwork: false,
+  deviceOs: false,
 };
 const find = (plan: Plan, id: string) => verifySteps(plan, "abc").find((s) => s.id === id);
 
@@ -103,9 +104,9 @@ describe("verifySteps", () => {
     expect(find(basePlan, "bootstrap-network")).toBeUndefined();
   });
 
-  it("web/visual/e2e/docker are reported, not run", () => {
-    const plan = { ...basePlan, web: true, visual: true, e2e: true, docker: true };
-    for (const id of ["web", "visual", "e2e", "docker"]) {
+  it("web/visual/e2e/docker and the device OS jobs are reported, not run", () => {
+    const plan = { ...basePlan, web: true, visual: true, e2e: true, docker: true, deviceOs: true };
+    for (const id of ["web", "visual", "e2e", "docker", "device-os"]) {
       expect(find(plan, id)).toMatchObject({ cmd: null, note: "CI runs this" });
     }
     expect(find(basePlan, "web")).toBeUndefined();
@@ -122,6 +123,7 @@ describe("verifySteps", () => {
       e2e: true,
       docker: true,
       bootstrapNetwork: true,
+      deviceOs: true,
     };
     const fastBase = { ref: "origin/main", sha: "main123", mergeBase: "mb456" };
     const fast = verifySteps(everything, "abc", { fast: true, fastBase });
@@ -180,6 +182,7 @@ describe("verifySteps", () => {
       "visual",
       "e2e",
       "docker",
+      "device-os",
     ]);
   });
 
