@@ -1,5 +1,148 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.197
+
+### Patch Changes
+
+- a0de8b0: Declared HTTP routes (plan task 3.2a). `ctx.http.registerRouter({ "METHOD path": handler })`
+  replaces `ctx.http.route`: the kernel builds its route table from the reviewed `permissions.http`
+  declarations and binds handlers to them. A route may now declare `schema` (`params`, `query`,
+  `body`, validated by the kernel before the handler), `body` (`json` or `raw`), extra request
+  `headers`, lower-only `limits` and `response` (`unary` or `stream`); handlers get the validated
+  input as a third argument. Path patterns are checked (escapes, mixed or misplaced parameters and
+  wildcards, ambiguous patterns, privileged headers are refused).
+  
+  Behaviour changes callers can see:
+  
+  - A request handler receives only the default request headers (`accept`, `accept-language`,
+    `content-type`, `content-length`, `user-agent`, `if-none-match`, `if-modified-since`) and the
+    route's declared ones: no cookie, `authorization` (kernel, embed or other token) or forwarding
+    header reaches it any more.
+  - Response headers pass through an allowlist: `Set-Cookie`, `Access-Control-*` (CORS),
+    `Strict-Transport-Security`, `Clear-Site-Data` and other origin-wide or hop-by-hop headers are
+    removed; a `Location` outside the plugin's own `/plugins/<name>/` prefix (or absolute) answers
+    502 `extension.bad_response`. The kernel adds `Content-Security-Policy: frame-ancestors 'none'`
+    and `X-Frame-Options: DENY` (`frame-ancestors 'self'` under `/ui/`) and
+    `X-Content-Type-Options: nosniff`.
+  - HTML responses (and responses without a `content-type`) outside `/ui/` get
+    `sandbox allow-forms` in the kernel's CSP (never `allow-same-origin`); `/ui/` pages keep the
+    `/plugin-ui` proxy's embed sandbox.
+    A relative `Location` is resolved against the request path and must stay in the plugin.
+  - `req.url` has the fixed origin `https://extension.invalid`, never the client's `Host`.
+  - A route declared but not bound by the extension answers 501 `extension.route_unbound`.
+  - A request path with an encoded `/`, `\` or `.` answers 400 `validation_failed`.
+  - A unary response is limited to 16 MiB (or the route's lower `limits.responseBytes`); routes that
+    stream (SSE) must declare `response: "stream"`.
+- 18b8959: Declared route rate limits, stream deadlines and WebSocket routes (plan task 3.2b, part 1).
+  
+  - A route may declare `response: "websocket"` (GET only) and bind `{ websocket: handler }` with
+    `ctx.http.registerRouter`; the handler gets a kernel-owned `RouteSocket` (`send`, `close`,
+    `onMessage`, `onClose`, `signal`). The kernel enforces `limits.messageBytes` (close 1009) and
+    `limits.messagesPerSecond` (1008) both ways, pings the client, and closes with 1001 at the
+    socket's longest life or shutdown and 1008 when its route is no longer served.
+  - New lower-only `limits`: `perMinute`, `concurrent`, `streamSeconds`, `messageBytes`,
+    `messagesPerSecond`, capped by the platform's new hot `extensionHost.routes` ceilings (a
+    higher declared value is logged at load and the ceiling applies).
+  
+  Behaviour changes callers can see:
+  
+  - Every extension route request is rate limited per route and caller (the account, else the
+    client IP the kernel's `http.trustProxy` resolves): GETs and authenticated routes included,
+    300 / 600 a minute by default, 429 `rate_limited` with `retry-after`. The old per-extension
+    limit on public writes is gone.
+  - Open streams and sockets are limited per route and caller on each replica (4 public, 16 with an
+    account), and a stream ends at its longest life (15 minutes public, 1 hour with an account) or
+    an embed token's expiry.
+  - An isolated route reached without an account answers 503 while the rate limit storage is down.
+  - The WebSocket upgrade listener is shared by extension routes and the gateway's device routes; a
+    device frame over `devices.dialIn.maxFrameBytes` still closes with 1009.
+- 86273a3: Surface-scoped embed tickets with no kernel API authority (plan task 3.2c).
+  
+  Breaking changes:
+  
+  - An `access: "embed"` route must declare `surfaces`: the ids of the manifest's `kind: "embed"`
+    contributions whose pages call it (1 to 16; another plugin's id, a view or an id that does not
+    exist is refused at review and at load). A plugin built for an earlier SDK, whose embed routes
+    lack `surfaces`, no longer loads: republish it with them. A ticket now works only on the routes
+    of the surface it was minted for; another route answers 401 `auth.required`.
+  - Embed tokens are now tickets: `cap_emb_` + claims (`v: 1`) + MAC, under a new key derivation
+    (`capybara-embed-ticket/1`). Every token issued before the upgrade stops working at once; embed
+    pages get a new one at their next renewal (within 300 s).
+  - The kernel API, the git gateway and the device routes refuse a ticket by its type, valid or
+    not, before any lookup: 401 `auth.embed_ticket`. The `/plugin-ui` proxy forwards only
+    `Bearer cap_emb_…`.
+  
+  - Upgrade the web app and the kernel together (the official images ship them together): an older
+    web proxy does not forward tickets, and a newer one does not forward old tokens. An open embed
+    page holding an old token asks for a new ticket on its first 401 (the bridge's new child message
+    `token-expired`, below) instead of waiting for its scheduled renewal.
+  
+  Also: the embed bridge gains the child message `token-expired` (`EMBED_EXPIRED_MIN_MS`): the host
+  mints a new ticket at once and sends it as `token`, and the page retries its request once.
+  `ctx.ui.verifyEmbedToken(token, { surfaces })` applies the same surface check for a ticket an
+  extension verifies itself. The permission review shows each route's access, surfaces, response
+  mode, extra request headers and limits beside it; these facts are bound to the revision and
+  enforced by the kernel but, unlike a route's access, need no approval of their own.
+- fd9029b: The extension Engine guard sizes itself from its node: a sandbox memory budget (50% of the
+  Engine's memory by default), `maxSandboxes` from that budget, and concurrent launches from the CPU
+  count, each overridable in the guard's environment (`EXTENSION_ENGINE_SANDBOX_BUDGET` and others;
+  see "Engine guard capacity" in `docs/deploy/README.md`). Sandboxes get the resources of their lane
+  class (`stream` 384 MiB / 1 CPU; `standard` and `control` unchanged), each live kernel process is
+  guaranteed a share of the node, and a launch that finds no free slot waits up to 5 s, demand before
+  prewarm, instead of being refused, so two replicas warming up together no longer fail cold calls.
+  Capacity refusals name their `kind` (`launches`, `sandboxes`, `budget`; `vaults` is now
+  `sandboxes`). Kernels report the node's sandbox memory (`capybara_isolation_node_sandbox_bytes`)
+  and skip scale-up lane starts while the node has no room.
+- bdcd8b2: Isolated extensions reach PostgreSQL through a multiplexer instead of per-lane gates. Each replica
+  keeps one transaction pool per isolated extension login (`extensionHost.capacity.backendsPerLogin`:
+  dev 2, standard 4, large 8; idle backends close after `backendIdleMs`), so the login's sessions no
+  longer grow with the number of lanes and orgs. A child connection authenticates with a single-use
+  lease token for one invocation and serves only that invocation. Before each transaction the kernel
+  runs `DISCARD ALL` and sets the org scope and the plugin's search path. Transaction pooling refuses,
+  with an SQLSTATE and a hint, what would outlive a transaction: named prepared statements and portals,
+  the function call protocol, `COPY`, `LISTEN`, session `SET` / `RESET`, `DISCARD`, SQL `PREPARE`,
+  `LOAD`, cursors `WITH HOLD` and session advisory locks; use `SET LOCAL`, `ctx.lock` or
+  `pg_advisory_xact_lock`. The kernel cancels transactions past the login's statement or
+  idle-in-transaction timeout, and closes a connection that holds too much unfinished input (a batch
+  past 1024 messages or 16 MiB before Sync, or not completed in time). Borrows queue per org in turn,
+  at most 32 per org and 128 per pool, then are refused with `53300`; client input held in the kernel
+  is bounded per lane (64 MiB) and per multiplexer (256 MiB), and a message must arrive whole within
+  30 s. Size each login's
+  `db.extensionConnectionLimit` to `replicas × backendsPerLogin + db.extensionPoolMax + 3`
+  (docs/deploy/README.md); a draining revision shares that budget with its successor.
+- c5c4f1f: Isolated extension routes serve large bodies, streams and WebSockets (plan task 3.2b, part 2;
+  reachable only through the isolation test seam until HTTP is marked isolatable). A request body
+  over 128 KiB is pulled by the sandboxed child in chunks, a large or streamed response is written
+  by it with credit (each chunk waits for the kernel's consumer), and a `websocket` route drives the
+  kernel's socket. Stream and socket invocations are leased past the 60 s unary call ceiling, up to
+  the route's longest life, and count in the lane's stream slots.
+- 6cd156a: A host service refused with a queued question now tells the model that the computer's owner can
+  answer it with `capybara-device prompts allow <id>`, on the computer or over ssh.
+- 88e8140: Update the official marketplace and bootstrap pins to the device model simplification release
+  (device-local 0.1.0-rc.27 and device-docker 0.1.0-rc.41 in bootstrap; local-agents 0.1.0-rc.6 and
+  device-e2b 0.1.0-rc.41 through the marketplace commit). Regenerate the Compose bootstrap review
+  preseeds.
+- b776b34: Web: the tool row of a command ask (a directory or host crossing, an escalation, a review rule)
+  says what it asks in the page language, built from the ask's facts, instead of the kernel's
+  English review reason.
+- Updated dependencies [dabc30e]
+- Updated dependencies [55ce04c]
+- Updated dependencies [a0de8b0]
+- Updated dependencies [18b8959]
+- Updated dependencies [9276f57]
+- Updated dependencies [86273a3]
+- Updated dependencies [fd9029b]
+- Updated dependencies [24e0843]
+- Updated dependencies [b6800e1]
+- Updated dependencies [55ce04c]
+- Updated dependencies [3a7f9ae]
+- Updated dependencies [bdcd8b2]
+- Updated dependencies [c5c4f1f]
+- Updated dependencies [22b49cf]
+- Updated dependencies [ac91b53]
+- Updated dependencies [5067c11]
+  - @capybara-hq/kernel@0.1.0-rc.169
+
 ## 0.1.0-rc.196
 
 ### Patch Changes

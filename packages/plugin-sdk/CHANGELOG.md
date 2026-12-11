@@ -1,5 +1,101 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.117
+
+### Minor Changes
+
+- a0de8b0: Declared HTTP routes (plan task 3.2a). `ctx.http.registerRouter({ "METHOD path": handler })`
+  replaces `ctx.http.route`: the kernel builds its route table from the reviewed `permissions.http`
+  declarations and binds handlers to them. A route may now declare `schema` (`params`, `query`,
+  `body`, validated by the kernel before the handler), `body` (`json` or `raw`), extra request
+  `headers`, lower-only `limits` and `response` (`unary` or `stream`); handlers get the validated
+  input as a third argument. Path patterns are checked (escapes, mixed or misplaced parameters and
+  wildcards, ambiguous patterns, privileged headers are refused).
+  
+  Behaviour changes callers can see:
+  
+  - A request handler receives only the default request headers (`accept`, `accept-language`,
+    `content-type`, `content-length`, `user-agent`, `if-none-match`, `if-modified-since`) and the
+    route's declared ones: no cookie, `authorization` (kernel, embed or other token) or forwarding
+    header reaches it any more.
+  - Response headers pass through an allowlist: `Set-Cookie`, `Access-Control-*` (CORS),
+    `Strict-Transport-Security`, `Clear-Site-Data` and other origin-wide or hop-by-hop headers are
+    removed; a `Location` outside the plugin's own `/plugins/<name>/` prefix (or absolute) answers
+    502 `extension.bad_response`. The kernel adds `Content-Security-Policy: frame-ancestors 'none'`
+    and `X-Frame-Options: DENY` (`frame-ancestors 'self'` under `/ui/`) and
+    `X-Content-Type-Options: nosniff`.
+  - HTML responses (and responses without a `content-type`) outside `/ui/` get
+    `sandbox allow-forms` in the kernel's CSP (never `allow-same-origin`); `/ui/` pages keep the
+    `/plugin-ui` proxy's embed sandbox.
+    A relative `Location` is resolved against the request path and must stay in the plugin.
+  - `req.url` has the fixed origin `https://extension.invalid`, never the client's `Host`.
+  - A route declared but not bound by the extension answers 501 `extension.route_unbound`.
+  - A request path with an encoded `/`, `\` or `.` answers 400 `validation_failed`.
+  - A unary response is limited to 16 MiB (or the route's lower `limits.responseBytes`); routes that
+    stream (SSE) must declare `response: "stream"`.
+- 18b8959: Declared route rate limits, stream deadlines and WebSocket routes (plan task 3.2b, part 1).
+  
+  - A route may declare `response: "websocket"` (GET only) and bind `{ websocket: handler }` with
+    `ctx.http.registerRouter`; the handler gets a kernel-owned `RouteSocket` (`send`, `close`,
+    `onMessage`, `onClose`, `signal`). The kernel enforces `limits.messageBytes` (close 1009) and
+    `limits.messagesPerSecond` (1008) both ways, pings the client, and closes with 1001 at the
+    socket's longest life or shutdown and 1008 when its route is no longer served.
+  - New lower-only `limits`: `perMinute`, `concurrent`, `streamSeconds`, `messageBytes`,
+    `messagesPerSecond`, capped by the platform's new hot `extensionHost.routes` ceilings (a
+    higher declared value is logged at load and the ceiling applies).
+  
+  Behaviour changes callers can see:
+  
+  - Every extension route request is rate limited per route and caller (the account, else the
+    client IP the kernel's `http.trustProxy` resolves): GETs and authenticated routes included,
+    300 / 600 a minute by default, 429 `rate_limited` with `retry-after`. The old per-extension
+    limit on public writes is gone.
+  - Open streams and sockets are limited per route and caller on each replica (4 public, 16 with an
+    account), and a stream ends at its longest life (15 minutes public, 1 hour with an account) or
+    an embed token's expiry.
+  - An isolated route reached without an account answers 503 while the rate limit storage is down.
+  - The WebSocket upgrade listener is shared by extension routes and the gateway's device routes; a
+    device frame over `devices.dialIn.maxFrameBytes` still closes with 1009.
+- 86273a3: Surface-scoped embed tickets with no kernel API authority (plan task 3.2c).
+  
+  Breaking changes:
+  
+  - An `access: "embed"` route must declare `surfaces`: the ids of the manifest's `kind: "embed"`
+    contributions whose pages call it (1 to 16; another plugin's id, a view or an id that does not
+    exist is refused at review and at load). A plugin built for an earlier SDK, whose embed routes
+    lack `surfaces`, no longer loads: republish it with them. A ticket now works only on the routes
+    of the surface it was minted for; another route answers 401 `auth.required`.
+  - Embed tokens are now tickets: `cap_emb_` + claims (`v: 1`) + MAC, under a new key derivation
+    (`capybara-embed-ticket/1`). Every token issued before the upgrade stops working at once; embed
+    pages get a new one at their next renewal (within 300 s).
+  - The kernel API, the git gateway and the device routes refuse a ticket by its type, valid or
+    not, before any lookup: 401 `auth.embed_ticket`. The `/plugin-ui` proxy forwards only
+    `Bearer cap_emb_…`.
+  
+  - Upgrade the web app and the kernel together (the official images ship them together): an older
+    web proxy does not forward tickets, and a newer one does not forward old tokens. An open embed
+    page holding an old token asks for a new ticket on its first 401 (the bridge's new child message
+    `token-expired`, below) instead of waiting for its scheduled renewal.
+  
+  Also: the embed bridge gains the child message `token-expired` (`EMBED_EXPIRED_MIN_MS`): the host
+  mints a new ticket at once and sends it as `token`, and the page retries its request once.
+  `ctx.ui.verifyEmbedToken(token, { surfaces })` applies the same surface check for a ticket an
+  extension verifies itself. The permission review shows each route's access, surfaces, response
+  mode, extra request headers and limits beside it; these facts are bound to the revision and
+  enforced by the kernel but, unlike a route's access, need no approval of their own.
+
+### Patch Changes
+
+- ac91b53: `ExtensionNet` gains optional `websocket(url, opts?)` and `upgrade(url, init)` (`ctx.net`): a
+  WebSocket (`ExtensionWebSocket`, a WHATWG-shaped object with an async iterator of messages, for
+  client libraries that take a WebSocket class or factory) and an HTTP/1.1 upgrade with a byte duplex
+  (`ExtensionDuplex`) on 101, under the same destination rules as `fetch`. With `redirect:
+  "follow"` the handshake follows same-origin redirects only (at most 3); a cross-origin redirect is
+  refused. `ExtensionWebSocket.send` throws once more than 1 MiB is unsent (Capybara's backpressure,
+  not the WHATWG semantics): await `drain()`. Both methods are optional so the SDK still types kernels
+  that predate them. `NetDeniedCode` adds `egress.upgrade_limit` (a concurrency cap on upgraded
+  connections) and `egress.upgrade_isolated_unsupported` (isolated extensions cannot open them yet).
+
 ## 0.1.0-rc.116
 
 ### Minor Changes

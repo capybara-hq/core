@@ -1,5 +1,44 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.75
+
+### Patch Changes
+
+- 55ce04c: An isolated extension point call's method limit (for example the 2 s of a sign-in's authorize
+  URL, or the 2.5 s of a usage counter read) now starts when its lane is ready. Before, the kernel's
+  own work ahead of the lane (the preflight slot, the grant check, the admission queue) counted
+  against it, so the first sign-in after a kernel start could answer `sso.unavailable` after about
+  2 s without the plugin running. That phase, lane start included, now has the lane start budget
+  (10 s, capped by the caller's deadline) and ends with a lane cold start error when it runs out;
+  the extension still gets only its method limit. The admin overview gives an isolated usage
+  counter source room for its lane start and both of its calls (`configured()` and the read)
+  instead of one read limit, so a slow cold start no longer leaves the source `timed_out`. Isolated
+  refusals of sign-in, context providers, push coverage and delivery, provider `configured()`
+  probes and usage counter sources are logged with their closed error code, a lane cold start
+  reason and the elapsed time (usage counters also with the budget and the call). The testing
+  package adds the `isolation-identity` fixture.
+- 9c922b6: isolation-load capacity report: memory per lane is judged against §4's measured 80 MiB `standard` lane (was the planned 120 MiB).
+- Updated dependencies [dabc30e]
+- Updated dependencies [55ce04c]
+- Updated dependencies [a0de8b0]
+- Updated dependencies [18b8959]
+- Updated dependencies [9276f57]
+- Updated dependencies [86273a3]
+- Updated dependencies [fd9029b]
+- Updated dependencies [24e0843]
+- Updated dependencies [b6800e1]
+- Updated dependencies [55ce04c]
+- Updated dependencies [3a7f9ae]
+- Updated dependencies [bdcd8b2]
+- Updated dependencies [c5c4f1f]
+- Updated dependencies [22b49cf]
+- Updated dependencies [ac91b53]
+- Updated dependencies [ac91b53]
+- Updated dependencies [5067c11]
+  - @capybara-hq/kernel@0.1.0-rc.169
+  - @capybara-hq/plugin-sdk@0.1.0-rc.117
+  - @capybara-hq/plugin-tools@0.1.0-rc.44
+
 ## 0.1.0-rc.74
 
 ### Minor Changes

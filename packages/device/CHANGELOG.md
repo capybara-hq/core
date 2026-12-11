@@ -1,5 +1,40 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.61
+
+### Patch Changes
+
+- d37c596: An unreadable consent file is reported as closed consent (everything never) under a fresh epoch,
+  kept while the file stays unreadable, so the kernel and device-local accept it as a new state and
+  owe the stop of withdrawn host services instead of dropping it as not newer.
+- 1a2ee07: Linux: sandboxed commands run again. In 0.1.0-rc.60 every sandboxed Linux command failed: with
+  bubblewrap older than 0.11 (Ubuntu 24.04 ships 0.9, Debian 12 0.8) on `--overlay-src`, and on
+  every bubblewrap with exit 127, because the runtime's seccomp helper `apply-seccomp` was staged
+  without its execute bit (`pnpm pack` keeps execute bits only for `bin` entries) inside the
+  connection directory every command is denied. Now the device mounts each command's overlay itself
+  (a user and mount namespace of the command's own, `userxattr`) and bubblewrap only binds the
+  mounted directory; the runtime manifest marks the executable files and staging gives them 0500
+  whatever the installed mode; the staged helpers are readable inside the sandbox. `login` checks
+  bwrap, socat, ripgrep, pasta and python3, runs one real sandboxed command through the operation
+  worker (refusing to log in when it fails although the dependencies are present), refuses `~/.capybara/device` on overlayfs or NFS and a home whose path leaves no room for the unix
+  sockets, and the network namespace's bridge socket moved to `~/.capybara/device/run/`, one per namespace
+  instance (in the connection directory its path passed the socket limit with a home of 15 bytes).
+  bubblewrap and nsenter are resolved to absolute paths once per process.
+- d31fd7d: Sandboxed commands start much faster. On macOS the Seatbelt profile no longer repeats every
+  protected-name rule for each write root (a typical command has four: the project, the workspace, the
+  sandbox home and the temporary directory), and Seatbelt compiled that profile again for every
+  command: the profile is now about a fifth of its size with the same denies. Every command no longer
+  waits about 300 ms for its worker to end, and on macOS and Linux alike the next sandboxed command
+  starts on a spare worker that has already loaded the sandbox runtime (one command per worker still;
+  the spare holds no rules, and a command never waits more than a second for it). `commands.log`
+  records each exec's phase timings (`timings`), and `CAPYBARA_DEVICE_DEBUG_TIMINGS=1` prints them to
+  stderr.
+- 6cd156a: A consent dialog nobody answers in time now queues the same question for `capybara-device prompts`,
+  so the owner can answer it over ssh (the request is still refused `timeout`, naming the prompt id).
+  One prompt waits per service: a newer question (other files) replaces the older one. New
+  `capybara-device outside-sandbox status|on|off|never` answers the outside-sandbox question ahead of
+  time from a terminal (`on` shows what it lets through and asks to confirm, or takes `--yes`).
+
 ## 0.1.0-rc.60
 
 ### Minor Changes

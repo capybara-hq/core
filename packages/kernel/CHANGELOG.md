@@ -1,5 +1,185 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.169
+
+### Minor Changes
+
+- a0de8b0: Declared HTTP routes (plan task 3.2a). `ctx.http.registerRouter({ "METHOD path": handler })`
+  replaces `ctx.http.route`: the kernel builds its route table from the reviewed `permissions.http`
+  declarations and binds handlers to them. A route may now declare `schema` (`params`, `query`,
+  `body`, validated by the kernel before the handler), `body` (`json` or `raw`), extra request
+  `headers`, lower-only `limits` and `response` (`unary` or `stream`); handlers get the validated
+  input as a third argument. Path patterns are checked (escapes, mixed or misplaced parameters and
+  wildcards, ambiguous patterns, privileged headers are refused).
+  
+  Behaviour changes callers can see:
+  
+  - A request handler receives only the default request headers (`accept`, `accept-language`,
+    `content-type`, `content-length`, `user-agent`, `if-none-match`, `if-modified-since`) and the
+    route's declared ones: no cookie, `authorization` (kernel, embed or other token) or forwarding
+    header reaches it any more.
+  - Response headers pass through an allowlist: `Set-Cookie`, `Access-Control-*` (CORS),
+    `Strict-Transport-Security`, `Clear-Site-Data` and other origin-wide or hop-by-hop headers are
+    removed; a `Location` outside the plugin's own `/plugins/<name>/` prefix (or absolute) answers
+    502 `extension.bad_response`. The kernel adds `Content-Security-Policy: frame-ancestors 'none'`
+    and `X-Frame-Options: DENY` (`frame-ancestors 'self'` under `/ui/`) and
+    `X-Content-Type-Options: nosniff`.
+  - HTML responses (and responses without a `content-type`) outside `/ui/` get
+    `sandbox allow-forms` in the kernel's CSP (never `allow-same-origin`); `/ui/` pages keep the
+    `/plugin-ui` proxy's embed sandbox.
+    A relative `Location` is resolved against the request path and must stay in the plugin.
+  - `req.url` has the fixed origin `https://extension.invalid`, never the client's `Host`.
+  - A route declared but not bound by the extension answers 501 `extension.route_unbound`.
+  - A request path with an encoded `/`, `\` or `.` answers 400 `validation_failed`.
+  - A unary response is limited to 16 MiB (or the route's lower `limits.responseBytes`); routes that
+    stream (SSE) must declare `response: "stream"`.
+- 18b8959: Declared route rate limits, stream deadlines and WebSocket routes (plan task 3.2b, part 1).
+  
+  - A route may declare `response: "websocket"` (GET only) and bind `{ websocket: handler }` with
+    `ctx.http.registerRouter`; the handler gets a kernel-owned `RouteSocket` (`send`, `close`,
+    `onMessage`, `onClose`, `signal`). The kernel enforces `limits.messageBytes` (close 1009) and
+    `limits.messagesPerSecond` (1008) both ways, pings the client, and closes with 1001 at the
+    socket's longest life or shutdown and 1008 when its route is no longer served.
+  - New lower-only `limits`: `perMinute`, `concurrent`, `streamSeconds`, `messageBytes`,
+    `messagesPerSecond`, capped by the platform's new hot `extensionHost.routes` ceilings (a
+    higher declared value is logged at load and the ceiling applies).
+  
+  Behaviour changes callers can see:
+  
+  - Every extension route request is rate limited per route and caller (the account, else the
+    client IP the kernel's `http.trustProxy` resolves): GETs and authenticated routes included,
+    300 / 600 a minute by default, 429 `rate_limited` with `retry-after`. The old per-extension
+    limit on public writes is gone.
+  - Open streams and sockets are limited per route and caller on each replica (4 public, 16 with an
+    account), and a stream ends at its longest life (15 minutes public, 1 hour with an account) or
+    an embed token's expiry.
+  - An isolated route reached without an account answers 503 while the rate limit storage is down.
+  - The WebSocket upgrade listener is shared by extension routes and the gateway's device routes; a
+    device frame over `devices.dialIn.maxFrameBytes` still closes with 1009.
+- 86273a3: Surface-scoped embed tickets with no kernel API authority (plan task 3.2c).
+  
+  Breaking changes:
+  
+  - An `access: "embed"` route must declare `surfaces`: the ids of the manifest's `kind: "embed"`
+    contributions whose pages call it (1 to 16; another plugin's id, a view or an id that does not
+    exist is refused at review and at load). A plugin built for an earlier SDK, whose embed routes
+    lack `surfaces`, no longer loads: republish it with them. A ticket now works only on the routes
+    of the surface it was minted for; another route answers 401 `auth.required`.
+  - Embed tokens are now tickets: `cap_emb_` + claims (`v: 1`) + MAC, under a new key derivation
+    (`capybara-embed-ticket/1`). Every token issued before the upgrade stops working at once; embed
+    pages get a new one at their next renewal (within 300 s).
+  - The kernel API, the git gateway and the device routes refuse a ticket by its type, valid or
+    not, before any lookup: 401 `auth.embed_ticket`. The `/plugin-ui` proxy forwards only
+    `Bearer cap_emb_…`.
+  
+  - Upgrade the web app and the kernel together (the official images ship them together): an older
+    web proxy does not forward tickets, and a newer one does not forward old tokens. An open embed
+    page holding an old token asks for a new ticket on its first 401 (the bridge's new child message
+    `token-expired`, below) instead of waiting for its scheduled renewal.
+  
+  Also: the embed bridge gains the child message `token-expired` (`EMBED_EXPIRED_MIN_MS`): the host
+  mints a new ticket at once and sends it as `token`, and the page retries its request once.
+  `ctx.ui.verifyEmbedToken(token, { surfaces })` applies the same surface check for a ticket an
+  extension verifies itself. The permission review shows each route's access, surfaces, response
+  mode, extra request headers and limits beside it; these facts are bound to the revision and
+  enforced by the kernel but, unlike a route's access, need no approval of their own.
+- bdcd8b2: Isolated extensions reach PostgreSQL through a multiplexer instead of per-lane gates. Each replica
+  keeps one transaction pool per isolated extension login (`extensionHost.capacity.backendsPerLogin`:
+  dev 2, standard 4, large 8; idle backends close after `backendIdleMs`), so the login's sessions no
+  longer grow with the number of lanes and orgs. A child connection authenticates with a single-use
+  lease token for one invocation and serves only that invocation. Before each transaction the kernel
+  runs `DISCARD ALL` and sets the org scope and the plugin's search path. Transaction pooling refuses,
+  with an SQLSTATE and a hint, what would outlive a transaction: named prepared statements and portals,
+  the function call protocol, `COPY`, `LISTEN`, session `SET` / `RESET`, `DISCARD`, SQL `PREPARE`,
+  `LOAD`, cursors `WITH HOLD` and session advisory locks; use `SET LOCAL`, `ctx.lock` or
+  `pg_advisory_xact_lock`. The kernel cancels transactions past the login's statement or
+  idle-in-transaction timeout, and closes a connection that holds too much unfinished input (a batch
+  past 1024 messages or 16 MiB before Sync, or not completed in time). Borrows queue per org in turn,
+  at most 32 per org and 128 per pool, then are refused with `53300`; client input held in the kernel
+  is bounded per lane (64 MiB) and per multiplexer (256 MiB), and a message must arrive whole within
+  30 s. Size each login's
+  `db.extensionConnectionLimit` to `replicas × backendsPerLogin + db.extensionPoolMax + 3`
+  (docs/deploy/README.md); a draining revision shares that budget with its successor.
+- c5c4f1f: Isolated extension routes serve large bodies, streams and WebSockets (plan task 3.2b, part 2;
+  reachable only through the isolation test seam until HTTP is marked isolatable). A request body
+  over 128 KiB is pulled by the sandboxed child in chunks, a large or streamed response is written
+  by it with credit (each chunk waits for the kernel's consumer), and a `websocket` route drives the
+  kernel's socket. Stream and socket invocations are leased past the 60 s unary call ceiling, up to
+  the route's longest life, and count in the lane's stream slots.
+
+### Patch Changes
+
+- dabc30e: New hot, platform-only setting `extensionHost.capacity.adaptiveCapQueuedWeightPercent` (0–100, default 0): how much a principal's queued calls count when the adaptive in-flight cap judges which principal dominates an isolated extension. At 0, the default, dominance is judged on reserved calls only, exactly as before; at 100 on reserved plus queued calls (demand). For the 2.7b fairness measurement.
+- 55ce04c: The cold lane start budget now reaches the callers of an isolated push provider again: the
+  in-flight tracker's Proxy, which callers of a tracked extension point (push provider, among
+  others) get from the extension registry, keeps the isolated mark of the implementation it wraps.
+  Before, a device registration's coverage check or a push delivery to an isolated provider whose
+  lane was starting got only the plain timeout.
+  
+  The same applies to what `ctx.provide` serves, which every caller of an isolated provider gets
+  (sign-in, context, usage counters, directory sync, file previews and the tracked points alike):
+  the provides gate (`gateProvider`, an `Object.create` shell of the implementation) and the push
+  broker keep the implementation's isolated mark. Since #1824 the shell had none, so no caller of
+  an isolated provider got the cold lane start budget.
+- 9276f57: A dial-in frame whose handling fails now closes its socket (1011) instead of escaping as an
+  unhandled rejection that could end the kernel process.
+- fd9029b: The extension Engine guard sizes itself from its node: a sandbox memory budget (50% of the
+  Engine's memory by default), `maxSandboxes` from that budget, and concurrent launches from the CPU
+  count, each overridable in the guard's environment (`EXTENSION_ENGINE_SANDBOX_BUDGET` and others;
+  see "Engine guard capacity" in `docs/deploy/README.md`). Sandboxes get the resources of their lane
+  class (`stream` 384 MiB / 1 CPU; `standard` and `control` unchanged), each live kernel process is
+  guaranteed a share of the node, and a launch that finds no free slot waits up to 5 s, demand before
+  prewarm, instead of being refused, so two replicas warming up together no longer fail cold calls.
+  Capacity refusals name their `kind` (`launches`, `sandboxes`, `budget`; `vaults` is now
+  `sandboxes`). Kernels report the node's sandbox memory (`capybara_isolation_node_sandbox_bytes`)
+  and skip scale-up lane starts while the node has no room.
+- 24e0843: The isolated extension broker builds its option schemas once instead of on every `kv.set`, `kv.incr`, `queue.add`, secret write and storage upload callback.
+- b6800e1: An isolated lane whose launch the Engine guard refuses at its launch limit starts again (one retry per lane, 250 ms doubling to at most 2 s, ±50%, and never during the hold after a node limit refusal) while calls wait on it, within each call's deadline and cold start budget; a call that runs out gets a deadline or its cold start error, never the guard's refusal. Limits that free only when sandboxes end (`sandboxes`, `budget`) still fail at once. New counter `capybara.isolation.launch_retries` (with a `reason` for `gave_up`). The Engine guard counts an owner as live only once a launch of it is admitted.
+- 55ce04c: An isolated extension point call's method limit (for example the 2 s of a sign-in's authorize
+  URL, or the 2.5 s of a usage counter read) now starts when its lane is ready. Before, the kernel's
+  own work ahead of the lane (the preflight slot, the grant check, the admission queue) counted
+  against it, so the first sign-in after a kernel start could answer `sso.unavailable` after about
+  2 s without the plugin running. That phase, lane start included, now has the lane start budget
+  (10 s, capped by the caller's deadline) and ends with a lane cold start error when it runs out;
+  the extension still gets only its method limit. The admin overview gives an isolated usage
+  counter source room for its lane start and both of its calls (`configured()` and the read)
+  instead of one read limit, so a slow cold start no longer leaves the source `timed_out`. Isolated
+  refusals of sign-in, context providers, push coverage and delivery, provider `configured()`
+  probes and usage counter sources are logged with their closed error code, a lane cold start
+  reason and the elapsed time (usage counters also with the budget and the call). The testing
+  package adds the `isolation-identity` fixture.
+- 3a7f9ae: Isolated `ctx.net` calls read their org's network policy from a per-replica cache keyed by the grant epoch instead of querying PostgreSQL on every call. A change to an org's network allowances advances the grant epoch (migration 0261), so every replica serves the new policy within the 5 s revocation bound, and no cached answer is used at a stale or unknown epoch. New counter `capybara.isolation.network_policy_reads`.
+- 22b49cf: `ctx.net` reads an org's network allowances through the same per-replica cache keyed by the grant epoch as isolated destination checks, instead of querying PostgreSQL on every org-bound request. **Behavior change for in-process extensions:** a change to an org's network allowances (added or removed) now takes effect on every replica within the grant epoch's revocation bound (≤ 5 s), no longer on the very next request. A replica without a fresh grant epoch still reads PostgreSQL on every request.
+- ac91b53: In-process extensions can open WebSockets and HTTP/1.1 upgrades through `ctx.net.websocket` and
+  `ctx.net.upgrade`. The destination is authorized before any I/O as for `fetch` (an org's allowed
+  internal endpoints, public addresses, or a `net.privateEndpoints` alias whose new `operations`
+  include `websocket` or `upgrade` with its `upgradeTokens`), resolved once and dialed only at the
+  checked addresses, through the egress proxy's CONNECT tunnel when it applies; the handshake is
+  verified and times out; same-origin redirects are followed only on request (at most 3, each hop
+  authorized and checked again) and a cross-origin redirect is refused. A handshake in flight is
+  aborted by a revocation like a fetch. A connection belongs to its instance and closes on the caller's signal,
+  `ctx.signal` (1001), revocation (1008), a message over the limit (1009) and the idle timeout (the
+  kernel pings WebSockets). New `net.upgrades` caps (per connection, per instance and org, per
+  extension, per org, a byte bucket per extension) apply to upgraded connections only, never to
+  `fetch`; an alias's `limits` tighten them, and a super admin may lower an extension's share of an
+  org with the capacity override `maxUpgrades`. Isolated extensions are refused with
+  `egress.upgrade_isolated_unsupported`. In-process `ctx.net` egress made for an org (fetch bodies
+  and upgraded connections) now counts in the `net_bytes_in` / `net_bytes_out` usage counters;
+  egress without an org is measured by the `capybara.extension.net.bytes` metric. `ws` is now a
+  runtime dependency of the kernel.
+- 5067c11: Third-party sign-in starts are rate limited per client address: `GET` and `POST
+  /api/v1/auth/sso/:plugin/start` share the named throttler `sso-start-ip` (120 a minute, 429
+  `auth.rate_limited` with `retry-after`). An isolated identity source's sign-in calls (start and
+  callback) queue under a principal of their own, `anonymous-identity`, so a flood of anonymous
+  starts reaches `queue_full` there and no longer crowds out the deployment's other isolated calls
+  (a push provider's). A context provider or sign-in call that the kernel's own time limit ended is
+  logged as `caller_timeout`.
+- Updated dependencies [a0de8b0]
+- Updated dependencies [18b8959]
+- Updated dependencies [86273a3]
+- Updated dependencies [ac91b53]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.117
+
 ## 0.1.0-rc.168
 
 ### Minor Changes
