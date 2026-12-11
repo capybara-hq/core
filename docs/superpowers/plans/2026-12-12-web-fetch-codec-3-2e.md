@@ -165,3 +165,22 @@ There is no SDK change, so no plugin train. Marking the point isolatable stays w
 3. Redirects stay manual: each hop is its own brokered `net.fetch`, plus a bound of 10 `net.fetch`
    calls per fetch invocation.
 4. A new test seam flag, `webFetchFixture`, until 3.3a marks the point. No SDK change.
+
+## Approval (coordinator, 2026-12-12)
+
+All four decisions approved, with these additions:
+
+1. **Two timed phases.** Before `laneReady` a leased codec call still runs under the lane start
+   budget (#1839, 10 s); after it, the hard limit is what remains of the WebFetch call's own
+   deadline. Time the lane start did not use is never handed to the provider, and the whole call
+   never exceeds the caller's deadline.
+2. **Sink memory.**
+   - Each in-flight fetch holds at most `maxChars × 4` bytes (about 1.6 MB at the default 400,000
+     characters).
+   - The total is bounded by the stream slots; the note states the per-replica maximum at the
+     largest configuration.
+   - When `web.fetch.maxPageChars` is raised, the sink cap follows, but under an absolute hard cap
+     (8 MB) that never grows.
+3. **The hop bound's error is actionable**, and the refusal is logged with closed fields only
+   (plugin, org, hops), never the URL.
+4. One core PR, reviewed alone by 8634d152.
