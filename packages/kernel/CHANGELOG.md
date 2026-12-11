@@ -1,5 +1,39 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.165
+
+### Minor Changes
+
+- 1cc7765: New config `http.host` (platform-only, default `0.0.0.0`): the address the kernel's HTTP server listens on; a gateway's default internal address uses it when it names one address. Kernels started by `@capybara-hq/testing` (`startTestKernel` / `testKernelConfig`, the dual-replica and isolation-load replicas) listen on 127.0.0.1 unless a test sets `http.host`.
+
+### Patch Changes
+
+- a851596: The admin extension isolation view reports a config-declared isolated archive as isolated, from the serving instance itself, instead of in_process (only installs recorded an execution tier).
+- 73ec04a: Add `KERNEL_ISOLATION_TEST_SEAMS`, a `KernelAppOptions` symbol for the isolated plugin test harness
+  only (like `KERNEL_FIXTURE_TRUST`: no config, environment or CLI form, never set by the kernel, and
+  refused together with fixture trust). It can admit named config-declared archives to the isolated
+  tier as fixtures (`push-provider@1`, `identity-source@1`, an in-page client beside an isolated
+  server), which the execution decision then places isolated, never with wider access; and map
+  reviewed hostnames to local fakes with a test CA for `ctx.net`, the identity broker and push
+  egress, leaving every other destination to the ordinary checks. A kernel started without it
+  decides, reviews and admits exactly as before.
+- 6a12d64: The isolation test seam's `net.hosts` (`KERNEL_ISOLATION_TEST_SEAMS`, tests only, never config,
+  environment or CLI) also maps one reviewed origin, `hostname:port`, to `{ address, port }`: the
+  connection goes to a fake on a random port while the URL, the Host header and TLS SNI keep the
+  reviewed hostname. Another port of that hostname is not redirected; https, redirects, body limits
+  and the link-local refusal are unchanged, and a kernel without the seam behaves as before. A seam
+  key's host part must be a DNS hostname (no IP literal, no bracketed IPv6 such as `[::1]:443`).
+- cd67264: An in-process push provider with reviewed push endpoints no longer receives their credentials in
+  any config the kernel hands it: `ctx.config`, setup checks, org and platform effective configs
+  (tools, hooks, views, actions, routes, providers, previewers, directory sync) and lifecycle hooks
+  omit the secret fields the endpoints take credentials from. Requires push plugins that no longer
+  read raw credentials: push-apns 0.1.0-rc.7, push-fcm 0.1.0-rc.7, push-jpush 0.1.0-rc.6 or later;
+  an older trusted release cannot read its credential when it runs in-process.
+- 3891f61: A device registration waits up to 10 s (was 2 s) for the push provider's `apps()`, so an isolated
+  provider whose deployment lane is still starting (after a deploy or an idle reap) no longer refuses
+  the registration with `push.provider_unavailable`. The public meta's coverage listing keeps its 2 s
+  budget per provider.
+
 ## 0.1.0-rc.164
 
 ### Patch Changes
