@@ -31,6 +31,7 @@ import { createFreshDatabase, startTestRedis } from "../containers.js";
 import {
   assertOfflineOfficialMarketplace,
   type TestKernel,
+  testKernelConfig,
   testKernelConfigInput,
 } from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
@@ -167,7 +168,7 @@ export function assertArchivePaths(extensions: readonly string[]): void {
  * `extensions` and those two switches always come from here (turning a switch on throws).
  */
 export function isolatedKernelConfig(input: IsolatedKernelConfigOptions): KernelConfig {
-  return KernelConfigSchema.parse(isolatedKernelConfigInput(input));
+  return testKernelConfig(...isolatedConfigArgs(input));
 }
 
 /** What {@link isolatedKernelConfig} builds a config from. */
@@ -187,6 +188,13 @@ export interface IsolatedKernelConfigOptions {
 export function isolatedKernelConfigInput(
   input: IsolatedKernelConfigOptions,
 ): Record<string, unknown> {
+  return testKernelConfigInput(...isolatedConfigArgs(input));
+}
+
+/** The arguments of `testKernelConfig` / `testKernelConfigInput` for an isolated test kernel. */
+function isolatedConfigArgs(
+  input: IsolatedKernelConfigOptions,
+): Parameters<typeof testKernelConfigInput> {
   assertArchivePaths(input.extensions);
   const {
     extensionHost,
@@ -208,7 +216,7 @@ export function isolatedKernelConfigInput(
       "an isolated test kernel keeps net.allowInsecureLoopback off: map the fake's hostname with the net seam (hosts and ca) instead",
     );
   }
-  return testKernelConfigInput(
+  return [
     { pg: input.db.url, redis: input.redisUrl },
     {
       db: input.db,
@@ -227,7 +235,7 @@ export function isolatedKernelConfigInput(
         },
       },
     },
-  );
+  ];
 }
 
 /** The isolation test seam's fixture points of an admission (as the kernel's `testIsolatedPointsFor`). */
@@ -439,15 +447,17 @@ export async function prepareIsolatedKernel(
     ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
     rls: "enforce",
   });
-  const configInput = isolatedKernelConfigInput({
+  const options: IsolatedKernelConfigOptions = {
     redisUrl,
     db,
     isolation: { ...input.stack.isolation, postgresSocket: postgres.socket },
     extensions: input.extensions,
     cacheDir,
     ...(input.config !== undefined && { overrides: input.config }),
-  });
-  const config = KernelConfigSchema.parse(configInput);
+  };
+  // the replicas' children parse the same input themselves
+  const configInput = isolatedKernelConfigInput(options);
+  const config = isolatedKernelConfig(options);
   assertOfflineOfficialMarketplace(config);
   const logger = createLogger(input.log?.level ?? "error", {
     write: input.log?.write ?? (() => {}),

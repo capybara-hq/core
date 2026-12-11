@@ -86,6 +86,48 @@ async function loginStatus(
   return res.status;
 }
 
+/**
+ * What happened to the pushes when a wait times out: the inbox items, the push outbox rows, every
+ * BullMQ job on the push queue (state fields only) and the kernel's warnings and errors.
+ */
+async function pushDiagnostics(adminUrl: string, redisUrl: string, log: string[]): Promise<string> {
+  const db = kernelDb(createDb(adminUrl, 1));
+  const redis = new Redis(redisUrl);
+  try {
+    const items = await db
+      .selectFrom("inbox_items")
+      .select(["id", "title", "state", "plugin"])
+      .execute();
+    const outbox = await db
+      .selectFrom("outbox")
+      .select(["queue", "job_name", "job_id", "attempts", "last_error"])
+      .where("queue", "=", "cap-push-deliver")
+      .execute();
+    const keys = (await redis.keys("bull:cap-push-deliver:*")).filter((k) =>
+      /:push-[^:]+$/.test(k),
+    );
+    const jobs = await Promise.all(
+      keys.map(async (k) => {
+        const [name, atm, failedReason, finishedOn, returnvalue] = await redis.hmget(
+          k,
+          "name",
+          "atm",
+          "failedReason",
+          "finishedOn",
+          "returnvalue",
+        );
+        return { key: k, name, atm, failedReason, finishedOn, returnvalue };
+      }),
+    );
+    return JSON.stringify({ items, outbox, jobs, log: log.slice(-60) }, null, 1);
+  } catch (error) {
+    return `diagnostics failed: ${String(error)}`;
+  } finally {
+    redis.disconnect();
+    await db.destroy();
+  }
+}
+
 async function workDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "isolation-replicas-"));
   dirs.push(dir);
@@ -151,6 +193,7 @@ describe.skipIf(skip !== null)(
       await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
       const { port } = fake.address() as AddressInfo;
       const work = await workDir();
+      const kernelLog: string[] = [];
       try {
         const archives = await Promise.all(
           ([push, notifier] as const).map((name) =>
@@ -161,6 +204,14 @@ describe.skipIf(skip !== null)(
           stack: await sharedStack(),
           extensions: archives.map((a) => a.file),
           admission: { [push]: { pushProviderFixture: true } },
+          // warnings and errors, for the diagnostics of a timed-out wait
+          log: {
+            level: "warn",
+            write: (line) => {
+              kernelLog.push(line.slice(0, 600));
+              if (kernelLog.length > 200) kernelLog.shift();
+            },
+          },
           net: {
             hosts: {
               [`${host}:443`]: { address: "127.0.0.1", port },
@@ -211,7 +262,13 @@ describe.skipIf(skip !== null)(
           };
           // the inbox item owes a push fanout, whose delivery job the worker runs
           await ping("1", "Hello");
-          await waitFor(async () => seen.length > 0, 60_000, "the push delivery at the fake");
+          await waitFor(async () => seen.length > 0, 60_000, "the push delivery at the fake").catch(
+            async (error: unknown) => {
+              throw new Error(
+                `${String(error)}\n${await pushDiagnostics(kernel.db.adminUrl, kernel.redisUrl, kernelLog)}`,
+              );
+            },
+          );
           expect(seen).toEqual([
             { host, path: `/send/${token}`, authorization: `Bearer ${credential}` },
           ]);

@@ -16,7 +16,9 @@ import { z } from "zod";
  * bearer credential from the secret deployment field `credential`; a test maps that origin to its
  * HTTPS fake's random port with the net seam. For a message whose title or body contains
  * `undeclared`, the template names `https://undeclared.isolation.test` instead, an origin no
- * endpoint declares: the kernel's push broker refuses it, even when a test maps it to the fake. A
+ * endpoint declares (its host is in `permissions.network`, which the isolated broker also requires
+ * of `push.isolation.test`): the kernel's push broker refuses it, even when a test maps it to the
+ * fake. A
  * 200 answer is `delivered`, anything else a transient failure. The plugin never sees the device
  * token or the credential: the kernel's push broker places them.
  */
@@ -99,7 +101,27 @@ export default defineExtension({
       },
     },
   ],
-  permissions: { pushDelivery: [DELIVER] },
+  permissions: {
+    pushDelivery: [DELIVER],
+    // the isolated push broker sends only to hosts the revision declares here as well; the
+    // undeclared origin's host is declared too, so only its missing endpoint gets it refused
+    network: [
+      {
+        value: "push.isolation.test",
+        purpose: {
+          en: "Send fixture notifications to the test push service.",
+          zh: "向测试推送服务发送测试通知。",
+        },
+      },
+      {
+        value: "undeclared.isolation.test",
+        purpose: {
+          en: "Reach the host of the origin no push endpoint declares (refused by the broker).",
+          zh: "访问没有推送端点声明的来源所在主机（会被推送代理拒绝）。",
+        },
+      },
+    ],
+  },
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     ctx.provide(PUSH_PROVIDER_EXTENSION_POINT, {
