@@ -382,6 +382,28 @@ describe("machine consent reports", () => {
     await stoppedOn(m.deviceId);
   });
 
+  it("a hello's closed consent under a fresh epoch replaces stored on and owes the stop", async () => {
+    const m = await started(consentOf({ revision: 4 }));
+    // the machine cannot read its consent file: it reconnects reporting everything never under a
+    // fresh epoch, revision 0
+    const closed = consentOf({
+      epoch: "closed-epoch",
+      revision: 0,
+      outsideSandbox: "never",
+      hostServices: "never",
+      services: [],
+    });
+    const again = await connectMachine(m.deviceId, m.credential, closed);
+    await waitFor(
+      async () => (await stored(m.deviceId)).consent_revision === 0,
+      10_000,
+      "closed consent recorded",
+    );
+    expect((await stored(m.deviceId)).consent).toEqual(closed);
+    await stoppedOn(m.deviceId);
+    expect(again.requests).toContain("service.stop");
+  });
+
   it("a new sign-in's first report owes the stops of placed services it does not list", async () => {
     const m = await started();
     // the machine signs in again (a new credential and machine row, no consent stored yet) and

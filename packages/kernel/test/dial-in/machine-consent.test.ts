@@ -76,4 +76,19 @@ describe("replacesConsent", () => {
       replacesConsent(consent({ revision: 3 }), consent({ epoch: "epoch-2", revision: 0 })),
     ).toBe(true);
   });
+
+  it("takes the closed consent of an unreadable file (a fresh epoch) and withdraws everything", () => {
+    const stored = consent({ revision: 5 });
+    const closed = consent({
+      epoch: "closed-epoch",
+      revision: 0,
+      outsideSandbox: "never",
+      hostServices: "never",
+      services: [],
+    });
+    expect(replacesConsent(stored, closed)).toBe(true);
+    expect(withdrawnHostServices(stored, closed)).toBe("all");
+    // the same closed report again changes nothing
+    expect(replacesConsent(closed, { ...closed })).toBe(false);
+  });
 });

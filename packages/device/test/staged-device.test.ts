@@ -552,6 +552,31 @@ describe("staged device parts (W3-M)", () => {
     });
   });
 
+  it("an unreadable consent file reports closed consent under a fresh, stable epoch", async () => {
+    const s = staged();
+    const good = s.device.consentReport();
+    writeFileSync(join(state, "consent.json"), "not json", { mode: 0o600 });
+    const closed = s.device.consentReport();
+    // a new epoch, so the kernel and device-local accept it as a new state, not "not newer"
+    expect(closed).toEqual({
+      epoch: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
+      revision: 0,
+      outsideSandbox: "never",
+      hostServices: "never",
+      services: [],
+    });
+    expect(closed.epoch).not.toBe(good.epoch);
+    // repeated reports while the file stays unreadable keep that epoch (no churn)
+    expect(s.device.consentReport().epoch).toBe(closed.epoch);
+    expect((await s.device.report()).body.consent.epoch).toBe(closed.epoch);
+    // a readable file again reports its own epoch, which differs from the closed one
+    rmSync(join(state, "consent.json"));
+    s.device.consent.initialize("off");
+    const again = s.device.consentReport();
+    expect(again.epoch).not.toBe(closed.epoch);
+    expect(again.hostServices).toBe("off");
+  });
+
   it("an unbound hello reports no capability; a bound one its generation and verified identity", async () => {
     const s = staged();
     const unbound = await s.device.report({ bootId: "boot-1" });
