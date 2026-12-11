@@ -65,8 +65,11 @@ import {
  *   network follows the latest rules the instance received (`create`, `resume` and every work
  *   call), an allowlist matching the requested name (`*.` for subdomains). Before any rules
  *   nothing public is reachable. A refused plain HTTP request is answered by closing the
- *   connection, a refused `CONNECT` with 403. `hostsOverride` dials a public name at a local
+ *   connection (or with a 403 page, `refuseWith: "403"`), a refused `CONNECT` with 403.
+ *   `hostsOverride` dials a public name at a local
  *   address instead of resolving it (after the allowlist check), so tests need no internet. A
+ *   narrowing (rules whose allowlist drops a host) cuts the open proxied connections to that host
+ *   before the call that brought it returns. A
  *   command that ignores the proxy variables is not confined: the documented residual.
  * - **Time limits** are the provider-side timer only (no in-sandbox limit).
  *
@@ -110,18 +113,30 @@ export interface DeviceFakeV2Options {
   /** What `report` describes the device as. */
   description?: string;
   /**
+   * How the proxy refuses a plain HTTP request: `close` (the default) closes the connection,
+   * `403` answers a 403 page, as an egress proxy such as device-docker's does (curl then exits 0).
+   * Both are honest refusals.
+   */
+  refuseWith?: "close" | "403";
+  /**
    * A deliberate contract break, only for the conformance suite's self-test (a case must catch
    * it): `freeze-command-network` holds each command to the public network of its own start
    * instead of the instance's latest rules (a narrowing never reaches running background work);
    * `open-network-on-start` rewrites every existing instance's public network to `"open"` when the
    * provider object is made (a provider that rebuilds its egress with an open default on restart);
    * `reapply-create-network-on-start` copies back the network each instance was created with (a
-   * provider that rebuilds its egress from the creation parameters on restart).
+   * provider that rebuilds its egress from the creation parameters on restart);
+   * `keep-open-tunnels` leaves open connections alone when a narrowing removes their destination
+   * (only new connections are refused).
    *
    * Never expose it in the kernel extension's config schema (Task 3 wraps this factory in
    * `defineExtension`): it exists only for direct calls from the conformance self-test.
    */
-  mutation?: "freeze-command-network" | "open-network-on-start" | "reapply-create-network-on-start";
+  mutation?:
+    | "freeze-command-network"
+    | "open-network-on-start"
+    | "reapply-create-network-on-start"
+    | "keep-open-tunnels";
 }
 
 /** Cloud metadata host names, closed like the metadata addresses. */
@@ -135,6 +150,13 @@ const METADATA_NAMES = new Set([
 
 const ROOT_RE = /(^|[\s'"=:(<>|;&])(\/workspace|\/skills|\/tmp)(?=$|[/\s'"):;<>|&])/g;
 const DEVICE_ROOTS = ["/workspace", "/skills", "/tmp"] as const;
+/**
+ * The open proxied connections to public hosts, by `<root>/<instance>`, shared by every provider
+ * object in this process, so a narrowing applied through any of them cuts them (across processes
+ * it does not: the documented residual for replicas sharing a root).
+ */
+const OPEN_PUBLIC = new Map<string, Set<{ host: string; cut(): void }>>();
+
 const ALWAYS_WRITABLE = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"]);
 
 interface InstanceMeta {
@@ -382,6 +404,25 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   };
   const applyRules = async (id: string, rules: OperationRules) => {
     await writeAtomic(join(instDir(id), "network.json"), JSON.stringify(rules.publicNetwork));
+    // a narrowing cuts the open connections to public hosts it no longer allows, before the call
+    // that brought it returns
+    const network = rules.publicNetwork;
+    if (network === "open" || options.mutation === "keep-open-tunnels") return;
+    for (const c of OPEN_PUBLIC.get(`${root}/${id}`) ?? []) {
+      if (!allowlisted(c.host, network.allowlist)) c.cut();
+    }
+  };
+  /** Tracks one proxied connection to a public host until it closes. */
+  const track = (id: string, host: string, cut: () => void): (() => void) => {
+    const key = `${root}/${id}`;
+    const set = OPEN_PUBLIC.get(key) ?? new Set();
+    OPEN_PUBLIC.set(key, set);
+    const entry = { host, cut };
+    set.add(entry);
+    return () => {
+      set.delete(entry);
+      if (set.size === 0) OPEN_PUBLIC.delete(key);
+    };
   };
   /**
    * The latest public network of an instance, read from its `network.json` at every connection (so
@@ -467,7 +508,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     ledger: NetworkLedger,
     rawHost: string,
     port: number,
-  ): Promise<{ host: string; port: number } | null> => {
+  ): Promise<{ host: string; port: number; publicName?: string } | null> => {
     const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
     if (METADATA_NAMES.has(host)) return null;
     const override = options.hostsOverride?.[host];
@@ -500,7 +541,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       options.mutation === "freeze-command-network" ? ledger.publicNetwork : publicNetworkOf(id);
     if (network === null) return null;
     if (network !== "open" && !allowlisted(host, network.allowlist)) return null;
-    return override ?? { host: address, port };
+    return { ...(override ?? { host: address, port }), publicName: host };
   };
 
   /** Starts the proxy of one command. */
@@ -518,7 +559,10 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         const port = Number(url.port || 80);
         const target = await decide(id, ledger, url.hostname, port);
         if (target === null) {
-          req.socket.destroy();
+          if (options.refuseWith === "403") {
+            res.writeHead(403, { "content-type": "text/plain" });
+            res.end("device-fake: refused by the egress proxy\n");
+          } else req.socket.destroy();
           return;
         }
         const upstream = httpRequest(
@@ -528,6 +572,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
             method: req.method,
             path: `${url.pathname}${url.search}`,
             headers: req.headers,
+            // one upstream connection per request, so a cut closes exactly this one
+            agent: false,
           },
           (up) => {
             res.writeHead(up.statusCode ?? 502, up.headers);
@@ -535,6 +581,14 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           },
         );
         upstream.on("error", () => req.socket.destroy());
+        if (target.publicName !== undefined) {
+          const untrack = track(id, target.publicName, () => {
+            upstream.destroy();
+            req.socket.destroy();
+          });
+          req.socket.once("close", untrack);
+          upstream.once("close", untrack);
+        }
         req.pipe(upstream);
       })();
     });
@@ -558,6 +612,14 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         });
         up.on("error", () => client.destroy());
         client.on("error", () => up.destroy());
+        if (target.publicName !== undefined) {
+          const untrack = track(id, target.publicName, () => {
+            up.destroy();
+            client.destroy();
+          });
+          client.once("close", untrack);
+          up.once("close", untrack);
+        }
       })();
     });
     const close = server.close.bind(server);

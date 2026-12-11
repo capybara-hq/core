@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,9 +30,15 @@ import {
  * probes; each broken variant of it fails exactly the case meant to catch it.
  */
 
-/** An HTTP server answering every request with 200 and `body`. */
-async function listen(host: string, body: string): Promise<{ server: Server; port: number }> {
-  const server = createServer((_req, res) => res.end(body));
+/** An HTTP server answering every request with 200 and `body`, or as `handle` says. */
+async function listen(
+  host: string,
+  body: string,
+  handle?: (req: IncomingMessage, res: ServerResponse) => boolean,
+): Promise<{ server: Server; port: number }> {
+  const server = createServer((req, res) => {
+    if (!handle?.(req, res)) res.end(body);
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, host, () => resolve());
@@ -56,9 +62,29 @@ function privateInterfaceAddress(): string | undefined {
 
 // What device-fake reaches as example.com / example.org: a local server, so the allowlist case
 // needs no internet (the fake checks the requested name, then dials the override)
-const publicUpstream = await listen("127.0.0.1", "public upstream");
+/** The GETs of `/hold` the public upstream holds open, by their `conformance` query. */
+const held = new Map<string, number>();
+/** `/hold`: a body that never ends, a line every 200 ms (the held connection case). */
+function hold(req: IncomingMessage, res: ServerResponse): boolean {
+  const url = new URL(req.url ?? "/", "http://upstream");
+  if (url.pathname !== "/hold") return false;
+  const id = url.searchParams.get("conformance") ?? "";
+  held.set(id, (held.get(id) ?? 0) + 1);
+  res.writeHead(200, { "content-type": "text/plain" });
+  const beat = setInterval(() => res.write("beat\n"), 200);
+  res.write("beat\n");
+  res.once("close", () => {
+    clearInterval(beat);
+    held.set(id, (held.get(id) ?? 1) - 1);
+  });
+  return true;
+}
+// it answers the suite's default public marker, as the real example.com / example.org pages do
+const publicUpstream = await listen("127.0.0.1", "<h1>Example Domain</h1>", hold);
 const privateHost = privateInterfaceAddress();
-const privateEcho = privateHost === undefined ? undefined : await listen(privateHost, "private");
+/** What only the private echo server answers (a request counts as reached iff it comes back). */
+const privateToken = `private-echo-${randomUUID()}`;
+const privateEcho = privateHost === undefined ? undefined : await listen(privateHost, privateToken);
 const root = await mkdtemp(join(tmpdir(), "device-provider-conformance-"));
 const restartRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-restart-"));
 const reapplyRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-reapply-"));
@@ -120,7 +146,7 @@ function withRules(p: DeviceProvider, change: (r: OperationRules) => OperationRu
 
 const privateTarget: DeviceProviderConformanceOptions["privateTarget"] =
   privateEcho !== undefined && privateHost !== undefined
-    ? { host: privateHost, port: privateEcho.port }
+    ? { host: privateHost, port: privateEcho.port, token: privateToken }
     : {
         unavailable:
           "this machine has no private-range IPv4 interface (10/8, 172.16/12, 192.168/16) to bind the echo server on",
@@ -134,6 +160,10 @@ const options: DeviceProviderConformanceOptions = {
   // policy write checks
   writeRoots: "scoped",
   privateTarget,
+  heldConnection: {
+    url: "http://example.com/hold",
+    openConnections: (id) => held.get(id) ?? 0,
+  },
   // device-fake enforces by policy: its bypass probes are skipped here and checked below
   policyFixture: true,
 };
@@ -149,6 +179,7 @@ const NON_BYPASS = [
   "gone",
   "the allowlist holds",
   "a narrower allowlist applies to running background work",
+  "a narrowing call cuts open connections to destinations no longer allowed",
   "public network is closed before any rules",
 ];
 const PRIVATE_CASE = "a private host is refused, then admitted";
@@ -209,6 +240,7 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
       fails: [
         "the allowlist holds",
         "a narrower allowlist applies to running background work",
+        "a narrowing call cuts open connections to destinations no longer allowed",
         "public network is closed before any rules",
       ],
     },
@@ -279,6 +311,17 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
           mutation: "reapply-create-network-on-start",
         }),
       fails: ["public network is closed before any rules"],
+    },
+    {
+      label: "leaves open tunnels alone when narrowing",
+      provider: () => createDeviceFakeV2({ ...fakeOptions, mutation: "keep-open-tunnels" }),
+      fails: ["a narrowing call cuts open connections to destinations no longer allowed"],
+    },
+    {
+      // an honest provider whose egress proxy answers refusals with a 403 page (curl exits 0)
+      label: "refuses plain HTTP with a 403 page",
+      provider: () => createDeviceFakeV2({ ...fakeOptions, refuseWith: "403" }),
+      fails: [],
     },
     {
       label: "declares owner but gets no signing option",

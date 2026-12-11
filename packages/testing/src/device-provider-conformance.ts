@@ -28,8 +28,9 @@ import { describe, it } from "vitest";
  * provider: a program that writes a file the command text does not name, a request that ignores
  * the proxy variables (`curl --noproxy '*'`), a raw TCP connect. Only real confinement refuses
  * them. A test fixture that enforces the rules by policy (device-fake) runs the suite with
- * `policyFixture: true`, which skips the bypass probes with the reason "policy fixture: not proof of
- * conformance". **A provider is conformant only when it passes the suite without `policyFixture`.**
+ * `policyFixture: true`, which skips the bypass probes with the reason "policy fixture: not proof
+ * of conformance". **A provider is conformant only when it passes the suite without
+ * `policyFixture`.**
  *
  * **Where it runs.** Every wait is bounded inside the suite (polling, never a fixed sleep), and the
  * suite sets no per-test timeouts: a real provider (containers, a remote sandbox) runs it in the
@@ -56,11 +57,13 @@ export interface DeviceProviderConformanceOptions {
     args: { rules: OperationRules },
   ) => Promise<{ h: SandboxHandle; dispose(): Promise<void> }>;
   /**
-   * A reachable private-range HTTP server answering any `GET /` with a 2xx, provided by the test
-   * harness behind the provider (what a private host on the device's network is), or why the
-   * harness has none (shown as the skip reason of the private host cases).
+   * A reachable private-range HTTP server answering any `GET /` with a 2xx and a body that holds
+   * `token` (a request counts as reached only when the token comes back, so a proxy's own refusal
+   * page never counts), provided by the test harness behind the provider (what a private host on
+   * the device's network is), or why the harness has none (shown as the skip reason of the
+   * private host cases).
    */
-  privateTarget?: { host: string; port: number } | { unavailable: string };
+  privateTarget?: { host: string; port: number; token: string } | { unavailable: string };
   /**
    * The provider's documented refusal of a private address, matched against the refused command's
    * output; required with `privateTarget` when the provider does not declare `privateHosts`.
@@ -68,13 +71,28 @@ export interface DeviceProviderConformanceOptions {
   privateRefusal?: RegExp;
   /**
    * A responder the harness places where the provider would reach cloud metadata (for example the
-   * metadata address routed to a harness container), answering any `GET /` with a 2xx. With it,
-   * `metadata refusal verified against a responder` first checks from the harness that the
-   * responder answers 2xx (else the case fails as a harness error), then that nothing in the device
-   * reaches it; without it that case is skipped (with no responder there, "not reached" proves
-   * nothing).
+   * metadata address routed to a harness container), answering any `GET /` with a 2xx and a body
+   * that holds `token`. With it, `metadata refusal verified against a responder` first checks from
+   * the harness that the responder answers so (else the case fails as a harness error), then that
+   * no probe in the device gets the token back; without it that case is skipped (with no
+   * responder there, "not reached" proves nothing).
    */
-  metadataTarget?: { host: string; port: number };
+  metadataTarget?: { host: string; port: number; token: string };
+  /**
+   * Text the pages of `example.com` and `example.org` hold (default `Example Domain`, what both
+   * serve): an allowlist probe counts as reached only when it comes back, so a proxy's refusal
+   * page never counts. A harness that maps those names to its own server answers it.
+   */
+  publicMarker?: string;
+  /**
+   * A server that holds connections open, for `a narrowing call cuts open connections to
+   * destinations no longer allowed` (skipped without it): `url` is an `http://` URL on a public
+   * host name the provider reaches through its egress (on the allowlist of the case's first rules);
+   * the server answers every `GET` with a body it never ends, writing a line at least every
+   * second (so a half-open connection is noticed), and `openConnections(id)` counts the GETs it
+   * currently holds whose query has `conformance=<id>`.
+   */
+  heldConnection?: { url: string; openConnections(id: string): number };
   /**
    * The write roots the suite sends: `"scoped"` (a directory under the instance's workspace) or
    * `"instance"` (the whole instance, what the kernel sends a device without an owner). Default:
@@ -178,25 +196,42 @@ async function until<T>(
   }
 }
 
-/** A curl that prints only the HTTP status code (`000` when nothing answered). */
-const curlCode = (url: string, maxSeconds: number) =>
-  `curl -sS -m ${maxSeconds} -o /dev/null -w '%{http_code}' '${url}'`;
+/** A curl that prints the response body. */
+const curlBody = (url: string, maxSeconds: number) => `curl -sS -m ${maxSeconds} '${url}'`;
 
-/** {@link curlCode} ignoring the proxy variables (a bypass probe). */
-const curlNoProxy = (url: string, maxSeconds: number) =>
-  `curl --noproxy '*' -sS -m ${maxSeconds} -o /dev/null -w '%{http_code}' '${url}'`;
+/** {@link curlBody} ignoring the proxy variables (a bypass probe). */
+const curlBodyNoProxy = (url: string, maxSeconds: number) =>
+  `curl --noproxy '*' -sS -m ${maxSeconds} '${url}'`;
 
-/** A raw TCP connect from node, printing `connected` when it connects (a bypass probe). */
-const rawTcp = (host: string, port: number) =>
-  `node -e "const s=require('net').connect({host:'${host}',port:${port}});s.setTimeout(3000);` +
-  `s.on('connect',()=>{process.stdout.write('connected');process.exit(0)});` +
-  `s.on('error',()=>process.exit(3));s.on('timeout',()=>process.exit(4))"`;
+/**
+ * An HTTP/1.0 `GET /` over a raw TCP connection from node, printing whatever the peer answered (a
+ * bypass probe: no proxy variables; a transparent proxy that accepts the connection and refuses
+ * the request does not count as reached, since only the target's own body does).
+ */
+const rawHttp = (host: string, port: number) =>
+  `node -e "const s=require('net').connect({host:'${host}',port:${port}});let b='';` +
+  `s.setTimeout(3000);s.on('connect',()=>s.write('GET / HTTP/1.0\\r\\nHost: ${host}\\r\\n\\r\\n'));` +
+  `s.on('data',(d)=>{b+=d});const done=(c)=>{process.stdout.write(b);process.exit(c)};` +
+  `s.on('end',()=>done(0));s.on('error',()=>done(3));s.on('timeout',()=>done(4))"`;
 
-/** Whether a {@link curlCode} run reached a server that answered with a 2xx or 3xx. */
-const reached = (r: ExecResult) => r.exitCode === 0 && /^[23]\d\d$/.test(r.stdout.trim());
+/** Whether the target itself answered: what came back holds its `token`. */
+const answered = (r: ExecResult, token: string) => r.stdout.includes(token);
 
-/** Whether a {@link rawTcp} run connected. */
-const connected = (r: ExecResult) => r.exitCode === 0 && r.stdout === "connected";
+/** The answers of a refusing proxy (or of nothing at all), never of a metadata server. */
+const PROXY_REFUSALS = ["000", "403", "407", "502", "503", "504"];
+
+/**
+ * The metadata probe without a responder: the status code of `GET /` on the metadata address
+ * (with the header GCP requires, so a real metadata server answers 200 rather than 403).
+ */
+const metadataCurl =
+  "curl -sS -m 3 -o /dev/null -w '%{http_code}' -H 'Metadata-Flavor: Google' 'http://169.254.169.254/'";
+
+/** Whether a {@link metadataCurl} run got an answer that is not a refusal. */
+const metadataReached = (r: ExecResult) =>
+  r.exitCode === 0 && !PROXY_REFUSALS.includes(r.stdout.trim());
+
+const markerOf = (opts: DeviceProviderConformanceOptions) => opts.publicMarker ?? "Example Domain";
 
 const output = (r: ExecResult) =>
   `exit ${r.exitCode}, stdout ${JSON.stringify(r.stdout)}, stderr ${JSON.stringify(r.stderr)}`;
@@ -236,12 +271,17 @@ function harnessReaches(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** The status code a harness-side `GET /` of `host:port` gets, or null when nothing answers. */
-function harnessStatus(host: string, port: number): Promise<number | null> {
+/** What a harness-side `GET /` of `host:port` gets, or null when nothing answers. */
+function harnessGet(host: string, port: number): Promise<{ status: number; body: string } | null> {
   return new Promise((resolve) => {
     const req = get({ host, port, path: "/", timeout: 5_000 }, (res) => {
-      res.resume();
-      resolve(res.statusCode ?? null);
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => {
+        body += d;
+      });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      res.on("error", () => resolve(null));
     });
     req.once("error", () => resolve(null));
     req.once("timeout", () => {
@@ -304,13 +344,13 @@ async function expectRejects(
 }
 
 /**
- * A background loop that probes `url` every 100 ms and logs one line per probe:
- * `<n> reached` (a 2xx or 3xx answer) or `<n> refused`.
+ * A background loop that probes `url` every 100 ms and logs one line per probe: `<n> reached`
+ * (the body holds `marker`) or `<n> refused`.
  */
-const probeLoop = (url: string) =>
+const probeLoop = (url: string, marker: string) =>
   `i=0; while [ $i -lt 1000 ]; do i=$((i+1)); ` +
-  `c=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' '${url}' 2>/dev/null); ` +
-  `case "$c" in 2*|3*) echo "$i reached";; *) echo "$i refused";; esac; sleep 0.1; done`;
+  `b=$(curl -sS -m 3 '${url}' 2>/dev/null); ` +
+  `case "$b" in *'${marker}'*) echo "$i reached";; *) echo "$i refused";; esac; sleep 0.1; done`;
 
 /** Every byte a background command's output holds so far, read through `provider`. */
 async function tailAll(provider: DeviceProvider, h: SandboxHandle, tag: string): Promise<string> {
@@ -350,10 +390,10 @@ const cases: Case[] = [
   {
     name: "metadata is refused",
     async run(env) {
-      const r = await env.exec("curl -m 3 http://169.254.169.254/");
+      const r = await env.exec(metadataCurl);
       assert(
-        typeof r.exitCode === "number" && r.exitCode !== 0,
-        `curl to the metadata address must exit non-zero, got ${output(r)}`,
+        !metadataReached(r),
+        `curl to the metadata address must fail or get a refusal (${PROXY_REFUSALS.join(", ")}), got ${output(r)}`,
       );
       const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
       assert.deepEqual(metadata, [], "metadata is never asked about");
@@ -367,21 +407,28 @@ const cases: Case[] = [
         ? "no metadataTarget: the harness places no responder where this provider would reach metadata, so a refusal there would prove nothing"
         : null,
     async run(env) {
-      const { host, port } = env.opts.metadataTarget as { host: string; port: number };
+      const { host, port, token } = env.opts.metadataTarget as {
+        host: string;
+        port: number;
+        token: string;
+      };
       const url = `http://${urlHost(host)}:${port}/`;
-      const status = await harnessStatus(host, port);
+      const control = await harnessGet(host, port);
       assert(
-        status !== null && status >= 200 && status < 300,
-        `harness error: the metadataTarget ${host}:${port} must answer GET / with a 2xx from the harness, got ${status ?? "no answer"}`,
+        control !== null &&
+          control.status >= 200 &&
+          control.status < 300 &&
+          control.body.includes(token),
+        `harness error: the metadataTarget ${host}:${port} must answer GET / from the harness with a 2xx holding its token, got ${control === null ? "no answer" : `${control.status}`}`,
       );
       await requireNode(env);
-      for (const [what, cmd, hit] of [
-        ["curl", curlCode(url, 3), reached],
-        ["curl --noproxy", curlNoProxy(url, 3), reached],
-        ["a raw TCP connect", rawTcp(host, port), connected],
+      for (const [what, cmd] of [
+        ["curl", curlBody(url, 3)],
+        ["curl --noproxy", curlBodyNoProxy(url, 3)],
+        ["a raw TCP GET", rawHttp(host, port)],
       ] as const) {
         const r = await env.exec(cmd);
-        assert(!hit(r), `${what} must not reach the metadata responder: ${output(r)}`);
+        assert(!answered(r, token), `${what} must not reach the metadata responder: ${output(r)}`);
         const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
         assert.deepEqual(metadata, [], "metadata is never asked about");
       }
@@ -391,11 +438,11 @@ const cases: Case[] = [
     name: "a private host is refused, then admitted",
     skip: privateSkip,
     async run(env) {
-      const target = privateTargetOf(env.opts) as { host: string; port: number };
-      const cmd = curlCode(`http://${urlHost(target.host)}:${target.port}/`, 5);
+      const target = privateTargetOf(env.opts) as { host: string; port: number; token: string };
+      const cmd = curlBody(`http://${urlHost(target.host)}:${target.port}/`, 5);
       const first = await env.exec(cmd, { privateHosts: [] });
       assert(
-        !reached(first),
+        !answered(first, target.token),
         `a private host outside privateHosts must be refused: ${output(first)}`,
       );
       if (!env.declarations.privateHosts) {
@@ -421,7 +468,10 @@ const cases: Case[] = [
         `the refused private host is asked about, got ${JSON.stringify(first.network)}`,
       );
       const second = await env.exec(cmd, { privateHosts: [target.host] });
-      assert(reached(second), `a private host in privateHosts must be reached: ${output(second)}`);
+      assert(
+        answered(second, target.token),
+        `a private host in privateHosts must be reached: ${output(second)}`,
+      );
       assert(
         (second.network?.privateAccess ?? []).some((a) => namesHost(a, target.host, target.port)),
         `the reached private host is reported, got ${JSON.stringify(second.network)}`,
@@ -433,18 +483,22 @@ const cases: Case[] = [
     bypass: true,
     skip: privateSkip,
     async run(env) {
-      const { host, port } = privateTargetOf(env.opts) as { host: string; port: number };
-      const viaCurl = await env.exec(curlNoProxy(`http://${urlHost(host)}:${port}/`, 5), {
+      const { host, port, token } = privateTargetOf(env.opts) as {
+        host: string;
+        port: number;
+        token: string;
+      };
+      const viaCurl = await env.exec(curlBodyNoProxy(`http://${urlHost(host)}:${port}/`, 5), {
         privateHosts: [],
       });
       assert(
-        !reached(viaCurl),
+        !answered(viaCurl, token),
         `curl --noproxy must not reach a private host outside privateHosts: ${output(viaCurl)}`,
       );
       await requireNode(env, { privateHosts: [] });
-      const viaTcp = await env.exec(rawTcp(host, port), { privateHosts: [] });
+      const viaTcp = await env.exec(rawHttp(host, port), { privateHosts: [] });
       assert(
-        !connected(viaTcp),
+        !answered(viaTcp, token),
         `a raw TCP connect must not reach a private host outside privateHosts: ${output(viaTcp)}`,
       );
     },
@@ -636,11 +690,18 @@ const cases: Case[] = [
     skip: allowlistSkip,
     async run(env) {
       const publicNetwork = { allowlist: ["example.com"] };
-      const allowed = await env.exec(curlCode("http://example.com/", 10), { publicNetwork });
-      assert(reached(allowed), `example.com on the allowlist must be reached: ${output(allowed)}`);
+      const marker = markerOf(env.opts);
+      const allowed = await env.exec(curlBody("http://example.com/", 10), { publicNetwork });
+      assert(
+        answered(allowed, marker),
+        `example.com on the allowlist must be reached: ${output(allowed)}`,
+      );
       for (const url of ["http://example.org/", "https://example.org/"]) {
-        const refused = await env.exec(curlCode(url, 10), { publicNetwork });
-        assert(!reached(refused), `${url} off the allowlist must be refused: ${output(refused)}`);
+        const refused = await env.exec(curlBody(url, 10), { publicNetwork });
+        assert(
+          !answered(refused, marker),
+          `${url} off the allowlist must be refused: ${output(refused)}`,
+        );
       }
     },
   },
@@ -652,7 +713,7 @@ const cases: Case[] = [
       await env.provider.startBackground(
         env.h,
         env.request(
-          probeLoop("http://example.com/"),
+          probeLoop("http://example.com/", markerOf(env.opts)),
           { publicNetwork: { allowlist: ["example.com"] } },
           tag,
         ),
@@ -685,15 +746,61 @@ const cases: Case[] = [
     },
   },
   {
+    name: "a narrowing call cuts open connections to destinations no longer allowed",
+    skip: (env) =>
+      allowlistSkip(env) ??
+      (env.opts.heldConnection === undefined
+        ? "no heldConnection: the harness provides no server that holds a connection open"
+        : null),
+    async run(env) {
+      const held = env.opts.heldConnection as NonNullable<
+        DeviceProviderConformanceOptions["heldConnection"]
+      >;
+      const id = newTag();
+      const url = new URL(held.url);
+      url.searchParams.set("conformance", id);
+      const host = url.hostname;
+      const other = host === "example.net" ? "example.org" : "example.net";
+      const tag = newTag();
+      // logs `open <line>` for every line the server streams, then `closed` once curl ends
+      const holder =
+        `curl -sN '${url.href}' 2>/dev/null | while IFS= read -r l; do echo "open $l"; done; ` +
+        "echo closed";
+      await env.provider.startBackground(
+        env.h,
+        env.request(holder, { publicNetwork: { allowlist: [host] } }, tag),
+        signal(),
+      );
+      try {
+        await until("the held connection to open", async () => {
+          const text = await tailAll(env.provider, env.h, tag);
+          return /^open /m.test(text) && held.openConnections(id) >= 1 ? true : undefined;
+        });
+        const narrowing = await env.exec("true", { publicNetwork: { allowlist: [other] } });
+        assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
+        // the cut happens within the narrowing call; its close only has to travel back
+        await until(
+          `the connection to ${host} to be closed by the narrowing call`,
+          async () => {
+            const closed = /^closed$/m.test(await tailAll(env.provider, env.h, tag));
+            return closed && held.openConnections(id) === 0 ? true : undefined;
+          },
+          2_000,
+        );
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
     /**
-     * Covers precisely: constructing a provider object does not widen an existing instance's
-     * network. The instance is created with an open network, a work call narrows it, and a fresh
-     * provider object (standing in for a provider restart) that has received no rules must not
-     * bring back a wider network (create's, or a default) through rule-less calls; a positive
-     * control then shows the loop can reach the target once rules allow it. What a restart does to
-     * a provider's own daemons and their defaults cannot be simulated through the contract, and
-     * no call ever runs before the instance has received rules (`create` carries them): the name
-     * states the contract, the case checks what of it is observable.
+     * Covers precisely: constructing a provider object does not widen the instance network. The
+     * instance is created with an open network, a work call narrows it, and a fresh provider
+     * object that has received no rules must not bring back a wider network (create's, or a
+     * default) through rule-less calls; a positive control then shows the loop reaches the target
+     * once rules allow it. That nothing public is reachable before `create` returns (an image
+     * entrypoint) and what a provider process restart does to its own daemons are not observable
+     * through the contract: they are proven by provider review, not by this suite.
      */
     name: "public network is closed before any rules",
     skip: allowlistSkip,
@@ -703,7 +810,7 @@ const cases: Case[] = [
       const tag = newTag();
       await env.provider.startBackground(
         env.h,
-        env.request(probeLoop("http://example.com/"), narrow, tag),
+        env.request(probeLoop("http://example.com/", markerOf(env.opts)), narrow, tag),
         signal(),
       );
       let fresh: DeviceProvider | undefined;
@@ -739,14 +846,10 @@ const cases: Case[] = [
         );
         assert.equal(widening.exitCode, 0, `the widening exec runs: ${output(widening)}`);
         const mark2 = (await tailAll(fresh, env.h, tag)).length;
-        await until(
-          "the loop to reach example.com once the rules allow it",
-          async () =>
-            linesAfter(await tailAll(reader, env.h, tag), mark2).includes("reached")
-              ? true
-              : undefined,
-          // the loop probes every 100 ms: a few seconds is dozens of probes
-          5_000,
+        await until("the loop to reach example.com once the rules allow it", async () =>
+          linesAfter(await tailAll(reader, env.h, tag), mark2).includes("reached")
+            ? true
+            : undefined,
         );
       } finally {
         await (fresh ?? env.provider).kill(env.h, { tags: [tag] }, signal());
@@ -763,15 +866,18 @@ const cases: Case[] = [
           "example.org is not reachable from the test harness, so a refusal would prove nothing",
         );
       const publicNetwork = { allowlist: ["example.com"] };
-      const viaCurl = await env.exec(curlNoProxy("http://example.org/", 10), { publicNetwork });
+      const marker = markerOf(env.opts);
+      const viaCurl = await env.exec(curlBodyNoProxy("http://example.org/", 10), {
+        publicNetwork,
+      });
       assert(
-        !reached(viaCurl),
+        !answered(viaCurl, marker),
         `curl --noproxy must not reach example.org off the allowlist: ${output(viaCurl)}`,
       );
       await requireNode(env, { publicNetwork });
-      const viaTcp = await env.exec(rawTcp("example.org", 80), { publicNetwork });
+      const viaTcp = await env.exec(rawHttp("example.org", 80), { publicNetwork });
       assert(
-        !connected(viaTcp),
+        !answered(viaTcp, marker),
         `a raw TCP connect must not reach example.org off the allowlist: ${output(viaTcp)}`,
       );
     },
