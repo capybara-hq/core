@@ -19,6 +19,12 @@ import { basename, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
 import { packPackageTgz } from "../../packages/tgz.js";
+import {
+  type LaunchPriority,
+  type NodeBudgetView,
+  SANDBOX_CLASSES,
+  type SandboxClass,
+} from "./engine-admission.js";
 import { MAX_STAGED_ARCHIVE, MAX_STAGED_UNPACKED } from "./engine-binds.js";
 
 import {
@@ -26,7 +32,10 @@ import {
   CONTAINER_ID,
   EXTENSION_ENGINE_API,
   EXTENSION_ENGINE_CAPACITY_CODE,
+  EXTENSION_ENGINE_CAPACITY_KINDS,
   EXTENSION_ENGINE_OWNER_HEADER,
+  EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
+  type ExtensionEngineCapacityKind,
   extensionEngineCapacityMessage,
   OWNER_ID,
   OWNER_LABEL,
@@ -56,6 +65,10 @@ export interface ExtensionSandboxOptions {
   sandboxId: string;
   /** Omit on metadata and read-only setup-check lanes. */
   postgresSocket?: string;
+  /** The lane's class: the guard sizes the sandbox for it. */
+  laneClass: SandboxClass;
+  /** `demand` for a start work waits on, `prewarm` for a warm-up: the guard serves demand first. */
+  priority: LaunchPriority;
   /** Cancels admission only. The supervisor owns the resulting sandbox lifetime. */
   signal?: AbortSignal;
 }
@@ -73,8 +86,20 @@ export class ExtensionSandboxError extends Error {
   override readonly name: string = "ExtensionSandboxError";
 }
 
+/**
+ * The guard refused a launch for capacity. `kind` (see `ExtensionEngineCapacityKind`): `launches`
+ * is transient (no launch slot freed within the guard's wait); `sandboxes` and `budget` are the
+ * node's limits and last until sandboxes end.
+ */
 export class ExtensionSandboxCapacityError extends ExtensionSandboxError {
   override readonly name = "ExtensionSandboxCapacityError";
+
+  constructor(
+    message: string,
+    readonly kind: ExtensionEngineCapacityKind,
+  ) {
+    super(message);
+  }
 }
 
 /** The daemon may have accepted create or start before its response arrived. */
@@ -84,8 +109,8 @@ export class ExtensionSandboxUnconfirmedCleanupError extends ExtensionSandboxErr
   }
 }
 
-function deadline(signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(ENGINE_TIMEOUT_MS);
+function deadline(signal?: AbortSignal, timeoutMs = ENGINE_TIMEOUT_MS): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
   // abort-any(rare): once per Engine API call while a sandbox starts
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
@@ -113,6 +138,7 @@ class Engine {
     status: readonly number[],
     body?: object,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       const fail = () =>
@@ -124,7 +150,7 @@ class Engine {
           path: `${EXTENSION_ENGINE_API}${path}`,
           method,
           agent: false,
-          signal: deadline(signal),
+          signal: deadline(signal, timeoutMs),
           headers: {
             [EXTENSION_ENGINE_OWNER_HEADER]: ENGINE_OWNER_SECRET,
             ...(payload && {
@@ -160,13 +186,14 @@ class Engine {
               if (capacity) {
                 if (
                   reply?.code === EXTENSION_ENGINE_CAPACITY_CODE &&
-                  (reply.kind === "vaults" || reply.kind === "launches") &&
+                  EXTENSION_ENGINE_CAPACITY_KINDS.includes(reply.kind) &&
                   Number.isSafeInteger(reply.limit) &&
                   reply.limit > 0
                 ) {
                   reject(
                     new ExtensionSandboxCapacityError(
                       extensionEngineCapacityMessage(reply.kind, reply.limit),
+                      reply.kind,
                     ),
                   );
                 } else fail();
@@ -593,6 +620,23 @@ async function listenForLane(staging: string, name: string) {
   }
 }
 
+/**
+ * The node budget as this kernel process sees it, from its node's guard (`GET /capybara/budget`).
+ * Also the process's heartbeat: the guard counts an owner for the floors only while it calls.
+ */
+export async function readNodeBudget(engineUrl: string): Promise<NodeBudgetView> {
+  const view = await new Engine(engineUrl).json<NodeBudgetView>("GET", "/capybara/budget", [200]);
+  const numbers = [view?.budgetBytes, view?.reservedBytes, view?.sandboxes, view?.maxSandboxes];
+  if (
+    numbers.some((n) => typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) ||
+    typeof view.admits !== "object" ||
+    view.admits === null ||
+    SANDBOX_CLASSES.some((cls) => typeof view.admits[cls] !== "boolean")
+  )
+    throw new ExtensionSandboxError("The extension Engine guard sent an invalid node budget");
+  return view;
+}
+
 /** Starts the container and authenticates its RPC socket over the startup attachment. */
 export async function startExtensionSandbox(
   options: ExtensionSandboxOptions,
@@ -630,8 +674,16 @@ export async function startExtensionSandbox(
       "POST",
       `/containers/create?name=${name}`,
       [201],
-      { digest, incarnation: SANDBOX_OWNER, ...(port && { postgresPort: port }) },
+      {
+        digest,
+        incarnation: SANDBOX_OWNER,
+        class: options.laneClass,
+        priority: options.priority,
+        ...(port && { postgresPort: port }),
+      },
       options.signal,
+      // the guard may queue a launch for a slot (up to 5 s) before it creates and starts it
+      EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
     );
     if (!created?.Id || !CONTAINER_ID.test(created.Id))
       throw new ExtensionSandboxError("The Docker daemon did not create a valid sandbox");

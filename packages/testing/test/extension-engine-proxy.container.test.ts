@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GenericContainer, TestContainers, Wait } from "testcontainers";
 import { expect, it } from "vitest";
+import { guardCapacity } from "../../kernel/src/extensions/isolated/engine-admission.js";
 import { MAX_STAGED_ARCHIVE } from "../../kernel/src/extensions/isolated/engine-binds.js";
 import {
   ATTACH_QUERY,
@@ -34,6 +35,16 @@ const inventoryPath = `/v1.44/containers/json?${new URLSearchParams({
   all: "true",
   filters: JSON.stringify({ label: ["com.capybara.extension-sandbox=1"] }),
 })}`;
+
+/** A guard capacity on an 8 GiB, 2 CPU node with explicit sandbox and launch limits. */
+const capacity = (sandboxes: number, launches = 2) =>
+  guardCapacity(
+    {
+      EXTENSION_ENGINE_MAX_SANDBOXES: String(sandboxes),
+      EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES: String(launches),
+    },
+    { memTotal: 8 * 1024 ** 3, ncpu: 2 },
+  );
 
 async function stageRpc(stage: string, secret: string, name: string) {
   const owner = createHash("sha256").update(secret).digest("hex");
@@ -161,7 +172,12 @@ it("launches only sealed extension binds and refuses unrelated requests through 
   });
   daemon.listen(socket);
   await once(daemon, "listening");
-  const guard = await createEngineProxy({ socket, image, stateDirectory: root }, 2);
+  const guard = await createEngineProxy({
+    socket,
+    image,
+    stateDirectory: root,
+    capacity: capacity(8, 2),
+  });
   guard.listen(0);
   await once(guard, "listening");
   const address = guard.address();
@@ -215,7 +231,13 @@ it("launches only sealed extension binds and refuses unrelated requests through 
         `POST ${path} HTTP/1.1\r\nHost: proxy\r\n${EXTENSION_ENGINE_OWNER_HEADER}: ${secret}\r\nConnection: Upgrade\r\nUpgrade: ${protocol}\r\nContent-Length: 0\r\n\r\n`,
       );
     const create = `/containers/create?name=${name}`;
-    const body = { digest, incarnation: nonce, postgresPort: "5432" };
+    const body = {
+      digest,
+      incarnation: nonce,
+      class: "stream",
+      priority: "demand",
+      postgresPort: "5432",
+    };
     expect(await (await send("/info")).json()).toEqual({ OSType: "linux" });
     expect((await send("/images/create", "POST")).status).toBe(403);
     expect((await send("/containers/json?all=true")).status).toBe(403);
@@ -239,6 +261,10 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       { packageRoot: "../outside" },
       { packageRoot: "/outside" },
       { lane: ".pg-other" },
+      { class: "huge" },
+      { class: undefined },
+      { priority: "urgent" },
+      { priority: undefined },
     ]) {
       expect(
         (await send(create, "POST", caller, JSON.stringify({ ...body, ...extra }))).status,
@@ -317,10 +343,13 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     await rm(rpcAlias);
     expect((await send(create, "POST", caller, JSON.stringify(body))).status).toBe(201);
     expect(operations).toEqual(["create", "start"]);
+    // sized by the guard for the named class
     expect(committed?.HostConfig).toMatchObject({
-      Memory: 192 * 1024 * 1024,
-      MemorySwap: 192 * 1024 * 1024 + 1,
+      Memory: 384 * 1024 * 1024,
+      MemorySwap: 384 * 1024 * 1024 + 1,
+      NanoCpus: 1_000_000_000,
     });
+    expect(committed?.Labels).toMatchObject({ "com.capybara.extension-sandbox.class": "stream" });
     const [pkg, lane, rpcBind] = committed?.HostConfig.Mounts ?? [];
     expect(pkg?.Source.startsWith(`${binds}/`)).toBe(true);
     expect(lane?.Source.startsWith(`${binds}/`)).toBe(true);
@@ -402,7 +431,7 @@ it("launches only sealed extension binds and refuses unrelated requests through 
         `/containers/create?name=${pending}`,
         "POST",
         caller,
-        JSON.stringify({ digest, incarnation: nonce }),
+        JSON.stringify({ digest, incarnation: nonce, class: "standard", priority: "demand" }),
       );
     const occupied = names.slice(0, 2).map(sendLaunch);
     try {
@@ -412,12 +441,25 @@ it("launches only sealed extension binds and refuses unrelated requests through 
           throw new Error(`A launch returned ${response.status} before both slots were occupied`);
         }),
       ]);
-      expect((await sendLaunch(names[2] ?? "")).status).toBe(503);
+      // A third launch waits for a slot (the node budget route, through HAProxy, shows it)
+      // instead of being refused.
+      const queued = sendLaunch(names[2] ?? "");
+      let waiting = 0;
+      for (let i = 0; i < 200 && waiting === 0; i++) {
+        const budget = await send("/capybara/budget");
+        expect(budget.status).toBe(200);
+        waiting = ((await budget.json()) as { launches: { waiting: number } }).launches.waiting;
+      }
+      expect(waiting).toBe(1);
+      releaseLaunches();
+      // the slot freed, so it ran (and this fake Engine refuses the create)
+      expect((await queued).status).toBe(502);
     } finally {
       releaseLaunches();
       await Promise.all(occupied);
     }
-    expect((await sendLaunch(names[2] ?? "")).status).toBe(503);
+    // its vault is kept after an attempted create, so the name stays held
+    expect((await sendLaunch(names[2] ?? "")).status).toBe(409);
     expect(await (await send("/info")).json()).toEqual({ OSType: "linux" });
   } finally {
     releaseLaunches();
@@ -487,7 +529,12 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
   });
   daemon.listen(socket);
   await once(daemon, "listening");
-  const options = { socket, image: `sha256:${"a".repeat(64)}`, stateDirectory: root };
+  const options = {
+    socket,
+    image: `sha256:${"a".repeat(64)}`,
+    stateDirectory: root,
+    capacity: capacity(3),
+  };
   let guard: Awaited<ReturnType<typeof createEngineProxy>> | undefined;
   try {
     await expect(createEngineProxy(options)).rejects.toThrow(/inventory/);
@@ -496,7 +543,7 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
     expect((await lstat(abandoned)).isDirectory()).toBe(true);
     expect((await lstat(oldArchive)).isFile()).toBe(true);
     validInventory = true;
-    guard = await createEngineProxy(options, 3);
+    guard = await createEngineProxy(options);
     expect((await lstat(retained)).isDirectory()).toBe(true);
     expect((await lstat(liveArchive)).isFile()).toBe(true);
     expect((await lstat(otherVault)).isDirectory()).toBe(true);
@@ -516,7 +563,12 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
           [EXTENSION_ENGINE_OWNER_HEADER]: "b".repeat(64),
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ digest: "a".repeat(64), incarnation: first.slice(-36) }),
+        body: JSON.stringify({
+          digest: "a".repeat(64),
+          incarnation: first.slice(-36),
+          class: "standard",
+          priority: "demand",
+        }),
       },
     );
     expect(response.status).toBe(503);
@@ -588,7 +640,12 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
   });
   daemon.listen(socket);
   await once(daemon, "listening");
-  const guard = await createEngineProxy({ socket, image, stateDirectory: root }, 1);
+  const guard = await createEngineProxy({
+    socket,
+    image,
+    stateDirectory: root,
+    capacity: capacity(1),
+  });
   guard.listen(0, "127.0.0.1");
   await once(guard, "listening");
   const address = guard.address();
@@ -600,7 +657,7 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
     fetch(`${base}/containers/create?name=${name}`, {
       method: "POST",
       headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret, "Content-Type": "application/json" },
-      body: JSON.stringify({ digest, incarnation: nonce }),
+      body: JSON.stringify({ digest, incarnation: nonce, class: "standard", priority: "demand" }),
     });
   const rpcListeners: ReturnType<typeof createSocket>[] = [];
   const remove = (name: string) =>
@@ -695,7 +752,12 @@ it.each(["owner", "vault", "stage"])(
     await once(daemon, "listening");
     try {
       await expect(
-        createEngineProxy({ socket, image: `sha256:${owner}`, stateDirectory: root }),
+        createEngineProxy({
+          socket,
+          image: `sha256:${owner}`,
+          stateDirectory: root,
+          capacity: capacity(2),
+        }),
       ).rejects.toThrow(/Unsafe/);
       expect((await lstat(disposable)).isDirectory()).toBe(true);
       expect((await lstat(outside)).isDirectory()).toBe(true);
@@ -705,3 +767,210 @@ it.each(["owner", "vault", "stage"])(
     }
   },
 );
+
+/** A fake Engine for the node capacity tests: an inventory, and creates held until `open()`. */
+async function capacityEngine(root: string, image: string, inventory: object[] = []) {
+  const socket = join(root, "engine.sock");
+  const arrivals: string[] = [];
+  const created = new Map<string, { HostConfig: { Memory: number; NanoCpus: number } }>();
+  let open!: () => void;
+  let opened = false;
+  const gate = new Promise<void>((resolve) => {
+    open = () => {
+      opened = true;
+      resolve();
+    };
+  });
+  let ids = 0;
+  const daemon = createServer(async (req, res) => {
+    const route = req.url ?? "";
+    if (route === inventoryPath) {
+      res.end(JSON.stringify(inventory));
+    } else if (route.startsWith("/v1.44/containers/create?name=")) {
+      const name = route.slice("/v1.44/containers/create?name=".length);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      created.set(name, JSON.parse(Buffer.concat(chunks).toString()));
+      arrivals.push(name);
+      await gate;
+      res.writeHead(201).end(JSON.stringify({ Id: (++ids).toString(16).padStart(64, "0") }));
+    } else if (/^\/v1\.44\/containers\/[a-f0-9]{64}\/start$/.test(route)) {
+      res.writeHead(204).end();
+    } else res.writeHead(404).end();
+  });
+  daemon.listen(socket);
+  await once(daemon, "listening");
+  return { socket, daemon, arrivals, created, open, opened: () => opened, image };
+}
+
+/** Stages one launch's archive and RPC socket, and sends its create through the guard. */
+async function guardLauncher(root: string, port: number) {
+  const staging = join(root, "stage");
+  const archive = await packPackageTgz(new Map([["index.js", Buffer.from("fixture")]]));
+  const digest = createHash("sha256").update(archive).digest("hex");
+  const listeners: ReturnType<typeof createSocket>[] = [];
+  let next = 0;
+  const launch = async (
+    secret: string,
+    cls: "standard" | "stream" | "control",
+    priority: "demand" | "prewarm",
+  ) => {
+    const name = `capybara-extension-22222222-2222-4222-8222-${(++next).toString().padStart(12, "0")}`;
+    await writeFile(join(staging, `${name}.tgz`), archive);
+    listeners.push((await stageRpc(staging, secret, name)).listener);
+    const response = fetch(`http://127.0.0.1:${port}/v1.44/containers/create?name=${name}`, {
+      method: "POST",
+      headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret, "Content-Type": "application/json" },
+      body: JSON.stringify({ digest, incarnation: name.slice(-36), class: cls, priority }),
+    });
+    return { name, response };
+  };
+  const budget = async (secret: string) =>
+    (await (
+      await fetch(`http://127.0.0.1:${port}/v1.44/capybara/budget`, {
+        headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret },
+      })
+    ).json()) as {
+      reservedBytes: number;
+      sandboxes: number;
+      admits: Record<string, boolean>;
+      launches: { active: number; waiting: number };
+    };
+  return { launch, budget, listeners };
+}
+
+const MIB = 1024 * 1024;
+
+it("sizes sandboxes by class, refuses at the node budget, and rebuilds the budget after a restart (3.1b)", async () => {
+  const root = await realpath(await mkdtemp("/tmp/cap-budget-"));
+  await Promise.all([mkdir(join(root, "stage")), mkdir(join(root, "binds"))]);
+  const image = `sha256:${"a".repeat(64)}`;
+  const owner = "b".repeat(64);
+  const ownerHash = createHash("sha256").update(owner).digest("hex");
+  // a stream sandbox from before the restart, with its vault
+  const survivor = "capybara-extension-33333333-3333-4333-8333-333333333333";
+  await mkdir(join(root, "binds", ownerHash, survivor), { recursive: true });
+  const engine = await capacityEngine(root, image, [
+    {
+      Id: "f".repeat(64),
+      Names: [`/${survivor}`],
+      ImageID: image,
+      State: "running",
+      Labels: {
+        "com.capybara.extension-sandbox": "1",
+        "com.capybara.extension-sandbox.class": "stream",
+      },
+    },
+  ]);
+  engine.open();
+  const guard = await createEngineProxy({
+    socket: engine.socket,
+    image,
+    stateDirectory: root,
+    // 1 GiB budget: 5 sandboxes by count, standard 192 MiB, stream 384 MiB
+    capacity: guardCapacity(
+      { EXTENSION_ENGINE_SANDBOX_BUDGET: "1GiB" },
+      { memTotal: 8 * 1024 ** 3, ncpu: 2 },
+    ),
+  });
+  guard.listen(0, "127.0.0.1");
+  await once(guard, "listening");
+  const address = guard.address();
+  if (!address || typeof address === "string") throw new Error("Missing guard listener");
+  const g = await guardLauncher(root, address.port);
+  try {
+    expect(await g.budget(owner)).toMatchObject({ reservedBytes: 384 * MIB, sandboxes: 1 });
+    const stream = await g.launch(owner, "stream", "demand");
+    expect((await stream.response).status).toBe(201);
+    expect(engine.created.get(stream.name)?.HostConfig).toMatchObject({
+      Memory: 384 * MIB,
+      NanoCpus: 1_000_000_000,
+    });
+    // 768 MiB reserved: another stream sandbox passes the 1 GiB budget
+    const refused = await (await g.launch(owner, "stream", "demand")).response;
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({
+      code: "extension_sandbox_capacity",
+      kind: "budget",
+      limit: 1024 * MIB,
+      message: "Extension sandbox memory budget reached (1024 MiB)",
+    });
+    const standard = await g.launch(owner, "standard", "demand");
+    expect((await standard.response).status).toBe(201);
+    expect(engine.created.get(standard.name)?.HostConfig).toMatchObject({
+      Memory: 192 * MIB,
+      NanoCpus: 500_000_000,
+    });
+    expect(await g.budget(owner)).toMatchObject({
+      reservedBytes: (384 + 384 + 192) * MIB,
+      sandboxes: 3,
+      admits: { standard: false, stream: false, control: false },
+    });
+  } finally {
+    guard.closeAllConnections();
+    await Promise.all(
+      [engine.daemon, guard, ...g.listeners].map(
+        (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+      ),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("queues two replicas' simultaneous cold starts instead of refusing them, demand before a prewarm burst (3.1b, 2.7c(b))", async () => {
+  const root = await realpath(await mkdtemp("/tmp/cap-launches-"));
+  await Promise.all([mkdir(join(root, "stage")), mkdir(join(root, "binds"))]);
+  const image = `sha256:${"a".repeat(64)}`;
+  const replicaA = "b".repeat(64);
+  const replicaB = "c".repeat(64);
+  const engine = await capacityEngine(root, image);
+  const guard = await createEngineProxy({
+    socket: engine.socket,
+    image,
+    stateDirectory: root,
+    capacity: capacity(8, 2),
+  });
+  guard.listen(0, "127.0.0.1");
+  await once(guard, "listening");
+  const address = guard.address();
+  if (!address || typeof address === "string") throw new Error("Missing guard listener");
+  const g = await guardLauncher(root, address.port);
+  const arrived = async (n: number) => {
+    for (let i = 0; i < 500 && engine.arrivals.length < n; i++) await g.budget(replicaA);
+    expect(engine.arrivals.length).toBeGreaterThanOrEqual(n);
+  };
+  try {
+    // replica A prewarms: one launch runs, the second waits (a slot is kept for demand)
+    const p1 = await g.launch(replicaA, "standard", "prewarm");
+    await arrived(1);
+    const p2 = await g.launch(replicaA, "standard", "prewarm");
+    // replica B's cold start takes the kept slot while A's prewarm runs
+    const c1 = await g.launch(replicaB, "standard", "demand");
+    await arrived(2);
+    expect(engine.arrivals).toEqual([p1.name, c1.name]);
+    // both replicas now cold-start more lanes than there are slots: they wait, never refused
+    const d1 = await g.launch(replicaA, "standard", "demand");
+    const d2 = await g.launch(replicaB, "standard", "demand");
+    let waiting = 0;
+    for (let i = 0; i < 500 && waiting < 3; i++)
+      waiting = (await g.budget(replicaA)).launches.waiting;
+    expect(waiting).toBe(3);
+    engine.open();
+    const statuses = await Promise.all(
+      [p1, p2, c1, d1, d2].map(async (l) => (await l.response).status),
+    );
+    expect(statuses).toEqual([201, 201, 201, 201, 201]);
+    // the waiting demand ran before the waiting prewarm
+    expect(engine.arrivals.at(-1)).toBe(p2.name);
+    expect((await g.budget(replicaA)).launches).toMatchObject({ active: 0, waiting: 0 });
+  } finally {
+    if (!engine.opened()) engine.open();
+    guard.closeAllConnections();
+    await Promise.all(
+      [engine.daemon, guard, ...g.listeners].map(
+        (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+      ),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+});

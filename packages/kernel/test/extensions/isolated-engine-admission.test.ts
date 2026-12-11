@@ -1,0 +1,312 @@
+import { describe, expect, it } from "vitest";
+import {
+  type GuardCapacity,
+  guardCapacity,
+  LaunchScheduler,
+  OWNER_LIVE_MS,
+  SandboxAdmission,
+  type SchedulerTimers,
+} from "../../src/extensions/isolated/engine-admission.js";
+
+const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
+
+describe("guard capacity from the node (plan task 3.1b)", () => {
+  it("computes every default from the Engine's memory and CPUs", () => {
+    const prod = guardCapacity({}, { memTotal: Math.round(15.1 * GIB), ncpu: 4 });
+    expect(prod.budgetBytes).toBe(Math.floor(Math.round(15.1 * GIB) / 2));
+    expect(prod.maxSandboxes).toBe(40);
+    expect(prod.maxLaunches).toBe(8);
+    expect(guardCapacity({}, { memTotal: 8 * GIB, ncpu: 2 })).toMatchObject({
+      budgetBytes: 4 * GIB,
+      maxSandboxes: 21,
+      maxLaunches: 4,
+    });
+    expect(guardCapacity({}, { memTotal: 64 * GIB, ncpu: 16 })).toMatchObject({
+      maxSandboxes: 170,
+      maxLaunches: 8,
+    });
+    expect(guardCapacity({}, { memTotal: 4 * GIB, ncpu: 1 }).maxLaunches).toBe(2);
+    // the hard maximum holds on a very large node
+    expect(guardCapacity({}, { memTotal: 2048 * GIB, ncpu: 64 }).maxSandboxes).toBe(4096);
+  });
+
+  it("sizes the classes, standard and control unchanged and stream larger", () => {
+    const { classes } = guardCapacity({}, { memTotal: 8 * GIB, ncpu: 2 });
+    expect(classes).toEqual({
+      standard: { memoryBytes: 192 * MIB, nanoCpus: 500_000_000 },
+      control: { memoryBytes: 192 * MIB, nanoCpus: 500_000_000 },
+      stream: { memoryBytes: 384 * MIB, nanoCpus: 1_000_000_000 },
+    });
+  });
+
+  it("takes a percentage or an absolute budget and explicit limits", () => {
+    const node = { memTotal: 16 * GIB, ncpu: 4 };
+    expect(guardCapacity({ EXTENSION_ENGINE_SANDBOX_BUDGET: "25%" }, node).budgetBytes).toBe(
+      4 * GIB,
+    );
+    expect(guardCapacity({ EXTENSION_ENGINE_SANDBOX_BUDGET: "6144MiB" }, node).maxSandboxes).toBe(
+      32,
+    );
+    expect(
+      guardCapacity(
+        {
+          EXTENSION_ENGINE_SANDBOX_BUDGET: "8GiB",
+          EXTENSION_ENGINE_MAX_SANDBOXES: "10",
+          EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES: "3",
+          EXTENSION_ENGINE_STREAM_MEMORY: "512MiB",
+          EXTENSION_ENGINE_STREAM_CPUS: "1.5",
+        },
+        node,
+      ),
+    ).toMatchObject({
+      budgetBytes: 8 * GIB,
+      maxSandboxes: 10,
+      maxLaunches: 3,
+      classes: { stream: { memoryBytes: 512 * MIB, nanoCpus: 1_500_000_000 } },
+    });
+  });
+
+  it("refuses an invalid setting by name instead of guessing", () => {
+    const node = { memTotal: 8 * GIB, ncpu: 2 };
+    for (const [name, value] of [
+      ["EXTENSION_ENGINE_SANDBOX_BUDGET", "95%"],
+      ["EXTENSION_ENGINE_SANDBOX_BUDGET", "5%"],
+      ["EXTENSION_ENGINE_SANDBOX_BUDGET", "9GiB"],
+      ["EXTENSION_ENGINE_SANDBOX_BUDGET", "half"],
+      ["EXTENSION_ENGINE_STANDARD_MEMORY", "32MiB"],
+      ["EXTENSION_ENGINE_STREAM_MEMORY", "2GiB"],
+      ["EXTENSION_ENGINE_CONTROL_CPUS", "4"],
+      ["EXTENSION_ENGINE_CONTROL_CPUS", "0.05"],
+      ["EXTENSION_ENGINE_MAX_SANDBOXES", "5000"],
+      ["EXTENSION_ENGINE_MAX_SANDBOXES", "0"],
+      ["EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES", "65"],
+    ] as const) {
+      expect(() => guardCapacity({ [name]: value }, node), `${name}=${value}`).toThrow(name);
+    }
+    expect(() => guardCapacity({}, { memTotal: undefined, ncpu: 2 })).toThrow(/memory and CPUs/);
+  });
+});
+
+/** 1 GiB budget: 5 standard sandboxes by count (192 MiB each), stream sandboxes 384 MiB. */
+const small = (over: Partial<GuardCapacity> = {}): GuardCapacity => ({
+  ...guardCapacity({ EXTENSION_ENGINE_SANDBOX_BUDGET: "1GiB" }, { memTotal: 8 * GIB, ncpu: 2 }),
+  ...over,
+});
+
+describe("sandbox admission", () => {
+  it("refuses at the sandbox count and at the memory budget", () => {
+    const admission = new SandboxAdmission(small());
+    for (let i = 0; i < 5; i++)
+      expect(admission.reserve(`v${i}`, "a", "standard")).toBe("reserved");
+    expect(admission.reserve("v5", "a", "standard")).toBe("sandboxes");
+    const memory = new SandboxAdmission(small({ maxSandboxes: 100 }));
+    expect(memory.reserve("s1", "a", "stream")).toBe("reserved");
+    expect(memory.reserve("s2", "a", "stream")).toBe("reserved");
+    // 768 MiB reserved: a third stream sandbox would pass the 1 GiB budget
+    expect(memory.reserve("s3", "a", "stream")).toBe("budget");
+    expect(memory.reserve("s3", "a", "standard")).toBe("reserved");
+    expect(memory.reserve("s3", "a", "standard")).toBe("held");
+    memory.release("s1");
+    expect(memory.reserve("s4", "a", "stream")).toBe("reserved");
+  });
+
+  it("keeps each other live owner's unused floor free", () => {
+    let now = 0;
+    const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
+    admission.touch("b");
+    // two live owners: a floor of 2 sandboxes each
+    expect(admission.reserve("a1", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a2", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a3", "a", "standard")).toBe("sandboxes");
+    expect(admission.reserve("b1", "b", "standard")).toBe("reserved");
+    expect(admission.reserve("b2", "b", "standard")).toBe("reserved");
+    now += 1;
+    expect(admission.view("a", { max: 2, active: 0, waiting: 0 }).owner).toEqual({
+      sandboxes: 2,
+      reservedBytes: 2 * 192 * MIB,
+      floorSandboxes: 2,
+      floorBytes: Math.floor(GIB / 2),
+    });
+  });
+
+  it("releases a vanished owner's floor once it has been silent past the liveness window", () => {
+    let now = 0;
+    const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
+    admission.touch("old");
+    expect(admission.reserve("a1", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a2", "a", "standard")).toBe("reserved");
+    // the old incarnation still counts: its unused floor of 2 stays free
+    expect(admission.reserve("a3", "a", "standard")).toBe("sandboxes");
+    expect(admission.view("a", { max: 2, active: 0, waiting: 0 }).liveOwners).toBe(2);
+    now += OWNER_LIVE_MS + 1;
+    // a kernel restart left it silent: its floor is released and no longer thins a's share
+    admission.touch("a");
+    expect(admission.reserve("a3", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a4", "a", "standard")).toBe("reserved");
+    expect(admission.view("a", { max: 2, active: 0, waiting: 0 })).toMatchObject({
+      liveOwners: 1,
+      owner: { floorSandboxes: 4 },
+    });
+  });
+
+  it("counts a silent owner's sandboxes against the node but gives it no floor", () => {
+    let now = 0;
+    const admission = new SandboxAdmission(small({ maxSandboxes: 3 }), () => now);
+    admission.restore("gone1", "gone", "standard");
+    admission.restore("gone2", "gone", "stream");
+    now += OWNER_LIVE_MS + 1;
+    expect(admission.reserve("a1", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a2", "a", "standard")).toBe("sandboxes");
+    expect(admission.view("a", { max: 2, active: 0, waiting: 0 })).toMatchObject({
+      reservedBytes: (192 + 384 + 192) * MIB,
+      sandboxes: 3,
+      admits: { standard: false, stream: false, control: false },
+    });
+  });
+});
+
+/** Timers the test fires by hand. */
+function manualTimers() {
+  const pending = new Map<number, () => void>();
+  let next = 0;
+  const timers: SchedulerTimers = {
+    setTimeout: (fn) => {
+      const id = next++;
+      pending.set(id, fn);
+      return id as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimeout: (id) => {
+      pending.delete(id as unknown as number);
+    },
+  };
+  return {
+    timers,
+    fireAll: () => {
+      const fns = [...pending.values()];
+      pending.clear();
+      for (const fn of fns) fn();
+    },
+    pending: () => pending.size,
+  };
+}
+
+/** Records the order in which launches got their slot. */
+function recorder(scheduler: LaunchScheduler) {
+  const order: string[] = [];
+  const releases = new Map<string, () => void>();
+  const launch = (label: string, owner: string, priority: "demand" | "prewarm") => {
+    const got = scheduler.acquire(owner, priority).then((release) => {
+      if (release) {
+        order.push(label);
+        releases.set(label, release);
+      }
+      return release;
+    });
+    return got;
+  };
+  return { order, launch, release: (label: string) => releases.get(label)?.() };
+}
+
+describe("launch scheduler", () => {
+  it("queues a launch until a slot frees, and refuses it once its wait ends", async () => {
+    const t = manualTimers();
+    const scheduler = new LaunchScheduler(2, t.timers);
+    const r = recorder(scheduler);
+    await r.launch("a1", "a", "demand");
+    await r.launch("a2", "a", "demand");
+    const third = r.launch("a3", "a", "demand");
+    expect(scheduler.stats()).toEqual({ max: 2, active: 2, waiting: 1 });
+    r.release("a1");
+    expect(await third).toBeTypeOf("function");
+    expect(r.order).toEqual(["a1", "a2", "a3"]);
+    const fourth = r.launch("a4", "a", "demand");
+    t.fireAll();
+    expect(await fourth).toBeUndefined();
+    expect(scheduler.stats().waiting).toBe(0);
+  });
+
+  it("refuses at once beyond four waiters per slot", async () => {
+    const scheduler = new LaunchScheduler(1, manualTimers().timers);
+    await scheduler.acquire("a", "demand");
+    const waiting = Array.from({ length: 4 }, () => scheduler.acquire("a", "demand"));
+    expect(await scheduler.acquire("a", "demand")).toBeUndefined();
+    expect(scheduler.stats().waiting).toBe(waiting.length);
+  });
+
+  it("keeps a slot for demand, so a prewarm burst does not block a cold start", async () => {
+    const scheduler = new LaunchScheduler(4, manualTimers().timers);
+    expect(scheduler.prewarmMax).toBe(3);
+    const r = recorder(scheduler);
+    for (const label of ["p1", "p2", "p3"]) await r.launch(label, "a", "prewarm");
+    const p4 = r.launch("p4", "a", "prewarm");
+    expect(scheduler.stats()).toMatchObject({ active: 3, waiting: 1 });
+    // another replica's cold start gets the kept slot at once
+    expect(await r.launch("cold", "b", "demand")).toBeTypeOf("function");
+    r.release("p1");
+    await p4;
+    expect(r.order).toEqual(["p1", "p2", "p3", "cold", "p4"]);
+  });
+
+  it("serves waiting demand before prewarm when a slot frees", async () => {
+    const scheduler = new LaunchScheduler(2, manualTimers().timers);
+    const r = recorder(scheduler);
+    await r.launch("d1", "a", "demand");
+    await r.launch("d2", "a", "demand");
+    const warm = r.launch("warm", "a", "prewarm");
+    const cold = r.launch("cold", "a", "demand");
+    r.release("d1");
+    await cold;
+    r.release("d2");
+    await warm;
+    expect(r.order).toEqual(["d1", "d2", "cold", "warm"]);
+  });
+
+  it("does not refuse two replicas' simultaneous cold starts: the owners take turns (2.7c(b))", async () => {
+    const t = manualTimers();
+    const scheduler = new LaunchScheduler(2, t.timers);
+    const r = recorder(scheduler);
+    // both replicas warm up at once, three lanes each, against two slots
+    const all = [
+      r.launch("a1", "a", "demand"),
+      r.launch("a2", "a", "demand"),
+      r.launch("a3", "a", "demand"),
+      r.launch("b1", "b", "demand"),
+      r.launch("b2", "b", "demand"),
+      r.launch("b3", "b", "demand"),
+    ];
+    // a holds both slots it took before b arrived; b waits, never refused
+    await Promise.all(all.slice(0, 2));
+    expect(r.order).toEqual(["a1", "a2"]);
+    r.release("a1");
+    await all[3];
+    expect(r.order.at(-1)).toBe("b1");
+    // each next slot goes to the owner holding fewer: they alternate
+    r.release("a2");
+    await all[2];
+    r.release("b1");
+    await all[4];
+    r.release("a3");
+    await all[5];
+    expect(r.order).toEqual(["a1", "a2", "b1", "a3", "b2", "b3"]);
+    expect(t.pending()).toBe(0);
+    expect((await Promise.all(all)).every((release) => typeof release === "function")).toBe(true);
+  });
+
+  it("caps an owner at its share while another owner waits", async () => {
+    const scheduler = new LaunchScheduler(4, manualTimers().timers);
+    const r = recorder(scheduler);
+    await r.launch("a1", "a", "demand");
+    await r.launch("a2", "a", "demand");
+    await r.launch("a3", "a", "demand");
+    await r.launch("b1", "b", "demand");
+    const b2 = r.launch("b2", "b", "demand");
+    const a4 = r.launch("a4", "a", "demand");
+    r.release("a1");
+    await b2;
+    // a holds 2 of 4 now and b waits no more, so a's next one may go
+    r.release("b1");
+    await a4;
+    expect(r.order).toEqual(["a1", "a2", "a3", "b1", "b2", "a4"]);
+  });
+});

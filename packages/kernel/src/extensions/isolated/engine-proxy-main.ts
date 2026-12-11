@@ -39,6 +39,8 @@ if (
 if (listenHost !== undefined && isIP(listenHost) === 0) {
   throw new Error("EXTENSION_ENGINE_GUARD_HOST must be an IP address");
 }
-const proxy = await createEngineProxy({ socket, image, stateDirectory });
+// The node capacity settings (EXTENSION_ENGINE_SANDBOX_BUDGET and the others in
+// engine-admission.ts) are read from the environment; unset ones are computed from the node.
+const proxy = await createEngineProxy({ socket, image, stateDirectory, env: process.env });
 if (listenHost === undefined) proxy.listen(2376);
 else proxy.listen(2376, listenHost);

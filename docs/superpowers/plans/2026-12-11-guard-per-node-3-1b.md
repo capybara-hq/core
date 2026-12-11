@@ -1,6 +1,7 @@
 # 3.1b Guard per node (C3): implementation note
 
-Approval draft for task 3.1b of [Wave 3.1](2026-12-04-extension-permission-model.md). Implementation
+Approved 2026-12-11 with four additions (marked "Addition" below), implemented in the same PR.
+Originally the approval draft for task 3.1b of [Wave 3.1](2026-12-04-extension-permission-model.md). Implementation
 starts after maintainer approval. Basis: the [isolation capacity spec](../specs/2026-12-04-isolation-capacity-design.md)
 §3 (scaling, prewarming), §4 "Engine and nodes" and §7, and the 2.7a prod baseline
 (`capybara-ops/reports/2.7a/prod-baseline-2026-12-11/REPORT.md`). Refs #1519.
@@ -28,6 +29,12 @@ it only serves as the worked example.
   An invalid value fails guard startup with the variable named: the guard is a security boundary
   and does not guess.
 - Worked examples: 15.1 GiB → 7.55 GiB; 8 GiB laptop → 4 GiB; 64 GiB node → 32 GiB.
+- **Addition (cgroups and Kubernetes):** Docker reads `MemTotal` from `/proc/meminfo`, which no
+  cgroup limits. Checked: inside a container limited to 256 MiB on an 8 GiB Engine,
+  `/proc/meminfo` and the Engine's `MemTotal` both show 8 GiB. An Engine in a limited container or
+  pod therefore reports the whole host. On Kubernetes, set `EXTENSION_ENGINE_SANDBOX_BUDGET` to
+  allocatable memory minus the other workloads; `docs/deploy/README.md` ("Engine guard
+  capacity") and the Compose guard service say so.
 
 ## 2. Class resources
 
@@ -57,7 +64,11 @@ it only serves as the worked example.
   Reservations, not live RSS, decide admission: limits are what the cgroups enforce, and measured
   RSS sits well below them.
 - **Owner floors (spec §4).** Owners are the kernel incarnations, the hash of the per-process
-  owner secret, that hold at least one sandbox or a pending launch. With `n` owners, each is
+  owner secret. **Addition (liveness):** only live owners count: those that made any guard
+  request in the last 30 s. Each kernel replica reads the budget every 5 s, which is its
+  heartbeat. An incarnation from before a kernel restart stops calling. After 30 s it no longer
+  thins the floors, while its remaining sandboxes still count against the node. A unit test covers
+  the release of a vanished owner's floor. With `n` owners, each is
   guaranteed `floor(maxSandboxes / n)` sandboxes and `floor(budget / n)` memory. Owner `o` is
   admitted when:
 
@@ -78,8 +89,9 @@ it only serves as the worked example.
     `setup_check` to `demand`.
   - It maps `prewarm` and `cutover` to `prewarm`.
 - Admission becomes a short queue in the guard instead of an immediate refusal:
-  - When a slot frees, waiting `demand` launches go first, round robin across owners. `prewarm`
-    launches follow.
+  - When a slot frees, waiting `demand` launches go first; among them the owner holding the
+    fewest slots goes first, then arrival order, so the owners take turns. `prewarm` launches
+    follow.
   - `prewarm` may hold at most `max − ceil(max / 4)` slots (6 of 8, 1 of 2). A cold start always
     finds a slot within one launch duration.
   - While another owner waits, an owner holds at most `ceil(max / waiting owners)` slots.
@@ -88,6 +100,24 @@ it only serves as the worked example.
     held; beyond that the refusal is immediate.
 - Together these give the plan's test, "prewarm doesn't block a cold start". They also remove the
   2-replica warm-up refusals seen in 2.7a.
+- **Addition (2.7c(b)):** a test of two owners cold-starting at once beyond the slots. Their
+  launches wait and alternate, and none is refused, at both the scheduler and the guard level.
+  The #1833 reproduction (`sharedGuard` in `isolated-lanes.test.ts`) switches to the queueing
+  rules, and its `it.fails` becomes `it`, once #1833 is on main.
+- The kernel's create request deadline becomes the guard's 10 s request timeout, up from the
+  5 s Engine call deadline, so a launch queued at the guard is not cut off by the kernel.
+
+## Interface: refusal kinds (agreed with 2.7c(b), e428ff0f)
+
+A capacity refusal is a 503 `{ code: "extension_sandbox_capacity", kind, limit, message }`. The
+kernel raises `ExtensionSandboxCapacityError` with a required `readonly kind:
+ExtensionEngineCapacityKind`, validated against `EXTENSION_ENGINE_CAPACITY_KINDS`.
+
+| `kind` | Meaning | `limit` | Kernel |
+| --- | --- | --- | --- |
+| `launches` | No launch slot within the guard's 5 s wait, or the wait queue is full | Slots | Transient. The follow-up PR (e428ff0f, after 3.1b) queues the call again within its deadline and cold start budget |
+| `sandboxes` | Live sandbox count reached, keeping other live owners' floors (was `vaults`) | Sandboxes | Fails at once |
+| `budget` | No sandbox memory for this class, keeping other live owners' floors | Bytes | Fails at once |
 
 ## 5. Node budget reporting
 
@@ -107,6 +137,8 @@ it only serves as the worked example.
     requires free memory ≥ the class memory, in both the node total and its owner share.
     Otherwise it does not start: `capybara_isolation_rejections_total{reason="node_budget"}`
     counts it, and work keeps queueing on the existing lanes, which are never evicted (§3).
+    After a refusal, scale-up starts wait 1 s before the reading is checked again; the scheduler
+    wakes then instead of retrying on every pass.
   - The first lane of a group for `demand`, and `crash` replacements, always go to the guard,
     which decides. A reading older than 15 s never blocks a start.
 

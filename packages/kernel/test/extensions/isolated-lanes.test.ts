@@ -33,6 +33,7 @@ import {
   IsolatedExtensionQuota,
   type IsolatedLaneOptions,
   IsolatedLanes,
+  launchPriority,
   type ServingRole,
   warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
@@ -1756,7 +1757,10 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     const lanes = supervisor(undefined, "revision-d", onCrash, undefined, observer);
     await lanes.register();
     vi.mocked(startExtensionSandbox).mockRejectedValueOnce(
-      new ExtensionSandboxCapacityError("The extension Engine guard is at its launch limit"),
+      new ExtensionSandboxCapacityError(
+        "The extension Engine guard is at its launch limit",
+        "launches",
+      ),
     );
     await expect(lanes.invoke("run", ["a"], org("big"))).rejects.toBeInstanceOf(
       ExtensionSandboxCapacityError,
@@ -2876,5 +2880,95 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
     lane.release();
     await expect(pending).resolves.toEqual([0, 1, 2, 3, 4]);
     expect(created.filter(({ org }) => org === "cold")).toHaveLength(1);
+  });
+});
+
+describe("the node budget and launch priority (plan task 3.1b)", () => {
+  it("asks the guard for demand on work and prewarm on warm-ups, with the lane's class", async () => {
+    expect(
+      (["demand", "pressure", "crash", "registration", "setup_check"] as const).map(launchPriority),
+    ).toEqual(["demand", "demand", "demand", "demand", "demand"]);
+    expect((["prewarm", "cutover"] as const).map(launchPriority)).toEqual(["prewarm", "prewarm"]);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      demand: {
+        configuredFloor: () => 0,
+        report: vi.fn(),
+        forget: vi.fn(),
+        authorize: vi.fn(async () => true),
+      },
+    });
+    await lanes.register();
+    vi.mocked(startExtensionSandbox).mockClear();
+    const warm = lanes.prewarm(
+      [{ mode: "org", orgId: "a", count: 1 }],
+      new AbortController().signal,
+      "prewarm",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(warm).resolves.toBe(true);
+    await lanes.invoke("run", ["b"], org("b"));
+    expect(
+      vi.mocked(startExtensionSandbox).mock.calls.map(([o]) => [o.laneClass, o.priority]),
+    ).toEqual([
+      ["standard", "prewarm"],
+      ["standard", "demand"],
+    ]);
+  });
+
+  it("starts a group's first lane on a full node but grows and prewarms only with room", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    let room = false;
+    const quota = new IsolatedExtensionQuota(() => ({
+      ...STANDARD_CAPACITY,
+      servingLanes: 2,
+      maxLanesPerGroup: 2,
+      callsPerLane: 2,
+    }));
+    const lanes = supervisor(quota, undefined, undefined, undefined, undefined, {
+      nodeBudget: { admits: (laneClass) => laneClass === "standard" && room },
+      demand: {
+        configuredFloor: () => 0,
+        report: vi.fn(),
+        forget: vi.fn(),
+        authorize: vi.fn(async () => true),
+      },
+    });
+    await lanes.register();
+    // the guard decides a first lane: the reading does not block it
+    await lanes.invoke("run", ["first"], org("a"));
+    expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    // a busy group would grow, but the node has no room: the calls queue on the lane it has
+    const started = gate();
+    const release = gate();
+    let count = 0;
+    handleInvocation = async () => {
+      if (++count === 2) started.resolve();
+      await release.promise;
+    };
+    const active = Promise.all([
+      lanes.invoke("run", [], org("a")),
+      lanes.invoke("run", [], org("a")),
+    ]);
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(created.filter(({ scope }) => scope === "org")).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await active;
+    }
+    // a prewarm is a warm-up start: it waits for room too
+    const warm = lanes.prewarm(
+      [{ mode: "org", orgId: "b", count: 1 }],
+      new AbortController().signal,
+      "prewarm",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(created.filter(({ org: id }) => id === "b")).toHaveLength(0);
+    room = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(warm).resolves.toBe(true);
+    expect(created.filter(({ org: id }) => id === "b")).toHaveLength(1);
   });
 });

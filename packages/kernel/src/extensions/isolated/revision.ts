@@ -124,7 +124,7 @@ import type { IsolationObserver } from "./metrics.js";
 import type { GateRefusal } from "./postgres-gate.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError } from "./rpc.js";
-import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
@@ -393,7 +393,7 @@ interface RevisionOptions {
   section: PluginExtensionSection;
   /** What the revision's grant admits beside the isolated server (its browser full access). */
   grant?: IsolatedSectionGrant | undefined;
-  sandbox: Omit<ExtensionSandboxOptions, "signal" | "stagingDir" | "sandboxId">;
+  sandbox: IsolatedLaneOptions["sandbox"];
   identity: ExtensionDbConnection;
   /**
    * Split mode: where the login's credentials are re-read. The revision's gate credential follows
@@ -401,6 +401,8 @@ interface RevisionOptions {
    */
   credentials?: ExtensionDbCredentials | undefined;
   socketDir: string;
+  /** The replica's node budget reading (3.1b); see `IsolatedLaneOptions.nodeBudget`. */
+  nodeBudget?: IsolatedLaneOptions["nodeBudget"];
   runtimeUrl: string;
   signal: AbortSignal;
   quota: IsolatedExtensionQuota;
@@ -548,6 +550,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         ...(options.onStartFailure && { onStartFailure: options.onStartFailure }),
         ...(gateRefusal && { onGateRefusal: gateRefusal }),
         observer: options.observer,
+        nodeBudget: options.nodeBudget,
         broker: createIsolatedBroker({
           ...options.broker,
           revision: options.revision,

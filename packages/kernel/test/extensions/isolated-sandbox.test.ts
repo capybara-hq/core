@@ -16,6 +16,7 @@ import { createConnection, createServer as createSocket, type Socket } from "nod
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { guardCapacity, SandboxAdmission } from "../../src/extensions/isolated/engine-admission.js";
 import { EngineVaults } from "../../src/extensions/isolated/engine-vaults.js";
 import { IsolatedRpcPeer, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import {
@@ -152,7 +153,7 @@ beforeEach(async () => {
           JSON.stringify({
             code: "extension_sandbox_capacity",
             limit: 256,
-            kind: "vaults",
+            kind: "sandboxes",
           }),
         );
       } else if (createWarning.length) res.writeHead(502).end();
@@ -225,6 +226,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+const testCapacity = () => guardCapacity({}, { memTotal: 4 * 1024 ** 3, ncpu: 2 });
+
 const start = (db = true) =>
   startExtensionSandbox({
     engineUrl,
@@ -233,6 +236,8 @@ const start = (db = true) =>
     stagingDir: root,
     sandboxId: SANDBOX_ID,
     ...(db && { postgresSocket }),
+    laneClass: "stream",
+    priority: "demand",
   });
 
 describe("supervisor readiness checks (plan task 1.4j)", () => {
@@ -312,6 +317,8 @@ describe("isolated extension OCI runner", () => {
     expect(options).toEqual({
       digest: expect.stringMatching(/^[a-f0-9]{64}$/),
       incarnation: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      class: "stream",
+      priority: "demand",
       postgresPort: "5432",
     });
     expect(requests.findIndex((r) => r.includes("/create?"))).toBeLessThan(
@@ -442,7 +449,7 @@ describe("isolated extension OCI runner", () => {
       await writeFile(regular, "preserve");
       await symlink(malformed, alias);
       await Promise.all([old, regular, malformed].map((path) => utimes(path, past, past)));
-      await new EngineVaults(root, 10).recover(new Set());
+      await new EngineVaults(root, new SandboxAdmission(testCapacity())).recover(new Map());
       await expect(lstat(old)).rejects.toMatchObject({ code: "ENOENT" });
       expect((await lstat(fresh)).isSocket()).toBe(true);
       expect((await lstat(malformed)).isSocket()).toBe(true);

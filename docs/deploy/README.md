@@ -1221,9 +1221,10 @@ container operations. The guard validates the stage archive digest, unpacks it i
 filesystem subtree and atomically publishes the digest directory. It moves the named PostgreSQL
 socket into a private lane directory. The socket retains its owner and connect permissions.
 The guard owns the directory entry, so the kernel cannot replace the bind source.
-The guard rechecks type, ownership and canonical paths before create and immediately before start. It admits at most two
-concurrent launches and limits each archive to 64 MiB compressed and 96 MiB unpacked. A saturated
-guard returns an unavailable response while existing containers can still attach and stop. The supervisor keeps a private process capability. Its digest lives in
+The guard rechecks type, ownership and canonical paths before create and immediately before start. It limits each
+archive to 64 MiB compressed and 96 MiB unpacked, and admits launches within the node capacity
+below. A saturated guard returns an unavailable response while existing containers can still
+attach and stop. The supervisor keeps a private process capability. Its digest lives in
 the container labels so a guard restart preserves ownership checks. The Engine socket is local
 to the guard, and the dedicated Engine runs extension workloads only.
 
@@ -1231,9 +1232,57 @@ to the guard, and the dedicated Engine runs extension workloads only.
 | --- | --- |
 | `GET /info`, `GET /images/<image>/json` | Allow the daemon capability probe and inspection of the configured image ID or digest. |
 | `GET /containers/json` | Require `all=true`, the `com.capybara.extension-sandbox=1` label filter, and the `exited` and `dead` status filters. |
-| `POST /containers/create` | Require a generated `capybara-extension-<uuid>` name, archive digest, supervisor incarnation and optional PostgreSQL port. The guard accepts only that bounded JSON shape. It builds the fixed request with the pinned image, UID, entrypoint, security and resource settings, and read-only non-recursive binds from its protected vault. The guard creates and starts the container before returning its ID. |
+| `POST /containers/create` | Require a generated `capybara-extension-<uuid>` name, archive digest, supervisor incarnation, sandbox class (`standard`, `stream` or `control`), launch priority (`demand` or `prewarm`) and optional PostgreSQL port. The guard accepts only that bounded JSON shape. It builds the fixed request with the pinned image, UID, entrypoint, security settings, the class's resources, and read-only non-recursive binds from its protected vault. The guard creates and starts the container before returning its ID. |
+| `GET /capybara/budget` | The guard's own route, not an Engine operation: the node budget as the calling supervisor sees it (see below). |
 | `POST /containers/<id>/attach` | Require a private attach upgrade with the exact stream query and an ID owned by that supervisor. |
 | `DELETE /containers/<id>` | Permit `force=true&v=true` only for the requesting supervisor's own sandbox ID or the generated name if the create response was lost. Allow `v=true` without force for labelled terminal sandboxes during startup cleanup. |
+
+#### Engine guard capacity
+
+One guard serves every kernel replica on its node. Its limits come from the node: at startup it
+reads `MemTotal` and `NCPU` from its Engine's `/info`, and computes every value below that its
+environment leaves unset. An invalid value stops the guard with the variable named.
+
+| Guard environment variable | Default | Meaning |
+| --- | --- | --- |
+| `EXTENSION_ENGINE_SANDBOX_BUDGET` | `50%` | Memory for sandboxes: a percentage of `MemTotal` (10–90%) or a size (`8GiB`, `6144MiB`), at most `MemTotal`. |
+| `EXTENSION_ENGINE_MAX_SANDBOXES` | budget ÷ the `standard` memory, at most 4,096 | Live sandboxes on the node. |
+| `EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES` | 2 × `NCPU`, from 2 to 8 | Sandbox launches in progress at once (at most 64). |
+| `EXTENSION_ENGINE_<CLASS>_MEMORY` | `standard` and `control` 192 MiB, `stream` 384 MiB | Memory limit of a sandbox of the class: 64 MiB to a quarter of the budget. |
+| `EXTENSION_ENGINE_<CLASS>_CPUS` | `standard` and `control` 0.5, `stream` 1.0 | CPU limit of a sandbox of the class: 0.1 to `NCPU`. |
+
+`MemTotal` is the memory of the whole host. Docker reads it from `/proc/meminfo`, which is not
+limited by a cgroup, so an Engine in a memory-limited container or pod still reports the full
+host. On Kubernetes, other pods share the node: set `EXTENSION_ENGINE_SANDBOX_BUDGET` to the
+node's allocatable memory minus its other workloads (or to the Engine's own limit). The default
+suits a host whose Engine runs only extension sandboxes. Examples of the defaults: 4 vCPU and
+15.1 GiB give a 7.55 GiB budget, 40 sandboxes and 8 launches; 8 GiB gives 21 sandboxes.
+
+Admission reserves each sandbox's memory limit, not its live usage (measured `standard` sandboxes
+use 73–80 MiB of their 192 MiB). Each live supervisor process (one that called the guard in the
+last 30 s; kernels read the budget every 5 s) is guaranteed `limit ÷ live supervisors` of both
+the count and the memory; above that it is first come, first served. A supervisor that stops
+calling, such as one from before a kernel restart, no longer counts: its share is released while
+its remaining sandboxes still count against the node.
+
+A launch that finds no free slot waits up to 5 s. Waiting `demand` launches go before `prewarm`
+ones, the supervisor holding the fewest launches first. `prewarm` launches hold at most three
+quarters of the slots, so a cold start is never blocked behind another replica's warm-up.
+
+A refusal is a 503 response `{ "code": "extension_sandbox_capacity", "kind", "limit", "message" }`:
+
+| `kind` | Meaning | `limit` |
+| --- | --- | --- |
+| `launches` | No launch slot freed within the wait, or too many launches already wait. Transient. | Concurrent launches |
+| `sandboxes` | The node's live sandbox count is reached (keeping other supervisors' shares). Lasts until sandboxes end. | Sandboxes |
+| `budget` | The node's sandbox memory has no room for this class (keeping other supervisors' shares). Lasts until sandboxes end. | Bytes |
+
+`GET /capybara/budget` reports the node and supervisor view: `memoryBytes`, `budgetBytes`,
+`reservedBytes`, `sandboxes`, `maxSandboxes`, `liveOwners`, the caller's `owner` usage and
+shares, `admits` per class, `launches` (`max`, `active`, `waiting`) and the class table. Each
+kernel replica uses it for the `capybara_isolation_node_sandbox_bytes` gauge and to skip a
+scale-up lane start (`capybara_isolation_rejections_total{reason="node_budget"}`) while the node
+has no room; a group's first lane and crash replacements always go to the guard.
 
 Use the [Docker Engine v1.44 API reference](https://docs.docker.com/reference/api/engine/version/v1.44/)
 for request shapes. Deny exec, image mutations, container updates, network and volume operations,
