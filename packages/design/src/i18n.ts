@@ -1313,9 +1313,9 @@ const en: Record<DesignKey, string> = {
   "hitl.network.privateTitleOne": "Allow reaching the private address `{host}` on this device?",
   "hitl.network.privateTitleMany": "Allow reaching {count} private addresses on this device?",
   "hitl.network.privateBody":
-    "This command reached a private network address, which needs your approval: {description}",
+    "This command was stopped at a private network address, which needs your approval: {description}",
   "hitl.network.privateBodyPlain":
-    "This command reached a private network address, which needs your approval.",
+    "This command was stopped at a private network address, which needs your approval.",
   "hitl.network.allowOnDevice": "Allow on this device",
   "hitl.network.allowedOnDevice": "Allowed on this device",
   "hitl.command.title": "The agent wants to run this command. Allow?",

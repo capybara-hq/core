@@ -312,8 +312,9 @@ describe("the 项目 tab", () => {
     await user.click(within(dialog).getByRole("button", { name: P.addSubmit }));
     expect(await within(dialog).findByText("Inside the device program's state")).toBeTruthy();
     expect(path.getAttribute("aria-invalid")).toBe("true");
-    // device model simplification §6.8: refusals are only the machine's own, with their reason
-    expect("project_outside_mode" in en.errors.device).toBe(false);
+    // the kernel still emits project_outside_mode for devices without an owner until phase 4
+    // (device model simplification §7), so its message stays
+    expect("project_outside_mode" in en.errors.device).toBe(true);
   });
 
   it("a name refusal lands under the name field", async () => {
