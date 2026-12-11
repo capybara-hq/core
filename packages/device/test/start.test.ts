@@ -473,6 +473,8 @@ describe("start: the control socket", () => {
       out: () => {},
       err: (l) => errs.push(l),
       proc: proc as never,
+      // stderr must stay empty: the host's own OS sandbox (absent on CI's Linux runner) is no input
+      sandboxAvailable: () => ({ ok: true }),
       createStaged: () => stagedParts(),
       connectStaged: (_device, opts) => {
         onState = opts?.onState;
