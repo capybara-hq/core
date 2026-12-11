@@ -94,8 +94,6 @@ describe("verifySteps", () => {
     ]);
   });
 
-
-
   it("runs the network half of check:bootstrap when the plan says so", () => {
     expect(find({ ...basePlan, bootstrapNetwork: true }, "bootstrap-network")?.cmd).toEqual([
       "pnpm",
