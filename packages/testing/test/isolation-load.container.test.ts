@@ -986,7 +986,7 @@ describe.skipIf(isolationSkip !== null)(
       );
     });
 
-    it("ramps the capacity profile, stops at an injected miss and records the observations", async () => {
+    it("ramps the capacity profile, stops at its step cap and records the observations", async () => {
       const dir = await outDir();
       const report = await runCapacity({
         profile: capacityProfile,
@@ -995,27 +995,32 @@ describe.skipIf(isolationSkip !== null)(
         ramp: {
           startMembers: 200,
           growth: 2,
-          maxSteps: 3,
+          // One step, then the fairness phase: three harness runs in all, inside the container
+          // project's timeout on a slow runner. The stop at a miss (and the bisection) are covered
+          // by the capacity unit tests with a fake runner.
+          maxSteps: 1,
           bisect: false,
-          steadyMs: 6_000,
-          burstMs: 3_000,
+          steadyMs: 4_000,
+          burstMs: 2_000,
         },
         warmupMs: 1_500,
-        fairnessMs: 6_000,
-        // A 3 s burst holds few cold samples: the smoke checks the plumbing, not the p99.
+        fairnessMs: 4_000,
+        // A 2 s burst holds few cold samples: the smoke checks the plumbing, not the p99.
         minColdSamples: 1,
-        // The smoke checks the ramp's plumbing, not capacity: a CI runner in 6 s windows misses
-        // §1's budgets at any size. Step 1 is made to pass and step 2 to miss, so the ramp stops
-        // there and step 1 is the sustainable load; the measured budgets stay in each step.
-        adjustStep: (verdict) =>
-          verdict.members === 400
-            ? { ...verdict, pass: false, misses: ["injected"] }
-            : { ...verdict, pass: true, misses: [] },
+        // The smoke checks the ramp's plumbing, not capacity: a CI runner in 4 s windows misses
+        // §1's budgets at any size. The step is made to pass, so it is the sustainable load (a
+        // lower bound at the step cap); the measured budgets stay in the step.
+        adjustStep: (verdict) => ({ ...verdict, pass: true, misses: [] }),
       });
       expect(report.status).toBe("completed");
       const [mix] = report.mixes;
-      expect(mix?.steps.map((step) => step.members)).toEqual([200, 400]);
-      expect(mix?.sustainable).toMatchObject({ members: 200, rating: { rating: 200 } });
+      expect(mix?.stop).toBe("max-steps");
+      expect(mix?.steps.map((step) => step.members)).toEqual([200]);
+      expect(mix?.sustainable).toMatchObject({
+        members: 200,
+        lowerBound: true,
+        rating: { rating: 200 },
+      });
       // Each step judged both windows on both arms: the burst raised the offered load.
       const step = mix?.steps[0];
       expect(step?.budgets?.steady.map((b) => b.id)).toEqual(expect.arrayContaining(["warm-p95"]));
