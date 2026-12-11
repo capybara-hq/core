@@ -40,6 +40,10 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // Deployment samples have no org or account reference.
 // 0257 adds extension_replica_isolation.catalog_version and catalog_reported_at: deployment state
 // with no org or account reference, no erasure rule.
+// 0256 changes no schema. 0257 adds device_private_hosts and conversation_device_directories: org
+// row rules (removed before devices, approvals and conversations), children of devices and
+// approvals, device dependents of account erasure; granted_by is an account reference without an FK
+// in the account residual list. device_machines gains consent columns without references.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -70,5 +74,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "b7103172aef9eac88d3c972736150072" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "a67f6515bc51bd779e810088f9b971a7" ? undefined : "schema-drift";
 }
