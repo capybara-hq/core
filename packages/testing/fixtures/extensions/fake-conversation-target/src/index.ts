@@ -28,6 +28,8 @@ interface FakeTargetProbe {
   onCall?: ((method: FakeTargetCall["method"], args: Record<string, unknown>) => void) | undefined;
   /** When set, the named methods throw this message instead of answering. */
   fail?: Partial<Record<FakeTargetCall["method"], string>> | undefined;
+  /** When set, the named methods wait for this promise (after recording the call). */
+  hold?: Partial<Record<FakeTargetCall["method"], Promise<void>>> | undefined;
   /** The devices `targets()` lists for `echo` (default none). */
   devices?: TargetDeviceOptions[] | undefined;
   /** The extension's `ctx.conversations` (set at setup), for tests that mirror by hand. */
@@ -51,6 +53,15 @@ export function fakeTargetCalls(): FakeTargetCall[] {
  */
 export function setFakeTargetOnCall(fn: FakeTargetProbe["onCall"]): void {
   probe().onCall = fn;
+}
+
+/** Makes `method` wait for `until` after recording its call (`undefined`: answer at once). */
+export function setFakeTargetHold(
+  method: FakeTargetCall["method"],
+  until: Promise<void> | undefined,
+): void {
+  const p = probe();
+  p.hold = { ...p.hold, [method]: until };
 }
 
 /** Sets the devices `targets()` lists for `echo` (`undefined`: none). */
@@ -114,6 +125,7 @@ function target(conversations: ConversationsCtx): ConversationTarget {
     },
     async start(a) {
       record("start", a);
+      await probe().hold?.start;
       await echo(a);
     },
     async send(a) {
