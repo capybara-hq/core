@@ -117,13 +117,15 @@ export async function runFetch(
 
 /**
  * Kernel side: the page of a reply and the markdown the sink holds. The markdown must be exactly
- * `chars` characters of valid UTF-8; a provider error becomes its `WebProviderError` kind. A fetch
- * refused for making too many requests is a fixed, actionable tool error instead.
+ * `chars` characters of valid UTF-8, at most the `maxChars` asked for; a provider error becomes its
+ * `WebProviderError` kind. A fetch refused for making too many requests is a fixed, actionable
+ * tool error instead.
  */
 export function fetchReply(
   value: unknown,
   sink: CodecSink | undefined,
   net: { exceeded: boolean },
+  maxChars: number,
 ): WebFetchPage {
   const bytes = sink?.take() ?? Buffer.alloc(0);
   if (net.exceeded) {
@@ -134,6 +136,8 @@ export function fetchReply(
   const reply = codecValue(z.union([page, z.strictObject({ error: kind })]), value);
   if ("error" in reply)
     throw new WebProviderError("Isolated fetch provider failed", { kind: reply.error });
+  // the sink allows four bytes a character, so a child could send more single-byte characters
+  if (reply.chars > maxChars) throw new IsolatedRpcError("invalid");
   let markdown: string;
   try {
     markdown = new TextDecoder("utf-8", { fatal: true }).decode(bytes);

@@ -1045,7 +1045,11 @@ async function bind(
       if (!grant) throw new IsolatedRpcError("refused");
       // The caller's signal may follow long-lived sources: a linked signal for this invocation,
       // detached when it ends. Handles it opened close with the invocation (lanes cleanup).
-      const caller = meta.signal ? linkSignals([grant.signal, meta.signal]) : undefined;
+      // A leased codec call also ends when its revision starts to drain (replaced, upgraded or
+      // unloaded): it could otherwise outlast the drain by up to its method limit (3.2e).
+      const draining = method?.lease ? ctx.draining : undefined;
+      const caller =
+        meta.signal || draining ? linkSignals([grant.signal, meta.signal, draining]) : undefined;
       try {
         codec?.remainingMs();
         const signal = caller?.signal ?? grant.signal;
@@ -1570,7 +1574,8 @@ async function bind(
                 sinkBytes: webFetchSinkBytes(maxChars),
                 netFetchLimit: WEB_FETCH_NET_LIMIT,
               },
-              finish: (value, codec) => fetchReply(value, codec.sink, codec.netFetchCount),
+              finish: (value, codec) =>
+                fetchReply(value, codec.sink, codec.netFetchCount, maxChars),
             },
           );
         },

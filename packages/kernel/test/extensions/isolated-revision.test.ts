@@ -165,8 +165,10 @@ async function fixture(
   let identitySource: IdentitySource | undefined;
   const logs: string[] = [];
   const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
+  const draining = new AbortController();
   const ctx = {
     signal: new AbortController().signal,
+    draining: draining.signal,
     log: createLogger("info", { write: (line) => logs.push(line) }),
     ledger: { add: () => {} },
     tools: {
@@ -249,6 +251,8 @@ async function fixture(
     replace: () => {
       current = false;
     },
+    /** The instance begins to be disposed (`ctx.beginDispose`): its drain starts. */
+    drain: () => draining.abort(),
     tool: (meta = call) => handler?.({}, meta),
     registered: () => registered,
     effective,
@@ -1344,6 +1348,57 @@ describe("isolated web fetch (3.2e)", () => {
         expect.objectContaining({ orgId: "org-a", role: "worker" }),
       );
     } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it("ends a leased fetch as soon as its revision starts to drain, a unary call only at its own end (L2)", async () => {
+    transport.register.mockResolvedValue([
+      { kind: "web-fetch", id: "web-fetch", configured: true },
+    ]);
+    const original = transport.invoke.getMockImplementation();
+    const started = { fetch: false, configured: false };
+    let finishConfigured: (() => void) | undefined;
+    transport.invoke.mockImplementation(async (id, _args, scope) => {
+      if (id === "web-fetch.configured") {
+        started.configured = true;
+        await new Promise<void>((resolve) => {
+          finishConfigured = resolve;
+        });
+        return true as never;
+      }
+      started.fetch = true;
+      // a slow provider: it answers only when its call is aborted
+      await new Promise<void>((_resolve, reject) =>
+        scope.signal?.addEventListener("abort", () => reject(scope.signal?.reason), {
+          once: true,
+        }),
+      );
+      return undefined as never;
+    });
+    const adapter = await fixture(["api", "worker"]);
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+      const fetching = provider
+        .fetch({
+          url: "https://example.test/slow",
+          orgId: "org-a",
+          config: {},
+          signal: new AbortController().signal,
+        })
+        .catch((error: unknown) => error);
+      const probing = (
+        provider as unknown as { configured(config: unknown, p: unknown, orgId: string): unknown }
+      ).configured({}, undefined, "org-a");
+      await vi.waitFor(() => expect(started).toEqual({ fetch: true, configured: true }));
+      adapter.drain();
+      expect(await fetching).toBeInstanceOf(Error);
+      // the unary probe keeps the drain's time: it is not cut by the drain's start
+      finishConfigured?.();
+      await expect(probing).resolves.toBe(true);
+    } finally {
+      if (original) transport.invoke.mockImplementation(original);
       await adapter.dispose();
     }
   });

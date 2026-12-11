@@ -2766,6 +2766,28 @@ it("leases a leased codec method from its ready lane up to the caller's deadline
   expect(options?.lease?.hardMs).toBe(300_000 - 250);
 });
 
+it("ends an in-flight leased call when its org's lanes are revoked, not at its deadline (3.2e)", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const entered = gate();
+  const never = gate();
+  handleInvocation = async (_method, payload) => {
+    const { args } = payload as Request;
+    if (args[0] === "slow") {
+      entered.resolve();
+      await never.promise;
+    }
+    return args[0];
+  };
+  const pending = lanes
+    .invoke("run", ["slow"], { ...org("revoked"), work: "stream", lease: { hardMs: 600_000 } })
+    .catch((error: unknown) => error);
+  await entered.promise;
+  lanes.revokeOrg("revoked");
+  expect(await pending).toBeInstanceOf(Error);
+  never.resolve();
+});
+
 it("dispatches a queued codec with only its remaining budget and drops an expired waiter", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const lanes = supervisor(

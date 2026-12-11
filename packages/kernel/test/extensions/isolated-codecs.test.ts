@@ -963,7 +963,7 @@ describe("web fetch codec (3.2e)", () => {
   it("cuts the markdown to maxChars, sends it through the sink and checks it on return", async () => {
     const { reply, sink } = await fetched("héllo wörld");
     expect(reply).toEqual({ finalUrl: "https://example.test/final", title: "Title", chars: 5 });
-    expect(fetchReply(reply, sink, { exceeded: false })).toEqual({
+    expect(fetchReply(reply, sink, { exceeded: false }, 300_000)).toEqual({
       finalUrl: "https://example.test/final",
       title: "Title",
       markdown: "héllo",
@@ -984,21 +984,30 @@ describe("web fetch codec (3.2e)", () => {
     );
     expect(writes.every((size) => size <= CODEC_SINK_CHUNK_BYTES)).toBe(true);
     expect(writes.reduce((a, b) => a + b, 0)).toBe(300_000);
-    expect(fetchReply(reply, sink, { exceeded: false }).markdown).toHaveLength(300_000);
+    expect(fetchReply(reply, sink, { exceeded: false }, 300_000).markdown).toHaveLength(300_000);
+  });
+
+  it("refuses a reply longer than the characters asked for", async () => {
+    // single-byte characters fit the four-bytes-a-character sink well past maxChars
+    const sink = new CodecSink(webFetchSinkBytes(5));
+    sink.write(new TextEncoder().encode("abcdefgh"));
+    expect(() =>
+      fetchReply({ finalUrl: "https://example.test/", chars: 8 }, sink, { exceeded: false }, 5),
+    ).toThrow(new IsolatedRpcError("invalid"));
   });
 
   it("refuses markdown that does not match the reply's length or is not UTF-8", async () => {
     const { reply, sink } = await fetched("hello");
-    expect(() => fetchReply({ ...reply, chars: 4 }, sink, { exceeded: false })).toThrow(
+    expect(() => fetchReply({ ...reply, chars: 4 }, sink, { exceeded: false }, 300_000)).toThrow(
       new IsolatedRpcError("invalid"),
     );
     const broken = new CodecSink(8);
     broken.write(new Uint8Array([0xc3]));
-    expect(() => fetchReply({ ...reply, chars: 1 }, broken, { exceeded: false })).toThrow(
+    expect(() => fetchReply({ ...reply, chars: 1 }, broken, { exceeded: false }, 300_000)).toThrow(
       new IsolatedRpcError("invalid"),
     );
     expect(() =>
-      fetchReply({ ...reply, markdown: "x" }, new CodecSink(8), { exceeded: false }),
+      fetchReply({ ...reply, markdown: "x" }, new CodecSink(8), { exceeded: false }, 300_000),
     ).toThrow(IsolatedRpcError);
   });
 
@@ -1011,7 +1020,7 @@ describe("web fetch codec (3.2e)", () => {
       async () => {},
     );
     expect(error).toEqual({ error: "blocked" });
-    expect(() => fetchReply(error, undefined, { exceeded: false })).toThrow(
+    expect(() => fetchReply(error, undefined, { exceeded: false }, 300_000)).toThrow(
       new WebProviderError("Isolated fetch provider failed", { kind: "blocked" }),
     );
     await expect(
@@ -1027,8 +1036,8 @@ describe("web fetch codec (3.2e)", () => {
 
   it("turns a fetch past its request bound into an actionable tool error", async () => {
     const error = { error: "unavailable" };
-    expect(() => fetchReply(error, undefined, { exceeded: true })).toThrow(ToolError);
-    expect(() => fetchReply(error, undefined, { exceeded: true })).toThrow(
+    expect(() => fetchReply(error, undefined, { exceeded: true }, 300_000)).toThrow(ToolError);
+    expect(() => fetchReply(error, undefined, { exceeded: true }, 300_000)).toThrow(
       /more than 10 network requests \(redirects included\); fetch the final URL directly/,
     );
   });
