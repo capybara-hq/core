@@ -1,46 +1,8 @@
 diff --git a/dist/sandbox/linux-sandbox-utils.js b/dist/sandbox/linux-sandbox-utils.js
-index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4ddff4fd17 100644
+index b3acba671fe6356ad5d9e187ca13753f345f931b..45359c7c0f80d06d3c31c17c38ce62d222b7c370 100644
 --- a/dist/sandbox/linux-sandbox-utils.js
 +++ b/dist/sandbox/linux-sandbox-utils.js
-@@ -512,6 +512,37 @@ const bwrapMountPoints = new Set();
- // points — never before, because a live bind's source must stay.
- // generateFilesystemArgs pins it read-only inside every sandbox that uses it.
- let emptyMountSourceDir;
-+/**
-+ * capybara patch: the source bound on the placeholder of an absent write-denied file: an empty,
-+ * read-only regular file in a private directory of this process. /dev/null was bound there, and
-+ * bubblewrap's binds are nodev, so the placeholder could not even be read (EACCES): git, reading
-+ * the denied but absent `$HOME/.gitconfig`, failed on it. Read, this one is empty, as the absent
-+ * file would be; written, it refuses. Revalidated like the empty directory below.
-+ */
-+let emptyMountSourceFile;
-+function ensureEmptyMountSourceFile() {
-+    if (emptyMountSourceFile !== undefined) {
-+        try {
-+            const dir = fs.lstatSync(path.dirname(emptyMountSourceFile));
-+            const file = fs.lstatSync(emptyMountSourceFile);
-+            if (dir.isDirectory() && dir.uid === process.getuid?.() && (dir.mode & 0o077) === 0 &&
-+                file.isFile() && file.uid === process.getuid?.() && file.size === 0 &&
-+                (file.mode & 0o222) === 0) {
-+                return emptyMountSourceFile;
-+            }
-+        }
-+        catch {
-+            // Gone, or no longer inspectable: make a new one below.
-+        }
-+    }
-+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'srt-empty-file-'));
-+    fs.chmodSync(dir, 0o700);
-+    const file = path.join(dir, 'empty');
-+    fs.writeFileSync(file, '', { mode: 0o444, flag: 'wx' });
-+    fs.chmodSync(file, 0o444);
-+    emptyMountSourceFile = file;
-+    return file;
-+}
- function ensureEmptyMountSourceDir() {
-     if (emptyMountSourceDir !== undefined) {
-         // Revalidated, not trusted: the path is under the system temp dir, which
-@@ -818,7 +849,8 @@ export class WorkingDirectoryChanged extends Error {
+@@ -818,7 +818,8 @@ export class WorkingDirectoryChanged extends Error {
   * so a prefix (`exec`, `timeout 30`) or a suffix (`&& next`) still composes.
   * Throws {@link LinuxSandboxProfileError} when the profile cannot run.
   */
@@ -50,7 +12,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      // Whose the arguments are and what lowers each share: the mandatory denies
      // follow from what the working directory holds, not from the configuration.
      const shares = () => `${mounts.mandatoryDenyArgs} of its arguments are built-in write protection, in no list of the configuration: shell and tool settings and each git repository's hooks and config, in and below the working directory, and the directories holding them. For fewer, run from a directory with fewer repositories in it, or allow writing to fewer of them; a lower mandatoryDenySearchDepth leaves the deeper ones unprotected. The other ${bwrapArgs.length - mounts.mandatoryDenyArgs} are what the configuration expands to: each path takes about three arguments, each environment variable two`;
-@@ -831,7 +863,7 @@ function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
+@@ -831,7 +832,7 @@ function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
      if (mountWords.some(word => word.includes('\0'))) {
          throw new LinuxSandboxProfileError('nul_in_path', 'Sandbox profile contains a path with a NUL byte, which neither a command line nor a file of bwrap arguments can carry');
      }
@@ -59,7 +21,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      const inlineBytes = Buffer.byteLength(inline, 'utf8');
      const limit = maxArgStrlen() - 1;
      if (inlineBytes <= limit - ARG_HEADROOM_BYTES) {
-@@ -857,6 +889,7 @@ function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
+@@ -857,6 +858,7 @@ function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
          `exec ${BWRAP_ARGS_FD}<"$1" && shift && exec "$@"`,
          'srt-args',
          bwrapArgsProfilePath(argsFd),
@@ -67,63 +29,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
          bwrapBinary,
          ...bwrapArgs.slice(0, mounts.start),
          '--args',
-@@ -916,6 +949,24 @@ function registerExitCleanupHandler() {
-  *
-  * Also closes the `--args` profiles the wraps of this batch opened.
-  */
-+/**
-+ * capybara patch: placeholders handed off to the embedder instead of removed here. The count above
-+ * is this process's; an embedder that runs each command in a process of its own would otherwise
-+ * have one command's cleanup remove the placeholders a command of another process still has its
-+ * denies mounted on, which lifts them (a write there then lands on the host). Once handed off,
-+ * cleanup removes none: the embedder takes them ({@link takeBwrapMountPoints}) and removes them
-+ * once no command of any of its processes runs.
-+ */
-+let mountPointsHandedOff = false;
-+export function handOffBwrapMountPoints() {
-+    mountPointsHandedOff = true;
-+}
-+/** capybara patch: the placeholders made so far (absent paths bwrap made), forgotten here. */
-+export function takeBwrapMountPoints() {
-+    const taken = [...bwrapMountPoints];
-+    bwrapMountPoints.clear();
-+    return taken;
-+}
- export function cleanupBwrapMountPoints(opts) {
-     if (!opts?.force) {
-         if (activeSandboxCount > 0) {
-@@ -932,7 +983,8 @@ export function cleanupBwrapMountPoints(opts) {
-     }
-     // Deepest first: a sandbox wrapped while another's directory mount point is
-     // there gets its own inside it, and a directory goes only when it is empty.
--    const deepestFirst = [...bwrapMountPoints].sort((a, b) => b.length - a.length);
-+    // capybara patch: none once handed off to the embedder
-+    const deepestFirst = mountPointsHandedOff ? [] : [...bwrapMountPoints].sort((a, b) => b.length - a.length);
-     for (const mountPoint of deepestFirst) {
-         try {
-             // Only remove if it's still the empty file/directory bwrap created.
-@@ -956,7 +1008,19 @@ export function cleanupBwrapMountPoints(opts) {
-             // Ignore cleanup errors — the file may have already been removed
-         }
-     }
--    bwrapMountPoints.clear();
-+    if (!mountPointsHandedOff)
-+        bwrapMountPoints.clear();
-+    // capybara patch: the empty file source goes too (a live sandbox keeps its bind of it)
-+    if (emptyMountSourceFile !== undefined) {
-+        try {
-+            fs.unlinkSync(emptyMountSourceFile);
-+            fs.rmdirSync(path.dirname(emptyMountSourceFile));
-+        }
-+        catch {
-+            // Gone already, or no longer ours as made: left alone.
-+        }
-+        emptyMountSourceFile = undefined;
-+    }
-     if (emptyMountSourceDir !== undefined) {
-         try {
-             // rmdirSync, not a recursive remove: it neither follows a symlink nor
-@@ -1435,11 +1499,49 @@ const RELAYS_LISTEN = [
+@@ -1435,11 +1437,49 @@ const RELAYS_LISTEN = [
      'done',
      'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',
  ];
@@ -175,7 +81,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      // Default to bash for backward compatibility
      const shellPath = shell || 'bash';
      // Host filesystem is bind-mounted into the sandbox, so an explicit
-@@ -1454,8 +1556,10 @@ function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, apply
+@@ -1454,8 +1494,10 @@ function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, apply
      // nothing listens; one that takes IPv4 refuses a client to which `localhost`
      // is ::1 and that tries no second address. So the family is named: IPv6 with
      // IPv4 mapped in, which serves both, and IPv4 alone where that fails.
@@ -188,7 +94,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      const socatCommands = [
          relay(3128, httpSocketPath),
          '_srt_http=$!',
-@@ -1467,7 +1571,7 @@ function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, apply
+@@ -1467,7 +1509,7 @@ function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, apply
          // command (the kill), so under zsh a failing command reported 0. Single
          // quotes, so $? and $rc are read when the trap runs, not when it is set.
          "trap 'rc=$?; kill %1 %2 2>/dev/null; exit $rc' EXIT",
@@ -197,37 +103,32 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      ];
      // apply-seccomp runs after socat so socat can still create Unix sockets.
      if (applySeccompPrefix) {
-@@ -1719,6 +1823,8 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
-     // tampered with in between) would leave the binds already emitted pointing
-     // at a directory this same call has just judged not ours.
-     let emptySource;
-+    // capybara patch: the empty file source (ensureEmptyMountSourceFile)
-+    let emptyFileSource;
-     // Where a mount given `p` lands: `p` fully resolved, every symlink on the
-     // way and not one hop. One resolution per path per wrap, so every predicate
-     // below sees the same answer, and none before the mandatory-deny scan's
-@@ -2339,7 +2445,8 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
-                 case MountPointKind.Directory:
-                     return (emptySource ?? (emptySource = ensureEmptyMountSourceDir()));
-                 case MountPointKind.File:
--                    return '/dev/null';
-+                    // capybara patch: an empty regular file (ensureEmptyMountSourceFile)
-+                    return (emptyFileSource ?? (emptyFileSource = ensureEmptyMountSourceFile()));
-                 case MountPointKind.Unmakeable:
-                     // Never mounted: unmakeableDenyDests keeps it out of what is emitted.
-                     return '/dev/null';
-@@ -2799,6 +2906,10 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
-     // like the store, to overlay any earlier --bind that covers it. A same-uid
-     // process on the host can still swap the source between wrap and run, which
-     // is outside what this library defends against.
-+    // capybara patch: the empty file's directory is kept read-only too
-+    if (emptyFileSource !== undefined) {
-+        args.push('--ro-bind', path.dirname(emptyFileSource), path.dirname(emptyFileSource));
-+    }
-     if (emptySource !== undefined) {
-         args.push('--ro-bind', emptySource, emptySource);
-     }
-@@ -2851,7 +2962,7 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+@@ -2011,9 +2053,23 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+                 logForDebugging(`[Sandbox Linux] Skipping write path that could not be resolved: ${normalizedPath}`);
+                 continue;
+             }
+-            args.push('--bind', normalizedPath, normalizedPath);
++            // capybara patch: a write root the embedder vets writes the command's own overlay
++            // (lower: the root; upper and work: the embedder's directories), never the root itself
++            const overlay = (writeConfig.overlays || []).find(o => o.path === normalizedPath);
++            if (overlay !== undefined) {
++                args.push('--overlay-src', normalizedPath, '--overlay', overlay.upper, overlay.work, normalizedPath);
++            }
++            else {
++                args.push('--bind', normalizedPath, normalizedPath);
++            }
+             allowedWritePaths.push(normalizedPath);
+         }
++        // capybara patch: every overlay the embedder asked for is mounted, or the wrap refuses
++        for (const overlay of writeConfig.overlays || []) {
++            if (!allowedWritePaths.includes(overlay.path)) {
++                throw new Error(`The write root ${overlay.path} cannot be mounted as an overlay: it is missing, a link, or not a normalized absolute path`);
++            }
++        }
+         ancestorPinInsertAt = isAllowedWriteRoot('/')
+             ? args.length
+             : beneathAllowBinds;
+@@ -2851,7 +2907,7 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
   * inheritable sets.
   */
  export async function wrapCommandWithSandboxLinux(params) {
@@ -236,7 +137,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      // bubblewrap takes no patterns, so every path here is a name. The literal
      // lists are folded into the lists they belong to, once, so that nothing
      // below can read a list and miss them; a pattern in `allowOnly` that is no
-@@ -2889,6 +3000,16 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -2889,6 +2945,16 @@ export async function wrapCommandWithSandboxLinux(params) {
      // tag from a single key the same way.
      const attributionKey = encodeSandboxedCommand(attributionKeyFor(command, commandId));
      const bwrapArgs = ['--new-session', '--die-with-parent'];
@@ -253,7 +154,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
      let applySeccompPrefix;
      try {
          // ========== SECCOMP FILTER (Unix Socket Blocking) ==========
-@@ -2961,7 +3082,9 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -2961,7 +3027,9 @@ export async function wrapCommandWithSandboxLinux(params) {
          if (needsNetworkRestriction) {
              // Always unshare network namespace to isolate network access
              // This removes all network interfaces, effectively blocking all network
@@ -264,7 +165,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
              // If proxy sockets are provided, bind them into the sandbox to allow
              // filtered network access through the proxy. If not provided, network
              // is completely blocked (empty allowedDomains = block all)
-@@ -2988,7 +3111,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -2988,7 +3056,7 @@ export async function wrapCommandWithSandboxLinux(params) {
                  // which forwards to the Unix socket that bridges to the host's proxy server
                  const proxyEnv = generateProxyEnvVars(3128, // Internal HTTP listener port
                  1080, // Internal SOCKS listener port
@@ -273,7 +174,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
                  bwrapArgs.push(...proxyEnv.flatMap((env) => {
                      const firstEq = env.indexOf('=');
                      const key = env.slice(0, firstEq);
-@@ -3106,7 +3229,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -3106,7 +3174,7 @@ export async function wrapCommandWithSandboxLinux(params) {
          // so socat starts before seccomp is applied. Otherwise invoke apply-seccomp
          // directly if we have a binary.
          if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {
@@ -282,7 +183,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
              bwrapArgs.push(sandboxCommand);
          }
          else if (applySeccompPrefix) {
-@@ -3116,7 +3239,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+@@ -3116,7 +3184,7 @@ export async function wrapCommandWithSandboxLinux(params) {
          else {
              bwrapArgs.push(command);
          }
@@ -292,7 +193,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4d
          if (needsNetworkRestriction)
              restrictions.push('network');
 diff --git a/dist/sandbox/macos-sandbox-utils.js b/dist/sandbox/macos-sandbox-utils.js
-index 0e598b6..c6bfecb 100644
+index 0e598b612d84d24b09ec2ab0d7ccc9b009c9457b..c6bfecb78a4428f5ff99346fcb8229d072b32d91 100644
 --- a/dist/sandbox/macos-sandbox-utils.js
 +++ b/dist/sandbox/macos-sandbox-utils.js
 @@ -745,12 +745,20 @@ function generateWriteRules(config, logTag, allowGitConfig, writeRoots) {
@@ -678,7 +579,7 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..f69144351e5c8dc090cc20cd182bbc76
      };
  }
 diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
-index 76b00b1..2bf2440 100644
+index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..c06797ddfac2504abda49944adafe3b5a98f5664 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
 @@ -608,6 +608,35 @@ export const NetworkConfigSchema = z.object({
@@ -736,7 +637,7 @@ index 76b00b1..2bf2440 100644
      httpProxyPort: z
          .number()
          .int()
-@@ -832,6 +873,17 @@ export const FilesystemConfigSchema = z.object({
+@@ -832,6 +873,28 @@ export const FilesystemConfigSchema = z.object({
          .boolean()
          .optional()
          .describe('Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.'),
@@ -751,22 +652,24 @@ index 76b00b1..2bf2440 100644
 +    }))
 +        .optional()
 +        .describe('macOS only: ordered raw SBPL regex write rules applied after all other write rules'),
++    // capybara patch: write roots bubblewrap mounts as an overlay instead of binding them
++    // writable: the command writes `upper` (with `work`, both the embedder's), the root is the
++    // lower layer, and the embedder merges what it vets back into the root
++    linuxOverlays: z
++        .array(z.object({
++        path: z.string().startsWith('/'),
++        upper: z.string().startsWith('/'),
++        work: z.string().startsWith('/'),
++    }))
++        .optional()
++        .describe('Linux only: allowWrite paths mounted as overlays (lower: the path; upper and work: given)'),
  });
  /**
   * Configuration schema for ignoring specific sandbox violations
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index d475e55977bf54a2fe00a0c6aba38313761d55aa..94716b14a4e9663d74466075c466add9a83690b2 100644
+index d475e55977bf54a2fe00a0c6aba38313761d55aa..eb1d4b58b8630571ab3d165f142bf639cae30891 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
-@@ -14,7 +14,7 @@ import { whichSync } from '../utils/which.js';
- import { getPlatform, getWslVersion } from '../utils/platform.js';
- import * as fs from 'fs';
- import { randomBytes } from 'node:crypto';
--import { WorkingDirectoryChanged, wrapCommandWithSandboxLinux, initializeLinuxNetworkBridge, checkLinuxDependencies, cleanupBwrapMountPoints, linuxGetCwdMandatoryDenyPaths, } from './linux-sandbox-utils.js';
-+import { WorkingDirectoryChanged, wrapCommandWithSandboxLinux, initializeLinuxNetworkBridge, checkLinuxDependencies, cleanupBwrapMountPoints, linuxGetCwdMandatoryDenyPaths, handOffBwrapMountPoints, takeBwrapMountPoints, } from './linux-sandbox-utils.js';
- import { expandReadDenyGlobLinuxSteps } from './read-deny-glob.js';
- import { wrapCommandWithSandboxMacOS, startMacOSSandboxLogMonitor, } from './macos-sandbox-utils.js';
- import { startLinuxSandboxViolationMonitor, } from './linux-violation-monitor.js';
 @@ -26,6 +26,8 @@ import { canonicalizeHost, isValidHost, redactUrl, resolveParentProxy, } from '.
  import { ALLOWED_DOMAIN_ENTRY_MESSAGE, isValidAllowedDomainEntry, matchesDomainPattern, matchesDomainPatternWithPort, stripDomainPatternPort, } from './domain-pattern.js';
  import { createResolvedAddressGuard, isResolvedAddressDenied, } from './resolved-address-guard.js';
@@ -792,16 +695,18 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..94716b14a4e9663d74466075c466add9
      // Check allowed domains
      for (const allowedDomain of config.network.allowedDomains) {
          if (matchesDomainPatternWithPort(canonicalHost, port, allowedDomain)) {
-@@ -1516,6 +1527,8 @@ function getFsWriteConfig() {
+@@ -1516,6 +1527,10 @@ function getFsWriteConfig() {
          allowOnly,
          denyWithinAllow: denyPaths,
          ...literalWriteLists(config.filesystem.allowWrite, config.filesystem.denyWrite),
 +        // capybara patch: ordered raw regex write rules (macOS)
 +        regexRules: config.filesystem.writeRegexRules ?? [],
++        // capybara patch: write roots mounted as overlays (Linux)
++        overlays: config.filesystem.linuxOverlays ?? [],
      };
  }
  /**
-@@ -1658,6 +1671,10 @@ function getAllowLocalBinding() {
+@@ -1658,6 +1673,10 @@ function getAllowLocalBinding() {
  function getAllowMachLookup() {
      return config?.network?.allowMachLookup;
  }
@@ -812,16 +717,18 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..94716b14a4e9663d74466075c466add9
  function getIgnoreViolations() {
      return config?.ignoreViolations;
  }
-@@ -1866,6 +1883,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1866,6 +1885,10 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  config?.filesystem.denyWrite ??
                  []),
              ...literalWriteLists(customConfig?.filesystem?.allowWrite ?? config?.filesystem.allowWrite, customConfig?.filesystem?.denyWrite ?? config?.filesystem.denyWrite),
 +            // capybara patch: ordered raw regex write rules (macOS)
 +            regexRules: customConfig?.filesystem?.writeRegexRules ?? config?.filesystem.writeRegexRules ?? [],
++            // capybara patch: write roots mounted as overlays (Linux)
++            overlays: customConfig?.filesystem?.linuxOverlays ?? config?.filesystem.linuxOverlays ?? [],
          };
          // For a caller that never reads checkDependencies(), the CLI among them.
          if (!ownInstallLogged) {
-@@ -1993,6 +2012,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1993,6 +2016,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  allowAllUnixSockets: getAllowAllUnixSockets(),
                  allowLocalBinding: getAllowLocalBinding(),
                  allowMachLookup: getAllowMachLookup(),
@@ -830,7 +737,7 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..94716b14a4e9663d74466075c466add9
                  ignoreViolations: getIgnoreViolations(),
                  allowPty,
                  allowGitConfig: getAllowGitConfig(),
-@@ -2040,6 +2061,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -2040,6 +2065,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  bwrapPath: config?.bwrapPath,
                  socatPath: config?.socatPath,
                  observeSocketPath: linuxMonitor?.observeSocketPath,
@@ -839,16 +746,6 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..94716b14a4e9663d74466075c466add9
                  abortSignal,
              }).catch((err) => {
                  // It awaits once more, for its scan: see the invariant above.
-@@ -2627,6 +2650,9 @@ export const SandboxManager = {
-     askCallbackDenyReason: true,
-     cleanupAfterCommand,
-     reset,
-+    // capybara patch: Linux placeholders removed by the embedder
-+    handOffLinuxMountPoints: handOffBwrapMountPoints,
-+    takeLinuxMountPoints: takeBwrapMountPoints,
-     getMitmCA: () => mitmCA,
-     getWindowsProfileRead: () => windowsProfileRead,
-     getWindowsProfileReadWarnings: () => [...windowsProfileReadWarnings],
 diff --git a/dist/sandbox/sandbox-utils.js b/dist/sandbox/sandbox-utils.js
 index f2f122821ae19cc7d705f13eba853ed4d47f30dd..7ce42e7737d4495de0d7a60c6716e51c386ed15c 100644
 --- a/dist/sandbox/sandbox-utils.js

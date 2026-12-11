@@ -177,3 +177,32 @@ describe("sandbox-runtime write regex rules patch", () => {
     expect(out.slice(dir)).not.toMatch(/\(allow file-write/);
   });
 });
+
+// Linux write roots mounted as overlays (`filesystem.linuxOverlays`): the device vets what a
+// command wrote before merging it (linux-overlay.ts). The mount itself runs in
+// runtime-backend-linux.test.ts.
+describe("sandbox-runtime Linux overlay patch", () => {
+  it("keeps linuxOverlays in the filesystem schema; the placeholder hand-off is gone", async () => {
+    const { FilesystemConfigSchema } = await load("sandbox-config.js");
+    const parsed = FilesystemConfigSchema.safeParse({
+      denyRead: [],
+      allowWrite: ["/w"],
+      denyWrite: [],
+      linuxOverlays: [{ path: "/w", upper: "/o/upper", work: "/o/work" }],
+    });
+    expect(parsed.data?.linuxOverlays).toEqual([
+      { path: "/w", upper: "/o/upper", work: "/o/work" },
+    ]);
+    expect(
+      FilesystemConfigSchema.safeParse({
+        denyRead: [],
+        allowWrite: [],
+        denyWrite: [],
+        linuxOverlays: [{ path: "relative", upper: "/u", work: "/w" }],
+      }).success,
+    ).toBe(false);
+    const { SandboxManager } = await load("sandbox-manager.js");
+    expect(SandboxManager).not.toHaveProperty("handOffLinuxMountPoints");
+    expect(SandboxManager).not.toHaveProperty("takeLinuxMountPoints");
+  });
+});

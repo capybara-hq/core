@@ -244,6 +244,7 @@ describe("installed closure", () => {
       "inline/mac-worker.mjs",
       "inline/native-files.py",
       "inline/output-spool-helper.py",
+      "inline/overlay-lister.py",
     ]);
   });
 });

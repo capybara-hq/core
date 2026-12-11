@@ -25,6 +25,8 @@ export interface RuntimeExecOp {
   /** The operation's identity (device, operation id). */
   scope: SandboxOperationScope;
   args: Omit<SandboxExecOptions, "signal">;
+  /** A background command (Linux: its writes are merged into the machine while it runs too). */
+  background?: boolean;
 }
 
 /** Runs an operation's commands and file operations under its rules. */
@@ -50,10 +52,16 @@ export interface RuntimeBackendOptions {
    * for sandboxed commands on Linux.
    */
   netns?: ConnectionNetns;
-  /** Linux: the index budget (default `PROTECT_BUDGET_MS`); a test seam. */
-  protectBudgetMs?: number;
-  /** Linux: a path the quarantine moved aside, and where it is now (for `commands.log`). */
-  onQuarantine?: (path: string, moved: string) => void;
+  /**
+   * Linux: the connection's overlay directory (`<connection dir>/overlay`, outside every write
+   * root): a sandboxed command writes an overlay of each write root there, and the device merges
+   * what it vets (`linux-overlay.ts`). Required for sandboxed commands with write roots on Linux.
+   */
+  overlayDir?: string;
+  /** Linux: the interpreter of the overlay lister (default `/usr/bin/python3`). */
+  pythonPath?: string;
+  /** Linux: test seams of the overlay merge. Never set in production. */
+  overlaySeams?: MacWorkerRequest["overlaySeams"];
   /** The worker (default: the operation worker on macOS and Linux); a test seam. */
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
   /** A test seam: the home and environment of version managers. */
@@ -128,10 +136,10 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
           ...(options.tempDir ? { tempDir: options.tempDir } : {}),
           ...(options.toolHome ? { toolHome: options.toolHome } : {}),
           ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
-          ...(options.onQuarantine ? { onQuarantine: options.onQuarantine } : {}),
-          ...(options.protectBudgetMs !== undefined
-            ? { protectBudgetMs: options.protectBudgetMs }
-            : {}),
+          ...(options.overlayDir ? { overlayDir: options.overlayDir } : {}),
+          ...(options.pythonPath ? { pythonPath: options.pythonPath } : {}),
+          ...(options.overlaySeams ? { overlaySeams: options.overlaySeams } : {}),
+          ...(op.background ? { background: true } : {}),
           ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
           beforeLaunch: async () => signal.throwIfAborted(),
           onLaunch: async () => {},

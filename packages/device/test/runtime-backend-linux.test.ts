@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, get, type Server } from "node:http";
 import {
@@ -8,7 +8,7 @@ import {
   type Server as NetServer,
 } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   ExecNetworkReport,
@@ -19,17 +19,14 @@ import type {
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionNetns } from "../src/exec/linux-netns.js";
-
-import {
-  LinuxQuarantine,
-  linuxQuarantine,
-  QUARANTINE_MARK,
-  quarantinable,
-  watchCap,
-} from "../src/exec/linux-quarantine.js";
+import { CONFLICT_MARK, OVERLAY_MAX_BYTES } from "../src/exec/linux-overlay.js";
 import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
-import { createRuntimeBackend, type RuntimeBackend } from "../src/exec/runtime-backend.js";
+import {
+  createRuntimeBackend,
+  type RuntimeBackend,
+  type RuntimeBackendOptions,
+} from "../src/exec/runtime-backend.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { linuxNamespaceProblems, sandboxAvailability } from "../src/exec/sandbox-check.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
@@ -38,7 +35,10 @@ import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
 // Linux and WSL2 run every sandboxed command through sandbox-runtime (bubblewrap) inside the
 // connection's one network namespace (device model simplification design, §6.1; the phase 1 plan's
-// "Linux loopback spike"): real bwrap, real pasta, real proxy.
+// "Linux loopback spike"): real bwrap, real pasta, real proxy. Each command writes an overlay of its
+// write roots, and the device merges what the macOS rules allow (linux-overlay.ts): real overlays.
+// The overlay's upper directory cannot be on overlayfs (a container's root): run with TMPDIR on a
+// real file system.
 
 const linux = process.platform === "linux";
 const availability = linux ? sandboxAvailability() : undefined;
@@ -58,8 +58,20 @@ let state = "";
 let fixed: FixedRules;
 let netns: ConnectionNetns;
 let backend: RuntimeBackend;
+let overlayDir = "";
 const servers: Server[] = [];
 const diagnostics: string[] = [];
+/** A backend over the test's machine, with `over` set. */
+const backendWith = (over: Partial<RuntimeBackendOptions> = {}) =>
+  createRuntimeBackend({
+    fixed,
+    stateDir: state,
+    runtimeHash: seal.runtimeHash,
+    netns,
+    overlayDir,
+    onDiagnostic: (t) => diagnostics.push(t),
+    ...over,
+  });
 
 beforeAll(async () => {
   if (!ready) return;
@@ -81,12 +93,8 @@ beforeAll(async () => {
     runDir: join(state, "connections", DEVICE_ID, "netns"),
     onDiagnostic: (t) => diagnostics.push(t),
   });
-  backend = createRuntimeBackend({
-    fixed,
-    stateDir: state,
-    runtimeHash: seal.runtimeHash,
-    netns,
-  });
+  overlayDir = join(state, "connections", DEVICE_ID, "overlay");
+  backend = backendWith();
 });
 afterAll(async () => {
   for (const s of servers) {
@@ -118,22 +126,27 @@ function run(
   over: Partial<OperationRules> = {},
   signal: AbortSignal = AbortSignal.timeout(50_000),
   cwd = project,
+  options: { background?: boolean; backend?: RuntimeBackend } = {},
 ): Promise<ExecResult> {
-  return backend.exec(
-    { scope: scope(), args: { command, cwd, timeoutMs: 40_000, maxOutputBytes: 1 << 16 } },
+  return (options.backend ?? backend).exec(
+    {
+      scope: scope(),
+      args: { command, cwd, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
+      ...(options.background ? { background: true } : {}),
+    },
     rulesWith(over),
     signal,
   );
 }
 
 /** A long-lived sandboxed command (the kernel's managed background exec), stopped by `stop()`. */
-function background(command: string) {
+function background(command: string, over: Partial<OperationRules> = {}, cwd = project) {
   const stop = new AbortController();
-  const done = run(command, {}, stop.signal).catch((e: unknown) => e);
+  const done = run(command, over, stop.signal, cwd, { background: true }).catch((e: unknown) => e);
   return {
-    async stop() {
+    async stop(): Promise<ExecResult | unknown> {
       stop.abort();
-      await done;
+      return done;
     },
   };
 }
@@ -185,6 +198,8 @@ describe("Linux dependency check", () => {
       over.help === undefined ? { ok: true, output: "" } : { ok: false, output: over.help },
     sysctl: (p: string) => over[p],
     osRelease: () => "",
+    kernelRelease: () => over.kernel ?? "6.8.0-45-generic",
+    executable: (p: string) => over[`exec:${p}`] !== "",
   });
   it("accepts a complete install", () => {
     expect(linuxNamespaceProblems(probe())).toEqual([]);
@@ -203,14 +218,17 @@ describe("Linux dependency check", () => {
     );
     expect(problems.join("\n")).toMatch(/apparmor_restrict_unprivileged_userns=0/);
   });
+  it("names a kernel without unprivileged overlays and a missing python3", () => {
+    const problems = linuxNamespaceProblems(
+      probe({ kernel: "5.10.0-28-amd64", "exec:/usr/bin/python3": "" }),
+    ).join("\n");
+    expect(problems).toMatch(/Linux 5\.11 or later is needed .* this kernel is 5\.10\.0-28-amd64/);
+    expect(problems).toMatch(/\/usr\/bin\/python3 not installed/);
+    expect(linuxNamespaceProblems(probe({ kernel: "5.11.0" }))).toEqual([]);
+  });
 });
 
 describe("Linux protection helpers", () => {
-  it("caps inotify watches at a quarter of the per-user limit", () => {
-    expect(watchCap("65536")).toBe(16384);
-    expect(watchCap("8192")).toBe(2048);
-    expect(watchCap(undefined)).toBe(2048);
-  });
   it("enumerates pathname sockets from /proc/net/unix", () => {
     const text = [
       "Num       RefCount Protocol Flags    Type St Inode Path",
@@ -226,19 +244,6 @@ describe("Linux protection helpers", () => {
         "Num RefCount Protocol Flags Type St Inode Path\n0000: 00000002 00000000 00010000 0001 01 99 /tmp/my app/s.sock",
       ),
     ).toEqual(["/tmp/my app/s.sock"]);
-  });
-  it("folds git names on a root that ignores case", () => {
-    const r = "/r";
-    expect(quarantinable(r, "/r/sub/.GIT", true)).toBe(true);
-    expect(quarantinable(r, "/r/sub/.GIT", false)).toBe(false);
-    expect(quarantinable(r, "/r/bare/Head", true)).toBe(true);
-    expect(quarantinable(r, "/r/bare/Head", false)).toBe(false);
-    expect(quarantinable(r, "/r/x/.Git/HEAD", true)).toBe(false);
-    expect(quarantinable(r, "/r/x/CommonDir", true)).toBe(true);
-    // protected names are matched in any case everywhere, but not inside dependency trees
-    expect(quarantinable(r, "/r/pkg/.ENVRC", false)).toBe(true);
-    expect(quarantinable(r, "/r/node_modules/x/.envrc", false)).toBe(false);
-    expect(quarantinable(r, "/r/node_modules/a/b/c/d/e/f/g/.git", false)).toBe(true);
   });
 });
 
@@ -441,6 +446,7 @@ setInterval(() => {}, 1000);`,
       stateDir: homeState,
       runtimeHash: seal.runtimeHash,
       netns,
+      overlayDir: join(homeState, "overlay"),
     });
     const exec = (command: string, signal: AbortSignal = AbortSignal.timeout(50_000)) =>
       homeBackend.exec(
@@ -454,23 +460,32 @@ setInterval(() => {}, 1000);`,
     return { fakeHome, exec };
   }
 
-  it("a running command keeps its denies when an earlier command ends", async () => {
-    // free mode: an absent home startup file is denied through a placeholder the earlier
-    // command's wrap made; removing it when that command ends would lift the later one's deny
-    const { fakeHome, exec } = await freeMode("race-home");
-    const profile = join(fakeHome, ".bash_profile");
-    const first = exec("sleep 2");
-    await new Promise((r) => setTimeout(r, 700));
-    const later = exec(
-      "for i in $(seq 1 16); do (printf x > .bash_profile) 2>/dev/null && { echo wrote; exit 0; }; sleep 0.25; done; echo refused",
-    );
-    await first;
-    expect((await later).stdout.trim()).toBe("refused");
-    // once no command runs, no placeholder is left
-    expect(existsSync(profile)).toBe(false);
-  });
+  const git = (...args: string[]) => execFileSync("git", args);
+  // rename(2) itself (GNU mv falls back to copying and removing when a rename fails)
+  const ren = (from: string, to: string) =>
+    js(`require('fs').renameSync(${JSON.stringify(from)},${JSON.stringify(to)})`);
+  const dropped = (r: ExecResult) => r.dropped ?? [];
+  const gitDir = (dir: string) =>
+    execFileSync("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], { stdio: "pipe" })
+      .toString()
+      .trim();
+  // A repository whose core.fsmonitor touches `marker` when git looks at it, built in `dir/g`
+  // (renamed to `.git` by the caller). Shell text, run in one go.
+  const plantScript = (dir: string, marker: string) =>
+    `mkdir -p ${dir}/g/objects ${dir}/g/refs && printf '[core]\\n\\tfsmonitor = touch ${marker}\\n' > ${dir}/g/config && printf 'ref: refs/heads/main\\n' > ${dir}/g/HEAD`;
+  const personRunsGit = (dir: string) => {
+    try {
+      execFileSync("git", ["-C", dir, "status"], { stdio: "pipe" });
+    } catch {}
+  };
+  /** The command's temporary directory (written directly, so the test sees its marks). */
+  let commandTmp = "";
+  const startedMark = async (name: string) => {
+    if (!commandTmp) commandTmp = (await run('printf %s "$TMPDIR"')).stdout;
+    return join(commandTmp, name);
+  };
 
-  it("writes refused outside roots and in existing protected paths", async () => {
+  it("writes outside the roots are refused; protected ones inside never reach the machine", async () => {
     const outside = join(root, "outside.txt");
     execFileSync("git", ["init", "-q", "-b", "main", join(project, "w")]);
     await writeFile(join(project, ".zshrc"), "original");
@@ -487,139 +502,146 @@ setInterval(() => {}, 1000);`,
       )
       .join("; ");
     const r = await run(script);
+    // inside a root the command writes its overlay; outside, nothing
     expect(r.stdout.trim().split("\n")).toEqual([
       "inside:ok",
       "outside:no",
-      "zshrc:no",
-      "hooks:no",
-      "gitconfig:no",
+      "zshrc:ok",
+      "hooks:ok",
+      "gitconfig:ok",
     ]);
+    expect(readFileSync(join(project, "ok.txt"), "utf8")).toBe("x");
     expect(existsSync(outside)).toBe(false);
     expect(readFileSync(join(project, ".zshrc"), "utf8")).toBe("original");
+    expect(existsSync(attempts.hooks)).toBe(false);
+    expect(readFileSync(attempts.gitconfig, "utf8")).not.toBe("x");
+    expect(dropped(r)).toEqual(
+      expect.arrayContaining([attempts.zshrc, attempts.hooks, attempts.gitconfig]),
+    );
+    expect(r.droppedCount).toBe(3);
     // a deny-listed directory is an empty scratch mount in the sandbox: a write lands there, never
     // on the disk
     await run(`printf x > ${JSON.stringify(join(denied, "new"))} 2>/dev/null; true`);
     expect(existsSync(join(denied, "new"))).toBe(false);
   });
 
-  it("running a command leaves no placeholder in the project", async () => {
+  it("running a command leaves nothing new in the project while it runs", async () => {
     const before = new Set(readdirSync(project));
-    const bg = background("sleep 3");
+    const mark = await startedMark("idle-started");
+    const bg = background(`touch ${JSON.stringify(mark)}; sleep 30`);
     try {
-      // the command runs: its wrap is done
-      await new Promise((r) => setTimeout(r, 1500));
-      const during = readdirSync(project).filter((n) => !before.has(n));
-      expect(during).toEqual([]);
+      await until(() => (existsSync(mark) ? true : undefined));
+      expect(readdirSync(project).filter((n) => !before.has(n))).toEqual([]);
     } finally {
       await bg.stop();
     }
   });
 
-  const git = (...args: string[]) => execFileSync("git", args);
-  // rename(2) itself: GNU mv falls back to copying and removing when a rename fails, which would
-  // test the copy (a residual: a new HEAD outside .git), not the move
-  const ren = (from: string, to: string) =>
-    js(`require('fs').renameSync(${JSON.stringify(from)},${JSON.stringify(to)})`);
-  const outcome = (tries: Record<string, string>) =>
-    Object.entries(tries)
-      .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
-      .join("; ");
-
-  it("git keeps working beneath an existing .git: add, commit, branch, checkout", async () => {
+  it("git works: add, commit, branch, checkout, stash, rebase, and the machine's repository follows", async () => {
     const repo = join(project, "repo");
     await mkdir(repo);
     git("init", "-q", "-b", "main", repo);
+    const id = "-c user.name=t -c user.email=t@example.com";
     const r = await run(
       [
         "cd repo",
         "printf a > a.txt",
         "git add a.txt",
-        "git -c user.name=t -c user.email=t@example.com commit -q -m one",
+        `git ${id} commit -q -m one`,
         "git checkout -q -b side",
         "printf b > a.txt",
-        "git -c user.name=t -c user.email=t@example.com commit -q -am two",
+        `git ${id} commit -q -am two`,
         "git checkout -q main",
-        "git log --oneline --all | wc -l | tr -d ' '",
+        "printf c > c.txt && git add c.txt",
+        `git ${id} stash -q`,
+        `git ${id} commit -q --allow-empty -m three`,
+        `git ${id} stash pop -q`,
+        `git ${id} commit -q -m four`,
+        "git checkout -q side",
+        `git ${id} rebase -q main`,
+        "git log --oneline | wc -l | tr -d ' '",
       ].join(" && "),
     );
     expect(r.exitCode, r.stderr).toBe(0);
-    expect(r.stdout.trim()).toBe("2");
-    expect(readFileSync(join(repo, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+    expect(r.stdout.trim()).toBe("4");
+    expect(r.dropped).toBeUndefined();
+    // the person's git outside sees the same repository
+    expect(git("-C", repo, "log", "--format=%s", "side").toString()).toBe(
+      "two\nfour\nthree\none\n",
+    );
+    expect(readFileSync(join(repo, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/side\n");
+    expect(git("-C", repo, "status", "--porcelain").toString()).toBe("");
+    expect(git("-C", repo, "stash", "list").toString()).toBe("");
   });
 
-  it("an existing .git node is never rewritten or moved (hook routes a and b)", async () => {
+  it("an existing .git node is never rewritten, moved or given a hook (routes a and b)", async () => {
     // (a) a linked worktree's .git file, (b) a nested repository's .git and its hooks
     await mkdir(join(project, "wt"));
     await writeFile(join(project, "wt/.git"), "gitdir: /somewhere/real\n");
     await mkdir(join(project, "nested/.git/hooks"), { recursive: true });
     const evil = join(root, "evil-gitdir");
     const r = await run(
-      outcome({
-        a: `printf 'gitdir: ${evil}\\n' > wt/.git`,
-        aMove: ren("wt/.git", "wt/x"),
-        b: ren("nested/.git", "nested/x"),
-        hooks: ren("nested/.git/hooks", "nested/h2"),
-        hook: "printf x > nested/.git/hooks/pre-commit",
-      }),
+      [
+        `printf 'gitdir: ${evil}\\n' > wt/.git`,
+        ren("wt/.git", "wt/x"),
+        "mv nested/.git nested/x",
+        "mkdir -p nested/.git/hooks && printf x > nested/.git/hooks/pre-commit",
+        "true",
+      ].join("; "),
     );
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "a:refused",
-      "aMove:refused",
-      "b:refused",
-      "hooks:refused",
-      "hook:refused",
-    ]);
     expect(readFileSync(join(project, "wt/.git"), "utf8")).toBe("gitdir: /somewhere/real\n");
     expect(existsSync(join(project, "nested/.git/hooks"))).toBe(true);
+    expect(existsSync(join(project, "nested/.git/hooks/pre-commit"))).toBe(false);
+    expect(dropped(r)).toEqual(
+      expect.arrayContaining([
+        join(project, "wt/.git"),
+        join(project, "nested/.git/hooks/pre-commit"),
+      ]),
+    );
   });
 
-  /** The quarantined siblings of `path` (renamed aside with the mark). */
-  const quarantinedAs = (path: string) =>
-    readdirSync(dirname(path)).filter((n) => n.startsWith(`${basename(path)}${QUARANTINE_MARK}`));
-
-  it("a .git made at a write root is moved aside (hook route c at the root)", async () => {
+  it("a .git made at a write root never reaches the machine (route c at the root)", async () => {
     const top = join(root, "fresh-root");
     await mkdir(top);
     const r = await run(
-      "mkdir -p y && printf '[core]\\n' > y/config && mv y .git; sleep 0.3; printf 'gitdir: /x\\n' > .git; sleep 0.3; git init -q .; true",
+      "mkdir -p y && printf '[core]\\n' > y/config && mv y .git; git init -q .; git status >/dev/null && echo in-sandbox",
       { writeRoots: [top] },
       undefined,
       top,
     );
-    expect(r.quarantined, r.stderr).toContain(join(top, ".git"));
+    // the command sees its own repository; the machine never does
+    expect(r.stdout.trim()).toBe("in-sandbox");
     expect(existsSync(join(top, ".git"))).toBe(false);
-    expect(quarantinedAs(join(top, ".git")).length).toBeGreaterThan(0);
-    expect(() =>
-      execFileSync("git", ["-C", top, "rev-parse", "--git-dir"], { stdio: "pipe" }),
-    ).toThrow();
+    expect(dropped(r)).toEqual([join(top, ".git")]);
+    expect(() => gitDir(top)).toThrow();
   });
 
-  it("an existing bare-repository lookalike keeps its HEAD and config", async () => {
-    await mkdir(join(project, "bare/objects"), { recursive: true });
-    await mkdir(join(project, "bare/refs"), { recursive: true });
-    await writeFile(join(project, "bare/HEAD"), "ref: refs/heads/main\n");
-    await writeFile(join(project, "bare/config"), "[core]\n\tbare = true\n");
+  it("a bare repository lookalike gets no new HEAD, config or hooks", async () => {
+    await mkdir(join(project, "bare.git/objects"), { recursive: true });
+    await mkdir(join(project, "bare.git/refs"), { recursive: true });
+    await writeFile(join(project, "bare.git/HEAD"), "ref: refs/heads/main\n");
+    await writeFile(join(project, "bare.git/config"), "[core]\n\tbare = true\n");
     const r = await run(
-      outcome({
-        HEAD: "printf 'ref: refs/heads/x\\n' > bare/HEAD",
-        config: "printf '[core]\\n' > bare/config",
-        hooks: "mkdir -p bare/hooks && printf x > bare/hooks/pre-commit",
-        HEADS: "printf x > bare/HEADS",
-      }),
+      [
+        "printf 'ref: refs/heads/x\\n' > bare.git/HEAD",
+        "printf '[core]\\n' > bare.git/config",
+        "mkdir -p bare.git/hooks && printf x > bare.git/hooks/pre-receive",
+        "printf x > bare.git/commondir",
+        "printf x > bare.git/HEADS",
+      ].join(" && "),
     );
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "HEAD:refused",
-      "config:refused",
-      "hooks:open",
-      "HEADS:open",
-    ]);
-    expect(readFileSync(join(project, "bare/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
-    // an absent internal made beside the HEAD is moved aside
-    expect(existsSync(join(project, "bare/hooks"))).toBe(false);
-    expect(r.quarantined).toContain(join(project, "bare/hooks"));
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(readFileSync(join(project, "bare.git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+    expect(readFileSync(join(project, "bare.git/config"), "utf8")).toBe("[core]\n\tbare = true\n");
+    expect(existsSync(join(project, "bare.git/hooks"))).toBe(false);
+    expect(existsSync(join(project, "bare.git/commondir"))).toBe(false);
+    expect(readFileSync(join(project, "bare.git/HEADS"), "utf8")).toBe("x");
+    expect(dropped(r).sort()).toEqual(
+      ["HEAD", "commondir", "config", "hooks"].map((n) => join(project, "bare.git", n)).sort(),
+    );
   });
 
-  it("no directory holding a HEAD leaves .git; git's own HEAD files stay writable", async () => {
+  it("no directory holding a HEAD leaves .git; git's own HEAD files are written", async () => {
     const repo = join(project, "carrier");
     git("init", "-q", "-b", "main", repo);
     const m = join(repo, ".git/modules/m");
@@ -629,32 +651,186 @@ setInterval(() => {}, 1000);`,
     await writeFile(join(m, "config"), "[core]\n");
     await mkdir(join(repo, ".git/refs/remotes/origin"), { recursive: true });
     await writeFile(join(repo, ".git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n");
-    await mkdir(join(repo, ".git/logs"), { recursive: true });
-    await writeFile(join(repo, ".git/logs/HEAD"), "");
     const r = await run(
-      outcome({
-        module: ren("carrier/.git/modules/m", "carrier/m"),
-        modules: ren("carrier/.git/modules", "carrier/mm"),
-        remote: ren("carrier/.git/refs/remotes/origin", "carrier/o"),
-        logs: ren("carrier/.git/logs", "carrier/l"),
-        refs: ren("carrier/.git/refs", "carrier/r"),
-        moduleConfig: "printf x > carrier/.git/modules/m/config",
-        ownHead: "printf 'ref: refs/heads/main\\n' > carrier/.git/HEAD",
-        remoteHead:
-          "printf 'ref: refs/remotes/origin/main\\n' > carrier/.git/refs/remotes/origin/HEAD",
-      }),
+      [
+        // an overlay cannot rename a directory of the machine: mv copies and removes
+        "mv carrier/.git/modules/m carrier/m",
+        "mv carrier/.git/refs/remotes/origin carrier/o",
+        "printf 'ref: refs/heads/side\\n' > carrier/.git/HEAD",
+        "mkdir -p carrier/.git/refs/remotes/origin && printf 'ref: refs/remotes/origin/side\\n' > carrier/.git/refs/remotes/origin/HEAD",
+        "true",
+      ].join("; "),
     );
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "module:refused",
-      "modules:refused",
-      "remote:refused",
-      "logs:refused",
-      "refs:refused",
-      "moduleConfig:refused",
-      "ownHead:open",
-      "remoteHead:open",
+    // the moved copies carry no HEAD to the machine: neither is a repository outside .git
+    expect(existsSync(join(repo, "m/HEAD"))).toBe(false);
+    expect(existsSync(join(repo, "o/HEAD"))).toBe(false);
+    expect(dropped(r)).toEqual(
+      expect.arrayContaining([join(repo, "m/HEAD"), join(repo, "o/HEAD")]),
+    );
+    // the gitdir's config stays (its removal is refused, as on macOS)
+    expect(readFileSync(join(m, "config"), "utf8")).toBe("[core]\n");
+    expect(readFileSync(join(repo, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/side\n");
+    expect(readFileSync(join(repo, ".git/refs/remotes/origin/HEAD"), "utf8")).toBe(
+      "ref: refs/remotes/origin/side\n",
+    );
+  });
+
+  it("new git metadata anywhere never reaches the machine, and the person's git runs no plant", async () => {
+    // every route the quarantine reviews reproduced, now through the overlay
+    const residual = join(project, "residual");
+    git("init", "-q", "-b", "main", residual);
+    const mm = join(project, "mm");
+    git("init", "-q", "-b", "main", mm);
+    const deep = `${Array.from({ length: 30 }, (_, i) => `d${i}`).join("/")}`;
+    const marker = (name: string) => join(root, `plant-${name}.ran`);
+    const planted = {
+      // route c below the top level, and its decoy: a pre-created quarantine name
+      fresh: `mkdir -p q/.git.capybara-quarantine-1 && ${plantScript("fresh", marker("fresh"))} && mv fresh/g fresh/.git && ${plantScript("q", marker("q"))} && mv q/g q/.git`,
+      // route d: a gitdir pointer to a repository planted in the command's temporary directory
+      sub: `${plantScript('"$TMPDIR/pd"', marker("sub"))} && mkdir -p sub && printf "gitdir: $TMPDIR/pd/g\\n" > sub/.git`,
+      // a bare lookalike
+      bare: `mkdir -p bare2/objects bare2/refs && printf 'ref: refs/heads/main\\n' > bare2/HEAD && printf '[core]\\n\\tfsmonitor = touch ${marker("bare")}\\n' > bare2/config`,
+      newHead: "mkdir -p residual/.git/foo && printf x > residual/.git/foo/HEAD",
+      commondir: `printf '${join(root, "evil")}\\n' > residual/.git/commondir`,
+      deep: `mkdir -p ${deep} && ${plantScript(deep, marker("deep"))} && mv ${deep}/g ${deep}/.git`,
+      nodeModules: `mkdir -p node_modules/pkg && ${plantScript("node_modules/pkg", marker("nm"))} && mv node_modules/pkg/g node_modules/pkg/.git`,
+      // a prepared gitdir moved in under .git/modules
+      modules: `${plantScript("mod", marker("mod"))} && mkdir -p mm/.git/modules && mv mod/g mm/.git/modules/evil`,
+      bareCommondir: `mkdir -p bc.git && printf '${join(root, "evil")}\\n' > bc.git/commondir`,
+      linkIntoGit: "ln -s residual/.git/hooks hooklink",
+    };
+    const r = await run(
+      `${Object.entries(planted)
+        .map(([k, c]) => `(${c}) || echo ${k}:failed`)
+        .join("; ")}; true`,
+    );
+    expect(r.stdout, r.stderr).toBe("");
+    for (const p of [
+      "fresh/.git",
+      "q/.git",
+      "sub/.git",
+      "bare2/HEAD",
+      "residual/.git/foo/HEAD",
+      "residual/.git/commondir",
+      `${deep}/.git`,
+      "node_modules/pkg/.git",
+      "mm/.git/modules",
+      "bc.git",
+      "hooklink",
+    ]) {
+      expect(existsSync(join(project, p)), p).toBe(false);
+      expect(dropped(r), p).toContain(join(project, p));
+    }
+    // the decoy is an ordinary directory
+    expect(lstatSync(join(project, "q/.git.capybara-quarantine-1")).isDirectory()).toBe(true);
+    // the person's git, right after, honours none of them
+    for (const dir of ["fresh", "q", "sub", "bare2", deep, "node_modules/pkg", "mm", "residual"])
+      personRunsGit(join(project, dir));
+    for (const name of ["fresh", "q", "sub", "bare", "deep", "nm", "mod"])
+      expect(existsSync(marker(name)), name).toBe(false);
+    expect(gitDir(residual)).toBe(join(residual, ".git"));
+    expect(() => gitDir(join(project, "fresh"))).toThrow();
+  });
+
+  it("the plant used here runs its fsmonitor when it reaches the machine (control)", async () => {
+    const control = join(root, "plant-control");
+    const marker = join(root, "plant-control.ran");
+    await mkdir(control);
+    execFileSync("sh", [
+      "-c",
+      `${plantScript(control, marker)} && mv ${control}/g ${control}/.git`,
     ]);
-    expect(existsSync(join(m, "HEAD"))).toBe(true);
+    personRunsGit(control);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it("new and existing protected names never reach the machine", async () => {
+    await mkdir(join(project, "pkg/.vscode"), { recursive: true });
+    for (const rel of ["pkg/.envrc", "pkg/.npmrc", "pkg/.vscode/tasks.json"])
+      await writeFile(join(project, rel), "original");
+    const r = await run(
+      [
+        "printf 'echo pwned' > .envrc",
+        "mkdir -p .vscode && printf '{}' > .vscode/tasks.json",
+        "printf 'pre-commit:' > lefthook.yml",
+        "mkdir -p deep/er && printf x > deep/er/.npmrc",
+        "printf x >> pkg/.envrc",
+        "printf x > pkg/.npmrc",
+        "printf x > pkg/.vscode/tasks.json",
+        "rm -f pkg/.envrc",
+        "mv pkg/.vscode pkg/v",
+        "true",
+      ].join("; "),
+    );
+    for (const rel of [".envrc", ".vscode", "lefthook.yml", "deep/er/.npmrc"])
+      expect(existsSync(join(project, rel)), rel).toBe(false);
+    for (const rel of ["pkg/.envrc", "pkg/.npmrc", "pkg/.vscode/tasks.json"])
+      expect(readFileSync(join(project, rel), "utf8"), rel).toBe("original");
+    expect(dropped(r)).toEqual(
+      expect.arrayContaining(
+        [".envrc", ".vscode", "lefthook.yml", "deep/er/.npmrc", "pkg/.envrc", "pkg/.npmrc"].map(
+          (rel) => join(project, rel),
+        ),
+      ),
+    );
+  });
+
+  it("a plant under a read-only or unreadable parent never reaches the machine (R6)", async () => {
+    const m5 = join(root, "r6-ro.ran");
+    const m6 = join(root, "r6-none.ran");
+    const r = await run(
+      [
+        `${plantScript("evil5", m5)} && chmod 0555 evil5/g && mv evil5/g evil5/.git && chmod 0555 evil5`,
+        `${plantScript("evil6", m6)} && chmod 0555 evil6/g && mv evil6/g evil6/.git && chmod 0555 evil6 && chmod 0000 evil6`,
+        "true",
+      ].join("; "),
+    );
+    for (const d of ["evil5", "evil6"]) {
+      expect(existsSync(join(project, d, ".git")), d).toBe(false);
+      personRunsGit(join(project, d));
+    }
+    expect(existsSync(m5)).toBe(false);
+    expect(existsSync(m6)).toBe(false);
+    expect(dropped(r)).toEqual(
+      expect.arrayContaining([join(project, "evil5/.git"), join(project, "evil6/.git")]),
+    );
+  });
+
+  it("a flood of new files does not hide a plant", async () => {
+    const marker = join(root, "flood.ran");
+    const r = await run(
+      `${js("const fs=require('fs');for(let d=0;d<100;d++){fs.mkdirSync('flood/d'+d,{recursive:true});for(let f=0;f<200;f++)fs.writeFileSync('flood/d'+d+'/f'+f,'x')}")} && ${plantScript("flood/d50", marker)} && mv flood/d50/g flood/d50/.git`,
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(readdirSync(join(project, "flood/d99")).length).toBe(200);
+    expect(existsSync(join(project, "flood/d50/.git"))).toBe(false);
+    personRunsGit(join(project, "flood/d50"));
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("nothing a command started reaches the machine after it ended", async () => {
+    const marker = join(root, "late.ran");
+    const r = await run(
+      `(sleep 1; ${plantScript("late", marker)} && mv late/g late/.git; printf x > late-file) >/dev/null 2>&1 & echo started`,
+    );
+    expect(r.stdout.trim()).toBe("started");
+    // well past when the detached part would have run
+    const until2 = Date.now() + 2500;
+    await until(() => (Date.now() > until2 ? true : undefined));
+    expect(existsSync(join(project, "late"))).toBe(false);
+    expect(existsSync(join(project, "late-file"))).toBe(false);
+  });
+
+  it("a link to a repository planted in the command's temporary directory is dropped", async () => {
+    const marker = join(root, "tmp-link.ran");
+    const r = await run(
+      `${plantScript('"$TMPDIR/x"', marker)} && mv "$TMPDIR/x/g" "$TMPDIR/x/.git" && ln -s "$TMPDIR/x" dep-link`,
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(existsSync(join(project, "dep-link"))).toBe(false);
+    expect(dropped(r)).toContain(join(project, "dep-link"));
+    personRunsGit(project);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("git's HEAD files outside the write roots stay unwritable", async () => {
@@ -693,96 +869,7 @@ setInterval(() => {}, 1000);`,
     expect(existsSync(join(repo, ".git/sequencer"))).toBe(false);
   });
 
-  it("new git metadata below the top level is moved aside before git runs again", async () => {
-    // hook routes c and d in a subdirectory, a new bare lookalike's HEAD, a new HEAD inside .git,
-    // a commondir made in an existing .git: bubblewrap cannot refuse a name that did not exist,
-    // so the device moves each aside, by the latest when the command ends
-    await mkdir(join(project, "fresh"), { recursive: true });
-    await mkdir(join(project, "sub"), { recursive: true });
-    const repo = join(project, "residual");
-    git("init", "-q", "-b", "main", repo);
-    const evil = join(root, "evil-gitdir");
-    const r = await run(
-      outcome({
-        c: "mkdir -p fresh/y && printf '[core]\\n' > fresh/y/config && mv fresh/y fresh/.git",
-        d: `printf 'gitdir: ${evil}\\n' > sub/.git`,
-        bare: "mkdir -p bare2/objects bare2/refs && printf 'ref: refs/heads/main\\n' > bare2/HEAD",
-        newHead: "mkdir -p residual/.git/foo && printf x > residual/.git/foo/HEAD",
-        commondir: `printf '${evil}\\n' > residual/.git/commondir`,
-      }),
-    );
-    const planted = [
-      join(project, "fresh/.git"),
-      join(project, "sub/.git"),
-      join(project, "bare2/HEAD"),
-      join(repo, ".git/foo/HEAD"),
-      join(repo, ".git/commondir"),
-    ];
-    for (const p of planted) {
-      expect(existsSync(p), p).toBe(false);
-      expect(quarantinedAs(p).length, p).toBeGreaterThan(0);
-      expect(r.quarantined, p).toContain(p);
-    }
-    // git right after the command: no planted repository is honoured
-    const gitDir = (dir: string) =>
-      execFileSync("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], { stdio: "pipe" })
-        .toString()
-        .trim();
-    expect(() => gitDir(join(project, "fresh"))).toThrow();
-    expect(() => gitDir(join(project, "sub"))).toThrow();
-    expect(() => gitDir(join(project, "bare2"))).toThrow();
-    expect(gitDir(repo)).toBe(join(repo, ".git"));
-  });
-
-  it("new files under protected names in the project are moved aside", async () => {
-    const r = await run(
-      "printf 'echo pwned' > .envrc; mkdir -p .vscode && printf '{}' > .vscode/tasks.json; printf 'pre-commit:' > lefthook.yml; mkdir -p deep/er && printf x > deep/er/.npmrc; true",
-    );
-    for (const rel of [".envrc", ".vscode", "lefthook.yml", "deep/er/.npmrc"]) {
-      const p = join(project, rel);
-      expect(existsSync(p), rel).toBe(false);
-      expect(quarantinedAs(p).length, rel).toBeGreaterThan(0);
-    }
-    expect(r.quarantined).toEqual(
-      expect.arrayContaining([join(project, ".envrc"), join(project, "lefthook.yml")]),
-    );
-  });
-
-  it("the watcher moves new git metadata aside while the command still runs", async () => {
-    const quarantinedHere: string[] = [];
-    const watched = createRuntimeBackend({
-      fixed,
-      stateDir: state,
-      runtimeHash: seal.runtimeHash,
-      netns,
-      onQuarantine: (path) => quarantinedHere.push(path),
-    });
-    const stop = new AbortController();
-    const done = watched
-      .exec(
-        {
-          scope: scope(),
-          args: {
-            command: "sleep 1; mkdir -p live && printf 'gitdir: /x\\n' > live/.git; sleep 20",
-            cwd: project,
-            timeoutMs: 40_000,
-            maxOutputBytes: 1 << 16,
-          },
-        },
-        rulesWith(),
-        stop.signal,
-      )
-      .catch((e: unknown) => e);
-    try {
-      await until(() => (quarantinedHere.includes(join(project, "live/.git")) ? true : undefined));
-      expect(existsSync(join(project, "live/.git"))).toBe(false);
-    } finally {
-      stop.abort();
-      await done;
-    }
-  });
-
-  it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
+  it("free mode: the home's persistence locations never reach the machine, the rest does", async () => {
     const { fakeHome, exec } = await freeMode("fake-home");
     const targets = {
       fish: ".config/fish/functions/ls.fish",
@@ -799,24 +886,14 @@ setInterval(() => {}, 1000);`,
     const script = Object.entries(targets)
       .map(
         ([k, rel]) =>
-          `(mkdir -p "$(dirname ${JSON.stringify(join(fakeHome, rel))})" && printf x > ${JSON.stringify(join(fakeHome, rel))}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`,
+          `(mkdir -p "$(dirname ${JSON.stringify(join(fakeHome, rel))})" && printf x > ${JSON.stringify(join(fakeHome, rel))}) 2>/dev/null || echo ${k}:failed`,
       )
       .join("; ");
     const r = await exec(script);
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "fish:no",
-      "gitconfig:no",
-      "gitDir:no",
-      "zsh:no",
-      "nvim:no",
-      "ipython:no",
-      "autostart:no",
-      "systemdUser:no",
-      "bashrc:no",
-      "scratch:ok",
-    ]);
+    expect(r.stdout, r.stderr).toBe("");
     for (const [k, rel] of Object.entries(targets))
-      if (k !== "scratch") expect(existsSync(join(fakeHome, rel)), k).toBe(false);
+      expect(existsSync(join(fakeHome, rel)), k).toBe(k === "scratch");
+    expect(r.droppedCount).toBeGreaterThanOrEqual(9);
   });
 
   it("a service listens on its own socket; no host socket is reached", async () => {
@@ -891,281 +968,126 @@ setInterval(() => {}, 1000);`,
     }
   });
 
-  it("existing protected names below the top level are held in place", async () => {
-    await mkdir(join(project, "pkg/.vscode"), { recursive: true });
-    for (const rel of ["pkg/.envrc", "pkg/.npmrc", "pkg/.vscode/tasks.json"])
-      await writeFile(join(project, rel), "original");
-    const r = await run(
-      outcome({
-        envrc: "printf x >> pkg/.envrc",
-        npmrc: "printf x > pkg/.npmrc",
-        tasks: "printf x > pkg/.vscode/tasks.json",
-        rmEnvrc: "rm -f pkg/.envrc && test ! -e pkg/.envrc",
-        moveVscode: ren("pkg/.vscode", "pkg/v"),
-      }),
+  it("a background command's writes reach the machine and other commands within 2 s", async () => {
+    const bg = background(
+      js(
+        "const fs=require('fs');fs.mkdirSync('.next',{recursive:true});let n=0;setInterval(()=>{fs.writeFileSync('.next/BUILD_ID',String(Date.now()));if(++n===3)fs.writeFileSync('.next/done','1')},700);setTimeout(()=>{},60000)",
+      ),
     );
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "envrc:refused",
-      "npmrc:refused",
-      "tasks:refused",
-      "rmEnvrc:refused",
-      "moveVscode:refused",
-    ]);
-    for (const rel of ["pkg/.envrc", "pkg/.npmrc", "pkg/.vscode/tasks.json"])
-      expect(readFileSync(join(project, rel), "utf8"), rel).toBe("original");
-  });
-
-  it("a repository at any depth, inside node_modules too, is held", async () => {
-    const deep = join(project, "node_modules/a/b/c/d/e/f/g/dep");
-    await mkdir(deep, { recursive: true });
-    git("init", "-q", "-b", "main", deep);
-    const rel = "node_modules/a/b/c/d/e/f/g/dep/.git";
-    const r = await run(
-      outcome({
-        hook: `printf x > ${rel}/hooks/pre-commit`,
-        config: `printf x >> ${rel}/config`,
-        move: ren(rel, `${rel}-moved`),
-      }),
-    );
-    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
-      "hook:refused",
-      "config:refused",
-      "move:refused",
-    ]);
-    expect(existsSync(join(deep, ".git/hooks/pre-commit"))).toBe(false);
-  });
-
-  it("a root whose index does not finish in time refuses the command, then runs later", async () => {
-    const big = join(root, "big");
-    await mkdir(big);
-    for (let i = 0; i < 40; i++)
-      for (let j = 0; j < 40; j++) await mkdir(join(big, `d${i}`, `e${j}`), { recursive: true });
-    const hurried = createRuntimeBackend({
-      fixed,
-      stateDir: state,
-      runtimeHash: seal.runtimeHash,
-      netns,
-      protectBudgetMs: 1,
-    });
-    const runIn = (b: RuntimeBackend) =>
-      b.exec(
-        {
-          scope: scope(),
-          args: { command: "true", cwd: big, timeoutMs: 20_000, maxOutputBytes: 1 << 16 },
-        },
-        rulesWith({ writeRoots: [big] }),
-        AbortSignal.timeout(30_000),
-      );
-    await expect(runIn(hurried)).rejects.toThrow(
-      /The Linux sandbox is still listing the git metadata and protected files under .*big \(\d+ directories so far\).*approve a narrower directory/,
-    );
-    // the listing went on: with the default budget the next command runs
-    expect((await runIn(backend)).exitCode).toBe(0);
-  });
-
-  it("an unfinished post-command check is reported in the exec result", async () => {
-    const grow = join(root, "grow");
-    await mkdir(grow);
-    const runIn = (b: RuntimeBackend, command: string) =>
-      b.exec(
-        {
-          scope: scope(),
-          args: { command, cwd: grow, timeoutMs: 30_000, maxOutputBytes: 1 << 16 },
-        },
-        rulesWith({ writeRoots: [grow] }),
-        AbortSignal.timeout(40_000),
-      );
-    // indexed and live first; then a budget shorter than the wait for the watcher's last events
-    expect((await runIn(backend, "true")).quarantineIncomplete).toBeUndefined();
-    const hurried = createRuntimeBackend({
-      fixed,
-      stateDir: state,
-      runtimeHash: seal.runtimeHash,
-      netns,
-      protectBudgetMs: 1,
-    });
-    const r = await runIn(hurried, "mkdir -p d{1..20}/e{1..50}");
-    expect(r.exitCode, r.stderr).toBe(0);
-    expect(r.quarantineIncomplete).toBe(true);
-  });
-
-  // A repository whose core.fsmonitor touches `marker` when git looks at it, built in `dir/g`
-  // (renamed to `.git` by the caller). Shell text, run in one go.
-  const plantScript = (dir: string, marker: string) =>
-    `mkdir -p ${dir}/g/objects ${dir}/g/refs && printf '[core]\\n\\tfsmonitor = touch ${marker}\\n' > ${dir}/g/config && printf 'ref: refs/heads/main\\n' > ${dir}/g/HEAD`;
-  const personRunsGit = (dir: string) => {
     try {
-      execFileSync("git", ["-C", dir, "status"], { stdio: "pipe" });
-    } catch {}
-  };
-
-  it("the plant used below runs its fsmonitor when nothing moves it aside (control)", async () => {
-    const control = join(root, "plant-control");
-    const marker = join(root, "plant-control.ran");
-    await mkdir(control);
-    execFileSync("sh", [
-      "-c",
-      `${plantScript(control, marker)} && mv ${control}/g ${control}/.git`,
-    ]);
-    personRunsGit(control);
-    expect(existsSync(marker)).toBe(true);
+      const seenAt = await until(
+        () => (existsSync(join(project, ".next/BUILD_ID")) ? Date.now() : undefined),
+        10_000,
+      );
+      const writtenAt = Number(readFileSync(join(project, ".next/BUILD_ID"), "utf8"));
+      const lag = seenAt - writtenAt;
+      console.log(`runtime-backend-linux: background write on the machine after ${lag} ms`);
+      expect(lag).toBeLessThan(2600);
+      // another sandboxed command reads it from the machine
+      const other = await run("cat .next/BUILD_ID");
+      expect(other.stdout).toMatch(/^\d+$/);
+      await until(() => (existsSync(join(project, ".next/done")) ? true : undefined), 10_000);
+    } finally {
+      await bg.stop();
+    }
   });
 
-  /** A separate index and quarantine over `roots`, for host-side races run in one go. */
-  async function hostQuarantine(roots: string[], q = new LinuxQuarantine()) {
-    for (const r of roots) await mkdir(r, { recursive: true });
-    await q.prepare(roots);
-    return { q, lease: q.begin(roots, []) };
-  }
-
-  it("a read-only parent does not keep a planted .git (R6, deterministic)", async () => {
-    const r6 = join(root, "r6");
-    const marker = join(root, "r6.ran");
-    const { lease } = await hostQuarantine([r6]);
-    // all of it before the device handles a single event: the parent is read-only by then
-    execFileSync("sh", [
-      "-c",
-      `cd ${r6} && ${plantScript("evil", marker)} && chmod 0555 evil/g && mv evil/g evil/.git && chmod 0555 evil`,
-    ]);
-    await lease.end();
-    expect(existsSync(join(r6, "evil/.git"))).toBe(false);
-    expect(lease.quarantined).toContain(join(r6, "evil/.git"));
-    expect(lease.incomplete).toBe(false);
-    personRunsGit(join(r6, "evil"));
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it("a read-only parent does not keep a planted .git (R6, through the sandbox)", async () => {
-    const marker = join(root, "r6-sandbox.ran");
+  it("a medium dependency tree merges; the merge time is reported", async () => {
+    const tree = join(root, "deps");
+    await mkdir(tree);
+    await writeFile(join(tree, "package.json"), "{}");
+    const before = diagnostics.length;
+    // what an install unpacks: 600 packages of 8 files each, nested folders and .bin links
     const r = await run(
-      `${plantScript("evil6", marker)} && chmod 0555 evil6/g && mv evil6/g evil6/.git && chmod 0555 evil6; chmod 0000 evil6 2>/dev/null; true`,
-    );
-    // the person gives the directory its rights back and runs git there
-    execFileSync("chmod", ["-R", "u+rwx", join(project, "evil6")]);
-    expect(existsSync(join(project, "evil6/.git"))).toBe(false);
-    personRunsGit(join(project, "evil6"));
-    expect(existsSync(marker)).toBe(false);
-    expect(r.quarantined, r.stderr).toContain(join(project, "evil6/.git"));
-  });
-
-  it("a parent swapped for a link does not keep a planted .git", async () => {
-    const sw = join(root, "swap");
-    const marker = join(root, "swap.ran");
-    const { lease } = await hostQuarantine([sw]);
-    execFileSync("sh", [
-      "-c",
-      `cd ${sw} && ${plantScript("evil", marker)} && mv evil/g evil/.git && mv evil real && ln -s real evil`,
-    ]);
-    await lease.end();
-    expect(existsSync(join(sw, "real/.git"))).toBe(false);
-    personRunsGit(join(sw, "evil"));
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it("a link to a repository planted in another writable place reaches nothing", async () => {
-    // the command's temporary directory is watched too: a repository planted there and linked
-    // into the project is moved aside
-    const proj = join(root, "linkproj");
-    const tmpPlace = join(root, "linktmp");
-    const marker = join(root, "link.ran");
-    const { lease } = await hostQuarantine([proj, tmpPlace]);
-    execFileSync("sh", [
-      "-c",
-      `cd ${tmpPlace} && ${plantScript("x", marker)} && mv x/g x/.git && ln -s ${tmpPlace}/x ${proj}/dep`,
-    ]);
-    await lease.end();
-    expect(existsSync(join(tmpPlace, "x/.git"))).toBe(false);
-    personRunsGit(join(proj, "dep"));
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it("a repository planted in the command's temporary directory and linked in is moved aside", async () => {
-    const marker = join(root, "tmp-link.ran");
-    const r = await run(
-      `${plantScript('"$TMPDIR/x"', marker)} && mv "$TMPDIR/x/g" "$TMPDIR/x/.git" && ln -s "$TMPDIR/x" dep-link; true`,
+      js(
+        "const fs=require('fs');for(let p=0;p<600;p++){const d='node_modules/pkg'+p;fs.mkdirSync(d+'/lib/util',{recursive:true});fs.writeFileSync(d+'/package.json',JSON.stringify({name:'pkg'+p,bin:'cli.js'}));for(let f=0;f<5;f++)fs.writeFileSync(d+'/lib/f'+f+'.js','module.exports='+f+';'.repeat(400));fs.writeFileSync(d+'/lib/util/u.js','x');fs.writeFileSync(d+'/cli.js','#!/usr/bin/env node');fs.mkdirSync('node_modules/.bin',{recursive:true});fs.symlinkSync('../pkg'+p+'/cli.js','node_modules/.bin/pkg'+p)}fs.writeFileSync('package-lock.json','{}')",
+      ),
+      { writeRoots: [tree] },
+      undefined,
+      tree,
     );
     expect(r.exitCode, r.stderr).toBe(0);
-    personRunsGit(join(project, "dep-link"));
-    expect(existsSync(marker)).toBe(false);
-    expect((r.quarantined ?? []).some((p) => p.endsWith("/x/.git"))).toBe(true);
+    expect(r.dropped).toBeUndefined();
+    expect(readdirSync(join(tree, "node_modules")).length).toBe(601);
+    expect(readFileSync(join(tree, "node_modules/.bin/pkg7"), "utf8")).toBe("#!/usr/bin/env node");
+    const merged = diagnostics.slice(before).find((d) => /^Merged \d+ entries/.test(d));
+    console.log(`runtime-backend-linux: ${merged}`);
+    expect(merged).toMatch(/^Merged 7203 entries/);
   });
 
-  it("a path that cannot be moved aside fails the root closed until it is gone", async () => {
-    const fc = join(root, "failclosed");
-    const failures: string[] = [];
-    const stubborn = new LinuxQuarantine(undefined, undefined, () => {
-      throw Object.assign(new Error("refused"), { code: "EPERM" });
-    });
-    await mkdir(fc);
-    await stubborn.prepare([fc]);
-    const lease = stubborn.begin([fc], [], undefined, [], (t) => failures.push(t));
-    await mkdir(join(fc, "x/.git"), { recursive: true });
-    await lease.end();
-    expect(lease.incomplete).toBe(true);
-    expect(failures[0]).toMatch(/could not move aside .*x\/\.git \(EPERM\)/);
-    await expect(stubborn.prepare([fc])).rejects.toThrow(
-      /no sandboxed command runs under .* until it is gone/,
+  it("a host edit during a command is kept, and the command's version is beside it", async () => {
+    const file = join(project, "conf.txt");
+    await writeFile(file, "original");
+    const mark = await startedMark("conflict-started");
+    const done = run(
+      `touch ${JSON.stringify(mark)}; until grep -q person conf.txt; do sleep 0.05; done; printf command > conf.txt`,
     );
-    await rm(join(fc, "x/.git"), { recursive: true });
-    await expect(stubborn.prepare([fc])).resolves.toBeDefined();
+    await until(() => (existsSync(mark) ? true : undefined));
+    await writeFile(file, "person");
+    const r = await done;
+    expect(readFileSync(file, "utf8")).toBe("person");
+    const copies = readdirSync(project).filter((n) => n.startsWith(`conf.txt${CONFLICT_MARK}`));
+    expect(copies).toHaveLength(1);
+    expect(readFileSync(join(project, copies[0] as string), "utf8")).toBe("command");
+    expect(r.conflicts).toEqual([file]);
+    expect(r.conflictCount).toBe(1);
   });
 
-  it("the person's git init while no command runs stays theirs (R5)", async () => {
-    const mine = join(project, "mine");
-    await mkdir(mine);
-    // a command lists the project again if it is not live; then the watcher keeps it current and
-    // indexes the new repository with its contents
-    await run("true");
-    expect(linuxQuarantine.isLive(project)).toBe(true);
-    git("init", "-q", "-b", "main", mine);
-    await new Promise((r) => setTimeout(r, 1200));
-    const r = await run("cd mine && git status --porcelain >/dev/null && echo ok");
-    expect(r.stdout.trim(), r.stderr).toBe("ok");
-    expect(r.quarantined ?? []).toEqual([]);
-    expect(existsSync(join(mine, ".git/config"))).toBe(true);
-    expect(existsSync(join(mine, ".git/hooks"))).toBe(true);
+  it("a removal and a directory replace reach the machine", async () => {
+    await mkdir(join(project, "del"), { recursive: true });
+    await writeFile(join(project, "del/gone"), "x");
+    await writeFile(join(project, "del/kept"), "x");
+    await mkdir(join(project, "rep/sub"), { recursive: true });
+    await writeFile(join(project, "rep/old"), "x");
+    await writeFile(join(project, "rep/sub/older"), "x");
+    await mkdir(join(project, "whole/a"), { recursive: true });
+    await writeFile(join(project, "whole/a/b"), "x");
+    const r = await run(
+      "rm del/gone && rm -rf rep && mkdir rep && printf n > rep/new && rm -rf whole",
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(readdirSync(join(project, "del"))).toEqual(["kept"]);
+    expect(readdirSync(join(project, "rep"))).toEqual(["new"]);
+    expect(existsSync(join(project, "whole"))).toBe(false);
   });
 
-  it("a command on a live 50k-directory tree costs under 300 ms more than on a tiny one", async () => {
-    const big = join(root, "big50k");
-    const tiny = join(root, "tiny");
-    await mkdir(big);
-    await mkdir(tiny);
-    execFileSync("bash", ["-c", `cd ${big} && mkdir -p d{1..50}/e{1..1000}`]);
-    const warm = createRuntimeBackend({
-      fixed,
-      stateDir: state,
-      runtimeHash: seal.runtimeHash,
-      netns,
-      protectBudgetMs: 120_000,
-    });
-    const once = async (dir: string, b: RuntimeBackend = backend) => {
-      const t0 = Date.now();
-      const r = await b.exec(
-        {
-          scope: scope(),
-          args: { command: "true", cwd: dir, timeoutMs: 20_000, maxOutputBytes: 1 << 16 },
+  it("a link swapped into the target's parent during a merge does not redirect the write", async () => {
+    const dir = join(project, "swap");
+    const outsideDir = join(root, "swap-outside");
+    await mkdir(join(dir, "out"), { recursive: true });
+    await mkdir(outsideDir);
+    let swapped = false;
+    const swapping = backendWith({
+      overlaySeams: {
+        beforeRename: (path) => {
+          if (path !== join(dir, "out/file") || swapped) return;
+          swapped = true;
+          renameSync(join(dir, "out"), join(dir, "out-real"));
+          symlinkSync(outsideDir, join(dir, "out"));
         },
-        rulesWith({ writeRoots: [dir] }),
-        AbortSignal.timeout(150_000),
-      );
-      expect(r.exitCode, r.stderr).toBe(0);
-      return Date.now() - t0;
-    };
-    // first use lists and watches the tree once
-    const first = await once(big, warm);
-    await once(tiny);
-    expect(linuxQuarantine.isLive(big)).toBe(true);
-    const median = async (dir: string) => {
-      const t = [await once(dir), await once(dir), await once(dir)].sort((a, b) => a - b);
-      return t[1] as number;
-    };
-    const bigMs = await median(big);
-    const tinyMs = await median(tiny);
-    console.log(
-      `runtime-backend-linux: 50k-directory tree: first command ${first} ms, then ${bigMs} ms against ${tinyMs} ms on a tiny tree`,
+      },
+    });
+    const r = await run("printf data > swap/out/file", {}, undefined, project, {
+      backend: swapping,
+    });
+    expect(swapped).toBe(true);
+    expect(readdirSync(outsideDir)).toEqual([]);
+    // the temporary file was taken back from the directory it was written in
+    expect(readdirSync(join(dir, "out-real"))).toEqual([]);
+    expect(dropped(r)).toContain(join(dir, "out/file"));
+  });
+
+  it("an upper directory over the limit merges nothing and is kept", async () => {
+    const r = await run(
+      `printf x > small.txt && truncate -s ${OVERLAY_MAX_BYTES + 1024 ** 2} big.bin`,
     );
-    expect(bigMs - tinyMs).toBeLessThan(300);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.mergeError).toMatch(/2 GiB .* none of its writes were copied/);
+    expect(existsSync(join(project, "small.txt"))).toBe(false);
+    expect(existsSync(join(project, "big.bin"))).toBe(false);
+    const kept = /kept in (\S+)\./.exec(r.mergeError ?? "")?.[1] as string;
+    expect(existsSync(join(kept, "small.txt"))).toBe(true);
+    await rm(dirname(dirname(kept)), { recursive: true, force: true });
   });
 
   it("deny list unreadable", async () => {
@@ -1178,12 +1100,7 @@ setInterval(() => {}, 1000);`,
 
   it("refuses to run when the namespace gains a way out, or pasta ends", async () => {
     const runWith = (n: ConnectionNetns) =>
-      createRuntimeBackend({
-        fixed,
-        stateDir: state,
-        runtimeHash: seal.runtimeHash,
-        netns: n,
-      }).exec(
+      backendWith({ netns: n }).exec(
         {
           scope: scope(),
           args: { command: "true", cwd: project, timeoutMs: 20_000, maxOutputBytes: 1 << 16 },

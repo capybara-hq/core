@@ -193,18 +193,28 @@ export interface ExecResult {
    */
   network?: ExecNetworkReport | { blocked: NetworkBlockedHost[] };
   /**
-   * The paths a device with an owner moved aside while the command ran (Linux: new git metadata,
-   * such as a `.git` or a `HEAD` outside git's own places, and new files under the names the
-   * sandbox protects, renamed to `<name>.capybara-quarantine-<time>`). At most
-   * `EXEC_NETWORK_REPORT_MAX` entries; absent when none.
+   * The paths of the command's writes a device with an owner did not copy to the machine (Linux:
+   * each sandboxed command writes an overlay, and the device merges only what the macOS rules let a
+   * command write: no new `.git`, no `HEAD` outside git's own places, no gitdir `config` or hooks,
+   * no protected name such as `.envrc` or `.vscode`, no link into a `.git`). At most 20; absent
+   * when none.
    */
-  quarantined?: string[];
+  dropped?: string[];
+  /** How many paths were dropped in all (`dropped` lists at most 20). */
+  droppedCount?: number;
   /**
-   * True when the device could not finish checking the command's write roots for new git metadata
-   * and protected names within its time bound after the command (more may have been made than
-   * `quarantined` lists; the device keeps checking while commands run).
+   * Paths that changed on the machine while the command ran, which the merge left as they were:
+   * the command's version of each file is beside it as `<name>.capybara-conflict-<random>`, and a
+   * removal was not applied. At most 20; absent when none.
    */
-  quarantineIncomplete?: boolean;
+  conflicts?: string[];
+  /** How many conflicts there were in all (`conflicts` lists at most 20). */
+  conflictCount?: number;
+  /**
+   * Why none of the command's writes were copied to the machine (the merge failed closed, for
+   * example over its size limit), with where they are kept. Absent when the merge ran.
+   */
+  mergeError?: string;
 }
 
 /**

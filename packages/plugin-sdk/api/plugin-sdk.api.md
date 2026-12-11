@@ -2056,12 +2056,15 @@ export interface ExecNetworkReport {
 
 // @public
 export interface ExecResult {
+    conflictCount?: number;
+    conflicts?: string[];
+    dropped?: string[];
+    droppedCount?: number;
     exitCode: number | null;
+    mergeError?: string;
     network?: ExecNetworkReport | {
         blocked: NetworkBlockedHost[];
     };
-    quarantined?: string[];
-    quarantineIncomplete?: boolean;
     stderr: string;
     stdout: string;
     timedOut: boolean;
