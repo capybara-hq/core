@@ -1161,7 +1161,11 @@ class ClientConnection {
     ),
   );
   private transactionTimer: NodeJS.Timeout | undefined;
-  private idleTimer: NodeJS.Timeout | undefined;
+  /**
+   * Idle in a transaction: frozen with the other client timers while the kernel does not read the
+   * connection (the backend it holds stays bounded by the unfrozen statement timer).
+   */
+  private readonly idleTimer = new ReadingTimer(() => this.timedOut("idle"));
 
   constructor(
     private readonly socket: Socket,
@@ -1348,6 +1352,7 @@ class ClientConnection {
     this.socket.pause();
     this.assemblyTimer.freeze();
     this.batchTimer.freeze();
+    this.idleTimer.freeze();
   }
 
   private resume(reason: PauseReason): void {
@@ -1355,11 +1360,12 @@ class ClientConnection {
     this.socket.resume();
     this.assemblyTimer.thaw();
     this.batchTimer.thaw();
+    this.idleTimer.thaw();
   }
 
   private async handle(frame: Frame): Promise<void> {
     if (this.closed) return;
-    clearTimeout(this.idleTimer);
+    this.idleTimer.clear();
     const { type, body, raw } = frame;
     const t = String.fromCharCode(type);
     if (t === "X") return this.close();
@@ -1503,17 +1509,12 @@ class ClientConnection {
       this.pool.release(backend);
       return;
     }
-    clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(
-      () => this.timedOut("idle"),
-      this.options.limits().idleInTransactionMs,
-    );
-    this.idleTimer.unref();
+    this.idleTimer.start(this.options.limits().idleInTransactionMs, this.pauses.size > 0);
   }
 
   private endBorrow(): void {
     clearTimeout(this.transactionTimer);
-    clearTimeout(this.idleTimer);
+    this.idleTimer.clear();
     this.backend = undefined;
   }
 

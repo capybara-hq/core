@@ -455,7 +455,10 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   the idle-in-transaction timeout, if shorter) of its first byte, so a slow leader holds the
   others at most that long. That limit and the batch limit count only while the kernel reads the
   connection: a connection the kernel pauses (budget or backpressure) cannot finish its message,
-  so its timers freeze; its bytes stay within the budget and its invocation's lease still ends it.
+  so its timers (message, batch and idle in transaction) freeze; its bytes stay within the budget,
+  the backend it holds stays bounded by the unfrozen statement timer, and its invocation's lease
+  still ends it. A later refinement may age the leader choice (a connection paused longer goes
+  first); the largest-first rule is kept for now because it guarantees progress.
 - What one child connection holds in the kernel is bounded: past 1 MiB or 256 unhandled messages
   its socket pauses (backpressure) until half is handled; an extended-protocol batch past 1024
   messages or 16 MiB before its Sync, a batch not completed by Sync or Flush within the

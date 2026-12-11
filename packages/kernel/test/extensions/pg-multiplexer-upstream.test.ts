@@ -445,7 +445,7 @@ it("keeps the client input of many connections within the lane and multiplexer b
 });
 
 it("closes a budget leader that leaves its message unfinished, and the others then complete", async () => {
-  limits.idleInTransactionMs = 300;
+  limits.idleInTransactionMs = 1_500;
   const stalled = await rawChild("org-a");
   const head = Buffer.alloc(5);
   head.write("Q", 0, "latin1");
@@ -493,7 +493,7 @@ function partialQuery(bytes: number, sent: number): Buffer {
 }
 
 it("freezes a paused connection's message time limit: a slow leader that started later goes first", async () => {
-  limits.idleInTransactionMs = 300;
+  limits.idleInTransactionMs = 1_500;
   const steady = await rawChild("org-a");
   const body = `select '${"a".repeat(3 * MIB)}'\0`;
   const message = frame("Q", body);
@@ -514,7 +514,7 @@ it("freezes a paused connection's message time limit: a slow leader that started
 });
 
 it("freezes a paused connection's batch time limit: a slow leader that started later goes first", async () => {
-  limits.idleInTransactionMs = 300;
+  limits.idleInTransactionMs = 1_500;
   const steady = await rawChild("org-a");
   // the steady connection's batch starts first: 1 MiB of Parse messages, no Sync yet
   steady.send(
@@ -530,4 +530,26 @@ it("freezes a paused connection's batch time limit: a slow leader that started l
   expect(errorCodes(slow)).toEqual(["08P01"]);
   await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
   expect(errorCodes(steady)).toEqual([]);
+});
+
+it("freezes a paused connection's idle-in-transaction limit: a slow leader that started later goes first", async () => {
+  limits.idleInTransactionMs = 1_500;
+  fake.answer = (sql) => (sql === "begin" ? begun() : ok());
+  const steady = await rawChild("org-a");
+  // in a transaction: its idle limit runs from the BEGIN's ReadyForQuery
+  steady.send(frame("Q", "begin\0"));
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  const body = `select '${"c".repeat(3 * MIB)}'\0`;
+  const message = frame("Q", body);
+  steady.send(message.subarray(0, MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  const slow = await rawChild("org-a");
+  slow.send(partialQuery(6 * MIB, 4 * MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  steady.send(message.subarray(MIB));
+  await slow.closed;
+  expect(errorCodes(slow)).toEqual(["08P01"]);
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(3);
+  expect(errorCodes(steady)).toEqual([]);
+  expect(fake.queries).toContain(body.slice(0, -1));
 });
