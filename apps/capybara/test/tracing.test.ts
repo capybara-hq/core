@@ -8,23 +8,182 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { metricsEnabled, tracingEnabled } from "../src/tracing-env.js";
 import { cleanEnv, REPO_ROOT } from "./support/cli.js";
 
+type RunResult = { code: number | null; stdout: string; stderr: string };
+
+/**
+ * A child that has not exited this long after its start is treated as hung: well under the test's
+ * limit, and several times the usual 7-11 s of a `capybara start` child on CI.
+ */
+const HUNG_AFTER_MS = 45_000;
+/** How long collecting a hung child's stack may take before it is killed without one. */
+const DIAGNOSE_MS = 10_000;
+/** Frames kept per stack in the failure message (module linking recurses deeply). */
+const MAX_FRAMES = 60;
+
+/** `items` as indented lines, at most {@link MAX_FRAMES} of them. */
+function capped(items: string[]): string[] {
+  const kept = items.slice(0, MAX_FRAMES).map((l) => `  ${l}`);
+  if (items.length > MAX_FRAMES) kept.push(`  … ${items.length - MAX_FRAMES} more`);
+  return kept;
+}
+
+/** A paused call frame of a CDP `Debugger.paused` event. */
+type CdpFrame = {
+  callFrameId: string;
+  functionName: string;
+  url: string;
+  location: { lineNumber: number; columnNumber: number };
+};
+/** The parts of a CDP message the diagnosis reads. */
+type CdpMessage = {
+  id?: number;
+  method?: string;
+  params?: { callFrames?: CdpFrame[] };
+  result?: { result?: { value?: unknown } };
+};
+
+/**
+ * Where a hung child is stuck, through its inspector (`--inspect=127.0.0.1:0`; the URL is read from
+ * its stderr): pauses it and returns the paused JS stack, then the native stack and the libuv
+ * handles of a `process.report` taken on the paused frame. A pause is served even while the main
+ * thread runs synchronous JS (a signal-triggered report would wait for the event loop). Only those
+ * parts are returned: the rest of a report holds the environment, the command line and other
+ * details that do not belong in a CI log.
+ */
+async function diagnose(stderr: string): Promise<string> {
+  const url = /ws:\/\/127\.0\.0\.1:\d+\/[\w-]+/.exec(stderr)?.[0];
+  if (url === undefined) return "no inspector URL in the child's stderr";
+  const ws = new WebSocket(url);
+  const lines: string[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error(`cannot connect to ${url}`));
+    });
+    let next = 1;
+    const replies = new Map<number, (m: CdpMessage) => void>();
+    let onPaused: ((m: CdpMessage) => void) | undefined;
+    ws.onmessage = (e) => {
+      const m = JSON.parse(String(e.data)) as CdpMessage;
+      if (m.id !== undefined) replies.get(m.id)?.(m);
+      else if (m.method === "Debugger.paused") onPaused?.(m);
+    };
+    const send = (method: string, params: object = {}) =>
+      new Promise<CdpMessage>((resolve) => {
+        const id = next++;
+        replies.set(id, resolve);
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+    const paused = new Promise<CdpMessage>((resolve) => {
+      onPaused = resolve;
+    });
+    await send("Debugger.enable");
+    await send("Debugger.pause");
+    const frames = (await paused).params?.callFrames ?? [];
+    lines.push("javascriptStack (paused):");
+    lines.push(
+      ...capped(
+        frames.map(
+          (f) =>
+            `${f.functionName || "(anonymous)"} ${f.url}:${f.location.lineNumber + 1}:${f.location.columnNumber + 1}`,
+        ),
+      ),
+    );
+    const top = frames[0];
+    if (top) {
+      const r = await send("Debugger.evaluateOnCallFrame", {
+        callFrameId: top.callFrameId,
+        expression:
+          "(() => { const r = process.report.getReport(); return JSON.stringify({ nativeStack: r.nativeStack, libuv: r.libuv }); })()",
+        returnByValue: true,
+      });
+      const value = r.result?.result?.value;
+      if (typeof value === "string") {
+        const report = JSON.parse(value) as {
+          nativeStack?: { pc?: string; symbol?: string }[];
+          libuv?: Record<string, unknown>[];
+        };
+        lines.push("nativeStack:");
+        lines.push(...capped((report.nativeStack ?? []).map((f) => f.symbol ?? f.pc ?? "?")));
+        lines.push("libuv handles:");
+        for (const h of report.libuv ?? []) {
+          const { type, is_active, is_referenced, localEndpoint, remoteEndpoint, signum, fd } = h;
+          lines.push(
+            `  ${JSON.stringify({ type, is_active, is_referenced, localEndpoint, remoteEndpoint, signum, fd })}`,
+          );
+        }
+      } else {
+        lines.push(`report on the paused frame failed: ${JSON.stringify(r.result ?? r)}`);
+      }
+    }
+    return lines.join("\n");
+  } finally {
+    ws.close();
+  }
+}
+
+/**
+ * Runs `cmd` to its exit. With `diagnoseHang` (the child must run node with
+ * `--inspect=127.0.0.1:0`), a child still running after {@link HUNG_AFTER_MS} is paused for its
+ * stacks and handles ({@link diagnose}), killed, and the run fails with them in its message, so
+ * the CI log shows where it was stuck. The watchdog is cleared when the child exits.
+ */
 function run(
   cmd: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  diagnoseHang = false,
+): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd: REPO_ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let hung = false;
     child.stdout.on("data", (d) => {
       stdout += String(d);
     });
     child.stderr.on("data", (d) => {
       stderr += String(d);
     });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    const watchdog = !diagnoseHang
+      ? undefined
+      : setTimeout(() => {
+          hung = true;
+          let limit: NodeJS.Timeout | undefined;
+          void Promise.race([
+            diagnose(stderr).catch((e: unknown) => `diagnosis failed: ${String(e)}`),
+            new Promise<string>((r) => {
+              limit = setTimeout(
+                () =>
+                  r(
+                    `no stack within ${DIAGNOSE_MS} ms (the main thread may be blocked in native code)`,
+                  ),
+                DIAGNOSE_MS,
+              );
+            }),
+          ]).then((diagnosis) => {
+            clearTimeout(limit);
+            child.kill("SIGKILL");
+            reject(
+              new Error(
+                [
+                  `${cmd} ${args.join(" ")} did not exit within ${HUNG_AFTER_MS} ms; killed.`,
+                  diagnosis,
+                  `stdout:\n${stdout}`,
+                  `stderr:\n${stderr}`,
+                ].join("\n"),
+              ),
+            );
+          });
+        }, HUNG_AFTER_MS);
+    child.on("error", (e) => {
+      clearTimeout(watchdog);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(watchdog);
+      if (!hung) resolve({ code, stdout, stderr });
+    });
   });
 }
 
@@ -100,8 +259,17 @@ registerHooks({
     await writeFile(record, "");
     const r = await run(
       "node",
-      ["--import", hook, "apps/capybara/bin/capybara.mjs", "start", "--no-env-file"],
+      [
+        // a hung child is paused through it for its stacks (see run)
+        "--inspect=127.0.0.1:0",
+        "--import",
+        hook,
+        "apps/capybara/bin/capybara.mjs",
+        "start",
+        "--no-env-file",
+      ],
       { ...env, OTEL_RECORD: record },
+      true,
     );
     // no db / redis / master key: start stops at the configuration, after tracing would start
     expect(r.code).toBe(1);
