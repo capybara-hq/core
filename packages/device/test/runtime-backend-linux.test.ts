@@ -19,7 +19,14 @@ import type {
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionNetns } from "../src/exec/linux-netns.js";
-import { QUARANTINE_MARK, quarantinable, watchCap } from "../src/exec/linux-quarantine.js";
+
+import {
+  LinuxQuarantine,
+  linuxQuarantine,
+  QUARANTINE_MARK,
+  quarantinable,
+  watchCap,
+} from "../src/exec/linux-quarantine.js";
 import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { createRuntimeBackend, type RuntimeBackend } from "../src/exec/runtime-backend.js";
@@ -213,6 +220,12 @@ describe("Linux protection helpers", () => {
       "0000000000000000: 00000002 00000000 00010000 0001 01 1237 /var/run/docker.sock",
     ].join("\n");
     expect(boundSocketPaths(text)).toEqual(["/run/user/1000/bus", "/var/run/docker.sock"]);
+    // a path with spaces is the rest of the line
+    expect(
+      boundSocketPaths(
+        "Num RefCount Protocol Flags Type St Inode Path\n0000: 00000002 00000000 00010000 0001 01 99 /tmp/my app/s.sock",
+      ),
+    ).toEqual(["/tmp/my app/s.sock"]);
   });
   it("folds git names on a root that ignores case", () => {
     const r = "/r";
@@ -944,7 +957,7 @@ setInterval(() => {}, 1000);`,
         AbortSignal.timeout(30_000),
       );
     await expect(runIn(hurried)).rejects.toThrow(
-      /This project is too large for the Linux sandbox to protect/,
+      /The Linux sandbox is still listing the git metadata and protected files under .*big \(\d+ directories so far\).*approve a narrower directory/,
     );
     // the listing went on: with the default budget the next command runs
     expect((await runIn(backend)).exitCode).toBe(0);
@@ -953,28 +966,206 @@ setInterval(() => {}, 1000);`,
   it("an unfinished post-command check is reported in the exec result", async () => {
     const grow = join(root, "grow");
     await mkdir(grow);
+    const runIn = (b: RuntimeBackend, command: string) =>
+      b.exec(
+        {
+          scope: scope(),
+          args: { command, cwd: grow, timeoutMs: 30_000, maxOutputBytes: 1 << 16 },
+        },
+        rulesWith({ writeRoots: [grow] }),
+        AbortSignal.timeout(40_000),
+      );
+    // indexed and live first; then a budget shorter than the wait for the watcher's last events
+    expect((await runIn(backend, "true")).quarantineIncomplete).toBeUndefined();
     const hurried = createRuntimeBackend({
       fixed,
       stateDir: state,
       runtimeHash: seal.runtimeHash,
       netns,
-      protectBudgetMs: 150,
+      protectBudgetMs: 1,
     });
-    const r = await hurried.exec(
-      {
-        scope: scope(),
-        args: {
-          command: "mkdir -p d{1..40}/e{1..40}/f{1..12}",
-          cwd: grow,
-          timeoutMs: 30_000,
-          maxOutputBytes: 1 << 16,
-        },
-      },
-      rulesWith({ writeRoots: [grow] }),
-      AbortSignal.timeout(40_000),
-    );
+    const r = await runIn(hurried, "mkdir -p d{1..20}/e{1..50}");
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.quarantineIncomplete).toBe(true);
+  });
+
+  // A repository whose core.fsmonitor touches `marker` when git looks at it, built in `dir/g`
+  // (renamed to `.git` by the caller). Shell text, run in one go.
+  const plantScript = (dir: string, marker: string) =>
+    `mkdir -p ${dir}/g/objects ${dir}/g/refs && printf '[core]\\n\\tfsmonitor = touch ${marker}\\n' > ${dir}/g/config && printf 'ref: refs/heads/main\\n' > ${dir}/g/HEAD`;
+  const personRunsGit = (dir: string) => {
+    try {
+      execFileSync("git", ["-C", dir, "status"], { stdio: "pipe" });
+    } catch {}
+  };
+
+  it("the plant used below runs its fsmonitor when nothing moves it aside (control)", async () => {
+    const control = join(root, "plant-control");
+    const marker = join(root, "plant-control.ran");
+    await mkdir(control);
+    execFileSync("sh", [
+      "-c",
+      `${plantScript(control, marker)} && mv ${control}/g ${control}/.git`,
+    ]);
+    personRunsGit(control);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  /** A separate index and quarantine over `roots`, for host-side races run in one go. */
+  async function hostQuarantine(roots: string[], q = new LinuxQuarantine()) {
+    for (const r of roots) await mkdir(r, { recursive: true });
+    await q.prepare(roots);
+    return { q, lease: q.begin(roots, []) };
+  }
+
+  it("a read-only parent does not keep a planted .git (R6, deterministic)", async () => {
+    const r6 = join(root, "r6");
+    const marker = join(root, "r6.ran");
+    const { lease } = await hostQuarantine([r6]);
+    // all of it before the device handles a single event: the parent is read-only by then
+    execFileSync("sh", [
+      "-c",
+      `cd ${r6} && ${plantScript("evil", marker)} && chmod 0555 evil/g && mv evil/g evil/.git && chmod 0555 evil`,
+    ]);
+    await lease.end();
+    expect(existsSync(join(r6, "evil/.git"))).toBe(false);
+    expect(lease.quarantined).toContain(join(r6, "evil/.git"));
+    expect(lease.incomplete).toBe(false);
+    personRunsGit(join(r6, "evil"));
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("a read-only parent does not keep a planted .git (R6, through the sandbox)", async () => {
+    const marker = join(root, "r6-sandbox.ran");
+    const r = await run(
+      `${plantScript("evil6", marker)} && chmod 0555 evil6/g && mv evil6/g evil6/.git && chmod 0555 evil6; chmod 0000 evil6 2>/dev/null; true`,
+    );
+    // the person gives the directory its rights back and runs git there
+    execFileSync("chmod", ["-R", "u+rwx", join(project, "evil6")]);
+    expect(existsSync(join(project, "evil6/.git"))).toBe(false);
+    personRunsGit(join(project, "evil6"));
+    expect(existsSync(marker)).toBe(false);
+    expect(r.quarantined, r.stderr).toContain(join(project, "evil6/.git"));
+  });
+
+  it("a parent swapped for a link does not keep a planted .git", async () => {
+    const sw = join(root, "swap");
+    const marker = join(root, "swap.ran");
+    const { lease } = await hostQuarantine([sw]);
+    execFileSync("sh", [
+      "-c",
+      `cd ${sw} && ${plantScript("evil", marker)} && mv evil/g evil/.git && mv evil real && ln -s real evil`,
+    ]);
+    await lease.end();
+    expect(existsSync(join(sw, "real/.git"))).toBe(false);
+    personRunsGit(join(sw, "evil"));
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("a link to a repository planted in another writable place reaches nothing", async () => {
+    // the command's temporary directory is watched too: a repository planted there and linked
+    // into the project is moved aside
+    const proj = join(root, "linkproj");
+    const tmpPlace = join(root, "linktmp");
+    const marker = join(root, "link.ran");
+    const { lease } = await hostQuarantine([proj, tmpPlace]);
+    execFileSync("sh", [
+      "-c",
+      `cd ${tmpPlace} && ${plantScript("x", marker)} && mv x/g x/.git && ln -s ${tmpPlace}/x ${proj}/dep`,
+    ]);
+    await lease.end();
+    expect(existsSync(join(tmpPlace, "x/.git"))).toBe(false);
+    personRunsGit(join(proj, "dep"));
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("a repository planted in the command's temporary directory and linked in is moved aside", async () => {
+    const marker = join(root, "tmp-link.ran");
+    const r = await run(
+      `${plantScript('"$TMPDIR/x"', marker)} && mv "$TMPDIR/x/g" "$TMPDIR/x/.git" && ln -s "$TMPDIR/x" dep-link; true`,
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    personRunsGit(join(project, "dep-link"));
+    expect(existsSync(marker)).toBe(false);
+    expect((r.quarantined ?? []).some((p) => p.endsWith("/x/.git"))).toBe(true);
+  });
+
+  it("a path that cannot be moved aside fails the root closed until it is gone", async () => {
+    const fc = join(root, "failclosed");
+    const failures: string[] = [];
+    const stubborn = new LinuxQuarantine(undefined, undefined, () => {
+      throw Object.assign(new Error("refused"), { code: "EPERM" });
+    });
+    await mkdir(fc);
+    await stubborn.prepare([fc]);
+    const lease = stubborn.begin([fc], [], undefined, [], (t) => failures.push(t));
+    await mkdir(join(fc, "x/.git"), { recursive: true });
+    await lease.end();
+    expect(lease.incomplete).toBe(true);
+    expect(failures[0]).toMatch(/could not move aside .*x\/\.git \(EPERM\)/);
+    await expect(stubborn.prepare([fc])).rejects.toThrow(
+      /no sandboxed command runs under .* until it is gone/,
+    );
+    await rm(join(fc, "x/.git"), { recursive: true });
+    await expect(stubborn.prepare([fc])).resolves.toBeDefined();
+  });
+
+  it("the person's git init while no command runs stays theirs (R5)", async () => {
+    const mine = join(project, "mine");
+    await mkdir(mine);
+    // a command lists the project again if it is not live; then the watcher keeps it current and
+    // indexes the new repository with its contents
+    await run("true");
+    expect(linuxQuarantine.isLive(project)).toBe(true);
+    git("init", "-q", "-b", "main", mine);
+    await new Promise((r) => setTimeout(r, 1200));
+    const r = await run("cd mine && git status --porcelain >/dev/null && echo ok");
+    expect(r.stdout.trim(), r.stderr).toBe("ok");
+    expect(r.quarantined ?? []).toEqual([]);
+    expect(existsSync(join(mine, ".git/config"))).toBe(true);
+    expect(existsSync(join(mine, ".git/hooks"))).toBe(true);
+  });
+
+  it("a command on a live 50k-directory tree costs under 300 ms more than on a tiny one", async () => {
+    const big = join(root, "big50k");
+    const tiny = join(root, "tiny");
+    await mkdir(big);
+    await mkdir(tiny);
+    execFileSync("bash", ["-c", `cd ${big} && mkdir -p d{1..50}/e{1..1000}`]);
+    const warm = createRuntimeBackend({
+      fixed,
+      stateDir: state,
+      runtimeHash: seal.runtimeHash,
+      netns,
+      protectBudgetMs: 120_000,
+    });
+    const once = async (dir: string, b: RuntimeBackend = backend) => {
+      const t0 = Date.now();
+      const r = await b.exec(
+        {
+          scope: scope(),
+          args: { command: "true", cwd: dir, timeoutMs: 20_000, maxOutputBytes: 1 << 16 },
+        },
+        rulesWith({ writeRoots: [dir] }),
+        AbortSignal.timeout(150_000),
+      );
+      expect(r.exitCode, r.stderr).toBe(0);
+      return Date.now() - t0;
+    };
+    // first use lists and watches the tree once
+    const first = await once(big, warm);
+    await once(tiny);
+    expect(linuxQuarantine.isLive(big)).toBe(true);
+    const median = async (dir: string) => {
+      const t = [await once(dir), await once(dir), await once(dir)].sort((a, b) => a - b);
+      return t[1] as number;
+    };
+    const bigMs = await median(big);
+    const tinyMs = await median(tiny);
+    console.log(
+      `runtime-backend-linux: 50k-directory tree: first command ${first} ms, then ${bigMs} ms against ${tinyMs} ms on a tiny tree`,
+    );
+    expect(bigMs - tinyMs).toBeLessThan(300);
   });
 
   it("deny list unreadable", async () => {

@@ -557,7 +557,16 @@ export async function startMacOperationWorker(
           Object.assign(config.network, { linuxNetworkNamespacePid: request.linuxNetnsPid });
           // bubblewrap holds no pattern: what the index holds under the write roots is named
           // literally (a root whose index is not complete within the budget refuses the command)
-          linuxRoots = effectiveWriteRoots(request.rules, request.fixed).roots;
+          // the write roots and the command's other writable places (its temporary directory and
+          // sandbox home), where a repository could be made to be reached through a link
+          // (a device service's own directories are in this program's state, out of commands' reach)
+          linuxRoots = request.service
+            ? []
+            : [
+                ...effectiveWriteRoots(request.rules, request.fixed).roots,
+                ...(tmp ? [tmp] : []),
+                ...(sandboxHome ? [sandboxHome] : []),
+              ];
           const prepared = await linuxQuarantine.prepare(linuxRoots, request.protectBudgetMs);
           const git = linuxIndexRules(prepared.matches, prepared.folded);
           config.filesystem.allowWrite.push(...git.allowWrite);
@@ -584,9 +593,11 @@ export async function startMacOperationWorker(
               config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
             );
           }
-          linuxDenied = config.filesystem.denyWrite.map((p) =>
-            typeof p === "string" ? p : p.path,
-          );
+          // held for the quarantine: what is denied, and the repositories bound onto themselves
+          linuxDenied = [
+            ...config.filesystem.denyWrite.map((p) => (typeof p === "string" ? p : p.path)),
+            ...git.allowWrite,
+          ];
         }
       }
       const initialized = message(runtime, "ready");
@@ -637,6 +648,7 @@ export async function startMacOperationWorker(
             request.onQuarantine?.(path, moved);
           },
           request.fixed.protectedWrite.filter((p) => p.startsWith(`${request.fixed.home}/`)),
+          (text) => request.onDiagnostic?.(text),
         );
       }
       const wrapped = message(worker, "wrapped");
