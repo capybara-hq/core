@@ -45,6 +45,7 @@ import {
   HOST_NOT_OWNER_TEXT,
   HOST_SCOPE_TEXT,
   HostServiceAccess,
+  hostConsentText,
 } from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -103,7 +104,7 @@ const HOST_ECHO_TOOL = `plugin__${EXT}__host_echo`;
 /** The id the machine knows the service by, and its consent key (`<extension>.<service>`). */
 const KEY = `${EXT}.echo-host`;
 /** What a start refused by the machine's default answer (Not now) says. */
-const NOT_NOW_TEXT = `The owner of this computer chose Not now for ${KEY}. Ask them before you try again.`;
+const NOT_NOW_TEXT = hostConsentText({ reason: "not-now" }, KEY);
 /** A consent report of the machine's owner (host services on, the echo service approved). */
 const consentOf = (over: Partial<MachineConsent> = {}): MachineConsent => ({
   epoch: "epoch-1",
@@ -892,40 +893,28 @@ describe("host device services", () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     const at = person(me, deviceId);
+    const known = [
+      "never",
+      "timeout",
+      "not-now",
+      "declined",
+      "changed",
+      "revoked",
+      "full",
+      "rate_limited",
+    ] as const;
     const cases: [FakeHostRefusal, string][] = [
-      [{ reason: "never" }, HOST_CONSENT_NEVER_TEXT],
-      [{ reason: "timeout" }, `Waiting for the owner to allow ${KEY} on the computer.`],
-      [{ reason: "not-now" }, NOT_NOW_TEXT],
-      [
-        { reason: "declined" },
-        `The owner of this computer refused ${KEY} a moment ago. Ask them before you try again.`,
-      ],
-      [
-        { reason: "changed" },
-        `The owner's approval of ${KEY} on this computer covers other files: the service's files changed, so the owner must allow it again on the computer.`,
-      ],
-      [
-        { reason: "revoked" },
-        `The owner of this computer withdrew the permission for ${KEY}. Starting it again asks them on the computer.`,
-      ],
-      [
-        { reason: "full" },
-        "This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.",
-      ],
-      [
-        { reason: "rate_limited" },
-        "This computer is not showing dialogs for now. Try again later, or the owner runs capybara-device prompts list on the computer.",
-      ],
+      ...known.map((reason): [FakeHostRefusal, string] => [
+        { reason },
+        hostConsentText({ reason }, KEY),
+      ]),
       // a headless machine's queued question names its prompt id
       [
         { reason: "not-now", prompt: "0a1b2c3d" },
-        "The question is waiting on the computer: its owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh.",
+        hostConsentText({ reason: "not-now", prompt: "0a1b2c3d" }, KEY),
       ],
       // a prompt id of another shape is never repeated; the reason still says what to do
-      [
-        { reason: "timeout", prompt: "x; rm -rf ~" },
-        `Waiting for the owner to allow ${KEY} on the computer.`,
-      ],
+      [{ reason: "timeout", prompt: "x; rm -rf ~" }, hostConsentText({ reason: "timeout" }, KEY)],
       // an unknown reason (or none) reads as the generic refusal, never the provider's message
       [{ reason: "bogus" }, HOST_CONSENT_GENERIC_TEXT],
     ];

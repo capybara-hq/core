@@ -2222,7 +2222,8 @@
       "filesLost": "Files lost",
       "unavailable": "Unavailable",
       "online": "Online",
-      "offline": "Offline"
+      "offline": "Offline",
+      "loggedOut": "Logged out"
     },
     "empty": "You have no devices yet.",
     "noProviders": {
@@ -2243,6 +2244,7 @@
       "noGuide": "This device type has no connection guide; ask an org admin."
     },
     "detail": {
+      "loggedOutNote": "This computer logged out of the device, so nothing runs on it. Run capybara-device login on it to use the device again, or delete the device if you no longer use it; its conversations keep their history.",
       "providerOffNote": "This device's provider ({provider}) is not on in this organization; its files are kept.",
       "filesLostNote": "The files of this device are gone at the provider. Rebuild the files to use it again.",
       "rename": "Rename",

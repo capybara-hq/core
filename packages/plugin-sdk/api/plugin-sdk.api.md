@@ -4219,6 +4219,21 @@ export interface OutboundMessage {
 }
 
 // @public
+export function outsideSandboxConsentMessage(refusal: OutsideSandboxConsentRefusal, text: string): string;
+
+// @public
+export function outsideSandboxConsentOf(e: unknown): OutsideSandboxConsentRefusal | undefined;
+
+// @public
+export type OutsideSandboxConsentReason = "never" | "not-now" | "timeout" | "rate_limited" | "unreadable" | "allowed-late";
+
+// @public
+export interface OutsideSandboxConsentRefusal {
+    prompt?: string;
+    reason: OutsideSandboxConsentReason;
+}
+
+// @public
 export interface ParamIssue {
     key: string;
     message: string;

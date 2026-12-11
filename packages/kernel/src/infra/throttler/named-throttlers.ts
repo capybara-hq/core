@@ -70,7 +70,8 @@ const LOGIN_MSG = "Too many failed login attempts; try again later";
  *
  * `POST /api/v1/device/authorize` and `POST /api/v1/device/token` opt in to `device-authorize-ip`
  * and `device-token-ip` with `@Throttled` (every request counts; neither checks a guessable
- * credential: the device code is 32 random bytes). `POST /api/v1/app-auth/token` opts in to
+ * credential: the device code is 32 random bytes); `POST /api/v1/device/logout` shares
+ * `device-token-ip` (the machine credential is 32 random bytes too). `POST /api/v1/app-auth/token` opts in to
  * `app-auth-token-ip` the same way (the one-time code is 32 random bytes).
  * `GET /api/v1/auth/sso/:plugin/start` (public) and `POST /api/v1/auth/sso/:plugin/start` opt in to
  * `sso-start-ip` the same way (every start costs an identity extension call and a Redis state).

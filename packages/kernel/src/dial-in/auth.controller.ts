@@ -24,6 +24,8 @@ import {
   DeviceAuthorizeBodyDto,
   type DeviceConfirmBody,
   DeviceConfirmBodyDto,
+  type DeviceLogoutBody,
+  DeviceLogoutBodyDto,
   type DeviceProvidersQuery,
   DeviceProvidersQueryDto,
   type DeviceTokenBody,
@@ -46,7 +48,10 @@ const CODE_THROTTLER = ["device-code-account"] as const;
  *   verificationUri, verificationUriComplete, interval, expiresIn }` (`device-authorize-ip`);
  * - `POST /token { deviceCode }` → `{ credential, orgId, deviceId, connectUrl,
  *   reconnectGraceSeconds, maxFrameBytes, outsideSandbox, deviceName, orgName }` once, else `device_sign_in.authorization_pending` / `device_sign_in.slow_down` /
- *   `device_sign_in.denied` / `device_sign_in.expired` (`device-token-ip`).
+ *   `device_sign_in.denied` / `device_sign_in.expired` (`device-token-ip`);
+ * - `POST /logout { credential }` → 204 (`capybara-device logout`, #1556 e4): revokes the machine
+ *   the credential names, and its device shows as logged out until a login to it; an unknown or
+ *   revoked credential is 204 too (nothing to end) (`device-token-ip`).
  *
  * The person's routes need a web session (the confirmation page `/device`); each try of a user
  * code counts on `device-code-account` (refunded on success):
@@ -84,6 +89,14 @@ export class DialInAuthController {
     @ZBody(DeviceTokenBodyDto) body: z.infer<typeof DeviceTokenBody>,
   ): Promise<DeviceGrant> {
     return this.auth.token(body.deviceCode);
+  }
+
+  @Post("logout")
+  @Public()
+  @HttpCode(204)
+  @Throttled("device-token-ip")
+  async logout(@ZBody(DeviceLogoutBodyDto) body: z.infer<typeof DeviceLogoutBody>): Promise<void> {
+    await this.auth.logout(body.credential);
   }
 
   @Get("pending/:userCode")

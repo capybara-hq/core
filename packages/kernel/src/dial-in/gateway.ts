@@ -584,7 +584,11 @@ class DeviceConnection {
     if (!(await this.claim())) return;
     try {
       await this.whileHolding(() =>
-        this.gw.machines.recordConnect(this.identity.machineId, hello.program, consent),
+        this.gw.machines.recordConnect(
+          this.identity.machineId,
+          { ...hello.program, runId: hello.programRunId },
+          consent,
+        ),
       );
     } catch (e) {
       this.gw.log.warn("could not record a device connection", {

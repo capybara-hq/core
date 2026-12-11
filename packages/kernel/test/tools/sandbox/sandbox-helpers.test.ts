@@ -97,6 +97,79 @@ describe("formatExec", () => {
     expect(text).not.toMatch(/background/i);
     expect(text).toContain("/workspace");
   });
+
+  // #1556 e1: what the inside of the sandbox showed is not the computer's state
+  it("tells the model which writes the computer did not keep or merge", () => {
+    const text = formatExec(
+      {
+        exitCode: 0,
+        stdout: "Initialized empty Git repository in /home/me/x/.git/\n.git",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+        dropped: ["/home/me/x/.git"],
+        droppedCount: 1,
+        conflicts: ["/home/me/a.txt", "/home/me/b.txt"],
+        conflictCount: 2,
+      },
+      120,
+    );
+    const lines = text.split("\n");
+    expect(lines.indexOf("[exit code: 0]")).toBeLessThan(
+      lines.findIndex((l) => l.startsWith("[Not kept")),
+    );
+    expect(text).toContain("[Not kept on the computer (protected paths): /home/me/x/.git.");
+    expect(text).toContain(
+      "[Not merged, changed on the computer meanwhile: /home/me/a.txt, /home/me/b.txt.",
+    );
+    expect(text).not.toContain("None of this command's file changes");
+  });
+
+  it("keeps the counts of clipped lists and clips long lists", () => {
+    const dropped = Array.from({ length: 20 }, (_, i) => `/w/p${i}/.git`);
+    const text = formatExec(
+      {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+        dropped,
+        droppedCount: 57,
+        conflicts: ["/w/c\nforged line"],
+      },
+      120,
+    );
+    expect(text).toContain("/w/p9/.git … and 47 more.");
+    expect(text).not.toContain("/w/p10/.git");
+    // a device's path never forges a line of its own
+    expect(text).toContain("/w/c?forged line");
+  });
+
+  it("says when the merge failed closed and nothing was kept", () => {
+    const text = formatExec(
+      {
+        exitCode: 0,
+        stdout: "ok",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+        mergeError: "the overlay is over the merge limit; kept in ~/.capybara/overlay/abc",
+      },
+      120,
+    );
+    expect(text).toContain(
+      "[None of this command's file changes were kept on the computer: the overlay is over the merge limit; kept in ~/.capybara/overlay/abc.",
+    );
+  });
+
+  it("adds nothing for a command without a merge report", () => {
+    const text = formatExec(
+      { exitCode: 0, stdout: "ok", stderr: "", truncated: false, timedOut: false },
+      120,
+    );
+    expect(text).toBe("ok\n[exit code: 0]");
+  });
 });
 
 describe("parseGrepNull", () => {

@@ -720,6 +720,74 @@ describe("device authorization", () => {
 });
 
 /**
+ * `capybara-device logout` (#1556 e4): the program gives its credential up at the deployment; the
+ * machine is revoked and the device shows as logged out (not offline), kept for its conversations,
+ * until a login to the same device. A login of the same machine as a new device leaves the old
+ * one logged out. Its owner can still delete it.
+ */
+describe("logout", () => {
+  const logout = (credential: string) => publicPost("/api/v1/device/logout", { credential });
+
+  it("revokes the machine and shows the device as logged out until a login to it", async () => {
+    const m = await member();
+    const g = await login(m.req, "Laptop");
+    expect((await envView(m.req, g.deviceId)).loggedOut).toBe(false);
+    const res = await logout(g.credential);
+    expect(res.statusCode, res.body).toBe(204);
+    expect(await authenticate(g.credential)).toBeNull();
+    const view = await envView(m.req, g.deviceId);
+    expect(view).toMatchObject({ loggedOut: true, online: false, machine: null });
+    const audit = await db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "detail"])
+      .where("action", "=", "device.machine_revoked")
+      .where("target", "=", g.deviceId)
+      .executeTakeFirstOrThrow();
+    expect(audit).toMatchObject({ actor_account_id: m.id, detail: { reason: "logged_out" } });
+    // given up twice, or an unknown credential: nothing to end, no error
+    expect((await logout(g.credential)).statusCode).toBe(204);
+    expect((await logout("cap_dev_unknown")).statusCode).toBe(204);
+
+    // the same machine logs in as a new device: the old one stays logged out
+    const fresh = await login(m.req, "Laptop again");
+    expect((await envView(m.req, fresh.deviceId)).loggedOut).toBe(false);
+    expect((await envView(m.req, g.deviceId)).loggedOut).toBe(true);
+
+    // a login to the old device itself ends its logged-out state
+    const a = await authorize();
+    const c = await confirm(m.req, { userCode: a.userCode, deviceId: g.deviceId });
+    expect(c.statusCode, c.body).toBe(200);
+    expect((await token(a.deviceCode)).statusCode).toBe(200);
+    expect((await envView(m.req, g.deviceId)).loggedOut).toBe(false);
+  });
+
+  it("the owner can remove a logged-out device", async () => {
+    const m = await member();
+    const g = await login(m.req, "Old laptop");
+    expect((await logout(g.credential)).statusCode).toBe(204);
+    const del = await m.req({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/devices/${g.deviceId}`,
+    });
+    expect(del.statusCode, del.body).toBe(202);
+    const list = await m.req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices` });
+    expect((list.json() as { items: { id: string }[] }).items.map((d) => d.id)).not.toContain(
+      g.deviceId,
+    );
+  });
+
+  it("needs the CSRF header and a credential", async () => {
+    const res = await k.http.inject({
+      method: "POST",
+      url: "/api/v1/device/logout",
+      payload: { credential: "cap_dev_x" },
+    });
+    expect(res.statusCode).toBe(403);
+    expect((await publicPost("/api/v1/device/logout", {})).statusCode).toBe(400);
+  });
+});
+
+/**
  * A dial-in device's sandbox network (device-provider spec, phase 3): set on the web like every
  * other device's, within the org's and the platform's ceilings, audited and published with the
  * device's authority epoch; the machine-disconnect route is gone.
