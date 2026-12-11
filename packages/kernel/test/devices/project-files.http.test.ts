@@ -258,7 +258,8 @@ describe("device project files", () => {
     const sandbox = k.app.get(SandboxService);
     const starts = vi.spyOn(sandbox, "ensureRunningForOwner");
     const browses = vi.spyOn(sandbox, "withBrowse");
-    const resolves = vi.spyOn(k.app.get(SandboxOperationAuthority), "resolveBrowse");
+    // admission resolves through `resolveBrowseAdmission` (with the owner flag), the rest directly
+    const resolves = vi.spyOn(k.app.get(SandboxOperationAuthority), "resolveBrowseAdmission");
     const res = await d.req({ method: "GET", url: filesUrl(d.deviceId, "app") });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toEqual({

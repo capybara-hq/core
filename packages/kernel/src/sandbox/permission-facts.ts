@@ -557,9 +557,10 @@ export class PermissionFacts {
     if (aboveHome(row.path, scope.home)) throw tooBroad(row.name);
     // a device with an owner: a stored project its machine now refuses as a write root (a home
     // reported after it was added, the home itself) is refused as adding it would be
-    // (`device.project_refused` with the machine's reason), never bound
+    // (`device.project_refused` with the machine's reason), never bound. A stored path the check
+    // cannot read is left to the callers' own checks (a generic failure, never naming the path)
     if (scope.owner === true && scope.home !== null) {
-      let refusal: string | null;
+      let refusal: string | null = null;
       try {
         refusal = machineWriteRootRefusal(
           row.path,
@@ -567,7 +568,7 @@ export class PermissionFacts {
           ownerRefusalOpts(scope.home, scope.workspace),
         );
       } catch {
-        refusal = "invalid";
+        // unreadable: not this check's to refuse
       }
       if (refusal !== null) throw machineRefusal(row.path, refusal);
     }
