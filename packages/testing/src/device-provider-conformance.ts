@@ -95,6 +95,14 @@ export interface DeviceProviderConformanceOptions {
    * `openConnections(id)` counts the GETs it holds open whose query has `conformance=<id>`, and
    * `closedAt(id)` is when it saw the first of them close (FIN or RST), undefined before.
    */
+  /**
+   * Measurement slack for the cut case, in ms (default {@link CUT_ALLOWANCE_MS}): how long after
+   * the narrowing call returned the harness may still observe the connection, to absorb FIN
+   * reordering or retransmission between the provider and where the harness watches (a remote
+   * provider reached over the internet, such as E2B). Never permission for the provider to cut
+   * after returning. At most `WAIT_MS` (20 s); a larger value is refused as a harness error.
+   */
+  cutAllowanceMs?: number;
   heldConnection?: {
     url: string;
     openConnections(id: string): number;
@@ -246,7 +254,14 @@ const metadataReached = (r: ExecResult) =>
  */
 export const CUT_ALLOWANCE_MS = 250;
 
-const markerOf = (opts: DeviceProviderConformanceOptions) => opts.publicMarker ?? "Example Domain";
+function markerOf(opts: DeviceProviderConformanceOptions): string {
+  const marker = opts.publicMarker ?? "Example Domain";
+  if (marker.includes("'"))
+    throw new Error(
+      `harness error: publicMarker must not contain ' (the probes single-quote it): ${marker}`,
+    );
+  return marker;
+}
 
 const output = (r: ExecResult) =>
   `exit ${r.exitCode}, stdout ${JSON.stringify(r.stdout)}, stderr ${JSON.stringify(r.stderr)}`;
@@ -761,10 +776,13 @@ const cases: Case[] = [
     /**
      * A narrowing call terminates the open connections to destinations it no longer allows, before
      * it returns: both endpoints observe the connection closed (FIN or RST). Silently dropping the
-     * packets does not count (the harness server must see the close). Checked by the harness's
-     * clock: no beat the server wrote later than {@link CUT_ALLOWANCE_MS} after the call returned
-     * reaches the device, and the server saw the close by then. A survival control first shows
-     * that a call with the same allowlist leaves the connection alone.
+     * packets does not count (the harness server must see the close). The suite times the harness
+     * endpoint at the call boundary, by the harness's clock: no beat the server wrote later than
+     * the allowance (`cutAllowanceMs`, default {@link CUT_ALLOWANCE_MS}; measurement slack, not
+     * extra time for the provider) after the call returned reaches the device, and the server saw
+     * the close by then. The device endpoint it checks eventually (the device logs the close);
+     * the contract still requires both within the call. A survival control first shows that a
+     * call with the same allowlist leaves the connection alone.
      */
     name: "a narrowing call cuts open connections to destinations no longer allowed",
     skip: (env) =>
@@ -805,11 +823,20 @@ const cases: Case[] = [
         const same = await env.exec("true", { publicNetwork: { allowlist: [host] } });
         assert.equal(same.exitCode, 0, `the same-allowlist exec runs: ${output(same)}`);
         const sameAt = Date.now();
-        await until("beats written after the same-allowlist call to arrive", async () => {
-          const log = await deviceLog();
-          assert(!log.closed, "a call with the same allowlist must not close the connection");
-          return log.beats.some((t) => t > sameAt) ? true : undefined;
-        });
+        const survived = await until(
+          "beats written after the same-allowlist call to arrive",
+          async () => {
+            const log = await deviceLog();
+            // a close already decides the control: stop waiting and fail below
+            if (log.closed) return "closed" as const;
+            return log.beats.some((t) => t > sameAt) ? ("beating" as const) : undefined;
+          },
+        );
+        assert.equal(
+          survived,
+          "beating",
+          "a call with the same allowlist must not close the connection (the device logged the close)",
+        );
         assert.equal(
           held.closedAt(id),
           undefined,
@@ -820,7 +847,8 @@ const cases: Case[] = [
         const narrowing = await env.exec("true", { publicNetwork: { allowlist: [other] } });
         const returnedAt = Date.now();
         assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
-        const deadline = returnedAt + CUT_ALLOWANCE_MS;
+        const allowance = env.opts.cutAllowanceMs ?? CUT_ALLOWANCE_MS;
+        const deadline = returnedAt + allowance;
         // wait for the device to log the close, or for a beat that already decides the case
         const log = await until("the device to log the closed connection", async () => {
           const l = await deviceLog();
@@ -830,12 +858,12 @@ const cases: Case[] = [
         assert.deepEqual(
           late,
           [],
-          `beats the server wrote more than ${CUT_ALLOWANCE_MS} ms after the narrowing call returned reached the device`,
+          `beats the server wrote more than ${allowance} ms after the narrowing call returned reached the device`,
         );
         const closedAt = held.closedAt(id);
         assert(
           closedAt !== undefined && closedAt <= deadline,
-          `the server must see the connection closed within ${CUT_ALLOWANCE_MS} ms of the narrowing call returning, saw ${closedAt === undefined ? "no close" : `it ${closedAt - returnedAt} ms after`}`,
+          `the server must see the connection closed within ${allowance} ms of the narrowing call returning, saw ${closedAt === undefined ? "no close" : `it ${closedAt - returnedAt} ms after`}`,
         );
       } finally {
         await env.provider.kill(env.h, { tags: [tag] }, signal());
@@ -945,6 +973,12 @@ function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
   assert(
     !(declarations.owner && opts.writeRoots === "instance"),
     'an owner provider only gets scoped write roots, never "instance"',
+  );
+  const allowance = opts.cutAllowanceMs;
+  assert(
+    allowance === undefined ||
+      (Number.isFinite(allowance) && allowance >= 0 && allowance <= WAIT_MS),
+    `harness error: cutAllowanceMs must be from 0 to ${WAIT_MS} ms, got ${allowance}`,
   );
   const mode = declarations.owner ? "scoped" : (opts.writeRoots ?? "instance");
   return { declarations, opts, mode };

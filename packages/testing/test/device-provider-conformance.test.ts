@@ -203,6 +203,12 @@ it("the bypass probes are exactly the cases flagged bypass", () => {
   ]);
 });
 
+it("refuses a cut allowance above the suite's wait bound", async () => {
+  await expect(collectFailures({ ...options, cutAllowanceMs: 20_001 })).rejects.toThrow(
+    /harness error: cutAllowanceMs/,
+  );
+});
+
 describe("device-fake without policyFixture", () => {
   let outcome: ConformanceOutcome;
   beforeAll(async () => {
