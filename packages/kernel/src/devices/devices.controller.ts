@@ -125,6 +125,7 @@ export class DevicesController {
         {
           ...(body.name !== undefined && { name: body.name }),
           ...(body.network !== undefined && { network: body.network }),
+          ...(body.keepAwake !== undefined && { keepAwake: body.keepAwake }),
         },
         tokenId,
         // an API token may narrow the network, never widen it (approval-only profiles design)
