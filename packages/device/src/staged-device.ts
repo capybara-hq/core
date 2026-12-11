@@ -21,7 +21,7 @@ import { DialogBudget } from "./consent/dialog-budget.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
 import { PromptsQueue } from "./consent/prompts-queue.js";
 import { credentialIdentity, InstanceBinder, type StoredBinding } from "./exec/instance-binding.js";
-import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
+import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
@@ -136,6 +136,8 @@ export interface StagedDeviceOptions {
   hostLoginEnv?: () => Promise<Record<string, string>>;
   /** The consent dialog of this machine (default: {@link pickDialog} for it). */
   consentDialog?: Dialog;
+  /** Test seams of every generation's backend: its clock and housekeeping tick. */
+  backendDependencies?: Pick<MacBackendDependencies, "now" | "watch">;
 }
 
 /** What `start` serves a staged connection with: one per process and machine credential. */
@@ -317,6 +319,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     };
     if (platform !== "darwin")
       return createMacOperationBackend(options, {
+        ...o.backendDependencies,
         platform,
         restrictedSupported: false,
         unavailableReason:
@@ -347,6 +350,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       ? undefined
       : (await import("./exec/mac-orphans.js")).macOrphanProcesses;
     return createMacOperationBackend(options, {
+      ...o.backendDependencies,
       platform,
       startWorker,
       restrictedSupported: true,

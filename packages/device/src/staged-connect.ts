@@ -1,6 +1,5 @@
 import type { IncomingMessage } from "node:http";
 import {
-  DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceSettings,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -32,9 +31,16 @@ export const CREDENTIAL_CHANGED_MESSAGE =
 export const KERNEL_STOPPED_MESSAGE =
   "The deployment stopped this machine's connection. Start capybara-device again to reconnect.";
 
-/** Printed when the deployment turned off the provider serving this machine (for good). */
+/**
+ * The close code the kernel ends a machine connection with while the provider serving it is off
+ * (for the organization or the deployment), `DEVICE_CLOSE_PROVIDER_OFF` in the SDK.
+ * TODO(1556 T12b): import `DEVICE_CLOSE_PROVIDER_OFF` from the SDK once Task 12b defines it.
+ */
+export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
+
+/** Printed when the deployment turned off the provider serving this machine. */
 export const PROVIDER_OFF_MESSAGE =
-  "The deployment turned off connecting this computer (the device provider is off for the organization or the deployment). Host services were stopped.";
+  "The deployment turned off connecting this computer (the device provider is off for the organization or the deployment); host services were stopped.";
 
 /** How long a stop (`capybara-device stop`, a signal) waits for the owned work to be stopped. */
 export const STOP_CANCEL_TIMEOUT_MS = 10_000;
@@ -345,10 +351,17 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         }
         if (exitAfterStop) return endSession(exitAfterStop);
         if (code === 4002) return endSession({ exit: 0, message: REPLACED_MESSAGE });
-        // the provider was turned off: a terminal end, never a network loss (the program ends and
-        // stops every host service on its way out)
-        if (code === DEVICE_CLOSE_PROVIDER_OFF)
-          return endSession({ exit: 0, message: PROVIDER_OFF_MESSAGE });
+        // the provider was turned off: every host service stops now (a terminal end for them,
+        // never a network loss); the program then reconnects with backoff, and the kernel sends
+        // the stops it owes once the provider is on again (answered ok: they already stopped)
+        if (code === DEVICE_CLOSE_PROVIDER_OFF) {
+          reportFailure(PROVIDER_OFF_MESSAGE);
+          void device.services
+            .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
+            .catch((error: unknown) => err(`Stopping host services failed: ${String(error)}`))
+            .finally(() => endSession({ reconnect: true }));
+          return;
+        }
         if (code === 4003) {
           // the kernel closes a deleted device's machine with the same code as a revoked one
           const deleted = /\bdeleted\b/i.test(reason.toString("utf8"));

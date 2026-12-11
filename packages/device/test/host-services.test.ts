@@ -18,14 +18,15 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
-import { CONSENT_FILE, ConsentStore } from "../src/consent/consent-store.js";
+import { CONSENT_FILE, ConsentStore, validHostPath } from "../src/consent/consent-store.js";
 import type { Dialog, DialogAnswer } from "../src/consent/dialog.js";
 import { HeadlessDialog } from "../src/consent/dialog.js";
 import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import type { DialogQuestion } from "../src/consent/texts.js";
-import { checkRoots, readStrictOwnerCeilingSync } from "../src/exec/operation-types.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
-import { HostConsent } from "../src/services/host-consent.js";
+import { fixedRules } from "../src/rules/fixed.js";
+import { effectiveWriteRoots } from "../src/rules/write-roots.js";
+import { HOST_CONSENT_REASONS, HostConsent } from "../src/services/host-consent.js";
 import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
   hostServiceLauncher,
@@ -43,7 +44,7 @@ import {
   serviceInstallRoot,
   serviceRoot,
 } from "../src/services/supervisor.js";
-import { DEFAULT_POLICY, writeCredential, writePolicy } from "../src/state.js";
+import { writeCredential } from "../src/state.js";
 import { bytes, echoLauncher, text } from "./service-fixture.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -490,7 +491,7 @@ it("a plugin gets at most three dialogs per ten minutes", async () => {
   // a fourth distinct service of the same plugin: refused without a dialog
   expect(await serveServiceOp(supervisor, named("ext.d"), signal())).toMatchObject({
     ok: false,
-    error: { kind: "consent_needed", key: "ext.d", reason: "declined" },
+    error: { kind: "consent_needed", key: "ext.d", reason: "rate_limited" },
   });
   expect(asked).toHaveLength(3);
   // another plugin is asked; ten minutes later this one is too
@@ -499,6 +500,80 @@ it("a plugin gets at most three dialogs per ten minutes", async () => {
   now += 10 * 60_000;
   await serveServiceOp(supervisor, named("ext.d"), signal());
   expect(asked).toHaveLength(5);
+});
+
+it("the machine shows at most five dialogs per ten minutes across plugins: rate_limited", async () => {
+  let now = 1_000_000;
+  const { supervisor, asked } = await fixture({ now: () => now });
+  const named = (name: string) => ({ ...hostEnsure(), spec: { ...hostEnsure().spec, name } });
+  // five plugins named by the deployment, one service each: five dialogs
+  for (const plugin of ["p1", "p2", "p3", "p4", "p5"])
+    expect(await serveServiceOp(supervisor, named(`${plugin}.svc`), signal())).toMatchObject({
+      error: { reason: "not-now" },
+    });
+  // a sixth plugin: no dialog, refused rate_limited (not declined)
+  expect(await serveServiceOp(supervisor, named("p6.svc"), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", key: "p6.svc", reason: "rate_limited" },
+  });
+  expect(asked).toHaveLength(5);
+  now += 10 * 60_000;
+  await serveServiceOp(supervisor, named("p6.svc"), signal());
+  expect(asked).toHaveLength(6);
+});
+
+it("consent_needed reasons are the full enum", () => {
+  expect([...HOST_CONSENT_REASONS]).toEqual([
+    "never",
+    "not-now",
+    "timeout",
+    "declined",
+    "changed",
+    "revoked",
+    "full",
+    "rate_limited",
+  ]);
+});
+
+it("host-spec paths with empty, . or .. segments are refused", () => {
+  for (const bad of [
+    "",
+    ".",
+    "..",
+    "a//b",
+    "a/./b",
+    "a/../b",
+    "/abs.js",
+    "a/",
+    "./a.js",
+    "../a.js",
+  ])
+    expect(validHostPath(bad), JSON.stringify(bad)).toBe(false);
+  for (const good of ["main.js", "lib/a.js", "@scope/pkg/index.js", "a.b/c-d_e+f"])
+    expect(validHostPath(good), good).toBe(true);
+});
+
+it("a digest-only start refuses the digest marker file as its entry", async () => {
+  const { supervisor, consent, asked } = await fixture();
+  allow(consent);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  await supervisor.stop(KEY, signal());
+  expect(
+    await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        host: true,
+        spec: { name: KEY, entry: ".files-digest", args: [] },
+        filesDigest: digestOf(files()),
+      },
+      signal(),
+    ),
+  ).toMatchObject({
+    ok: false,
+    error: { kind: "invalid", message: expect.stringContaining("not one of its stored files") },
+  });
+  expect(asked).toEqual([]);
 });
 
 it("a digest-only start refuses an entry that is not among the stored files", async () => {
@@ -575,6 +650,7 @@ it("the combined Allow past the approval limit changes nothing", async () => {
     join(connDir, CONSENT_FILE),
     JSON.stringify({
       version: 1,
+      epoch: "e1",
       textDigest: `sha256:${"0".repeat(64)}`,
       consentedAt: at,
       outsideSandbox: "off",
@@ -757,10 +833,9 @@ it("the consent file's change notification alone stops a revoked host service", 
 async function machineWithConnections(ids: string[]) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "cap-cfg-")));
   cleanups.push(() => rm(home, { recursive: true, force: true }));
-  const config = join(home, "cfg");
   const dirs: Record<string, string> = {};
   for (const id of ids) {
-    const d = connectionDir(join(config, "capybara-device"), id);
+    const d = connectionDir(join(home, ".capybara", "device"), id);
     await mkdir(d, { recursive: true, mode: 0o700 });
     writeCredential(d, {
       url: `https://${id}.test`,
@@ -773,14 +848,13 @@ async function machineWithConnections(ids: string[]) {
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
     });
-    writePolicy(d, DEFAULT_POLICY);
     dirs[id] = d;
   }
   const lines: string[] = [];
   const errors: string[] = [];
   const cli = (argv: string[], o: { tty?: boolean; answer?: string } = {}) =>
     runCli(argv, {
-      env: { XDG_CONFIG_HOME: config },
+      env: {},
       home,
       platform: "darwin",
       out: (l) => lines.push(l),
@@ -984,40 +1058,24 @@ it("the per-connection consent file is outside every sandbox write root the devi
   const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-reach-")));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const home = join(dir, "home");
-  const stateRoot = join(home, ".config", "capybara-device");
+  const stateRoot = join(home, ".capybara", "device");
   const stateDir = connectionDir(stateRoot, "dev-a");
-  const workDir = join(home, "capybara-device", "dev-a");
+  const workDir = join(home, ".capybara", "devices", "dev-a");
+  const workspace = join(home, ".capybara", "workspace", "dev-a");
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await mkdir(workDir, { recursive: true });
-  writeCredential(stateDir, {
-    url: "https://a.test",
-    connectUrl: "wss://a.test/device/connect",
-    credential: "cap_dev_a",
-    orgId: "org-1",
-    deviceId: "dev-a",
-    dir: workDir,
-    protocol: 7,
-    reconnectGraceSeconds: 90,
-    maxFrameBytes: 16_777_216,
-  });
-  // the widest owner ceiling: machine reach, outside the sandbox on, the open network
-  writePolicy(stateDir, {
-    ...DEFAULT_POLICY,
-    ownerCeiling: { outsideSandbox: true, network: "open", projectReach: "machine" },
-  });
+  await mkdir(workspace, { recursive: true });
   const consentFile = new ConsentStore(stateDir).file;
-  const ceiling = readStrictOwnerCeilingSync({
-    stateDir,
-    stateRoot,
-    deviceId: "dev-a",
-    dir: workDir,
+  const fixed = fixedRules({
     home,
-    connections: () => ({ readable: [{ deviceId: "dev-a", workDir }], unreadable: [] }),
-    macTempBases: [join(dir, "usertemp")],
+    stateDir: stateRoot,
+    connectionDir: stateDir,
+    otherConnectionDirs: [],
+    ownFreeRoot: workspace,
   });
   const inside = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
   // every write root the device hands a sandboxed command or service
-  const roots = osRoots(workDir);
+  const roots = osRoots(workDir, workspace);
   const writeRoots = [
     roots.workspace,
     roots.tmp,
@@ -1028,10 +1086,19 @@ it("the per-connection consent file is outside every sandbox write root the devi
     defaultInstallCacheRoot(home),
   ];
   for (const root of writeRoots) expect(inside(consentFile, root)).toBe(false);
-  // and a write root that would contain it (the connection, the machine directory, the home under
-  // machine reach) keeps it denied: refused as a root, or denied inside one (read and write)
-  for (const root of [stateDir, stateRoot]) expect(() => checkRoots([], [root], ceiling)).toThrow();
-  expect(ceiling.restrictedDeniedReadRoots.some((d) => inside(consentFile, d))).toBe(true);
+  // a write root that would contain it (the connection, the machine directory, the home's
+  // ~/.capybara) is refused, and the deny list covers it (read and write)
+  const { roots: kept, refused } = effectiveWriteRoots(
+    {
+      writeRoots: [stateDir, stateRoot, join(home, ".capybara")],
+      privateHosts: [],
+      publicNetwork: "open",
+    },
+    fixed,
+  );
+  expect(kept).toEqual([]);
+  expect(refused.map((r) => r.reason)).toEqual(["denied", "denied", "denied"]);
+  expect(fixed.denyRead.some((d) => inside(consentFile, d))).toBe(true);
 });
 
 const TOKEN_A = "a".repeat(32);
