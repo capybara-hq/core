@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,12 +10,36 @@ import {
   serializeModelImage,
 } from "../../src/conversations/model-image.js";
 
-/** A PNG of random pixels (incompressible, so its size follows its dimensions). */
+/**
+ * Pseudo-random bytes from a fixed seed (xorshift32): noise that compresses as badly as random
+ * bytes, but the same on every run, so a test never depends on which pixels it drew.
+ */
+function seededBytes(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  let x = seed >>> 0 || 1;
+  for (let i = 0; i < length; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    out[i] = x & 0xff;
+  }
+  return out;
+}
+
+/**
+ * A PNG of noise pixels (incompressible, so its size follows its dimensions), from a seed derived
+ * from its size. Stored without compression: compressing noise only costs time, and the file stays
+ * as large.
+ */
 async function noisePng(width: number, height: number, alpha = false): Promise<Uint8Array> {
   const channels = alpha ? 4 : 3;
-  const pixels = randomBytes(width * height * channels);
+  const pixels = seededBytes(width * height * channels, width * 65_537 + height * 257 + channels);
   if (alpha) for (let i = 3; i < pixels.length; i += 4) pixels[i] = i % 8 === 3 ? 0 : 255;
-  return new Uint8Array(await sharp(pixels, { raw: { width, height, channels } }).png().toBuffer());
+  return new Uint8Array(
+    await sharp(pixels, { raw: { width, height, channels } })
+      .png({ compressionLevel: 0 })
+      .toBuffer(),
+  );
 }
 
 describe("fitImageForModel", () => {
