@@ -77,6 +77,13 @@ interface CliOptions {
   prodEnvFile?: string;
 }
 
+/** A window length: zero would size the step's cold probes by a division by zero. */
+function positiveDuration(name: string, text: string): number {
+  const ms = parseDuration(text);
+  if (!(ms > 0)) throw new Error(`--${name} must be longer than zero`);
+  return ms;
+}
+
 /** Parses the arguments; throws on a usage error, returns undefined for --help. */
 export function parseCli(argv: string[]): CliOptions | undefined {
   const { values } = parseArgs({
@@ -161,10 +168,12 @@ export function parseCli(argv: string[]): CliOptions | undefined {
         ...(growth !== undefined && { growth }),
         ...(maxSteps !== undefined && { maxSteps }),
         ...(values["no-bisect"] && { bisect: false }),
-        ...(values.steady !== undefined && { steadyMs: parseDuration(values.steady) }),
-        ...(values.burst !== undefined && { burstMs: parseDuration(values.burst) }),
+        ...(values.steady !== undefined && { steadyMs: positiveDuration("steady", values.steady) }),
+        ...(values.burst !== undefined && { burstMs: positiveDuration("burst", values.burst) }),
       },
-      ...(values.fairness !== undefined && { fairnessMs: parseDuration(values.fairness) }),
+      ...(values.fairness !== undefined && {
+        fairnessMs: positiveDuration("fairness", values.fairness),
+      }),
       ...((values["postgres-host"] || values["redis-host"]) && {
         hosts: {
           ...(values["postgres-host"] && { postgres: values["postgres-host"] }),

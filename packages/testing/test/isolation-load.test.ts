@@ -10,7 +10,12 @@ import {
 import type { Arm } from "../src/isolation-load/arm.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
-import { classify, type DriverResult, type Sample } from "../src/isolation-load/driver.js";
+import {
+  classify,
+  type DriverResult,
+  type Sample,
+  scheduleArrivals,
+} from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
 import {
   bucketSummary,
@@ -146,6 +151,42 @@ describe("load model (isolation capacity spec §1)", () => {
     // The ten most active members (1%) carry far more than 1% of the activity.
     const head = first.filter((rank) => rank < 10).length / first.length;
     expect(head).toBeGreaterThan(0.3);
+  });
+
+  it("schedules no arrival at a zero rate and stops when told", () => {
+    vi.useFakeTimers();
+    try {
+      let zero = 0;
+      scheduleArrivals(
+        0,
+        () => 0.5,
+        () => zero++,
+        () => true,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(1_000);
+      expect(zero).toBe(0);
+
+      let fired = 0;
+      let active = true;
+      const stop = scheduleArrivals(
+        100,
+        () => 0.5,
+        () => fired++,
+        () => active,
+      );
+      vi.advanceTimersByTime(1_000);
+      expect(fired).toBeGreaterThan(50);
+      active = false;
+      vi.advanceTimersByTime(1_000);
+      const settled = fired;
+      vi.advanceTimersByTime(1_000);
+      expect(fired).toBe(settled);
+      stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("spaces Poisson arrivals around the mean gap", () => {
