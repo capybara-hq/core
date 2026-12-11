@@ -418,6 +418,7 @@ describe.skipIf(skip !== null)(
         },
         { httpRoutesFixture: true },
       );
+    });
 
     it("identity-source@1: the first sign-in start answers from a cold deployment lane", async () => {
       const plugin = "isolation-identity";

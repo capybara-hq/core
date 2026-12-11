@@ -251,6 +251,22 @@ const REGISTRATION_WAIT_MS = 2_000;
 const SERVING_CALLBACKS_PER_EXTENSION = 32;
 const CONTROL_SERVICES_PER_LANE = 6;
 const CANCELLATION_GRACE_MS = 250;
+/**
+ * The broker methods of an HTTP route invocation that wait (for write credit or a socket
+ * message, at most `HTTP_EXCHANGE_WAIT_MS` per call; plan task 3.2b).
+ */
+const HTTP_WAIT_METHODS: ReadonlySet<string> = new Set([
+  "broker.http.write",
+  "broker.http.wait",
+  "broker.http.ws.receive",
+]);
+/** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
+const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
+  "broker.storage.write",
+  // an isolated route's written response and binary socket messages (plan task 3.2b)
+  "broker.http.write",
+  "broker.http.ws.send",
+]);
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
 /**
@@ -2193,7 +2209,7 @@ export class IsolatedLanes {
             !Object.hasOwn(frame, "args") ||
             !Array.isArray(frame.args) ||
             scope.signal?.aborted ||
-            (binary && method !== "broker.storage.write")
+            (binary && !BINARY_BROKER_METHODS.has(method))
           ) {
             throw new IsolatedRpcError("refused");
           }
@@ -2221,7 +2237,12 @@ export class IsolatedLanes {
           const traced = traceCallback(scope.diagnosticCallId, method);
           let releaseService: () => void;
           try {
-            if (kind === "serving") {
+            if (scope.http && HTTP_WAIT_METHODS.has(method)) {
+              // an HTTP route's waits (write credit, socket messages) hold no loop work while
+              // they wait, and the exchange allows one of each per invocation, itself bounded by
+              // the lane's stream slots: they do not take the serving callback allowance
+              releaseService = () => {};
+            } else if (kind === "serving") {
               const { org, principal } = fairnessKey(scope.orgId, scope.admission);
               const pending = this.options.quota.servingCallback(
                 `${org ?? ""}\u0000${principal}`,
