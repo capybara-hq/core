@@ -127,6 +127,16 @@ const PROTECTED_HOME_PATHS = ["~/.config/fish", "~/.ssh", "~/.gnupg"];
 
 const PORT = /^[1-9][0-9]{0,4}$/;
 const HOST_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A label some resolvers read as a hexadecimal part of an IPv4 address (`0xa9.0xfe.0xa9.0xfe`). */
+const HEX_LABEL = /^0x[0-9a-f]*$/;
+/** Cloud metadata host names: never a private host, like the metadata addresses they name. */
+const METADATA_HOST_NAMES: readonly string[] = [
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data",
+  "instance-data.ec2.internal",
+];
 const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -186,7 +196,8 @@ function isIpLiteral(ip: string): boolean {
  * The problems of a private host entry, empty when valid: a lowercase hostname (a single label
  * such as `nas` and internal domains such as `nas.local` are allowed), an IPv4 literal, an IPv6
  * literal (bracketed when it carries a port, never a zone), each optionally followed by `:port`
- * (1 to 65535). Metadata and link-local literals are refused.
+ * (1 to 65535). Metadata and link-local literals, known metadata host names and labels that spell
+ * an IPv4 address in hexadecimal are refused.
  */
 export function validatePrivateHost(h: string): string[] {
   if (typeof h !== "string" || h.length === 0) return ["host must be a non-empty string"];
@@ -217,6 +228,10 @@ export function validatePrivateHost(h: string): string[] {
       if (!isIpLiteral(host)) return ["host must be a dotted-quad IPv4 literal"];
     } else if (!host.split(".").every((label) => HOST_LABEL.test(label))) {
       return ["host must be a lowercase hostname, an IP literal or host:port (IDN as punycode)"];
+    } else if (host.split(".").some((label) => HEX_LABEL.test(label))) {
+      return ["host must not spell an IPv4 address in hexadecimal"];
+    } else if (METADATA_HOST_NAMES.includes(host)) {
+      return ["metadata host names are never admitted"];
     }
   }
   if (port !== undefined && (!PORT.test(port) || Number(port) > 65535))
@@ -405,6 +420,13 @@ export function machineWriteRootRefusal(
     return names.length > anchor.length && within(names, anchor);
   });
   if (!exempt && MACHINE_SYSTEM_DIRECTORIES.some((d) => within(names, folded(d)))) return "system";
+  // a proper ancestor of a system directory (`/opt` above `/opt/homebrew`) would make it writable
+  if (
+    MACHINE_SYSTEM_DIRECTORIES.some(
+      (d) => names.length < folded(d).length && within(folded(d), names),
+    )
+  )
+    return "system";
   if (sandboxRuntimeDirectoryOf(path) !== null) return "system";
   const underHome = (entry: string) => within(names, [...homeNames, ...folded(entry.slice(2))]);
   if ([...DEVICE_DENIED_SECRET_PATHS, DEVICE_DEFAULT_STATE_PATH].some(underHome)) return "denied";

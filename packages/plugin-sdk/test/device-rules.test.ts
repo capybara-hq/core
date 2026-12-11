@@ -116,6 +116,13 @@ describe("private hosts", () => {
       "[fd00:ec2::254]:80",
       "100.100.100.200",
       "fe80::1",
+      "metadata",
+      "metadata.google.internal",
+      "metadata.google.internal:80",
+      "instance-data",
+      "0xa9.0xfe.0xa9.0xfe",
+      "0xa9fea9fe",
+      "nas.0x10",
     ])
       expect(validatePrivateHost(h).length, h).toBeGreaterThan(0);
   });
@@ -197,6 +204,10 @@ describe("machine write-root refusals", () => {
     ["/Library/LaunchDaemons", "system"],
     ["/Applications/Foo.app", "system"],
     ["/opt/homebrew/bin", "system"],
+    ["/opt", "system"],
+    ["/OPT", "system"],
+    ["/private", "system"],
+    ["/opt/local", null],
     ["/proc/1", "system"],
     ["/tmp", "system"],
     ["/run/user/501", "system"],
