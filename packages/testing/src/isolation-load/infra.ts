@@ -5,11 +5,10 @@ import { createConnection, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TestContainers } from "testcontainers";
 import { startPostgresContainer, startRedisContainer, type TestContainer } from "../containers.js";
 import { TSX_LOADER } from "../dual-replica.js";
 import { packFixture } from "../fixtures.js";
-import { GUARD_PORT, startEngineProxy } from "../isolation/stack.js";
+import { freeLoopbackPort, GUARD_PORT, startEngineProxy } from "../isolation/stack.js";
 import type { IsolationProfile } from "./environment.js";
 import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 
@@ -124,8 +123,8 @@ async function startGuard(profile: IsolationProfile): Promise<ChildProcess> {
         EXTENSION_ENGINE_SOCKET_GID: String(gid),
         EXTENSION_RUNTIME_IMAGE_ID: profile.image,
         EXTENSION_ENGINE_STATE_DIRECTORY: profile.stateDirectory,
-        // Loopback only: HAProxy reaches it through the testcontainers port forwarder on this
-        // host, and nothing else may bypass HAProxy's policy (a reference host is a server).
+        // Loopback only: HAProxy shares the host's network and reaches it there, and nothing else
+        // may bypass HAProxy's policy (a reference host is a server).
         EXTENSION_ENGINE_GUARD_HOST: "127.0.0.1",
       },
       stdio: ["ignore", "ignore", "pipe"],
@@ -295,9 +294,13 @@ async function startIsolation(
     guard.kill("SIGTERM");
     await gone;
   });
-  const port = GUARD_PORT;
-  await TestContainers.exposeHostPorts(port);
-  const proxy = await startEngineProxy({ guard: `host.testcontainers.internal:${port}` });
+  // HAProxy on the host's network, both it and the guard on loopback: no packet crosses a bridge,
+  // so a host whose FORWARD chain drops bridged traffic (br_netfilter, a DROP policy) still
+  // carries it, and nothing beyond this host reaches the Engine API.
+  const proxy = await startEngineProxy({
+    guard: `127.0.0.1:${GUARD_PORT}`,
+    loopbackPort: await freeLoopbackPort(),
+  });
   stops.push(() => proxy.stop());
   const archivesDir = join(workDir, "archives");
   await mkdir(archivesDir, { recursive: true });

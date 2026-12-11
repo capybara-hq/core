@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -32,6 +34,83 @@ export const ENGINE_PROXY_IMAGE =
 export const ENGINE_PROXY_CONFIG = fileURLToPath(
   new URL("../../isolation/extension-engine-proxy.haproxy.cfg", import.meta.url),
 );
+
+/** A free TCP port on 127.0.0.1 (it may be taken again before use; callers start at once). */
+export async function freeLoopbackPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  if (address === null || typeof address === "string") throw new Error("no TCP port");
+  return address.port;
+}
+
+/** The shipped policy listening on 127.0.0.1:`port` only: its single `bind` line replaced. */
+export function loopbackEngineProxyConfig(shipped: string, port: number): string {
+  const bind = /^(\s*)bind :2375$/m;
+  if (!bind.test(shipped)) throw new Error("The Engine API policy has no `bind :2375` line");
+  const config = shipped.replace(bind, `$1bind 127.0.0.1:${port}`);
+  if ((config.match(/^\s*bind /gm) ?? []).length !== 1) {
+    throw new Error("The Engine API policy must bind exactly once");
+  }
+  return config;
+}
+
+async function loopbackOpen(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+async function startLoopbackEngineProxy(guard: string, port: number): Promise<EngineProxy> {
+  const stops: (() => Promise<unknown>)[] = [];
+  let stopped: Promise<void> | undefined;
+  const stop = () => {
+    stopped ??= (async () => {
+      for (const fn of stops.reverse()) await fn().catch(() => {});
+    })();
+    return stopped;
+  };
+  try {
+    // A private copy readable by HAProxy's user 99.
+    const dir = await mkdtemp(join(tmpdir(), "capybara-engine-proxy-"));
+    stops.push(() => rm(dir, { recursive: true, force: true }));
+    await chmod(dir, 0o755);
+    const config = join(dir, "haproxy.cfg");
+    await writeFile(
+      config,
+      loopbackEngineProxyConfig(await readFile(ENGINE_PROXY_CONFIG, "utf8"), port),
+      { mode: 0o644 },
+    );
+    const container = await new HardenedContainer(ENGINE_PROXY_IMAGE)
+      .withBindMounts([
+        { source: config, target: "/usr/local/etc/haproxy/haproxy.cfg", mode: "ro" },
+      ])
+      .withEnvironment({ EXTENSION_ENGINE_GUARD: guard })
+      .withUser("99:99")
+      .harden({ memoryBytes: 128 * 1024 * 1024, pids: 32 })
+      .withNetworkMode("host")
+      .start();
+    stops.push(() => container.stop());
+    const deadline = Date.now() + 30_000;
+    while (!(await loopbackOpen(port))) {
+      if (Date.now() > deadline) throw new Error(`HAProxy did not listen on 127.0.0.1:${port}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return { container, engineUrl: `http://127.0.0.1:${port}`, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
 
 /** The guard's fixed listening port (`engine-proxy-main.ts`). */
 export const GUARD_PORT = 2376;
@@ -177,7 +256,16 @@ export interface EngineProxy {
 export async function startEngineProxy(opts: {
   guard: string;
   internal?: StartedNetwork;
+  /**
+   * Share the host's network and listen on 127.0.0.1 at this port only, for a guard on the host's
+   * loopback (`guard` `127.0.0.1:…`). No packet crosses a bridge, so the host's FORWARD chain
+   * (br_netfilter with a DROP policy on a Docker host) never sees the proxy's traffic. The policy
+   * is the shipped one with only its `bind` line changed.
+   */
+  loopbackPort?: number;
 }): Promise<EngineProxy> {
+  if (opts.loopbackPort !== undefined)
+    return startLoopbackEngineProxy(opts.guard, opts.loopbackPort);
   const stops: (() => Promise<unknown>)[] = [];
   let stopped: Promise<void> | undefined;
   const stop = () => {

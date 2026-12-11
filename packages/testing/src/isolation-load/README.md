@@ -132,8 +132,9 @@ macOS, a missing variable, the wrong Engine or a missing image.
 | `CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` | Canonical guard state directory with `stage` and `binds` on one filesystem, prepared as in the deploy guide's "Supervised third-party extensions". The harness user must be able to write `stage`, and the Engine's remapped sandbox user must be able to traverse `binds`. |
 
 The harness runs the guard from `packages/kernel/src/extensions/isolated/engine-proxy-main.ts` as its
-own process on port 2376 and puts HAProxy with `docker/extension-engine-proxy/haproxy.cfg` in front
-of it, as production does. It runs from a core checkout only.
+own process on 127.0.0.1:2376 and puts HAProxy with `docker/extension-engine-proxy/haproxy.cfg` in
+front of it, as production does: on the host's network, its one `bind` line changed to a free port
+on 127.0.0.1. It runs from a core checkout only.
 
 ## What runs
 
@@ -342,7 +343,9 @@ data, images or isolation Engine. `--reference-host` refuses to start unless:
   `~/.testcontainers.properties` or a Docker context.
 
 The guard, the kernel replicas (`http.host` 127.0.0.1 in the test kernel config, #1805),
-PostgreSQL and Valkey listen on loopback. The fake upstreams listen on exactly two addresses: the
+PostgreSQL and Valkey listen on loopback. HAProxy shares the host's network and listens on
+127.0.0.1 only, so no harness traffic crosses a bridge between containers: a Docker host's
+FORWARD chain (br_netfilter with a DROP policy, as on prod) would drop it. The fake upstreams listen on exactly two addresses: the
 isolation Engine's bridge gateway, which the sandboxes reach without NAT, and loopback for the
 in-process control arm.
 
@@ -412,7 +415,7 @@ ip link add capyload0 type bridge && ip addr add 10.213.9.1/24 dev capyload0
 ip link add capyload1 type bridge && ip addr add 10.213.10.1/24 dev capyload1
 ip link set capyload0 up && ip link set capyload1 up
 
-# Test containers (PostgreSQL, Valkey, HAProxy, the testcontainers reaper and port forwarder):
+# Test containers (PostgreSQL, Valkey, the testcontainers reaper; HAProxy on the host's network):
 # ports publish on loopback only, through docker-proxy.
 cat >/etc/capybara-load/docker.json <<'JSON'
 {
