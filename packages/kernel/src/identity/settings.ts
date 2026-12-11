@@ -1334,7 +1334,7 @@ export class SettingsService {
                 (needsOpenNetwork(scope) &&
                   (networkNarrowed || following?.has(row.device_id) === true)) ||
                 (outsideOff && needsFullCeiling(scope)) ||
-                (reachTightened && reachNarrowed(scope, r.after.projectReach.ceiling)),
+                (reachTightened && reachNarrowed(scope, row, r.after.projectReach.ceiling)),
           // only a widening resets Full consent: a narrowing keeps what it covered
           (r.before.outsideSandbox.permission === "off" &&
             r.after.outsideSandbox.permission === "allowed") ||

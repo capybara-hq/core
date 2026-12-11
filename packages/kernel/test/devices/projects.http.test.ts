@@ -28,6 +28,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OrgSecuritySettingsService } from "../../src/orgs/security-settings.service.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -688,6 +689,51 @@ describe("device projects", () => {
     const failed = out.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     expect(failed.map((r) => (r.reason as ApiError).code)).toEqual(["device.project_name_taken"]);
     expect((await storedOf(d.deviceId)).map((r) => r.name)).toEqual(["same"]);
+  });
+
+  it("an org narrowing project reach never revokes an owner's browse in flight", async () => {
+    // no platform or org setting reaches a device with an owner (device model simplification
+    // design, §5.2): its browse binds no org epoch, so the reach narrowing leaves it running
+    const d = await owned();
+    const machine = await connect(d, HOME, answering([], { holdList: true }));
+    const added = withOrgScope(orgId, () =>
+      projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "held" }),
+    );
+    await waitFor(async () => reqsOf(machine, "list").length === 1, 10_000, "the list held");
+    const intents = () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["state", "epochs"])
+        .where("device_id", "=", d.deviceId)
+        .execute();
+    expect(await intents()).toMatchObject([{ state: "dispatching", epochs: { org: null } }]);
+    const security = k.app.get(OrgSecuritySettingsService);
+    const before = await db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    try {
+      await withOrgScope(orgId, async () => {
+        const { revision } = await security.view(orgId, { page: 1, size: 1 } as never);
+        await security.update(
+          orgId,
+          { expectedRevision: revision, projectReach: "workspace" } as never,
+          ownerId,
+          {},
+        );
+      });
+      expect(await intents()).toMatchObject([{ state: "dispatching" }]);
+      const [held] = reqsOf(machine, "list");
+      machine.respond(held?.id as string, listAnswer(`${HOME}/src/capybara`));
+      await expect(added).resolves.toMatchObject({ name: "held" });
+    } finally {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(before.settings ?? {}) })
+        .where("id", "=", orgId)
+        .execute();
+    }
   });
 
   it("two concurrent adds at 99 projects: exactly one is stored, the other is limit_reached", async () => {

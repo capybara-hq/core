@@ -379,7 +379,7 @@ export class PermissionConfigPublication {
         {},
         "platform",
         (scope, row) => {
-          if (reachTightened && reachNarrowed(scope, nextReach)) return true;
+          if (reachTightened && reachNarrowed(scope, row, nextReach)) return true;
           if (
             needsOpenNetwork(scope) &&
             (networkNarrowed || following?.has(row.device_id) === true)

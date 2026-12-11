@@ -828,7 +828,7 @@ export class OrgSettingsService {
       await this.ceilings.publishLocked(
         { orgId },
         "org",
-        (scope) => reachTightened && reachNarrowed(scope, nextReach),
+        (scope, row) => reachTightened && reachNarrowed(scope, row, nextReach),
         !reachTightened,
         reachTightened,
       );

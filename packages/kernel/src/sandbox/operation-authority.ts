@@ -289,6 +289,15 @@ export class SandboxOperationAuthority {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<SandboxBrowseScope> {
+    return (await this.resolveBrowseAdmission(ctx, signal, narrow)).scope;
+  }
+  /** {@link resolveBrowse}, with whether the device has an owner (what its intent binds). */
+  @Transactional()
+  async resolveBrowseAdmission(
+    ctx: { orgId: string; deviceId: string; accountId: string },
+    signal: AbortSignal,
+    narrow?: { readRoots: readonly string[] },
+  ): Promise<{ scope: SandboxBrowseScope; owner: boolean }> {
     signal.throwIfAborted();
     await this.locks.acquire({ orgId: ctx.orgId, deviceId: ctx.deviceId }, { kind: "admit" });
     await this.publication.assertCurrent();
@@ -311,7 +320,7 @@ export class SandboxOperationAuthority {
       await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
       scope.owner === true,
     );
-    return parseSandboxBrowseScope({
+    const browse = parseSandboxBrowseScope({
       operationId,
       deviceId: ctx.deviceId,
       accountId: ctx.accountId,
@@ -320,6 +329,7 @@ export class SandboxOperationAuthority {
       readRoots,
       tag: operationId,
     });
+    return { scope: browse, owner: scope.owner === true };
   }
   /**
    * The one actor liveness predicate of owner browsing, the recorded permission context and the

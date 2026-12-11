@@ -446,13 +446,16 @@ export function hostsNarrowed(
 /**
  * Whether a project reach setting narrowed to `next` takes this admitted work: every scope of a
  * device without an owner (no scope records the reach it ran under, so each one counts as admitted
- * at `machine`), never one of a device with an owner (its operation `rules`), which no platform or
- * org setting reaches (device model simplification design, §5.2).
+ * at `machine`), never work on a device with an owner, which no platform or org setting reaches
+ * (device model simplification design, §5.2): an operation carrying `rules`, or an owner browse,
+ * whose intent binds no org epoch (`authorityVectorFor`; every other intent binds its org's).
  */
 export function reachNarrowed(
   scope: SandboxOperationScope | SandboxBrowseScope,
+  row: Pick<Selectable<SandboxOperationIntentsTable>, "epochs">,
   next: DeviceProjectReach,
 ): boolean {
   if ("rules" in scope && scope.rules !== undefined) return false;
+  if (row.epochs.org === null) return false;
   return next !== "machine";
 }

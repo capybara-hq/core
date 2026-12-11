@@ -379,10 +379,15 @@ export class SandboxOperationIntents {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<OperationIntent> {
-    const scope = await this.authority.resolveBrowse(ctx, signal, narrow);
+    const { scope, owner } = await this.authority.resolveBrowseAdmission(ctx, signal, narrow);
     const described = describeOperationPayload(input);
     const payload = payloadReference("input", described);
-    const vector = await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId });
+    // a device with an owner binds no platform or org epoch: no platform or org setting reaches
+    // its browse (`reachNarrowed`)
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
+      owner,
+    );
     const row = await this.db
       .insertInto("sandbox_operation_intents")
       .values({
