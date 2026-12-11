@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { lstat, readdir, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { getContainerRuntimeClient } from "testcontainers";
 import { engineGet } from "../isolation/engine.js";
 import { stateDirectoryProblem } from "../isolation/state-directory.js";
@@ -278,7 +278,7 @@ interface DaemonInfo {
 export function containerdNamespaceProblem(label: string, info: DaemonInfo): string | undefined {
   const namespaces = info.Containerd?.Namespaces;
   if (!namespaces?.Containers || !namespaces.Plugins) {
-    return `${label} does not report its containerd namespaces (Docker 27 or later needed)`;
+    return `${label} does not report its containerd namespaces`;
   }
   for (const namespace of [namespaces.Containers, namespaces.Plugins]) {
     if (namespace === "moby" || namespace === "plugins.moby") {
@@ -286,6 +286,128 @@ export function containerdNamespaceProblem(label: string, info: DaemonInfo): str
     }
   }
   return undefined;
+}
+
+/** Running processes and files, for the `/proc` fallback (a seam for tests). */
+export interface ProcessSource {
+  /** Each process's pid and argv. */
+  processes(): Promise<{ pid: number; argv: string[] }[]>;
+  /** A file's text; rejects with `code: "ENOENT"` when it does not exist. */
+  readFile(path: string): Promise<string>;
+}
+
+const procSource: ProcessSource = {
+  async processes() {
+    const entries = await readdir("/proc");
+    const found: { pid: number; argv: string[] }[] = [];
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      // A process may exit between the listing and the read.
+      const raw = await readFile(`/proc/${entry}/cmdline`, "utf8").catch(() => "");
+      const argv = raw.split("\0").filter((arg) => arg !== "");
+      if (argv.length > 0) found.push({ pid: Number(entry), argv });
+    }
+    return found;
+  },
+  readFile: (path) => readFile(path, "utf8"),
+};
+
+const DEFAULT_DAEMON_CONFIG = "/etc/docker/daemon.json";
+const DEFAULT_DOCKER_HOST = "unix:///var/run/docker.sock";
+
+/** The values of a dockerd flag in argv (`--name v`, `--name=v`, and `-s v` / `-s=v` for `short`). */
+function flagValues(argv: readonly string[], name: string, short?: string): string[] {
+  const values: string[] = [];
+  const spellings = [`--${name}`, ...(short ? [`-${short}`] : [])];
+  for (let index = 1; index < argv.length; index++) {
+    const arg = argv[index] as string;
+    for (const spelling of spellings) {
+      if (arg === spelling && index + 1 < argv.length) values.push(argv[index + 1] as string);
+      else if (arg.startsWith(`${spelling}=`)) values.push(arg.slice(spelling.length + 1));
+    }
+  }
+  return values;
+}
+
+/**
+ * The containerd namespaces of the dockerd serving `socket`, from its command line and its
+ * `--config-file` (Docker before 27 does not report them in /info). Fails closed: no matching
+ * dockerd, several, or one whose configuration cannot be read is a problem (a string).
+ */
+export async function namespacesFromProcesses(
+  socket: string,
+  source: ProcessSource = procSource,
+): Promise<{ Containers: string; Plugins: string } | string> {
+  const target = await canonical(socket);
+  let processes: { pid: number; argv: string[] }[];
+  try {
+    processes = await source.processes();
+  } catch (error) {
+    return `cannot list the processes: ${String(error)}`;
+  }
+  const matches: { pid: number; argv: string[]; config: Record<string, unknown> }[] = [];
+  for (const process of processes.filter((p) => basename(p.argv[0] ?? "") === "dockerd")) {
+    const flagHosts = flagValues(process.argv, "host", "H");
+    const explicit = flagValues(process.argv, "config-file").at(-1);
+    let config: Record<string, unknown> | undefined;
+    try {
+      config = JSON.parse(await source.readFile(explicit ?? DEFAULT_DAEMON_CONFIG)) as Record<
+        string,
+        unknown
+      >;
+    } catch (error) {
+      // dockerd runs without its default config file; anything else leaves the daemon unknown.
+      if (explicit === undefined && (error as { code?: string }).code === "ENOENT") config = {};
+    }
+    // dockerd refuses hosts in both places, so flag hosts alone decide when there are any.
+    const configHosts = Array.isArray(config?.hosts) ? (config.hosts as string[]) : [];
+    if (config === undefined && flagHosts.length === 0) {
+      return `cannot read the configuration of dockerd pid ${process.pid} (${explicit ?? DEFAULT_DAEMON_CONFIG}) to tell which socket it serves`;
+    }
+    const hosts = flagHosts.length > 0 ? flagHosts : configHosts;
+    let serves = false;
+    for (const host of hosts.length > 0 ? hosts : [DEFAULT_DOCKER_HOST]) {
+      if (host.startsWith("unix://") && (await canonical(host.slice(7))) === target) serves = true;
+    }
+    if (!serves) continue;
+    if (config === undefined) {
+      return `cannot read the configuration of dockerd pid ${process.pid} (${explicit ?? DEFAULT_DAEMON_CONFIG})`;
+    }
+    matches.push({ ...process, config });
+  }
+  if (matches.length !== 1) {
+    return `${matches.length === 0 ? "no" : matches.length} dockerd process(es) serve ${socket}${matches.length > 1 ? ` (pids ${matches.map((m) => m.pid).join(", ")})` : ""}`;
+  }
+  const [{ argv, config }] = matches as [(typeof matches)[number]];
+  const setting = (name: string, fallback: string) => {
+    const flag = flagValues(argv, name).at(-1);
+    if (flag !== undefined) return flag;
+    return typeof config[name] === "string" ? (config[name] as string) : fallback;
+  };
+  return {
+    Containers: setting("containerd-namespace", "moby"),
+    Plugins: setting("containerd-plugins-namespace", "plugins.moby"),
+  };
+}
+
+/**
+ * The containerd namespace problem of the dockerd on `socket`: from /info, or on Docker before 27
+ * from the serving process (fail closed).
+ */
+export async function daemonNamespaceProblem(
+  label: string,
+  socket: string,
+  info: DaemonInfo,
+  source: ProcessSource = procSource,
+): Promise<string | undefined> {
+  if (info.Containerd?.Namespaces?.Containers && info.Containerd.Namespaces.Plugins) {
+    return containerdNamespaceProblem(label, info);
+  }
+  const namespaces = await namespacesFromProcesses(socket, source);
+  if (typeof namespaces === "string") {
+    return `${label} does not report its containerd namespaces and they cannot be read from its process: ${namespaces}`;
+  }
+  return containerdNamespaceProblem(label, { Containerd: { Namespaces: namespaces } });
 }
 
 async function daemonInfo(socket: string): Promise<DaemonInfo> {
@@ -304,6 +426,7 @@ export async function referenceDaemonsProblem(
   env: NodeJS.ProcessEnv,
   isolationSocket?: string,
   runtimeDaemonId: () => Promise<string | undefined> = testcontainersDaemonId,
+  source: ProcessSource = procSource,
 ): Promise<string | undefined> {
   const socket = (env.DOCKER_HOST ?? "").replace(/^unix:\/\//, "");
   let test: DaemonInfo;
@@ -312,7 +435,7 @@ export async function referenceDaemonsProblem(
   } catch (error) {
     return `the DOCKER_HOST dockerd is unreachable: ${String(error)}`;
   }
-  const testProblem = containerdNamespaceProblem("the DOCKER_HOST dockerd", test);
+  const testProblem = await daemonNamespaceProblem("the DOCKER_HOST dockerd", socket, test, source);
   if (testProblem) return testProblem;
   if (isolationSocket !== undefined) {
     let engine: DaemonInfo;
@@ -321,7 +444,12 @@ export async function referenceDaemonsProblem(
     } catch (error) {
       return `the dedicated isolation Engine is unreachable: ${String(error)}`;
     }
-    const engineProblem = containerdNamespaceProblem("the dedicated isolation Engine", engine);
+    const engineProblem = await daemonNamespaceProblem(
+      "the dedicated isolation Engine",
+      isolationSocket,
+      engine,
+      source,
+    );
     if (engineProblem) return engineProblem;
   }
   const used = await runtimeDaemonId().catch(() => undefined);
