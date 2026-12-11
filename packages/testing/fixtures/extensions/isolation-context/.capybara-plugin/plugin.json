@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-context",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture: the smallest context provider (context@1), for the isolated plugin harness"
+}

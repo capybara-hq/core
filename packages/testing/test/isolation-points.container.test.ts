@@ -1,0 +1,139 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
+import type { ContextProvider } from "@capybara-hq/plugin-sdk";
+import { afterAll, describe, expect, it } from "vitest";
+import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
+import {
+  executionTierOf,
+  expectIsolated,
+  type IsolatedTestKernel,
+  type IsolationStack,
+  packPluginArchive,
+  startIsolatedTestKernel,
+  startIsolationStack,
+} from "../src/isolation/index.js";
+import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { createLocalAccount, createOrg, enableOrgExtension, login } from "../src/kernel-helpers.js";
+
+// Runtime evidence for the extension points plan task 2.5b marks isolatable (catalog 10): for each
+// point, a packed fixture provider runs on the real isolated tier (isolation profile only, like
+// isolation.container.test.ts) and a kernel call through its registration is answered by the
+// sandboxed child. Each fixture fails here if it would need full access: the harness grants only a
+// review that asks for none (the kernel then refuses to start it), the tier must be isolated, and
+// the answer names a process other than the kernel's.
+
+const docker = dockerUnavailable();
+const probe = await probeIsolationProfile();
+const skip = docker ?? (probe.ok ? null : probe.reason);
+const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
+
+describe.runIf(required && skip !== null)("the isolation profile is required", () => {
+  it("is configured", () => {
+    throw new Error(`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1 but: ${skip}`);
+  });
+});
+
+const dirs: string[] = [];
+let stack: IsolationStack | undefined;
+afterAll(async () => {
+  await stack?.stop();
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function sharedStack(): Promise<IsolationStack> {
+  if (!probe.ok) throw new Error(probe.reason);
+  stack ??= await startIsolationStack({
+    engineSocket: probe.profile.engineSocket,
+    stateDir: probe.profile.stateDirectory,
+    image: probe.profile.image,
+  });
+  return stack;
+}
+
+/**
+ * Starts an isolated test kernel running only `fixture`, with an org that enabled it, asserts the
+ * fixture runs isolated under a grant with no full-access realm, then hands both to `use`.
+ */
+async function withIsolatedPoint(
+  fixture: FakeExtensionName,
+  use: (kernel: IsolatedTestKernel, orgId: string) => Promise<void>,
+): Promise<void> {
+  const work = await mkdtemp(join(tmpdir(), `isolation-points-${fixture}-`));
+  dirs.push(work);
+  const archive = await packPluginArchive(fakeExtensionDir(fixture), work);
+  const kernel = await startIsolatedTestKernel({
+    stack: await sharedStack(),
+    extensions: [archive.file],
+    config: { roles: ["api", "worker"] },
+  });
+  try {
+    await expectIsolated(kernel, fixture);
+    expect(executionTierOf(kernel, fixture)).toBe("isolated");
+    const raw = createDb(kernel.db.adminUrl, 1);
+    try {
+      const grant = await kernelDb(raw)
+        .selectFrom("extension_revision_grants")
+        .select(["realms", "state"])
+        .where("plugin", "=", fixture)
+        .where("state", "in", ["approved", "partially_revoked"])
+        .executeTakeFirstOrThrow();
+      // no full-access realm: the review placed it isolated (catalog 10 marks the point)
+      expect(grant.realms).toEqual({});
+      await createLocalAccount(kernelDb(raw), "points-admin");
+    } finally {
+      await raw.destroy();
+    }
+    const req = await login(kernel, "points-admin");
+    const orgId = await createOrg(req, `Points ${fixture}`);
+    await enableOrgExtension(req, orgId, fixture);
+    await use(kernel, orgId);
+  } finally {
+    await kernel.close();
+  }
+}
+
+/** The kernel-side registration of a point the fixture provides (the isolated adapter). */
+function provided<T>(kernel: IsolatedTestKernel, plugin: string, point: `${string}@${number}`): T {
+  const impl = kernel.app.get(ExtensionRegistry).current(plugin)?.provided.get(point);
+  if (impl === undefined) throw new Error(`${plugin} provides no ${point}`);
+  return impl as T;
+}
+
+/** The process id an answer names (`from process <pid>`). */
+function answeringProcess(text: string): number {
+  const match = /from process (\d+)/.exec(text);
+  if (!match?.[1]) throw new Error(`no process in ${JSON.stringify(text)}`);
+  return Number(match[1]);
+}
+
+describe.skipIf(skip !== null)(
+  `isolatable extension points on the real isolated tier${skip ? ` (skipped: ${skip})` : ""}`,
+  () => {
+    it("context@1: the sandboxed provider adds its context", async () => {
+      await withIsolatedPoint("isolation-context", async (kernel, orgId) => {
+        const context = provided<ContextProvider>(kernel, "isolation-context", "context@1");
+        const runId = randomUUID();
+        const result = await context.provide({
+          orgId,
+          accountId: randomUUID(),
+          agentId: randomUUID(),
+          agentName: "Points agent",
+          conversationId: randomUUID(),
+          runId,
+          source: "web",
+          role: "owner",
+          ownerAccountId: randomUUID(),
+          ownerName: "Owner",
+          tools: [],
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(result?.text).toMatch(new RegExp(`^context for Points agent in ${runId} from`));
+        expect(answeringProcess(result?.text ?? "")).not.toBe(process.pid);
+      });
+    });
+  },
+);

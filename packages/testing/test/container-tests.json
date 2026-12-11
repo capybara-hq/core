@@ -7,5 +7,6 @@
   "isolation-load.container.test.ts",
   "isolation-sandbox-entry.container.test.ts",
   "isolation.container.test.ts",
-  "isolation-replicas.container.test.ts"
+  "isolation-replicas.container.test.ts",
+  "isolation-points.container.test.ts"
 ]

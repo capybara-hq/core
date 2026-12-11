@@ -604,6 +604,9 @@ export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   // 2.5b: the brokered send path (2.3f); push-apns, push-fcm and push-jpush run on the real
   // isolated tier (plugins#491, run 48726139379)
   "push-provider@1": 10,
+  // 2.5b: the isolated context codec; the isolation-context fixture answers from the sandboxed
+  // child on the real isolated tier (isolation-points.container.test.ts)
+  "context@1": 10,
 });
 
 /**

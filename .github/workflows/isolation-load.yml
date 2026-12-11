@@ -59,6 +59,9 @@ on:
       - 'packages/testing/test/isolation.container.test.ts'
       - 'packages/testing/test/isolation-replicas.container.test.ts'
       - 'packages/testing/fixtures/extensions/isolation-push/**'
+      - 'packages/testing/fixtures/extensions/isolation-context/**'
+      - 'packages/testing/test/isolation-points.container.test.ts'
+      - 'packages/plugin-sdk/src/permission-catalog.ts'
       - 'packages/testing/src/replica-runner.ts'
       - 'packages/testing/src/dual-replica.ts'
       - 'packages/testing/fixtures/extensions/isolation-load-*/**'
@@ -189,6 +192,7 @@ jobs:
           packages/testing/test/extension-engine-proxy.container.test.ts
           packages/testing/test/isolation.container.test.ts
           packages/testing/test/isolation-replicas.container.test.ts
+          packages/testing/test/isolation-points.container.test.ts
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
