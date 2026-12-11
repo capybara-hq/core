@@ -720,7 +720,7 @@ export const KernelConfigSchema = z.strictObject({
                 meta({
                   hot: true,
                   description:
-                    "Requests (and WebSocket upgrades) a public caller (by the kernel's verified client IP: Fastify's request.ip under http.trustProxy, never a raw X-Forwarded-For) may make per minute to one extension route; a manifest may set a lower limit only",
+                    "Requests (and WebSocket upgrades) a public caller (by the kernel's verified client IP: Fastify's request.ip under http.trustProxy, never a raw X-Forwarded-For; an IPv6 address counts by its /64) may make per minute to one extension route; a manifest may set a lower limit only. Each extensionHost.routes value is a ceiling: lowering one below an extension's declared limit never refuses its load (a warning is logged), the lower value applies to new requests and connections",
                 }),
               ),
             accountPerMinute: z
@@ -792,7 +792,7 @@ export const KernelConfigSchema = z.strictObject({
                 meta({
                   hot: true,
                   description:
-                    "Largest WebSocket message in bytes, either way, on an extension route; a manifest may set a lower limit only",
+                    "Largest WebSocket message in bytes, either way, on an extension route; a manifest may set a lower limit only. The value at start (at most 1 MiB) is also the frame limit of the extension routes' WebSocket server, which refuses a larger message before buffering it; raising it above that takes effect after a restart",
                 }),
               ),
             messagesPerSecond: z

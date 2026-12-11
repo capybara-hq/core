@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
 import { ApiError, errorBody } from "../errors.js";
+import { type UpgradeServer, upgradeHandler } from "../http/upgrades.js";
 import type { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
 import { type DeviceStreamViewers, HOP_AT_HEADER, HOP_HEADER, TICKET_ID_RE } from "./viewer.js";
 
@@ -39,8 +40,8 @@ const hopRefused = () =>
   errorBody("device.stream_hop_refused", "This hop is not authenticated; it is refused.");
 
 /**
- * Registers the viewer routes on `scope`, a Fastify scope where `@fastify/websocket` is
- * registered (the gateway role's device scope, `dial-in/routes.ts`): raw routes outside Nest, so
+ * Registers the viewer routes on `scope`, upgrading on `server`, the device routes' own `ws`
+ * server (`devices.dialIn.maxFrameBytes`, `dial-in/routes.ts`): raw routes outside Nest, so
  * neither the API's `AuthGuard` nor its CSRF check applies; each route checks its own credential.
  *
  * - `GET /device/stream?ticket=`: the ticket is the only credential (cookies do not reach the
@@ -60,11 +61,12 @@ const hopRefused = () =>
 export async function registerDeviceStreamRoutes(
   scope: FastifyInstance,
   opts: DeviceStreamRoutesOptions,
+  /** The device routes' own `ws` server (`devices.dialIn.maxFrameBytes`), dial-in's. */
+  server: UpgradeServer,
 ): Promise<void> {
   scope.get(
     DEVICE_STREAM_ROUTE,
     {
-      websocket: true,
       preValidation: async (req, reply) => {
         if (opts.throttler === undefined) return;
         try {
@@ -76,7 +78,7 @@ export async function registerDeviceStreamRoutes(
         }
       },
     },
-    (socket: WebSocket, req) => {
+    upgradeHandler(server, (socket: WebSocket, req) => {
       const t = (req.query as Record<string, unknown> | undefined)?.ticket;
       const throttler = opts.throttler;
       void opts.viewers.serve(
@@ -84,13 +86,12 @@ export async function registerDeviceStreamRoutes(
         typeof t === "string" ? t : "",
         throttler ? () => throttler.succeeded(VIEWER_THROTTLER, req) : undefined,
       );
-    },
+    }),
   );
   const verified = new WeakSet<object>();
   scope.get(
     DEVICE_STREAM_HOP_ROUTE,
     {
-      websocket: true,
       preValidation: async (req, reply) => {
         const ticketId = (req.params as { ticketId?: string }).ticketId ?? "";
         if (
@@ -103,13 +104,13 @@ export async function registerDeviceStreamRoutes(
         verified.add(req);
       },
     },
-    (socket: WebSocket, req) => {
+    upgradeHandler(server, (socket: WebSocket, req) => {
       if (!verified.has(req)) {
         socket.close(4401, "invalid hop");
         return;
       }
       const ticketId = (req.params as { ticketId: string }).ticketId;
       void opts.viewers.serveHop(socket, ticketId, String(req.headers[HOP_AT_HEADER]));
-    },
+    }),
   );
 }

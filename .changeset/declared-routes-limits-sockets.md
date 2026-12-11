@@ -12,8 +12,8 @@ Declared route rate limits, stream deadlines and WebSocket routes (plan task 3.2
   `limits.messagesPerSecond` (1008) both ways, pings the client, and closes with 1001 at the
   socket's longest life or shutdown and 1008 when its route is no longer served.
 - New lower-only `limits`: `perMinute`, `concurrent`, `streamSeconds`, `messageBytes`,
-  `messagesPerSecond`, never above the platform's new hot `extensionHost.routes` ceilings; a
-  declared value above a ceiling refuses the extension's load.
+  `messagesPerSecond`, capped by the platform's new hot `extensionHost.routes` ceilings (a
+  higher declared value is logged at load and the ceiling applies).
 
 Behaviour changes callers can see:
 

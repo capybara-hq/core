@@ -558,9 +558,14 @@ export async function registerPluginDispatch(
       for (const [ac, f] of [...inFlight]) {
         if (f.route.plugin !== plugin || servesNow(f.route)) continue;
         ac.abort();
-        if (change !== "registrations") continue;
-        // a withdrawn route (the instance stays): the request ends here, its connection closed
-        // even if the handler ignores the signal, and a late result is not passed on
+        // a revoked or replaced instance: a unary request ends with its handler, but a stream or
+        // socket is ended now, whatever its handler does with the signal (#1852 L5)
+        const response = f.route.declaration.response;
+        if (change !== "registrations" && response !== "stream" && response !== "websocket") {
+          continue;
+        }
+        // the request ends here, its connection closed even if the handler ignores the signal,
+        // and a late result is not passed on
         f.withdrawn = true;
         f.end();
       }

@@ -495,7 +495,8 @@ export interface LoadDeps {
   imports?: ImportTracker;
   /**
    * The deployment's route limit ceilings (`extensionHost.routes`, plan task 3.2b): a route whose
-   * declared limit is above its ceiling refuses the load. Absent: no check.
+   * declared limit is above its ceiling is logged as a warning at load (the ceiling applies at
+   * request time). Absent: no check.
    */
   routeCeilings?: () => RouteLimitsConfig;
 }
@@ -567,9 +568,16 @@ export async function setupInstance(
   const overCeilings = deps.routeCeilings
     ? routeLimitsOverCeilings(manifest, deps.routeCeilings())
     : [];
+  // a warning, never a refused load (#1852 L4): the ceilings are hot, so a refusal would let a
+  // lowered ceiling split the replicas (running instances serve, new loads fail); at request time
+  // the lower of the declared limit and the current ceiling applies (effectiveRouteLimits)
   if (overCeilings.length > 0) {
-    throw new Error(
-      `plugin ${manifest.name}: a declared route limit is above the deployment's ceiling: ${overCeilings.join("; ")}`,
+    deps.kernel.log.warn(
+      "declared route limits above the deployment's ceilings; the ceilings apply",
+      {
+        plugin: manifest.name,
+        limits: overCeilings,
+      },
     );
   }
   const live = new LiveConfig(input.config);

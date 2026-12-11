@@ -101,8 +101,9 @@ export interface HttpPermission {
   headers?: string[];
   /**
    * Lower only. Bytes: at most {@link HTTP_REQUEST_BYTES_MAX} / {@link HTTP_RESPONSE_BYTES_MAX}.
-   * The rest (plan task 3.2b) never above the deployment's `extensionHost.routes` ceilings, which
-   * the kernel checks when it loads the extension: `perMinute` (requests or upgrades per caller
+   * The rest (plan task 3.2b) are capped by the deployment's `extensionHost.routes` ceilings (a
+   * higher declared value is logged at load, and the ceiling applies): `perMinute` (requests or
+   * upgrades per caller
    * per route), `concurrent` (open streams or sockets per caller per route, per replica),
    * `streamSeconds` (a stream's or socket's longest life), `messageBytes` and
    * `messagesPerSecond` (WebSocket).

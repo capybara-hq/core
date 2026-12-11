@@ -88,6 +88,11 @@ export interface CreateHttpAppOptions {
    * `payload_too_large`).
    */
   packageMaxBytes?: number;
+  /**
+   * `extensionHost.routes.messageBytes` at start: the `ws` message limit of extension WebSocket
+   * routes (at most 1 MiB; default 1 MiB). Each route socket also enforces the hot value.
+   */
+  routeMessageBytes?: number;
 }
 
 /** The extension package upload route (Fastify route template). */
@@ -293,17 +298,19 @@ export async function createHttpApp(
     // every method of the resolver is forwarded (a dropped one would silently lift its limits)
     streamLimits: (...args) => resolver().streamLimits?.(...args) ?? unboundedStreams,
   };
-  // one WebSocket scope for the server (`@fastify/websocket` serves one upgrade listener): the
-  // extension routes (`response: "websocket"`) and the gateway role's device routes live in it
+  // the server's WebSocket upgrades (`@fastify/websocket` serves one upgrade listener): the
+  // extension routes (`response: "websocket"`) upgrade in its scope, whose `maxPayload` is their
+  // message limit; the gateway role's device routes upgrade outside it on their own `ws` server
+  // (`devices.dialIn.maxFrameBytes`), so neither inherits the other's limit
   let dispatch: Awaited<ReturnType<typeof registerPluginDispatch>> | undefined;
   const gateway = opts.gateway;
   if (opts.servePlugins || gateway) {
     await registerWebSocketScope(
       fastify,
       {
-        maxPayload: Math.max(
-          opts.servePlugins ? HTTP_REQUEST_BYTES_MAX : 0,
-          gateway ? gateway.devices.maxFrameBytes : 0,
+        maxPayload: Math.min(
+          opts.routeMessageBytes ?? HTTP_REQUEST_BYTES_MAX,
+          HTTP_REQUEST_BYTES_MAX,
         ),
         accepts: (url) =>
           (opts.servePlugins === true && url === PLUGIN_DISPATCH_ROUTE) ||
@@ -313,10 +320,10 @@ export async function createHttpApp(
         if (opts.servePlugins) {
           dispatch = await registerPluginDispatch(scope, () => table, opts.log, lazyRouteAccess);
         }
-        if (gateway) await registerGatewayRoutes(scope, gateway, opts.log);
       },
     );
   }
+  if (gateway) await registerGatewayRoutes(fastify, gateway, opts.log);
   if (opts.git) await registerGitGatewayRoute(fastify, opts.git, opts.log);
 
   return {

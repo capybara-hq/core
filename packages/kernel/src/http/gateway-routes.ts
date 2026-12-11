@@ -17,7 +17,8 @@ export interface GatewayRoutes {
 }
 
 /**
- * Registers, in `scope` (the server's WebSocket scope, `http/upgrades.ts`), the gateway role's HTTP routes (`serveGateway = roles.includes("gateway")`): the
+ * Registers, in `scope` (outside the extension routes' WebSocket scope; the device routes upgrade
+ * on their own `ws` server, `http/upgrades.ts`), the gateway role's HTTP routes (`serveGateway = roles.includes("gateway")`): the
  * channel webhook, the device connection WebSocket and the device stream viewer WebSockets. These
  * are raw Fastify routes, not a Nest module, so the API's global guard and CSRF check do not apply
  * (P-4); each route does its own verification (the channel plugin's signature check, the machine

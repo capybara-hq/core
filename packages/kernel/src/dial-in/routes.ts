@@ -1,5 +1,5 @@
-import type { WebSocket } from "@fastify/websocket";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { WebSocket } from "ws";
 import {
   DEVICE_STREAM_HOP_ROUTE,
   DEVICE_STREAM_ROUTE,
@@ -7,6 +7,7 @@ import {
   registerDeviceStreamRoutes,
 } from "../device-access/viewer-routes.js";
 import { errorBody } from "../errors.js";
+import { UpgradeServer, upgradeHandler } from "../http/upgrades.js";
 import type { DialInAdmission } from "./gateway.js";
 
 /** The device connection route (environments spec §13.4). */
@@ -37,9 +38,6 @@ export interface DeviceRoutesOptions {
    */
   streams?: DeviceStreamRoutesOptions;
 }
-
-/** `DEVICE_CLOSE.tooBig`: a frame over `devices.dialIn.maxFrameBytes`. */
-const DEVICE_CLOSE_TOO_BIG = 1009;
 
 /** The routes of the gateway role that accept a WebSocket upgrade. */
 export const DEVICE_UPGRADE_ROUTES: ReadonlySet<string> = new Set([
@@ -82,27 +80,28 @@ export function protocolMismatchMessage(plugin: string, expected: string, spoken
 
 /**
  * Registers `GET /device/connect` (the gateway role only), and with `opts.streams` the device
- * stream viewer routes (`device-access/viewer-routes.ts`), in `scope`: the server's WebSocket
- * scope (`http/upgrades.ts`, whose root hooks refuse upgrades to any route outside
- * {@link DEVICE_UPGRADE_ROUTES} and the extension routes). Raw Fastify routes outside Nest, so
+ * stream viewer routes (`device-access/viewer-routes.ts`), in `scope`, outside the extension
+ * routes' WebSocket scope: they upgrade on a `ws` server of their own whose `maxPayload` is
+ * `opts.maxFrameBytes` (a larger frame closes the socket with 1009 before it is buffered), and
+ * the root hooks of `http/upgrades.ts` refuse upgrades to any route outside
+ * {@link DEVICE_UPGRADE_ROUTES} and the extension routes. Raw Fastify routes outside Nest, so
  * neither the API's `AuthGuard` nor its CSRF check applies. Before the upgrade the route checks
  * the machine credential (401 `device.credential_invalid`), then the device's provider: switched
  * off (in the org or on the deployment) is upgraded and closed at once with 4004
  * (`DEVICE_CLOSE.providerOff`), not loaded or not a dial-in provider is 403
  * `device.provider_unavailable`; then the protocol header, which must equal the provider's
  * `permissions.dialIn.protocol` (426 `device.program_outdated`, naming the provider's protocol).
- * The scope's `maxPayload` is at least `opts.maxFrameBytes`; the gateway bounds each frame by the
- * negotiated capacity itself.
+ * The gateway also bounds each frame by the negotiated capacity itself.
  */
 export async function registerDeviceConnectRoute(
   scope: FastifyInstance,
   opts: DeviceRoutesOptions,
 ): Promise<void> {
   const admitted = new WeakMap<FastifyRequest, { credential: string; protocol: string }>();
+  const server = new UpgradeServer(scope, opts.maxFrameBytes);
   scope.get(
     DEVICE_CONNECT_ROUTE,
     {
-      websocket: true,
       preValidation: async (req, reply) => {
         const cred = bearer(req);
         const admission = cred === "" ? null : await opts.gateway.admit(cred);
@@ -152,22 +151,14 @@ export async function registerDeviceConnectRoute(
         admitted.set(req, { credential: cred, protocol: serving.protocol });
       },
     },
-    (socket, req) => {
+    upgradeHandler(server, (socket, req) => {
       const a = admitted.get(req);
       if (a === undefined) {
         socket.close(4400, "not authenticated");
         return;
       }
-      // the server's WebSocket scope may accept larger messages (extension routes share it):
-      // a frame over this route's own limit closes the socket as `ws` would (1009)
-      socket.on("message", (data) => {
-        const size = Array.isArray(data)
-          ? data.reduce((n, b) => n + b.byteLength, 0)
-          : (data as Buffer | ArrayBuffer).byteLength;
-        if (size > opts.maxFrameBytes) socket.close(DEVICE_CLOSE_TOO_BIG, "message too big");
-      });
       void opts.gateway.accept(socket, a.credential, a.protocol, req.socket.localPort);
-    },
+    }),
   );
-  if (opts.streams) await registerDeviceStreamRoutes(scope, opts.streams);
+  if (opts.streams) await registerDeviceStreamRoutes(scope, opts.streams, server);
 }

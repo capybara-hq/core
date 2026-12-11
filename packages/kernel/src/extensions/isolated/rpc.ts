@@ -156,6 +156,12 @@ export interface RpcCallOptions {
    * A leased call (granting peers only): it lives in terms of `timeoutMs`, renewed every half term
    * while neither `signal` nor the peer ends it, and expires at `hardMs` from its start, which
    * this peer enforces whatever the other does (at most {@link MAX_RPC_LEASE_MS}).
+   *
+   * The peer knows nothing of revocation, drain or grant epochs: a leased call ends early only
+   * through `signal`. A caller (3.2b's route invocations, 3.2e, 4.2a) must therefore pass a signal
+   * linked to the grant's signal, its `authoritySignal`, the lane's lifetime and drain, and the
+   * caller's own cancellation, and reserve the call as a stream in lane admission (it holds an
+   * in-flight slot for its whole life), as `IsolatedLanes.invoke` does for `Invocation.lease`.
    */
   lease?: { hardMs: number };
   /** Keep the call pending through cancellation until its handler exits or this grace expires. */
@@ -241,7 +247,8 @@ export class IsolatedRpcPeer {
     if (!isId(id)) throw new IsolatedRpcError("overloaded");
     // a lease's first term never passes its hard limit
     const term = lease ? Math.min(timeoutMs, lease.hardMs) : timeoutMs;
-    const hardAt = lease ? Date.now() + lease.hardMs : undefined;
+    // the monotonic clock: a wall clock change neither lengthens nor shortens a lease
+    const hardAt = lease ? performance.now() + lease.hardMs : undefined;
     return new Promise((resolve, reject) => {
       const onAbort = () => this.cancelOutgoing(id, "cancelled", cancelGraceMs);
       const expire = () => this.cancelOutgoing(id, "deadline", cancelGraceMs);
@@ -253,7 +260,7 @@ export class IsolatedRpcPeer {
         renewal = setTimeout(
           () => {
             if (!this.outgoing.has(id) || hardAt === undefined) return;
-            const next = Math.min(term, hardAt - Date.now());
+            const next = Math.min(term, hardAt - performance.now());
             if (next < 1) return;
             clearTimeout(timer);
             timer = setTimeout(expire, next);

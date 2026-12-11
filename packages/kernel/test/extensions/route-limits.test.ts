@@ -7,6 +7,7 @@ import {
   effectiveRouteLimits,
   type RouteLimitsConfig,
   RouteSlots,
+  rateAddress,
   rateIdentity,
   routeRateKey,
   takeRouteRate,
@@ -41,6 +42,22 @@ describe("route rate identity and limits (plan task 3.2b)", () => {
     );
   });
 
+  it("counts an IPv6 caller by its /64, IPv4 and mapped IPv4 by the address (#1852 L2)", () => {
+    expect(rateAddress("2001:db8:0:1:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:0:1::/64");
+    // another address of the same /64, written differently, is the same identity
+    expect(rateAddress("2001:0DB8:0000:0001::1")).toBe("2001:db8:0:1::/64");
+    expect(rateAddress("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(rateAddress("2001:db8:0:2::1")).toBe("2001:db8:0:2::/64");
+    expect(rateAddress("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
+    expect(rateAddress("::1")).toBe("0:0:0:0::/64");
+    expect(rateAddress("203.0.113.7")).toBe("203.0.113.7");
+    expect(rateAddress("::ffff:203.0.113.7")).toBe("203.0.113.7");
+    expect(rateIdentity({ access: "public" }, "2001:db8:0:1::99")).toEqual({
+      kind: "ip",
+      ip: "2001:db8:0:1::/64",
+    });
+  });
+
   it("takes the declared limit, never above the ceiling of the caller's kind", () => {
     const ip = { kind: "ip", ip: "x" } as const;
     const account = { kind: "account", id: "a" } as const;
@@ -61,7 +78,7 @@ describe("route rate identity and limits (plan task 3.2b)", () => {
     });
   });
 
-  it("refuses a load whose declared limit is above the deployment's ceiling", () => {
+  it("lists the declared limits above the deployment's ceilings (warned at load, #1852 L4)", () => {
     const manifest = {
       name: "p",
       permissions: {
@@ -97,6 +114,17 @@ describe("route rate identity and limits (plan task 3.2b)", () => {
       reserve: vi.fn(async () => ({ allowed: false, retryAfterSeconds: 7 })),
     } as unknown as ThrottlerStorage;
     await expect(takeRouteRate(reserving, "k", 1, true)).resolves.toBe(7);
+  });
+
+  it("treats a storage that does not answer in time as failed: open, or closed when asked (#1852 L3)", async () => {
+    const stalled = {
+      increment: vi.fn(),
+      reserve: vi.fn(() => new Promise<never>(() => {})),
+    } as unknown as ThrottlerStorage;
+    await expect(takeRouteRate(stalled, "k", 1, false, 5)).resolves.toBeUndefined();
+    await expect(takeRouteRate(stalled, "k", 1, true, 5)).rejects.toMatchObject({
+      code: "extension.unavailable",
+    });
   });
 
   it("holds slots per key; a lowered limit leaves open ones and counts new ones", () => {

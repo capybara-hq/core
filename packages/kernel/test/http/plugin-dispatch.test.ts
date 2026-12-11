@@ -1,6 +1,6 @@
 import { request } from "node:http";
 import type { RouteCaller } from "@capybara-hq/plugin-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { Route } from "../../src/ctx/create-ctx.js";
 import { ApiError } from "../../src/errors.js";
@@ -840,10 +840,11 @@ describe("refresh after an extension's routes change (plan task 1.5c)", () => {
     expect(signals.get("/plugins/p/revoked")?.aborted).toBe(true);
     expect(signals.get("/plugins/p/kept")?.aborted).toBe(false);
 
-    // the instance is replaced (new records): the remaining request's signal aborts, as before
+    // the instance is replaced (new records): the remaining stream's signal aborts, and the
+    // stream is cut at once although its handler ignores the signal (#1852 L5)
     t.change([streaming("/plugins/p/kept", new Map())], "instance");
     expect(signals.get("/plugins/p/kept")?.aborted).toBe(true);
-    await k1.cancel();
+    expect(await k1.ended).toBe("error");
   });
 
   it("leaves the requests of other extensions alone", async () => {
@@ -863,11 +864,13 @@ describe("refresh after an extension's routes change (plan task 1.5c)", () => {
   const slowRoute = () => {
     const entered = gate();
     const release = gate();
-    const r = route("GET", "/plugins/p/slow", async () => {
+    const streamed = route("GET", "/plugins/p/slow", async () => {
       entered.open();
       await release.opened;
       return Response.json({ ok: true });
     });
+    // a unary route: a replaced instance's unary request ends with its handler
+    const r: Route = { ...streamed, declaration: { ...streamed.declaration, response: "unary" } };
     return { route: r, entered: entered.opened, release: release.open };
   };
 
@@ -1206,6 +1209,55 @@ describe("websocket routes (plan task 3.2b)", () => {
     const port = await a.listen(0);
     a.abortPluginRequests();
     await expect(connect(port, "/plugins/p/ws")).rejects.toThrow("status 503");
+  });
+
+  it("refuses an extension message over the scope limit in ws, before it is buffered, beside dial-in's larger frames (#1852 M1)", async () => {
+    const seen: number[] = [];
+    const socket: Route["socket"] = (s) => {
+      s.onMessage((m) => seen.push(typeof m === "string" ? m.length : m.byteLength));
+    };
+    const machine: number[] = [];
+    const a = await testHttpApp({
+      log: createLogger("info", { write: () => {} }),
+      servePlugins: true,
+      // the extension sockets' ws limit at start; the route's own (hot) limit is far higher
+      routeMessageBytes: 64 * 1024,
+      routeAccess: limitedTo({ messageBytes: 10 * 1024 * 1024 }),
+      gateway: {
+        webhooks: { handle: async () => ({ status: 200, body: "" }) } as never,
+        webhookMaxBodyBytes: 1024,
+        devices: {
+          maxFrameBytes: 16 * 1024 * 1024,
+          gateway: {
+            admit: async () =>
+              ({ identity: {}, serving: { plugin: "dev", protocol: "fake/1" } }) as never,
+            accept: async (ws) => {
+              ws.on("message", (data) => machine.push((data as Buffer).byteLength));
+            },
+          },
+        },
+      },
+    });
+    apps.push(a);
+    a.mountPlugins([wsRoute("/plugins/p/ws", socket)]);
+    const port = await a.listen(0);
+    // the extension socket: ws itself closes with 1009, the route never sees the message
+    const ws = await connect(port, "/plugins/p/ws");
+    const closed = closeOf(ws);
+    ws.send(Buffer.alloc(100 * 1024));
+    expect(await closed).toBe(1009);
+    expect(seen).toEqual([]);
+    // the device route in the same process keeps its own, larger limit
+    const device = new WebSocket(`ws://127.0.0.1:${port}/device/connect`, {
+      headers: { authorization: "Bearer machine", "x-capybara-device-protocol": "fake/1" },
+    });
+    await new Promise<void>((resolve, reject) => {
+      device.once("open", () => resolve());
+      device.once("error", reject);
+    });
+    device.send(Buffer.alloc(2 * 1024 * 1024));
+    await vi.waitFor(() => expect(machine).toEqual([2 * 1024 * 1024]));
+    device.close(1000);
   });
 
   it("closes open sockets with 1001 at shutdown", async () => {
