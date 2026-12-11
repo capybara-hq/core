@@ -17,6 +17,7 @@ import {
 } from "./child-ingress.js";
 import { ISOLATED_GATE_TOKEN, invocationUsesConfig } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import type { CredentialConfig } from "./credential-broker.js";
 import {
   type LaneDemandSample,
@@ -118,7 +119,11 @@ export interface Invocation {
   config?: unknown;
   signal?: AbortSignal | undefined;
   authoritySignal?: AbortSignal | undefined;
-  /** Absolute cutoff from trusted kernel dispatch, on the performance.now() clock. */
+  /**
+   * Absolute cutoff from trusted kernel dispatch, on the performance.now() clock. With a codec the
+   * codec's deadline governs instead (re-based after a cold lane start); the bound invocation
+   * carries the deadline in effect.
+   */
   deadline?: number | undefined;
   codec?: CodecInvocation<unknown, unknown>;
   /** Trusted method policy for the live call. */
@@ -956,8 +961,11 @@ export class IsolatedLanes {
   ): Promise<unknown> {
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const now = performance.now();
-    const requestedDeadline = scope.deadline ?? scope.codec?.deadline;
-    const deadlineAt = Math.min(requestedDeadline ?? Infinity, now + ISOLATED_CALL_TIMEOUT_MS);
+    const { codec } = scope;
+    // A codec owns the deadline of its call: re-based after a cold lane start (see below).
+    const requestedDeadline = codec ? codec.deadline : scope.deadline;
+    const callCap = now + ISOLATED_CALL_TIMEOUT_MS;
+    let deadlineAt = Math.min(requestedDeadline ?? Infinity, callCap);
     if (requestedDeadline !== undefined) remainingCallMs(deadlineAt);
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
     const observer = this.options.observer;
@@ -1016,6 +1024,17 @@ export class IsolatedLanes {
         if (performance.now() >= deadline.at) throw this.expired(labels, deadline);
         if (serving.lane) {
           lane = serving.lane;
+        } else if (codec) {
+          observer?.coldWait(labels);
+          cold = true;
+          // The lane start does not count against the method limit: the wait has its own budget,
+          // still capped by the parent deadline, and the limit starts again once the lane is ready.
+          codec.suspendForColdStart();
+          deadlineAt = Math.min(codec.deadline, callCap);
+          lane = await this.waitForColdLane(serving, labels, deadlineAt, callSignal, codec);
+          codec.laneReady();
+          deadlineAt = Math.min(codec.deadline, callCap);
+          if (codec.deadline > deadlineAt) call.deadline(remainingCallMs(deadlineAt));
         } else {
           observer?.coldWait(labels);
           cold = true;
@@ -1027,11 +1046,12 @@ export class IsolatedLanes {
       remainingCallMs(deadlineAt);
       const bound: BoundInvocation = Object.freeze({
         ...scope,
+        ...(codec && { deadline: deadlineAt }),
         id: invocation,
         signal: callSignal,
         cleanup,
       });
-      scope.codec?.bindLane(codecScope(lane.identity, bound));
+      codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
       const laneId = lane.identity.lane;
       return await this.sendInvoke(
@@ -1057,7 +1077,7 @@ export class IsolatedLanes {
         },
       );
     } catch (error) {
-      if (requestedDeadline !== undefined) {
+      if (requestedDeadline !== undefined && !(error instanceof IsolatedLaneColdStart)) {
         try {
           remainingCallMs(deadlineAt);
         } catch (deadlineError) {
@@ -1161,6 +1181,43 @@ export class IsolatedLanes {
     } finally {
       clearTimeout(timer);
       wait.dispose();
+    }
+  }
+
+  /**
+   * A codec call's wait for its starting lane: up to {@link LANE_COLD_START_BUDGET_MS}, capped by
+   * `hardDeadline` (the call's parent deadline). Running out of the budget fails the call and its
+   * codec with {@link IsolatedLaneColdStart}; the caller's abort still ends the wait at once.
+   * Concurrent calls of the group wait for the same `slot.opening`: admission reserves the slots of
+   * a pending lane before it starts another (tryAdmission).
+   */
+  private async waitForColdLane(
+    slot: ServingLane,
+    labels: CallLabels,
+    hardDeadline: number,
+    signal: AbortSignal,
+    codec: CodecInvocation<unknown, unknown>,
+  ): Promise<Lane> {
+    const budgetEnd = performance.now() + LANE_COLD_START_BUDGET_MS;
+    try {
+      return await this.waitForServingLane(
+        slot,
+        labels,
+        { at: Math.min(budgetEnd, hardDeadline), caller: true },
+        signal,
+      );
+    } catch (error) {
+      // The budget ran out, or the lane's own initialize timed out, before the parent deadline.
+      if (
+        error instanceof IsolatedRpcError &&
+        error.code === "deadline" &&
+        performance.now() < hardDeadline
+      ) {
+        const coldStart = new IsolatedLaneColdStart();
+        codec.failColdStart(coldStart);
+        throw coldStart;
+      }
+      throw error;
     }
   }
 

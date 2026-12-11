@@ -1,5 +1,6 @@
 import { PUSH_PROVIDER_EXTENSION_POINT, type PushProvider } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
+import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
 import {
   PlatformCapabilityPolicy,
   PlatformCapabilityPolicyModule,
@@ -9,16 +10,17 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 
-/** The public meta's budget for one provider's `apps()`: it lists coverage on every request. */
-export const PUSH_APPS_TIMEOUT_MS = 2_000;
 /**
- * A device registration's budget for the provider's `apps()`. An isolated provider answers from its
- * deployment lane, which may first have to start (after a deploy or an idle reap): lane starts
- * reach the 5 s bucket at p95 on a CI runner (isolation-load's `lane_start_seconds`), and a
- * registration refused while the lane starts answers `push.provider_unavailable`, which a client
- * takes as final.
+ * The budget for one provider's `apps()`. An isolated provider answers from its deployment lane,
+ * which may first have to start (after a deploy or an idle reap):
+ * - a device registration adds the lane start budget (`isolatedCallBudget`), so it is not refused
+ *   with `push.provider_unavailable` (which a client takes as final) while the lane starts;
+ * - the public meta, which every client reads on every request, keeps this budget alone: on a cold
+ *   lane it lists the provider as not covering anything this time, and since the call it gave up
+ *   on is not cancelled (`apps()` takes no signal), the lane keeps starting and the next request
+ *   lists the coverage.
  */
-export const PUSH_COVERS_TIMEOUT_MS = 10_000;
+export const PUSH_APPS_TIMEOUT_MS = 2_000;
 
 /** One app id and the push providers whose credentials cover it. */
 export interface PushCoverage {
@@ -54,12 +56,14 @@ export class PushProviderHost {
   }
 
   /**
-   * Whether `plugin`'s credentials cover `appId`; a throwing `apps()`, or one slower than
-   * {@link PUSH_COVERS_TIMEOUT_MS} (room for an isolated lane to start), counts as not covered.
+   * Whether `plugin`'s credentials cover `appId`; a throwing `apps()`, or one slower than its
+   * budget ({@link PUSH_APPS_TIMEOUT_MS}, plus room for an isolated lane to start), counts as not
+   * covered.
    */
   async covers(plugin: string, appId: string, provider = this.provider(plugin)): Promise<boolean> {
     if (provider === null) return false;
-    return (await this.appsOf(plugin, provider, "warn", PUSH_COVERS_TIMEOUT_MS)).includes(appId);
+    const budget = isolatedCallBudget(provider, PUSH_APPS_TIMEOUT_MS);
+    return (await this.appsOf(plugin, provider, "warn", budget)).includes(appId);
   }
 
   /** Every covered app id with its providers, sorted by app id, then provider name. */
@@ -67,6 +71,7 @@ export class PushProviderHost {
     const byApp = new Map<string, Set<string>>();
     await Promise.all(
       (await this.availableEntries()).map(async (entry) => {
+        // the public meta: no lane start budget (see PUSH_APPS_TIMEOUT_MS)
         const apps = await this.appsOf(
           entry.plugin,
           entry.impl as PushProvider,
@@ -102,8 +107,10 @@ export class PushProviderHost {
   }
 
   /**
-   * `apps()` of one provider; a throw is logged with the plugin name only (never config). The
-   * public meta lists coverage on every request, so that path logs at debug, not warn.
+   * `apps()` of one provider within `timeoutMs`; a throw is logged with the plugin name only (never
+   * config). The public meta lists coverage on every request, so that path logs at debug, not warn.
+   * Giving up does not cancel the call (`apps()` takes no signal): an isolated lane it started
+   * keeps starting.
    */
   private async appsOf(
     plugin: string,

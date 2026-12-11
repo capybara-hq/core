@@ -1,12 +1,12 @@
 import { PUSH_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  LANE_COLD_START_BUDGET_MS,
+  markIsolatedPoint,
+} from "../../src/extensions/isolated/cold-start.js";
 import type { ExtensionPointEntry, ExtensionRegistry } from "../../src/extensions/registry.js";
 import type { KernelLogger } from "../../src/log.js";
-import {
-  PUSH_APPS_TIMEOUT_MS,
-  PUSH_COVERS_TIMEOUT_MS,
-  PushProviderHost,
-} from "../../src/push/provider-host.js";
+import { PUSH_APPS_TIMEOUT_MS, PushProviderHost } from "../../src/push/provider-host.js";
 
 const entry = (
   plugin: string,
@@ -91,15 +91,70 @@ describe("PushProviderHost", () => {
     expect(log.debug).toHaveBeenCalledWith(expect.any(String), { plugin: "push-a" });
   });
 
+  it("budgets a registration's apps() with room for a cold lane, the public meta without", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const isolated = entry("push-iso", () => ["com.b"]);
+    markIsolatedPoint(isolated.impl as object);
+    const { host } = setup([entry("push-a", () => ["com.a"]), isolated]);
+    await host.coverage();
+    await host.covers("push-a", "com.a");
+    await host.covers("push-iso", "com.b");
+    expect(timeout.mock.calls.map(([ms]) => ms).sort((a, b) => a - b)).toEqual([
+      PUSH_APPS_TIMEOUT_MS, // meta, in process
+      PUSH_APPS_TIMEOUT_MS, // meta, isolated: no lane start budget
+      PUSH_APPS_TIMEOUT_MS, // registration, in process
+      PUSH_APPS_TIMEOUT_MS + LANE_COLD_START_BUDGET_MS, // registration, isolated
+    ]);
+  });
+
+  /**
+   * An isolated provider whose deployment lane starts on its first `apps()` (one start, shared by
+   * the calls that arrive meanwhile, like a lane's opening) and answers at once afterwards.
+   */
+  function coldLane(startMs: number) {
+    let starts = 0;
+    let lane: Promise<void> | undefined;
+    const impl = entry("push-a", async () => {
+      if (lane === undefined) {
+        starts += 1;
+        lane = new Promise((r) => setTimeout(r, startMs));
+      }
+      await lane;
+      return ["com.a"];
+    });
+    markIsolatedPoint(impl.impl as object);
+    return {
+      impl,
+      starts: () => starts,
+      started: () => lane,
+    };
+  }
+
   // real timers: the budgets are AbortSignal.timeout, which fake timers do not drive
-  it("gives a registration's covers() room for a cold isolated lane, the public meta not", async () => {
-    // apps() answering after a lane start: slower than the meta's budget, within covers()'s
+  it("answers the public meta within its own budget on a cold lane; the next request lists it", async () => {
     const startMs = PUSH_APPS_TIMEOUT_MS + 500;
-    expect(startMs).toBeLessThan(PUSH_COVERS_TIMEOUT_MS);
-    const slow = () => new Promise<string[]>((r) => setTimeout(() => r(["com.a"]), startMs));
-    const { host } = setup([entry("push-a", slow)]);
+    const cold = coldLane(startMs);
+    const { host } = setup([cold.impl]);
+    const begun = performance.now();
     expect(await host.coverage()).toEqual([]);
+    const took = performance.now() - begun;
+    // the meta gave up after its 2 s, not after the 10 s lane start budget
+    expect(took).toBeGreaterThanOrEqual(PUSH_APPS_TIMEOUT_MS - 50);
+    expect(took).toBeLessThan(startMs);
+    // the start it triggered was not cancelled: once it completes, the next request lists the
+    // coverage at once, from the same lane
+    await cold.started();
+    const again = performance.now();
+    expect(await host.coverage()).toEqual([{ appId: "com.a", providers: ["push-a"] }]);
+    expect(performance.now() - again).toBeLessThan(500);
+    expect(cold.starts()).toBe(1);
+  });
+
+  it("covers a registration on a cold lane, waiting for the lane to start", async () => {
+    const cold = coldLane(PUSH_APPS_TIMEOUT_MS + 500);
+    const { host } = setup([cold.impl]);
     expect(await host.covers("push-a", "com.a")).toBe(true);
+    expect(cold.starts()).toBe(1);
   });
 
   it("reads the registry live, with no cache", async () => {

@@ -107,6 +107,7 @@ import {
   triggerVisible,
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
+import { markIsolatedPoint } from "./cold-start.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
@@ -713,6 +714,11 @@ async function readBoundedAdmissionPolicy(
   }
 }
 
+/** Records a kernel-built point implementation as isolated, for `isolatedCallBudget`. */
+function isolatedPoint<T extends object>(point: T): T {
+  return markIsolatedPoint(point);
+}
+
 async function bind(
   ctx: KernelExtensionContext,
   lanes: IsolatedLanes,
@@ -1071,7 +1077,7 @@ async function bind(
             ),
         }),
       };
-      ctx.provide(triggerSourceCodec.point, point);
+      ctx.provide(triggerSourceCodec.point, isolatedPoint(point));
       break;
     }
     case "context": {
@@ -1087,7 +1093,7 @@ async function bind(
             }),
           ),
       };
-      ctx.provide(contextCodec.point, point);
+      ctx.provide(contextCodec.point, isolatedPoint(point));
       break;
     }
     case "counter": {
@@ -1160,7 +1166,7 @@ async function bind(
         ...(descriptor.reportId && { report }),
         ...(descriptor.readId && { readUsageCounters }),
       };
-      ctx.provide(counterCodec.point, point);
+      ctx.provide(counterCodec.point, isolatedPoint(point));
       break;
     }
     case "directory": {
@@ -1206,7 +1212,7 @@ async function bind(
             ),
           ),
       };
-      ctx.provide(directoryCodec.point, point);
+      ctx.provide(directoryCodec.point, isolatedPoint(point));
       break;
     }
     case "web-search": {
@@ -1255,7 +1261,7 @@ async function bind(
             args.maxResults,
           ),
       };
-      ctx.provide(webSearchCodec.point, point);
+      ctx.provide(webSearchCodec.point, isolatedPoint(point));
       break;
     }
     case "file-preview": {
@@ -1290,7 +1296,7 @@ async function bind(
           }),
         })),
       };
-      ctx.provide(filePreviewCodec.point, point);
+      ctx.provide(filePreviewCodec.point, isolatedPoint(point));
       break;
     }
     case "identity-source": {
@@ -1385,7 +1391,7 @@ async function bind(
           }
         },
       };
-      ctx.provide(identitySourceCodec.point, point);
+      ctx.provide(identitySourceCodec.point, isolatedPoint(point));
       break;
     }
     case "push-provider": {
@@ -1448,7 +1454,7 @@ async function bind(
           return results;
         },
       };
-      ctx.provide(pushProviderCodec.point, point);
+      ctx.provide(pushProviderCodec.point, isolatedPoint(point));
       break;
     }
   }

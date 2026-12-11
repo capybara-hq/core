@@ -7,6 +7,7 @@ import {
   IsolatedIdentityRefused,
   isolatedIdentityRevision,
 } from "../extensions/isolated/codecs/identity-source.js";
+import { IsolatedLaneColdStart, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { type HandoffRecord, handoffDonePath } from "../handoff/handoff-paths.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -34,7 +35,9 @@ export const SSO_BINDING_COOKIE = "cap_sso";
 export const SSO_COOKIE_PATH = SSO_PATH_PREFIX;
 /** 登录失败回到的网页（next-intl 会补语言前缀）。 */
 export const LOGIN_PATH = "/login";
-/** 插件 `callback` 的最长等待。 */
+/** The longest wait for the plugin's `authorizeUrl` (plus the lane start budget when isolated). */
+export const SSO_AUTHORIZE_TIMEOUT_MS = 2_000;
+/** The longest wait for the plugin's `callback` (plus the lane start budget when isolated). */
 export const SSO_CALLBACK_TIMEOUT_MS = 15_000;
 
 /**
@@ -261,7 +264,7 @@ export class SsoFlow {
       return fail("sso.unavailable");
     }
     try {
-      const signal = AbortSignal.timeout(2_000);
+      const signal = AbortSignal.timeout(isolatedCallBudget(src, SSO_AUTHORIZE_TIMEOUT_MS));
       url = await src.authorizeUrl({
         signal,
         config: this.registry.deploymentConfig(plugin),
@@ -276,7 +279,10 @@ export class SsoFlow {
       if (proto !== "https:" && proto !== "http:") throw new Error("authorize URL must be http(s)");
     } catch (err) {
       if (isolatedIdentityRevision in src) {
-        this.log.warn("Isolated identity request refused", { stage: "authorize" });
+        this.log.warn("Isolated identity request refused", {
+          stage: "authorize",
+          ...(err instanceof IsolatedLaneColdStart && { reason: err.reason }),
+        });
       } else {
         this.log.warn("identity source authorizeUrl failed", { plugin, err });
       }
@@ -368,7 +374,7 @@ export class SsoFlow {
         this.log.warn("Isolated identity request refused", { stage: "binding" });
         return fail("sso.state_invalid");
       }
-      const signal = AbortSignal.timeout(SSO_CALLBACK_TIMEOUT_MS);
+      const signal = AbortSignal.timeout(isolatedCallBudget(entry.source, SSO_CALLBACK_TIMEOUT_MS));
       const result = await entry.source.callback({
         config: this.registry.deploymentConfig(plugin),
         redirectUri: rec.redirectUri,

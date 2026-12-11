@@ -29,6 +29,10 @@ import { isolatedConfigFingerprint } from "../../src/extensions/effective-config
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
+import {
+  isolatedCallBudget,
+  LANE_COLD_START_BUDGET_MS,
+} from "../../src/extensions/isolated/cold-start.js";
 import type { OrgAdmissionPolicy } from "../../src/extensions/isolated/fair-queue.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type {
@@ -928,6 +932,11 @@ it("adapts configuration probes without sending credential values or allowing eg
   try {
     await adapter.setup();
     const provider = adapter.providers.get("directory@1") as Directory;
+    // Kernel callers add the lane start budget for the kernel-built isolated point.
+    expect(isolatedCallBudget(provider, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
+    expect(isolatedCallBudget({ ...provider }, 2_000)).toBe(2_000);
+    // membership is by identity: a Proxy whose `has` trap claims every key gets no extra budget
+    expect(isolatedCallBudget(new Proxy({}, { has: () => true }), 2_000)).toBe(2_000);
     await expect(
       withOrgScope("org-a", () => provider.configured?.({ token: "secret canary" })),
     ).resolves.toBe(true);
