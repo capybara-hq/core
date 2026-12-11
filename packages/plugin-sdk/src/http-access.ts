@@ -154,8 +154,8 @@ export type RouteSocketMessage = string | Uint8Array;
  * `messageBytes` and `messagesPerSecond` both ways, pings the client and closes the socket at its
  * longest life (`streamSeconds`, or an embed token's expiry), when the route stops being served or
  * at shutdown. Close codes the kernel sends: 1009 (a message over `messageBytes`), 1008 (over
- * `messagesPerSecond`, or a client that does not read), 1001 (life over, route withdrawn,
- * shutdown), 1011 (the handler failed).
+ * `messagesPerSecond`, a client that does not read, or the route no longer served: revoked,
+ * replaced or withdrawn), 1001 (life over, shutdown), 1011 (the handler failed).
  */
 export interface RouteSocket {
   /** Sends a message; one over the route's `messageBytes` closes the socket (1009) instead. */

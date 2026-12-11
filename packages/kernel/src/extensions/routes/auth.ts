@@ -13,6 +13,7 @@ import { IdentityModule } from "../../identity/identity.module.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
+import { recordRouteRejection } from "../../infra/metrics/kernel-metrics.js";
 import { type OrgRole, roleAtLeast } from "../../orgs/roles.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../effective-config.js";
 import { ExtensionStateModule } from "../state.module.js";
@@ -119,13 +120,21 @@ export class PluginRouteAccess implements RouteAccessResolver {
       this.kernelConfig.get().extensionHost.routes,
       identity,
     );
-    const wait = await takeRouteRate(
-      this.throttle,
-      routeRateKey(route.plugin, routeKey(route.declaration), identity),
-      limits.perMinute,
-      route.isolated === true && identity.kind === "ip",
-    );
+    const key = routeKey(route.declaration);
+    let wait: number | undefined;
+    try {
+      wait = await takeRouteRate(
+        this.throttle,
+        routeRateKey(route.plugin, key, identity),
+        limits.perMinute,
+        route.isolated === true && identity.kind === "ip",
+      );
+    } catch (err) {
+      recordRouteRejection(route.plugin, key, "unavailable");
+      throw err;
+    }
     if (wait === undefined) return;
+    recordRouteRejection(route.plugin, key, "rate");
     reply.header("retry-after", String(wait));
     throw new ApiError("rate_limited", "Too many requests to this route; try again later");
   }

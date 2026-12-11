@@ -23,6 +23,7 @@ import { createPluginRouter, type PluginRouter } from "../extensions/routes/tabl
 import { ISOLATION_UNAVAILABLE_MESSAGE } from "../extensions/sources.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
+import { recordRouteRejection } from "../infra/metrics/kernel-metrics.js";
 import { codeForStatus, redactPath } from "./error.filter.js";
 import { isWebSocketUpgrade } from "./upgrades.js";
 
@@ -214,10 +215,12 @@ export async function registerPluginDispatch(
     const lifeMs = Math.max(0, Math.min(limits.streamSeconds * 1000, expiry - Date.now()));
     return { release, lifeMs, limits };
   };
-  const tooManyStreams = (reply: FastifyReply) =>
-    reply
+  const tooManyStreams = (reply: FastifyReply, route: Route) => {
+    recordRouteRejection(route.plugin, routeKey(route.declaration), "concurrency");
+    return reply
       .code(429)
       .send(errorBody("rate_limited", "Too many open streams on this route; try again later"));
+  };
   /** Runs `fn` after `ms`; an unbounded life sets no timer (setTimeout treats Infinity as 1). */
   const deadline = (ms: number, fn: () => void) =>
     Number.isFinite(ms) ? setTimeout(fn, ms) : undefined;
@@ -284,6 +287,11 @@ export async function registerPluginDispatch(
     }
     // a `websocket` route takes only WebSocket upgrades, and only it takes them
     const upgrade = isWebSocketUpgrade(req);
+    if (upgrade && stopping) {
+      return reply
+        .code(503)
+        .send(errorBody("extension.unavailable", "This replica is shutting down; reconnect"));
+    }
     if (upgrade !== (match.route.declaration.response === "websocket")) {
       return upgrade
         ? reply
@@ -334,7 +342,7 @@ export async function registerPluginDispatch(
       throw err;
     }
     const held = hold(match.route, caller, req.ip);
-    if (held === "full") return tooManyStreams(reply);
+    if (held === "full") return tooManyStreams(reply, match.route);
     // released when the socket closes, also when the upgrade never completes
     if (held) req.raw.socket?.once("close", held.release);
     resolved.set(req, {
@@ -382,7 +390,7 @@ export async function registerPluginDispatch(
     // and ends at its longest life (or an embed token's expiry), whatever the handler does
     if (route.declaration.response === "stream") {
       const held = hold(route, caller, req.ip);
-      if (held === "full") return tooManyStreams(reply);
+      if (held === "full") return tooManyStreams(reply, route);
       if (held) {
         const timer = deadline(held.lifeMs, () => {
           ac.abort();
@@ -480,10 +488,15 @@ export async function registerPluginDispatch(
     const flight: Flight = {
       route,
       withdrawn: false,
-      end: () => end(ROUTE_SOCKET_CLOSE.goingAway, "route withdrawn"),
+      end: () => end(ROUTE_SOCKET_CLOSE.policy, "route no longer served"),
     };
     inFlight.set(ac, flight);
-    ac.signal.addEventListener("abort", () => end(ROUTE_SOCKET_CLOSE.goingAway, "going away"));
+    // shutdown is 1001; a route no longer served (revoked, replaced, withdrawn) is 1008
+    ac.signal.addEventListener("abort", () =>
+      stopping
+        ? end(ROUTE_SOCKET_CLOSE.goingAway, "going away")
+        : end(ROUTE_SOCKET_CLOSE.policy, "route no longer served"),
+    );
     const timer = deadline(held?.lifeMs ?? Infinity, () =>
       end(ROUTE_SOCKET_CLOSE.goingAway, "stream life over"),
     );

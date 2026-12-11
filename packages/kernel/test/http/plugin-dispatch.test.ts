@@ -1175,6 +1175,39 @@ describe("websocket routes (plan task 3.2b)", () => {
     expect(await echo.closed).toBe(1001);
   });
 
+  it("closes a socket with 1008 once its route is no longer served", async () => {
+    const echo = echoSocket();
+    const served = wsRoute("/plugins/p/ws", echo.socket);
+    let routes = [served];
+    let revision = 0;
+    let notify: (plugin: string, change?: RouteChange) => void = () => {};
+    const a = await app(undefined, limitedTo({}));
+    a.mountPlugins({
+      routes: () => routes,
+      revision: () => revision,
+      unavailable: () => false,
+      onChange: (l) => {
+        notify = l;
+        return () => {};
+      },
+    });
+    const port = await a.listen(0);
+    const ws = await connect(port, "/plugins/p/ws");
+    const closed = closeOf(ws);
+    routes = [];
+    revision += 1;
+    notify("p", "registrations");
+    expect(await closed).toBe(1008);
+  });
+
+  it("refuses upgrades with 503 once the replica is shutting down", async () => {
+    const a = await app(undefined, limitedTo({}));
+    a.mountPlugins([wsRoute("/plugins/p/ws", echoSocket().socket)]);
+    const port = await a.listen(0);
+    a.abortPluginRequests();
+    await expect(connect(port, "/plugins/p/ws")).rejects.toThrow("status 503");
+  });
+
   it("closes open sockets with 1001 at shutdown", async () => {
     const echo = echoSocket();
     const a = await app(undefined, limitedTo({}));
