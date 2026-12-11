@@ -1,13 +1,26 @@
 import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
-import type { ConsentStore } from "../consent/consent-store.js";
-import type { Dialog, DialogAnswer } from "../consent/dialog.js";
+import { ConsentFullError, type ConsentStore } from "../consent/consent-store.js";
+import type { Dialog } from "../consent/dialog.js";
 import type { PromptsQueue } from "../consent/prompts-queue.js";
 import type { DialogQuestion, DialogService } from "../consent/texts.js";
 
 export { SERVICE_DIGEST_RE as HOST_DIGEST_RE } from "../consent/consent-store.js";
 
+/**
+ * How long a Not now or an unanswered dialog for one service, files and entry is remembered: a
+ * start asking the same again meanwhile is refused (`declined`) without another dialog.
+ */
+export const HOST_CONSENT_DECLINED_MS = 5 * 60_000;
+
 /** Why a host start is refused for consent (`consent_needed`'s `reason`). */
-export type HostConsentReason = "never" | "not-now" | "timeout" | "changed" | "revoked";
+export type HostConsentReason =
+  | "never"
+  | "not-now"
+  | "timeout"
+  | "declined"
+  | "changed"
+  | "revoked"
+  | "full";
 
 /**
  * A host service the owner has not allowed on this machine with these files (`consent_needed`):
@@ -35,8 +48,12 @@ function hostConsentMessage(
   const head = `The host service ${key} is not allowed on this machine with these files (${digest})`;
   if (reason === "never")
     return `${head}: its owner chose not to be asked again; on the machine run capybara-device services enable`;
+  if (reason === "full")
+    return `${head}: the machine already approves as many host services as it can; its owner revokes one with capybara-device services revoke`;
   if (prompt !== undefined)
     return `${head}: the machine has no display, so the question waits there; run capybara-device prompts allow ${prompt}`;
+  if (reason === "declined")
+    return `${head}: its owner declined or did not answer a moment ago; try again in a few minutes`;
   if (reason === "timeout")
     return `${head}: nobody answered the dialog on the machine in time; try again when its owner is there`;
   if (reason === "changed")
@@ -46,34 +63,48 @@ function hostConsentMessage(
   return `${head}: its owner answered Not now in the dialog on the machine`;
 }
 
-const reasonOf = (a: DialogAnswer): HostConsentReason =>
-  a === "never" ? "never" : a === "timeout" ? "timeout" : "not-now";
+const sameApproval = (s: { id: string; digest: string; entry: string }, service: DialogService) =>
+  s.id === service.id && s.digest === service.digest && s.entry === service.entry;
 
 /**
  * The host-service view of the machine consent (device model spec §6.1, local agents spec Part 1):
  * admission of a host start with its dialogs, and whether a running one still holds. It depends
- * only on the consent's `hostServices` switch and the per-service approvals.
+ * only on the consent's `hostServices` switch and the per-service approvals, each bound to the
+ * files digest and the entry the owner was shown.
  */
 export class HostConsent {
   /** One dialog at a time: a second request waits, then reads what the first one's answer set. */
   private dialogs: Promise<unknown> = Promise.resolve();
+  /**
+   * The refusals remembered per service, digest and entry ({@link HOST_CONSENT_DECLINED_MS}):
+   * this program's own memory, so a restart may ask once more.
+   */
+  private readonly declined = new Map<string, { until: number; prompt?: string }>();
+  private readonly now: () => number;
 
   constructor(
     readonly store: ConsentStore,
-    private readonly o: { dialog?: () => Dialog | undefined; queue?: PromptsQueue } = {},
-  ) {}
+    private readonly o: {
+      dialog?: () => Dialog | undefined;
+      queue?: PromptsQueue;
+      now?: () => number;
+    } = {},
+  ) {
+    this.now = o.now ?? Date.now;
+  }
 
-  /** Whether `id` may run with the files of `digest` now (false on any doubt). */
-  holds(id: string, digest: string | undefined): boolean {
-    return this.store.holds(id, digest);
+  /** Whether `id` may run `entry` from the files of `digest` now (false on any doubt). */
+  holds(id: string, digest: string | undefined, entry: string): boolean {
+    return this.store.holds(id, digest, entry);
   }
 
   /**
-   * Admits a host start of `service` (its id and the digest of its files), in order:
+   * Admits a host start of `service` (its id, the digest of its files and its entry), in order:
    * `hostServices` never refuses without a dialog; off shows the combined dialog; then the
-   * per-service approval of exactly this digest, asked again (worded "updated") for another
-   * digest; a headless machine refuses naming the queued prompt. Allow writes the consent, Don't
-   * ask again sets `hostServices` to never, Not now and no answer refuse.
+   * per-service approval of exactly this digest and entry, asked again (worded "updated") for
+   * other ones; a headless machine refuses naming the queued prompt. Allow writes the consent,
+   * Don't ask again sets `hostServices` to never, Not now and no answer refuse, and the same
+   * question is then refused without a dialog for {@link HOST_CONSENT_DECLINED_MS}.
    * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
    * cannot trust.
    */
@@ -89,10 +120,13 @@ export class HostConsent {
     const c = this.readConsent();
     if (c.hostServices === "never")
       throw new HostConsentNeededError(service.id, service.digest, "never");
-    return (
-      c.hostServices === "on" &&
-      c.services.some((s) => s.id === service.id && s.digest === service.digest)
-    );
+    if (c.hostServices === "on" && c.services.some((s) => sameApproval(s, service))) return true;
+    const key = JSON.stringify([service.id, service.digest, service.entry]);
+    const refused = this.declined.get(key);
+    if (refused && refused.until > this.now())
+      throw new HostConsentNeededError(service.id, service.digest, "declined", refused.prompt);
+    if (refused) this.declined.delete(key);
+    return false;
   }
 
   private async ask(service: DialogService): Promise<void> {
@@ -111,28 +145,57 @@ export class HostConsent {
     if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "not-now");
     const { answer, prompt } = await dialog.ask(q);
     if (answer === "allow") {
+      // the approval first: past the limit it writes nothing and the switch stays as it was
+      try {
+        this.store.allowService(service.id, service.digest, service.entry);
+      } catch (error) {
+        if (error instanceof ConsentFullError)
+          throw new HostConsentNeededError(service.id, service.digest, "full");
+        throw error;
+      }
       if (q.kind === "host-services") this.store.set("hostServices", "on");
-      this.store.allowService(service.id, service.digest);
       return;
     }
-    if (answer === "never") this.store.set("hostServices", "never");
-    throw new HostConsentNeededError(service.id, service.digest, reasonOf(answer), prompt);
+    if (answer === "never") {
+      this.store.set("hostServices", "never");
+      throw new HostConsentNeededError(service.id, service.digest, "never");
+    }
+    this.declined.set(JSON.stringify([service.id, service.digest, service.entry]), {
+      until: this.now() + HOST_CONSENT_DECLINED_MS,
+      ...(prompt !== undefined && { prompt }),
+    });
+    this.pruneDeclined();
+    throw new HostConsentNeededError(
+      service.id,
+      service.digest,
+      answer === "timeout" ? "timeout" : "not-now",
+      prompt,
+    );
+  }
+
+  /** Drops expired refusals, so the memory stays bounded by what was asked recently. */
+  private pruneDeclined(): void {
+    const now = this.now();
+    for (const [key, v] of this.declined) if (v.until <= now) this.declined.delete(key);
   }
 
   /**
-   * Why the consent does not hold for `id` with `digest`, for a refusal without a dialog: never,
-   * another digest approved (changed), or no approval or host services off (revoked).
+   * Why the consent does not hold for `id` with `digest` and `entry`, for a refusal without a
+   * dialog: never, other files or entry approved (changed), or no approval or host services off
+   * (revoked).
    */
-  refusal(id: string, digest: string): HostConsentReason {
-    let c: ReturnType<ConsentStore["read"]>;
+  refusal(id: string, digest: string, entry: string): HostConsentReason {
+    let c: ReturnType<ConsentStore["readFile"]>;
     try {
-      c = this.store.read();
+      c = this.store.readFile();
     } catch {
       return "revoked";
     }
     if (c.hostServices === "never") return "never";
     const approved = c.services.find((s) => s.id === id);
-    return c.hostServices === "on" && approved && approved.digest !== digest
+    return c.hostServices === "on" &&
+      approved &&
+      (approved.digest !== digest || approved.entry !== entry)
       ? "changed"
       : "revoked";
   }
@@ -152,7 +215,7 @@ export class HostConsent {
 
   private readConsent() {
     try {
-      return this.store.read();
+      return this.store.readFile();
     } catch (error) {
       throw new SandboxScopeDeniedError((error as Error).message);
     }

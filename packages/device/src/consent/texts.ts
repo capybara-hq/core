@@ -23,6 +23,16 @@ export const DIALOG_BUTTONS: Record<ConsentLanguage, DialogButtons> = {
   zh: { allow: "允许", notNow: "暂不", never: "不再询问" },
 };
 
+/**
+ * Characters a value shown to the owner must not contain: control characters (C0, DEL, C1),
+ * format characters (bidi overrides and isolates, zero-width marks) and the line and paragraph
+ * separators. A request carrying them could forge lines or reorder text in a dialog or a listing.
+ */
+export const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+/** Whether `s` can be shown to the owner as plain text ({@link UNSAFE_TEXT_RE}). */
+export const isSafeText = (s: string): boolean => !UNSAFE_TEXT_RE.test(s);
+
 /** The host service a dialog names, built only from the request. */
 export interface DialogService {
   /** `<extension>.<service>`, the device service id. */
@@ -31,6 +41,8 @@ export interface DialogService {
   name: string;
   /** The program the service runs (its entry file in the code directory). */
   program: string;
+  /** The entry, relative to the code directory: an approval is bound to it with the digest. */
+  entry: string;
   /** The SDK digest of the service's files (`deviceServiceFilesDigest`), the one approved. */
   digest: string;
 }

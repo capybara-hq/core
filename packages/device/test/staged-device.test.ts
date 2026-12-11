@@ -1262,6 +1262,7 @@ process.on("SIGTERM", () => process.exit(0));
     consent.allowService(
       HOST_KEY,
       deviceServiceFilesDigest({ "main.cjs": new Uint8Array(Buffer.from(HOST_MAIN, "utf8")) }),
+      "main.cjs",
     );
     expect(await serveServiceOp(s.device.services, hostEnsure(), signal())).toMatchObject({
       ok: true,

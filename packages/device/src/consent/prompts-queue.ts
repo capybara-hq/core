@@ -3,8 +3,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { withPolicyLock, writePrivate } from "../state.js";
-import { SERVICE_DIGEST_RE } from "./consent-store.js";
-import type { DialogQuestion, DialogService } from "./texts.js";
+import { SERVICE_DIGEST_RE, validServiceEntry } from "./consent-store.js";
+import { type DialogQuestion, type DialogService, isSafeText } from "./texts.js";
 
 /** The queue's file name in a connection's directory. */
 export const PROMPTS_FILE = "prompts.json";
@@ -30,7 +30,8 @@ const sameQuestion = (a: DialogQuestion, b: DialogQuestion) =>
   (a.kind === "outside-sandbox" ||
     (b.kind !== "outside-sandbox" &&
       a.service.id === b.service.id &&
-      a.service.digest === b.service.digest));
+      a.service.digest === b.service.digest &&
+      a.service.entry === b.service.entry));
 
 /**
  * The questions a headless machine (no display session to show a dialog in) queued for its owner
@@ -48,8 +49,10 @@ export class PromptsQueue {
     this.file = join(dir, PROMPTS_FILE);
   }
 
-  /** Queues `q` (or finds it queued) and returns its id. */
+  /** Queues `q` (or finds it queued) and returns its id; a question it could not show is refused. */
   enqueue(q: DialogQuestion): string {
+    if (q.kind !== "outside-sandbox" && !parseService(q.service))
+      throw new Error("A prompt names a service it cannot show as plain text");
     let id = "";
     withPolicyLock(this.dir, () => {
       const prompts = this.list();
@@ -157,11 +160,22 @@ function parseService(raw: unknown): DialogService | undefined {
     typeof s.plugin !== "string" ||
     typeof s.name !== "string" ||
     typeof s.program !== "string" ||
-    s.program.length > 4096
+    s.program.length > 4096 ||
+    !validServiceEntry(s.entry) ||
+    // nothing shown to the owner may forge lines or reorder text
+    ![s.plugin, s.name, s.program].every(isSafeText)
   )
     return undefined;
   const dot = s.id.indexOf(".");
-  // the names shown are the id's parts, nothing else
+  // the names shown are the id's parts, nothing else; the program ends with the entry
   if (s.plugin !== s.id.slice(0, dot) || s.name !== s.id.slice(dot + 1)) return undefined;
-  return { id: s.id, plugin: s.plugin, name: s.name, program: s.program, digest: s.digest };
+  if (!s.program.endsWith(`/${s.entry}`)) return undefined;
+  return {
+    id: s.id,
+    plugin: s.plugin,
+    name: s.name,
+    program: s.program,
+    entry: s.entry,
+    digest: s.digest,
+  };
 }

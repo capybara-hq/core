@@ -32,6 +32,7 @@ import {
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
 } from "@capybara-hq/plugin-sdk";
+import { isSafeText } from "../consent/texts.js";
 import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
 import {
   HostServiceEvents,
@@ -449,14 +450,18 @@ async function resolvedInside(path: string, parent: string): Promise<string> {
   return real;
 }
 
-/** A relative path of a spec file: no `..`, not absolute, no empty or `.` segment. */
+/**
+ * A relative path of a spec file: no `..`, not absolute, no empty or `.` segment, and nothing that
+ * could forge text where it is shown (control and format characters, line separators: the entry
+ * appears in the owner's consent dialog).
+ */
 export function checkRelativePath(p: string, what: string): string {
   if (
     typeof p !== "string" ||
     p.length === 0 ||
     p.length > 512 ||
     isAbsolute(p) ||
-    p.includes("\0") ||
+    !isSafeText(p) ||
     p.includes("\\") ||
     p.split("/").some((s) => s === "" || s === "." || s === "..") ||
     normalize(p) !== p
@@ -691,6 +696,9 @@ export class ServiceSupervisor {
     const digest = sent ?? filesDigest;
     if (digest === undefined)
       throw new ServiceFilesNeededError(spec.name, "no files and no digest");
+    // a start without files needs stored files of that digest: answered before the owner is
+    // asked anything, so a made-up digest never reaches a dialog
+    if (spec.files === undefined) await this.checkStoredDigest(spec.name, digest);
     const dot = spec.name.indexOf(".");
     // the dialog is built only from the request: the plugin, the service and the program it runs
     await consent.admit({
@@ -698,17 +706,19 @@ export class ServiceSupervisor {
       plugin: spec.name.slice(0, dot),
       name: spec.name.slice(dot + 1),
       program: join(serviceCodeRoot(this.o.deviceDir), spec.name, spec.entry),
+      entry: spec.entry,
       digest,
     });
     return digest;
   }
 
   /**
-   * Throws {@link HostConsentNeededError} unless the consent holds for exactly `digest` (no dialog:
-   * the files read back right before a launch, or a running service's, are checked as they are).
+   * Throws {@link HostConsentNeededError} unless the consent holds for exactly `digest` and
+   * `entry` (no dialog: the files read back right before a launch, or a running service's, are
+   * checked as they are).
    */
-  private requireConsent(name: string, digest: string | undefined): void {
-    if (this.o.hostConsent?.holds(name, digest)) return;
+  private requireConsent(name: string, digest: string | undefined, entry: string): void {
+    if (this.o.hostConsent?.holds(name, digest, entry)) return;
     if (digest === undefined)
       throw new SandboxScopeDeniedError(
         `The files of the host service ${name} cannot be read back for their digest; it is not started`,
@@ -716,7 +726,7 @@ export class ServiceSupervisor {
     throw new HostConsentNeededError(
       name,
       digest,
-      this.o.hostConsent?.refusal(name, digest) ?? "revoked",
+      this.o.hostConsent?.refusal(name, digest, entry) ?? "revoked",
     );
   }
 
@@ -881,7 +891,7 @@ export class ServiceSupervisor {
    * exactly the files it runs (a consent file that cannot be read says no).
    */
   private hostHolds(name: string, r: Running): boolean {
-    return this.o.hostConsent?.holds(name, r.filesDigest) === true;
+    return this.o.hostConsent?.holds(name, r.filesDigest, r.spec.entry) === true;
   }
 
   /**
@@ -1050,7 +1060,7 @@ export class ServiceSupervisor {
         r.stopping = true;
         await r.proc.stop(SERVICE_STOP_GRACE_MS);
         await r.gone;
-        this.requireConsent(name, r.filesDigest);
+        this.requireConsent(name, r.filesDigest, r.spec.entry);
         // allowed again meanwhile: it was stopped all the same, so it starts with the next ensure
         throw new ServiceNotRunningError(name);
       }
@@ -1167,7 +1177,7 @@ export class ServiceSupervisor {
     // a host service runs as the machine's user: only the files now in its code directory, read
     // back, decide, whichever path led here (an ensure, a restart on stored code, a revival)
     const hostDigest = host ? await codeDirectoryDigest(codeDir) : undefined;
-    if (host) this.requireConsent(spec.name, hostDigest);
+    if (host) this.requireConsent(spec.name, hostDigest, spec.entry);
     // what the service installed once (a browser): read only once it sealed it, emptied when
     // its files change; a restart on stored code keeps it as it is. A service that names its
     // install key gets it from the machine-wide cache instead, keyed by that

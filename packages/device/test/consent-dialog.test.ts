@@ -23,6 +23,7 @@ const service = {
   plugin: "evil-plugin",
   name: "svc",
   program: '/x/svc-files/evil-plugin.svc/main.js" & do shell script "touch /tmp/pwned',
+  entry: 'main.js" & do shell script "touch /tmp/pwned',
   digest: DIGEST,
 };
 const hostQ: DialogQuestion = { kind: "host-services", service };
@@ -125,7 +126,8 @@ describe("pickDialog", () => {
     expect(calls[0]?.args).toContain("--no-markup");
     expect(calls[0]?.args).toContain(`--text=${dialogMessage(hostQ, "en")}`);
     // kdialog when zenity is missing, also under Wayland; its message escaped as rich text
-    const k = fakeSpawn({ code: 0 });
+    // kdialog's No button is Allow (exit 1): its default Yes (Enter) is Not now
+    const k = fakeSpawn({ code: 1 });
     const kd = pickDialog({
       queue: new PromptsQueue(dir),
       platform: "linux",
@@ -138,11 +140,36 @@ describe("pickDialog", () => {
       await kd.ask({ kind: "service", service: { ...service, name: "<b>x</b>" }, updated: false }),
     ).toEqual({ answer: "allow" });
     expect(k.calls[0]?.command).toBe("kdialog");
+    expect(k.calls[0]?.args).toEqual(
+      expect.arrayContaining([
+        "--yes-label=Not now",
+        "--no-label=Allow",
+        "--cancel-label=Don't ask again",
+      ]),
+    );
     expect(k.calls[0]?.args.at(-1)).toContain("&lt;b&gt;x&lt;/b&gt;");
     // no display session: the queue
     expect(
       pickDialog({ queue: new PromptsQueue(dir), platform: "linux", env: {}, which, spawn }),
     ).toBeInstanceOf(HeadlessDialog);
+  });
+
+  it("kdialog: Enter (its default Yes) means Not now, Escape (Cancel) never allows", async () => {
+    for (const [code, answer] of [
+      [0, "not-now"],
+      [2, "never"],
+    ] as const) {
+      const { spawn } = fakeSpawn({ code });
+      const dialog = pickDialog({
+        queue: new PromptsQueue(dir),
+        platform: "linux",
+        env: { DISPLAY: ":0" },
+        lang: "en",
+        spawn,
+        which: (name) => name === "kdialog",
+      });
+      expect(await dialog.ask(hostQ)).toEqual({ answer });
+    }
   });
 
   it("headless enqueues a prompt and answers timeout", async () => {

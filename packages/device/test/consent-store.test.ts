@@ -33,7 +33,7 @@ it("writes 0600 and bumps revision", () => {
   // an unchanged switch writes nothing
   store.set("hostServices", "on");
   expect(store.read().revision).toBe(1);
-  store.allowService("ext.agents", D1);
+  store.allowService("ext.agents", D1, "main.js");
   store.set("outsideSandbox", "never");
   expect(store.read()).toEqual({
     revision: 3,
@@ -47,14 +47,19 @@ it("writes 0600 and bumps revision", () => {
     consentedAt: now.toISOString(),
     outsideSandbox: "never",
     hostServices: "on",
-    services: [{ id: "ext.agents", digest: D1, allowedAt: now.toISOString() }],
+    services: [{ id: "ext.agents", digest: D1, entry: "main.js", allowedAt: now.toISOString() }],
     revision: 3,
   });
   // a new digest replaces the service's approval
-  store.allowService("ext.agents", D2);
+  store.allowService("ext.agents", D2, "main.js");
   expect(store.read().services).toEqual([{ id: "ext.agents", digest: D2 }]);
-  expect(store.holds("ext.agents", D2)).toBe(true);
-  expect(store.holds("ext.agents", D1)).toBe(false);
+  expect(store.holds("ext.agents", D2, "main.js")).toBe(true);
+  // the approval is bound to the entry the owner was shown too
+  expect(store.holds("ext.agents", D2, "other.js")).toBe(false);
+  expect(() => store.allowService("ext.agents", D2, "a\u202eb.js")).toThrow(
+    /Invalid service entry/,
+  );
+  expect(store.holds("ext.agents", D1, "main.js")).toBe(false);
 });
 
 it("initialize writes the first file once with the login answer", () => {
@@ -75,7 +80,7 @@ it("refuses a file not owned by the user", () => {
     expect(() => store.read()).toThrow(ConsentFileError);
     expect(() => store.read()).toThrow(/belongs to another user/);
     // and nothing holds on it (fail closed)
-    expect(store.holds("ext.agents", D1)).toBe(false);
+    expect(store.holds("ext.agents", D1, "main.js")).toBe(false);
   } finally {
     spy.mockRestore();
   }
@@ -92,12 +97,12 @@ it("refuses a file not owned by the user", () => {
 it("revokeService stops holds (the watch fires)", async () => {
   const store = new ConsentStore(dir);
   store.set("hostServices", "on");
-  store.allowService("ext.agents", D1);
+  store.allowService("ext.agents", D1, "main.js");
   const seen: (MachineConsent | undefined)[] = [];
   const watch = store.watch((c) => seen.push(c), { pollMs: 3_600_000 });
   try {
     expect(store.revokeService("ext.agents")).toBe(true);
-    expect(store.holds("ext.agents", D1)).toBe(false);
+    expect(store.holds("ext.agents", D1, "main.js")).toBe(false);
     // the change notification alone (the poll never comes in this test)
     await vi.waitFor(() => expect(seen.at(-1)?.services).toEqual([]), { timeout: 5000 });
     expect(seen.at(-1)?.revision).toBe(3);
@@ -110,8 +115,8 @@ it("revokeService stops holds (the watch fires)", async () => {
 it("revokeAllServices turns host services off and removes every approval", () => {
   const store = new ConsentStore(dir);
   store.set("hostServices", "never");
-  store.allowService("ext.agents", D1);
-  store.allowService("ext.other", D2);
+  store.allowService("ext.agents", D1, "main.js");
+  store.allowService("ext.other", D2, "main.js");
   store.revokeAllServices();
   expect(store.read()).toMatchObject({ hostServices: "off", services: [] });
 });
