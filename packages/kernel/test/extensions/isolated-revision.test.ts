@@ -20,7 +20,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -28,8 +28,11 @@ import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { counterCodec } from "../../src/extensions/isolated/codecs/counter.js";
+import { identitySourceCodec } from "../../src/extensions/isolated/codecs/identity-source.js";
 import type { TriggerSourceWithDeadline } from "../../src/extensions/isolated/codecs/trigger-source.js";
 import {
+  IsolatedLaneColdStart,
   isolatedCallBudget,
   LANE_COLD_START_BUDGET_MS,
 } from "../../src/extensions/isolated/cold-start.js";
@@ -590,7 +593,10 @@ it("keeps API and worker invocations of the same callback on distinct roles", as
   );
 });
 
-async function identitySetupCheckFixture(place = "extension-deployment") {
+async function identitySetupCheckFixture(
+  place = "extension-deployment",
+  authorize?: () => Promise<IsolatedInvocationGrant | undefined>,
+) {
   const platform = { platformOnly: true, description: "Fixture" };
   const schema = z.object({
     clientId: z.string().meta(platform),
@@ -637,7 +643,7 @@ async function identitySetupCheckFixture(place = "extension-deployment") {
     },
     { kind: "setup.check", id: "setup:check", target: "check", place },
   ]);
-  const adapter = await fixture(["api"], undefined, undefined, undefined, {
+  const adapter = await fixture(["api"], undefined, authorize, undefined, {
     section: {
       entry: "./index.mjs",
       manifest: staticManifestOf(manifest),
@@ -646,8 +652,154 @@ async function identitySetupCheckFixture(place = "extension-deployment") {
     context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
     network: async () => false,
   });
-  return adapter;
+  return { ...adapter, policy };
 }
+
+describe("an isolated call's method limit starts at its lane (#1519)", () => {
+  const METHOD_MS = identitySourceCodec.methods.authorizeUrl.maxTimeoutMs;
+  const config = { clientId: "client", secret: "s", probeKey: "p", allowed: [], unlisted: "u" };
+  const args = (signal: AbortSignal) => ({
+    signal,
+    config,
+    redirectUri: "https://capybara.example/callback",
+    state: "state-value",
+    nonce: "nonce-value",
+    codeChallenge: "challenge-value",
+    codeChallengeMethod: "S256" as const,
+  });
+
+  /** A grant check that answers only when released (a slow first grant read after startup). */
+  function slowGrant() {
+    let release: () => void = () => {};
+    let checking: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const called = new Promise<void>((resolve) => {
+      checking = resolve;
+    });
+    const authorize = vi.fn(async () => {
+      checking();
+      await released;
+      return { signal: new AbortController().signal, release() {} };
+    });
+    return { authorize, release, called };
+  }
+
+  /** As lanes.invoke: the lane is ready, the codec is bound, and the child answers at once. */
+  function laneAnswers(policy: { authorizeUrl: string }, seen: { remainingMs?: number }) {
+    transport.invoke.mockImplementation((async (
+      _callback: string,
+      sent: readonly unknown[] | (() => readonly unknown[]),
+      scope: Invocation,
+    ) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Missing codec admission");
+      codec.laneReady();
+      codec.bindLane({ ...codec.scope, lane: "test-api-lane" });
+      seen.remainingMs = codec.remainingMs();
+      const [request] = (typeof sent === "function" ? sent() : sent) as [
+        { redirectUri: string; state: string; nonce: string; codeChallenge: string },
+      ];
+      const url = new URL(policy.authorizeUrl);
+      url.search = new URLSearchParams({
+        response_type: "code",
+        client_id: "client",
+        redirect_uri: request.redirectUri,
+        state: request.state,
+        nonce: request.nonce,
+        code_challenge: request.codeChallenge,
+        code_challenge_method: "S256",
+      }).toString();
+      return url.href;
+    }) as unknown as Parameters<typeof transport.invoke.mockImplementation>[0]);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    transport.invoke.mockImplementation(async () => ({ content: [] }));
+  });
+
+  it("answers after a grant check slower than the method limit, and the plugin gets the full limit", async () => {
+    const grant = slowGrant();
+    const adapter = await identitySetupCheckFixture(undefined, grant.authorize);
+    await adapter.setup();
+    const seen: { remainingMs?: number } = {};
+    laneAnswers(adapter.policy, seen);
+    const source = adapter.identitySource();
+    if (!source) throw new Error("Identity source is unavailable");
+    const pending = Promise.resolve(source.authorizeUrl(args(new AbortController().signal)));
+    const outcome = pending.then(
+      (url: string) => ({ url }),
+      (error: unknown) => ({ error }),
+    );
+    await grant.called;
+    // The kernel's own grant check outlasts the method limit before any lane is involved.
+    await vi.advanceTimersByTimeAsync(METHOD_MS + 1);
+    grant.release();
+    const result = await outcome;
+    expect(result).toEqual({ url: expect.stringContaining("https://identity.example/authorize?") });
+    // The plugin's limit starts at its lane: no time was banked from the pre-lane phase.
+    expect(seen.remainingMs).toBe(METHOD_MS);
+  });
+
+  it("ends the pre-lane phase at the lane start budget with a cold start error", async () => {
+    const grant = slowGrant();
+    const adapter = await identitySetupCheckFixture(undefined, grant.authorize);
+    await adapter.setup();
+    laneAnswers(adapter.policy, {});
+    const source = adapter.identitySource();
+    if (!source) throw new Error("Identity source is unavailable");
+    let settled = false;
+    const outcome = Promise.resolve(source.authorizeUrl(args(new AbortController().signal))).then(
+      (url: string) => ({ url }),
+      (error: unknown) => ({ error }),
+    );
+    void outcome.finally(() => {
+      settled = true;
+    });
+    await grant.called;
+    await vi.advanceTimersByTimeAsync(LANE_COLD_START_BUDGET_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const { error } = (await outcome) as { error: unknown };
+    expect(error).toBeInstanceOf(IsolatedLaneColdStart);
+    expect(error).toMatchObject({ code: "deadline", reason: "lane_cold_start" });
+    grant.release();
+    await vi.advanceTimersByTimeAsync(0);
+    // The call never reached a lane.
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it("still ends at once when the caller aborts during the pre-lane phase", async () => {
+    const grant = slowGrant();
+    const adapter = await identitySetupCheckFixture(undefined, grant.authorize);
+    await adapter.setup();
+    laneAnswers(adapter.policy, {});
+    const source = adapter.identitySource();
+    if (!source) throw new Error("Identity source is unavailable");
+    const caller = new AbortController();
+    let settled = false;
+    const outcome = Promise.resolve(source.authorizeUrl(args(caller.signal))).then(
+      (url: string) => ({ url }),
+      (error: unknown) => ({ error }),
+    );
+    void outcome.finally(() => {
+      settled = true;
+    });
+    await grant.called;
+    await vi.advanceTimersByTimeAsync(METHOD_MS);
+    expect(settled).toBe(false);
+    caller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect(await outcome).toEqual({ error: expect.objectContaining({ code: "cancelled" }) });
+    grant.release();
+  });
+});
 
 it("gives an isolated identity source's setup checks the policy projection, never a secret", async () => {
   const adapter = await identitySetupCheckFixture();
@@ -1016,6 +1168,73 @@ it("adapts an isolated counter: observations read on the org lane, probes with p
     ).rejects.toMatchObject({ code: "invalid" });
   } finally {
     await adapter.dispose();
+  }
+});
+
+it("starts an isolated counter read's method limit at its lane, not before its grant check (#1519)", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  try {
+    const methodMs = counterCodec.methods.readUsageCounters.maxTimeoutMs;
+    let release: () => void = () => {};
+    let checking: () => void = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const called = new Promise<void>((resolve) => {
+      checking = resolve;
+    });
+    transport.register.mockResolvedValue([
+      { kind: "counter", id: "counter", readId: "counter.readUsageCounters", configured: true },
+    ]);
+    const adapter = await fixture(["api"], undefined, async () => {
+      checking();
+      await released;
+      return { signal: new AbortController().signal, release() {} };
+    });
+    let remainingMs: number | undefined;
+    transport.invoke.mockImplementation((async (
+      _callback: string,
+      _args: unknown,
+      scope: Invocation,
+    ) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Missing codec admission");
+      codec.laneReady();
+      codec.bindLane({ ...codec.scope, lane: "test-api-lane" });
+      remainingMs = codec.remainingMs();
+      return [];
+    }) as unknown as Parameters<typeof transport.invoke.mockImplementation>[0]);
+    try {
+      await adapter.setup();
+      const read = (adapter.providers.get("counter@1") as CounterProvider).readUsageCounters;
+      if (!read) throw new Error("readUsageCounters was not adapted");
+      const outcome = Promise.resolve(
+        read({
+          orgId: "org-a",
+          tz: "UTC",
+          days: [
+            { day: "2026-12-10", from: "2026-12-10T00:00:00.000Z", to: "2026-12-11T00:00:00.000Z" },
+          ],
+          config: {},
+          signal: new AbortController().signal,
+        }),
+      ).then(
+        (observations) => ({ observations }),
+        (error: unknown) => ({ error }),
+      );
+      const early = await Promise.race([called.then(() => undefined), outcome]);
+      expect(early).toBeUndefined();
+      // the kernel's grant check outlasts the read's method limit before any lane is involved
+      await vi.advanceTimersByTimeAsync(methodMs + 1);
+      release();
+      expect(await outcome).toEqual({ observations: [] });
+      expect(remainingMs).toBe(methodMs);
+    } finally {
+      await adapter.dispose();
+    }
+  } finally {
+    vi.useRealTimers();
+    transport.invoke.mockImplementation(async () => ({ content: [] }));
   }
 });
 

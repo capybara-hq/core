@@ -87,13 +87,14 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
 - **Triggers:** nightly at 19:25 UTC on the default branch (`main`), pushes to `main`,
   `workflow_dispatch`, and PRs (not drafts) that touch
   `packages/kernel/src/extensions/isolated/**`, the kernel files the isolation test seam's network
-  resolution and push delivery go through (`net/safe-fetch.ts`, `net/pinned-client-pool.ts`,
-  `net/public-address.ts`, `lifecycle/tokens.ts`, `push/**`), `packages/testing/src/isolation-load/**`,
+  resolution, push delivery and sign-in go through (`net/safe-fetch.ts`,
+  `net/pinned-client-pool.ts`, `net/public-address.ts`, `lifecycle/tokens.ts`, `push/**`,
+  `identity/sso.ts`), `packages/testing/src/isolation-load/**`,
   `packages/testing/src/isolation/**`, `packages/testing/isolation/**`,
   `packages/testing/src/kernel-helpers.ts`, `packages/testing/src/replica-runner.ts`,
   `packages/testing/src/dual-replica.ts`, the fixtures `isolation-trigger-source`, `isolation-push`,
   `isolation-context`, `isolation-directory`, `isolation-web-search`, `isolation-file-preview`,
-  `isolation-counter` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
+  `isolation-counter`, `isolation-identity` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
   `packages/testing/test/isolation-replicas.container.test.ts`,
   `packages/testing/test/isolation-points.container.test.ts`, the permission catalog
   (`packages/plugin-sdk/src/permission-catalog.ts`, which marks points isolatable),

@@ -7,6 +7,7 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import type { ZodType } from "zod";
+import { IsolatedLaneColdStart } from "../cold-start.js";
 import type { ServingRole } from "../lanes.js";
 import { IsolatedRpcError, isMethod } from "../rpc-frame.js";
 
@@ -84,6 +85,14 @@ interface InvocationOptions {
   maxReferences: number;
   signal?: AbortSignal;
   now?: () => number;
+  /**
+   * The isolated adapter's calls (revision.ts): the method limit starts when the call's lane is
+   * ready ({@link CodecInvocation.laneReady}), not at construction. Until then (preflight, config
+   * and grant checks, admission, the lane start) the invocation may take at most this long from
+   * construction, capped by the parent deadline; running out of it ends the invocation with
+   * {@link IsolatedLaneColdStart}. Without it the method limit starts at construction.
+   */
+  laneStartBudgetMs?: number;
 }
 
 type Reference<Handle, Callback> = { expiresAt: number } & (
@@ -93,8 +102,12 @@ type Reference<Handle, Callback> = { expiresAt: number } & (
 
 /**
  * One live invocation selected by the trusted lane context on the serving replica.
- * The adapter constructs it before admission and queueing because the method limit starts at
- * construction. For reference lookup and release, use the requester's trusted lane scope.
+ * The adapter constructs it before admission and queueing. Without `laneStartBudgetMs` the method
+ * limit starts at construction; with it (every isolated adapter call), the time before the lane is
+ * ready has that budget and the method limit starts at the ready lane (#1519). Either way the
+ * extension's own work never gets more than the method limit, and the parent deadline and the
+ * caller's abort end the invocation at any point. For reference lookup and release, use the
+ * requester's trusted lane scope.
  */
 export class CodecInvocation<Handle, Callback> {
   readonly scope: CodecAdmissionScope;
@@ -102,7 +115,10 @@ export class CodecInvocation<Handle, Callback> {
   private current: number;
   private readonly parentDeadline: number;
   private readonly maxTimeoutMs: number;
+  /** Before the lane is ready: the method limit has not started (a cold wait or `preLane`). */
   private coldStarting = false;
+  /** Constructed with a lane start budget: the method limit waits for {@link laneReady}. */
+  private readonly preLane: boolean;
   private readonly now: () => number;
   private readonly parent: AbortSignal | undefined;
   private readonly maxReferences: number;
@@ -112,11 +128,19 @@ export class CodecInvocation<Handle, Callback> {
 
   constructor(
     scope: CodecAdmissionScope,
-    { parentDeadline, maxTimeoutMs, maxReferences, signal, now }: InvocationOptions,
+    {
+      parentDeadline,
+      maxTimeoutMs,
+      maxReferences,
+      signal,
+      now,
+      laneStartBudgetMs,
+    }: InvocationOptions,
   ) {
     if (
       !Number.isFinite(parentDeadline) ||
       !validTimeout(maxTimeoutMs) ||
+      (laneStartBudgetMs !== undefined && !validTimeout(laneStartBudgetMs)) ||
       !Number.isSafeInteger(maxReferences) ||
       maxReferences < 0
     ) {
@@ -128,7 +152,9 @@ export class CodecInvocation<Handle, Callback> {
     const started = this.now();
     this.parentDeadline = parentDeadline;
     this.maxTimeoutMs = maxTimeoutMs;
-    this.current = Math.min(parentDeadline, started + maxTimeoutMs);
+    this.preLane = laneStartBudgetMs !== undefined;
+    this.coldStarting = this.preLane;
+    this.current = Math.min(parentDeadline, started + (laneStartBudgetMs ?? maxTimeoutMs));
     this.maxReferences = maxReferences;
     this.parent = signal;
     if (signal?.aborted) {
@@ -140,9 +166,10 @@ export class CodecInvocation<Handle, Callback> {
   }
 
   /**
-   * The absolute deadline on the clock of `now`: the method limit from construction, capped by the
-   * parent deadline; during a cold lane start only the parent deadline; after it, the method limit
-   * from the moment the lane was ready ({@link laneReady}).
+   * The absolute deadline on the clock of `now`, always capped by the parent deadline: before the
+   * lane is ready, the lane start budget from construction (`laneStartBudgetMs`) or, during a cold
+   * wait of a codec without it, only the parent deadline; otherwise the method limit, from
+   * construction or from the moment the lane was ready ({@link laneReady}).
    */
   get deadline(): number {
     return this.current;
@@ -159,12 +186,18 @@ export class CodecInvocation<Handle, Callback> {
    */
   suspendForColdStart(): void {
     this.remainingMs();
-    if (this.boundScope !== undefined || this.coldStarting) throw new IsolatedRpcError("refused");
+    if (this.boundScope !== undefined) throw new IsolatedRpcError("refused");
+    // Already before its lane, within the lane start budget it was built with.
+    if (this.preLane && this.coldStarting) return;
+    if (this.coldStarting) throw new IsolatedRpcError("refused");
     this.coldStarting = true;
     this.arm(this.parentDeadline, this.now());
   }
 
-  /** The lane is ready: the method limit starts again from `readyAt`, capped by the parent. */
+  /**
+   * The lane is ready: the method limit starts (again) from `readyAt`, capped by the parent. Time
+   * spent before it is never banked: the extension's work gets at most the method limit from here.
+   */
   laneReady(readyAt = this.now()): void {
     if (!this.coldStarting) return;
     this.coldStarting = false;
@@ -266,6 +299,15 @@ export class CodecInvocation<Handle, Callback> {
 
   private readonly cancel = () => this.close();
 
+  /** The current deadline passed: before the lane, a lane start budget that ran out says so. */
+  private expire(): void {
+    this.end(
+      this.coldStarting && this.current < this.parentDeadline
+        ? new IsolatedLaneColdStart()
+        : "deadline",
+    );
+  }
+
   private end(reason: "deadline" | "cancelled" | "closed" | IsolatedRpcError): void {
     if (this.signal.aborted) return;
     clearTimeout(this.timer);
@@ -280,10 +322,10 @@ export class CodecInvocation<Handle, Callback> {
     clearTimeout(this.timer);
     this.current = deadline;
     if (deadline <= now) {
-      this.end("deadline");
+      this.expire();
       return;
     }
-    this.timer = setTimeout(() => this.end("deadline"), Math.ceil(deadline - now));
+    this.timer = setTimeout(() => this.expire(), Math.ceil(deadline - now));
     this.timer.unref();
   }
 
@@ -308,7 +350,7 @@ export class CodecInvocation<Handle, Callback> {
   }
 
   private checkActive(now: number): void {
-    if (now >= this.current) this.end("deadline");
+    if (now >= this.current) this.expire();
   }
 
   private matchesInvocation(requester: CodecScope): boolean {

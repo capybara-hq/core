@@ -9,7 +9,15 @@ import { Inject, Injectable } from "@nestjs/common";
 import { EventLog } from "../conversations/event-log.js";
 import type { ConversationEvent } from "../conversations/events.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
-import { IsolatedLaneColdStart, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import {
+  IsolatedLaneColdStart,
+  isIsolatedPoint,
+  isolatedCallBudget,
+} from "../extensions/isolated/cold-start.js";
+import {
+  type IsolatedFailureFields,
+  isolatedFailureFields,
+} from "../extensions/isolated/failure-fields.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { ExtensionPointDefaults, type PointProvider } from "../extensions/point-defaults.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -52,7 +60,10 @@ export interface PluginContextInput {
 }
 
 /** A provider's answer for this run: the text ("" for nothing), or why it was dropped. */
-type Answer = { ok: true; text: string } | { ok: false; reason: string };
+type Answer =
+  | { ok: true; text: string }
+  // `isolated`: an isolated provider's closed failure fields (code, lane cold start, elapsed time)
+  | { ok: false; reason: string; isolated?: IsolatedFailureFields };
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -122,6 +133,7 @@ export class PluginContextService {
             runId: input.runId,
             plugin: p.extension,
             reason: answer.reason,
+            ...(answer.isolated && { isolated: answer.isolated }),
           });
         }
         return [p.extension, answer] as const;
@@ -160,6 +172,7 @@ export class PluginContextService {
     const bounded = linkSignals([input.signal]);
     bounded.deadline(isolatedCallBudget(p.impl, CONTEXT_LIMITS.timeoutMs));
     const { signal } = bounded;
+    const startedAt = performance.now();
     let result: ContextResult;
     try {
       result = await untilAborted(
@@ -183,15 +196,25 @@ export class PluginContextService {
         signal,
       );
     } catch (err) {
+      const isolated = isIsolatedPoint(p.impl)
+        ? { isolated: isolatedFailureFields(err, startedAt) }
+        : undefined;
       if (signal.aborted) {
-        return { ok: false, reason: input.signal.aborted ? "run aborted" : "timed out" };
+        return {
+          ok: false,
+          reason: input.signal.aborted ? "run aborted" : "timed out",
+          ...isolated,
+        };
       }
       // The provider's lane did not start in time: not the provider's own timeout or failure.
-      if (err instanceof IsolatedLaneColdStart) return { ok: false, reason: err.reason };
+      if (err instanceof IsolatedLaneColdStart)
+        return { ok: false, reason: err.reason, ...isolated };
       // An isolated provider ran past its own limit once its lane was ready.
       if (err instanceof IsolatedRpcError && err.code === "deadline") {
-        return { ok: false, reason: "timed out" };
+        return { ok: false, reason: "timed out", ...isolated };
       }
+      // An isolated provider's failure is logged by its closed code only.
+      if (isolated) return { ok: false, reason: "failed", ...isolated };
       return { ok: false, reason: `threw: ${err instanceof Error ? err.message : String(err)}` };
     } finally {
       bounded.dispose();

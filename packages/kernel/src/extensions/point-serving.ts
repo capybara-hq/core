@@ -5,6 +5,8 @@ import type { KernelLogger } from "../log.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { isExtensionEnabled } from "./enabled.js";
 import type { ProviderConfigured } from "./isolated/codecs/provider-config.js";
+import { isIsolatedPoint } from "./isolated/cold-start.js";
+import { isolatedFailureFields } from "./isolated/failure-fields.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionStateModule } from "./state.module.js";
 
@@ -121,6 +123,7 @@ export class ExtensionPointServing {
     const configured = (impl as { configured?: ProviderConfigured }).configured;
     if (typeof configured === "function") {
       let ok: boolean;
+      const startedAt = performance.now();
       try {
         ok =
           (await (point === "directory" || point === "web-search" || point === "counter"
@@ -131,7 +134,9 @@ export class ExtensionPointServing {
           orgId,
           point,
           extension,
-          err,
+          // an isolated provider: the closed code (a lane cold start apart from a deadline) and
+          // the elapsed time
+          ...(isIsolatedPoint(impl) ? isolatedFailureFields(err, startedAt) : { err }),
         });
         failed.add(extension);
         return undefined;

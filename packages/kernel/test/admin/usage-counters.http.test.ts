@@ -10,7 +10,10 @@ import { UsageCountersService } from "../../src/admin/usage-counters.service.js"
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { COUNTER_READ_TIMEOUT_MS } from "../../src/extensions/isolated/codecs/counter.js";
-import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
+import {
+  IsolatedLaneColdStart,
+  markIsolatedPoint,
+} from "../../src/extensions/isolated/cold-start.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -253,6 +256,50 @@ it("drops only the failing source and logs it: the report and the other sources 
         );
         // never the provider's own message (it may carry what the provider read)
         expect(JSON.stringify(warn.mock.calls)).not.toContain("provider down");
+      } finally {
+        list.mockRestore();
+      }
+    }
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it("logs an isolated source's closed code, a lane cold start and the elapsed time", async () => {
+  const orgId = await createOrg(owner, "Isolated counter diagnostics");
+  const legacy = "fake-dep-provider";
+  await enableExtensions(pool, orgId, legacy);
+  const registry = k.app.get(ExtensionRegistry);
+  const other = registry.list("counter").find((entry) => entry.plugin === legacy);
+  if (!other) throw new Error("The counter fixture is missing");
+  const warn = vi.spyOn(
+    (k.app.get(UsageCountersService) as unknown as { log: { warn: (...a: unknown[]) => void } })
+      .log,
+    "warn",
+  );
+  const isolated = (readUsageCounters: () => Promise<unknown>) =>
+    vi
+      .spyOn(registry, "list")
+      .mockReturnValue([{ ...other, impl: markIsolatedPoint({ readUsageCounters }) }]);
+  try {
+    for (const [fail, fields] of [
+      [
+        () => Promise.reject(new IsolatedLaneColdStart()),
+        { code: "deadline", reason: "lane_cold_start" },
+      ],
+      [() => Promise.reject(new IsolatedRpcError("refused")), { code: "refused" }],
+      [() => Promise.reject(new Error("isolated source down")), { code: "other" }],
+    ] as const) {
+      warn.mockClear();
+      const list = isolated(fail);
+      try {
+        const res = await read(orgId);
+        expect(res.statusCode, res.body).toBe(200);
+        expect(warn).toHaveBeenCalledWith(
+          "usage counter source failed; it is left out",
+          expect.objectContaining({ extension: legacy, ...fields, elapsedMs: expect.any(Number) }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("isolated source down");
       } finally {
         list.mockRestore();
       }

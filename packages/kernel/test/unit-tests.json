@@ -1,4 +1,5 @@
 [
+  "admin/usage-counters-budget.test.ts",
   "agents/readiness-fix.test.ts",
   "agents/stored-definition.test.ts",
   "agents/template-limits.test.ts",

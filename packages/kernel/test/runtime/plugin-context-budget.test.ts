@@ -124,6 +124,44 @@ describe("context provider budgets at run start", () => {
     expect(skipped(late.warn)).toEqual(["timed out"]);
   });
 
+  it("logs an isolated provider's closed code and elapsed time, never its message", async () => {
+    const cold = service(async () => {
+      await new Promise((resolve) => setTimeout(resolve, LANE_COLD_START_BUDGET_MS));
+      throw new IsolatedLaneColdStart();
+    }, true);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const recorded = cold.svc.record(input());
+    await vi.advanceTimersByTimeAsync(LANE_COLD_START_BUDGET_MS);
+    await expect(recorded).resolves.toBe(true);
+    expect(cold.warn).toHaveBeenCalledWith(
+      "context provider skipped for this run",
+      expect.objectContaining({
+        reason: "lane_cold_start",
+        isolated: {
+          code: "deadline",
+          reason: "lane_cold_start",
+          elapsedMs: LANE_COLD_START_BUDGET_MS,
+        },
+      }),
+    );
+    const secret = "child-chosen secret text";
+    const failed = service(async () => {
+      throw new Error(secret);
+    }, true);
+    await expect(failed.svc.record(input())).resolves.toBe(true);
+    expect(failed.warn).toHaveBeenCalledWith(
+      "context provider skipped for this run",
+      expect.objectContaining({ reason: "failed", isolated: { code: "other", elapsedMs: 0 } }),
+    );
+    expect(JSON.stringify(failed.warn.mock.calls)).not.toContain(secret);
+    // An in-process provider's skip carries no isolated fields.
+    const local = service(async () => {
+      throw new IsolatedRpcError("deadline");
+    });
+    await expect(local.svc.record(input())).resolves.toBe(true);
+    expect(local.warn.mock.calls[0]?.[1]).not.toHaveProperty("isolated");
+  });
+
   it("stops waiting for an isolated provider at once when the run aborts", async () => {
     const seen: AbortSignal[] = [];
     const { svc, warn } = service(hanging(seen), true);

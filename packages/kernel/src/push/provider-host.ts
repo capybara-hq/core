@@ -1,6 +1,7 @@
 import { PUSH_PROVIDER_EXTENSION_POINT, type PushProvider } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
-import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isIsolatedPoint, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isolatedFailureFields } from "../extensions/isolated/failure-fields.js";
 import {
   PlatformCapabilityPolicy,
   PlatformCapabilityPolicyModule,
@@ -118,13 +119,18 @@ export class PushProviderHost {
     level: "warn" | "debug",
     timeoutMs: number,
   ): Promise<readonly string[]> {
+    const startedAt = performance.now();
     try {
       return await untilAborted(
         Promise.resolve().then(() => provider.apps()),
         AbortSignal.timeout(timeoutMs),
       );
-    } catch {
-      this.log[level]("push provider apps() failed", { plugin });
+    } catch (err) {
+      // an isolated provider: its closed code, a lane cold start and the elapsed time, no message
+      this.log[level]("push provider apps() failed", {
+        plugin,
+        ...(isIsolatedPoint(provider) && isolatedFailureFields(err, startedAt)),
+      });
       return [];
     }
   }

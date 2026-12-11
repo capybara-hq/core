@@ -32,6 +32,7 @@ import {
 } from "../src/isolation/index.js";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { createLocalAccount, createOrg, enableOrgExtension, login } from "../src/kernel-helpers.js";
+import { seedLoginSources } from "../src/login-sources.js";
 
 // Runtime evidence for the extension points plan task 2.5b marks isolatable (catalog 10): for each
 // point, a packed fixture provider runs on the real isolated tier (isolation profile only, like
@@ -120,6 +121,20 @@ function provided<T>(kernel: IsolatedTestKernel, plugin: string, point: `${strin
   return impl as T;
 }
 
+/**
+ * What kernel callers get for `plugin`'s `point`: the registry's entry (for a tracked point the
+ * in-flight tracker's Proxy, else the isolated adapter itself) keeps the lane start budget of an
+ * isolated point (#1519).
+ */
+function expectLaneStartBudget(kernel: IsolatedTestKernel, point: string, plugin: string): void {
+  const listed = kernel.app
+    .get(ExtensionRegistry)
+    .list(point)
+    .find((entry) => entry.plugin === plugin)?.impl;
+  expect(listed).toBeDefined();
+  expect(isolatedCallBudget(listed, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
+}
+
 /** The process id an answer names (`from process <pid>`). */
 function answeringProcess(text: string): number {
   const match = /from process (\d+)/.exec(text);
@@ -133,15 +148,7 @@ describe.skipIf(skip !== null)(
     it("context@1: the sandboxed provider adds its context", async () => {
       await withIsolatedPoint("isolation-context", async (kernel, orgId) => {
         const context = provided<ContextProvider>(kernel, "isolation-context", "context@1");
-        // what kernel callers get: the registry's entry (the in-flight tracker's Proxy) keeps the
-        // lane start budget of the isolated point
-        const listed = kernel.app
-          .get(ExtensionRegistry)
-          .list("context")
-          .find((entry) => entry.plugin === "isolation-context")?.impl;
-        expect(listed).toBeDefined();
-        expect(listed).not.toBe(context);
-        expect(isolatedCallBudget(listed, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
+        expectLaneStartBudget(kernel, "context", "isolation-context");
         const runId = randomUUID();
         const result = await context.provide({
           orgId,
@@ -166,6 +173,7 @@ describe.skipIf(skip !== null)(
     it("directory@1: the sandboxed provider lists the org's members", async () => {
       await withIsolatedPoint("isolation-directory", async (kernel, orgId) => {
         const directory = provided<Directory>(kernel, "isolation-directory", "directory@1");
+        expectLaneStartBudget(kernel, "directory", "isolation-directory");
         const page = await directory.listMembers({
           orgId,
           config: {},
@@ -188,6 +196,7 @@ describe.skipIf(skip !== null)(
     it("web-search@1: the sandboxed provider searches, its results filtered", async () => {
       await withIsolatedPoint("isolation-web-search", async (kernel, orgId) => {
         const search = provided<WebSearchProvider>(kernel, "isolation-web-search", "web-search@1");
+        expectLaneStartBudget(kernel, "web-search", "isolation-web-search");
         const { results } = await search.search({
           query: "capybara points",
           blockedDomains: ["blocked.example"],
@@ -209,6 +218,7 @@ describe.skipIf(skip !== null)(
     it("counter@1: the sandboxed counter reads its observations", async () => {
       await withIsolatedPoint("isolation-counter", async (kernel, orgId) => {
         const counter = provided<CounterProvider>(kernel, "isolation-counter", "counter@1");
+        expectLaneStartBudget(kernel, "counter", "isolation-counter");
         const read = counter.readUsageCounters;
         if (!read) throw new Error("the counter offers no readUsageCounters");
         const day = {
@@ -269,6 +279,7 @@ describe.skipIf(skip !== null)(
           "isolation-file-preview",
           "file-preview@1",
         );
+        expectLaneStartBudget(kernel, "file-preview", "isolation-file-preview");
         const [text] = previewers;
         expect(text).toMatchObject({ id: "text", maxBytes: 1024 });
         if (!text?.render) throw new Error("the text previewer renders no view");
@@ -354,6 +365,62 @@ describe.skipIf(skip !== null)(
         },
         { httpRoutesFixture: true },
       );
+    });
+
+    it("identity-source@1: the first sign-in start answers from a cold deployment lane", async () => {
+      const plugin = "isolation-identity";
+      const work = await mkdtemp(join(tmpdir(), `isolation-points-${plugin}-`));
+      dirs.push(work);
+      const archive = await packPluginArchive(fakeExtensionDir(plugin), work);
+      // the kernel's warnings (the refusal's closed code and elapsed time), shown on a failure
+      const lines: string[] = [];
+      const kernel = await startIsolatedTestKernel({
+        stack: await sharedStack(),
+        extensions: [archive.file],
+        log: { level: "warn", write: (line) => lines.push(line.slice(0, 600)) },
+        config: {
+          roles: ["api", "worker"],
+          http: { port: 0, publicUrl: "https://cap.example" },
+          extensionConfig: {
+            [plugin]: { clientId: "points-client", clientSecret: "points-secret" },
+          },
+        },
+      });
+      try {
+        await expectIsolated(kernel, plugin);
+        expect(executionTierOf(kernel, plugin)).toBe("isolated");
+        expectLaneStartBudget(kernel, "identity-source", plugin);
+        const raw = createDb(kernel.db.adminUrl, 1);
+        try {
+          await seedLoginSources(kernelDb(raw), [{ plugin }]);
+        } finally {
+          await raw.destroy();
+        }
+        // No call has reached the deployment lane yet: this start waits for its lane (and before
+        // that for its grant check and admission), which takes longer than the 2 s authorize
+        // limit on a loaded runner. Only the plugin's own work counts against that limit.
+        const started = performance.now();
+        const res = await kernel.http.inject({
+          method: "GET",
+          url: `/api/v1/auth/sso/${plugin}/start?returnTo=%2Fchat`,
+        });
+        const elapsedMs = Math.round(performance.now() - started);
+        const location = String(res.headers.location ?? "");
+        const context = `start answered ${res.statusCode} ${location} after ${elapsedMs} ms; kernel log:\n${lines.join("\n")}`;
+        expect(res.statusCode, context).toBe(302);
+        const authorize = new URL(location);
+        expect(authorize.origin + authorize.pathname, context).toBe(
+          "https://identity.isolation.test/authorize",
+        );
+        expect(authorize.searchParams.get("client_id")).toBe("points-client");
+        expect(authorize.searchParams.get("redirect_uri")).toBe(
+          `https://cap.example/api/v1/auth/sso/${plugin}/callback`,
+        );
+        expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+        expect(location).not.toContain("points-secret");
+      } finally {
+        await kernel.close();
+      }
     });
   },
 );

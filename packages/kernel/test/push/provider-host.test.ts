@@ -1,6 +1,7 @@
 import { PUSH_PROVIDER_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  IsolatedLaneColdStart,
   LANE_COLD_START_BUDGET_MS,
   markIsolatedPoint,
 } from "../../src/extensions/isolated/cold-start.js";
@@ -89,6 +90,28 @@ describe("PushProviderHost", () => {
     expect(await host.coverage()).toEqual([]);
     expect(log.warn).toHaveBeenCalledTimes(1);
     expect(log.debug).toHaveBeenCalledWith(expect.any(String), { plugin: "push-a" });
+  });
+
+  it("logs an isolated provider's closed code, a lane cold start and the elapsed time", async () => {
+    const cold = entry("push-iso", () => Promise.reject(new IsolatedLaneColdStart()));
+    markIsolatedPoint(cold.impl as object);
+    const failed = entry("push-err", () => Promise.reject(new Error("secret-config-value")));
+    markIsolatedPoint(failed.impl as object);
+    const { host, log } = setup([cold, failed]);
+    expect(await host.covers("push-iso", "com.a")).toBe(false);
+    expect(log.warn).toHaveBeenLastCalledWith("push provider apps() failed", {
+      plugin: "push-iso",
+      code: "deadline",
+      reason: "lane_cold_start",
+      elapsedMs: expect.any(Number),
+    });
+    expect(await host.covers("push-err", "com.a")).toBe(false);
+    expect(log.warn).toHaveBeenLastCalledWith("push provider apps() failed", {
+      plugin: "push-err",
+      code: "other",
+      elapsedMs: expect.any(Number),
+    });
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("secret-config-value");
   });
 
   it("budgets a registration's apps() with room for a cold lane, the public meta without", async () => {

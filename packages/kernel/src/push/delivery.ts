@@ -8,7 +8,8 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
-import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isIsolatedPoint, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isolatedFailureFields } from "../extensions/isolated/failure-fields.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { addPushAuthNotice } from "../inbox/platform-notices.js";
@@ -208,6 +209,7 @@ export class PushDelivery {
   ): Promise<PushResult> {
     // an isolated provider's call may first wait for its lane to start
     const limit = isolatedCallBudget(provider, this.timeoutMs());
+    const startedAt = performance.now();
     const ac = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     let results: unknown;
@@ -237,6 +239,14 @@ export class PushDelivery {
         }),
       ]);
     } catch (err) {
+      if (isIsolatedPoint(provider)) {
+        // the closed code, a lane cold start and the elapsed time; never the provider's message
+        this.log.warn("isolated push provider send failed", {
+          plugin,
+          registrationId: target.id,
+          ...isolatedFailureFields(err, startedAt, { callerTimedOut: ac.signal.aborted }),
+        });
+      }
       if (err instanceof PushRetryableError) throw err;
       if (err instanceof PushProxyUnsupportedError) throw err;
       if (ac.signal.aborted) throw ac.signal.reason;

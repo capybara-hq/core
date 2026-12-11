@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IdentitySource } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import {
   LANE_COLD_START_BUDGET_MS,
   markIsolatedPoint,
 } from "../../src/extensions/isolated/cold-start.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import type { ExternalIdentities } from "../../src/identity/external.js";
 import type { SessionStepUp } from "../../src/identity/session-step-up.js";
 import { SSO_AUTHORIZE_TIMEOUT_MS, SsoFlow } from "../../src/identity/sso.js";
@@ -79,8 +81,91 @@ describe("SsoFlow authorize budget", () => {
     );
     expect(warn).toHaveBeenCalledExactlyOnceWith("Isolated identity request refused", {
       stage: "authorize",
+      code: "deadline",
       reason: "lane_cold_start",
+      elapsedMs: expect.any(Number),
     });
     expect(set).not.toHaveBeenCalled();
+  });
+});
+
+describe("SsoFlow isolated refusal diagnostics", () => {
+  const SECRET = "child-chosen secret text";
+
+  it("logs the closed code and the elapsed time of an authorize refusal, never a message", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      const { sso, warn } = flow(
+        isolated({
+          label,
+          authorizeUrl: async () => {
+            await new Promise((resolve) => setTimeout(resolve, SSO_AUTHORIZE_TIMEOUT_MS));
+            throw new IsolatedRpcError("deadline");
+          },
+          callback: vi.fn(),
+        } as unknown as IdentitySource),
+      );
+      const started = sso.start("idp", "/", "binding");
+      await vi.advanceTimersByTimeAsync(SSO_AUTHORIZE_TIMEOUT_MS);
+      expect(await started).toContain("error=sso.unavailable");
+      expect(warn).toHaveBeenCalledExactlyOnceWith("Isolated identity request refused", {
+        stage: "authorize",
+        code: "deadline",
+        elapsedMs: SSO_AUTHORIZE_TIMEOUT_MS,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    // Any other error is `other`: its text is not logged.
+    const { sso, warn } = flow(
+      isolated({
+        label,
+        authorizeUrl: async () => {
+          throw new Error(SECRET);
+        },
+        callback: vi.fn(),
+      } as unknown as IdentitySource),
+    );
+    expect(await sso.start("idp", "/", "binding")).toContain("error=sso.unavailable");
+    expect(warn).toHaveBeenCalledExactlyOnceWith("Isolated identity request refused", {
+      stage: "authorize",
+      code: "other",
+      elapsedMs: expect.any(Number),
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET);
+  });
+
+  it("logs the closed code of a callback refusal at the callback stage", async () => {
+    const state = "s".repeat(43);
+    const binding = "binding";
+    const { sso, warn } = flow(
+      isolated({
+        label,
+        authorizeUrl: vi.fn(),
+        callback: async () => {
+          throw new IsolatedRpcError("refused");
+        },
+      } as unknown as IdentitySource),
+    );
+    const record = {
+      plugin: "idp",
+      nonce: "n",
+      redirectUri: "https://cap.example/api/v1/auth/sso/idp/callback",
+      returnTo: "/",
+      binding: createHash("sha256").update(binding).digest("base64url"),
+      codeVerifier: "v",
+      isolatedBinding: JSON.stringify(["revision", "config"]),
+      intent: "signin",
+    };
+    (sso as unknown as { redis: Partial<Redis> }).redis = {
+      getdel: async () => JSON.stringify(record),
+    };
+    const result = await sso.callback("idp", { state, code: "c" }, binding);
+    expect(result).toEqual({ ok: false, error: "sso.provider_error" });
+    expect(warn).toHaveBeenCalledExactlyOnceWith("Isolated identity request refused", {
+      stage: "callback",
+      code: "refused",
+      elapsedMs: expect.any(Number),
+    });
   });
 });

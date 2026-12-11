@@ -1048,7 +1048,8 @@ export class IsolatedLanes {
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const now = performance.now();
     const { codec } = scope;
-    // A codec owns the deadline of its call: re-based after a cold lane start (see below).
+    // A codec owns the deadline of its call: before the lane its lane start budget (or, for a codec
+    // built without one, its method limit), then the method limit from the ready lane (see below).
     const requestedDeadline = codec ? codec.deadline : scope.deadline;
     const callCap = now + ISOLATED_CALL_TIMEOUT_MS;
     let deadlineAt = Math.min(requestedDeadline ?? Infinity, callCap);
@@ -1114,18 +1115,24 @@ export class IsolatedLanes {
           observer?.coldWait(labels);
           cold = true;
           // The lane start does not count against the method limit: the wait has its own budget,
-          // still capped by the parent deadline, and the limit starts again once the lane is ready.
+          // still capped by the parent deadline, and the limit starts once the lane is ready.
           codec.suspendForColdStart();
           deadlineAt = Math.min(codec.deadline, callCap);
           lane = await this.waitForColdLane(serving, labels, deadlineAt, callSignal, codec);
-          codec.laneReady();
-          deadlineAt = Math.min(codec.deadline, callCap);
-          if (codec.deadline > deadlineAt) call.deadline(remainingCallMs(deadlineAt));
         } else {
           observer?.coldWait(labels);
           cold = true;
           lane = await this.waitForServingLane(serving, labels, deadline, callSignal);
         }
+      }
+      if (codec) {
+        // The method limit starts at the ready lane, warm or cold (#1519): the kernel's own work
+        // and waits before it (preflight, grant check, admission, the lane start) had the lane
+        // start budget. Everything the child answers from here on (the ingress update, the config
+        // prepare, the invocation) is inside the method limit, so no pre-lane time is banked.
+        codec.laneReady();
+        deadlineAt = Math.min(codec.deadline, callCap);
+        if (codec.deadline > deadlineAt) call.deadline(remainingCallMs(deadlineAt));
       }
       const ingressUpdate = lane.prepareIngress(this.limits);
       if (ingressUpdate) await waitForLane(ingressUpdate, callSignal);
@@ -1293,6 +1300,8 @@ export class IsolatedLanes {
         signal,
       );
     } catch (error) {
+      // The codec's own lane start budget ran out first (a codec built with one).
+      if (codec.signal.reason instanceof IsolatedLaneColdStart) throw codec.signal.reason;
       // The budget ran out, or the lane's own initialize timed out, before the parent deadline.
       if (
         error instanceof IsolatedRpcError &&
