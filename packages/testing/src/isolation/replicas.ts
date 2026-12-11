@@ -69,7 +69,7 @@ export interface IsolatedDualReplica {
   /**
    * The login of the super admin `revokeGrant` signs in as. The harness creates it on the first
    * `revokeGrant`, with a random password it keeps to itself (never returned, exported or logged):
-   * the replicas listen on every interface while they run.
+   * a fixed one would be a super admin login on any replica a config widens past loopback.
    */
   admin: { login: string };
   /** Stops both replicas, drops the database and stops what the harness started; idempotent. */

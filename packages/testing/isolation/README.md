@@ -137,8 +137,8 @@ delivery even when the seam maps the origin to the fake (an attempt that fails a
 error, never reaching the fake).
 
 `revokeGrant` of `startIsolatedDualReplica` signs in as a super admin the harness creates on its
-first call, with a random password the harness never returns, exports or logs: the replicas
-listen on every interface while they run.
+first call, with a random password the harness never returns, exports or logs (the replicas bind
+127.0.0.1 unless a config widens `http.host`).
 
 `isolation-trigger-source`'s UI action (`POST /api/v1/orgs/:orgId/ui/actions/isolation-trigger-source/notify`,
 `{ actionId: "ping", payload: { nonce, title } }`) posts an inbox item to the caller, a real event
