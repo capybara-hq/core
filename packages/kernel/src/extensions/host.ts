@@ -4049,7 +4049,8 @@ export class ExtensionHost {
   private get loadDeps(): LoadDeps {
     return {
       kernel: this.deps,
-      routeCeilings: () => this.config.get().extensionHost.routes,
+      // absent only in a hand-built test config (the schema always fills it)
+      routeCeilings: () => this.config.get().extensionHost?.routes,
       objectStore: () =>
         this.registry
           .list("object-store")
