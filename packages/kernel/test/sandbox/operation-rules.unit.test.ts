@@ -49,10 +49,10 @@ const support: SandboxPermissionSupport = {
 };
 
 describe("owner operation rules", () => {
-  it("free mode writes the home", () => {
-    expect(ownerWriteRoots(free())).toEqual([HOME, WORKSPACE]);
+  it("free mode writes ~/Capybara and the workspace, not the whole home", () => {
+    expect(ownerWriteRoots(free())).toEqual([`${HOME}/Capybara`, WORKSPACE]);
     expect(ownerOperationRules({ ...free(), remembered: [], runGrants: [] })).toEqual({
-      writeRoots: [HOME, WORKSPACE],
+      writeRoots: [`${HOME}/Capybara`, WORKSPACE],
       privateHosts: [],
       publicNetwork: "open",
     });
@@ -146,7 +146,7 @@ describe("owner operation rules", () => {
       privateHosts: ownerPrivateHosts(["db.corp:5432"], []),
     });
     expect(scope.rules).toEqual({
-      writeRoots: [HOME, WORKSPACE],
+      writeRoots: [`${HOME}/Capybara`, WORKSPACE],
       privateHosts: ["db.corp:5432"],
       publicNetwork: "open",
     });
@@ -173,7 +173,10 @@ describe("owner operation rules", () => {
       privateHosts: [],
       escalated: true,
     });
-    expect(escalated.rules).toMatchObject({ outsideSandbox: true, writeRoots: [HOME, WORKSPACE] });
+    expect(escalated.rules).toMatchObject({
+      outsideSandbox: true,
+      writeRoots: [`${HOME}/Capybara`, WORKSPACE],
+    });
   });
 
   it("never names a root the machine refuses: a project at /etc", () => {
@@ -187,7 +190,11 @@ describe("owner operation rules", () => {
       { path: "/opt/homebrew", expiresAt: new Date(NOW.getTime() + 60_000) },
       { path: `${HOME}/code/lib`, expiresAt: new Date(NOW.getTime() + 60_000) },
     ];
-    expect(ownerWriteRoots(free({ directories }))).toEqual([HOME, WORKSPACE, `${HOME}/code/lib`]);
+    expect(ownerWriteRoots(free({ directories }))).toEqual([
+      `${HOME}/Capybara`,
+      WORKSPACE,
+      `${HOME}/code/lib`,
+    ]);
   });
 
   it("never names a root the machine refuses: a free-mode home of /", () => {

@@ -537,6 +537,11 @@ export const CommandAskSchema = z
     escalation: PermissionEscalationSchema.optional(),
     /** The directory the command runs in (an escalation shows it). */
     workingRoot: z.string().max(4096).optional(),
+    /**
+     * A directory crossing on a device with an owner: the approval lasts for the conversation, so
+     * the card reads "Allow writing in {path} for this conversation?".
+     */
+    lifetime: z.literal("conversation").optional(),
     /** A shell command, a file write or a file read. */
     kind: z.enum(["command", "write", "read"]),
     /** The profile the call was reviewed under (a permission ask), for the card's wording. */
