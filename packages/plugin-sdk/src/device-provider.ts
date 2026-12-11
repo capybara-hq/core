@@ -196,8 +196,8 @@ export interface ExecResult {
    * The paths of the command's writes a device with an owner did not copy to the machine (Linux:
    * each sandboxed command writes an overlay, and the device merges only what the macOS rules let a
    * command write: no new `.git`, no `HEAD` outside git's own places, no gitdir `config` or hooks,
-   * no protected name such as `.envrc` or `.vscode`, no link into a `.git`). At most 20; absent
-   * when none.
+   * no protected name such as `.envrc` or `.vscode`, no link into a `.git`). At most
+   * {@link EXEC_DROPPED_MAX}; absent when none.
    */
   dropped?: string[];
   /** How many paths were dropped in all (`dropped` lists at most 20). */
@@ -216,6 +216,9 @@ export interface ExecResult {
    */
   mergeError?: string;
 }
+
+/** The most paths an {@link ExecResult}'s `dropped` lists. */
+export const EXEC_DROPPED_MAX = 20;
 
 /**
  * The instance is definitely gone on the provider's side (container removed, E2B sandbox expired).

@@ -1180,10 +1180,7 @@ export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 export const DEVICE_ACCESS_MAX_SERVICES = 4;
 
 // @public
-export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
-
-// @public
-export const DEVICE_DEFAULT_STATE_PATH = "~/.config/capybara-device";
+export const DEVICE_DEFAULT_STATE_PATH = "~/.capybara/device";
 
 // @public
 export const DEVICE_DENIED_SECRET_PATHS: readonly string[];
@@ -1276,6 +1273,9 @@ export const DEVICE_SERVICE_WORKSPACE_ENV = "CAPYBARA_SERVICE_WORKSPACE";
 
 // @public
 export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
+
+// @public
+export const DEVICE_WORKSPACES_PATH = "~/.capybara/workspace";
 
 // @public
 export interface DeviceAccessCtx {
@@ -2047,6 +2047,9 @@ export interface EventFilterClause {
     op: "eq" | "in" | "contains";
     value: TriggerFactValue;
 }
+
+// @public
+export const EXEC_DROPPED_MAX = 20;
 
 // @public
 export const EXEC_NETWORK_REPORT_MAX = 20;
@@ -3378,7 +3381,9 @@ export interface MachineConsent {
 export type MachineWriteRootRefusal = "root" | "system" | "home-ancestor" | "denied" | "protected";
 
 // @public
-export function machineWriteRootRefusal(path: string, home: string): null | MachineWriteRootRefusal;
+export function machineWriteRootRefusal(path: string, home: string, opts?: {
+    ownFreeRoot?: string;
+}): null | MachineWriteRootRefusal;
 
 // @public
 export const MARKETPLACE_ICON_RE: RegExp;

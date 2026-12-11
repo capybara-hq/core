@@ -134,6 +134,9 @@ const SYSTEM_TEMP_EXCEPTIONS = [
  */
 const PROTECTED_HOME_PATHS = ["~/.config/fish", "~/.ssh", "~/.gnupg"];
 
+/** The device program's home directory: its state and the connections' free-mode workspaces. */
+const DEVICE_HOME_ROOT = "~/.capybara";
+
 const PORT = /^[1-9][0-9]{0,4}$/;
 const HOST_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 /** A label some resolvers read as a hexadecimal part of an IPv4 address (`0xa9.0xfe.0xa9.0xfe`). */
@@ -410,7 +413,9 @@ const within = (names: readonly string[], anchor: readonly string[]) =>
  *   temporary directories under `/var`), and the system runtime and socket directories
  *   (`sandboxRuntimeDirectoryOf`, which also refuses `/tmp` itself);
  * - `denied`: a {@link DEVICE_DENIED_SECRET_PATHS} entry or the device program's default state
- *   directory under `home`, or beneath one;
+ *   directory under `home`, or beneath one; and anything at or under `~/.capybara` except the
+ *   subtree of `opts.ownFreeRoot` (the caller's own `~/.capybara/workspace/<deviceId>`: other
+ *   connections' workspaces stay refused);
  * - `protected`: a path the sandbox never writes (`isSandboxWriteDenied`: shell startup files,
  *   `.git/hooks` and `.git/config` under any path, the persistence locations, …;
  *   `isSandboxHomeWriteDenied`), `~/.config/fish`, `~/.ssh` and `~/.gnupg`, or beneath one.
@@ -422,6 +427,7 @@ const within = (names: readonly string[], anchor: readonly string[]) =>
 export function machineWriteRootRefusal(
   path: string,
   home: string,
+  opts: { ownFreeRoot?: string } = {},
 ): null | MachineWriteRootRefusal {
   for (const [value, what] of [
     [path, "path"],
@@ -449,6 +455,12 @@ export function machineWriteRootRefusal(
   if (sandboxRuntimeDirectoryOf(path) !== null) return "system";
   const underHome = (entry: string) => within(names, [...homeNames, ...folded(entry.slice(2))]);
   if ([...DEVICE_DENIED_SECRET_PATHS, DEVICE_DEFAULT_STATE_PATH].some(underHome)) return "denied";
+  // `~/.capybara` holds the program's state and every connection's free-mode workspace: only the
+  // caller's own workspace is writable there
+  if (underHome(DEVICE_HOME_ROOT)) {
+    const own = opts.ownFreeRoot;
+    if (own === undefined || !within(names, folded(own))) return "denied";
+  }
   if (isSandboxWriteDenied(path) || isSandboxHomeWriteDenied(path, home)) return "protected";
   if (PROTECTED_HOME_PATHS.some(underHome)) return "protected";
   return null;

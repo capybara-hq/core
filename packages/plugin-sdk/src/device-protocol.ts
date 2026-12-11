@@ -17,6 +17,7 @@ import {
   type SandboxPermissionSupport,
 } from "./device-operation.js";
 import {
+  EXEC_DROPPED_MAX,
   type ExecResult,
   isDeviceProjectName,
   MAX_DEVICE_LIST_ENTRIES,
@@ -489,6 +490,27 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
           // dropped
         }
       }
+      // the paths a device kept from the machine, and the ones the merge left as they were
+      for (const [list, count] of [
+        ["dropped", "droppedCount"],
+        ["conflicts", "conflictCount"],
+      ] as const) {
+        if (r[list] !== undefined) {
+          const paths = boundedArray(r[list], list, EXEC_DROPPED_MAX, "paths").map((p, i) =>
+            absolutePath(p, `field "${list}[${i}]"`),
+          );
+          if (paths.length > 0) out[list] = paths;
+        }
+        if (r[count] !== undefined) {
+          const n = r[count];
+          if (typeof n !== "number" || !Number.isSafeInteger(n) || n < (out[list]?.length ?? 0))
+            throw new DeviceProtocolError(
+              `field "${count}" must be an integer no smaller than the ${list} listed`,
+            );
+          if (n > 0) out[count] = n;
+        }
+      }
+      if (r.mergeError !== undefined) out.mergeError = string(r.mergeError, 4096);
       return out;
     }
     case "readFile": {
@@ -534,9 +556,10 @@ export type DeviceOperation =
   | "backgroundReadOutput"
   | "backgroundStop"
   | "revokeOperation"
-  | "bindInstance";
+  | "bindInstance"
+  | "settings";
 /** Why a device refused a project path: the `refusal` of a `project_refused` outcome. */
-export type DeviceProjectRefusal = "other-connection" | "outside-reach" | "denied";
+export type DeviceProjectRefusal = "other-connection" | "denied";
 /**
  * An event body (the envelope's `event`): the machine's owner changed the consent while connected.
  */
@@ -544,6 +567,28 @@ export interface DeviceConsentChanged {
   type: "consent";
   consent: MachineConsent;
 }
+/** When the machine keeps itself awake: never, while operations run, or while connected. */
+export type DeviceKeepAwake = "off" | "while-busy" | "connected";
+/** The {@link DeviceKeepAwake} values. */
+export const DEVICE_KEEP_AWAKE_MODES: readonly DeviceKeepAwake[] = Object.freeze([
+  "off",
+  "while-busy",
+  "connected",
+]);
+/**
+ * The `settings` request's arguments: the device's settings without security meaning, set on the
+ * device page and sent by the kernel after the hello and on every change (best effort). The
+ * machine applies them and answers `null`.
+ */
+export interface DeviceSettings {
+  keepAwake: DeviceKeepAwake;
+}
+/**
+ * The WebSocket close code the kernel ends a machine connection with when the provider serving it
+ * was turned off (for the organization or the deployment). The machine treats it as a terminal
+ * end: it stops every host service and does not reconnect.
+ */
+export const DEVICE_CLOSE_PROVIDER_OFF = 4005;
 /**
  * The hello body (the envelope's `hello` carries the program facts: protocol, program version,
  * os, arch, boot and run identities, frame capacity). `consent` is the machine owner's consent for
@@ -832,6 +877,12 @@ function requestBody(value: unknown): DeviceRequestBody {
     validateArgs(op as DeviceOp, a);
     return freeze({ op: op as DeviceOperation, args: a });
   }
+  if (op === "settings") {
+    keys(a, ["keepAwake"]);
+    if (!(DEVICE_KEEP_AWAKE_MODES as readonly unknown[]).includes(a.keepAwake))
+      throw new DeviceProtocolError("keepAwake must be off, while-busy or connected");
+    return freeze({ op: "settings", args: a });
+  }
   if (op === "bindInstance") {
     keys(a, ["instanceId", "instanceGeneration", "bindingId", "expectedPreviousGeneration"]);
     bindRequest(a);
@@ -952,7 +1003,7 @@ const RESPONSE_KINDS: readonly string[] = [
   "invalid",
   "project_refused",
 ];
-const PROJECT_REFUSALS: readonly string[] = ["other-connection", "outside-reach", "denied"];
+const PROJECT_REFUSALS: readonly string[] = ["other-connection", "denied"];
 function helloBody(value: unknown): DeviceHello {
   const o = object(value);
   keys(o, [
@@ -1175,8 +1226,8 @@ export function parseOperationResult(
       throw new DeviceProtocolError("Invalid stopped execution status");
     return freeze(o);
   }
-  if (op === "revokeOperation") {
-    if (result !== null) throw new DeviceProtocolError("Revoke result must be null");
+  if (op === "revokeOperation" || op === "settings") {
+    if (result !== null) throw new DeviceProtocolError(`${op} result must be null`);
     return null;
   }
   const raw = op.startsWith("prepare") ? op.slice(7) : op.startsWith("browse") ? op.slice(6) : op;
