@@ -9,6 +9,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  gitWriteRules,
   mandatoryDenyPatterns,
   networkReport,
   PRIVATE_HOST_GUARD_SOURCE,
@@ -95,6 +96,82 @@ describe("the private-host predicate", () => {
   });
 });
 
+describe("the private-host predicate's records", () => {
+  it("records only what could be a private host entry, so made-up names fill no slot", () => {
+    const { allow, recorded } = predicate([]);
+    for (const junk of [
+      "bad_name.local",
+      `${"a".repeat(64)}.local`,
+      "x".repeat(254),
+      "0x7f.local",
+      "metadata.google.internal",
+      "-lead.local",
+      "1.2.3",
+    ])
+      expect(allow(junk, "10.0.0.7", 80), junk).toBe(false);
+    expect(allow("nas", "10.0.0.7", 0)).toBe(false);
+    expect(recorded).toEqual({ asks: [], privateAccess: [] });
+    expect(allow("nas.local", "10.0.0.7", 80)).toBe(false);
+    expect(allow("fd12::7", "fd12::7", 80)).toBe(false);
+    expect(recorded.asks).toEqual(["nas.local:80", "[fd12::7]:80"]);
+  });
+});
+
+describe("the git write rules", () => {
+  const rules = gitWriteRules(["/Users/a/my.proj"]);
+  const matches = (regex: string, path: string) => new RegExp(regex).test(path);
+  const decide = (path: string, op: "file" | "dir-unlink" = "file") => {
+    let verdict = "allow";
+    for (const r of rules) {
+      if (op === "file" && r.directoryOnly) continue;
+      if (op === "dir-unlink" && !r.directoryOnly && r.action === "allow") continue;
+      if (matches(r.regex, path)) verdict = r.action;
+    }
+    return verdict;
+  };
+
+  it("denies the .git node and HEAD files, then allows git's own HEAD files inside the roots", () => {
+    for (const p of [
+      "/Users/a/my.proj/.git",
+      "/Users/a/my.proj/sub/.GIT",
+      "/Users/a/my.proj/bare/HEAD",
+      "/Users/a/my.proj/bare/head",
+      "/Users/a/my.proj/.git/foo/HEAD",
+      "/Users/b/other/.git/HEAD",
+      "/Users/a/myXproj/.git/HEAD",
+    ])
+      expect(decide(p), p).toBe("deny");
+    for (const p of [
+      "/Users/a/my.proj/.git/HEAD",
+      "/Users/a/my.proj/.git/logs/HEAD",
+      "/Users/a/my.proj/.git/refs/remotes/origin/HEAD",
+      "/Users/a/my.proj/.git/logs/refs/remotes/origin/HEAD",
+      "/Users/a/my.proj/.git/sequencer/head",
+      "/Users/a/my.proj/.git/modules/lib/a/HEAD",
+      "/Users/a/my.proj/.git/worktrees/w/HEAD",
+      "/Users/a/my.proj/nested/.git/HEAD",
+      "/Users/a/my.proj/.git/ORIG_HEAD",
+      "/Users/a/my.proj/.git/hooks-not/x",
+      "/Users/a/my.proj/HEADS",
+    ])
+      expect(decide(p), p).toBe("allow");
+  });
+
+  it("keeps every directory holding git's HEAD files inside .git", () => {
+    for (const d of [
+      "logs",
+      "refs",
+      "refs/remotes/origin",
+      "sequencer",
+      "modules/m",
+      "worktrees/w",
+    ])
+      expect(decide(`/Users/a/my.proj/.git/${d}`, "dir-unlink"), d).toBe("deny");
+    for (const d of ["rebase-merge", "objects/ab", "refs/heads/topic"])
+      expect(decide(`/Users/a/my.proj/.git/${d}`, "dir-unlink"), d).toBe("allow");
+  });
+});
+
 describe("the network report", () => {
   it("dedupes, drops what is no private host, and caps each list at 20", () => {
     const many = Array.from({ length: 30 }, (_, i) => `10.0.0.${i}:80`);
@@ -169,6 +246,13 @@ describe("the runtime configuration", () => {
     const { SandboxRuntimeConfigSchema } = await import("@anthropic-ai/sandbox-runtime");
     const c = runtimeConfig(rules(), f, { tempDir: "/t", sandboxHome: join(root, "sbx") });
     expect(SandboxRuntimeConfigSchema.safeParse(c).error).toBeUndefined();
+  });
+
+  it("carries the git write rules for its writable places", () => {
+    const c = runtimeConfig(rules(), f, { tempDir: "/t" }) as unknown as {
+      filesystem: { writeRegexRules: unknown };
+    };
+    expect(c.filesystem.writeRegexRules).toEqual(gitWriteRules(["/t", join(root, "home/project")]));
   });
 
   it("denies the protected names in any case", () => {

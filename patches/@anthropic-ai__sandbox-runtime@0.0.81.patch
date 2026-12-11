@@ -1,8 +1,21 @@
 diff --git a/dist/sandbox/macos-sandbox-utils.js b/dist/sandbox/macos-sandbox-utils.js
-index 0e598b6..d073f82 100644
+index 0e598b6..61bca02 100644
 --- a/dist/sandbox/macos-sandbox-utils.js
 +++ b/dist/sandbox/macos-sandbox-utils.js
-@@ -750,7 +750,7 @@ function generateWriteRules(config, logTag, allowGitConfig, writeRoots) {
+@@ -745,12 +745,20 @@ function generateWriteRules(config, logTag, allowGitConfig, writeRoots) {
+         }
+     }
+     rules.push(...renderRule('deny', ['file-write-unlink', 'file-write-create'], moveFilters, logTag));
++    // capybara patch: ordered raw regex rules, last, so each decides over everything before it;
++    // `directoryOnly` narrows a rule to directory vnodes
++    for (const rule of config.regexRules ?? []) {
++        const filter = rule.directoryOnly
++            ? `(require-all (vnode-type DIRECTORY) (regex ${escapePath(rule.regex)}))`
++            : `(regex ${escapePath(rule.regex)})`;
++        rules.push(...renderRule(rule.action, rule.operations, new Set([filter]), logTag));
++    }
+     return rules;
+ }
  /**
   * Generate complete sandbox profile
   */
@@ -11,7 +24,7 @@ index 0e598b6..d073f82 100644
      const profile = [
          '(version 1)',
          `(deny default (with message "${logTag}"))`,
-@@ -813,6 +813,16 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
+@@ -813,6 +821,16 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
                      : `(allow mach-lookup (global-name ${escapePath(name)}))`),
              ]
              : []),
@@ -28,7 +41,7 @@ index 0e598b6..d073f82 100644
          '',
          '; POSIX IPC - shared memory',
          '(allow ipc-posix-shm)',
-@@ -851,6 +861,8 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
+@@ -851,6 +869,8 @@ function generateSandboxProfile({ readConfig, libraryDenyEntries, writeConfig, h
          '  (sysctl-name "hw.logicalcpu")',
          '  (sysctl-name "hw.logicalcpu_max")',
          '  (sysctl-name "hw.machine")',
@@ -37,7 +50,7 @@ index 0e598b6..d073f82 100644
          '  (sysctl-name "hw.memsize")',
          '  (sysctl-name "hw.ncpu")',
          '  (sysctl-name "hw.nperflevels")',
-@@ -1044,7 +1056,7 @@ function escapePath(pathStr) {
+@@ -1044,7 +1064,7 @@ function escapePath(pathStr) {
   * Wrap command with macOS sandbox
   */
  export function wrapCommandWithSandboxMacOS(params) {
@@ -46,7 +59,7 @@ index 0e598b6..d073f82 100644
      // SBPL cannot redirect a read to different bytes, so whole-file masking
      // degrades to read-deny on macOS: the sandboxed process gets EPERM
      // instead of the sentinel. The DYLD interposer (a later step) lifts
-@@ -1097,6 +1109,7 @@ export function wrapCommandWithSandboxMacOS(params) {
+@@ -1097,6 +1117,7 @@ export function wrapCommandWithSandboxMacOS(params) {
          allowAllUnixSockets,
          allowLocalBinding,
          allowMachLookup,
@@ -372,7 +385,7 @@ index 54970f7..f691443 100644
      };
  }
 diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
-index 76b00b1..6ace742 100644
+index 76b00b1..8a11bcb 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
 @@ -608,6 +608,28 @@ export const NetworkConfigSchema = z.object({
@@ -423,8 +436,26 @@ index 76b00b1..6ace742 100644
      httpProxyPort: z
          .number()
          .int()
+@@ -832,6 +866,17 @@ export const FilesystemConfigSchema = z.object({
+         .boolean()
+         .optional()
+         .describe('Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.'),
++    // capybara patch: ordered raw SBPL regex write rules (macOS), emitted after every other
++    // write rule so they decide last (Seatbelt is last-match-wins for the same operations)
++    writeRegexRules: z
++        .array(z.object({
++        action: z.enum(['allow', 'deny']),
++        operations: z.array(z.enum(['file-write*', 'file-write-unlink', 'file-write-create'])).min(1),
++        regex: z.string().min(2),
++        directoryOnly: z.boolean().optional(),
++    }))
++        .optional()
++        .describe('macOS only: ordered raw SBPL regex write rules applied after all other write rules'),
+ });
+ /**
+  * Configuration schema for ignoring specific sandbox violations
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index d475e55..ebd829c 100644
+index d475e55..60aa7c8 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
 @@ -26,6 +26,8 @@ import { canonicalizeHost, isValidHost, redactUrl, resolveParentProxy, } from '.
@@ -452,7 +483,16 @@ index d475e55..ebd829c 100644
      // Check allowed domains
      for (const allowedDomain of config.network.allowedDomains) {
          if (matchesDomainPatternWithPort(canonicalHost, port, allowedDomain)) {
-@@ -1658,6 +1669,10 @@ function getAllowLocalBinding() {
+@@ -1516,6 +1527,8 @@ function getFsWriteConfig() {
+         allowOnly,
+         denyWithinAllow: denyPaths,
+         ...literalWriteLists(config.filesystem.allowWrite, config.filesystem.denyWrite),
++        // capybara patch: ordered raw regex write rules (macOS)
++        regexRules: config.filesystem.writeRegexRules ?? [],
+     };
+ }
+ /**
+@@ -1658,6 +1671,10 @@ function getAllowLocalBinding() {
  function getAllowMachLookup() {
      return config?.network?.allowMachLookup;
  }
@@ -463,7 +503,16 @@ index d475e55..ebd829c 100644
  function getIgnoreViolations() {
      return config?.ignoreViolations;
  }
-@@ -1993,6 +2008,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1866,6 +1883,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+                 config?.filesystem.denyWrite ??
+                 []),
+             ...literalWriteLists(customConfig?.filesystem?.allowWrite ?? config?.filesystem.allowWrite, customConfig?.filesystem?.denyWrite ?? config?.filesystem.denyWrite),
++            // capybara patch: ordered raw regex write rules (macOS)
++            regexRules: customConfig?.filesystem?.writeRegexRules ?? config?.filesystem.writeRegexRules ?? [],
+         };
+         // For a caller that never reads checkDependencies(), the CLI among them.
+         if (!ownInstallLogged) {
+@@ -1993,6 +2012,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  allowAllUnixSockets: getAllowAllUnixSockets(),
                  allowLocalBinding: getAllowLocalBinding(),
                  allowMachLookup: getAllowMachLookup(),

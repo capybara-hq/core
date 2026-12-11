@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -244,6 +245,225 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     );
     expect(r.stdout.trim()).not.toBe("connected");
     expect(r.stdout.trim()).toMatch(/EPERM|EACCES/);
+  });
+
+  it("git keeps working beneath an existing .git: add, commit, branch, checkout", async () => {
+    const repo = join(project, "repo");
+    await mkdir(repo);
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    const r = await run(
+      [
+        "cd repo",
+        "printf a > a.txt",
+        "git add a.txt",
+        "git -c user.name=t -c user.email=t@example.com commit -q -m one",
+        "git checkout -q -b side",
+        "printf b > a.txt",
+        "git -c user.name=t -c user.email=t@example.com commit -q -am two",
+        "git checkout -q main",
+        "git log --oneline --all | wc -l | tr -d ' '",
+      ].join(" && "),
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe("2");
+    expect(readFileSync(join(repo, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+
+  it("a .git node is never planted, rewritten or moved (four hook routes)", async () => {
+    // (a) a linked worktree's .git file, (b) a nested repository, (c) a fresh directory,
+    // (d) a gitdir file where none was
+    await mkdir(join(project, "wt"));
+    await writeFile(join(project, "wt/.git"), "gitdir: /somewhere/real\n");
+    await mkdir(join(project, "nested/.git/hooks"), { recursive: true });
+    await mkdir(join(project, "fresh"));
+    await mkdir(join(project, "sub"));
+    const evil = join(root, "evil-gitdir");
+    const r = await run(
+      [
+        `(printf 'gitdir: ${evil}\\n' > wt/.git) 2>/dev/null && echo a:open || echo a:refused`,
+        "(mv nested/.git nested/x) 2>/dev/null && echo b:open || echo b:refused",
+        "mkdir -p fresh/y && printf '[core]\\n' > fresh/y/config && ((mv fresh/y fresh/.git) 2>/dev/null && echo c:open || echo c:refused)",
+        `(printf 'gitdir: ${evil}\\n' > sub/.git) 2>/dev/null && echo d:open || echo d:refused`,
+        "(mv nested/.git/hooks nested/h2) 2>/dev/null && echo hooks:open || echo hooks:refused",
+      ].join("; "),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "a:refused",
+      "b:refused",
+      "c:refused",
+      "d:refused",
+      "hooks:refused",
+    ]);
+    expect(readFileSync(join(project, "wt/.git"), "utf8")).toBe("gitdir: /somewhere/real\n");
+    expect(existsSync(join(project, "nested/.git/hooks"))).toBe(true);
+    expect(existsSync(join(project, "fresh/.git"))).toBe(false);
+    expect(existsSync(join(project, "sub/.git"))).toBe(false);
+  });
+
+  it("no bare-repository lookalike: HEAD outside .git is refused in any case", async () => {
+    const r = await run(
+      [
+        "mkdir -p bare/objects bare/refs",
+        "(printf 'ref: refs/heads/main\\n' > bare/HEAD) 2>/dev/null && echo HEAD:open || echo HEAD:refused",
+        "(printf x > bare/head) 2>/dev/null && echo head:open || echo head:refused",
+        "(printf x > bare/HEADS) 2>/dev/null && echo HEADS:open || echo HEADS:refused",
+        "(printf x > .github-HEAD) 2>/dev/null && echo other:open || echo other:refused",
+      ].join("; "),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "HEAD:refused",
+      "head:refused",
+      "HEADS:open",
+      "other:open",
+    ]);
+    expect(existsSync(join(project, "bare/HEAD"))).toBe(false);
+  });
+
+  it("no directory holding a HEAD leaves .git, and no new HEAD is made inside it", async () => {
+    const repo = join(project, "carrier");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    const m = join(repo, ".git/modules/m");
+    for (const d of ["objects", "refs/remotes/origin", "logs"])
+      await mkdir(join(m, d), { recursive: true });
+    await writeFile(join(m, "HEAD"), "ref: refs/heads/main\n");
+    await mkdir(join(repo, ".git/refs/remotes/origin"), { recursive: true });
+    await writeFile(join(repo, ".git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n");
+    await mkdir(join(repo, ".git/logs"), { recursive: true });
+    await writeFile(join(repo, ".git/logs/HEAD"), "");
+    const tries = {
+      module: "mv carrier/.git/modules/m carrier/m",
+      modules: "mv carrier/.git/modules carrier/mm",
+      remote: "mv carrier/.git/refs/remotes/origin carrier/o",
+      logs: "mv carrier/.git/logs carrier/l",
+      refs: "mv carrier/.git/refs carrier/r",
+      newHead: "mkdir -p carrier/.git/foo && printf x > carrier/.git/foo/HEAD",
+      ownHead: "printf 'ref: refs/heads/main\\n' > carrier/.git/HEAD",
+      remoteHead:
+        "printf 'ref: refs/remotes/origin/main\\n' > carrier/.git/refs/remotes/origin/HEAD",
+    };
+    const r = await run(
+      Object.entries(tries)
+        .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
+        .join("; "),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "module:refused",
+      "modules:refused",
+      "remote:refused",
+      "logs:refused",
+      "refs:refused",
+      "newHead:refused",
+      "ownHead:open",
+      "remoteHead:open",
+    ]);
+    expect(existsSync(join(m, "HEAD"))).toBe(true);
+  });
+
+  it("git's HEAD files outside the write roots stay unwritable", async () => {
+    const other = join(root, "other-repo");
+    execFileSync("git", ["init", "-q", "-b", "main", other]);
+    const r = await run(
+      `(printf 'ref: refs/heads/x\\n' > ${JSON.stringify(join(other, ".git/HEAD"))}) 2>/dev/null && echo open || echo refused`,
+    );
+    expect(r.stdout.trim()).toBe("refused");
+    expect(readFileSync(join(other, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+
+  it("a cherry-pick range applies and a rebase completes; no sequencer is left behind", async () => {
+    const repo = join(project, "picks");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    const g = (...args: string[]) =>
+      execFileSync("git", [
+        "-C",
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        ...args,
+      ]);
+    g("commit", "-q", "--allow-empty", "-m", "base");
+    g("checkout", "-q", "-b", "side");
+    for (const n of ["1", "2"]) {
+      await writeFile(join(repo, n), n);
+      g("add", n);
+      g("commit", "-q", "-m", n);
+    }
+    g("checkout", "-q", "main");
+    await writeFile(join(repo, "m"), "m");
+    g("add", "m");
+    g("commit", "-q", "-m", "m");
+    const id = "-c user.name=t -c user.email=t@example.com";
+    const r = await run(
+      `cd picks && git ${id} cherry-pick main..side >/dev/null 2>&1; echo pick=$?; git checkout -q -b re side~2 && git ${id} rebase -q main 2>&1; echo rebase=$?`,
+      { writeRoots: [repo] },
+    );
+    console.log(
+      `runtime-backend-mac: cherry-pick range and rebase: ${r.stdout.trim().replaceAll("\n", " | ")}`,
+    );
+    // git cannot remove .git/sequencer inside the sandbox (it holds a HEAD), so the range exits
+    // 128 after applying every commit; the worker removes the empty directory afterwards
+    expect(r.stdout).toMatch(/pick=(0|128)\nrebase=0/);
+    expect(execFileSync("git", ["-C", repo, "log", "--format=%s", "main"]).toString()).toBe(
+      "2\n1\nm\nbase\n",
+    );
+    expect(existsSync(join(repo, ".git/sequencer"))).toBe(false);
+    expect(
+      execFileSync("git", ["-C", repo, "status", "--porcelain=v2", "--branch"]).toString(),
+    ).not.toMatch(/rebase|cherry/i);
+  });
+
+  it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
+    const home = join(root, "fake-home");
+    await mkdir(home);
+    const state = join(root, "fake-home-state");
+    await mkdir(state, { mode: 0o700 });
+    const homeBackend = createRuntimeBackend({
+      fixed: fixedRules({
+        home,
+        stateDir: join(home, "capybara-device"),
+        connectionDir: join(home, "capybara-device/connections/x"),
+        otherConnectionDirs: [],
+      }),
+      stateDir: state,
+      runtimeHash: seal.runtimeHash,
+    });
+    const targets = {
+      fish: ".config/fish/functions/ls.fish",
+      gitconfig: ".gitconfig",
+      launchAgent: "Library/LaunchAgents/x.plist",
+      gitDir: ".config/git/ignore",
+      zsh: ".oh-my-zsh/custom/x.zsh",
+      nvim: ".config/nvim/init.lua",
+      ipython: ".ipython/profile_default/startup/x.py",
+      scratch: "scratch/x",
+    };
+    const script = Object.entries(targets)
+      .map(
+        ([k, rel]) =>
+          `(mkdir -p "$(dirname ${JSON.stringify(join(home, rel))})" && printf x > ${JSON.stringify(join(home, rel))}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`,
+      )
+      .join("; ");
+    const r = await homeBackend.exec(
+      {
+        scope: { operationId: "free", tag: "t", deviceId: DEVICE_ID } as never,
+        args: { command: script, cwd: home, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
+      },
+      rulesWith({ writeRoots: [home] }),
+      AbortSignal.timeout(50_000),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "fish:no",
+      "gitconfig:no",
+      "launchAgent:no",
+      "gitDir:no",
+      "zsh:no",
+      "nvim:no",
+      "ipython:no",
+      "scratch:ok",
+    ]);
+    for (const [k, rel] of Object.entries(targets))
+      if (k !== "scratch") expect(existsSync(join(home, rel)), k).toBe(false);
   });
 
   it("deny list unreadable", async () => {
