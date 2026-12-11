@@ -245,7 +245,7 @@ describe("ApprovalBlock: decided, the details are gone", () => {
           command: "Write",
           path: "/work/app/a.md",
           reason: "outside the project",
-          lifetime: "conversation",
+          directoryScope: "conversation",
         }}
         state={{ kind: "decided", decision: "approved", scope: "once", who: "你", when: "23:56" }}
       />,
