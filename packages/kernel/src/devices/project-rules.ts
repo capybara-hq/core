@@ -58,6 +58,7 @@ export const tooBroad = (name?: string): ApiError =>
 const MACHINE_REFUSAL_TEXT: Record<string, { en: string; zh: string }> = {
   root: { en: "the whole disk", zh: "整个磁盘" },
   system: { en: "a system directory", zh: "系统目录" },
+  home: { en: "the home directory itself", zh: "用户主目录本身" },
   "home-ancestor": { en: "a directory that holds the home", zh: "包含用户主目录的目录" },
   denied: {
     en: "a place for secrets, credentials or capybara-device's own state",

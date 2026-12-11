@@ -36,13 +36,13 @@ afterEach(() => {
 });
 
 describe("fixed machine rules", () => {
-  it("refuses / , system dirs and home ancestors", () => {
+  it("refuses / , system dirs, home ancestors and the home itself", () => {
     const f = synthetic();
     expect(writeRootRefusal("/", f)).toBe("root");
     expect(writeRootRefusal("/Users", f)).toBe("home-ancestor");
     expect(writeRootRefusal("/etc", f)).toBe("system");
     expect(writeRootRefusal("/usr/local/lib", f)).toBe("system");
-    expect(writeRootRefusal(home, f)).toBeNull();
+    expect(writeRootRefusal(home, f)).toBe("home");
     expect(writeRootRefusal(`${home}/code/app`, f)).toBeNull();
   });
 

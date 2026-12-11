@@ -335,9 +335,11 @@ function ownerRefusedText(
       ? "a credential location or the device's own state, which the device never opens to sandboxed work"
       : why === "home-ancestor"
         ? "a directory above the home directory, which the device never lets sandboxed work write"
-        : why === "invalid"
-          ? "a path the device cannot check, which it never lets sandboxed work write"
-          : "the file system root or a system directory, which the device never lets sandboxed work write";
+        : why === "home"
+          ? "the home directory itself, which the device never approves as a whole (a directory beneath it can be approved)"
+          : why === "invalid"
+            ? "a path the device cannot check, which it never lets sandboxed work write"
+            : "the file system root or a system directory, which the device never lets sandboxed work write";
   return `${target} is ${what}, so no directory approval covers it and this call did not run. Keep the change inside the project, or ask the user to make it.${protectedReach(escalationRefusal)}`;
 }
 /** A refusal of a protected location: never proposed, and its text already names the escalation. */

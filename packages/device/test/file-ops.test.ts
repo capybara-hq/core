@@ -54,12 +54,18 @@ const bytes = (s: string) => new TextEncoder().encode(s);
 
 describe("MachineFiles", () => {
   it("refuses protected paths even when inside a write root", async () => {
-    const m = files([home]);
-    await expect(m.writeFile(join(home, ".zshrc"), bytes("x"))).rejects.toThrow(/protected/);
+    const m = files([proj]);
+    await expect(m.writeFile(join(proj, ".zshrc"), bytes("x"))).rejects.toThrow(/protected/);
     await expect(
       m.writeFile(join(proj, ".git", "hooks", "pre-commit"), bytes("x")),
     ).rejects.toThrow(/protected/);
-    await expect(m.writeFile(join(home, "bin", "ls"), bytes("x"))).rejects.toThrow(/protected/);
+    expect(existsSync(join(proj, ".zshrc"))).toBe(false);
+  });
+
+  it("never takes the home itself as a write root, so its startup files stay closed", async () => {
+    const m = files([home]);
+    for (const target of [join(home, ".zshrc"), join(home, "bin", "ls"), join(home, "x")])
+      await expect(m.writeFile(target, bytes("x"))).rejects.toThrow(/Cannot write/);
     expect(existsSync(join(home, ".zshrc"))).toBe(false);
   });
 
@@ -227,9 +233,10 @@ describe("MachineFiles", () => {
   });
 
   it("drops write roots the fixed rules refuse", async () => {
-    const m = files(["/", home]);
+    const m = files(["/", home, proj]);
     await expect(m.writeFile(join(base, "outside", "x"), bytes("x"))).rejects.toThrow(/outside/);
-    await files([home]).writeFile(join(home, "ok.txt"), bytes("x"));
+    await expect(m.writeFile(join(home, "x"), bytes("x"))).rejects.toThrow(/outside/);
+    await m.writeFile(join(proj, "ok.txt"), bytes("x"));
     await expect(files(["/"]).writeFile(join(home, "x"), bytes("x"))).rejects.toThrow(/outside/);
   });
 

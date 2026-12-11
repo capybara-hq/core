@@ -3392,7 +3392,7 @@ export interface MachineConsent {
 }
 
 // @public
-export type MachineWriteRootRefusal = "root" | "system" | "home-ancestor" | "denied" | "protected";
+export type MachineWriteRootRefusal = "root" | "system" | "home" | "home-ancestor" | "denied" | "protected";
 
 // @public
 export function machineWriteRootRefusal(path: string, home: string, opts?: {

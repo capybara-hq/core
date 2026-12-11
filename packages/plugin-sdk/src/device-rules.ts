@@ -94,7 +94,13 @@ export const MACHINE_CONSENT_EPOCH_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const MACHINE_CONSENT_MAX_SERVICES = 256;
 
 /** Why the machine refuses a directory as a write root ({@link machineWriteRootRefusal}). */
-export type MachineWriteRootRefusal = "root" | "system" | "home-ancestor" | "denied" | "protected";
+export type MachineWriteRootRefusal =
+  | "root"
+  | "system"
+  | "home"
+  | "home-ancestor"
+  | "denied"
+  | "protected";
 
 /**
  * The system directories never writable on a machine, with everything beneath them. The macOS
@@ -408,6 +414,7 @@ const within = (names: readonly string[], anchor: readonly string[]) =>
  * (which never proposes a refused directory):
  *
  * - `root`: `/`;
+ * - `home`: `home` itself (a directory beneath it may be one; free mode writes the device workspace);
  * - `home-ancestor`: a proper ancestor of `home`;
  * - `system`: a {@link MACHINE_SYSTEM_DIRECTORIES} entry or beneath one (except beneath the user's
  *   temporary directories under `/var`), and the system runtime and socket directories
@@ -440,6 +447,7 @@ export function machineWriteRootRefusal(
   if (names.length === 0) return "root";
   const homeNames = folded(home);
   if (names.length < homeNames.length && within(homeNames, names)) return "home-ancestor";
+  if (names.length === homeNames.length && within(homeNames, names)) return "home";
   const exempt = SYSTEM_TEMP_EXCEPTIONS.some((t) => {
     const anchor = folded(t);
     return names.length > anchor.length && within(names, anchor);

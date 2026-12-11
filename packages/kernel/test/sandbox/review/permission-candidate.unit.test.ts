@@ -91,7 +91,7 @@ describe("directory proposals on a device with an owner", () => {
     const r = buildPermissionCandidate(write(`${HOME}/.zshrc`), facts(), [HOME]);
     expect(r).toMatchObject({ kind: "unsupported", code: "protected-path" });
     if (r.kind === "unsupported") expect(r.message).toContain("protected location");
-    // free mode writes the home, and still never writes a protected path
+    // a write root holding a protected path still never writes it
     const free = facts({ baseWriteDirectories: [HOME, WORKSPACE], projectRoot: null });
     expect(buildPermissionCandidate(write(`${HOME}/.zshrc`), free, [HOME])).toMatchObject({
       kind: "unsupported",
@@ -168,6 +168,14 @@ describe("fail closed", () => {
       gitRoots: new Map([[`${HOME}/notes`, HOME]]),
     });
     expect(proposed(r)).toEqual([`${HOME}/notes`]);
+  });
+
+  it("a file directly in the home proposes nothing: the home itself is never a write root", () => {
+    const r = buildPermissionCandidate(write(`${HOME}/notes.txt`), facts(), [HOME], {
+      gitRoots: new Map(),
+    });
+    expect(r).toMatchObject({ kind: "unsupported", code: "protected-path" });
+    if (r.kind === "unsupported") expect(r.message).toContain("the home directory itself");
   });
 
   it("an owner device with no known home proposes nothing: the write is refused", () => {

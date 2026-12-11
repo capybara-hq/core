@@ -306,25 +306,27 @@ describe("device projects", () => {
     expect(await storedOf(d.deviceId)).toEqual([
       { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
     ]);
-    // an explicit name, and the home itself
-    const named = await add(d.req, d.deviceId, { path: "", name: "home dir" });
-    expect(named.statusCode, named.body).toBe(201);
-    expect((named.json() as { project: { path: string } }).project.path).toBe(HOME);
+    // the home itself is never a write root on a device with an owner, so never a project
+    const home = await add(d.req, d.deviceId, { path: "", name: "home dir" });
+    expect(home.statusCode, home.body).toBe(422);
+    expect(home.json()).toMatchObject({
+      error: {
+        code: "device.project_refused",
+        details: [{ reason: { en: expect.stringContaining("the home directory itself") } }],
+      },
+    });
     const l = await listOf(d.req, d.deviceId);
     expect(l).toMatchObject({ base: HOME, supported: true });
     expect(l).not.toHaveProperty("hidden");
     expect(l).not.toHaveProperty("mode");
-    expect(l.projects.map((p) => [p.name, p.path])).toEqual([
-      ["capybara", `${HOME}/src/capybara`],
-      ["home dir", HOME],
-    ]);
+    expect(l.projects.map((p) => [p.name, p.path])).toEqual([["capybara", `${HOME}/src/capybara`]]);
     const audits = await db
       .selectFrom("audit_events")
       .select(["action", "actor_account_id", "detail"])
       .where("target", "=", d.deviceId)
       .where("action", "=", "device.project_added")
       .execute();
-    expect(audits).toHaveLength(2);
+    expect(audits).toHaveLength(1);
     expect(audits[0]?.actor_account_id).toBe(d.accountId);
   });
 
@@ -476,7 +478,7 @@ describe("device projects", () => {
     expect(await storedOf(d.deviceId)).toEqual([]);
   });
 
-  it("refuses a root above the owner's home, without using the device; the home itself is fine", async () => {
+  it("refuses a root above the owner's home, without using the device", async () => {
     const d = await owned();
     const machine = await connect(d);
     const sandbox = k.app.get(SandboxService);
@@ -499,7 +501,6 @@ describe("device projects", () => {
     }
     expect(reqsOf(machine, "list")).toEqual([]);
     expect(await storedOf(d.deviceId)).toEqual([]);
-    expect((await add(d.req, d.deviceId, { path: "", name: "me" })).statusCode).toBe(201);
   });
 
   it("refuses every ancestor of a home outside /home and /Users", async () => {

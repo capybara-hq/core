@@ -382,4 +382,13 @@ describe("directory crossing at conversation scope", () => {
     expect(await commandAsks()).toEqual([]);
     expect(written(`${HOME}/.zshrc`)).toEqual([]);
   });
+
+  it("never proposes the home itself: a file directly in it is refused, never asked", async () => {
+    await write(`${HOME}/notes.txt`);
+    await waitForTerminal(db, s.conversationId, 1, 20_000);
+    const [result] = ofType(await eventsOf(db, s.conversationId), "tool_result");
+    expect(result?.payload.content).toContain("the home directory itself");
+    expect(await commandAsks()).toEqual([]);
+    expect(written(`${HOME}/notes.txt`)).toEqual([]);
+  });
 });

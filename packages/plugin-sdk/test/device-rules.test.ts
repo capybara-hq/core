@@ -227,7 +227,9 @@ describe("machine write-root refusals", () => {
     ["/private/var/folders/xy/T", null],
     ["/var/tmp/build", null],
     ["/tmp/build", null],
-    ["/Users/ann", null],
+    // the home itself is never a write root; a directory beneath it may be
+    ["/Users/ann", "home"],
+    ["/users/ANN", "home"],
     ["/Users/ann/code/core", null],
     ["/Users/ann/.ssh", "denied"],
     ["/Users/ann/.aws/credentials", "denied"],
@@ -252,6 +254,7 @@ describe("machine write-root refusals", () => {
 
   it("works for a Linux home", () => {
     expect(machineWriteRootRefusal("/home", "/home/ann")).toBe("home-ancestor");
+    expect(machineWriteRootRefusal("/home/ann", "/home/ann")).toBe("home");
     expect(machineWriteRootRefusal("/home/ann/src", "/home/ann")).toBeNull();
     expect(machineWriteRootRefusal("/home/bob", "/home/ann")).toBeNull();
     expect(machineWriteRootRefusal("/boot/efi", "/home/ann")).toBe("system");

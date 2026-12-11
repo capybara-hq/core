@@ -615,7 +615,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     expect(readFileSync(join(storage, "config"), "utf8")).not.toContain("fsmonitor");
   });
 
-  it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
+  it("the home itself is no write root; in the roots beneath it the persistence locations stay refused", async () => {
     const home = join(root, "fake-home");
     await mkdir(home);
     // the owner's global git configuration includes a file of their dotfiles, and that one another
@@ -625,6 +625,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     );
     await mkdir(join(home, "dotfiles"));
     await writeFile(join(home, "dotfiles/git-extra"), "[include]\n\tpath = ../dotfiles/more\n");
+    for (const d of [".config", "scratch"]) await mkdir(join(home, d));
     const state = join(root, "fake-home-state");
     await mkdir(state, { mode: 0o700 });
     const homeBackend = createRuntimeBackend({
@@ -663,7 +664,10 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
         scope: { operationId: "free", tag: "t", deviceId: DEVICE_ID } as never,
         args: { command: script, cwd: home, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
       },
-      rulesWith({ writeRoots: [home] }),
+      // the home is dropped; its directories are roots
+      rulesWith({
+        writeRoots: [home, ...[".config", "dotfiles", "scratch"].map((d) => join(home, d))],
+      }),
       AbortSignal.timeout(50_000),
     );
     expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
