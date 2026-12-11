@@ -1883,6 +1883,9 @@ export type ElicitationResponse = {
 };
 
 // @public
+export const EMBED_EXPIRED_MIN_MS = 30000;
+
+// @public
 export const EMBED_PROTOCOL = "capybara-embed/1";
 
 // @public
@@ -1915,6 +1918,15 @@ export type EmbedChildMessage =
     protocol: typeof EMBED_PROTOCOL;
     type: "panel-mode";
     full: boolean;
+}
+/**
+* The page's ticket was refused (a route answered 401, e.g. a ticket from before a kernel
+* upgrade): the host mints a new one at once and sends it as `token` (at most once per
+* {@link EMBED_EXPIRED_MIN_MS}); the page retries its request once with it.
+*/
+| {
+    protocol: typeof EMBED_PROTOCOL;
+    type: "token-expired";
 };
 
 // @public

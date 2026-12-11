@@ -322,6 +322,20 @@ describe("/plugin-ui 代理（修复第 1 轮）", () => {
   it("forwards Authorization only for an embed ticket (cap_emb_); Basic, API tokens and the pre-ticket shape never (plan task 3.2c)", async () => {
     for (const [auth, forwarded] of [
       ["Bearer cap_emb_eyJwbHVnaW4iOiJ4In0.c2lnbmF0dXJl", true],
+      // a skill file's ticket with a 512-character Chinese path: its claims part is ~2.5 KB (#1856 L2)
+      [
+        `Bearer cap_emb_${Buffer.from(
+          JSON.stringify({
+            v: 1,
+            plugin: "file-preview",
+            scope: "org",
+            skillFile: { skillId: "s", version: 1, path: "文".repeat(512) },
+          }),
+        ).toString("base64url")}.${"m".repeat(43)}`,
+        true,
+      ],
+      // past the kernel's own ticket limit
+      [`Bearer cap_emb_${"a".repeat(8141)}.${"m".repeat(43)}`, false],
       // the pre-3.2c token shape, without the prefix
       ["Bearer eyJwbHVnaW4iOiJ4In0.c2lnbmF0dXJl", false],
       ["Bearer cap_emb_nodot", false],

@@ -583,7 +583,8 @@ export interface ExtensionContext {
    *   platform-scope token (`scope: "platform"`, no `orgId`) verifies only for a `platform.page`
    *   contribution while the account is still an active super admin. With `opts.surfaces`, the
    *   token must also have been minted for one of those embed contributions (an `embed` route's
-   *   declared `surfaces` does this for you; plan task 3.2c).
+   *   declared `surfaces` does this for you; plan task 3.2c). A ticket carries no kernel API
+   *   authority: an embed page calling `/api` with it gets 401 `auth.embed_ticket`.
    */
   ui: {
     view(id: string, render: (args: UiRenderArgs) => Promise<UiView>): void;

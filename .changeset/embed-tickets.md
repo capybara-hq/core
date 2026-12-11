@@ -20,7 +20,14 @@ Breaking changes:
   not, before any lookup: 401 `auth.embed_ticket`. The `/plugin-ui` proxy forwards only
   `Bearer cap_emb_…`.
 
-Also: `ctx.ui.verifyEmbedToken(token, { surfaces })` applies the same surface check for a ticket an
+- Upgrade the web app and the kernel together (the official images ship them together): an older
+  web proxy does not forward tickets, and a newer one does not forward old tokens. An open embed
+  page holding an old token asks for a new ticket on its first 401 (the bridge's new child message
+  `token-expired`, below) instead of waiting for its scheduled renewal.
+
+Also: the embed bridge gains the child message `token-expired` (`EMBED_EXPIRED_MIN_MS`): the host
+mints a new ticket at once and sends it as `token`, and the page retries its request once.
+`ctx.ui.verifyEmbedToken(token, { surfaces })` applies the same surface check for a ticket an
 extension verifies itself. The permission review shows each route's access, surfaces, response
 mode, extra request headers and limits beside it; these facts are bound to the revision and
 enforced by the kernel but, unlike a route's access, need no approval of their own.

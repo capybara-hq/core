@@ -213,3 +213,40 @@ describe("PermissionReview shows what the kernel enforces on a route (plan task 
     });
   }
 });
+
+describe("PermissionReview highlights a changed response mode (#1856 L3)", () => {
+  const groups: PermissionGroup[] = [
+    {
+      category: "embedRoutes",
+      sensitive: true,
+      items: ["GET /ui/cards (embed)"],
+      entries: [
+        {
+          value: "GET /ui/cards (embed)",
+          sensitive: true,
+          reason: "embed_routes",
+          route: {
+            access: "embed",
+            surfaces: ["board"],
+            response: "stream",
+            responseChanged: { from: "unary" },
+          },
+        },
+      ],
+    },
+  ];
+  for (const [locale, mark, line] of [
+    ["zh", "已变更", "响应方式与已批准版本不同：普通响应 → 流式响应"],
+    [
+      "en",
+      "Changed",
+      "Response mode changed since the approved version: Single response → Streamed response",
+    ],
+  ] as const) {
+    it(`${locale}: a marked line instead of the plain mode`, () => {
+      renderPage(<PermissionReview plugin="example-board" groups={groups} />, { locale });
+      expect(screen.getByText(mark)).toBeTruthy();
+      expect(screen.getByText(line)).toBeTruthy();
+    });
+  }
+});

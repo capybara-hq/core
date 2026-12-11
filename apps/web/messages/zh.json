@@ -3910,7 +3910,8 @@
       "routeSurfaces": "由这些嵌入页面调用：{surfaces}",
       "routeResponse": {
         "stream": "流式响应",
-        "websocket": "WebSocket 连接"
+        "websocket": "WebSocket 连接",
+        "unary": "普通响应"
       },
       "routeHeaders": "额外请求头：{headers}",
       "routeLimits": "限额：{limits}",
@@ -3922,7 +3923,9 @@
         "streamSeconds": "最长保持 {value} 秒",
         "messageBytes": "单条消息不超过 {value}",
         "messagesPerSecond": "每秒 {value} 条消息"
-      }
+      },
+      "routeResponseChangedMark": "已变更",
+      "routeResponseChanged": "响应方式与已批准版本不同：{from} → {to}"
     },
     "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",

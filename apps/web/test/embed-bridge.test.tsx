@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createEmbedBridge,
+  EMBED_EXPIRED_MIN_MS,
   EMBED_PROTOCOL,
   type EmbedBridgeOptions,
   type EmbedParentMessage,
@@ -233,6 +234,55 @@ describe("createEmbedBridge", () => {
     await flush();
     expect(fetchToken).toHaveBeenCalledTimes(3);
     expect(posted.at(-1)).toEqual({ protocol: EMBED_PROTOCOL, type: "token", token: "tok-3" });
+  });
+
+  it("token-expired: renews at once, at most once per EMBED_EXPIRED_MIN_MS (#1856 L1)", async () => {
+    const { bridge, clock, frame, posted, fetchToken } = setup();
+    await bridge.start();
+    bridge.loaded();
+    expect(fetchToken).toHaveBeenCalledTimes(1);
+    bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
+    await flush();
+    // no timer had to run
+    expect(fetchToken).toHaveBeenCalledTimes(2);
+    expect(posted.at(-1)).toEqual({ protocol: EMBED_PROTOCOL, type: "token", token: "tok-2" });
+    // a second report right after is ignored, one after the cool-down renews again
+    bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
+    await flush();
+    expect(fetchToken).toHaveBeenCalledTimes(2);
+    await clock.advance(EMBED_EXPIRED_MIN_MS);
+    bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
+    await flush();
+    expect(fetchToken).toHaveBeenCalledTimes(3);
+    // only from this iframe, and only the bare message
+    bridge.receive({ source: { other: true }, data: child({ type: "token-expired" }) });
+    expect(parseEmbedChildMessage(child({ type: "token-expired", token: "x" }))).toBeNull();
+  });
+
+  it("an embed page holding a pre-upgrade token recovers right after its first 401 (#1856 L1)", async () => {
+    let n = 0;
+    const { bridge, frame, posted } = setup({
+      // the kernel now mints tickets; the page started with a token from before the upgrade
+      fetchToken: vi.fn(async () => {
+        n += 1;
+        return { token: n === 1 ? "eyJvbGQiOjF9.c2ln" : `cap_emb_new${n}.c2ln`, expiresIn: 300 };
+      }),
+    });
+    await bridge.start();
+    bridge.loaded();
+    // the plugin's page: a route answers 401 to anything but a ticket; on a 401 it reports the
+    // token expired, waits for the next `token` and retries once
+    const route = (token: string) => (token.startsWith("cap_emb_") ? 200 : 401);
+    let token = (posted.find((m) => m.type === "init") as { token: string }).token;
+    const statuses: number[] = [route(token)];
+    if (statuses[0] === 401) {
+      bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
+      await flush();
+      token = (posted.at(-1) as { token: string }).token;
+      statuses.push(route(token));
+    }
+    expect(statuses).toEqual([401, 200]);
+    expect(token).toBe("cap_emb_new2.c2ln");
   });
 
   it("续期失败：报告并在稍后重试；dispose 后不再续期", async () => {

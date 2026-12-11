@@ -491,6 +491,49 @@ export const revisionKey = (r: { plugin: string; version: string; sha512: string
   `${r.plugin}@${r.version}#${r.sha512}`;
 
 /** Serving keys for an upgrade diff. A bootstrap grant can cover the install before promotion. */
+/**
+ * The response mode (`unary`, `stream`, `websocket`) of each route the approved revision of an
+ * install declares, by its permission key: what a review of another revision compares against to
+ * highlight a changed mode (plan task 3.2c, #1856 L3). Read from the approved revision's reviewed
+ * static manifest (its package row); empty when nothing is approved yet.
+ */
+export async function approvedRouteResponses(
+  db: KernelSchemaDb,
+  plugin: string,
+): Promise<Map<string, string>> {
+  const install = await db
+    .selectFrom("extension_installs")
+    .select(["approved_version", "approved_sha512"])
+    .where("name", "=", plugin)
+    .executeTakeFirst();
+  if (!install?.approved_version || !install.approved_sha512) return new Map();
+  const row = await db
+    .selectFrom("extension_packages")
+    .select("section")
+    .where("name", "=", plugin)
+    .where("version", "=", install.approved_version)
+    .where("sha512", "=", install.approved_sha512)
+    .executeTakeFirst();
+  const manifest = (row?.section as { manifest?: { permissions?: { http?: unknown } } } | undefined)
+    ?.manifest;
+  const routes = Array.isArray(manifest?.permissions?.http) ? manifest.permissions.http : [];
+  const out = new Map<string, string>();
+  for (const r of routes as {
+    method?: unknown;
+    path?: unknown;
+    access?: unknown;
+    response?: unknown;
+  }[]) {
+    if (typeof r.method !== "string" || typeof r.path !== "string" || typeof r.access !== "string")
+      continue;
+    out.set(
+      `permissions.http.${r.access}:${r.method} ${r.path}`,
+      typeof r.response === "string" ? r.response : "unary",
+    );
+  }
+  return out;
+}
+
 export async function approvedInstallKeys(db: KernelSchemaDb, plugin: string): Promise<string[]> {
   const row = await db
     .selectFrom("extension_installs")

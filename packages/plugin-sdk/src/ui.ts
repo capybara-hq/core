@@ -745,7 +745,16 @@ export type EmbedChildMessage =
    * embed in the `conversation.panel` slot is honoured. The host answers with its own
    * `panel-mode` once the mode changed (it may refuse, e.g. on a phone).
    */
-  | { protocol: typeof EMBED_PROTOCOL; type: "panel-mode"; full: boolean };
+  | { protocol: typeof EMBED_PROTOCOL; type: "panel-mode"; full: boolean }
+  /**
+   * The page's ticket was refused (a route answered 401, e.g. a ticket from before a kernel
+   * upgrade): the host mints a new one at once and sends it as `token` (at most once per
+   * {@link EMBED_EXPIRED_MIN_MS}); the page retries its request once with it.
+   */
+  | { protocol: typeof EMBED_PROTOCOL; type: "token-expired" };
+
+/** The least time between two renewals a `token-expired` asks for (milliseconds). */
+export const EMBED_EXPIRED_MIN_MS = 30_000;
 
 const NAV_MAX = 2000;
 const RESIZE_MAX = 10000;
@@ -816,6 +825,8 @@ export function parseEmbedChildMessage(m: unknown): EmbedChildMessage | null {
         : null;
     case "panel-mode":
       return typeof m.full === "boolean" ? { protocol, type: "panel-mode", full: m.full } : null;
+    case "token-expired":
+      return Object.keys(m).length === 2 ? { protocol, type: "token-expired" } : null;
     default:
       return null;
   }

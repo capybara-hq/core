@@ -129,4 +129,27 @@ describe("route facts and access in reviews and grant continuity", () => {
       );
     }
   });
+
+  it("marks a route whose response mode differs from the approved revision's (#1856 L3)", async () => {
+    const set = await board({
+      method: "GET",
+      path: "/ui/cards",
+      access: "embed",
+      surfaces: ["board"],
+      response: "stream",
+      purpose,
+    });
+    const route = (approved?: Map<string, string>) =>
+      permissionGroups(set, undefined, approved)
+        .find((g) => g.category === "embedRoutes")
+        ?.entries.find((e) => e.value === "GET /ui/cards (embed)")?.route;
+    const key = "permissions.http.embed:GET /ui/cards";
+    expect(route(new Map([[key, "unary"]]))?.responseChanged).toEqual({ from: "unary" });
+    // the same mode, no approved revision, or another key: nothing marked
+    expect(route(new Map([[key, "stream"]]))).not.toHaveProperty("responseChanged");
+    expect(route()).not.toHaveProperty("responseChanged");
+    expect(route(new Map([["permissions.http.public:GET /ui/cards", "unary"]]))).not.toHaveProperty(
+      "responseChanged",
+    );
+  });
 });

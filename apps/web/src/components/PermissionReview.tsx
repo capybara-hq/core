@@ -239,14 +239,29 @@ function RouteFacts({ route }: { route: NonNullable<PermissionItem["route"]> }) 
         : String(value);
     return [t(`routeLimit.${name}`, { value: shown })];
   });
+  const mode = (m: string) =>
+    m === "stream" || m === "websocket" ? t(`routeResponse.${m}`) : t("routeResponse.unary");
+  const changed = route.responseChanged;
   const lines = [
     ...(route.surfaces ? [t("routeSurfaces", { surfaces: route.surfaces.join(separator) })] : []),
-    ...(route.response ? [t(`routeResponse.${route.response}`)] : []),
+    ...(route.response && !changed ? [t(`routeResponse.${route.response}`)] : []),
     ...(route.headers ? [t("routeHeaders", { headers: route.headers.join(separator) })] : []),
     ...(limits.length > 0 ? [t("routeLimits", { limits: limits.join(separator) })] : []),
   ];
   return (
     <>
+      {changed && (
+        // a changed response mode is no new permission, but the reviewer should see it
+        <Stack direction="row" gap={4} align="center">
+          <Badge tone="warn">{t("routeResponseChangedMark")}</Badge>
+          <Text variant="small">
+            {t("routeResponseChanged", {
+              from: mode(changed.from),
+              to: mode(route.response ?? "unary"),
+            })}
+          </Text>
+        </Stack>
+      )}
       {lines.map((line) => (
         <Text key={line} variant="small" tone="muted">
           {line}

@@ -3922,7 +3922,8 @@
       "routeSurfaces": "Called from the embed pages: {surfaces}",
       "routeResponse": {
         "stream": "Streamed response",
-        "websocket": "WebSocket connection"
+        "websocket": "WebSocket connection",
+        "unary": "Single response"
       },
       "routeHeaders": "Extra request headers: {headers}",
       "routeLimits": "Limits: {limits}",
@@ -3934,7 +3935,9 @@
         "streamSeconds": "open up to {value} s",
         "messageBytes": "messages up to {value}",
         "messagesPerSecond": "{value} messages a second"
-      }
+      },
+      "routeResponseChangedMark": "Changed",
+      "routeResponseChanged": "Response mode changed since the approved version: {from} → {to}"
     },
     "description": "The extensions of the plugins installed in this organization. Fill in organization-level config (such as this organization's own API key) here; enable more on the Plugins page.",
     "platformHint": "Enabled for every organization by the platform · cannot be turned off here",

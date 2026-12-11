@@ -56,6 +56,8 @@ export interface PermissionItem {
     response?: "stream" | "websocket";
     headers?: string[];
     limits?: Partial<Record<RouteLimit, number>>;
+    /** Its response mode differs from the approved revision's (`from`). */
+    responseChanged?: { from: string };
   };
 }
 

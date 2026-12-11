@@ -12,7 +12,10 @@
  * - `panel-mode`: asks the right panel to enter or leave full mode (`full` must be a boolean); it takes
  *   effect only when the caller passes `onPanelMode` (embeds mounted in the `conversation.panel`
  *   slot), and is ignored from embeds in every other slot.
- * Sent to the iframe: `init` after the first load, `token` 60 s before the token expires, `theme` on
+ * - `token-expired`: the page's ticket was refused; a new one is minted at once and sent as `token`
+ *   (at most once per {@link EMBED_EXPIRED_MIN_MS}, never while a renewal runs).
+ * Sent to the iframe: `init` after the first load, `token` 60 s before the token expires (or at once
+ * after a `token-expired`), `theme` on
  * a theme change, and to a `conversation.panel` embed (the caller passes `panelFull`) `panel-mode`
  * with the panel's mode right after `init` and on every change, whoever changed it.
  * A second `load` of the same iframe means the embed navigated away on its own (it may no longer be
@@ -82,7 +85,16 @@ export type EmbedChildMessage =
   | { protocol: typeof EMBED_PROTOCOL; type: "resize"; height: number }
   | { protocol: typeof EMBED_PROTOCOL; type: "navigate"; path: string }
   | { protocol: typeof EMBED_PROTOCOL; type: "toast"; text: string }
-  | { protocol: typeof EMBED_PROTOCOL; type: "panel-mode"; full: boolean };
+  | { protocol: typeof EMBED_PROTOCOL; type: "panel-mode"; full: boolean }
+  /**
+   * The page's ticket was refused (a route answered 401, e.g. a ticket from before a kernel
+   * upgrade): the host mints a new one at once and sends it as `token` (at most once per
+   * {@link EMBED_EXPIRED_MIN_MS}); the page retries its request once with it.
+   */
+  | { protocol: typeof EMBED_PROTOCOL; type: "token-expired" };
+
+/** The least time between two renewals a `token-expired` asks for (milliseconds). */
+export const EMBED_EXPIRED_MIN_MS = 30_000;
 
 /** 令牌过期前多久续期（毫秒）。 */
 export const EMBED_REFRESH_BEFORE_MS = 60_000;
@@ -164,6 +176,8 @@ export function parseEmbedChildMessage(m: unknown): EmbedChildMessage | null {
         : null;
     case "panel-mode":
       return typeof m.full === "boolean" ? { protocol, type: "panel-mode", full: m.full } : null;
+    case "token-expired":
+      return Object.keys(m).length === 2 ? { protocol, type: "token-expired" } : null;
     default:
       return null;
   }
@@ -302,6 +316,11 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
   let fileSent = false;
   /** Bumped per document (frameReset): a read started for an earlier document is never posted. */
   let generation = 0;
+  /** A renewal is running (a timed one or one a `token-expired` asked for). */
+  let renewing = false;
+  /** A `token-expired` renewal ran within the last {@link EMBED_EXPIRED_MIN_MS}. */
+  let cooling = false;
+  let coolTimer: unknown;
   /** The panel mode this document was last told (undefined: not yet, or not a panel embed). */
   let toldFull: boolean | undefined;
 
@@ -378,6 +397,8 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
     return true;
   };
   const refresh = async () => {
+    if (renewing) return;
+    renewing = true;
     try {
       const t = await o.fetchToken();
       if (accept(t)) post({ protocol: EMBED_PROTOCOL, type: "token", token: t.token });
@@ -385,7 +406,19 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
       if (disposed) return;
       o.onTokenError?.(e);
       schedule(EMBED_RETRY_MS);
+    } finally {
+      renewing = false;
     }
+  };
+  /** The page reported its ticket refused: renew now, once per {@link EMBED_EXPIRED_MIN_MS}. */
+  const renewNow = () => {
+    if (cooling || renewing || disposed || token === undefined) return;
+    cooling = true;
+    coolTimer = timers.setTimeout(() => {
+      cooling = false;
+      coolTimer = undefined;
+    }, EMBED_EXPIRED_MIN_MS);
+    void refresh();
   };
 
   return {
@@ -421,6 +454,7 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
         o.onResize(Math.min(EMBED_MAX_HEIGHT, Math.max(EMBED_MIN_HEIGHT, Math.round(m.height))));
       else if (m.type === "navigate") o.onNavigate(m.path);
       else if (m.type === "toast") o.onToast(m.text);
+      else if (m.type === "token-expired") renewNow();
       else o.onPanelMode?.(m.full);
     },
     themeChanged() {
@@ -435,6 +469,8 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
       disposed = true;
       if (timer !== undefined) timers.clearTimeout(timer);
       timer = undefined;
+      if (coolTimer !== undefined) timers.clearTimeout(coolTimer);
+      coolTimer = undefined;
     },
   };
 }

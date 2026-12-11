@@ -195,7 +195,10 @@ export interface PermissionItem {
    * (surfaces, response mode, extra request headers, limits). Bound to the revision, shown so the
    * reviewer sees them; they do not change the route's permission key.
    */
-  route?: { access: HttpAccess } & RouteFacts;
+  route?: { access: HttpAccess } & RouteFacts & {
+      /** Its response mode differs from the approved revision's (`from`), highlighted in reviews. */
+      responseChanged?: { from: string };
+    };
 }
 
 /** The groups whose items are routes. */
@@ -406,6 +409,11 @@ const destinationLabel = (destination: CredentialDestination) =>
 export function permissionGroups(
   set: PermissionSet,
   servingGrantKeys?: ReadonlySet<string>,
+  /**
+   * The approved revision's response mode per route permission key ({@link approvedRouteResponses}):
+   * a route of this set with the same key and another mode carries `responseChanged`.
+   */
+  approvedResponses?: ReadonlyMap<string, string>,
 ): PermissionGroup[] {
   const p = set.permissions;
   const ui = p.ui;
@@ -543,10 +551,18 @@ export function permissionGroups(
   const rawEgressPurpose = p.fullAccess?.rawEgress.purpose;
   // each route item's facts (plan task 3.2c): shown beside the route, never part of its key
   const routes = new Map(
-    p.http.map(({ method, path, access, ...facts }) => [
-      routeItem({ method, path, access }),
-      { access, ...facts },
-    ]),
+    p.http.map(({ method, path, access, ...facts }) => {
+      const before = approvedResponses?.get(`permissions.http.${access}:${method} ${path}`);
+      const now = facts.response ?? "unary";
+      return [
+        routeItem({ method, path, access }),
+        {
+          access,
+          ...facts,
+          ...(before !== undefined && before !== now && { responseChanged: { from: before } }),
+        },
+      ];
+    }),
   );
   const aliasPurposes = new Map((p.net?.privateEndpoints ?? []).map((e) => [e.alias, e.purpose]));
   return groups

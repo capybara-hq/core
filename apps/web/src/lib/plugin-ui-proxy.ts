@@ -96,10 +96,11 @@ const FORWARD_REQUEST = new Set([
 
 /**
  * An embed ticket's Bearer: `cap_emb_` + `base64url.base64url` (the kernel's `ui/embed-tickets.ts`,
- * plan task 3.2c), matched by its exact prefix. Kernel API tokens (`cap_pat_` / `cap_svc_`), Basic
+ * plan task 3.2c), matched by its exact prefix, within the kernel's own ticket limit (8,192
+ * characters: a skill file path of 512 CJK characters makes a claims part of about 2.5 KB). Kernel API tokens (`cap_pat_` / `cap_svc_`), Basic
  * and any other credential are never forwarded, so extension routes never get them.
  */
-const EMBED_BEARER = /^Bearer (cap_emb_[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,128})$/;
+const EMBED_BEARER = /^Bearer (cap_emb_[A-Za-z0-9_-]{1,8140}\.[A-Za-z0-9_-]{1,128})$/;
 
 /**
  * 回传给浏览器的响应头（白名单）。不含 content-encoding（fetch 已解压，body 是明文）、content-length
