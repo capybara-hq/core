@@ -37,7 +37,7 @@
  *    quarantine names) is denied with everything beneath it.
  *
  * Names are compared after Unicode NFKC normalization and full case folding
- * ({@link sandboxFoldName}, identical to Python's `casefold`). Known limitations: a
+ * ({@link sandboxFoldName}). Known limitations: a
  * restricted command cannot `git init`, add a submodule or worktree, or create a bare repository;
  * continuing an operation it started (`git rebase --continue`) runs the todo list it wrote, like
  * any script it wrote; files that tools execute by convention without configuration (for example
@@ -53,9 +53,8 @@
  *   its resolved target: a device worker resolves the protected home locations at operation start
  *   and adds their resolved targets as absolute denies.
  * - The move check needs the entries of a moved directory. A consumer passes them from the source
- *   descriptor; the Python `move_denied` otherwise lists the source path, refusing when it cannot.
- *   A listing is a snapshot: a concurrent writer could add the next component between the check
- *   and the rename, so a consumer that can re-checks the destination after the rename.
+ *   descriptor. A listing is a snapshot: a concurrent writer could add the next component between
+ *   the check and the rename, so a consumer that can re-checks the destination after the rename.
  */
 export const SANDBOX_MANDATORY_WRITE_DENIES: readonly (readonly string[])[] = Object.freeze(
   [
@@ -771,126 +770,3 @@ export function isSandboxMoveDenied(
   if (sourceIsDirectory && j >= 0 && !(i === j && samePrefix(j))) return true;
   return !sourceIsDirectory && to[to.length - 1] === ".git";
 }
-
-/**
- * The same policy for the Python consumers (`linux-sandbox.py`, `native-files.py`): defines
- * `write_denied(path)` and `move_denied(source, destination, is_dir)` with identical rules.
- */
-export const SANDBOX_WRITE_POLICY_PYTHON: string = `
-import unicodedata as _unicodedata
-WRITE_DENIES = [[_unicodedata.normalize("NFKC", n).casefold() for n in e] for e in ${JSON.stringify(SANDBOX_MANDATORY_WRITE_DENIES)}]
-SYSTEM_WRITE_DENIES = [[_unicodedata.normalize("NFKC", n).casefold() for n in p.split("/") if n] for p in ${JSON.stringify(SANDBOX_SYSTEM_WRITE_DENIES)}]
-PREFIX_GUARDED = [(e, False) for e in WRITE_DENIES if len(e) > 1] + [(e, True) for e in SYSTEM_WRITE_DENIES]
-GIT_ALLOWED_DIRECTORIES = set(${JSON.stringify(SANDBOX_GIT_ALLOWED_DIRECTORIES)})
-GIT_ALLOWED_FILES = set(${JSON.stringify(SANDBOX_GIT_ALLOWED_FILES)})
-GIT_DANGER = set(${JSON.stringify([...GIT_DANGER])})
-PROTECTED_PATH_NAMES = set(${JSON.stringify(SANDBOX_PROTECTED_PATH_NAMES)})
-RESERVED_NAME_PREFIX = ${JSON.stringify(SANDBOX_RESERVED_NAME_PREFIX)}
-
-
-def _fold_parts(path):
-    return [_unicodedata.normalize("NFKC", p).casefold() for p in path.split("/") if p]
-
-
-def _holds_head(head, prefix):
-    if head == "logs":
-        return not prefix or (len(prefix) == 3 and prefix[0] == "refs" and prefix[1] == "remotes")
-    if head == "refs":
-        return len(prefix) == 2 and prefix[0] == "remotes"
-    return head == "sequencer" and not prefix
-
-
-def _subtree_allowed(head, rest):
-    for k, name in enumerate(rest):
-        if name == ".git":
-            return False
-        if name == "head" and not (k == len(rest) - 1 and _holds_head(head, rest[:k])):
-            return False
-        if name in ("objects", "commondir", "gitdir") and _holds_head(head, rest[:k]):
-            return False
-    return True
-
-
-def _git_internal_allowed(rel):
-    if not rel:
-        return True
-    head = rel[0]
-    if head in GIT_ALLOWED_DIRECTORIES:
-        return _subtree_allowed(head, rel[1:])
-    if head in ("modules", "worktrees") and len(rel) > 1:
-        rest = rel[1:]
-        if head == "worktrees":
-            return _git_internal_allowed(rest[1:])
-        readings = [rest[k + 1:] for k in range(len(rest))]
-        if any(r and r[0] in GIT_DANGER and not _git_internal_allowed(r) for r in readings):
-            return False
-        return any(r and _git_internal_allowed(r) for r in readings)
-    if len(rel) == 1:
-        base = head[:-5] if head.endswith(".lock") else head
-        stash = base.startswith("index.stash.") and base[12:].isascii() and base[12:].isdigit()
-        return base in GIT_ALLOWED_FILES or stash
-    return head == "info" and len(rel) == 2 and rel[1] in ("exclude", "exclude.lock")
-
-
-def write_denied(path):
-    names = _fold_parts(path)
-    if any(n.startswith(RESERVED_NAME_PREFIX) for n in names):
-        return True
-    for system in SYSTEM_WRITE_DENIES:
-        if names[:len(system)] == system:
-            return True
-    for entry in WRITE_DENIES:
-        for i in range(len(names) - len(entry) + 1):
-            if names[i:i + len(entry)] == entry:
-                return True
-    if ".git" in names:
-        return not _git_internal_allowed(names[names.index(".git") + 1:])
-    return bool(names) and names[-1] == "head"
-
-
-def _prefix_next(dst):
-    nxt = []
-    for names, anchored in PREFIX_GUARDED:
-        for k in range(1, len(names)):
-            if (anchored and len(dst) != k) or len(dst) < k:
-                continue
-            if dst[len(dst) - k:] == names[:k]:
-                nxt.append(names[k])
-    return nxt
-
-
-def move_denied(source, destination, is_dir, entries=None):
-    if write_denied(source) or write_denied(destination):
-        return True
-    src, dst = _fold_parts(source), _fold_parts(destination)
-    # an anchored deny's ancestor never moves away: a link resolved into it would dangle
-    for names, anchored in PREFIX_GUARDED:
-        if anchored and len(src) < len(names) and names[:len(src)] == src:
-            return True
-    nxt = _prefix_next(dst)
-    if nxt:
-        if not is_dir:
-            return True
-        if entries is None:
-            # no entries given: list the source path itself, refusing what cannot be listed
-            try:
-                import os as _os
-                entries = _os.listdir(source)
-            except OSError:
-                return True
-        if any(_unicodedata.normalize("NFKC", n).casefold() in nxt for n in entries):
-            return True
-
-    def protected_at(names):
-        return next((k for k, n in enumerate(names) if n in PROTECTED_PATH_NAMES), -1)
-
-    def same_prefix(n):
-        return n >= 0 and len(dst) > n + 1 and dst[:n + 1] == src[:n + 1]
-    i = protected_at(src)
-    if i >= 0 and not same_prefix(i):
-        return True
-    j = protected_at(dst)
-    if is_dir and j >= 0 and not (i == j and same_prefix(j)):
-        return True
-    return (not is_dir) and bool(dst) and dst[-1] == ".git"
-`;

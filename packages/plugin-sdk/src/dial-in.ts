@@ -1,6 +1,6 @@
 /**
  * The dial-in channel: the kernel's generic way for a machine to connect to a deployment and
- * serve one device of a `device-provider@1` extension that declares `permissions.dialIn`. The
+ * serve one device of a `device-provider@2` extension that declares `permissions.dialIn`. The
  * kernel signs the machine in, holds its socket on the gateway role, bounds every frame by the
  * negotiated size and relays the frames' opaque `body` between the machine and the device's
  * provider. It never reads a body: what a body means is the provider's protocol, named by
@@ -345,7 +345,7 @@ export class DialInStreamElsewhereError extends Error {
 }
 
 /**
- * `ctx.devices` (requires `provides: ["device-provider@1"]`): what a device provider tells the
+ * `ctx.devices` (requires `provides: ["device-provider@2"]`): what a device provider tells the
  * kernel about its devices.
  */
 export interface DevicesCtx {

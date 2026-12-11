@@ -1,7 +1,5 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  DEVICE_PROVIDER_EXTENSION_POINT,
-  DEVICE_REPORT_LIMITS,
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_NAME_RE,
   deviceServiceId,
@@ -19,18 +17,13 @@ import {
   SANDBOX_ROOTS,
   SANDBOX_TAG_RE,
   SandboxGoneError,
-  type SandboxLimits,
   sandboxProxyRefusalLayer,
   validateAllowHost,
   validateSandboxPath,
   validateSandboxPathShape,
 } from "../src/index.js";
 
-describe("device-provider@1", () => {
-  it("DEVICE_PROVIDER_EXTENSION_POINT is device-provider@1", () => {
-    expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@1");
-  });
-
+describe("device-provider", () => {
   it("isFileSystemGoneError recognises a copy from another SDK instance", () => {
     const copy = Object.assign(new Error("volume gone"), {
       name: "FileSystemGoneError",
@@ -182,25 +175,7 @@ describe("validateSandboxPathShape", () => {
   });
 });
 
-describe("SandboxLimits", () => {
-  it("carries resources and the network, and no mode, tier or egress fields", () => {
-    expectTypeOf<SandboxLimits>().toMatchTypeOf<{
-      cpu: number;
-      memoryMb: number;
-      diskMb: number;
-      network: { kind: "open-public" | "allowlist"; hosts: string[] };
-    }>();
-    expectTypeOf<"mode" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
-    expectTypeOf<"tier" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
-    expectTypeOf<"egress" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
-    expectTypeOf<"allowHosts" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
-    expectTypeOf<"defaultTier" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
-    expectTypeOf<
-      "allowUnsandboxed" extends keyof SandboxLimits ? true : false
-    >().toEqualTypeOf<false>();
-    expectTypeOf<"devHosts" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
-  });
-
+describe("device report", () => {
   it("parseDeviceReport accepts the index shape and refuses extra keys, long text, bad home", () => {
     const ok = {
       revision: "r1",
@@ -241,31 +216,6 @@ describe("SandboxLimits", () => {
       limitWith({ en: "x".repeat(60), zh: "二" }),
     );
     expect(() => parseDeviceReport({ ...ok, reset: "no" })).toThrow(TypeError);
-  });
-
-  it("parseDeviceReport keeps an optional localized changeHint within its size", () => {
-    const ok = {
-      revision: "r1",
-      description: { en: "Docker container" },
-      home: null,
-      limits: [],
-      reset: true,
-    };
-    const hinted = {
-      ...ok,
-      changeHint: { en: "The super admin sets these.", zh: "由超级管理员设置。" },
-    };
-    expect(parseDeviceReport(hinted)).toEqual(hinted);
-    expect(parseDeviceReport(ok)).not.toHaveProperty("changeHint");
-    expect(() => parseDeviceReport({ ...ok, changeHint: "plain" })).toThrow(TypeError);
-    expect(() => parseDeviceReport({ ...ok, changeHint: { en: "" } })).toThrow(TypeError);
-    expect(() => parseDeviceReport({ ...ok, changeHint: { en: "x", de: "y" } })).toThrow(TypeError);
-    expect(() =>
-      parseDeviceReport({
-        ...ok,
-        changeHint: { en: "x".repeat(DEVICE_REPORT_LIMITS.changeHintChars + 1) },
-      }),
-    ).toThrow(TypeError);
   });
 
   it("isProjectPathRefusedError is duck-typed and keeps the reason", () => {

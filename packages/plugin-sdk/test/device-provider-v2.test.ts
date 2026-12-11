@@ -1,0 +1,188 @@
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  assertDeviceProviderDeclarations,
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  type DeviceProvider,
+  DeviceRequestNotSentError,
+  type ExecRequest,
+  isDeviceRequestNotSent,
+  isPermissionProfile,
+  isSandboxOperationOutcomeUnknownError,
+  isSandboxScopeDeniedError,
+  isSandboxWorkUnsettledError,
+  parseDeviceReport,
+  parseExecRequest,
+  parseExecResult,
+  type SandboxLimits,
+  SandboxOperationOutcomeUnknownError,
+  SandboxScopeDeniedError,
+  SandboxWorkUnsettledError,
+} from "../src/index.js";
+
+const none = {
+  owner: false,
+  outsideSandbox: false,
+  privateHosts: false,
+  egressAllowlist: false,
+  hostServices: false,
+};
+
+const rules = { writeRoots: "instance", privateHosts: [], publicNetwork: "open" } as const;
+
+const request = {
+  command: "echo ok",
+  timeoutMs: 1000,
+  maxOutputBytes: 4096,
+  tag: "0b7c3f9e-4a1d-4c2e-9f00-1234567890ab",
+  actor: { accountId: "a1", conversationId: "c1" },
+  rules,
+};
+
+describe("device-provider@2", () => {
+  it("names the point @2", () => {
+    expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@2");
+  });
+
+  it("refuses outsideSandbox or hostServices without owner", () => {
+    expect(() => assertDeviceProviderDeclarations({ ...none, outsideSandbox: true })).toThrow(
+      /outsideSandbox requires owner/,
+    );
+    expect(() => assertDeviceProviderDeclarations({ ...none, hostServices: true })).toThrow(
+      /hostServices requires owner/,
+    );
+  });
+
+  it("accepts the five declarations and returns a frozen copy", () => {
+    const owner = { ...none, owner: true, outsideSandbox: true, hostServices: true };
+    const parsed = assertDeviceProviderDeclarations(owner);
+    expect(parsed).toEqual(owner);
+    expect(parsed).not.toBe(owner);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(assertDeviceProviderDeclarations({ ...none, privateHosts: true })).toEqual({
+      ...none,
+      privateHosts: true,
+    });
+  });
+
+  it("requires every declaration as a boolean and refuses unknown keys", () => {
+    const { hostServices: _, ...missing } = none;
+    expect(() => assertDeviceProviderDeclarations(missing)).toThrow(TypeError);
+    expect(() => assertDeviceProviderDeclarations({ ...none, owner: "yes" })).toThrow(
+      /owner must be a boolean/,
+    );
+    expect(() => assertDeviceProviderDeclarations({ ...none, networkAllowlist: true })).toThrow(
+      /unknown/,
+    );
+    expect(() => assertDeviceProviderDeclarations(null)).toThrow(TypeError);
+    expect(() => assertDeviceProviderDeclarations([])).toThrow(TypeError);
+  });
+
+  it("parses an exec result's network report, capped at 20 per list", () => {
+    const ok = { exitCode: 0, timedOut: false, stdout: "ok\n", stderr: "", truncated: false };
+    expect(parseExecResult(ok)).toEqual(ok);
+    const reported = {
+      ...ok,
+      network: { asks: ["nas.local", "nas.local"], privateAccess: ["10.0.0.5:5432"] },
+    };
+    expect(parseExecResult(reported).network).toEqual({
+      asks: ["nas.local"],
+      privateAccess: ["10.0.0.5:5432"],
+    });
+    const asks = Array.from({ length: 25 }, (_, i) => `10.0.0.${i + 1}`);
+    expect(() => parseExecResult({ ...ok, network: { asks, privateAccess: [] } })).toThrow(
+      TypeError,
+    );
+  });
+
+  it("parses the refused write and refuses other shapes", () => {
+    const ok = { exitCode: null, timedOut: true, stdout: "", stderr: "", truncated: true };
+    expect(parseExecResult(ok)).toEqual(ok);
+    expect(parseExecResult({ ...ok, writeRefused: { path: "/etc/hosts" } }).writeRefused).toEqual({
+      path: "/etc/hosts",
+    });
+    expect(() => parseExecResult({ ...ok, writeRefused: { path: "relative" } })).toThrow(TypeError);
+    expect(() => parseExecResult({ ...ok, exitCode: 1.5 })).toThrow(TypeError);
+    expect(() => parseExecResult({ ...ok, stdout: 1 })).toThrow(TypeError);
+    expect(() => parseExecResult({ ...ok, blocked: [] })).toThrow(/unknown/);
+    expect(() =>
+      parseExecResult({ ...ok, network: { blocked: [{ host: "x", port: 1, layer: "org" }] } }),
+    ).toThrow(TypeError);
+  });
+
+  it("parses an exec request with its rules and a tag that a kill pattern cannot misread", () => {
+    const parsed = parseExecRequest({ ...request, cwd: "/workspace", env: { A: "1" } });
+    expect(parsed).toEqual({ ...request, cwd: "/workspace", env: { A: "1" } });
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(() => parseExecRequest({ ...request, tag: "Bad Tag" })).toThrow(/tag/);
+    expect(() => parseExecRequest({ ...request, command: "" })).toThrow(/command/);
+    expect(() => parseExecRequest({ ...request, timeoutMs: 0 })).toThrow(/timeoutMs/);
+    expect(() => parseExecRequest({ ...request, rules: { ...rules, extra: 1 } })).toThrow(/rules/);
+    expect(() => parseExecRequest({ ...request, background: true })).toThrow(/unknown/);
+    expect(() => parseExecRequest({ ...request, actor: { accountId: "a1" } })).toThrow(/actor/);
+    expect(() => parseExecRequest({ ...request, env: { A: 1 } })).toThrow(/env/);
+  });
+
+  it("reports no changeHint and no limitedBy", () => {
+    const report = {
+      revision: "r1",
+      description: { en: "x" },
+      home: null,
+      limits: [],
+      reset: true,
+    };
+    expect(parseDeviceReport(report)).toEqual(report);
+    expect(() => parseDeviceReport({ ...report, changeHint: { en: "x" } })).toThrow(/unknown/);
+    expect(() => parseDeviceReport({ ...report, limitedBy: [] })).toThrow(/unknown/);
+  });
+
+  it("keeps the definite refusal and unknown outcome errors, recognised across SDK copies", () => {
+    const unsettled = new SandboxWorkUnsettledError("earlier work has not settled");
+    expect(unsettled).toBeInstanceOf(Error);
+    expect(unsettled.name).toBe("SandboxWorkUnsettledError");
+    expect(isSandboxWorkUnsettledError(unsettled)).toBe(true);
+    const notSent = new DeviceRequestNotSentError("connection changed");
+    expect(isSandboxScopeDeniedError(notSent)).toBe(true);
+    expect(isDeviceRequestNotSent(notSent)).toBe(true);
+    expect(isDeviceRequestNotSent(new SandboxScopeDeniedError("outside writeRoots"))).toBe(false);
+    expect(
+      isSandboxOperationOutcomeUnknownError(new SandboxOperationOutcomeUnknownError("relay lost")),
+    ).toBe(true);
+    expect(
+      isSandboxScopeDeniedError(
+        Object.assign(new Error("x"), {
+          name: "SandboxScopeDeniedError",
+          sandboxScopeDenied: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(isPermissionProfile("approve-for-me")).toBe(true);
+    expect(isPermissionProfile("auto")).toBe(false);
+  });
+
+  it("has the small contract: rules on every work call, no scoped surface, no network limits", () => {
+    expectTypeOf<ExecRequest["rules"]["writeRoots"]>().toEqualTypeOf<string[] | "instance">();
+    expectTypeOf<"network" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
+    expectTypeOf<SandboxLimits>().toEqualTypeOf<{
+      cpu: number;
+      memoryMb: number;
+      diskMb: number;
+      maxCommandSeconds: number;
+    }>();
+    type Removed =
+      | "permissionSupport"
+      | "operation"
+      | "prepare"
+      | "browse"
+      | "revokeOperation"
+      | "background"
+      | "networkAllowlist"
+      | "limitsApplyAt"
+      | "update"
+      | "appliedNetwork"
+      | "killAll"
+      | "killTagged"
+      | "concurrentExec";
+    expectTypeOf<Extract<Removed, keyof DeviceProvider>>().toEqualTypeOf<never>();
+    expectTypeOf<DeviceProvider["kill"]>().returns.resolves.toEqualTypeOf<{ killed: string[] }>();
+  });
+});

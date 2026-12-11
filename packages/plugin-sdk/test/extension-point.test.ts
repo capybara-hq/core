@@ -26,21 +26,21 @@ describe("EXTENSION_POINTS majors", () => {
     for (const [name, info] of Object.entries(EXTENSION_POINTS)) {
       expect(info.majors.length, name).toBeGreaterThan(0);
     }
-    expect(EXTENSION_POINTS["device-provider"]?.majors).toEqual([1]);
+    expect(EXTENSION_POINTS["device-provider"]?.majors).toEqual([2]);
     expect(EXTENSION_POINTS["model-provider"]?.majors).toEqual([2]);
     expect(EXTENSION_POINTS.channel?.majors).toEqual([1]);
   });
 });
 
-describe("device-provider@1", () => {
-  it("is a multi, brokered, org-scoped point and sandbox is gone", () => {
+describe("device-provider@2", () => {
+  it("is a multi, brokered, org-scoped point with only major 2, and sandbox is gone", () => {
     expect(EXTENSION_POINTS["device-provider"]).toMatchObject({
-      majors: [1],
+      majors: [2],
       cardinality: "multi",
       orgScoped: true,
     });
     expect(EXTENSION_POINTS.sandbox).toBeUndefined();
-    expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@1");
+    expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@2");
   });
 });
 

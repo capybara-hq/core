@@ -238,17 +238,17 @@ describe("validatePermissions setupChecks", () => {
 });
 
 describe("permissions.dialIn", () => {
-  const provides = ["device-provider@1"];
+  const provides = ["device-provider@2"];
   it("accepts permissions.dialIn with a protocol", () => {
     expect(
       validatePermissions("p", { dialIn: { protocol: "capybara-device/6" } }, provides),
     ).toEqual([]);
   });
-  it("rejects dialIn without provides device-provider@1", () => {
+  it("rejects dialIn without provides device-provider@2", () => {
     for (const other of [undefined, [], ["channel@1"]]) {
       expect(
         validatePermissions("p", { dialIn: { protocol: "capybara-device/6" } }, other).join(),
-      ).toMatch(/device-provider@1/);
+      ).toMatch(/device-provider@2/);
     }
   });
   it("rejects a malformed dialIn protocol", () => {

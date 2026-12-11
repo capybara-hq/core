@@ -1,10 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LINUX_SANDBOX_SOURCE } from "../src/sandbox-linux-runtime-source.js";
-import { NATIVE_FILES_SOURCE } from "../src/sandbox-native-runtime-source.js";
 import {
   isSandboxHomeWriteDenied,
   isSandboxMoveDenied,
@@ -13,7 +7,6 @@ import {
   SANDBOX_PROTECTED_PATH_NAMES,
   SANDBOX_RESERVED_NAME_PREFIX,
   SANDBOX_SYSTEM_WRITE_DENIES,
-  SANDBOX_WRITE_POLICY_PYTHON,
   sandboxFoldName,
   sandboxRuntimeDirectoryOf,
 } from "../src/sandbox-write-denies.js";
@@ -206,8 +199,24 @@ const ALLOWED = [
   "/w/.git/MERGE_AUTOSTASH",
   ...PERSISTENCE_ALLOWED,
 ];
-/** Names whose folding differs between toLowerCase and full case folding (and NFKC). */
-const FOLDS = ["Straße", "ſ", "\u212A", "ΣΑΣ", "ς", "ǰ", "ŉ", "ᏸ", "Ꭰ", "ﬃ", "ＡＢＣ", "İ"];
+/**
+ * Names whose folding differs between toLowerCase and full case folding (and NFKC), with their
+ * folded form (Python's `normalize("NFKC", s).casefold()`).
+ */
+const FOLDS: [string, string][] = [
+  ["Straße", "strasse"],
+  ["ſ", "s"],
+  ["\u212A", "k"],
+  ["ΣΑΣ", "\u03c3\u03b1\u03c3"],
+  ["ς", "\u03c3"],
+  ["ǰ", "j\u030c"],
+  ["ŉ", "\u02bcn"],
+  ["ᏸ", "\u13f0"],
+  ["Ꭰ", "\u13a0"],
+  ["ﬃ", "ffi"],
+  ["ＡＢＣ", "abc"],
+  ["İ", "i\u0307"],
+];
 /** [source, destination, source is a directory, refused, the source directory's entries]. */
 const MOVES: [string, string, boolean, boolean, string[]?][] = [
   // nothing sandboxed moves into or out of a reserved staging name
@@ -329,6 +338,10 @@ describe("restricted write policy", () => {
     for (const path of ALLOWED) expect(isSandboxWriteDenied(path), path).toBe(false);
   });
 
+  it("folds names with NFKC and full case folding, not toLowerCase", () => {
+    for (const [name, folded] of FOLDS) expect(sandboxFoldName(name), name).toBe(folded);
+  });
+
   it("reserves the broker's staging prefix, folded", () => {
     expect(SANDBOX_RESERVED_NAME_PREFIX).toBe(".capybara-staging-");
     expect(sandboxFoldName(SANDBOX_RESERVED_NAME_PREFIX)).toBe(SANDBOX_RESERVED_NAME_PREFIX);
@@ -353,54 +366,5 @@ describe("restricted write policy", () => {
     expect(new Set(SANDBOX_PROTECTED_PATH_NAMES)).toEqual(new Set([".git", ...single]));
     for (const name of ["library", "at", "spool", ".config", ".local", ".claude", "var"])
       expect(SANDBOX_PROTECTED_PATH_NAMES, name).not.toContain(name);
-  });
-
-  it("the Python policy lists the source directory itself when no entries are given", () => {
-    const dir = mkdtempSync(join(tmpdir(), "move-policy-"));
-    try {
-      mkdirSync(join(dir, "prep", "LaunchAgents"), { recursive: true });
-      mkdirSync(join(dir, "plain", "Caches"), { recursive: true });
-      const program = `${SANDBOX_WRITE_POLICY_PYTHON}
-import json, sys
-d = sys.argv[1]
-print(json.dumps([move_denied(d + "/prep", "/Users/u/Library", True),
-                  move_denied(d + "/plain", "/Users/u/Library", True),
-                  move_denied(d + "/missing", "/Users/u/Library", True)]))
-`;
-      const out = JSON.parse(
-        execFileSync("python3", ["-I", "-c", program, dir], { encoding: "utf8" }),
-      ) as boolean[];
-      // a source that cannot be listed is refused
-      expect(out).toEqual([true, false, true]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("the Python policy the launcher and the native helper embed decides identically", () => {
-    expect(LINUX_SANDBOX_SOURCE).toContain(SANDBOX_WRITE_POLICY_PYTHON);
-    expect(NATIVE_FILES_SOURCE).toContain(SANDBOX_WRITE_POLICY_PYTHON);
-    const program = `${SANDBOX_WRITE_POLICY_PYTHON}
-import json, sys
-data = json.loads(sys.stdin.read())
-print(json.dumps({"writes": [write_denied(p) for p in data["paths"]],
-                  "moves": [move_denied(a, b, d, c) for a, b, d, c in data["moves"]],
-                  "folds": _fold_parts("/".join(data["folds"]))}))
-`;
-    const paths = [...DENIED, ...ALLOWED];
-    const out = JSON.parse(
-      execFileSync("python3", ["-I", "-c", program], {
-        input: JSON.stringify({
-          paths,
-          moves: MOVES.map(([a, b, d, , c]) => [a, b, d, c ?? null]),
-          folds: FOLDS,
-        }),
-        encoding: "utf8",
-      }),
-    ) as { writes: boolean[]; moves: boolean[]; folds: string[] };
-    // the same full case folding on both sides (toLowerCase alone differs on most of these)
-    expect(FOLDS.map(sandboxFoldName)).toEqual(out.folds);
-    expect(out.writes).toEqual(paths.map(isSandboxWriteDenied));
-    expect(out.moves).toEqual(MOVES.map(([a, b, d, , c]) => isSandboxMoveDenied(a, b, d, c)));
   });
 });

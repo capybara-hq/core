@@ -601,7 +601,7 @@ export interface ExtensionContext {
   dialIn: DialInChannel;
   /**
    * Tells the kernel about this extension's devices (requires `provides` to include
-   * `device-provider@1`, see {@link DevicesCtx}).
+   * `device-provider@2`, see {@link DevicesCtx}).
    */
   devices: DevicesCtx;
   /**

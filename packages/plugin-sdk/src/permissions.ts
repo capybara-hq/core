@@ -134,7 +134,7 @@ export interface ExtensionPermissions {
   /**
    * The dial-in channel (`ctx.dialIn`): machines connect to the deployment and serve this
    * extension's devices, speaking `protocol` (`<name>/<major>`, {@link DIAL_IN_PROTOCOL_RE}) inside
-   * the kernel's envelope. Only for an extension that provides `device-provider@1`; its provider
+   * the kernel's envelope. Only for an extension that provides `device-provider@2`; its provider
    * then implements `dialIn` (`DialInHandler`).
    */
   dialIn?: { protocol: string };
@@ -371,7 +371,7 @@ function strList(label: string, v: unknown, errs: string[]): string[] {
 
 /**
  * Validates the permission manifest and returns the list of errors (empty means valid). `provides`
- * is the manifest's `provides` (`permissions.dialIn` needs `device-provider@1` in it).
+ * is the manifest's `provides` (`permissions.dialIn` needs `device-provider@2` in it).
  */
 export function validatePermissions(
   plugin: string,
