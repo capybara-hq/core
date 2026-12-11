@@ -46,7 +46,7 @@ commands on the device.
 - One concept, **device** (设备), and one rule set for every device. What differs comes only from
   the provider's declarations (§5.1).
 - A person's own computer works for everyday development with no setting changed. It reads the
-  machine, writes in the conversation's project (or the home directory when there is no project),
+  machine, writes in the conversation's project (or `~/Capybara` when there is no project),
   and reaches the internet and localhost.
 - Every widening a person may need is an approval in the conversation, audited.
 - A compromised deployment cannot widen what a person's computer does: widening approvals are
@@ -139,7 +139,7 @@ Rules marked *fixed* cannot be changed by the deployment at all.
 | Read files | The whole machine except the deny list | The whole instance | *Fixed* deny list |
 | Deny list (read and write) | Secrets and credentials (`DEVICE_DENIED_SECRET_PATHS`), capybara-device's own state, every other connection's state and working directory | The provider's own secrets, if any | *Fixed* on the machine |
 | Write files: a conversation with a project | The project directory, the workspace, temp | The whole instance **(decided)** | A directory approved in the conversation |
-| Write files: a conversation without a project (free mode) | The home directory except the protected paths, plus temp **(decided)** | The whole instance | A directory approved in the conversation |
+| Write files: a conversation without a project (free mode) | `~/Capybara` (created by the machine), the workspace and temp **(decided 2026-12-11; was the whole home)** | The whole instance | A directory approved in the conversation |
 | Protected paths (never writable inside the sandbox) | Shell startup files (`~/.zshrc`, `~/.bashrc`, `~/.profile`, …), `~/.ssh`, git hooks and config, capybara-device's own state, the deny list, the rest of `sandbox-write-denies.ts` | — | *Fixed* |
 | Extra writable directory | Asked in the conversation. Valid for **that conversation only**, like Claude Code's `/add-dir`. Never becomes a project and is never remembered on the device **(decided)**. Signed (§5.4). | Not needed | — |
 | Public internet | Open, unrestricted, as in Claude Code **(decided)** | Open, or an allowlist: platform default, org may narrow **(decided)** | Allowlist hosts: the org admin |
@@ -353,9 +353,8 @@ file system:
 - open with `O_NOFOLLOW`, write a temp file in the same directory, and rename it into place.
 
 This is the check that the Seatbelt and bubblewrap profiles make for `Bash`, written once in
-TypeScript. The pinned-descriptor broker is not kept. A remaining rename race only lets a process
-that can already write inside a writable root redirect a write within its reach. The builder tests
-the symlink and rename cases.
+TypeScript. The pinned-descriptor broker is not kept; instead each operation pins the checked
+directory (planning notes, 2026-12-11). The builder tests the symlink and rename cases.
 
 **Rules, not policy.** `policy.json`, `ownerCeiling`, `projectPaths`, `allowedDomains`,
 `allowCredentials`, `cpu` / `memoryMb` and the reach tiers are deleted. That includes
@@ -366,7 +365,7 @@ They are replaced by three things:
   this program's state and other connections' directories), the protected paths, and the metadata
   block.
 - **The operation's rules**, sent by the kernel with every operation:
-  - `writeRoots`: the project or, in free mode, the home; plus the conversation's approved
+  - `writeRoots`: the project or, in free mode, `~/Capybara`; plus the conversation's approved
     directories;
   - `privateHosts`: remembered plus run grants;
   - `outsideSandbox`: a flag for this call only;
@@ -483,7 +482,7 @@ replaced by `operationRules(conversation, device)`. The layers being replaced:
 `operationRules` returns:
 
 - `writeRoots`:
-  - with an owner: the project directory and the workspace, or in free mode the home; plus the
+  - with an owner: the project directory and the workspace, or in free mode `~/Capybara` and the workspace; plus the
     conversation's approved directories;
   - without an owner: the whole instance.
 - `privateHosts`: the device's remembered hosts plus the run's grants (empty when the provider does
@@ -820,7 +819,7 @@ to the service unchanged. The service enforces it. A local agents example:
 - **The statement records the rendered text** in `text`, so the audit and the service see what the
   person was shown.
 - **Scope variables.** A scope may use two variables that the kernel substitutes before signing:
-  `$project` (the conversation's project directory, or the home directory in free mode) and
+  `$project` (the conversation's project directory, or `~/Capybara` in free mode) and
   `$conversationId`. A plugin that lists options before a conversation exists can therefore still
   bind the directory.
 
@@ -1035,7 +1034,7 @@ Today:
 
 Becomes:
 
-> writes stay in the conversation's project (or the home, minus protected paths, without one) and
+> writes stay in the conversation's project (or `~/Capybara` without one) and
 > its approved directories; internet and localhost open (devices without an owner: org may narrow
 > to an allowlist); a private host asks, remembered per device; metadata always closed; the
 > machine's consent is the ceiling
@@ -1116,6 +1115,30 @@ plans can cite them:
   - the sandbox-runtime patch adds `linuxNetworkNamespacePid`, per-command relay ports, and a
     `NO_PROXY` without private ranges.
   - The phase 1 plan records the result table.
+- **Free mode writes `~/Capybara`, not the whole home (maintainer, 2026-12-11).** Review showed the
+  home holds an open-ended set of files that run code later (shell, editor, terminal, direnv, tool
+  configs), and on Linux a whole-home write root cannot be protected (bubblewrap cannot deny by
+  name pattern; the home is too large to index). Other home directories are approved per
+  conversation (§6.2's directory crossing).
+- **Linux quarantines new git metadata instead of refusing it (maintainer, 2026-12-11).**
+  bubblewrap protects only paths that exist when a command starts. The machine watches the write
+  roots and renames a new `.git`, `HEAD` outside a gitdir, `commondir` or protected name to
+  `<name>.capybara-quarantine-<time>`, sweeps after each command, and refuses the sandboxed run
+  when a project is too large to index within the time budget. The window between creation and
+  quarantine is milliseconds; a person's own new `.git` in a root is also moved aside while an
+  agent command runs. Linux denies only existing protected paths and the fixed home paths; it
+  creates no placeholders in projects.
+- **In-process file operations pin the checked directory** (§6.1 corrected): the earlier sentence
+  that a rename race "only lets a process redirect a write within its reach" was false (review
+  reproduced writes outside the root). Each operation runs in one synchronous block that changes
+  into the checked directory, verifies it, and uses relative names; reads check the handle's
+  device and inode.
+- **Residuals the consent text states:** PATH directories under the home that the deny tables do
+  not list; existing separate git directories with arbitrary names inside a write root; a hard
+  link to a secret that the person created inside a write root; sandboxed listeners on macOS
+  reachable on the LAN when bound to all interfaces; connections of one machine share host
+  loopback, so one connection's sandbox can reach another's forwarded dev servers; `git init` /
+  `git clone` / submodule checkout are refused inside the sandbox on macOS.
 
 ## Left to the builder
 
