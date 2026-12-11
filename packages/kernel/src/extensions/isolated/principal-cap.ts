@@ -43,7 +43,14 @@ export class AdaptivePrincipalCap {
     { principals: new Set(), overflow: false },
   ];
 
-  constructor(private readonly saturation: LoopSaturation) {
+  /**
+   * `queuedWeight`: how much a principal's queued calls count toward dominance, 0 to 1
+   * (`adaptiveCapQueuedWeightPercent` / 100). At 0, dominance is judged on reserved calls only.
+   */
+  constructor(
+    private readonly saturation: LoopSaturation,
+    private readonly queuedWeight: () => number = () => 0,
+  ) {
     saturation.onWindow((utilization, target) => this.closeWindow(utilization, target));
   }
 
@@ -54,9 +61,18 @@ export class AdaptivePrincipalCap {
 
   /**
    * The unary in-flight cap for `principal`, which holds `reserved` of the extension's
-   * `totalReserved` unary calls on this replica; `base` is `maxUnaryPerPrincipal`.
+   * `totalReserved` unary calls on this replica and has `queued` of its `totalQueued` waiting;
+   * `base` is `maxUnaryPerPrincipal`. Dominance counts `reserved + w × queued` against
+   * `totalReserved + w × totalQueued`, `w` the queued weight (0: reserved calls only, as in 2.2i).
    */
-  limit(principal: string, base: number, reserved: number, totalReserved: number): number {
+  limit(
+    principal: string,
+    base: number,
+    reserved: number,
+    totalReserved: number,
+    queued = 0,
+    totalQueued = 0,
+  ): number {
     this.saturation.advance();
     this.remember(principal);
     if (this.factor >= 1) return base;
@@ -66,7 +82,10 @@ export class AdaptivePrincipalCap {
     // now" would rarely hold; a principal truly alone on the extension has no one here to
     // protect, and saturation from elsewhere is left to each extension's own dominant principal
     // (#1800 review L1).
-    if (reserved >= CAP_FLOOR && reserved * 2 >= totalReserved && this.othersRecently(principal)) {
+    const weight = Math.min(1, Math.max(0, this.queuedWeight()));
+    const demand = reserved + weight * queued;
+    const totalDemand = totalReserved + weight * totalQueued;
+    if (demand >= CAP_FLOOR && demand * 2 >= totalDemand && this.othersRecently(principal)) {
       this.dominantUntil.set(principal, window + 1);
     }
     const until = this.dominantUntil.get(principal);

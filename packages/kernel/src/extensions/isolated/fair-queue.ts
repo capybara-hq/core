@@ -103,6 +103,16 @@ export class FairQueue {
     return this.running[work];
   }
 
+  /** Calls of any kind waiting in the queue across every org and principal. */
+  queuedTotal(): number {
+    return this.queued;
+  }
+
+  /** The principal's calls of any kind waiting in the queue. */
+  principalQueued(call: Reservation): number {
+    return this.orgs.get(call.org)?.principals.get(call.principal)?.queued ?? 0;
+  }
+
   principalReserved(call: Reservation): number {
     return this.orgs.get(call.org)?.principals.get(call.principal)?.running[call.work] ?? 0;
   }

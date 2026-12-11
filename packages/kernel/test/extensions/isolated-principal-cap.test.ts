@@ -7,8 +7,8 @@ import {
   RECENT_WINDOWS,
 } from "../../src/extensions/isolated/principal-cap.js";
 
-/** A cap on a manual clock and utilization, with a 60% target. */
-function harness() {
+/** A cap on a manual clock and utilization, with a 60% target and a queued weight. */
+function harness(queuedWeight?: () => number) {
   let now = 0;
   let utilization = 0;
   const saturation = new LoopSaturation({
@@ -16,7 +16,7 @@ function harness() {
     now: () => now,
     utilization: () => utilization,
   });
-  const cap = new AdaptivePrincipalCap(saturation);
+  const cap = new AdaptivePrincipalCap(saturation, queuedWeight);
   return {
     cap,
     load: (value: number) => {
@@ -150,5 +150,72 @@ describe("saturation-adaptive principal cap", () => {
     load(0.9);
     nextWindow();
     expect(cap.limit("lone", 8, 1, 1)).toBe(8);
+  });
+
+  describe("queued weight (adaptiveCapQueuedWeightPercent, plan task 2.7b)", () => {
+    /** Every (reserved, totalReserved, queued, totalQueued) with small counts, consistent. */
+    const cases: [number, number, number, number][] = [];
+    for (let reserved = 0; reserved <= 8; reserved++)
+      for (let others = 0; others <= 8; others++)
+        for (let queued = 0; queued <= 6; queued++)
+          for (let otherQueued = 0; otherQueued <= 6; otherQueued += 3)
+            cases.push([reserved, reserved + others, queued, queued + otherQueued]);
+
+    /** The limits a cap returns for every case, over saturated windows. */
+    const run = (cap: AdaptivePrincipalCap, nextWindow: () => void, withQueued: boolean) => {
+      const out: number[] = [];
+      for (const [reserved, totalReserved, queued, totalQueued] of cases) {
+        nextWindow();
+        cap.limit("member", 8, 1, totalReserved);
+        out.push(
+          withQueued
+            ? cap.limit("heavy", 8, reserved, totalReserved, queued, totalQueued)
+            : cap.limit("heavy", 8, reserved, totalReserved),
+        );
+      }
+      return out;
+    };
+
+    it("at 0 behaves exactly as without it, whatever is queued", () => {
+      const before = harness();
+      before.load(0.9);
+      const withoutQueued = run(before.cap, before.nextWindow, false);
+      const zero = harness(() => 0);
+      zero.load(0.9);
+      expect(run(zero.cap, zero.nextWindow, true)).toEqual(withoutQueued);
+      // and the default (no weight given) is 0
+      const unset = harness();
+      unset.load(0.9);
+      expect(run(unset.cap, unset.nextWindow, true)).toEqual(withoutQueued);
+      expect(cases.length).toBeGreaterThan(1_000);
+    });
+
+    it("at 100% judges dominance on reserved plus queued calls (demand)", () => {
+      const reservedOnly = harness(() => 0);
+      const demand = harness(() => 1);
+      for (const h of [reservedOnly, demand]) {
+        h.load(0.9);
+        h.nextWindow();
+        h.cap.limit("member", 8, 1, 8);
+      }
+      // The heavy principal holds 3 of 8 reserved calls but 10 of the 12 queued: under half by
+      // reserved calls, dominant by demand (13 of 20).
+      expect(reservedOnly.cap.limit("heavy", 8, 3, 8, 10, 12)).toBe(8);
+      expect(demand.cap.limit("heavy", 8, 3, 8, 10, 12)).toBe(6);
+      // A principal with a large reserved share but nothing queued while others queue a lot is
+      // not dominant by demand: 4 of 8 reserved, 0 of 12 queued → 4 of 20.
+      const other = harness(() => 1);
+      other.load(0.9);
+      other.nextWindow();
+      other.cap.limit("member", 8, 1, 8);
+      expect(other.cap.limit("heavy", 8, 4, 8, 0, 12)).toBe(8);
+    });
+
+    it("clamps a weight outside 0 to 1", () => {
+      const over = harness(() => 7);
+      const one = harness(() => 1);
+      for (const h of [over, one]) h.load(0.9);
+      expect(run(over.cap, over.nextWindow, true)).toEqual(run(one.cap, one.nextWindow, true));
+    });
   });
 });
