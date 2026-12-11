@@ -84,6 +84,17 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
     close: async () => {},
   }),
 }));
+/** The lane start budget of an adapter call (10 s in production); a test lowers it. */
+let laneStartBudgetMs = 10_000;
+vi.mock("../../src/extensions/isolated/cold-start.js", async (original) => {
+  const real = await original<typeof import("../../src/extensions/isolated/cold-start.js")>();
+  return {
+    ...real,
+    get LANE_COLD_START_BUDGET_MS() {
+      return laneStartBudgetMs;
+    },
+  };
+});
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 
 const ORG = "org-a";
@@ -779,3 +790,31 @@ it.each(["dies", "is revoked", "retires"] as const)(
     slow.release();
   },
 );
+
+it("gives a call on a session's pinned lane the method limit, not the lane start budget", async () => {
+  await serve({
+    tools: [
+      {
+        name: "slow",
+        description: "Answers after the lane start budget has passed",
+        handler: async () => {
+          // the call runs past the lowered lane start budget (its lane is long ready)
+          const until = performance.now() + 4 * laneStartBudgetMs;
+          while (performance.now() < until) await new Promise((r) => setImmediate(r));
+          return { content: [{ type: "text" as const, text: "done" }] };
+        },
+      },
+    ],
+  });
+  const { operate } = await revision();
+  const result = await operate(async (session) => {
+    // the session's lane is warm: from here on, a call's lane start budget is short
+    laneStartBudgetMs = 100;
+    try {
+      return await session.callTool("slow", {}, new AbortController().signal);
+    } finally {
+      laneStartBudgetMs = 10_000;
+    }
+  });
+  expect(text(result)).toBe("done");
+});

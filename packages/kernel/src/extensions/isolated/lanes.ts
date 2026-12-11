@@ -1396,6 +1396,9 @@ export class IsolatedLanes {
     if (scope.mode !== "org" || scope.orgId !== lease.orgId) throw new IsolatedRpcError("refused");
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
     const { codec } = scope;
+    // the pinned lane is ready (the lease holds it): the method limit starts now, not the lane
+    // start budget the adapter's codec was built with (#1839)
+    codec?.laneReady();
     const now = performance.now();
     const deadlineAt = Math.min(
       (codec ? codec.deadline : scope.deadline) ?? Infinity,
