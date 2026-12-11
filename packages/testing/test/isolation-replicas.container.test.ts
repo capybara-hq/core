@@ -3,9 +3,13 @@ import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDb, kernelDb } from "@capybara-hq/kernel";
+import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
 import { Redis } from "ioredis";
 import { afterAll, describe, expect, it } from "vitest";
+import {
+  isolatedCallBudget,
+  LANE_COLD_START_BUDGET_MS,
+} from "../../kernel/src/extensions/isolated/cold-start.js";
 import { selfSigned } from "../../kernel/test/net/self-signed.js";
 import { fakeExtensionDir } from "../src/fixtures.js";
 import {
@@ -246,6 +250,22 @@ describe.skipIf(skip !== null)(
           },
         });
         try {
+          // What kernel callers get from the registry keeps the lane start budget: push-provider
+          // is a tracked point (the in-flight tracker's Proxy over provide's gated object), the
+          // trigger source is provide's gated object itself (#1519)
+          for (const [point, plugin] of [
+            ["push-provider", push],
+            ["trigger-source", notifier],
+          ] as const) {
+            const listed = kernel.app
+              .get(ExtensionRegistry)
+              .list(point)
+              .find((entry) => entry.plugin === plugin)?.impl;
+            expect(listed, `${point} of ${plugin}`).toBeDefined();
+            expect(isolatedCallBudget(listed, 2_000), `${point} of ${plugin}`).toBe(
+              2_000 + LANE_COLD_START_BUDGET_MS,
+            );
+          }
           const raw = createDb(kernel.db.config.url, 2);
           try {
             await createLocalAccount(kernelDb(raw), "pusher");
