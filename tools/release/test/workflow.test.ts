@@ -195,8 +195,6 @@ describe("release.yml", () => {
       expect(job.steps[i]?.if).toBeUndefined();
     });
 
-
-
     it("publishes the libraries and model-fake only: every other plugin moves (A3b)", () => {
       const root = fileURLToPath(new URL("../../../package.json", import.meta.url));
       const scripts = (
@@ -375,8 +373,6 @@ describe("ci.yml bootstrap network check", () => {
     expect(step?.if).toBe("needs.changes.outputs.bootstrap-network == 'true'");
   });
 });
-
-
 
 // ci.yml's docker job builds the images on PRs: it must never reach a registry, and only pushes to
 // main may write the shared layer cache (PR runs would evict it, or seed it from unreviewed code).
