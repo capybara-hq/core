@@ -1132,14 +1132,23 @@ plans can cite them:
   configs), and on Linux a whole-home write root cannot be protected (bubblewrap cannot deny by
   name pattern; the home is too large to index). Other home directories are approved per
   conversation (§6.2's directory crossing).
-- **Linux quarantines new git metadata instead of refusing it (maintainer, 2026-12-11).**
-  bubblewrap protects only paths that exist when a command starts. The machine watches the write
-  roots and renames a new `.git`, `HEAD` outside a gitdir, `commondir` or protected name to
-  `<name>.capybara-quarantine-<time>`, sweeps after each command, and refuses the sandboxed run
-  when a project is too large to index within the time budget. The window between creation and
-  quarantine is milliseconds; a person's own new `.git` in a root is also moved aside while an
-  agent command runs. Linux denies only existing protected paths and the fixed home paths; it
-  creates no placeholders in projects.
+- **Linux writes go through a per-command overlay, vetted before they reach the host
+  (maintainer, 2026-12-11).** bubblewrap protects only paths that exist when a command starts, and
+  an inotify quarantine was bypassed four ways in review, each a race against a path already on
+  the host. So each sandboxed command writes into its own overlay (lower = the write root, upper =
+  a device-owned directory).
+  - The device merges the upper directory into the host after the command, and every 2 s for
+    background work.
+  - The merge uses the same rules as macOS. It drops new `.git` nodes, gitdir config, hooks,
+    `commondir`, `gitdir`, bare-repo `HEAD` lookalikes and protected names, and reports each drop.
+  - Writes go through pinned directories.
+  - When the person changed a path during the command, the person's version is kept and the
+    command's version is saved beside it.
+  - Requirements: Linux ≥ 5.11 (unprivileged overlay) and `python3`, which reads the overlay
+    markers. Under `userxattr`, the kernel escapes markers a sandboxed process sets itself, so only
+    genuine ones count.
+  - Costs: other sandboxed commands see a command's writes only after a merge, and setuid bits and
+    a new repository's `.git` are not merged.
 - **In-process file operations pin the checked directory** (§6.1 corrected): the earlier sentence
   that a rename race "only lets a process redirect a write within its reach" was false (review
   reproduced writes outside the root). Each operation runs in one synchronous block that changes
