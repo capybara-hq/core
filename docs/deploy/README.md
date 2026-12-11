@@ -1274,6 +1274,14 @@ held past the login's `db.extensionStatementTimeoutMs`, or idle in a transaction
 `db.extensionIdleTransactionTimeoutMs`. The org scope is the authoritative default of every
 transaction, not a boundary between the tenants of one extension: its login owns its schema.
 
+**Kernel memory for isolated results.** Two fixed budgets bound what isolated extensions make a
+replica hold, whatever the capacity presets: the PostgreSQL multiplexer's client input (below,
+256 MiB) and the codec result sinks (256 MiB: the pages isolated `web-fetch@1` providers send,
+each up to 8 MiB). Past the sink budget a fetch fails as unavailable and the replica logs
+`isolated codec result sink budget exhausted` once per fetch, with the plugin and org. Neither is
+configurable yet; plan for about three times the sink budget at peak (pages are joined and
+decoded before they are released).
+
 **Sizing the extension logins.** Each replica opens at most
 `extensionHost.capacity.backendsPerLogin` backends per isolated extension login (presets: dev 2,
 standard 4, large 8; an idle backend closes after `backendIdleMs`), however many lanes and orgs it
