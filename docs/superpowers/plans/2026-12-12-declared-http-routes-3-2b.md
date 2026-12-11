@@ -1,6 +1,6 @@
 # 3.2b Declared HTTP routes: streaming, upgrades and rate limits — implementation note
 
-Approval draft for task 3.2b of [Wave 3.2](2026-12-04-extension-permission-model.md). It builds on
+Approved 2026-12-12 with additions (marked "Addition" below); this was the approval draft for task 3.2b of [Wave 3.2](2026-12-04-extension-permission-model.md). It builds on
 3.2a ([note](2026-12-12-declared-http-routes-3-2a.md), core #1846) and stacks on that branch.
 Implementation starts after maintainer approval. Basis: the [permission model spec](../specs/2026-12-04-extension-permission-model-design.md),
 "Kernel-owned resources and declared HTTP", and the [isolation capacity spec](../specs/2026-12-04-isolation-capacity-design.md)
@@ -92,11 +92,20 @@ outstanding read per handle, chunks ≤ `ISOLATED_STREAM_CHUNK`, 64 KiB).
 | Response body > 128 KiB, or `stream` | The child writes `http.write(handle, chunk)` (binary RPC chunk). Each write resolves after the kernel accepted it, which is the credit. Unary: the kernel buffers up to `responseBytes` and then applies the policy. Stream: the kernel passes the chunks to the socket. |
 | WebSocket | `socket.send` is `http.ws.send(handle, message)`; `messages` pulls `http.ws.receive(handle)`; `close` is `http.ws.close`. The kernel side holds the real socket and applies the limits of §3. |
 
-- **Lifetime.** A stream or socket outlives the 60 s unary RPC ceiling. The invocation becomes a
-  **stream lease** bounded by `streamSeconds`, as plan task 3.2e defines for `web-fetch@1`:
-  `IsolatedRpcPeer` raises its `timeoutMs` check for stream leases only, on both peers. 3.2b
-  lands that change if 3.2e or 4.2a has not; whichever lands first owns it, and the other reuses
-  it.
+- **Lifetime (Addition: a generic RPC capability).** A stream or socket outlives the 60 s unary
+  RPC ceiling, so the invocation becomes a **stream lease**. 3.2e and 4.2a have not started, so
+  3.2b lands it, as a general capability of `IsolatedRpcPeer`, not an HTTP one; 3.2e (`web-fetch@1`)
+  and 4.2a reuse it unchanged.
+  - A call may ask for a lease instead of a unary deadline. Its first term is at most the unary
+    ceiling, and its hard limit is set by the kernel side.
+  - **Renewal:** the kernel renews the term while the lease's owner (the stream or socket) is
+    alive; a child cannot extend it.
+  - **Deadline:** the kernel enforces the hard limit (`streamSeconds` here) whatever the child does.
+  - **Revocation and cancellation:** revocation, the invocation's abort and the peer's close end
+    the lease at once on both peers.
+  - Unary calls keep the 60 s ceiling, and a lease can only be granted by the kernel side.
+
+  This part is reviewed on its own focus.
 - **Fencing.** Handles are scoped to the invocation, so revocation, withdrawal and the
   invocation's end close them; a late `http.write` is refused.
 - **Lane slots.** Each open stream or socket counts in its lane's stream slots, so the existing
@@ -110,7 +119,12 @@ outstanding read per handle, chunks ≤ `ISOLATED_STREAM_CHUNK`, 64 KiB).
 | --- | --- |
 | `member`, `admin` | the account |
 | `embed` with an account | the account bound to the token |
-| `embed` without an account (share pages), `public` | the kernel's verified client IP (the same IP the existing throttlers use, honouring the configured trusted proxies) |
+| `embed` without an account (share pages), `public` | the kernel's verified client IP |
+
+**Addition (client IP).** The client IP is only the address the kernel's trusted-proxy
+configuration resolves: Fastify's `request.ip` under `http.trustProxy`, the same one the existing
+throttlers use. `X-Forwarded-For` is never read directly, so a forged header from an untrusted hop
+cannot buy a new quota; a test sends rotating forged values and stays limited.
 
 **Keys:** `plugin, canonical route (METHOD + declared path), identity`.
 
@@ -120,6 +134,9 @@ outstanding read per handle, chunks ≤ `ISOLATED_STREAM_CHUNK`, 64 KiB).
 - **Concurrency:** open streams and sockets per key are counted per replica, and slots are
   released when the connection ends. Across replicas the per-identity cap is at most
   `replicas × concurrent`, the same replica-local accounting as lanes.
+- **Addition:** the effective cross-replica cap is **replicas × `concurrent`**, and the docs say
+  so. When the hot config lowers a limit, open connections are not cut; new ones count against
+  the new value.
 
 **Ceilings and defaults** come from the kernel config. Proposed: a platform-only, hot
 `extensionHost.routes` object, following adding-config. It touches `config/schema.ts`, shared
@@ -189,6 +206,10 @@ their identities are already admitted by the lane's fair queue.
   - `routes/rate-limits.ts` (identity, windows, slots);
   - `routes/sockets.ts` (WebSocket ownership);
   - `isolated/codecs/http.ts` handles (`http.read`, `http.write`, `http.ws.*`).
+- **Order (Addition):** 3.2b stacks on 3.2a. Review fixes to #1846 come first and 3.2b rebases
+  after them. `config/schema.ts` changes after 3.1c's #1840 merges: rebase, then regenerate
+  `docs/config.md`. The plugins side (example-board's SSE and anything a lower limit affects)
+  goes in plugins #500 or a follow-up there.
 - **Changed:**
   - `http/plugin-dispatch.ts` (upgrade path, slots);
   - `routes/auth.ts` (the public-write throttler removed);
