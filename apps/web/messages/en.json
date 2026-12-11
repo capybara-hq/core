@@ -6885,7 +6885,8 @@
         "reason": {
           "familyCount": "{family} · {count}",
           "provider": "Provides {point} (that extension point has no isolated form yet)",
-          "config": "The deployment configuration goes beyond what the isolated process supports"
+          "config": "The deployment configuration goes beyond what the isolated process supports",
+          "identity": "The sign-in provider declares more than isolated sign-in supports (a reviewed identity policy, network access and setup checks only)"
         },
         "acknowledgeAll": "I acknowledge full access to {realms}.",
         "realmAck": {

@@ -7,6 +7,9 @@ import { z } from "zod";
 import { unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
+import { identitySourceShapeFits } from "../execution-realm.js";
+import { permissionSetOfSection } from "../package.js";
+import { permissionKeys } from "../permission-set.js";
 
 const publisherProof = z.object({
   checked: z.literal(true),
@@ -250,13 +253,6 @@ export function deploymentConfigIsolatable(section: PluginExtensionSection): boo
 
 /** The permission declarations an isolated identity source may carry beside its policy. */
 // capybara:allow-module-state read-only constant
-const IDENTITY_SOURCE_PERMISSIONS: ReadonlySet<string> = new Set([
-  "identityPolicy",
-  "net",
-  "network",
-  "setupChecks",
-]);
-
 /** What the isolated server admission takes from a revision's grant. */
 export interface IsolatedSectionGrant {
   /**
@@ -290,13 +286,11 @@ export function assertIsolatedSection(
     (grant.pushProviderFixture === true && point === "push-provider@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
-  // setup checks, whose config the revision narrows to the policy projection (revision.ts).
+  // setup checks, whose config the revision narrows to the policy projection (revision.ts). The
+  // execution decision reads the same predicate, so it never places isolated what is refused here.
   if (
     identitySource &&
-    (!permissions?.identityPolicy ||
-      manifest.provides.length !== 1 ||
-      manifest.ui?.length ||
-      Object.keys(permissions).some((key) => !IDENTITY_SOURCE_PERMISSIONS.has(key)))
+    !identitySourceShapeFits(permissionKeys(permissionSetOfSection(section, [])))
   ) {
     throw new Error(
       "Isolated identity sources require a reviewed policy and only network permissions and setup checks",

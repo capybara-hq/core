@@ -1,6 +1,7 @@
 import {
   CLIENT_KEY,
   DEVICE_HOST_KEY_PREFIX,
+  IDENTITY_EXCHANGE_KEY_PREFIX,
   ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
   PERMISSION_REALM_FIT,
@@ -136,11 +137,74 @@ function forcedRealm(
  */
 export const CONFIG_SCHEMA_UNSUPPORTED_KEY = "execution.config.unsupported";
 
+/**
+ * The kernel's forcing key of an identity source outside the isolated sign-in slice
+ * ({@link identitySourceShapeFits}): it runs in process under a server full-access grant instead of
+ * being placed isolated and then refused by the admission.
+ */
+export const IDENTITY_SHAPE_UNSUPPORTED_KEY = "execution.identity.unsupported";
+
+const IDENTITY_SOURCE_POINT = "identity-source@1";
+
+/** Families an isolated identity source may declare besides its identity policy and its point. */
+const IDENTITY_SLICE_FAMILIES: ReadonlySet<string> = new Set([
+  // permissions.network, permissions.net.* (reviewed outbound hosts, private endpoints, credential
+  // placements), permissions.setupChecks
+  "permissions.network",
+  "permissions.net.privateendpoints",
+  "permissions.net.bearer",
+  "permissions.net.credential-exchange",
+  "permissions.net.basic",
+  "permissions.net.apns-provider-token",
+  "permissions.net.google-service-account",
+  "setup.check",
+  // not permissions: the config schema has its own forcing key, tables and warnings fit
+  "config.deployment",
+  "config.deployment.secret",
+  "table",
+  "migration.warnings",
+  // consumed points are placed by the point rule (forcedRealm)
+  "requires",
+  "optional",
+  "requires.custodian",
+  "optional.custodian",
+]);
+
+/**
+ * Whether a revision fits the isolated sign-in slice, from its canonical permission keys: one that
+ * provides `identity-source@1` must declare a reviewed identity policy, provide nothing else, and
+ * declare only network permissions and setup checks (so no callback can request raw config; its
+ * setup checks get the policy projection). Any other revision fits. The one predicate of the
+ * execution decision ({@link IDENTITY_SHAPE_UNSUPPORTED_KEY}) and the isolated admission
+ * (`assertIsolatedSection`): they never disagree.
+ */
+export function identitySourceShapeFits(keys: readonly string[]): boolean {
+  let identity = false;
+  let policy = false;
+  let outside = false;
+  for (const key of keys) {
+    const [match, ...more] = permissionCatalogMatches(key);
+    // an unknown key forces and blocks confirmation on its own
+    if (!match || more.length > 0) continue;
+    if (match.family === "provides" || match.family === "provides.standard") {
+      if (match.declaration === IDENTITY_SOURCE_POINT) identity = true;
+      else outside = true;
+    } else if (key.startsWith(IDENTITY_EXCHANGE_KEY_PREFIX)) {
+      policy = true;
+    } else if (!IDENTITY_SLICE_FAMILIES.has(match.family)) {
+      outside = true;
+    }
+  }
+  return !identity || (policy && !outside);
+}
+
 export function executionDecision(input: ExecutionInput): ExecutionDecision {
   const forcing: Record<ExecutionRealm, string[]> = { server: [], browser: [], device: [] };
   const unknownKeys: string[] = [];
   // a schema outside the subset forces full access, whether or not it declares a field
   if (input.configSchemaIsolatable === false) forcing.server.push(CONFIG_SCHEMA_UNSUPPORTED_KEY);
+  // an identity source outside the sign-in slice runs in process, never placed isolated and refused
+  if (!identitySourceShapeFits(input.keys)) forcing.server.push(IDENTITY_SHAPE_UNSUPPORTED_KEY);
   for (const key of input.keys) {
     const forced = forcedRealm(key, input.testIsolatedPoints);
     if (forced === "unknown") {

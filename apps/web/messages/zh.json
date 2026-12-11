@@ -6873,7 +6873,8 @@
         "reason": {
           "familyCount": "{family} · {count} 项",
           "provider": "提供 {point}（该扩展点还没有隔离形式）",
-          "config": "部署配置超出隔离进程支持的范围"
+          "config": "部署配置超出隔离进程支持的范围",
+          "identity": "登录提供者声明的内容超出隔离登录支持的范围（只允许已审阅的身份策略、网络访问和设置检查）"
         },
         "acknowledgeAll": "我确认授予{realms}完全访问权限。",
         "realmAck": {

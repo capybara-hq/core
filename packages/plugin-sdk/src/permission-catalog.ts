@@ -500,6 +500,12 @@ export const PERMISSION_CATALOG = {
     risk: "fullAccess",
     reason: "The deployment config schema is outside the isolated tier's declarative subset.",
   },
+  "execution.identity.unsupported": {
+    pattern: /^execution\.identity\.unsupported$/,
+    risk: "fullAccess",
+    reason:
+      "The identity source declares more than the isolated sign-in slice: a reviewed identity policy, network access and setup checks.",
+  },
   "execution.provider.unsupported": {
     pattern: /^execution\.provider\.unsupported:(.+)$/,
     risk: "fullAccess",
@@ -587,6 +593,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "execution.full-access": "kernel",
     "host.no-isolation": "kernel",
     "execution.config.unsupported": "kernel",
+    "execution.identity.unsupported": "kernel",
     "execution.provider.unsupported": "kernel",
     "permissions.fullaccess.rawegress": "server",
   });

@@ -478,6 +478,27 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     }
   });
 
+  it("keeps the server full access of an identity source outside the sign-in slice", async () => {
+    await clearReplicas();
+    await replica("new", { catalog: 11, status: true });
+    const IDENTITY = "execution.provider.unsupported:identity-source@1";
+    const SHAPE = "execution.identity.unsupported";
+    const rev = revision("identity-and-directory");
+    // a grant reviewed on catalog 11 carries the shape key beside the provider key a review on
+    // an older catalog recorded
+    await record(rev, { server: [IDENTITY, SHAPE] });
+    const out = await retirement.retireIsolatedPoints();
+    expect(out.find((r) => r.revision.plugin === rev.plugin)).toMatchObject({
+      retired: [IDENTITY],
+      realmRetired: false,
+      remaining: [SHAPE],
+    });
+    const after = await grants.live(rev);
+    expect(after?.retiredKeys).toEqual([]);
+    // the server realm stays: an extra-manifest pin keeps its in-process tier
+    if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
+  });
+
   it("retires nothing without a marked point", async () => {
     await clearReplicas();
     await replica("new", { catalog: 10, status: true });

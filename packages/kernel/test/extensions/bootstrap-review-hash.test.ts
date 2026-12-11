@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { type IdentityPolicy, identityPolicySchema, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { MergedBootstrapManifest } from "../../src/extensions/bootstrap-extra.js";
 import {
@@ -123,7 +123,7 @@ describe("bootstrap batch hash", () => {
 });
 
 /** A sign-in provider like Google: identity-source@1, which the isolated tier cannot serve. */
-async function signInTgz(): Promise<Uint8Array> {
+async function signInTgz(identityPolicy?: IdentityPolicy): Promise<Uint8Array> {
   return pluginTgz({
     manifest: { name: "fake-signin", version: "1.0.0" },
     extension: {
@@ -131,10 +131,31 @@ async function signInTgz(): Promise<Uint8Array> {
         provides: [
           { value: "identity-source@1", purpose: { zh: "提供登录", en: "Provides sign-in" } },
         ],
-      },
+        ...(identityPolicy && { permissions: { identityPolicy } }),
+      } as never,
     },
   });
 }
+
+const SIGN_IN_POLICY = identityPolicySchema.parse({
+  label: { en: "Example", zh: "示例" },
+  authorizeUrl: "https://identity.example/authorize",
+  tokenUrl: "https://identity.example/token",
+  body: "form",
+  clientIdField: "clientId",
+  clientSecretField: "clientSecret",
+  publicFields: [],
+  pkce: true,
+  purpose: { en: "Sign in with Example.", zh: "使用示例登录。" },
+  verification: {
+    kind: "oidc",
+    issuers: ["https://identity.example"],
+    jwksUrl: "https://identity.example/jwks",
+    algorithms: ["RS256"],
+    requiredClaims: [],
+  },
+  mapping: { subject: "sub", tenant: { kind: "claim", field: "hd" } },
+});
 
 async function inputOf(
   tgz: Uint8Array,
@@ -158,7 +179,7 @@ async function inputOf(
 
 describe("#1371: an extra-manifest sign-in pin under the common review", () => {
   it("is reviewed for the isolated tier from either manifest (catalog 11 marks identity-source@1)", async () => {
-    const tgz = await signInTgz();
+    const tgz = await signInTgz(SIGN_IN_POLICY);
     for (const origin of ["extra", "manifest"] as const) {
       const display = bootstrapRevisionDisplay(await inputOf(tgz, origin), {
         host: "available",
@@ -173,6 +194,16 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
       expect(display.missingPurposes).toEqual([]);
       expect(display.publisher).toEqual({ evidence: "pin_only" });
     }
+  });
+
+  it("without an identity policy, stays in process under the kernel's shape key", async () => {
+    const display = bootstrapRevisionDisplay(await inputOf(await signInTgz(), "extra"), {
+      host: "available",
+      authority: "operator",
+      previous: undefined,
+    });
+    expect(display.execution.server).toBe("full-access");
+    expect(display.execution.realms).toEqual({ server: ["execution.identity.unsupported"] });
   });
 
   it("is admitted in process only under a live server full-access grant of its exact revision", async () => {
