@@ -53,7 +53,9 @@ import {
  *   goes to no one else until PostgreSQL took the cancel; an unconfirmed cancel destroys it.
  * - **Bounds.** A client's unhandled messages pause its socket past {@link PENDING_BYTES} or
  *   {@link PENDING_FRAMES}; an extended-protocol batch has a size cap and must reach its Sync or
- *   Flush within the idle-in-transaction timeout; borrows queue per org in turn, capped.
+ *   Flush within the idle-in-transaction timeout, and each message must arrive whole within
+ *   {@link ASSEMBLY_MS}; the lanes' input is bounded together ({@link BufferBudget}); borrows
+ *   queue per org in turn, capped.
  * - **One budget per login.** The multiplexers of one login in the process (a draining revision's
  *   and its successor's) share `backendsPerLogin`, the newest first ({@link PgLoginBudgets}).
  *
@@ -180,6 +182,12 @@ const MAX_BATCH_BYTES = 16 * 1024 * 1024;
  */
 const LANE_BUFFER_BYTES = 64 * 1024 * 1024;
 const MULTIPLEXER_BUFFER_BYTES = 256 * 1024 * 1024;
+/**
+ * A message must arrive whole within this (or the idle-in-transaction timeout, if shorter) of its
+ * first byte, so no partial message, of a budget leader or of a paused connection, holds the
+ * kernel's input budget for longer.
+ */
+const ASSEMBLY_MS = 30_000;
 /** Borrows waiting for a backend of one pool, in all and for one org. */
 const MAX_WAITERS = 128;
 const MAX_ORG_WAITERS = 32;
@@ -482,10 +490,17 @@ function endSession(socket: Socket): Promise<void> {
 
 /**
  * The client input the lanes of one multiplexer hold in the kernel, against
- * {@link LANE_BUFFER_BYTES} and {@link MULTIPLEXER_BUFFER_BYTES}.
+ * {@link LANE_BUFFER_BYTES} and {@link MULTIPLEXER_BUFFER_BYTES}. Over a budget, only its leader
+ * reads: the connection with the most input it can complete and release (its partial message and
+ * its open batch); the others pause. The leaders are chosen again only when a budget is entered
+ * or left, or when a leader released input, never per chunk; a connection that joins an
+ * over-budget scope pauses at once. {@link ASSEMBLY_MS} bounds how long a leader (or a paused
+ * connection's partial message) can hold the others.
  */
 class BufferBudget {
   total = 0;
+  private over = false;
+  private leader: ClientConnection | undefined;
   private readonly paused = new Set<ClientConnection>();
 
   constructor(
@@ -493,16 +508,26 @@ class BufferBudget {
     private readonly limits: { lane: number; multiplexer: number },
   ) {}
 
-  /** A connection of `lane` holds `delta` bytes more (or fewer). */
-  change(lane: Lane, delta: number): void {
+  /** `client` of `lane` holds `delta` bytes more (or fewer). */
+  change(client: ClientConnection, lane: Lane, delta: number): void {
     lane.buffered += delta;
     this.total += delta;
-    if (
-      this.paused.size > 0 ||
-      this.total > this.limits.multiplexer ||
-      lane.buffered > this.limits.lane
-    ) {
+    const over = this.total > this.limits.multiplexer;
+    const laneOver = lane.buffered > this.limits.lane;
+    // a leader with nothing left to complete hands over (once, not per frame it releases)
+    const released =
+      delta < 0 &&
+      (client === this.leader || client === lane.leader) &&
+      (client.closed || client.releasable() === 0);
+    if (over !== this.over || laneOver !== lane.over || released) {
       this.rebalance();
+      return;
+    }
+    // a connection new to an over-budget scope waits like the others
+    const reads = this.over ? client === this.leader : !lane.over || client === lane.leader;
+    if (!reads && !client.closed && !this.paused.has(client)) {
+      this.paused.add(client);
+      client.pauseFor("budget");
     }
   }
 
@@ -510,22 +535,17 @@ class BufferBudget {
     this.paused.delete(client);
   }
 
-  /** Over a budget, only the connection assembling the largest message keeps reading. */
   private rebalance(): void {
-    const largest = (clients: Iterable<ClientConnection>) => {
-      let found: ClientConnection | undefined;
-      for (const client of clients) {
-        if (!found || client.assembling() > found.assembling()) found = client;
-      }
-      return found;
-    };
-    const over = this.total > this.limits.multiplexer;
-    const leader = over ? largest([...this.lanes].flatMap((lane) => [...lane.clients])) : undefined;
+    this.over = this.total > this.limits.multiplexer;
+    this.leader = undefined;
+    if (this.over) {
+      for (const lane of this.lanes) this.leader = largest(lane.clients, this.leader);
+    }
     for (const lane of this.lanes) {
-      const laneOver = lane.buffered > this.limits.lane;
-      const laneLeader = !over && laneOver ? largest(lane.clients) : undefined;
+      lane.over = lane.buffered > this.limits.lane;
+      lane.leader = !this.over && lane.over ? largest(lane.clients, undefined) : undefined;
       for (const client of lane.clients) {
-        const reads = over ? client === leader : !laneOver || client === laneLeader;
+        const reads = this.over ? client === this.leader : !lane.over || client === lane.leader;
         if (reads) {
           if (this.paused.delete(client)) client.resumeFor("budget");
         } else if (!this.paused.has(client)) {
@@ -535,6 +555,17 @@ class BufferBudget {
       }
     }
   }
+}
+
+/** The connection of `clients` (or `best`) with the most input it can complete and release. */
+function largest(
+  clients: Iterable<ClientConnection>,
+  best: ClientConnection | undefined,
+): ClientConnection | undefined {
+  for (const client of clients) {
+    if (!best || client.releasable() > best.releasable()) best = client;
+  }
+  return best;
 }
 
 /** The backends of one login for one multiplexer on this replica. */
@@ -1057,8 +1088,10 @@ class ClientConnection {
   private readonly pauses = new Set<PauseReason>();
   /** The bytes last reported to the {@link BufferBudget}. */
   private reported = 0;
-  private closed = false;
+  closed = false;
   private readonly abort = new AbortController();
+  /** From the first byte of a partial message: {@link ASSEMBLY_MS}. */
+  private assemblyTimer: NodeJS.Timeout | undefined;
   private transactionTimer: NodeJS.Timeout | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
 
@@ -1162,10 +1195,12 @@ class ClientConnection {
   }
 
   private receive(bytes: Buffer): void {
+    let completed = 0;
     try {
       this.reader.push(bytes);
       for (let next = this.reader.next(); next; next = this.reader.next()) {
         const frame = next;
+        completed++;
         this.pendingBytes += frame.raw.length;
         this.pendingFrames++;
         this.processing = this.processing.then(async () => {
@@ -1195,7 +1230,29 @@ class ClientConnection {
     if (this.pendingBytes > PENDING_BYTES || this.pendingFrames > PENDING_FRAMES) {
       this.pause("pending");
     }
+    // the partial message now buffered started after the last completed one
+    if (completed > 0 || this.reader.buffered === 0) {
+      clearTimeout(this.assemblyTimer);
+      this.assemblyTimer = undefined;
+    }
+    if (this.reader.buffered > 0 && !this.assemblyTimer) this.startAssemblyTimer();
     this.account();
+  }
+
+  private startAssemblyTimer(): void {
+    this.assemblyTimer = setTimeout(
+      () =>
+        this.fatal(
+          clientError(
+            "08P01",
+            "The PostgreSQL message did not arrive whole in time",
+            "Send each message without pauses; the kernel closes connections that leave a message unfinished.",
+            "FATAL",
+          ),
+        ),
+      Math.min(ASSEMBLY_MS, this.options.limits().idleInTransactionMs),
+    );
+    this.assemblyTimer.unref();
   }
 
   private handled(frame: Frame): void {
@@ -1207,9 +1264,9 @@ class ClientConnection {
     this.account();
   }
 
-  /** The partial message this connection is receiving: its bytes so far. */
-  assembling(): number {
-    return this.reader.buffered;
+  /** Input this connection can complete and release: its partial message and its open batch. */
+  releasable(): number {
+    return this.reader.buffered + this.batchBytes;
   }
 
   pauseFor(reason: "budget"): void {
@@ -1226,7 +1283,7 @@ class ClientConnection {
     const delta = now - this.reported;
     if (delta === 0) return;
     this.reported = now;
-    this.budget.change(this.lane, delta);
+    this.budget.change(this, this.lane, delta);
   }
 
   private pause(reason: PauseReason): void {
@@ -1458,6 +1515,7 @@ class ClientConnection {
     const backend = this.backend;
     this.endBorrow();
     this.endBatch();
+    clearTimeout(this.assemblyTimer);
     this.record?.clients.delete(this);
     this.lane.clients.delete(this);
     this.budget.forget(this);
@@ -1475,6 +1533,8 @@ class Lane {
   readonly clients = new Set<ClientConnection>();
   /** Client input its connections hold in the kernel ({@link BufferBudget}). */
   buffered = 0;
+  over = false;
+  leader: ClientConnection | undefined;
   private closing: Promise<void> | undefined;
 
   constructor(

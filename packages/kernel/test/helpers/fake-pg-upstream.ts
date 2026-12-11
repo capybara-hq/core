@@ -31,6 +31,13 @@ export interface FakePgUpstream {
   /** The backend keys of cancel requests received. */
   cancelled: Buffer[];
   logins: { ok: number; refused: number };
+  /** The most sessions logged in at once (a session counts until its socket closed). */
+  peakSessions: number;
+  /** Keeps a session that sent Terminate open until {@link releaseTerminated} (a slow exit). */
+  holdTerminated: boolean;
+  /** Sessions held after their Terminate. */
+  terminated: Socket[];
+  releaseTerminated(): void;
   /**
    * The answer to one simple query: by default an empty result and ReadyForQuery idle; undefined
    * holds it in `held` until the test replies.
@@ -78,6 +85,12 @@ const ready = () =>
 
 export async function startFakePgUpstream(path: string, login: string): Promise<FakePgUpstream> {
   const heldCancels: Socket[] = [];
+  let live = 0;
+  const loggedIn = (socket: Socket) => {
+    live++;
+    fake.peakSessions = Math.max(fake.peakSessions, live);
+    socket.once("close", () => live--);
+  };
   const fake: FakePgUpstream = {
     server: undefined as unknown as Server,
     mode: "scram",
@@ -88,6 +101,12 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
     startups: [],
     cancelled: [],
     logins: { ok: 0, refused: 0 },
+    peakSessions: 0,
+    holdTerminated: false,
+    terminated: [],
+    releaseTerminated: () => {
+      for (const socket of fake.terminated.splice(0)) socket.end();
+    },
     answer: () => ok(),
     held: [],
     holdCancels: false,
@@ -135,6 +154,7 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
             return;
           }
           if (fake.mode === "trust") {
+            loggedIn(socket);
             socket.write(ready());
             phase = "ready";
           } else if (fake.mode === "md5") {
@@ -152,7 +172,8 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
         buffer = buffer.subarray(body.length + 5);
         if (phase === "ready") {
           if (type === "X") {
-            socket.end();
+            if (fake.holdTerminated) fake.terminated.push(socket);
+            else socket.end();
             return;
           }
           if (type === "Q") {
@@ -197,6 +218,7 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
           return;
         }
         fake.logins.ok++;
+        loggedIn(socket);
         const salted = pbkdf2Sync(password, fake.salt, fake.iterations, 32, "sha256");
         const verifier =
           fake.mode === "bad-signature"

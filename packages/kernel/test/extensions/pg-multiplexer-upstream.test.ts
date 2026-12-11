@@ -245,9 +245,17 @@ it("refuses an upstream that offers no SCRAM", async () => {
 it("recovers a rotated password once, then serves with it", async () => {
   fake.accepted = new Set([SECOND]);
   candidates = [connection(SECOND, 2)];
+  // the recovery's probe session exits slowly: the pool's new login waits for it, so the pool
+  // never has more sessions than the one slot its login holds
+  fake.holdTerminated = true;
   const client = child();
-  await client.connect();
+  const connected = client.connect();
+  await expect.poll(() => fake.terminated.length).toBe(1);
+  expect(fake.logins.ok).toBe(1);
+  fake.releaseTerminated();
+  await connected;
   await client.query("select 1");
+  expect(fake.peakSessions).toBe(1);
   expect(fake.logins.refused).toBeGreaterThanOrEqual(1);
   expect(fake.logins.ok).toBeGreaterThanOrEqual(1);
 });
@@ -433,5 +441,46 @@ it("keeps the client input of many connections within the lane and multiplexer b
   expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(6);
   // the budget plus the one message still being read past it, and a socket chunk
   expect(peak).toBeLessThanOrEqual(6 * MIB + 2 * MIB + 256 * 1024);
+  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+});
+
+it("closes a budget leader that leaves its message unfinished, and the others then complete", async () => {
+  limits.idleInTransactionMs = 300;
+  const stalled = await rawChild("org-a");
+  const head = Buffer.alloc(5);
+  head.write("Q", 0, "latin1");
+  head.writeUInt32BE(4 + 6 * MIB, 1);
+  // 5 of its 6 MiB, then nothing: over the 4 MiB lane budget, it is the lane's only reader
+  stalled.send(Buffer.concat([head, Buffer.alloc(5 * MIB, 0x78)]));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(5 * MIB);
+  // the others' own messages get the full assembly time
+  limits.idleInTransactionMs = 60_000;
+  const others = await Promise.all([0, 1].map(() => rawChild("org-a")));
+  const statements = others.map((_, i) => `select '${String(i).repeat(2 * MIB)}'`);
+  for (const [i, raw] of others.entries()) raw.send(frame("Q", `${statements[i]}\0`));
+  await stalled.closed;
+  expect(errorCodes(stalled)).toEqual(["08P01"]);
+  for (const raw of others) {
+    await expect.poll(() => raw.received.filter((m) => m.type === "Z").length).toBe(2);
+  }
+  expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(2);
+});
+
+it("over a budget made of batches, lets the connection with the largest batch reach its Sync", async () => {
+  const statement = (i: number) => parse(`select '${String(i).repeat(16 * 1024)}'`);
+  // the smaller batch's connection comes first (it wins ties), and its messages cross the budget
+  const smaller = await rawChild("org-a");
+  const larger = await rawChild("org-a");
+  // 3 MiB of Parse messages, no Sync: under the 4 MiB lane budget
+  larger.send(Buffer.concat(Array.from({ length: 192 }, () => statement(2))));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(3 * MIB);
+  // 1.5 MiB more from the other: over the budget, only the larger batch may keep reading
+  smaller.send(Buffer.concat(Array.from({ length: 96 }, () => statement(1))));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  larger.send(frame("S", ""));
+  await expect.poll(() => larger.received.filter((m) => m.type === "Z").length).toBe(2);
+  // its batch went upstream: the lane is under budget and the other one finishes too
+  smaller.send(frame("S", ""));
+  await expect.poll(() => smaller.received.filter((m) => m.type === "Z").length).toBe(2);
   await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
 });
