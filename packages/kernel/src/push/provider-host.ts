@@ -9,7 +9,16 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 
-const PUSH_APPS_TIMEOUT_MS = 2_000;
+/** The public meta's budget for one provider's `apps()`: it lists coverage on every request. */
+export const PUSH_APPS_TIMEOUT_MS = 2_000;
+/**
+ * A device registration's budget for the provider's `apps()`. An isolated provider answers from its
+ * deployment lane, which may first have to start (after a deploy or an idle reap): lane starts
+ * reach the 5 s bucket at p95 on a CI runner (isolation-load's `lane_start_seconds`), and a
+ * registration refused while the lane starts answers `push.provider_unavailable`, which a client
+ * takes as final.
+ */
+export const PUSH_COVERS_TIMEOUT_MS = 10_000;
 
 /** One app id and the push providers whose credentials cover it. */
 export interface PushCoverage {
@@ -44,10 +53,13 @@ export class PushProviderHost {
     return this.policy.allows("push-provider", plugin);
   }
 
-  /** Whether `plugin`'s credentials cover `appId`; a throwing `apps()` counts as not covered. */
+  /**
+   * Whether `plugin`'s credentials cover `appId`; a throwing `apps()`, or one slower than
+   * {@link PUSH_COVERS_TIMEOUT_MS} (room for an isolated lane to start), counts as not covered.
+   */
   async covers(plugin: string, appId: string, provider = this.provider(plugin)): Promise<boolean> {
     if (provider === null) return false;
-    return (await this.appsOf(plugin, provider, "warn")).includes(appId);
+    return (await this.appsOf(plugin, provider, "warn", PUSH_COVERS_TIMEOUT_MS)).includes(appId);
   }
 
   /** Every covered app id with its providers, sorted by app id, then provider name. */
@@ -55,7 +67,12 @@ export class PushProviderHost {
     const byApp = new Map<string, Set<string>>();
     await Promise.all(
       (await this.availableEntries()).map(async (entry) => {
-        const apps = await this.appsOf(entry.plugin, entry.impl as PushProvider, "debug");
+        const apps = await this.appsOf(
+          entry.plugin,
+          entry.impl as PushProvider,
+          "debug",
+          PUSH_APPS_TIMEOUT_MS,
+        );
         for (const appId of apps) {
           const set = byApp.get(appId) ?? new Set<string>();
           set.add(entry.plugin);
@@ -92,11 +109,12 @@ export class PushProviderHost {
     plugin: string,
     provider: PushProvider,
     level: "warn" | "debug",
+    timeoutMs: number,
   ): Promise<readonly string[]> {
     try {
       return await untilAborted(
         Promise.resolve().then(() => provider.apps()),
-        AbortSignal.timeout(PUSH_APPS_TIMEOUT_MS),
+        AbortSignal.timeout(timeoutMs),
       );
     } catch {
       this.log[level]("push provider apps() failed", { plugin });
