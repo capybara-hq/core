@@ -26,11 +26,12 @@ const configVersion = z.string().min(1).max(64);
 const boundedId = z.string().min(1).max(256);
 
 /**
- * The child asks its org lane's PostgreSQL gate for a single-use connection token, sent as its
- * password to the gate. It is not a database credential: the child never holds one.
+ * The child asks for a single-use lease token for one database connection of the invocation it
+ * names, sent as its password to its lane's PostgreSQL multiplexer socket. It is not a database
+ * credential: the child never holds one, and the connection serves only that invocation.
  */
-export const ISOLATED_GATE_TOKEN = "gate.token";
-export const ISOLATED_GATE_TOKEN_MAX = 128;
+export const ISOLATED_DB_LEASE = "db.lease";
+export const ISOLATED_DB_LEASE_MAX = 128;
 
 export const childInitSchema = z.strictObject({
   entry: z.string().refine(isSafePackagePath),

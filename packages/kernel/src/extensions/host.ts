@@ -4318,6 +4318,10 @@ export class ExtensionHost {
               .catch(() => {});
           },
           rls: this.config.get().db.rls,
+          databaseTimeouts: {
+            statementMs: this.config.get().db.extensionStatementTimeoutMs,
+            idleInTransactionMs: this.config.get().db.extensionIdleTransactionTimeoutMs,
+          },
           roles: this.config.get().roles,
           effective: (orgId) => this.effective.get(orgId, name),
           authorize,

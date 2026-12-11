@@ -21,11 +21,12 @@ import type {
   ExtensionEffectEnvelope,
 } from "../../ctx/durable-effects.service.js";
 import { guardDb } from "../../ctx/guard-db.js";
-import { extensionDbPool, pluginSchemaName } from "../../db/extension-db.js";
+import { pluginSchemaName } from "../../db/extension-db.js";
 import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js";
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { childDb, type DbInvocation } from "./child-db.js";
 import {
   CHILD_INGRESS_UPDATE,
   type ChildIngressLimits,
@@ -41,15 +42,14 @@ import {
   childInvokeSchema,
   ISOLATED_CONFIG_BYTES,
   ISOLATED_CONFIG_VERSIONS,
-  ISOLATED_GATE_TOKEN,
-  ISOLATED_GATE_TOKEN_MAX,
+  ISOLATED_DB_LEASE,
+  ISOLATED_DB_LEASE_MAX,
   ISOLATED_MODEL_RESULT_BYTES,
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
-import { ISOLATED_PG_POOL_LIFETIME_SECONDS } from "./lane-limits.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,
@@ -88,15 +88,14 @@ function cleanCause(event: TriggerEvent): TriggerEvent {
 const POSTGRES_DIR = "/run/extension-postgres";
 
 /**
- * The org lane's pool connects to its gate socket. Each connection's password is a fresh
- * single-use gate token from the host: the endpoint carries no database password.
+ * The org lane's `ctx.db` on its PostgreSQL multiplexer socket: connections per invocation, each
+ * opened with a lease token for that invocation; the endpoint carries no database password.
  */
 function dbFor(
   init: ChildInit,
-  plugin: string,
   postgresDir: string,
-  token: () => Promise<string>,
-  trackCheckout: () => () => void,
+  current: () => DbInvocation,
+  lease: (invocation: DbInvocation) => Promise<string>,
   acquired: (seconds: number) => void,
 ) {
   if (init.mode !== "org") return undefined;
@@ -106,14 +105,13 @@ function dbFor(
   if (client.user !== init.db.login || client.host !== postgresDir || client.password) {
     throw new Error("The isolated database endpoint is invalid");
   }
-  return extensionDbPool({ ...init.db, separate: true, dedicated: true }, plugin, {
-    rls: init.rls ?? "enforce",
-    extensionPoolMax: 2,
-    // Expire idle clients immediately and checked-out clients when their transaction releases them.
-    maxLifetimeSeconds: ISOLATED_PG_POOL_LIFETIME_SECONDS,
-    connectTimeoutMs: 3000,
-    password: token,
-    trackCheckout,
+  return childDb({
+    host: client.host,
+    port: client.port,
+    user: init.db.login,
+    database: client.database ?? "",
+    current,
+    lease,
     acquired,
   });
 }
@@ -135,7 +133,6 @@ export function createChildSession(
     (handle, template) => broker("push", "deliver", [handle, template]),
   );
   const transactions = new WeakMap<object, Kysely<unknown>>();
-  const databaseCheckouts = new Map<Invocation, number>();
   // This session never changes its org or mode after initialization.
   const configs = new Map<string, unknown>();
   let preparingConfig = false;
@@ -208,34 +205,17 @@ export function createChildSession(
     }
   };
 
-  function trackDatabaseCheckout(): () => void {
-    const state = invocation();
-    databaseCheckouts.set(state, (databaseCheckouts.get(state) ?? 0) + 1);
-    return () => {
-      const count = databaseCheckouts.get(state) ?? 0;
-      if (count <= 1) databaseCheckouts.delete(state);
-      else databaseCheckouts.set(state, count - 1);
-    };
-  }
-
-  /** A gate token for a new connection serving a live checkout of this org lane. */
-  async function gateToken(): Promise<string> {
-    // pg can open a connection while releasing another caller's checkout. The inherited
-    // context need not be the waiter and may already be inactive by the time pg authenticates.
-    const current = scope.getStore();
-    const eligible = (state: Invocation) => state.active && !state.signal.aborted;
-    const state =
-      current && eligible(current) && databaseCheckouts.has(current)
-        ? current
-        : [...databaseCheckouts.keys()].find(eligible);
-    if (!state) throw new IsolatedRpcError("refused");
+  /** A lease token for one new connection of `state`, a live invocation of this org lane. */
+  async function databaseLease(state: DbInvocation): Promise<string> {
+    if (!(state as Invocation).active || state.signal.aborted)
+      throw new IsolatedRpcError("refused");
     const token = await send(
-      ISOLATED_GATE_TOKEN,
+      ISOLATED_DB_LEASE,
       { invocation: state.id, args: [] },
       { signal: state.signal },
     );
-    if (typeof token !== "string" || token.length === 0 || token.length > ISOLATED_GATE_TOKEN_MAX)
-      throw new Error("Invalid isolated database gate token");
+    if (typeof token !== "string" || token.length === 0 || token.length > ISOLATED_DB_LEASE_MAX)
+      throw new Error("Invalid isolated database lease token");
     return token;
   }
 
@@ -511,14 +491,7 @@ export function createChildSession(
     if ((declared.permissions?.policyHooks?.length ?? 0) > 0)
       throw new Error("Policy hooks require a trusted extension");
     manifest = declared;
-    pool = dbFor(
-      init,
-      manifest.name,
-      options.postgresDir ?? POSTGRES_DIR,
-      gateToken,
-      trackDatabaseCheckout,
-      acquired,
-    );
+    pool = dbFor(init, options.postgresDir ?? POSTGRES_DIR, invocation, databaseLease, acquired);
     database =
       pool &&
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);

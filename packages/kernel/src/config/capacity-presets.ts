@@ -244,6 +244,22 @@ export const CAPACITY_FIELDS = {
       "Milliseconds after which a cached grant confirmed at the current grant epoch is checked against PostgreSQL again anyway (a backstop, not the revocation path)",
     presets: { dev: 300_000, standard: 300_000, large: 300_000 },
   },
+  backendsPerLogin: {
+    min: 1,
+    max: 64,
+    hot: true,
+    description:
+      "PostgreSQL backends each replica's multiplexer keeps for one isolated extension login: its transactions share them (transaction pooling); size the login's connection limit to replicas × this value plus the in-process pool and 2",
+    presets: { dev: 2, standard: 4, large: 8 },
+  },
+  backendIdleMs: {
+    min: 1_000,
+    max: 600_000,
+    hot: true,
+    description:
+      "Milliseconds an idle multiplexer backend of an isolated extension login stays open before it is closed",
+    presets: { dev: 10_000, standard: 10_000, large: 10_000 },
+  },
 } as const satisfies Record<string, CapacityFieldSpec>;
 
 export type CapacityField = keyof typeof CAPACITY_FIELDS;

@@ -414,7 +414,14 @@ class BackendPool {
       }
     };
     const first = options.credential.current();
-    let result = await attempt(first);
+    let result: Awaited<ReturnType<typeof attempt>>;
+    try {
+      result = await attempt(first);
+    } catch (error) {
+      // a failure that is no refusal (connection, timeout, server error): reported, never silent
+      if (!signal.aborted) options.onRefusal?.("upstream_failed");
+      throw error;
+    }
     if (
       (result.kind === "refused" && result.code === INVALID_PASSWORD) ||
       (result.kind === "gate" && result.error.credential)
@@ -431,10 +438,8 @@ class BackendPool {
       });
       if (fresh) result = await attempt(fresh);
     }
-    if (result.kind !== "ready") {
-      if (result.kind === "refused") options.onRefusal?.("upstream_failed");
+    if (result.kind !== "ready")
       throw new Error("The isolated PostgreSQL backend could not log in");
-    }
     return result;
   }
 

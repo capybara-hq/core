@@ -121,7 +121,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
-import type { GateRefusal } from "./postgres-gate.js";
+import type { GateRefusal } from "./pg-upstream.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
@@ -419,6 +419,8 @@ interface RevisionOptions {
   /** Metrics and usage counters of this revision. */
   observer?: IsolationObserver | undefined;
   rls: RlsMode;
+  /** The login's statement and idle-in-transaction timeouts (`db.extension*TimeoutMs`). */
+  databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
   authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
@@ -534,8 +536,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           login: identity.login,
           url: childUrl,
           database: decodeURIComponent(database.pathname.slice(1)),
+          schema: pluginSchemaName(manifest.name),
           source: credential,
         },
+        databaseTimeouts: options.databaseTimeouts,
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,

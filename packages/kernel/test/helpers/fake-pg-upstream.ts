@@ -9,7 +9,15 @@ import { createServer, type Server, type Socket } from "node:net";
  * to take: a failing borrow preparation, a server that forges its signature.
  */
 
-export type FakeMode = "scram" | "bad-signature" | "extension" | "md5" | "trust";
+export type FakeMode =
+  | "scram"
+  | "bad-signature"
+  | "extension"
+  | "md5"
+  | "trust"
+  | "cleartext"
+  | "plus-only"
+  | "hangup";
 
 export interface FakePgUpstream {
   server: Server;
@@ -18,6 +26,10 @@ export interface FakePgUpstream {
   salt: Buffer;
   iterations: number;
   queries: string[];
+  /** Each startup packet's parameters, as received. */
+  startups: string[];
+  /** The backend keys of cancel requests received. */
+  cancelled: Buffer[];
   logins: { ok: number; refused: number };
   /** The answer to one simple query: by default an empty result and ReadyForQuery idle. */
   answer: (sql: string) => Buffer;
@@ -44,13 +56,16 @@ export const ok = (tag = "SELECT 0") => Buffer.concat([frame("C", `${tag}\0`), f
 export const failure = (code = "XX000", text = "scripted failure") =>
   Buffer.concat([frame("E", `SERROR\0VERROR\0C${code}\0M${text}\0\0`), frame("Z", "I")]);
 
+/** The backend key the fake gives: the multiplexer keeps it, the child never sees it. */
+export const FAKE_BACKEND_KEY = Buffer.from([0, 0, 0, 42, 1, 2, 3, 4]);
+
 const hmac = (key: Buffer, text: string) => createHmac("sha256", key).update(text).digest();
 const ready = () =>
   Buffer.concat([
     auth(0),
     frame("S", "server_version\u000017\u0000"),
     frame("S", "client_encoding\u0000UTF8\u0000"),
-    frame("K", Buffer.from([0, 0, 0, 42, 1, 2, 3, 4])),
+    frame("K", FAKE_BACKEND_KEY),
     frame("Z", "I"),
   ]);
 
@@ -62,6 +77,8 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
     salt: randomBytes(16),
     iterations: 4096,
     queries: [],
+    startups: [],
+    cancelled: [],
     logins: { ok: 0, refused: 0 },
     answer: () => ok(),
     sockets: new Set(),
@@ -86,7 +103,21 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
           const packet = buffer.subarray(0, buffer.readUInt32BE(0));
           buffer = buffer.subarray(packet.length);
           if (packet.readUInt32BE(4) === 80877102) {
+            fake.cancelled.push(Buffer.from(packet.subarray(8)));
             socket.end();
+            return;
+          }
+          fake.startups.push(packet.subarray(8).toString());
+          if (fake.mode === "hangup") {
+            socket.destroy();
+            return;
+          }
+          if (fake.mode === "cleartext") {
+            socket.write(auth(3));
+            return;
+          }
+          if (fake.mode === "plus-only") {
+            socket.write(auth(10, "SCRAM-SHA-256-PLUS\0\0"));
             return;
           }
           if (fake.mode === "trust") {

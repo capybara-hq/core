@@ -44,9 +44,10 @@ import {
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import type {
-  GateCredentialSource,
-  PostgresGateOptions,
-} from "../../src/extensions/isolated/postgres-gate.js";
+  PgLease,
+  PgMultiplexerOptions,
+} from "../../src/extensions/isolated/pg-multiplexer.js";
+import type { GateCredentialSource } from "../../src/extensions/isolated/pg-upstream.js";
 import {
   IsolatedRpcError,
   IsolatedRpcPeer,
@@ -63,15 +64,27 @@ import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnost
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 import { createLogger } from "../../src/log.js";
 
-vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
-  GateTokenLimitError: class extends Error {},
-  startPostgresGate: async (options: PostgresGateOptions & { signal: AbortSignal }) => {
-    gateSignals.push(options.signal);
-    gateOptions.push(options);
-    let issued = 0;
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async (options: PgMultiplexerOptions) => {
+    muxOptions.push(options);
     return {
-      socket: "/gate/.s.PGSQL.5432",
-      issueToken: () => `gate-token-${++issued}`,
+      openLane: async () => {
+        let issued = 0;
+        const lane = { closed: false, leases: [] as PgLease[] };
+        dbLanes.push(lane);
+        return {
+          socket: "/gate/.s.PGSQL.5432",
+          lease: (lease: PgLease) => {
+            lane.leases.push(lease);
+            return `lease-token-${++issued}`;
+          },
+          close: async () => {
+            lane.closed = true;
+          },
+        };
+      },
+      stats: () => ({ backends: 0, idle: 0, borrowed: 0, waiting: 0, clients: 0 }),
       close: async () => {},
     };
   },
@@ -80,8 +93,9 @@ vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 
 const manifest = { name: "isolated-fixture" } as StaticExtensionManifest;
 const live = new Set<IsolatedRpcPeer>();
-const gateSignals: AbortSignal[] = [];
-const gateOptions: PostgresGateOptions[] = [];
+/** Each org lane's database socket (the mocked multiplexer's lanes), in start order. */
+const dbLanes: { closed: boolean; leases: PgLease[] }[] = [];
+const muxOptions: PgMultiplexerOptions[] = [];
 /** Held by the host for the gate's upstream login: never sent to the child. */
 const GATE_PASSWORD = "gate-only-dedicated-password";
 const gateCredential: GateCredentialSource = {
@@ -119,8 +133,10 @@ function supervisor(
       login: "test",
       url: "postgresql://test@localhost:5432/db?host=%2Frun%2Fextension-postgres",
       database: "db",
+      schema: "plugin_isolated_fixture",
       source: gateCredential,
     },
+    databaseTimeouts: { statementMs: 60_000, idleInTransactionMs: 30_000 },
     socketDir: "/test-gates",
     rls: "enforce",
     signal: new AbortController().signal,
@@ -153,8 +169,8 @@ const created: FixtureLane[] = [];
 
 beforeEach(() => {
   created.length = 0;
-  gateSignals.length = 0;
-  gateOptions.length = 0;
+  dbLanes.length = 0;
+  muxOptions.length = 0;
   beforeInitialize = undefined;
   handleConfig = () => null;
   handleInvocation = (_method, payload) => (payload as Request).args.at(0);
@@ -379,7 +395,7 @@ it("evicts the least recently used idle lane when a fifth organization arrives",
   ]);
 });
 
-it("gives an org lane gate tokens while a call is live and never the database password", async () => {
+it("gives an org lane lease tokens bound to a live call and never the database password", async () => {
   const lanes = supervisor();
   await lanes.register();
   let handle = "";
@@ -389,47 +405,59 @@ it("gives an org lane gate tokens while a call is live and never the database pa
     const lane = created.at(-1);
     if (!lane) throw new Error("Expected a serving lane");
     await expect(
-      lane.peer.call("gate.token", { invocation: "invented", args: [] }),
+      lane.peer.call("db.lease", { invocation: "invented", args: [] }),
     ).rejects.toMatchObject({ code: "refused" });
-    await expect(
-      lane.peer.call("gate.token", { invocation, args: ["extra"] }),
-    ).rejects.toMatchObject({ code: "refused" });
+    await expect(lane.peer.call("db.lease", { invocation, args: ["extra"] })).rejects.toMatchObject(
+      { code: "refused" },
+    );
     return [
-      await lane.peer.call("gate.token", { invocation, args: [] }),
-      await lane.peer.call("gate.token", { invocation, args: [] }),
+      await lane.peer.call("db.lease", { invocation, args: [] }),
+      await lane.peer.call("db.lease", { invocation, args: [] }),
     ];
   };
   await expect(lanes.invoke("run", [], org("a"))).resolves.toEqual([
-    "gate-token-1",
-    "gate-token-2",
+    "lease-token-1",
+    "lease-token-2",
   ]);
   const lane = created.find((entry) => entry.org === "a");
   if (!lane) throw new Error("Expected the org lane");
-  // a settled call's handle issues nothing
-  await expect(
-    lane.peer.call("gate.token", { invocation: handle, args: [] }),
-  ).rejects.toMatchObject({ code: "refused" });
-  // the gate gets the host's credential source; the child's endpoint and sandbox carry no password
-  expect(gateOptions).toHaveLength(1);
-  expect(gateOptions[0]?.credential.current().password).toBe(GATE_PASSWORD);
+  // each lease is the lane's org and the call's signal, which ended with the call
+  const [dbLane] = dbLanes;
+  expect(dbLane?.leases.map((lease) => lease.orgId)).toEqual(["a", "a"]);
+  expect(dbLane?.leases.every((lease) => lease.signal.aborted)).toBe(true);
+  // a settled call's handle leases nothing
+  await expect(lane.peer.call("db.lease", { invocation: handle, args: [] })).rejects.toMatchObject({
+    code: "refused",
+  });
+  // the multiplexer gets the host's credential source and the extension's schema; the child's
+  // endpoint and sandbox carry no password
+  expect(muxOptions).toHaveLength(1);
+  expect(muxOptions[0]?.credential.current().password).toBe(GATE_PASSWORD);
+  expect(muxOptions[0]?.schema).toBe("plugin_isolated_fixture");
+  expect(muxOptions[0]?.limits()).toMatchObject({
+    statementTimeoutMs: 60_000,
+    idleInTransactionMs: 30_000,
+  });
   expect(lane.init.db).toEqual({
     login: "test",
     url: "postgresql://test@localhost:5432/db?host=%2Frun%2Fextension-postgres",
   });
   expect(JSON.stringify(created.map((entry) => entry.init))).not.toContain(GATE_PASSWORD);
   expect(JSON.stringify(vi.mocked(startExtensionSandbox).mock.calls)).not.toContain(GATE_PASSWORD);
-  // a deployment lane has no gate
+  // a deployment lane has no database socket
   handleInvocation = async (_method, payload) => {
     const { invocation } = payload as Request;
     const deployment = created.at(-1);
     return deployment?.peer
-      .call("gate.token", { invocation, args: [] })
+      .call("db.lease", { invocation, args: [] })
       .catch((error: { code?: string }) => error.code);
   };
   await expect(lanes.invoke("run", [], { mode: "deployment", role: "api" })).resolves.toBe(
     "refused",
   );
-  expect(gateOptions).toHaveLength(1);
+  // one multiplexer for the revision, one database socket per org lane
+  expect(muxOptions).toHaveLength(1);
+  expect(dbLanes).toHaveLength(1);
 });
 
 it("waits for a serving lane while running setup in the reserved slot", async () => {
@@ -1305,23 +1333,23 @@ it("rechecks a queued cold organization when an abandoned startup becomes idle",
   }
 });
 
-it("revokes an idle organization's gate immediately and leaves other lanes available", async () => {
+it("closes an idle organization's database socket on revocation and leaves other lanes available", async () => {
   const lanes = supervisor();
   await lanes.register();
   await lanes.invoke("run", ["a"], org("a"));
   await lanes.invoke("run", ["b"], org("b"));
-  const [revoked, unaffected] = gateSignals;
+  const [revoked, unaffected] = dbLanes;
 
   lanes.revokeOrg("a");
 
-  expect(revoked?.aborted).toBe(true);
-  expect(unaffected?.aborted).toBe(false);
+  expect(revoked?.closed).toBe(true);
+  expect(unaffected?.closed).toBe(false);
   await expect(lanes.invoke("run", ["still running"], org("b"))).resolves.toBe("still running");
   expect(created.find((lane) => lane.org === "a")?.peer.closed).toBe(true);
   expect(created.filter((lane) => lane.org === "b")).toHaveLength(1);
 });
 
-it("revokes a gate while its serving lane is initializing", async () => {
+it("closes a database socket while its serving lane is initializing", async () => {
   const lanes = supervisor();
   await lanes.register();
   const opening = gate();
@@ -1337,7 +1365,7 @@ it("revokes a gate while its serving lane is initializing", async () => {
 
   try {
     lanes.revokeOrg();
-    expect(gateSignals[0]?.aborted).toBe(true);
+    expect(dbLanes[0]?.closed).toBe(true);
     await expect(invocation).rejects.toMatchObject({ code: "cancelled" });
     expect(created.find((lane) => lane.org === "a")?.peer.closed).toBe(true);
   } finally {
