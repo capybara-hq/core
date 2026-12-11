@@ -5,6 +5,7 @@
   "catalog": 10,
   "isolatedSince": {
     "context@1": 10,
+    "directory@1": 10,
     "push-provider@1": 10,
     "trigger-source@1": 2
   },

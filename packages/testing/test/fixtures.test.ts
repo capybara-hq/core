@@ -102,6 +102,7 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "isolation-trigger-source": { provides: ["trigger-source@1"] },
   "isolation-push": { provides: ["push-provider@1"] },
   "isolation-context": { provides: ["context@1"] },
+  "isolation-directory": { provides: ["directory@1"] },
 };
 
 let out: string;

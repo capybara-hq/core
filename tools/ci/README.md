@@ -92,7 +92,7 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
   `packages/testing/src/isolation/**`, `packages/testing/isolation/**`,
   `packages/testing/src/kernel-helpers.ts`, `packages/testing/src/replica-runner.ts`,
   `packages/testing/src/dual-replica.ts`, the fixtures `isolation-trigger-source`, `isolation-push`,
-  `isolation-context` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
+  `isolation-context`, `isolation-directory` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
   `packages/testing/test/isolation-replicas.container.test.ts`,
   `packages/testing/test/isolation-points.container.test.ts`, the permission catalog
   (`packages/plugin-sdk/src/permission-catalog.ts`, which marks points isolatable),

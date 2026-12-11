@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
-import type { ContextProvider } from "@capybara-hq/plugin-sdk";
+import type { ContextProvider, Directory } from "@capybara-hq/plugin-sdk";
 import { afterAll, describe, expect, it } from "vitest";
 import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
 import {
@@ -133,6 +133,28 @@ describe.skipIf(skip !== null)(
         });
         expect(result?.text).toMatch(new RegExp(`^context for Points agent in ${runId} from`));
         expect(answeringProcess(result?.text ?? "")).not.toBe(process.pid);
+      });
+    });
+
+    it("directory@1: the sandboxed provider lists the org's members", async () => {
+      await withIsolatedPoint("isolation-directory", async (kernel, orgId) => {
+        const directory = provided<Directory>(kernel, "isolation-directory", "directory@1");
+        const page = await directory.listMembers({
+          orgId,
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(page.next).toBeUndefined();
+        expect(page.members).toEqual([
+          {
+            externalId: `member-${orgId}`,
+            tenantId: "points",
+            emailVerified: false,
+            displayName: expect.stringMatching(/^Member from process \d+$/),
+            active: true,
+          },
+        ]);
+        expect(answeringProcess(page.members[0]?.displayName ?? "")).not.toBe(process.pid);
       });
     });
   },
