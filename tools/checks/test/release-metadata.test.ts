@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkImageTag, syncImageTag } from "../src/image-tag.js";
-import { checkReleaseMetadata } from "../src/release-metadata.js";
+import { checkCopiedFiles, checkReleaseMetadata } from "../src/release-metadata.js";
 
 const fixture = (name: string) =>
   fileURLToPath(new URL(`../fixtures/release-metadata/${name}`, import.meta.url));
@@ -26,6 +26,8 @@ describe("checkReleaseMetadata", () => {
       [".changeset/config.json", "release-image-version"],
       ["docker/compose.yaml", "release-image-tag"],
       ["docker/.env.example", "release-image-tag"],
+      ["packages/testing/src/isolation/runtime-image.ts", "release-image-tag"],
+      ["packages/testing/isolation/extension-engine-proxy.haproxy.cfg", "release-copied-file"],
       ["packages/design/package.json", "release-private"],
       ["packages/no-files-homepage/package.json", "release-homepage"],
       ["packages/no-files-homepage/package.json", "release-files"],
@@ -68,6 +70,7 @@ describe("checkReleaseMetadata", () => {
     expect(f.map((x) => [relative(root, x.file).split("\\").join("/"), x.line])).toEqual([
       ["docker/compose.yaml", 5],
       ["docker/.env.example", 2],
+      ["packages/testing/src/isolation/runtime-image.ts", 2],
     ]);
     expect(f[0]?.message).toContain('"0.1.0"');
     expect(f[0]?.message).toContain("0.2.0");
@@ -77,14 +80,44 @@ describe("checkReleaseMetadata", () => {
     const dir = mkdtempSync(join(tmpdir(), "image-tag-"));
     try {
       cpSync(fixture("violations"), dir, { recursive: true });
-      expect(syncImageTag(dir).sort()).toEqual(["docker/.env.example", "docker/compose.yaml"]);
+      expect(syncImageTag(dir).sort()).toEqual([
+        "docker/.env.example",
+        "docker/compose.yaml",
+        "packages/testing/src/isolation/runtime-image.ts",
+      ]);
       expect(checkImageTag(dir)).toEqual([]);
       expect(readFileSync(join(dir, "docker/compose.yaml"), "utf8")).not.toContain("0.1.0");
       expect(readFileSync(join(dir, "docker/.env.example"), "utf8")).toBe(
         "# Image version\n# CAPYBARA_VERSION=0.2.0\n",
       );
+      expect(
+        readFileSync(join(dir, "packages/testing/src/isolation/runtime-image.ts"), "utf8"),
+      ).toContain('"ghcr.io/capybara-hq/capybara-extension-runtime:0.2.0"');
       // Idempotent: nothing left to change.
       expect(syncImageTag(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names the copy that differs from its repository source", () => {
+    const root = fixture("violations");
+    const f = checkCopiedFiles(root);
+    expect(f.map((x) => relative(root, x.file).split("\\").join("/"))).toEqual([
+      "packages/testing/isolation/extension-engine-proxy.haproxy.cfg",
+    ]);
+    expect(f[0]?.message).toContain("docker/extension-engine-proxy/haproxy.cfg");
+  });
+
+  it("reports a missing copy and accepts a byte-identical one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "copied-file-"));
+    try {
+      cpSync(fixture("violations"), dir, { recursive: true });
+      const copy = join(dir, "packages/testing/isolation/extension-engine-proxy.haproxy.cfg");
+      rmSync(copy);
+      expect(checkCopiedFiles(dir).map((x) => x.rule)).toEqual(["release-copied-file"]);
+      cpSync(join(dir, "docker/extension-engine-proxy/haproxy.cfg"), copy);
+      expect(checkCopiedFiles(dir)).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

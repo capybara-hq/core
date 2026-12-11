@@ -30,6 +30,10 @@ npm install --save-dev @capybara-hq/testing
   `./x.js`, or `fakeExtensionEntry(name)`), the replicas run under tsx, a dependency of this
   package, resolved from it; no `NODE_OPTIONS` loader is needed. Packed plugins and package names
   load in plain Node, as in production.
+- `@capybara-hq/testing/isolation` runs packed plugins on the real isolated extension tier
+  (`startIsolationStack`, `startIsolatedTestKernel`, `expectIsolated`): the Engine guard from the
+  release's runtime image, HAProxy and a dedicated user-namespaced Docker Engine, never fixture
+  trust. Host setup and details: `isolation/README.md` in this package.
 - How extension tests are written: "Test template (dual-replica)" in
   [.agents/skills/writing-extensions](https://github.com/capybara-hq/core/tree/main/.agents/skills/writing-extensions).
 - The repository: [capybara-hq/core](https://github.com/capybara-hq/core).

@@ -28,6 +28,12 @@
       "import": "./dist/global-setup.js",
       "default": "./dist/global-setup.js"
     },
+    "./isolation": {
+      "@capybara-hq/source": "./src/isolation/index.ts",
+      "types": "./dist/isolation/index.d.ts",
+      "import": "./dist/isolation/index.js",
+      "default": "./dist/isolation/index.js"
+    },
     "./fixture-purposes": {
       "@capybara-hq/source": "./src/fixture-purposes.ts",
       "types": "./dist/fixture-purposes.d.ts",
@@ -47,6 +53,11 @@
         "import": "./dist/global-setup.js",
         "default": "./dist/global-setup.js"
       },
+      "./isolation": {
+        "types": "./dist/isolation/index.d.ts",
+        "import": "./dist/isolation/index.js",
+        "default": "./dist/isolation/index.js"
+      },
       "./fixture-purposes": {
         "types": "./dist/fixture-purposes.d.ts",
         "import": "./dist/fixture-purposes.js",
@@ -57,6 +68,7 @@
   "files": [
     "dist",
     "fixtures",
+    "isolation",
     "README.md",
     "NOTICE"
   ],

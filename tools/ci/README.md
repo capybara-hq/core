@@ -67,8 +67,9 @@ containerd namespaces, no bridge), builds the `extension-runtime` target of
 `docker/kernel.Dockerfile` and loads it there, prepares the guard state directory, then runs the
 harness self-test (`packages/testing/test/isolation-load.container.test.ts` with
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1`, so a missing profile fails instead of skipping), the
-sandbox entry's diagnostics test (`isolation-sandbox-entry.container.test.ts`) and the guard's
-container test. On the disposable runner, the sandbox entry test verifies that the systemd
+sandbox entry's diagnostics test (`isolation-sandbox-entry.container.test.ts`), the guard's
+container test and the checkout-free isolated plugin harness of `@capybara-hq/testing/isolation`
+(`isolation.container.test.ts`: the guard from the runtime image, an isolated test kernel). On the disposable runner, the sandbox entry test verifies that the systemd
 scope keeps its explicit swap limit and that the kernel still reports zero swap after
 `systemctl daemon-reload`. The `testing-container` files run serially because the isolation stack holds a
 fixed host guard port until teardown. The job then runs the isolation-load `ci` profile with both

@@ -28,11 +28,15 @@ function mustBePrivate(dir: string): boolean {
  * rejects a publish whose repository does not match), a `files` allowlist, a `README.md` (the npm
  * page) and, when the repository has a `NOTICE`, an identical copy of it listed in `files`
  * (Apache-2.0 4(d); pnpm pack copies the root LICENSE but not NOTICE).
- * Packages that must stay off npm must be private. Also runs `checkImageVersions` and `checkImageTag`
- * (the compose default image tag).
+ * Packages that must stay off npm must be private. Also runs `checkImageVersions`, `checkImageTag`
+ * (the compose default image tag) and `checkCopiedFiles`.
  */
 export function checkReleaseMetadata(root: string): Finding[] {
-  const out: Finding[] = [...checkImageVersions(root), ...checkImageTag(root)];
+  const out: Finding[] = [
+    ...checkImageVersions(root),
+    ...checkImageTag(root),
+    ...checkCopiedFiles(root),
+  ];
   const rootNotice = existsSync(join(root, "NOTICE"))
     ? readFileSync(join(root, "NOTICE"), "utf8")
     : undefined;
@@ -98,6 +102,40 @@ export function checkReleaseMetadata(root: string): Finding[] {
           `${dir} is published and needs "repository": { "type": "git", "url": "${REPOSITORY_URL}", "directory": "${dir}" } (npm provenance requires it)`,
         );
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * Repository files a published package ships a copy of, because its consumers have no core
+ * checkout: `@capybara-hq/testing/isolation` starts HAProxy with the Engine API policy.
+ */
+export const COPIED_FILES = [
+  {
+    source: "docker/extension-engine-proxy/haproxy.cfg",
+    copy: "packages/testing/isolation/extension-engine-proxy.haproxy.cfg",
+  },
+] as const;
+
+/**
+ * Each {@link COPIED_FILES} copy must be byte-identical to its source (rule
+ * `release-copied-file`). Skipped when the source does not exist (check fixtures).
+ */
+export function checkCopiedFiles(root: string): Finding[] {
+  const out: Finding[] = [];
+  for (const { source, copy } of COPIED_FILES) {
+    const from = join(root, source);
+    if (!existsSync(from)) continue;
+    const to = join(root, copy);
+    const differs = !existsSync(to) || !readFileSync(to).equals(readFileSync(from));
+    if (differs) {
+      out.push({
+        file: to,
+        line: 1,
+        rule: "release-copied-file",
+        message: `${copy} must be a byte-identical copy of ${source}: cp ${source} ${copy}`,
+      });
     }
   }
   return out;
