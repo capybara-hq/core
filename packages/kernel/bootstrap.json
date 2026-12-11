@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "8a07abcd9abf17998db4732704b82f53e31e9029"
+    "commit": "142f9607c0d8e25fc6bdfdaa36622eecbab6c44a"
   },
   "plugins": [
     {
@@ -90,16 +90,16 @@
       "name": "device-docker",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-docker",
-      "version": "0.1.0-rc.40",
-      "integrity": "sha512-dm+o1o+Riui4iVT1Z/FEFjMeTE6dDj3PED95EBvfqCXCgx2rHxMgRr5HBjG9zWTQNq5cEsq+1ZA9ShDQ1oT2hA==",
+      "version": "0.1.0-rc.41",
+      "integrity": "sha512-0ZvOp2ICjK11x2llp0RMkwUJt3ctDDAvWhxg6oww99lF6Bs7VMnFw7sp8YB/LLZF0NutMgtlBWljSSg4FrhXZw==",
       "required": false
     },
     {
       "name": "device-local",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-local",
-      "version": "0.1.0-rc.26",
-      "integrity": "sha512-GK22CPH9fbeDSApfXqXayh4k3PFo+XXf6hfF4Qefg9IEi2JWdJFzLCf+5sw/17foViC7BnT+PWh4MH/tkkf9FA==",
+      "version": "0.1.0-rc.27",
+      "integrity": "sha512-LA+r9jcfohwAc7P2D4A3yo3K7GW/Av4yK9TrBRF94/MquIqZgWvk5CyAti9fMyE4AoFcXZwqtjIWkazeFGU7gA==",
       "required": false,
       "scope": "all"
     },
