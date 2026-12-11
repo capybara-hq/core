@@ -19,7 +19,7 @@ import { GRANT_REVOKED_TOPIC } from "../../src/extensions/revocation.js";
 import { leaseStateOf, realmAfterRevocation } from "../../src/extensions/revocation-leases.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
-import { databaseHandles } from "../helpers/database.js";
+import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 
 /**
  * Retiring `host.no-isolation` when the isolation supervisor becomes available (plan task 1.3b).
@@ -93,7 +93,7 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 6);
   const log = createLogger("error");
   const handles = databaseHandles(raw, log);
-  grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
+  grants = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
   retirement = new HostReasonRetirement(
     handles.db,
     handles.txHost,

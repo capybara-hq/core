@@ -39,8 +39,8 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
   `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
   org-owned one is refused at import and at admission), only on the owner's own personal machine,
-  under the host gate (outside-sandbox work allowed for the device and project reach `machine`
-  under the platform and org caps: `host_gate_closed` otherwise) and
+  under the host gate (the machine's reported consent: `hostServices: "never"` is refused
+  `host_consent_missing` without calling the provider; no platform or org setting takes part) and
   after the owner's on-machine consent to the exact files digest
   (a dialog on the machine, or `capybara-device prompts allow <id>` on a headless one), never
   the command review; each new process
@@ -583,11 +583,17 @@ treats a dial-in device like any other (its provider, report and permission supp
   while that handler runs, `device-access/person-handles.ts`) → `capability_missing` (extension
   off in the org) → `not_owner` (a tool call's trigger account is not the conversation's owner) →
   `not_personal_device` (the chosen device is not a live personal device of that person on a
-  dial-in provider) → `host_gate_closed` (`HostServiceGate`: `box.outsideSandbox` of the
-  effective device sandbox, read inside the device's use where the provider's support is known,
-  and the platform and org project reach caps, `reach_capped` below `machine`; read under the
-  shared permission authority locks with the provider call dispatched before they are released)
-  → the provider's `host_consent_missing`. No command
+  dial-in provider, `deviceHasOwner`) → `host_consent_missing` when the consent the machine last
+  reported has `hostServices: "never"` (`HostServiceGate`, reading `device_machines.consent`
+  under the shared permission authority locks with the provider call dispatched before they are
+  released; the provider is never called) → the provider's `host_consent_missing`, mapped from
+  its structured `DeviceAccessError.details` (`{ reason, prompt? }`, validated, the provider's
+  message never read) to a fixed kernel text per reason (`hostConsentText`). The machine's
+  consent is recorded by `MachineConsents.record` (`dial-in/machine-consent.ts`) from the hello
+  and from mid-connection `consent` events (parsed by the gateway with the SDK parser before the
+  provider's `onFrame`; an invalid one closes 4400): stored only when its revision is higher,
+  audited `device.consent_reported`, the device epoch moved, and the stop owed for services it
+  withdraws (gone from `services`, or `hostServices` leaving `on` or set to `never`). No command
   review runs; each new process is audited `device.host_service.started` (`{ deviceId,
   extension, service, digest, serviceId, startedAt }`, deduped like `device.service_started`).
   Placement is state, `device_host_services` (0222): the row is written before the machine is
@@ -601,8 +607,11 @@ treats a dial-in device like any other (its provider, report and permission supp
   it owed again. Every change that ends host services sets `stop_owed_at` on the rows it covers
   in its own transaction and owes the `device-host-services-stop` job (`device-access/
   host-service-stop.ts`): a switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on
-  the deployment), the gate closing (`PermissionCeilingWrites.oweHostServiceStopsLocked`: a reach
-  cap narrowed below `machine`, outside-sandbox work off at the platform or the org), a device's
+  the deployment), the machine's consent withdrawing it (`MachineConsents`), the extension's
+  revision grant no longer covering it (`ExtensionRevisionGrants.update`, the one writer of a
+  grant's state and keys: a whole revocation, a revoked or retired
+  `permissions.deviceaccess.host:*` key, any other transition out of `approved |
+  partially_revoked`, or a scope replacement leaving an org out), a device's
   deletion (`DevicesService.remove`), a member's removal (`Offboarding.offboard`) and an
   account's disabling (`AccountsService`). The job stops each owed service and deletes its row,
   keeps the rows of a machine that is away (offline, provider off) or whose provider cannot run

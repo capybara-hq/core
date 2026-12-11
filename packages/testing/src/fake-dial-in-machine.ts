@@ -178,6 +178,17 @@ interface FakeHostState {
   pending: Map<string, string>;
   /** Services started (and not stopped) on the device, by key: their start time and digest. */
   running: Map<string, { startedAt: string; digest: string }>;
+  /** The refusal a start without consent answers with, per service key (default `not-now`). */
+  refusal: Map<string, FakeHostRefusal>;
+}
+
+/**
+ * Why the fake machine refuses a host start without consent, as `capybara-device` says it in a
+ * `consent_needed` answer: the reason and, for a machine without a display, the queued prompt id.
+ */
+export interface FakeHostRefusal {
+  reason: string;
+  prompt?: string;
 }
 
 const fakeHostStates = new Map<string, FakeHostState>();
@@ -185,7 +196,7 @@ const fakeHostStates = new Map<string, FakeHostState>();
 function hostState(deviceId: string): FakeHostState {
   let s = fakeHostStates.get(deviceId);
   if (s === undefined) {
-    s = { consent: new Map(), pending: new Map(), running: new Map() };
+    s = { consent: new Map(), pending: new Map(), running: new Map(), refusal: new Map() };
     fakeHostStates.set(deviceId, s);
   }
   return s;
@@ -193,10 +204,11 @@ function hostState(deviceId: string): FakeHostState {
 
 /**
  * Test only: the owner's consent on the fake device `deviceId` for the host service `key`
- * (`<extension>.<service>`), as `capybara-device services allow <key>` would set it. Consent binds
- * a files digest: `digest` when given, else the digest a refused start is waiting with (as the
- * real `allow` allows the pending digest), else any digest. `allowed: false` revokes it and stops
- * the running service, as `services revoke` does.
+ * (`<extension>.<service>`), as the owner's Allow in the dialog on the machine (or `capybara-device
+ * prompts allow <id>` on a machine without a display) would set it. Consent binds a files digest:
+ * `digest` when given, else the digest a refused start is waiting with (as the real answer allows
+ * the pending digest), else any digest. `allowed: false` revokes it and stops the running service,
+ * as `services revoke` does.
  */
 export function setFakeHostConsent(
   deviceId: string,
@@ -215,6 +227,20 @@ export function setFakeHostConsent(
 }
 
 /**
+ * Test only: what a start of the host service `key` without consent on the fake device `deviceId`
+ * answers (`consent_needed` with this `reason` and `prompt`); null: the default, `not-now`.
+ */
+export function setFakeHostRefusal(
+  deviceId: string,
+  key: string,
+  refusal: FakeHostRefusal | null,
+): void {
+  const state = hostState(deviceId);
+  if (refusal === null) state.refusal.delete(key);
+  else state.refusal.set(key, refusal);
+}
+
+/**
  * Whether the host service is running on the fake device `deviceId`; `name` is its key
  * (`<extension>.<service>`, the id the provider sends).
  */
@@ -226,8 +252,9 @@ export function fakeHostServiceRunning(deviceId: string, name: string): boolean 
  * A request handler for {@link FakeDialInMachine.onRequest} that answers the device's service
  * ops for host services like the real device (`service.ensure` with `host: true`, `service.stop`,
  * `service.status`, `service.consent`): a start without consent for the start's `filesDigest`
- * (set with {@link setFakeHostConsent}, key `<extension>.<name>`) answers `consent_needed` and
- * notes the digest as pending; a host spec with an `env` answers `invalid`. A start of a running
+ * (set with {@link setFakeHostConsent}, key `<extension>.<name>`) answers `consent_needed` with
+ * the reason {@link setFakeHostRefusal} set (`not-now` by default) and notes the digest as
+ * pending; a host spec with an `env` answers `invalid`. A start of a running
  * service on its own digest keeps it (same `startedAt`); on another allowed digest it restarts it.
  * An `ifRunning` ensure answers the service's status without starting anything. `service.request`
  * answers `{ body }` echoing the request's body. Service names are the provider's ids
@@ -278,6 +305,7 @@ export function fakeHostServiceHandler(
         const allowed = state.consent.get(key);
         if (allowed === undefined || allowed === false || (allowed !== "*" && allowed !== digest)) {
           state.pending.set(key, digest);
+          const refusal = state.refusal.get(key) ?? { reason: "not-now" };
           return {
             ok: false,
             error: {
@@ -285,6 +313,8 @@ export function fakeHostServiceHandler(
               message: `Host service ${key} needs the owner's consent`,
               key,
               digest,
+              reason: refusal.reason,
+              ...(refusal.prompt !== undefined && { prompt: refusal.prompt }),
             },
           };
         }

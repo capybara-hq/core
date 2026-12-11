@@ -77,10 +77,12 @@ export {
   FAKE_DIAL_IN_PROTOCOL,
   FakeDialInMachine,
   type FakeDialInMachineOptions,
+  type FakeHostRefusal,
   FakeMachineStream,
   fakeHostServiceHandler,
   fakeHostServiceRunning,
   setFakeHostConsent,
+  setFakeHostRefusal,
   signInFakeMachine,
 } from "./fake-dial-in-machine.js";
 export {

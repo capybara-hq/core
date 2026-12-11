@@ -6,13 +6,16 @@ import {
   type DeviceServiceSpec,
   type DeviceToolScope,
   deviceServiceFilesDigest,
+  type MachineConsent,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
+  type FakeHostRefusal,
   fakeHostServiceHandler,
   fakeHostServiceRunning,
   setFakeHostConsent,
+  setFakeHostRefusal,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
@@ -37,6 +40,8 @@ import {
 } from "../../src/device-access/host-service-stop.js";
 import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
 import {
+  HOST_CONSENT_GENERIC_TEXT,
+  HOST_CONSENT_NEVER_TEXT,
   HOST_NOT_OWNER_TEXT,
   HOST_SCOPE_TEXT,
   HostServiceAccess,
@@ -44,16 +49,15 @@ import {
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
-import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
-import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
@@ -98,7 +102,16 @@ const FAKE_DEVICE_ACCESS = fileURLToPath(
 const HOST_ECHO_TOOL = `plugin__${EXT}__host_echo`;
 /** The id the machine knows the service by, and its consent key (`<extension>.<service>`). */
 const KEY = `${EXT}.echo-host`;
-const ALLOW_TEXT = `Allow it on the machine: capybara-device services allow ${KEY}`;
+/** What a start refused by the machine's default answer (Not now) says. */
+const NOT_NOW_TEXT = `The owner of this computer answered Not now to ${KEY}. Ask them before you try again: the computer asks them again on the next start.`;
+/** A consent report of the machine's owner (host services on, the echo service approved). */
+const consentOf = (over: Partial<MachineConsent> = {}): MachineConsent => ({
+  revision: 1,
+  outsideSandbox: "off",
+  hostServices: "on",
+  services: [{ id: KEY, digest: deviceServiceFilesDigest(echoHostServiceSpec().files) }],
+  ...over,
+});
 const CALLER: DeviceAccessCaller = {
   extension: EXT,
   services: ["echo", "echo-host"],
@@ -813,169 +826,117 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(theirs, KEY)).toBe(false);
   });
 
-  it("refuses when outside-sandbox work is off", async () => {
+  it("maps never to host_consent_missing", async () => {
     const me = await newMember();
-    // the machine's owner keeps running outside the sandbox off
-    const { deviceId } = await machineOf(me, { outsideSandbox: false });
-    setFakeHostConsent(deviceId, KEY, true);
-    const r = await refusal(
-      access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
-    );
-    expect(r.code).toBe("host_gate_closed");
-    expect(r.message).toMatch(/outside the sandbox/);
-    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
-    expect(await placements(deviceId)).toEqual([]);
-  });
-
-  it("refuses when the org caps project reach at paths, and the narrowing stops running ones", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
+    let asked = 0;
+    // the machine reports that its owner chose not to be asked
+    const { deviceId } = await machineOf(me, {
+      hello: { consent: consentOf({ hostServices: "never" }) },
+      wrap: (h) => (body) => {
+        const op = (body as { op?: unknown }).op;
+        if (typeof op === "string" && op.startsWith("service.")) asked++;
+        return h(body);
+      },
+    });
     setFakeHostConsent(deviceId, KEY, true);
     const at = person(me, deviceId);
-    await access.ensureHostService(CALLER, at, echoHostServiceSpec());
-    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
-    try {
-      await putOrgReach("paths");
-      // the narrowing owed the stop of the running service in its own transaction
-      await waitFor(
-        async () => !fakeHostServiceRunning(deviceId, KEY),
-        30_000,
-        "host service stopped",
-      );
-      await waitFor(
-        async () => (await placements(deviceId)).length === 0,
-        10_000,
-        "placement removed",
-      );
-      for (const call of [
-        () => access.ensureHostService(CALLER, at, echoHostServiceSpec()),
-        () => echo(at, "x"),
-      ]) {
-        const r = await refusal(call());
-        expect(r.code).toBe("host_gate_closed");
-        expect(r.message).toMatch(/whole machine in reach/);
-      }
-      expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBe(
-        "reach_capped",
-      );
-      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
-      expect(await placements(deviceId)).toEqual([]);
-    } finally {
-      await putOrgReach(null);
-    }
-    // the cap lifted: the gate opens again
+    for (const call of [
+      () => access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+      () => echo(at, "x"),
+    ])
+      expect(await refusal(call())).toEqual({
+        code: "host_consent_missing",
+        message: HOST_CONSENT_NEVER_TEXT,
+      });
+    // refused by the kernel: nothing reached the machine, nothing was placed
+    expect(asked).toBe(0);
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    expect(await placements(deviceId)).toEqual([]);
+    expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBe("never");
+  });
+
+  it("org outsideSandbox off no longer closes the gate", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { outsideSandbox: false });
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
     expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
       state: "running",
     });
-  });
-
-  it("an owner reach of paths alone does not close the gate", async () => {
-    const me = await newMember();
-    // the machine's owner confines sandboxed work to the project paths (its owner ceiling, as
-    // capybara-device says it in its hello) and allows running outside the sandbox: a narrowing
-    // of the sandbox's own reach on the machine, not a cap of the platform or the org
-    const { deviceId } = await machineOf(me, {
-      hello: { ownerCeiling: { outsideSandbox: true, network: "open", projectReach: "paths" } },
-    });
-    setFakeHostConsent(deviceId, KEY, true);
-    // the org says machine explicitly (the platform keeps its default, machine)
-    await putOrgReach("machine");
     try {
-      expect(
-        await access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
-      ).toMatchObject({ state: "running" });
-      // read once the device has run (its support known)
+      // no platform or org setting reaches the host gate: the running service keeps running and
+      // owes no stop, and the next start still reaches the machine
+      await putOrgOutside("off");
+      await putPlatformOutside("off");
+      await putOrgReach("paths");
+      await putPlatformReach("paths");
+      expect(await placements(deviceId)).toEqual([
+        expect.objectContaining({ service: "echo-host", stop_owed_at: null }),
+      ]);
       expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBeNull();
-      expect(await echo(person(me, deviceId), "owner paths")).toBe("owner paths");
+      expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
+        state: "running",
+      });
+      expect(await echo(at, "still open")).toBe("still open");
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     } finally {
+      await putPlatformOutside(null);
+      await putOrgOutside(null);
+      await putPlatformReach(null);
       await putOrgReach(null);
     }
   });
 
-  it("narrowing the platform cap stops a running host service", async () => {
+  it("maps the machine's consent refusal to the kernel's text", async () => {
     const me = await newMember();
-    const online = await machineOf(me);
-    const away = await machineOf(me);
-    for (const m of [online, away]) {
-      setFakeHostConsent(m.deviceId, KEY, true);
-      await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
-      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
-    }
-    // the second machine goes away (its host service keeps running on it)
-    const awayMachine = open.pop() as FakeDialInMachine;
-    await awayMachine.close();
-    await waitFor(
-      async () => (await redis.get(deviceLeaseKey(away.deviceId))) === null,
-      15_000,
-      "away machine released",
-    );
+    const { deviceId } = await machineOf(me);
+    const at = person(me, deviceId);
+    const cases: [FakeHostRefusal, string][] = [
+      [{ reason: "never" }, HOST_CONSENT_NEVER_TEXT],
+      [{ reason: "timeout" }, `Waiting for the owner to allow ${KEY} on the computer.`],
+      [{ reason: "not-now" }, NOT_NOW_TEXT],
+      [
+        { reason: "declined" },
+        `This computer is not showing dialogs for ${KEY} for now, because it was refused or asked too often a moment ago. Try again in a few minutes, or the owner runs capybara-device prompts list on the computer.`,
+      ],
+      [
+        { reason: "changed" },
+        `The plugin was updated, so ${KEY} runs other files now; waiting for the owner to allow it again on the computer.`,
+      ],
+      [
+        { reason: "revoked" },
+        `The owner of this computer withdrew the permission for ${KEY}. Starting it again asks them on the computer.`,
+      ],
+      [
+        { reason: "full" },
+        "This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.",
+      ],
+      // a headless machine's queued question names its prompt id
+      [
+        { reason: "not-now", prompt: "0a1b2c3d" },
+        "Run capybara-device prompts allow 0a1b2c3d on the computer.",
+      ],
+      // a prompt id of another shape is never repeated; the reason still says what to do
+      [
+        { reason: "timeout", prompt: "x; rm -rf ~" },
+        `Waiting for the owner to allow ${KEY} on the computer.`,
+      ],
+      // an unknown reason (or none) reads as the generic refusal, never the provider's message
+      [{ reason: "bogus" }, HOST_CONSENT_GENERIC_TEXT],
+    ];
     try {
-      await putPlatformReach("paths");
-      await waitFor(
-        async () => !fakeHostServiceRunning(online.deviceId, KEY),
-        30_000,
-        "host service stopped",
-      );
-      await waitFor(
-        async () => (await placements(online.deviceId)).length === 0,
-        10_000,
-        "placement removed",
-      );
-      const r = await refusal(
-        access.ensureHostService(CALLER, person(me, online.deviceId), echoHostServiceSpec()),
-      );
-      expect(r.code).toBe("host_gate_closed");
-      expect(r.message).toMatch(/whole machine in reach/);
-      // the away machine's stop stays owed, and reaches it when it connects again
-      expect(fakeHostServiceRunning(away.deviceId, KEY)).toBe(true);
-      expect(await placements(away.deviceId)).toEqual([
-        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
-      ]);
-      await connect(away);
-      await waitFor(
-        async () => !fakeHostServiceRunning(away.deviceId, KEY),
-        30_000,
-        "owed stop delivered on reconnect",
-      );
-      await waitFor(
-        async () => (await placements(away.deviceId)).length === 0,
-        10_000,
-        "owed placement removed",
-      );
-    } finally {
-      await putPlatformReach(null);
-    }
-  });
-
-  for (const level of ["platform", "org"] as const)
-    it(`${level} outside-sandbox off stops a running host service`, async () => {
-      const me = await newMember();
-      const { deviceId } = await machineOf(me);
-      setFakeHostConsent(deviceId, KEY, true);
-      const at = person(me, deviceId);
-      await access.ensureHostService(CALLER, at, echoHostServiceSpec());
-      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
-      const set = level === "platform" ? putPlatformOutside : putOrgOutside;
-      try {
-        await set("off");
-        // the switch-off owed the stop of the running service in its own transaction
-        await waitFor(
-          async () => !fakeHostServiceRunning(deviceId, KEY),
-          30_000,
-          "host service stopped",
-        );
-        await waitFor(
-          async () => (await placements(deviceId)).length === 0,
-          10_000,
-          "placement removed",
-        );
-        const r = await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()));
-        expect(r.code).toBe("host_gate_closed");
-        expect(r.message).toMatch(/outside the sandbox/);
-      } finally {
-        await set(null);
+      for (const [answer, text] of cases) {
+        setFakeHostRefusal(deviceId, KEY, answer);
+        expect(await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).toEqual({
+          code: "host_consent_missing",
+          message: text,
+        });
       }
-    });
+    } finally {
+      setFakeHostRefusal(deviceId, KEY, null);
+    }
+    expect(await placements(deviceId)).toEqual([]);
+  });
 
   it("a stop owed while the delivery job runs is still delivered", async () => {
     const me = await newMember();
@@ -1002,16 +963,29 @@ describe("host device services", () => {
     const other = await machineOf(me);
     for (const m of [slow, other]) setFakeHostConsent(m.deviceId, KEY, true);
     await access.ensureHostService(CALLER, person(me, slow.deviceId), echoHostServiceSpec());
+    /** Owes the stop of the extension's host services in the org, as a switch-off does. */
+    const owe = () =>
+      inOrg(() =>
+        k.app
+          .get(TransactionHost)
+          .run(() =>
+            oweHostServicesStop(
+              k.app.get(KernelDb).db,
+              k.app.get(OutboxService),
+              { extension: EXT, orgId },
+              "a test",
+            ),
+          ),
+      );
     try {
-      // the first narrowing's delivery reads the slow machine's owed stop and waits on it
-      await putOrgReach("paths");
+      // the first delivery reads the slow machine's owed stop and waits on it
+      await owe();
       await reached;
-      // meanwhile the cap is lifted, the other machine starts the service, and the org narrows
-      // again: the same narrowing owes a second delivery while the first one still runs
-      await putOrgReach(null);
+      // meanwhile the other machine starts the service and its stop is owed too: a second
+      // delivery owed while the first one still runs
       await access.ensureHostService(CALLER, person(me, other.deviceId), echoHostServiceSpec());
       expect(fakeHostServiceRunning(other.deviceId, KEY)).toBe(true);
-      await putOrgReach("paths");
+      await owe();
       // the first delivery read its rows before this mark: the second one is a job of its own
       // (the maintenance worker may run it only after the first finishes)
       release();
@@ -1029,43 +1003,44 @@ describe("host device services", () => {
       }
     } finally {
       release();
-      await putOrgReach(null);
     }
   });
 
-  it("a reach narrowing held open across a start refuses it", async () => {
+  it("a consent report held open across a start refuses it", async () => {
     const me = await newMember();
-    const { deviceId } = await machineOf(me);
+    const { deviceId } = await machineOf(me, { hello: { consent: consentOf() } });
     setFakeHostConsent(deviceId, KEY, true);
-    // the narrowing's transaction holds the org's authority lock, writes the cap and owes the
-    // stops of the running host services (none yet), then stays open
+    const machineId = (
+      await db
+        .selectFrom("device_machines")
+        .select("id")
+        .where("device_id", "=", deviceId)
+        .where("revoked_at", "is", null)
+        .executeTakeFirstOrThrow()
+    ).id;
+    // the report's transaction holds the device's authority lock, records hostServices never and
+    // owes the stops it withdraws (none yet), then stays open
     let commit: () => void = () => {};
     const committing = new Promise<void>((r) => {
       commit = r;
     });
     let written: () => void = () => {};
-    const narrowed = new Promise<void>((r) => {
+    const recorded = new Promise<void>((r) => {
       written = r;
     });
-    const narrowing = inOrg(() =>
+    const reporting = inOrg(() =>
       k.app.get(TransactionHost).run(async () => {
-        await k.app.get(PermissionCeilingWrites).lock({ orgId }, "org");
-        await k.app
-          .get(OrgSettingsService)
-          .updateSecurityCeilingsLocked(
-            orgId,
-            { projectReach: "paths" },
-            ownerId,
-            undefined,
-            false,
-            undefined,
-          );
+        expect(
+          await k.app
+            .get(MachineConsents)
+            .record(machineId, consentOf({ revision: 2, hostServices: "never" })),
+        ).toBe(true);
         written();
         await committing;
       }),
     );
     try {
-      await narrowed;
+      await recorded;
       const start = access
         .ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec())
         .then(
@@ -1076,7 +1051,7 @@ describe("host device services", () => {
       void start.then(() => {
         settled = true;
       });
-      // the admission's gate read waits for the open narrowing (its shared authority lock)
+      // the admission's gate read waits for the open report (its shared authority lock)
       await waitFor(
         async () =>
           settled ||
@@ -1087,20 +1062,22 @@ describe("host device services", () => {
             ).rows[0]?.n ?? 0,
           ) > 0,
         30_000,
-        "the start waits for the narrowing",
+        "the start waits for the report",
       );
       expect(settled).toBe(false);
       commit();
-      await narrowing;
+      await reporting;
       const outcome = await start;
       expect(outcome.ok).toBe(false);
-      expect((outcome as { e: DeviceAccessError }).e.code).toBe("host_gate_closed");
+      expect((outcome as { e: DeviceAccessError }).e).toMatchObject({
+        code: "host_consent_missing",
+        message: HOST_CONSENT_NEVER_TEXT,
+      });
       expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
       expect(await placements(deviceId)).toEqual([]);
     } finally {
       commit();
-      await narrowing.catch(() => {});
-      await putOrgReach(null);
+      await reporting.catch(() => {});
     }
   });
 
@@ -1131,18 +1108,18 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
   });
 
-  it("reports host_consent_missing with the allow command, and starts after consent", async () => {
+  it("reports host_consent_missing with the machine's answer, and starts after consent", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     const at = person(me, deviceId);
     expect(await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).toEqual({
       code: "host_consent_missing",
-      message: ALLOW_TEXT,
+      message: NOT_NOW_TEXT,
     });
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
     // a start refused before anything ran leaves no placement
     expect(await placements(deviceId)).toEqual([]);
-    // the owner runs the command on the machine: it allows the files the start asked for
+    // the owner allows it on the machine: it allows the files the start asked for
     setFakeHostConsent(deviceId, KEY, true);
     expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
       name: "echo-host",
@@ -1162,7 +1139,7 @@ describe("host device services", () => {
     // the consent was for the old files: the new ones need it again, the old process keeps running
     expect(await refusal(access.ensureHostService(CALLER, at, v2()))).toEqual({
       code: "host_consent_missing",
-      message: ALLOW_TEXT,
+      message: NOT_NOW_TEXT,
     });
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     // the old process is still placed
@@ -1265,38 +1242,29 @@ describe("host device services", () => {
     ]);
   });
 
-  it("personalDevices lists only the person's personal devices with readiness", async () => {
+  it("personalDevices lists only the person's personal devices with their consent", async () => {
     const me = await newMember();
     const other = await newMember();
-    const ready = (await machineOf(me)).deviceId;
-    const closed = (await machineOf(me, { outsideSandbox: false })).deviceId;
+    const on = (await machineOf(me, { hello: { consent: consentOf() } })).deviceId;
+    const never = (
+      await machineOf(me, { hello: { consent: consentOf({ hostServices: "never" }) } })
+    ).deviceId;
+    const unreported = (await machineOf(me)).deviceId;
     const offline = (await machineOf(me, { connect: false })).deviceId;
     await machineOf(other);
-    const list = async () =>
-      new Map(
-        (await access.personalDevices(CALLER, { orgId, accountId: me.accountId })).map((d) => [
-          d.deviceId,
-          d,
-        ]),
-      );
-    let byId = await list();
-    expect([...byId.keys()].sort()).toEqual([ready, closed, offline].sort());
-    // before a device has run, the machine's own setting is not known: null, never false
-    for (const id of [ready, closed, offline])
-      expect(byId.get(id)).toMatchObject({ hostServices: null, outsideSandbox: null });
-    expect(byId.get(ready)).toMatchObject({ online: true });
-    expect(byId.get(offline)).toMatchObject({ online: false });
+    const byId = new Map(
+      (await access.personalDevices(CALLER, { orgId, accountId: me.accountId })).map((d) => [
+        d.deviceId,
+        d,
+      ]),
+    );
+    expect([...byId.keys()].sort()).toEqual([on, never, unreported, offline].sort());
+    // the machine's own switch as it last reported it; null before it reported one
+    expect(byId.get(on)).toMatchObject({ hostServices: "on", online: true });
+    expect(byId.get(never)).toMatchObject({ hostServices: "never", online: true });
+    expect(byId.get(unreported)).toMatchObject({ hostServices: null, online: true });
+    expect(byId.get(offline)).toMatchObject({ hostServices: null, online: false });
     for (const d of byId.values()) expect(typeof d.name).toBe("string");
-    // once each machine ran, its setting is known
-    setFakeHostConsent(ready, KEY, true);
-    await access.ensureHostService(CALLER, person(me, ready), echoHostServiceSpec());
-    expect(
-      (await refusal(access.ensureHostService(CALLER, person(me, closed), echoHostServiceSpec())))
-        .code,
-    ).toBe("host_gate_closed");
-    byId = await list();
-    expect(byId.get(ready)).toMatchObject({ outsideSandbox: true });
-    expect(byId.get(closed)).toMatchObject({ outsideSandbox: false });
     // someone outside the org has none
     expect(await access.personalDevices(CALLER, { orgId, accountId: randomUUID() })).toEqual([]);
   });
@@ -1344,7 +1312,19 @@ describe("owed host service stops", () => {
     });
     const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
     try {
-      await putOrgReach("paths");
+      // owed in the org, as a switch-off owes it
+      await inOrg(() =>
+        k.app
+          .get(TransactionHost)
+          .run(() =>
+            oweHostServicesStop(
+              k.app.get(KernelDb).db,
+              k.app.get(OutboxService),
+              { orgId },
+              "a test",
+            ),
+          ),
+      );
       const { mark } = await db
         .selectFrom("device_host_services")
         .select(owedMarkMicros.as("mark"))
@@ -1395,7 +1375,6 @@ describe("owed host service stops", () => {
       );
     } finally {
       failing = false;
-      await putOrgReach(null);
     }
   });
 
@@ -1438,7 +1417,12 @@ describe("owed host service stops", () => {
     await k.app
       .get(TransactionHost)
       .run(() =>
-        oweHostServicesStop(k.app.get(KernelDb).db, k.app.get(OutboxService), { extension: EXT }),
+        oweHostServicesStop(
+          k.app.get(KernelDb).db,
+          k.app.get(OutboxService),
+          { extension: EXT },
+          "a test",
+        ),
       );
     await waitFor(
       async () => !fakeHostServiceRunning(m.deviceId, KEY),
