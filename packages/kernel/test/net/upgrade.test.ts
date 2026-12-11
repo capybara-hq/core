@@ -32,8 +32,7 @@ import { selfSigned } from "./self-signed.js";
 // dial seam sends every checked connection to the local fake servers, recording the addresses the
 // kernel pinned. No database: the org allowances are a fake.
 
-// gw.internal is reached over plain http only
-const NAMES = ["ws.example", "ws2.example", "rebind.example"];
+const NAMES = ["ws.example", "ws2.example", "gw.internal", "rebind.example"];
 const { cert, key } = selfSigned(NAMES, ["127.0.0.1"]);
 
 const DNS: Record<string, string> = {

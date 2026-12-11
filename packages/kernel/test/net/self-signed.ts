@@ -25,6 +25,16 @@ function oid(dotted: string): Buffer {
 const utcTime = (d: Date) =>
   tlv(0x17, Buffer.from(`${d.toISOString().slice(2, 19).replace(/[-:T]/g, "")}Z`));
 
+/**
+ * `der` as a PEM certificate: base64 in lines of at most 64 characters. Never an empty line: a
+ * body whose length is a multiple of 64 must not end in a line break before the footer (OpenSSL
+ * refuses the PEM; this was the intermittent failure of 384-byte certificates).
+ */
+export function pemOf(der: Buffer): string {
+  const lines = der.toString("base64").match(/.{1,64}/g) ?? [];
+  return `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`;
+}
+
 /** A self-signed CA:TRUE certificate for `dns` names and IPv4 `ips`, PEM, with its key. */
 export function selfSigned(dns: string[], ips: string[]): { cert: string; key: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -62,9 +72,8 @@ export function selfSigned(dns: string[], ips: string[]): { cert: string; key: s
   );
   const signature = sign("sha256", tbs, privateKey);
   const der = seq(tbs, ecdsaSha256, tlv(0x03, Buffer.concat([Buffer.from([0]), signature])));
-  const b64 = der.toString("base64").replace(/(.{64})/g, "$1\n");
   return {
-    cert: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`,
+    cert: pemOf(der),
     key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
   };
 }
