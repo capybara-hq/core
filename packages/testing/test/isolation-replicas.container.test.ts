@@ -26,6 +26,9 @@ import {
   waitFor,
 } from "../src/kernel-helpers.js";
 
+/** One entry of `GET /api/v1/meta`'s `features.push`. */
+type PushCoverage = { appId: string; providers: string[] };
+
 // `@capybara-hq/testing/isolation` slice 2 for real (isolation profile only, like
 // isolation.container.test.ts): two isolated replicas where a revocation on replica 0 makes
 // replica 1 stop serving the plugin with its hints dropped (the grant epoch alone), and a brokered
@@ -254,6 +257,20 @@ describe.skipIf(skip !== null)(
           const req = await login(kernel, "pusher");
           const orgId = await createOrg(req, "Push");
           await enableOrgExtension(req, orgId, notifier);
+          // the provider answers apps() from its isolated deployment lane, which starts on first
+          // use: the public meta lists the app id once it does
+          await waitFor(
+            async () => {
+              const meta = await req({ method: "GET", url: "/api/v1/meta" });
+              const covered = (meta.json() as { features?: { push?: PushCoverage[] } }).features
+                ?.push;
+              return covered?.some(
+                (c) => c.appId === "com.example.app" && c.providers.includes(push),
+              );
+            },
+            60_000,
+            "the public meta listing the push provider's app id",
+          );
           const registered = await req({
             method: "POST",
             url: "/api/v1/me/push-registrations",
