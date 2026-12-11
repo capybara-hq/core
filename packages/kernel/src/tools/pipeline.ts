@@ -79,6 +79,7 @@ import {
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { UNKNOWN_RESULT_TEXT } from "../runtime/context/pairing.js";
@@ -5350,8 +5351,8 @@ export class ToolPipeline {
           const session = await opened;
           await this.txHost.run(async () => {});
           signal.throwIfAborted();
-          // abort-any(short): roots are the run's signals and a per-call suspend controller; they
-          // end with the run (long runs: measured in 2.7a-4 PR B)
+          // abort-any(short): roots are this call's linked signal (bounded) and its suspend
+          // controller, both created for the call
           return source.resources
             ? runResourceTool(session, source.name, input)
             : // 交回已复核的定义（connector_tools.spec，含 connectorData）：连接器按它路由，远端变化须先经漂移复核
@@ -5440,14 +5441,14 @@ export class ToolPipeline {
     const timeout = new AbortController();
     // 本进程发起的调用自己的计时器，结束即清除
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
-    // abort-any(short): roots are the run's signals and a per-call timer controller; they end with
-    // the run (long runs: measured in 2.7a-4 PR B)
-    const signal = AbortSignal.any([runSignal, timeout.signal]);
+    // The run outlives the call (2.7a-4 measured 20 runs of 1,000 tool calls: about 1 s of cleanup
+    // after a major collection): linked signals, detached when the call ends.
+    const call = linkSignals([runSignal, timeout.signal]);
+    const signal = call.signal;
     toolCallDeadlines.set(signal, deadline);
     let onAbort: () => void = () => {};
-    // abort-any(short): roots are the run's signals and per-call controllers; they end with the run
-    // (long runs: measured in 2.7a-4 PR B)
-    const race = interrupt ? AbortSignal.any([signal, interrupt]) : signal;
+    const raced = interrupt ? linkSignals([signal, interrupt]) : undefined;
+    const race = raced?.signal ?? signal;
     const stopped = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Stopped());
       race.addEventListener("abort", onAbort, { once: true });
@@ -5464,6 +5465,8 @@ export class ToolPipeline {
       clearTimeout(timer);
       toolCallDeadlines.delete(signal);
       race.removeEventListener("abort", onAbort);
+      raced?.dispose();
+      call.dispose();
     }
   }
 

@@ -1088,12 +1088,13 @@ export function createExtensionContext(
     (key !== undefined && lease) || extra
       ? linkSignals([lifecycle.signal, key === undefined ? undefined : lease?.signal(key), extra])
       : undefined;
-  /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
-  const leaseSignal = (key: string): AbortSignal =>
-    lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
   // The instance and lease fences are stable until authority changes.
   const networkSignals = new WeakMap<AbortSignal, AbortSignal>();
-  const networkLeaseSignal = (key: string) => {
+  /**
+   * The instance's signal, also aborted when `key` is revoked or the lease is fenced: one per
+   * authority signal, reused by every call under it (a call that needs its own uses leaseLink).
+   */
+  const leaseSignal = (key: string) => {
     if (!lease) return lifecycle.signal;
     const authority = lease.signal(key);
     let signal = networkSignals.get(authority);
@@ -1133,7 +1134,7 @@ export function createExtensionContext(
           async authorize(key) {
             if (!lease) refuse(key);
             await revoked(key);
-            return networkLeaseSignal(key);
+            return leaseSignal(key);
           },
           generation: () => lease?.current()?.generation,
           refuse: deny,
@@ -1289,8 +1290,20 @@ export function createExtensionContext(
                 throw new TypeError(`plugin ${name}: ctx.dialIn.openStream needs opts.signal`);
               // the stream closes when the instance stops or its dial-in permission is revoked
               const held = leaseSignal(dialInKey);
-              const signal = AbortSignal.any([held, opts.signal]);
-              const stream = await dialIn.openStream(deviceId, body, signal);
+              // the stream's own signal follows the instance, the lease and the extension's
+              // signal until the stream closes (linked-signal.ts)
+              const link = linkSignals([held, opts.signal]);
+              let stream: Awaited<ReturnType<typeof dialIn.openStream>>;
+              try {
+                stream = await dialIn.openStream(deviceId, body, link.signal);
+              } catch (error) {
+                link.dispose();
+                throw error;
+              }
+              void stream.closed.then(
+                () => link.dispose(),
+                () => link.dispose(),
+              );
               const onEnd = () =>
                 stream.close(
                   lifecycle.signal.aborted ? "extension stopped" : "extension permission revoked",

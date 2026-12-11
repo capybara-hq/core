@@ -459,12 +459,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         return {
           value,
           authoritySignal: authorized,
-          signal: AbortSignal.any([
-            authorized,
-            signal,
-            ...(scope.signal === undefined ? [] : [scope.signal]),
-            AbortSignal.timeout(Math.max(0, Math.floor(ref.expiresAt - now()))),
-          ]),
+          // the request follows these until it ends and stops at the reference's expiry
+          sources: [authorized, signal, ...(scope.signal === undefined ? [] : [scope.signal])],
+          timeoutMs: Math.max(0, Math.floor(ref.expiresAt - now())),
         };
       },
     };

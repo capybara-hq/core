@@ -10,6 +10,7 @@ import {
 import type { z } from "zod";
 import { configFields } from "../../config/fields.js";
 import { redactEscapedJson, sanitizePlacedCredential } from "../../ctx/credential-placement.js";
+import { linkSignals } from "../../linked-signal.js";
 import { NetDeniedError } from "../../net/public-address.js";
 import { untilAborted } from "../../until-aborted.js";
 import { fieldLevels } from "../org-levels.js";
@@ -223,7 +224,8 @@ export class PushBroker {
   private async derived(
     key: string,
     signal: AbortSignal,
-    stale: AbortSignal,
+    /** The long-lived sources a derived token depends on (config epoch, revision, grants). */
+    stale: readonly AbortSignal[],
     derive: (
       signal: AbortSignal,
     ) => Promise<{ value: string; ttlMs: number; reflected?: string[] }>,
@@ -235,8 +237,10 @@ export class PushBroker {
     if (!flight) {
       if (this.flights.size >= 32) throw new IsolatedRpcError("overloaded");
       const abort = new AbortController();
-      // abort-any(rare): once per derived push token cache miss
-      const shared = AbortSignal.any([abort.signal, stale]);
+      // The flight's own linked signal: it outlives the delivery that started it (other
+      // deliveries wait on it) and is detached when the flight ends.
+      const link = linkSignals([abort.signal, ...stale]);
+      const shared = link.signal;
       const started = this.now();
       const rejections = this.rejections.get(key) ?? 0;
       const created: Flight = {
@@ -253,6 +257,7 @@ export class PushBroker {
             return entry;
           })
           .finally(() => {
+            link.dispose();
             if (this.flights.get(key) === created) this.flights.delete(key);
           }),
       };
@@ -306,12 +311,27 @@ export class PushBroker {
       caller.throwIfAborted();
       codec.remainingMs();
       const { value, fingerprint } = this.config();
-      const live = AbortSignal.any([
+      // The configuration, the revision and the grants outlive the delivery. Its signals are
+      // linked (linked-signal.ts): `signal` (the request, which also follows the caller and the
+      // codec) and `live` (read by confirmResponse within the codec run) are both disposed
+      // explicitly when the codec ends.
+      const sources = [
         this.configuration.signal,
         this.options.retired,
         ...grants.map(({ signal }) => signal),
-      ]);
-      const signal = AbortSignal.any([live, caller, codec.signal]);
+      ];
+      const liveLink = linkSignals(sources);
+      const live = liveLink.signal;
+      const requestLink = linkSignals([...sources, caller, codec.signal]);
+      const signal = requestLink.signal;
+      // Both links end with the codec (complete and close both abort codec.signal): the response
+      // body and confirmResponse are read within the codec run, never after it.
+      const release = () => {
+        liveLink.dispose();
+        requestLink.dispose();
+      };
+      if (codec.signal.aborted) release();
+      else codec.signal.addEventListener("abort", release, { once: true });
       const active = () => {
         codec.remainingMs();
         signal.throwIfAborted();
@@ -333,7 +353,7 @@ export class PushBroker {
       const resolved =
         "value" in source
           ? { value: source.value, reflected: [] }
-          : await this.derived(derivedKey, signal, live, source.derive);
+          : await this.derived(derivedKey, signal, sources, source.derive);
       if (!("value" in source)) {
         const token = resolved as Token;
         binding.credentialRejected = () => this.rejected(derivedKey, token);

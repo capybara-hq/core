@@ -7,6 +7,7 @@ import type { z } from "zod";
 import { configFields, getPath } from "../../config/fields.js";
 import { bearerValue, jsonField } from "../../ctx/credential-placement.js";
 import type { KernelExtensionNet, KernelNetCredential } from "../../ctx/net.js";
+import { linkSignals } from "../../linked-signal.js";
 import { isolatedConfigFingerprint } from "../effective-config.js";
 import { fieldLevels } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
@@ -253,22 +254,21 @@ export class ConfigCredentialBroker {
       !containsPath(ref.prefix, url.pathname)
     )
       return refuse();
-    const lifetime = AbortSignal.any([
-      signal,
-      invocation.signal,
-      this.options.retired,
-      AbortSignal.timeout(Math.max(0, Math.floor(ref.expires - this.now()))),
-    ]);
+    // The request's signal, the invocation and the revision bound this credential's use and
+    // outlive the claim. Nothing composes over them (plan 2.7a-4): guard checks them, the exchange
+    // runs under a linked signal detached when it returns, and resolve() hands them to the request
+    // as sources it follows until it ends.
+    const bounds = [signal, invocation.signal, this.options.retired];
+    const remaining = () => Math.max(0, Math.floor(ref.expires - this.now()));
     const guard = async () => {
       invocation.remainingMs();
       if (this.now() >= ref.expires) return refuse();
-      lifetime.throwIfAborted();
+      for (const bound of bounds) bound.throwIfAborted();
       const lease = await this.options.authorize(ref.org, ref.key);
       invocation.remainingMs();
       if (this.now() >= ref.expires || ref.generation !== lease.generation) return refuse();
-      const live = AbortSignal.any([lifetime, lease.signal]);
-      live.throwIfAborted();
-      return { live, lease: lease.signal };
+      for (const bound of [...bounds, lease.signal]) bound.throwIfAborted();
+      return { lease: lease.signal };
     };
     return {
       origin: ref.origin,
@@ -276,19 +276,25 @@ export class ConfigCredentialBroker {
       placement: ref.declaration.placement,
       rewritten,
       resolve: async () => {
-        const { live, lease } = await guard();
+        const { lease } = await guard();
         let value: string;
         let additional: string[] | undefined;
         if (ref.declaration.scheme === "credential-exchange") {
-          const exchanged = await this.exchange(
-            ref,
-            ref.declaration.exchange,
-            live,
-            lease,
-            protect,
-          );
-          value = exchanged.token;
-          additional = exchanged.sources;
+          const live = linkSignals([...bounds, lease]);
+          live.deadline(remaining());
+          try {
+            const exchanged = await this.exchange(
+              ref,
+              ref.declaration.exchange,
+              live.signal,
+              lease,
+              protect,
+            );
+            value = exchanged.token;
+            additional = exchanged.sources;
+          } finally {
+            live.dispose();
+          }
         } else {
           value = this.read(ref.config.config, ref.declaration.field);
         }
@@ -297,7 +303,8 @@ export class ConfigCredentialBroker {
         return {
           value,
           authoritySignal: final.lease,
-          signal: AbortSignal.any([live, final.live]),
+          sources: [...new Set([...bounds, lease, final.lease])],
+          timeoutMs: remaining(),
           ...(additional && { additional }),
         };
       },

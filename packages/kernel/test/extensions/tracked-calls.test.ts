@@ -278,6 +278,16 @@ describe("linked call signals (plan 2.7a-4)", () => {
     running.leave();
   });
 
+  it("enter: a signal read first after leave keeps the state of that moment", () => {
+    const t = new InflightTracker("p");
+    const late = t.enter(new AbortController().signal);
+    late.leave();
+    const signal = late.signal;
+    t.abort();
+    expect(signal.aborted).toBe(false);
+    expect(listeners(t.signal)).toBe(0);
+  });
+
   it("enter: an instance abort and a caller abort still reach a running call at once", () => {
     const t = new InflightTracker("p");
     const caller = new AbortController();
