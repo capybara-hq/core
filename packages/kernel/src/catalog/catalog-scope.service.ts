@@ -648,7 +648,10 @@ export class CatalogScopeService {
         .execute();
     }
     if (shareable) return;
+    // a device provider among its extensions goes off in the orgs the narrowing leaves out
+    const providers = await this.scopeWriter.providerOrgsOf(itemId);
     const narrowed = await narrowItemOnUnshare(this.db, this.hints, actor, item);
+    await this.scopeWriter.oweProvidersWentOff(providers, "a plugin no longer shared");
     for (const kind of COMPONENT_KINDS) {
       for (const c of await loadComponents(this.db, kind, { itemId, forUpdate: true })) {
         await narrowComponentOnUnshare(this.db, this.hints, actor, c);

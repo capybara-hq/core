@@ -7,6 +7,7 @@ import {
   oweHostServicesStopOfExtension,
   oweHostServicesStopOfProvider,
 } from "../device-access/host-service-stop.js";
+import { providerOrgs } from "../device-access/provider-intent.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -1248,11 +1249,12 @@ export class ExtensionRevisionGrants {
   }
 
   /**
-   * When the plugin is a device provider (it serves devices): a grant that stops being live
-   * (`lostLive`) serves its devices in no org, and a live grant whose approval scope narrowed to
-   * named orgs serves none in the orgs that left it; owes their host services' stops and their
-   * machines' close there ({@link oweHostServicesStopOfProvider}; nothing for a plugin that serves
-   * no device). In the caller's transaction.
+   * When the plugin is a device provider (it serves devices): in each org where it serves live
+   * devices and its extension intent is off after this change (read in the same transaction, so
+   * another revision still serving keeps it on), owes their host services' stops and their
+   * machines' close ({@link oweHostServicesStopOfProvider}): every such org when the grant stopped
+   * being live (`lostLive`), else the orgs a narrowed named scope dropped. Nothing for a plugin
+   * that serves no device. In the caller's transaction.
    */
   private async oweLostProvider(
     before: Pick<RevisionGrant, "approvalScope">,
@@ -1261,25 +1263,14 @@ export class ExtensionRevisionGrants {
     reason: string,
   ): Promise<void> {
     const plugin = after.revision.plugin;
-    if (lostLive) {
-      await oweHostServicesStopOfProvider(this.db, this.outbox, null, plugin, reason);
-      return;
+    if (!lostLive && after.approvalScope.mode !== "named") return;
+    for (const p of await providerOrgs(this.db, [plugin])) {
+      if (p.on) continue;
+      const dropped =
+        inScope(before.approvalScope, p.orgId) && !inScope(after.approvalScope, p.orgId);
+      if (lostLive || dropped)
+        await oweHostServicesStopOfProvider(this.db, this.outbox, p.orgId, plugin, reason);
     }
-    if (after.approvalScope.mode !== "named") return;
-    // org-filter: deployment-wide: the orgs with devices of the plugin, to stop their host
-    // services and close their machines in the orgs a narrowed approval scope no longer names
-    const served = await asPlatform("find the orgs a device provider serves", () =>
-      this.db
-        .selectFrom("devices")
-        .select("org_id")
-        .distinct()
-        .where("provider", "=", plugin)
-        .where("deleted_at", "is", null)
-        .execute(),
-    );
-    for (const { org_id } of served)
-      if (!inScope(after.approvalScope, org_id) && inScope(before.approvalScope, org_id))
-        await oweHostServicesStopOfProvider(this.db, this.outbox, org_id, plugin, reason);
   }
 
   private async requireLive(revision: RevisionIdentity): Promise<GrantRow> {
