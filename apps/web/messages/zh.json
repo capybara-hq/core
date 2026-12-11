@@ -3212,7 +3212,7 @@
       "specFileRequired": "请选择文档文件。",
       "specTooLarge": "文档超过 2 MB。",
       "baseUrlLabel": "API 基址",
-      "baseUrlHelp": "留空则使用文档里的 servers。",
+      "baseUrlHelp": "留空则使用文档里的 servers。带凭据的连接需要填写：凭据只会发往这个地址。",
       "required": "必填。",
       "authTitle": "认证",
       "hintLabel": "文档声明的认证方式",

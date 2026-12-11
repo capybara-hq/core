@@ -35,6 +35,7 @@ import {
   UPGRADE_TOKEN_RE,
 } from "../net/private-endpoints.js";
 import {
+  isLoopbackHost,
   type LookupFn,
   NetDeniedError,
   type NetPolicy,
@@ -65,6 +66,12 @@ import {
 import { KernelWebSocket, websocketHandshake } from "../net/websocket.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import {
+  CONNECTOR_REFERENCE_UNAVAILABLE,
+  type ConnectorReferences,
+  isConnectorReference,
+} from "../tools/connector-references.js";
+import type { AuthInjection } from "../tools/credentials.js";
+import {
   bearerValue,
   prepareCredentialPlacement,
   sanitizePlacedCredential,
@@ -92,6 +99,11 @@ export const EXTENSION_NET_SEAMS = Symbol("EXTENSION_NET_SEAMS");
 export type ExtensionNetServices = {
   config: Pick<KernelConfigService, "get">;
   allowances: Pick<OrgNetworkAllowances, "policyFor">;
+  /**
+   * Claims the connector credential references (`ccr_…`) an in-process connector passes as
+   * `opts.secretRef`; absent (the CLI, hand-built hosts): such a reference is refused.
+   */
+  connectorReferences?: Pick<ConnectorReferences, "claim">;
   /** Tests only: `safeFetch`'s DNS and dispatcher seams. */
   seams?: ExtensionNetSeams;
   /**
@@ -176,6 +188,61 @@ export interface KernelNetCredential {
   }>;
 }
 
+/**
+ * A connector credential claimed from its reference (`tools/connector-references.ts`): headers and
+ * query parameters the kernel attaches to a request for one of `origins`. Claimed by `ctx.net`
+ * itself for an in-process connector, or by the isolated broker for an isolated one.
+ */
+export interface KernelNetInjection {
+  kind: "injection";
+  injection: AuthInjection;
+  /** The exact origins (`URL.origin`) the credential may be sent to. */
+  origins: readonly string[];
+  /** The operation the reference belonged to (and the broker call's signals): the request follows them. */
+  sources: readonly AbortSignal[];
+  /** Called when a reflected credential was removed from the response. */
+  rewritten?(): void;
+  /** Told the response's status (the reference's issuer watches for a 401). */
+  observe?(status: number): void;
+}
+
+const isInjection = (c: KernelNetCredential | KernelNetInjection): c is KernelNetInjection =>
+  (c as Partial<KernelNetInjection>).kind === "injection";
+
+const SCHEME = /^(?:Bearer|Basic|Token)\s+(.+)$/i;
+/** A Basic password at least this long is also removed when a response echoes it alone. */
+const BASIC_PASSWORD_MIN = 8;
+
+/**
+ * The values of an injection a response might reflect: every header and query value, the token
+ * after an auth scheme, a Basic credential's decoded `user:password` (and its password alone, from
+ * {@link BASIC_PASSWORD_MIN} characters), and the percent-encoded and
+ * form-encoded forms of the query values (as a URL echo carries them).
+ */
+export function injectedValues(injection: AuthInjection): string[] {
+  const out = new Set<string>();
+  for (const value of Object.values(injection.headers)) {
+    out.add(value);
+    const token = SCHEME.exec(value)?.[1];
+    if (token === undefined) continue;
+    out.add(token);
+    if (/^basic\s/i.test(value)) {
+      const pair = Buffer.from(token, "base64").toString("utf8");
+      out.add(pair);
+      // the password echoed alone too; a short one is left out, or it would blank common text
+      const password = pair.slice(pair.indexOf(":") + 1);
+      if (pair.includes(":") && password.length >= BASIC_PASSWORD_MIN) out.add(password);
+    }
+  }
+  for (const value of Object.values(injection.query ?? {})) {
+    out.add(value);
+    out.add(encodeURIComponent(value));
+    out.add(new URLSearchParams({ v: value }).toString().slice(2));
+  }
+  out.delete("");
+  return [...out];
+}
+
 /** Couples broker reads of an already buffered response to the credential's live grant. */
 export const credentialResponseSignals = new WeakMap<Response, AbortSignal>();
 
@@ -209,7 +276,7 @@ export type KernelExtensionNet = {
     ...args: [
       ...Parameters<ExtensionNet["fetch"]>,
       authorizeWithoutAlias?: () => Promise<void>,
-      credential?: KernelNetCredential,
+      credential?: KernelNetCredential | KernelNetInjection,
       authoritySignal?: AbortSignal,
     ]
   ): Promise<Response>;
@@ -399,6 +466,10 @@ function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsC
  *   The `net.upgrades` caps (`upgrade-limits.ts`) apply to these connections only, never to fetch;
  * - an in-process instance's egress is metered (`usage` per org, metrics always); an isolated
  *   instance's is metered by its broker.
+ * - `opts.secretRef` of a connector credential (`ccr_…`, `ConnectorOpenArgs.auth()`) is claimed for
+ *   this plugin, the org of `opts.orgId` and the URL (one use, exact origin), and the kernel attaches
+ *   the credential (see {@link KernelNetInjection}); any other reference needs the credential the
+ *   isolated broker resolved.
  */
 export function createExtensionNet(
   deps: ExtensionNetServices & {
@@ -516,7 +587,7 @@ export function createExtensionNet(
     init: RequestInit | undefined,
     opts: Parameters<ExtensionNet["fetch"]>[2],
     authorizeWithoutAlias: (() => Promise<void>) | undefined,
-    credential: KernelNetCredential | undefined,
+    credential: KernelNetCredential | KernelNetInjection | undefined,
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
     preflight?: AbortSignal,
@@ -547,16 +618,46 @@ export function createExtensionNet(
     init: RequestInit | undefined,
     opts: Parameters<ExtensionNet["fetch"]>[2],
     authorizeWithoutAlias: (() => Promise<void>) | undefined,
-    credential: KernelNetCredential | undefined,
+    supplied: KernelNetCredential | KernelNetInjection | undefined,
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
     preflight: AbortSignal | undefined,
     link: LinkedSignal | undefined,
   ): Promise<Response> {
-    if (opts?.secretRef !== undefined && credential === undefined) {
-      throw new Error("The request secret reference is unavailable");
-    }
     const [orgId, tenant] = orgs;
+    let credential = supplied;
+    if (opts?.secretRef !== undefined && credential === undefined) {
+      // only a connector reference resolves here; it is spent by this claim whatever follows
+      if (
+        deps.connectorReferences === undefined ||
+        orgId === undefined ||
+        !isConnectorReference(opts.secretRef)
+      ) {
+        throw new Error(CONNECTOR_REFERENCE_UNAVAILABLE);
+      }
+      const claimed = deps.connectorReferences.claim({
+        plugin: deps.plugin,
+        orgId,
+        ref: opts.secretRef,
+        url,
+      });
+      let logged = false;
+      credential = {
+        kind: "injection",
+        injection: claimed.injection,
+        origins: claimed.origins,
+        sources: [claimed.signal],
+        ...(claimed.observe && { observe: claimed.observe }),
+        rewritten: () => {
+          if (logged) return;
+          logged = true;
+          deps.log.warn("ctx.net removed a reflected credential from a connector response", {
+            plugin: deps.plugin,
+            orgId,
+          });
+        },
+      };
+    }
     const authorities = authoritySignal ? [authoritySignal] : [];
     // abort-any(rare): only without a client pool (no current caller): one composite per request on
     // that path
@@ -593,12 +694,13 @@ export function createExtensionNet(
       request: RequestInit,
       redirects: SafeFetchOptions["redirects"],
       fingerprint?: string,
+      target: string = url,
     ) => {
       const options = { ...deps.seams, ...(redirects !== undefined && { redirects }) };
       const requestWithSignal = { ...request, signal };
       return pool
         ? pool.fetchResponse(
-            url,
+            target,
             requestWithSignal,
             policy,
             options,
@@ -607,8 +709,79 @@ export function createExtensionNet(
             orgs,
             link?.dispose,
           )
-        : safeFetch(url, requestWithSignal, policy, options);
+        : safeFetch(target, requestWithSignal, policy, options);
     };
+    if (credential !== undefined && isInjection(credential)) {
+      const injection = credential;
+      let target: URL;
+      try {
+        target = new URL(url);
+      } catch {
+        throw new Error(CONNECTOR_REFERENCE_UNAVAILABLE);
+      }
+      const headers = new Headers(init?.headers);
+      // Plain http only where safeFetch itself allows it for this org's request: an origin the org
+      // allows over http (an `http://host:port` allowance), or a loopback host under
+      // `net.allowInsecureLoopback` (in-process instances only: local development and tests).
+      const plainHttp =
+        target.protocol === "http:" &&
+        ((policy.trustedOrigins ?? []).some((origin) => sameOrigin(origin, target.origin)) ||
+          (policy.allowInsecureLoopback && isLoopbackHost(normalizeHost(target.hostname))));
+      if (
+        orgId === undefined ||
+        (target.protocol !== "https:" && !plainHttp) ||
+        !injection.origins.includes(target.origin) ||
+        target.username !== "" ||
+        target.password !== "" ||
+        ["host", "forwarded", "x-forwarded-host", ...AUTH_HEADERS].some((name) => headers.has(name))
+      ) {
+        throw new Error(CONNECTOR_REFERENCE_UNAVAILABLE);
+      }
+      let lifetime: LinkedSignal | undefined;
+      try {
+        for (const source of injection.sources) follow(source);
+        signal.throwIfAborted();
+        for (const [name, value] of Object.entries(injection.injection.headers)) {
+          headers.set(name, value);
+        }
+        for (const [name, value] of Object.entries(injection.injection.query ?? {})) {
+          target.searchParams.set(name, value);
+        }
+        const values = injectedValues(injection.injection);
+        // With a pool, the request's own link ends when the pool releases the upstream body; the
+        // sanitized response keeps a lifetime of its own until its reader is released.
+        lifetime = link
+          ? linkSignals([deps.signal, init?.signal, preflight, authoritySignal, ...followed])
+          : undefined;
+        const response = await dispatch(
+          { ...init, headers },
+          "refuse",
+          fingerprint(["connector", ...values]),
+          target.href,
+        );
+        // the issuer gates its refresh on this: only a 401 for its own credential counts
+        injection.observe?.(response.status);
+        const sanitized = sanitizePlacedCredential(
+          response,
+          values,
+          lifetime?.signal ?? signal,
+          () => injection.rewritten?.(),
+        );
+        bindCredentialResponse(sanitized, lifetime?.signal ?? signal, lifetime?.dispose);
+        return sanitized;
+      } catch (e) {
+        lifetime?.dispose();
+        if (e instanceof NetDeniedError) {
+          const host = normalizeHost(target.hostname);
+          throw refusal(
+            new NetDeniedError(e.code, host, "The credentialed request was refused.", e.status),
+            orgId,
+          );
+        }
+        // Transport errors may contain outgoing header values, the URL's query or upstream text.
+        throw new Error("The credentialed request failed.");
+      }
+    }
     if (credential !== undefined) {
       const target = new URL(url);
       const headers = new Headers(init?.headers);
@@ -792,6 +965,14 @@ export function createExtensionNet(
       ...(match !== undefined && { match }),
       ...(grantSignal !== undefined && { grantSignal }),
     };
+  }
+
+  function sameOrigin(configured: string, origin: string): boolean {
+    try {
+      return new URL(configured).origin === origin;
+    } catch {
+      return false;
+    }
   }
 
   /** Meters egress bytes: metrics always, the usage counters for an org's work. */

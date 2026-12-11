@@ -1,5 +1,4 @@
 import {
-  type AuthInjection,
   type Connector,
   connectorToolKey,
   TOOL_TITLE_MAX,
@@ -24,7 +23,17 @@ import type { KernelLogger } from "../log.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
-import { type ConnectorAuth, CredentialMissing, Credentials } from "./credentials.js";
+import {
+  CONNECTOR_REFERENCE_MAX_TTL_MS,
+  ConnectorReferences,
+  connectorAuth,
+} from "./connector-references.js";
+import {
+  type AuthInjection,
+  type ConnectorAuth,
+  CredentialMissing,
+  Credentials,
+} from "./credentials.js";
 import { toolKeyIssue } from "./naming.js";
 import { redactDeep, redactorFor } from "./redact.js";
 import { canonicalJson, policyFromAnnotations, specHash, ToolRegistry } from "./registry.js";
@@ -274,6 +283,9 @@ export class ToolDrift {
     /** The maintenance queue's producer (`drift-connector` jobs). */
     @Inject(getQueueToken(MAINTENANCE_QUEUE_NAME)) private readonly queue: Pick<Queue, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    /** Issues the one-use references a connector session gets instead of credentials. */
+    @Inject(ConnectorReferences)
+    private readonly references: Pick<ConnectorReferences, "issue" | "revoke">,
   ) {}
 
   /** The scan period (`tools.driftIntervalHours`). */
@@ -300,14 +312,16 @@ export class ToolDrift {
       connector: Connector,
     ) => Promise<void> = async () => {},
   ): Promise<{ specs: unknown; resources: boolean }> {
-    const c = await this.registry.findEnabledConnector(orgId, connector);
-    if (!c) {
+    const found = await this.registry.findEnabledConnector(orgId, connector);
+    if (!found) {
       throw new ApiError(
         "connector.connect_failed",
         `The connector ${connector} is unavailable in this organization`,
       );
     }
-    const signal = AbortSignal.timeout(this.config.get().tools.timeoutMs);
+    const c = found.connector;
+    const timeoutMs = this.config.get().tools.timeoutMs;
+    const signal = AbortSignal.timeout(timeoutMs);
     const injected: AuthInjection[] = [];
     const tracked = async () => {
       const inj = await auth(c);
@@ -315,12 +329,25 @@ export class ToolDrift {
       return inj;
     };
     let session: Awaited<ReturnType<typeof c.open>> | undefined;
+    // a one-use reference per request; the credential stays in the kernel
+    const references = connectorAuth({
+      references: this.references,
+      plugin: found.plugin,
+      orgId,
+      connector: c,
+      endpoint,
+      injection: tracked,
+      refresh: () => onUnauthorized(injected.at(-1), c),
+      log: this.log,
+      signal,
+      ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
+    });
     try {
-      // 不传 onToolsChanged：本来就在拉清单
+      // no onToolsChanged: this session is listing the tools already
       session = await c.open({
         endpoint,
-        auth: tracked,
-        onUnauthorized: () => onUnauthorized(injected.at(-1), c),
+        auth: references,
+        onUnauthorized: references.onUnauthorized,
         signal,
         orgId,
       });
@@ -341,6 +368,7 @@ export class ToolDrift {
       await session?.close().catch((e: unknown) => {
         this.log.warn("connector session close failed", { ...logCtx, orgId, connector, err: e });
       });
+      references.end();
     }
   }
 

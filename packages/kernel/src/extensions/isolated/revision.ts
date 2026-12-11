@@ -63,10 +63,12 @@ import {
   assertIsolatedToolSchema,
   type IsolatedSectionGrant,
   isolatedDeploymentSchema,
+  isolatedEndpointSchema,
 } from "./admission.js";
 import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import { CONNECTOR_CALLBACKS, connectorCodec } from "./codecs/connector.js";
 import { contextCodec, contextReply, contextRequest } from "./codecs/context.js";
 import {
   type CounterReportAdapter,
@@ -122,12 +124,14 @@ import {
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
+import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
   type Invocation,
+  type IsolatedConnectorCallScope,
   type IsolatedExtensionQuota,
   type IsolatedLaneOptions,
   IsolatedLanes,
@@ -143,6 +147,7 @@ import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
+  connectorCodec,
   contextCodec,
   counterCodec,
   directoryCodec,
@@ -248,6 +253,13 @@ const endpoints = z.discriminatedUnion("kind", [
     id: z.literal("identity-source.authorizeUrl"),
     callbackId: z.literal("identity-source.callback"),
   }),
+  z.strictObject({
+    kind: z.literal("connector"),
+    id: z.literal(CONNECTOR_CALLBACKS.open),
+    connectorKind: z.string().min(1).max(64),
+    endpointSchema: z.record(z.string(), z.unknown()),
+    inspect: z.boolean(),
+  }),
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
@@ -274,6 +286,7 @@ const KINDS = new Set([
   "web-search",
   "file-preview",
   "identity-source",
+  "connector",
   "bus",
 ]);
 
@@ -357,6 +370,17 @@ export function registeredCallbacks(
         break;
       case "identity-source":
         additional = [endpoint.callbackId];
+        break;
+      case "connector":
+        additional = [
+          CONNECTOR_CALLBACKS.list,
+          CONNECTOR_CALLBACKS.callTool,
+          CONNECTOR_CALLBACKS.readResource,
+          CONNECTOR_CALLBACKS.getPrompt,
+          CONNECTOR_CALLBACKS.read,
+          CONNECTOR_CALLBACKS.close,
+          endpoint.inspect ? CONNECTOR_CALLBACKS.inspect : undefined,
+        ];
         break;
       case "directory":
         additional = [
@@ -812,6 +836,8 @@ async function bind(
       codecCall,
       finish,
       exchange,
+      pin,
+      connectorCall,
     }: {
       setupCheck?: boolean;
       toolCall?: ToolCallContext;
@@ -821,6 +847,9 @@ async function bind(
       finish?: (value: unknown) => T | Promise<T>;
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<Invocation, "http" | "lease" | "work">;
+      /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
+      pin?: ConnectorPin;
+      connectorCall?: IsolatedConnectorCallScope;
     } = {},
   ): Promise<T> => {
     const ambient = currentScope();
@@ -898,6 +927,8 @@ async function bind(
           fairnessKey(orgId, admission).principal,
           meta.signal,
           codec?.deadline ?? facts?.deadlineAt,
+          // a call on a session lease runs on the call budget its lease holds
+          !(pin && "lease" in pin),
         );
         releaseAdmission = slot instanceof Promise ? await slot : slot;
       } catch (error) {
@@ -993,7 +1024,17 @@ async function bind(
           ...(codecCall?.providerProbe && { providerProbe: true }),
           ...(codecCall?.privateSearch && { privateSearch: true }),
           ...exchange,
+          ...(connectorCall && { connector: connectorCall }),
         };
+        if (pin) {
+          // a connector session lives in the child that opened it: every call runs on its lane
+          const payload = typeof args === "function" ? () => args(codec as never, config) : args;
+          if ("lease" in pin) return (await lanes.invokeOn(pin.lease, id, payload, scope)) as T;
+          const { codec: _codec, ...admission } = scope;
+          const lease = await lanes.leaseSession(admission);
+          pin.open(lease);
+          return (await lanes.invokeOn(lease, id, payload, scope)) as T;
+        }
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
@@ -1565,6 +1606,49 @@ async function bind(
         },
       };
       ctx.provide(identitySourceCodec.point, isolatedPoint(point));
+      break;
+    }
+    case "connector": {
+      if (!manifest.provides.includes(connectorCodec.point)) throw new IsolatedRpcError("refused");
+      let endpointSchema: z.ZodType;
+      try {
+        endpointSchema = isolatedEndpointSchema(descriptor.endpointSchema);
+      } catch {
+        ctx.log.warn("Isolated extension registration refused", {
+          plugin: manifest.name,
+          descriptor: "connector",
+          rule: "endpoint schema outside the isolated subset",
+        });
+        throw new IsolatedRpcError("refused");
+      }
+      const connectorSend: ConnectorSend = (method, request, options) =>
+        send(
+          CONNECTOR_CALLBACKS[method],
+          [request],
+          { orgId: options.orgId, config: {}, signal: options.signal },
+          {
+            codecCall: {
+              point: connectorCodec.point,
+              method,
+              deadline: options.deadline,
+              roles: ["api", "worker"],
+            },
+            pin: options.pin,
+            ...(options.call && { connectorCall: options.call }),
+          },
+        );
+      ctx.provide(
+        connectorCodec.point,
+        isolatedPoint(
+          isolatedConnector({
+            kind: descriptor.connectorKind,
+            endpointSchema: endpointSchema as never,
+            endpointJsonSchema: descriptor.endpointSchema,
+            inspect: descriptor.inspect,
+            send: connectorSend,
+          }),
+        ),
+      );
       break;
     }
     case "push-provider": {

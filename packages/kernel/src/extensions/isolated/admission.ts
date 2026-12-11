@@ -1,4 +1,5 @@
 import {
+  CREDENTIAL_ORIGIN_KEYWORD,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   type PluginExtensionSection,
@@ -61,8 +62,15 @@ const ANNOTATIONS = new Set([
   "x-ui",
 ]);
 
+/**
+ * A connector endpoint schema (`endpoint` subset) also carries the credential-origin mark and
+ * string maps (`z.record(z.string(), …)`: string `propertyNames` and an `additionalProperties`
+ * schema).
+ */
+const ENDPOINT_ANNOTATIONS = new Set([CREDENTIAL_ORIGIN_KEYWORD]);
+
 const KEYWORDS: Record<string, readonly string[]> = {
-  object: ["properties", "required", "additionalProperties"],
+  object: ["properties", "required", "additionalProperties", "propertyNames"],
   array: ["items", "minItems", "maxItems"],
   string: ["minLength", "maxLength", "format", "enum"],
   number: ["minimum", "maximum"],
@@ -86,7 +94,7 @@ function limits(raw: Record<string, unknown>, min: string, max: string, count: b
  * tool's input with the untrusted pipeline mode, which strips `pattern` and `format` before
  * compiling, so a pattern is a hint for the model that the extension enforces in its handler.
  */
-type Subset = { tool: boolean };
+type Subset = { tool: boolean; endpoint?: boolean };
 
 /** The longest `pattern` a tool schema may carry; it is never compiled by the kernel. */
 const MAX_PATTERN = 1024;
@@ -125,9 +133,19 @@ function fields(raw: Record<string, unknown>, depth: number, subset: Subset) {
     const schema = compile(child, depth + 1, subset);
     shape[name] = required.data.includes(name) ? schema : schema.optional();
   }
+  if (raw.propertyNames !== undefined) {
+    // only the string keys of a string map (what zod emits for `z.record(z.string(), …)`)
+    const names = object(raw.propertyNames);
+    if (!subset.endpoint || Object.keys(names).length !== 1 || names.type !== "string")
+      return unsupported();
+  }
   if (raw.additionalProperties === false) return z.strictObject(shape);
   if (raw.additionalProperties === undefined || raw.additionalProperties === true)
     return z.object(shape);
+  if (subset.endpoint && typeof raw.additionalProperties === "object") {
+    if (Object.keys(raw.additionalProperties as object).length === 0) return z.object(shape);
+    return z.object(shape).catchall(compile(raw.additionalProperties, depth + 1, subset));
+  }
   return unsupported();
 }
 
@@ -138,7 +156,14 @@ function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
   const type = nullable ?? raw.type;
   if (typeof type !== "string" || !Object.hasOwn(KEYWORDS, type)) return unsupported();
   const accepted = [...(KEYWORDS[type] ?? []), ...(subset.tool ? (TOOL_KEYWORDS[type] ?? []) : [])];
-  if (Object.keys(raw).some((key) => !ANNOTATIONS.has(key) && !accepted.includes(key))) {
+  if (
+    Object.keys(raw).some(
+      (key) =>
+        !ANNOTATIONS.has(key) &&
+        !accepted.includes(key) &&
+        !(subset.endpoint === true && ENDPOINT_ANNOTATIONS.has(key)),
+    )
+  ) {
     return unsupported();
   }
   let schema: z.ZodType;
@@ -207,6 +232,18 @@ function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
   });
 }
 
+/**
+ * A connector's endpoint schema as registered from an isolated child (`connectorEndpointJsonSchema`,
+ * plan task 3.2d), compiled to the bounded subset the kernel validates endpoints with. Refinements
+ * do not cross: the child validates the endpoint with its own schema again when a session opens.
+ */
+export function isolatedEndpointSchema(input: unknown): z.ZodType {
+  if (Buffer.byteLength(JSON.stringify(input) ?? "", "utf8") > UNTRUSTED_SCHEMA_MAX_BYTES)
+    return unsupported();
+  if (object(input).type !== "object") return unsupported();
+  return compile(input, 0, { tool: false, endpoint: true });
+}
+
 /** Compile the deliberately bounded, executable-code-free subset used for kernel config gates. */
 export function isolatedDeploymentSchema(input: unknown): z.ZodType {
   return boundedSchema(input, { tool: false });
@@ -267,6 +304,11 @@ export interface IsolatedSectionGrant {
   pushProviderFixture?: true;
   /** TESTS ONLY: unary declared routes run isolated before HTTP is marked isolatable (3.2a). */
   httpRoutesFixture?: true;
+  /**
+   * Exercises the `connector@1` adapter (plan task 3.2d) before the catalog marks the point
+   * isolatable: tests only, through the isolation test seam; production admission is unchanged.
+   */
+  connectorFixture?: true;
 }
 
 /**
@@ -285,7 +327,8 @@ export function assertIsolatedSection(
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
-    (grant.pushProviderFixture === true && point === "push-provider@1");
+    (grant.pushProviderFixture === true && point === "push-provider@1") ||
+    (grant.connectorFixture === true && point === "connector@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
   // setup checks, whose config the revision narrows to the policy projection (revision.ts). The

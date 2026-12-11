@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AccountsService,
+  ConnectorReferences,
   closeKernelApp,
   createLogger,
   ExtensionHost,
@@ -27,6 +28,7 @@ import {
   type ModelProvider,
   type ObjectStore,
   SDK_VERSION,
+  type SecretReference,
   staticPermissionDeclarations,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
@@ -59,6 +61,35 @@ import {
 
 /** A `ctx.net` stand-in for fakes created without a kernel: a plain fetch to loopback servers. */
 const directNet: ExtensionNet = { fetch: (url, init) => fetch(url, init) };
+
+/**
+ * A `ctx.net` stand-in that resolves the references it issues as the kernel does
+ * (one use, headers attached), for fakes created without a kernel.
+ */
+function referenceNet(): {
+  net: ExtensionNet;
+  issue(headers: Record<string, string>): SecretReference;
+} {
+  const live = new Map<string, Record<string, string>>();
+  return {
+    net: {
+      fetch: (url, init, opts) => {
+        if (opts?.secretRef === undefined) return fetch(url, init);
+        const headers = live.get(opts.secretRef);
+        if (headers === undefined) throw new Error("The request secret reference is unavailable");
+        live.delete(opts.secretRef);
+        const sent = new Headers(init?.headers);
+        for (const [name, value] of Object.entries(headers)) sent.set(name, value);
+        return fetch(url, { ...init, headers: sent });
+      },
+    },
+    issue(headers) {
+      const ref = `ref-${randomUUID()}`;
+      live.set(ref, headers);
+      return ref as SecretReference;
+    },
+  };
+}
 
 /**
  * The fake extensions of `fixtures/extensions` (see src/fixtures.ts): each packs with the plugin
@@ -371,7 +402,7 @@ describe("loaded by path in a kernel", () => {
     const connector = () => provider<Connector>("connector", "fake-connector");
     const openArgs = (o: Partial<Parameters<Connector["open"]>[0]> = {}) => ({
       endpoint: o.endpoint,
-      auth: o.auth ?? (async () => ({ headers: {} })),
+      auth: o.auth ?? (async () => ({})),
       onUnauthorized: o.onUnauthorized ?? (async () => {}),
       signal: new AbortController().signal,
       orgId: "org-test",
@@ -394,7 +425,18 @@ describe("loaded by path in a kernel", () => {
       ).toBe(false);
     });
 
-    it("injects auth before each request, refreshes once on 401, routes calls by connectorData", async () => {
+    /** A reference the kernel issues for a fake-connector session of `org-test` to `url`'s origin. */
+    const reference = (url: string, headers: Record<string, string>) =>
+      k.app.get(ConnectorReferences).issue({
+        plugin: "fake-connector",
+        orgId: "org-test",
+        injection: { headers },
+        origins: [new URL(url).origin],
+        signal: new AbortController().signal,
+        ttlMs: 30_000,
+      });
+
+    it("passes a fresh reference with each request, refreshes once on 401, routes calls by connectorData", async () => {
       let token = "old";
       let refreshed = 0;
       const mcp = await startFakeMcpServer({
@@ -414,7 +456,9 @@ describe("loaded by path in a kernel", () => {
         const s: ConnectorSession = await connector().open(
           openArgs({
             endpoint: { url: mcp.url },
-            auth: async () => ({ headers: { Authorization: `Bearer ${token}` } }),
+            auth: async () => ({
+              secretRef: reference(mcp.url, { Authorization: `Bearer ${token}` }),
+            }),
             onUnauthorized: async () => {
               refreshed++;
               token = "new";
@@ -481,7 +525,7 @@ describe("loaded by path in a kernel", () => {
         const s = await connector().open(
           openArgs({
             endpoint: { url: mcp.url },
-            onToolsChanged: () => {
+            onToolsChanged: async () => {
               changed++;
             },
             onElicit: async (req) => {
@@ -1110,7 +1154,8 @@ describe("fake-openapi (connector kind openapi)", () => {
     await new Promise<void>((r) => server.close(() => r()));
   });
   const signal = new AbortController().signal;
-  const c = createFakeOpenApiConnector(directNet);
+  const references = referenceNet();
+  const c = createFakeOpenApiConnector(references.net);
   const endpoint = (over: Record<string, unknown> = {}) => ({
     specUrl: `${base}/doc.json`,
     ...over,
@@ -1118,7 +1163,7 @@ describe("fake-openapi (connector kind openapi)", () => {
   const session = (over: Record<string, unknown> = {}) =>
     c.open({
       endpoint: endpoint(over),
-      auth: async () => ({ headers: { "X-API-Key": KEY } }),
+      auth: async () => ({ secretRef: references.issue({ "X-API-Key": KEY }) }),
       onUnauthorized: async () => {},
       signal,
       orgId: "org-test",
@@ -1148,7 +1193,7 @@ describe("fake-openapi (connector kind openapi)", () => {
     });
   });
 
-  it("lists one tool per selected operation and calls it over HTTP with the injected auth", async () => {
+  it("lists one tool per selected operation and calls it over HTTP with the referenced auth", async () => {
     const s = await session({ operations: ["listPets", "createPet"] });
     try {
       const tools = await s.listTools();

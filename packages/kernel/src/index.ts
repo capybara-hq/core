@@ -488,3 +488,6 @@ export {
   SANDBOX_RESTARTED_NOTICE,
   SANDBOX_STARTED_NOTICE,
 } from "./tools/builtins/sandbox/common.js";
+// Test seam: fixtures that drive a connector session without the tool pipeline issue its
+// credential references (`@capybara-hq/testing`'s fixture tests).
+export { ConnectorReferences } from "./tools/connector-references.js";

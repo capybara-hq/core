@@ -32,6 +32,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { createLogger } from "../../src/log.js";
 import { runJobId } from "../../src/runtime/run-queue.js";
+import { ConnectorReferences } from "../../src/tools/connector-references.js";
 import { builtinsOff } from "./disabled-tools.js";
 import { asUser, cookieJar } from "./http.js";
 import { MODEL_FAKE } from "./model-plugins.js";
@@ -216,14 +217,32 @@ function strictOutbox(opts: KernelAppOptions): KernelAppOptions {
 }
 
 /** The {@link TestKernel} view of a kernel application. */
+/**
+ * Test only: exposes a test kernel's connector reference registry to in-memory connector fixtures
+ * that play their own server (`mem-connector`), which resolve their references through it as
+ * `ctx.net` would; returns the removal.
+ */
+function exposeConnectorReferences(app: KernelApp): () => void {
+  const g = globalThis as { __testConnectorReferences?: Set<Pick<ConnectorReferences, "claim">> };
+  g.__testConnectorReferences ??= new Set();
+  const registries = g.__testConnectorReferences;
+  const references = app.get(ConnectorReferences);
+  registries.add(references);
+  return () => registries.delete(references);
+}
+
 function testKernelOf(app: KernelApp): TestKernel {
+  const unexpose = exposeConnectorReferences(app);
   return {
     app,
     http: kernelAppHttp(app),
     get port() {
       return kernelAppPort(app);
     },
-    close: () => closeKernelApp(app),
+    close: () => {
+      unexpose();
+      return closeKernelApp(app);
+    },
   };
 }
 

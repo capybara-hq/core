@@ -1,10 +1,16 @@
 import type { ZodTypeAny } from "zod";
+import type { SecretReference } from "./secret-reference.js";
 import type { FormAnswer, ToolContent, ToolResult, ToolSpec } from "./tool.js";
 
-/** Authentication information injected into outbound requests. */
-export interface AuthInjection {
-  headers: Record<string, string>;
-  query?: Record<string, string>;
+/**
+ * The credential of one request, as the kernel hands it to connector code: a one-use reference,
+ * never the token or key. Pass it to `ctx.net.fetch(url, init, { orgId, secretRef })`, which
+ * attaches the credential (headers and query parameters) to a request for one of the endpoint's
+ * credential origins (`credentialOrigin()`), refuses redirects, and strips a credential the
+ * response echoes. Absent when the connection authenticates with nothing.
+ */
+export interface ConnectorCredential {
+  secretRef?: SecretReference;
 }
 
 /** One session between the connector and the remote service. */
@@ -85,9 +91,17 @@ export type ElicitationResponse =
 export interface ConnectorOpenArgs {
   /** Already validated against endpointSchema. */
   endpoint: unknown;
-  /** Called before every request; refreshing credentials is the kernel's job. */
-  auth: () => Promise<AuthInjection>;
-  /** Called once on a 401; after the kernel refreshes credentials the plugin retries once. */
+  /**
+   * Called before every request: a fresh one-use reference for that request (see
+   * {@link ConnectorCredential}); refreshing credentials is the kernel's job. Fails with an error
+   * naming the endpoint field to set when the connection has credentials but the endpoint sets no
+   * credential origin.
+   */
+  auth: () => Promise<ConnectorCredential>;
+  /**
+   * Called once on a 401; after the kernel refreshes credentials the plugin retries once with a
+   * new reference from `auth()`.
+   */
   onUnauthorized: () => Promise<void>;
   signal: AbortSignal;
   /**
@@ -99,10 +113,11 @@ export interface ConnectorOpenArgs {
    * Called when the remote reports during the session that its tool list changed (e.g. MCP
    * `notifications/tools/list_changed`), possibly several times; the kernel schedules one
    * drift check from it (new / changed tools are unavailable until an admin reviews them).
-   * Optional: old kernels do not provide it, so the connector must check for absence. Do not wait
-   * for it and do not throw because of it.
+   * Optional: old kernels do not provide it, so the connector must check for absence. It need not be
+   * awaited (on the isolated tier it is a call to the kernel); a rejection only means the check was
+   * not scheduled: log it, never fail the call because of it.
    */
-  onToolsChanged?: () => void;
+  onToolsChanged?: () => Promise<void>;
   /**
    * Called when the remote asks the user for input mid-call (MCP `elicitation/create`, the URL-mode
    * `-32042` error); the connector passes the returned answer back to the remote as is. Optional:

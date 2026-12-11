@@ -152,6 +152,24 @@ function credentialForms(values: readonly string[]): Buffer[] {
     .sort((a, b) => b.length - a.length);
 }
 
+/** The length of the longest end of `buffer` that is a proper prefix of one of `patterns`. */
+function partialTail(buffer: Buffer, patterns: readonly Buffer[]): number {
+  let longest = 0;
+  for (const pattern of patterns) {
+    const first = pattern[0];
+    if (first === undefined) continue;
+    const max = Math.min(pattern.length - 1, buffer.length);
+    for (let k = max; k > longest; k--) {
+      const at = buffer.length - k;
+      if (buffer[at] === first && buffer.subarray(at).equals(pattern.subarray(0, k))) {
+        longest = k;
+        break;
+      }
+    }
+  }
+  return longest;
+}
+
 /** Replace exact reflected values even when they span response chunks. */
 export function sanitizePlacedCredential(
   response: Response,
@@ -175,11 +193,13 @@ export function sanitizePlacedCredential(
       headers.append(name, header);
     }
   }
-  const suffix = Math.max(0, ...patterns.map((value) => value.length - 1));
   let pending = Buffer.alloc(0);
   const drain = (ctrl: TransformStreamDefaultController<Uint8Array>, end: boolean) => {
     signal.throwIfAborted();
-    const safe = end ? pending.length : Math.max(0, pending.length - suffix);
+    // Hold back only a tail that may still start a reflected value (a proper prefix of a pattern):
+    // a value that spans chunks starts there, and everything before it is final. A streamed
+    // response (server-sent events awaiting an answer) is never stalled behind unrelated bytes.
+    const safe = end ? pending.length : pending.length - partialTail(pending, patterns);
     let offset = 0;
     while (offset < safe) {
       let position = safe;

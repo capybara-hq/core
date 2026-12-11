@@ -87,6 +87,7 @@
   "skills/m5-segment3.dual.test.ts",
   "subagents/forked-skill.dual.test.ts",
   "subagents/superpowers-sdd.e2e.test.ts",
+  "tools/connector-references.dual.test.ts",
   "tools/m3-segment1.dual.test.ts",
   "tools/m3-segment2.dual.test.ts",
   "tools/oauth/oauth.dual.test.ts",

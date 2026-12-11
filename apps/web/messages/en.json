@@ -3224,7 +3224,7 @@
       "specFileRequired": "Choose a document file.",
       "specTooLarge": "The document is larger than 2 MB.",
       "baseUrlLabel": "API base URL",
-      "baseUrlHelp": "Leave empty to use the servers in the document.",
+      "baseUrlHelp": "Leave empty to use the servers in the document. A connection with credentials needs it: credentials are sent only to this address.",
       "required": "Required.",
       "authTitle": "Authentication",
       "hintLabel": "Declared in the document",

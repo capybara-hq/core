@@ -522,12 +522,16 @@ export class ToolRegistry {
     return undefined;
   }
 
-  /** The loaded connector implementation if it may serve this organization right now. */
-  async findEnabledConnector(orgId: string, kind: string): Promise<Connector | undefined> {
+  /**
+   * The loaded connector implementation if it may serve this organization right now, with the
+   * plugin that provides it (connector credential references are bound to that plugin).
+   */
+  async findEnabledConnector(
+    orgId: string,
+    kind: string,
+  ): Promise<{ plugin: string; connector: Connector } | undefined> {
     const entry = this.connectorEntry(kind);
-    if (entry && (await isExtensionEnabled(this.db.db, orgId, entry.plugin))) {
-      return entry.connector;
-    }
+    if (entry && (await isExtensionEnabled(this.db.db, orgId, entry.plugin))) return entry;
     return undefined;
   }
 

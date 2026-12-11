@@ -69,6 +69,10 @@ test("OpenAPI 连接器经安装向导接入（文档认证提示预填 API key�
     .getByRole("textbox", { name: new RegExp(`^${zh.connectors.form.slugLabel}`) })
     .fill("pets");
   await page.getByRole("textbox", { name: w.specUrlLabel }).fill(specUrl);
+  // the API base: the API key is sent only to this origin (the document URL never gets it)
+  await page
+    .getByRole("textbox", { name: new RegExp(`^${w.baseUrlLabel}`) })
+    .fill(process.env.CAPYBARA_E2E_OPENAPI_BASE_URL as string);
   await actionRow(page).getByRole("button", { name: w.next }).click();
 
   // 2. 认证：按文档的 securitySchemes 预填 API key（请求头 X-API-Key），填入 key

@@ -100,6 +100,8 @@ export interface FakeMcpRequest {
   /** JSON-RPC 方法名；批量 / 无法解析时为 undefined。 */
   method: string | undefined;
   headers: Record<string, string>;
+  /** The request target: the path and the query string (e.g. a query API key the kernel added). */
+  url: string;
 }
 
 export interface FakeMcpServerOptions {
@@ -381,6 +383,7 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
           httpMethod: req.method ?? "GET",
           method,
           headers,
+          url: req.url ?? "/",
           elapsedMs: performance.now() - started,
           status: res.statusCode,
           completed: res.writableFinished,
@@ -417,7 +420,12 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
       typeof body === "object" && body !== null && !Array.isArray(body)
         ? ((body as { method?: unknown }).method as string | undefined)
         : undefined;
-    const entry: FakeMcpRequest = { httpMethod: req.method ?? "GET", method, headers };
+    const entry: FakeMcpRequest = {
+      httpMethod: req.method ?? "GET",
+      method,
+      headers,
+      url: req.url ?? "/",
+    };
     requests.push(entry);
 
     if (rejected < (opts.unauthorizedTimes ?? 0)) {

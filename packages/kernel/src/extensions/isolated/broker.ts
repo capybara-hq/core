@@ -18,11 +18,18 @@ import {
 import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
 import {
   credentialResponseSignals,
+  injectedValues,
   type KernelNetCredential,
+  type KernelNetInjection,
   releaseCredentialResponse,
 } from "../../ctx/net.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
+import {
+  type ConnectorReferences,
+  isConnectorReference,
+} from "../../tools/connector-references.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
+import { CONNECTOR_CALLBACK_METHOD } from "./codecs/connector.js";
 import { pullPreview } from "./codecs/file-preview.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope } from "./codecs/index.js";
@@ -198,7 +205,11 @@ const secretUse = z.strictObject({
 });
 const netOptions = z.strictObject({
   orgId: z.string().optional(),
-  secretRef: referenceId.optional(),
+  // a 2.3g named secret or config reference, or a connector credential reference (`ccr_…`)
+  secretRef: z
+    .string()
+    .refine((ref) => referenceId.safeParse(ref).success || isConnectorReference(ref))
+    .optional(),
 });
 type IssuedSecret = SecretReferenceUse & {
   revision: string;
@@ -255,6 +266,11 @@ export interface BrokerOptions {
   /** Exact package revision of this host broker. No reference operation without it. */
   revision?: string;
   credentials?: ConfigCredentialBroker;
+  /**
+   * The connector credential references (`ccr_…`) the kernel issued for this revision's connector
+   * sessions (`ConnectorOpenArgs.auth()`); absent: every such reference is refused.
+   */
+  connectorReferences?: Pick<ConnectorReferences, "claim">;
   pushBroker?: PushBroker;
   /** A monotonic clock for testing expiry without sleeping. */
   secretClock?: () => number;
@@ -490,6 +506,55 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     };
   };
 
+  /**
+   * A connector credential reference, claimed for this revision's extension and the invocation's
+   * org; `ctx.net` checks the origin, protocol and headers again and attaches the credential.
+   */
+  const claimConnector = (
+    ref: string,
+    url: URL,
+    org: string | undefined,
+    scope: Invocation,
+    signal: AbortSignal,
+  ): KernelNetInjection => {
+    const references = options.connectorReferences;
+    if (
+      references === undefined ||
+      org === undefined ||
+      scope.orgId !== org ||
+      !isCurrent(signal) ||
+      scope.signal?.aborted ||
+      // defense in depth: a reference is claimed only by a call of the session that was issued it
+      // (the boundary between sessions is still the org's lane: one child serves them all)
+      !scope.connector?.owns(ref)
+    ) {
+      return refuse();
+    }
+    let claimed: ReturnType<typeof references.claim>;
+    try {
+      claimed = references.claim({ plugin: options.plugin, orgId: org, ref, url: url.href });
+    } catch {
+      return refuse();
+    }
+    // the child never sees these; a log line it sends that contains one is redacted all the same
+    for (const value of injectedValues(claimed.injection)) protect(scope, value);
+    let logged = false;
+    return {
+      kind: "injection",
+      injection: claimed.injection,
+      origins: claimed.origins,
+      ...(claimed.observe && { observe: claimed.observe }),
+      sources: [claimed.signal, signal, ...(scope.signal === undefined ? [] : [scope.signal])],
+      rewritten: () => {
+        observer?.credentialResponseRewrite(callLabels(scope));
+        if (!logged) {
+          logged = true;
+          ctx.log.warn("Broker removed a reflected credential from an outbound response");
+        }
+      },
+    };
+  };
+
   const fetch = async (
     urlValue: unknown,
     initValue: unknown,
@@ -502,8 +567,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const url = new URL(string(urlValue));
     const init = requestInit.parse(initValue);
     let loggedRewrite = false;
+    const connectorCredential =
+      secretRef !== undefined && isConnectorReference(secretRef)
+        ? claimConnector(secretRef, url, org, scope, signal)
+        : undefined;
     const placement =
-      secretRef !== undefined && requester && scope.codec
+      secretRef !== undefined && connectorCredential === undefined && requester && scope.codec
         ? options.credentials?.claim(
             secretRef,
             url,
@@ -524,7 +593,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const credential =
       secretRef === undefined
         ? undefined
-        : (placement ?? claimSecret(secretRef, url.origin, org, scope, signal));
+        : (connectorCredential ??
+          placement ??
+          claimSecret(secretRef, url.origin, org, scope, signal));
     const authorize = async () => {
       if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     };
@@ -807,6 +878,20 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         )
           return refuse();
         return options.pushBroker.deliver(scope.codec, requester, args[0], args[1], signal);
+      }
+      if (name === CONNECTOR_CALLBACK_METHOD) {
+        // a kernel-issued session callback, accepted only as a broker call of the session call
+        // the invocation is (its scope carries the call); anything else is refused
+        if (
+          scope.mode !== "org" ||
+          org === undefined ||
+          !scope.connector ||
+          scope.providerProbe ||
+          args.length < 1 ||
+          args.length > 2
+        )
+          return refuse();
+        return scope.connector.callback(args[0], args[1], signal);
       }
       if (name === "preview.read") {
         if (args.length !== 1 || scope.mode !== "org") return refuse();

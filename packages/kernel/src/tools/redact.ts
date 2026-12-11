@@ -1,5 +1,5 @@
-import type { AuthInjection } from "@capybara-hq/plugin-sdk";
 import { createRedactor } from "../log.js";
+import type { AuthInjection } from "./credentials.js";
 
 /**
  * 工具结果打码（Review Focus 3）：远端服务可能把收到的凭据回显在结果或错误里，而工具结果会进事件日志、

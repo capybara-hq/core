@@ -114,6 +114,7 @@ import { PLUGIN_READS_BACKEND } from "../plugin-reads/token.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import { ShareLiveness } from "../shares/liveness.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { ConnectorReferences } from "../tools/connector-references.js";
 import { extensionToolPolicies } from "../tools/default-policy.js";
 import { EmbedTickets } from "../ui/embed-tickets.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
@@ -1238,6 +1239,13 @@ export class ExtensionHost {
     @Inject(CapacityOverrides)
     private readonly capacityOverrides?: Pick<CapacityOverrides, "readFor">,
     @Optional() @Inject(LaneDemandStore) private readonly laneDemand?: LaneDemandStore,
+    /**
+     * Connector credential references, claimed by `ctx.net` (in process) and the isolated broker;
+     * absent (a hand-built host): every such reference is refused.
+     */
+    @Optional()
+    @Inject(ConnectorReferences)
+    private readonly connectorReferences?: Pick<ConnectorReferences, "claim">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -1389,6 +1397,7 @@ export class ExtensionHost {
         // the org policy per grant epoch, as for isolated destinations (plan task 2.7c, B2): a
         // change reaches every replica within the 5 s revocation bound
         allowances: { policyFor: (org) => this.networkPolicies.get(org) },
+        ...(connectorReferences !== undefined && { connectorReferences }),
         ...(seams !== undefined && { seams }),
         // one replica-wide set of upgrade caps for every instance this host loads
         upgrades: new UpgradeLimiter(),
@@ -4370,6 +4379,9 @@ export class ExtensionHost {
           broker: {
             plugin: name,
             current,
+            ...(this.connectorReferences !== undefined && {
+              connectorReferences: this.connectorReferences,
+            }),
             effects: () => {
               if (!modules) throw new Error("Extension effects are unavailable");
               return modules.get(ExtensionEffects, { strict: false });

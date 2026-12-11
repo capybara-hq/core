@@ -21,6 +21,7 @@ import {
   withOrgScope,
 } from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
+import { ConnectorReferences } from "../../../src/tools/connector-references.js";
 import { type ConnectorAuth, Credentials } from "../../../src/tools/credentials.js";
 import { ToolRegistry } from "../../../src/tools/registry.js";
 import { truncateTables } from "../../helpers/db.js";
@@ -672,15 +673,26 @@ describe("刷新", () => {
     expect(refreshes(as).every((x) => x.status === 200)).toBe(true);
   });
 
-  it("收到 401 → 刷新一次后重试成功", async () => {
+  it("a 401 refreshes once and the retry succeeds with a new reference to the new token", async () => {
     const { as, mcp } = await servers();
     const app = await installDcr(mcp);
     await connectFully(app.id);
     as.revokeAccessTokens();
-    const convId = await createConv(req, orgId, await agentFor(app.id));
-    const r = await runTool(convId, 1, "mcp__docs__whoami");
-    expect(r).toMatchObject({ content: "you are [REDACTED]", isError: false });
-    expect(refreshes(as)).toMatchObject([{ status: 200 }]);
+    const issued = vi.spyOn(k.app.get(ConnectorReferences), "issue");
+    try {
+      const convId = await createConv(req, orgId, await agentFor(app.id));
+      const r = await runTool(convId, 1, "mcp__docs__whoami");
+      expect(r).toMatchObject({ content: "you are [REDACTED]", isError: false });
+      expect(refreshes(as)).toMatchObject([{ status: 200 }]);
+      // every request got its own reference; the retry's points at the refreshed token
+      const refs = issued.mock.results.map((x) => x.value as string);
+      expect(new Set(refs).size).toBe(refs.length);
+      const tokens = issued.mock.calls.map(([a]) => a.injection.headers.Authorization);
+      expect(new Set(tokens).size).toBe(2);
+      expect(issued.mock.calls.every(([a]) => a.plugin === "fake-connector")).toBe(true);
+    } finally {
+      issued.mockRestore();
+    }
   });
 
   it("a connector disabled before the first credential read is a tool error, not a failed run", async () => {

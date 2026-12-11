@@ -81,7 +81,9 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "web-search.search" &&
     callback !== "counter.configured" &&
     callback !== "identity-source.authorizeUrl" &&
-    callback !== "identity-source.callback"
+    callback !== "identity-source.callback" &&
+    // connector@1 calls carry no org config: the endpoint and the kernel's callbacks only
+    !callback.startsWith("connector.")
   );
 }
 
@@ -132,6 +134,13 @@ export type ChildCallback =
       kind: "identity-source";
       id: "identity-source.authorizeUrl";
       callbackId: "identity-source.callback";
+    }
+  | {
+      kind: "connector";
+      id: "connector.open";
+      connectorKind: string;
+      endpointSchema: JsonSchema;
+      inspect: boolean;
     }
   | { kind: "bus"; id: string; topic: string };
 

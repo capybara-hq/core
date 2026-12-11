@@ -270,7 +270,11 @@ export interface ExtensionNet {
    * (the platform's own endpoints) public addresses are reachable, plus the `net.privateEndpoints`
    * aliases a super admin granted to this plugin. `opts.secretRef` authenticates a single
    * request to its reviewed HTTPS origin. Obtain the reference through `ctx.secrets.reference` or
-   * `ctx.secrets.configReference`. Credentialed requests refuse all redirects.
+   * `ctx.secrets.configReference`, or, in a connector, from `ConnectorOpenArgs.auth()` (with
+   * `opts.orgId`; the kernel attaches the connection's headers and query parameters for one of the
+   * endpoint's credential origins, over https or an http origin the org allows). A reference is
+   * spent by its request, whatever the outcome. Credentialed requests refuse all redirects, and the
+   * credential is removed from a response that reflects it.
    * A network refusal rejects with {@link NetDeniedError}.
    */
   fetch(

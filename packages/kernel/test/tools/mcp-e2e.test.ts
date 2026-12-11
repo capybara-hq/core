@@ -5,16 +5,18 @@ import {
   type FakeMcpServerOptions,
   fakeExtensionEntry,
   startFakeMcpServer,
+  startFakeOpenApiServer,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
 import sharp from "sharp";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { createLogger } from "../../src/log.js";
+import { ConnectorReferences } from "../../src/tools/connector-references.js";
 import { loadToolSpec } from "../../src/tools/specs.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -49,6 +51,8 @@ import {
 
 /** The core fake connector (an MCP client for startFakeMcpServer), kind `fake`. */
 const CONNECTOR = fakeExtensionEntry("fake-connector");
+/** The core fake OpenAPI-style connector, kind `openapi` (credentials only to its `baseUrl`). */
+const OPENAPI = fakeExtensionEntry("fake-openapi");
 /** The object store an image a connector returns is stored in (tool result images design §2). */
 const MEM_STORE = fileURLToPath(new URL("../fixtures/plugins/mem-store/index.ts", import.meta.url));
 /** A 4×3 PNG an MCP tool returns as image content. */
@@ -167,7 +171,7 @@ beforeAll(async () => {
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
-        extensions: [MODEL_FAKE, CONNECTOR, MEM_STORE],
+        extensions: [MODEL_FAKE, CONNECTOR, OPENAPI, MEM_STORE],
         extensionPermissions: { autoApprove: true },
         // 假服务在 127.0.0.1 上跑 http：测试打开本机 http（默认关闭）
         extensionConfig: { "fake-connector": {} },
@@ -596,6 +600,120 @@ describe("connector end to end (fake-connector)", () => {
       expect(await loadToolSpec(db, newHash)).toMatchObject({ description: "Look up v2" });
     } finally {
       await srv.stop();
+    }
+  });
+});
+
+// Connector credential references (plan task 3.2d): connector code gets a one-use reference from
+// `auth()`; ctx.net claims it for the connector's plugin and the endpoint's credential origin and
+// attaches the credential. The leak checks above run through the same path.
+describe("connector credential references", () => {
+  const KEY = "pet-key-canary-3e8a51f0";
+  /** fake-openapi's document: one listing and one call the server answers 404 echoing the key. */
+  const petDoc = () => ({
+    securitySchemes: { apiKey: { type: "api_key", in: "query", name: "api_key" } },
+    operations: [
+      { name: "listPets", method: "GET", path: "/pets", annotations: { readOnlyHint: true } },
+      { name: "getPet", method: "GET", path: "/pets/999", annotations: { readOnlyHint: true } },
+    ],
+  });
+
+  async function installPets(endpoint: Record<string, unknown>): Promise<string> {
+    const res = await call({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/connectors`,
+      payload: {
+        name: "Pets",
+        slug: "pets",
+        connector: "openapi",
+        endpoint,
+        auth: { type: "api_key", in: "query", name: "api_key", ownership: "org" },
+        credential: { token: KEY },
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return (res.json() as { connector: { id: string } }).connector.id;
+  }
+
+  it("a bearer tool call: each request gets its own reference, bound to the plugin and origin", async () => {
+    const references = k.app.get(ConnectorReferences);
+    const issued = vi.spyOn(references, "issue");
+    const claimed = vi.spyOn(references, "claim");
+    try {
+      const { connectorId } = await installConnector();
+      issued.mockClear();
+      claimed.mockClear();
+      const before = mcp.requests.length;
+      const convId = await createConv(req, orgId, await agentFor(connectorId));
+      const r = await runTool(convId, 1, "mcp__docs__search", { q: "refs" });
+      expect(r?.isError).toBe(false);
+      // every request of the session (the JSON-RPC POSTs and the optional SSE GET)
+      const sent = mcp.requests.slice(before);
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.every((x) => x.headers.authorization === `Bearer ${TOKEN}`)).toBe(true);
+      // one reference per request, each claimed once by fake-connector for the MCP origin
+      expect(issued.mock.calls.map(([a]) => [a.plugin, a.orgId, a.origins])).toEqual(
+        sent.map(() => ["fake-connector", orgId, [new URL(mcp.url).origin]]),
+      );
+      const refs = issued.mock.results.map((x) => x.value as string);
+      expect(new Set(refs).size).toBe(refs.length);
+      expect(claimed.mock.calls.map(([a]) => [a.plugin, a.ref])).toEqual(
+        refs.map((ref) => ["fake-connector", ref]),
+      );
+      // the refresh (drift listing) goes through the same references
+      const refreshed = await call({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/connectors/${connectorId}/refresh`,
+      });
+      expect(refreshed.statusCode, refreshed.body).toBe(200);
+    } finally {
+      issued.mockRestore();
+      claimed.mockRestore();
+    }
+  });
+
+  it("an API key in the query reaches the server and its reflection is redacted", async () => {
+    const api = await startFakeOpenApiServer({
+      apiKey: KEY,
+      apiKeyIn: "query",
+      echoKey: true,
+      spec: petDoc,
+    });
+    try {
+      const connectorId = await installPets({ specUrl: api.specUrl, baseUrl: `${api.url}/v1` });
+      const convId = await createConv(req, orgId, await agentFor(connectorId));
+      const listed = await runTool(convId, 1, "mcp__pets__listPets", {});
+      expect(listed?.isError).toBe(false);
+      const calls = api.requests.filter((x) => x.path.startsWith("/v1/"));
+      expect(calls.map((x) => new URLSearchParams(x.query).get("api_key"))).toEqual([KEY]);
+      // the server answers 404 with the key it received: the model never sees it
+      const missing = await runTool(convId, 2, "mcp__pets__getPet", {});
+      expect(missing?.isError).toBe(true);
+      expect(JSON.stringify(missing)).not.toContain(KEY);
+      expect(JSON.stringify(missing)).toContain("[REDACTED]");
+      expect(JSON.stringify(await eventsOf(db, convId))).not.toContain(KEY);
+      expect(logLines.join("\n")).not.toContain(KEY);
+    } finally {
+      await api.stop();
+    }
+  });
+
+  it("credentials with no credential origin set: an actionable error, nothing sent", async () => {
+    const api = await startFakeOpenApiServer({ apiKey: KEY, apiKeyIn: "query", spec: petDoc });
+    try {
+      // baseUrl unset: the document's own server would get the request, but it is no credential
+      // origin (only the reviewed baseUrl field is)
+      const connectorId = await installPets({ specUrl: api.specUrl });
+      const convId = await createConv(req, orgId, await agentFor(connectorId));
+      const r = await runTool(convId, 1, "mcp__pets__listPets", {});
+      expect(r).toMatchObject({
+        isError: true,
+        content:
+          "This connection has credentials but its endpoint sets no credential origin: set baseUrl.",
+      });
+      expect(api.requests.filter((x) => x.path.startsWith("/v1/"))).toEqual([]);
+    } finally {
+      await api.stop();
     }
   });
 });

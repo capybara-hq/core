@@ -448,7 +448,7 @@ function secretFixture() {
         ...ctx,
         net: {
           async fetch(_url, _init, _opts, _authorizeWithoutAlias, credential) {
-            await credential?.resolve();
+            if (credential !== undefined && "resolve" in credential) await credential.resolve();
             return new Response(null, { status: 204 });
           },
         },

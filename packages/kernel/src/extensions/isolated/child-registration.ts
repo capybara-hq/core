@@ -1,7 +1,9 @@
 import type { IdentityExchangeReference, IdentitySource } from "@capybara-hq/plugin-sdk";
 import {
   type BrokeredPushProvider,
+  CONNECTOR_EXTENSION_POINT,
   COUNTER_PROVIDER_METHODS,
+  type Connector,
   type ContextProvider,
   type CounterProvider,
   type Directory,
@@ -18,6 +20,7 @@ import {
   validateToolSpec,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import type { ChildConnectorSessions } from "./child-connector.js";
 import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
 import {
   type ChildCallback,
@@ -65,6 +68,8 @@ export class ChildRegistrationLedger {
     ) => Promise<PushDeliveryResponse>,
     /** The `http.*` broker calls of an HTTP route invocation (plan task 3.2b). */
     private readonly httpBroker?: InvokeBroker,
+    /** The lane's connector sessions: `connector@1` registers only where the child has them. */
+    private readonly connectors?: ChildConnectorSessions,
   ) {}
 
   get declarations(): ChildCallback[] {
@@ -228,6 +233,13 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === CONNECTOR_EXTENSION_POINT) {
+          if (!this.connectors) throw new Error("Invalid connector");
+          // one connector per extension: its handler IDs are fixed
+          const { descriptor, handlers } = this.connectors.register(impl as Connector);
+          this.add(descriptor, handlers);
+          return;
+        }
         if (point === "directory@1") {
           const provider = impl as Directory;
           if (typeof provider?.listMembers !== "function")
