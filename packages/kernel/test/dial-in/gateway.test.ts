@@ -683,6 +683,45 @@ describe("GET /device/connect", () => {
     }
   });
 
+  it("a hello whose handling rejects closes the socket with 1011 and no rejection escapes", async () => {
+    const m = await connected();
+    const gw = k.app.get(DialInGateway);
+    const handler = k.app.get(DeviceProviders).forDevice("fake-dial-in")?.impl.dialIn;
+    if (!handler) throw new Error("The fixture has no dial-in handler");
+    const escaped: unknown[] = [];
+    const leaked = gate();
+    const onUnhandled = (reason: unknown) => {
+      escaped.push(reason);
+      leaked.open();
+    };
+    process.on("unhandledRejection", onUnhandled);
+    // the provider fails the hello, and a step of the welcome outside its try blocks fails too
+    const hello = vi.spyOn(handler, "onHello").mockRejectedValue(new Error("provider failed"));
+    const info = gw.log.info.bind(gw.log);
+    const log = vi.spyOn(gw.log, "info").mockImplementation((message, ...rest) => {
+      if (message === "device provider refused a hello") throw new Error("welcome failed");
+      info(message, ...rest);
+    });
+    try {
+      const machine = new EnvelopeMachine(url, m.credential);
+      const closed = await Promise.race([machine.closed, leaked.promise.then(() => null)]);
+      expect(escaped).toEqual([]);
+      expect(closed?.code).toBe(1011);
+      await waitFor(
+        async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,
+        10_000,
+        "lease released",
+      );
+      // a rejection is reported after the microtask queue drains
+      await new Promise((r) => setImmediate(r));
+      expect(escaped).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      log.mockRestore();
+      hello.mockRestore();
+    }
+  });
+
   it("stopping the kernel closes the socket with 1001 and releases the lease", async () => {
     const m = await connected();
     const machine = new EnvelopeMachine(url, m.credential);

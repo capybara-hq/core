@@ -389,7 +389,7 @@ class DeviceConnection {
       if (this.state === "closed") return;
       this.inOrg(() => this.traffic());
       if (isBinary) {
-        void this.inOrg(() => this.onBinary(data));
+        this.inOrg(() => this.onBinary(data)).catch((e: unknown) => this.failed("a frame", e));
         return;
       }
       const text = Array.isArray(data)
@@ -397,11 +397,28 @@ class DeviceConnection {
         : Buffer.isBuffer(data)
           ? data.toString("utf8")
           : Buffer.from(data).toString("utf8");
-      void this.inOrg(() => this.onFrame(text));
+      this.inOrg(() => this.onFrame(text)).catch((e: unknown) => this.failed("a frame", e));
     });
     socket.on("close", () => {
-      void this.inOrg(() => this.shutdown());
+      this.inOrg(() => this.shutdown()).catch((e: unknown) => this.failed("the close", e));
     });
+  }
+
+  /**
+   * A rejection of this connection's own handling (a frame, the close): logged and the socket
+   * closed 1011 (the machine reconnects). A socket listener never lets a rejection escape: an
+   * unhandled one would end the kernel process.
+   */
+  private failed(during: string, e: unknown): void {
+    try {
+      this.gw.log.warn(`device connection failed handling ${during}`, {
+        deviceId: this.deviceId,
+        error: errMsg(e),
+      });
+      this.close(DEVICE_CLOSE.internal, "internal error").catch(() => {});
+    } catch {
+      // the logger or the socket failed too: nothing left to report to
+    }
   }
 
   /**
@@ -948,7 +965,7 @@ class DeviceConnection {
     if (this.missedPongs >= 2) {
       this.gw.log.info("device connection missed two pongs", { deviceId: this.deviceId });
       this.socket.terminate();
-      void this.shutdown();
+      void this.shutdown(); // never rejects
       return;
     }
     this.missedPongs++;
@@ -1068,12 +1085,13 @@ class DeviceConnection {
     if (this.released) return this.released;
     this.state = "closed";
     this.ready = false;
-    this.ended.abort();
-    this.streams.closeAll();
     clearTimeout(this.helloTimer);
     clearTimeout(this.pingTimer);
     const lease = this.lease;
+    // never rejects: timers, listeners and chains call close() without awaiting it
     this.released = (async () => {
+      this.ended.abort();
+      this.streams.closeAll();
       // a consent write already running ends before a newer connection can claim the lease
       await this.consentWrites;
       try {
@@ -1104,7 +1122,13 @@ class DeviceConnection {
         });
       }
       this.tellClosed();
-    })();
+    })().catch((e: unknown) => {
+      this.gw.forget(this);
+      this.gw.log.warn("could not end a device connection", {
+        deviceId: this.deviceId,
+        error: errMsg(e),
+      });
+    });
     return this.released;
   }
 
