@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,16 +30,6 @@ export interface BootstrapCheckOptions {
    * device-docker plugin's test copy at `marketplace.commit` must equal it (`bootstrap-haproxy`).
    */
   haproxyFile?: string;
-  /**
-   * The SDK runtime the device-docker image stages: the staged set (`SANDBOX_RUNTIME_SOURCE.files`)
-   * and, by name, the other digests a staged copy may have (`SANDBOX_RUNTIME_SOURCE.accepted`).
-   * With `network`, the image's `SHA256SUMS` at `marketplace.commit` must list every file with the
-   * sha256 of its staged `source` or an accepted digest (`bootstrap-sandbox-runtime`).
-   */
-  sandboxRuntime?: {
-    files: readonly { name: string; source: string }[];
-    accepted?: Readonly<Record<string, readonly string[]>>;
-  };
 }
 
 /**
@@ -53,21 +42,6 @@ export const BOOTSTRAP_FIXED = ["object-store-s3", "skills-core", "file-preview"
 export const BOOTSTRAP_COMPOSE_FILES = ["docker/compose.yaml", "docker/compose.dev.yaml"];
 /** Core's socket proxy config (repo-relative), copied by the device-docker plugin's tests. */
 export const SANDBOX_PROXY_HAPROXY = "docker/sandbox-proxy/haproxy.cfg";
-
-/** Each staged runtime file with its own digest first, then every other digest accepted for it. */
-function sandboxRuntimeDigests(
-  runtime: NonNullable<BootstrapCheckOptions["sandboxRuntime"]>,
-): { name: string; sha256s: string[] }[] {
-  const out = new Map<string, string[]>();
-  for (const f of runtime.files)
-    out.set(f.name, [createHash("sha256").update(f.source, "utf8").digest("hex")]);
-  for (const [name, digests] of Object.entries(runtime.accepted ?? {})) {
-    const list = out.get(name) ?? [];
-    for (const d of digests) if (!list.includes(d)) list.push(d);
-    out.set(name, list);
-  }
-  return [...out].map(([name, sha256s]) => ({ name, sha256s }));
-}
 
 /** 1-based line of the entry's `"name": "<name>"` in the manifest text, else 1. */
 function lineOf(text: string, name: string): number {
@@ -101,9 +75,7 @@ function lineOf(text: string, name: string): number {
  * With `composeFiles`, every git build context of the plugins repository in them must be pinned to
  * `marketplace.commit` (`bootstrap-compose-ref`, offline); with `network` as well, its Dockerfile
  * must exist at that commit, and with `haproxyFile` the plugin's test copy of the socket proxy
- * config there must equal core's file (`bootstrap-haproxy`). With `sandboxRuntime` and `network`,
- * the device-docker image's `SHA256SUMS` at that commit must list each SDK runtime file with the
- * digest of core's staged source or one the SDK accepts (`bootstrap-sandbox-runtime`).
+ * config there must equal core's file (`bootstrap-haproxy`).
  */
 export async function checkBootstrap(
   manifestFile: string,
@@ -237,9 +209,6 @@ export async function checkBootstrap(
           file: opts.haproxyFile,
           bytes: new Uint8Array(await readFile(opts.haproxyFile)),
         },
-      }),
-      ...(opts.sandboxRuntime !== undefined && {
-        sandboxRuntime: sandboxRuntimeDigests(opts.sandboxRuntime),
       }),
     });
     for (const p of problems) {

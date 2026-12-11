@@ -53,9 +53,9 @@ export interface Plan {
   /**
    * Run the network half of check:bootstrap (`pnpm check:bootstrap --network`: npm entries against
    * the registry, the official marketplace commit, the device-docker plugin's copy of the socket
-   * proxy config, the image's runtime digests and the compose build contexts there). It needs
-   * GitHub and npm, so on a PR only when one of its inputs changed ({@link BOOTSTRAP_NETWORK_INPUTS}:
-   * the pins, the check's own code, the SDK runtime sources; docker/ files run everything anyway);
+   * proxy config and the compose build contexts there). It needs GitHub and npm, so on a PR only
+   * when one of its inputs changed ({@link BOOTSTRAP_NETWORK_INPUTS}: the pins, the check's own
+   * code, its SDK and kernel readers; docker/ files run everything anyway);
    * always on main.
    */
   bootstrapNetwork: boolean;
@@ -190,9 +190,7 @@ const BOOTSTRAP_MANIFEST = "packages/kernel/bootstrap.json";
 /**
  * Inputs of the network half of check:bootstrap: the pins (packages/kernel/bootstrap.json), the
  * check's own code (tools/checks' bootstrap*.ts and its CLI), the npm fetcher it downloads with
- * (packages/plugin-tools/src/pack/npm.ts), the SDK's manifest parser and the SDK runtime sources
- * the device-docker image stages (packages/plugin-sdk/src/sandbox-*runtime-source.ts, whose
- * digests the image's SHA256SUMS must list: bootstrap-sandbox-runtime), and the permission lint
+ * (packages/plugin-tools/src/pack/npm.ts), the SDK's manifest parser, and the permission lint
  * each npm pin passes (bootstrap-permissions: plugin-tools' permission-review.ts and pin reading in
  * bootstrap/check.ts, the SDK permission catalog and parser, the kernel's permission set,
  * execution decision and isolated config rule, and the kernel readers it unpacks and reads a pin
@@ -215,7 +213,6 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
       f,
     ),
   (f) => f === "packages/plugin-sdk/src/bootstrap.ts",
-  (f) => /^packages\/plugin-sdk\/src\/sandbox-[^/]*runtime-source\.ts$/.test(f),
   (f) =>
     f === "packages/plugin-tools/src/check/permission-review.ts" ||
     f === "packages/plugin-tools/src/bootstrap/check.ts",
