@@ -458,6 +458,13 @@ the recommended mechanism.
   mapping (`policy*.test.ts`, `owner-ceiling.test.ts`, `operation-ceilings.test.ts`,
   `ceiling-json.test.ts`, `exec-docker.test.ts`, `docker-*.test.ts`, `helper-containers.test.ts`).
 - Keep: `keep-awake.ts` / `wake.ts` (runtime), driven by Task 13's setting instead of `policy.json`.
+- Clean-up, no compatibility:
+  - `login` deletes the leftovers of the old format in the state directory and in each connection
+    directory: `policy.json`, `host-services.json`, the owner-report sidecar, docker-mode
+    credentials and the staged runtime directories.
+  - `start` with a credential of protocol 6 or older refuses with "Log in again: capybara-device
+    login", and reads nothing of the old format.
+  - Test: `login removes old-format files`.
 - Test: update `staged-device.test.ts`, `start.test.ts`, `login.test.ts`, `status.test.ts`,
   `legacy-removed.test.ts` (asserts the deleted commands print "unknown command").
 

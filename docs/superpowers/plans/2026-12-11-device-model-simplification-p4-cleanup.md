@@ -60,10 +60,9 @@ The overview's global constraints apply. In addition:
 1. **Org narrowing.** An org sets an allowlist while the platform default is `open`. A device
    without an owner reaches only the org's hosts, and the device with an owner in the same org
    stays fully open. (Task 3: `org allowlist narrows only devices without an owner`.)
-2. **Stored grants after the loopback key goes.** An extension revision granted before this
-   change carries the removed `permissions.deviceaccess.loopbackports` key. The extension still
-   loads and its other keys still apply. (Task 1: `a stored grant with the removed loopback key
-   still loads`.)
+2. **Leftover loopback data.** After the migration, no table, grant row, approval row or outbox
+   job mentions loopback grants. The kernel has no code that reads them. (Task 1 migration test
+   `no loopback leftovers`.)
 3. **Live narrowing.** The platform switches from `open` to `allowlist` while a command runs on a
    device without an owner. New execs see the allowlist at once through the epoch, and an
    in-flight exec is not left on the wider rule past its lease. (Task 3: dual-replica
@@ -119,22 +118,22 @@ The overview's global constraints apply. In addition:
   - `packages/plugin-sdk/src/permission-catalog.ts`: remove `DEVICE_LOOPBACK_PORTS_KEY`;
   - `packages/plugin-sdk/src/permission-declarations.ts`.
 - Modify: `packages/kernel/src/extensions/permission-set.ts`, `revocation-leases.ts` and
-  `permission-view.ts:332`. A stored grant that carries the removed key ignores it: the key is
-  dropped when the grant is read, and the rest of the grant is unchanged. This is not a
-  compatibility reader. The contract migration below strips the key from the stored rows. The
-  read-side drop only guards the window between deploy and migrate, and it is deleted in the same
-  PR if the migration runs before the kernel starts (check the start gate).
-- Create: `packages/kernel/src/migrations/02NN_drop_device_loopback_grants.sql`. It drops
-  `device_loopback_grants` and removes `permissions.deviceaccess.loopbackports` from
-  `extension_revision_grants` key arrays, with the destructive-statement exemption comment.
+  `permission-view.ts:332`. Delete every loopback key reference. Nothing reads the old key; the
+  migration below clears stored data (no compatibility, maintainer 2026-12-11).
+- Create: `packages/kernel/src/migrations/02NN_drop_device_loopback_grants.sql`, with the
+  destructive-statement exemption comment. It does four things:
+  - drops `device_loopback_grants`;
+  - removes `permissions.deviceaccess.loopbackports` from `extension_revision_grants` key arrays;
+  - deletes `approvals` rows whose `detail->>'kind' = 'loopback'`;
+  - deletes queued `device-loopback-refresh` outbox rows.
 - Test: `packages/kernel/test/extensions/permission-set.test.ts` (extended) and the migration test
   `packages/kernel/test/migrations/02NN_drop_device_loopback_grants.test.ts`.
 - Generated: `pnpm gen:sdk-api`. Add `.changeset/drop-loopback-grants.md` for plugin-sdk.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `a stored grant with the removed loopback key still loads`: seed a grant row whose keys include
-    the loopback key, run the migration, and the extension activates with its other keys.
-  - The migration test asserts that the table is gone and that no grant row still lists the key.
+  - The migration test `no loopback leftovers` seeds a grant row with the key, a loopback approval
+    and an owed refresh row. After the migration, the table is gone, the grant row has lost only
+    that key, and the approval and outbox rows are deleted.
   - The SDK test `permissions.deviceAccess refuses loopbackPorts` expects a validation error naming
     the allowed keys.
 - [ ] **Step 2: Run**

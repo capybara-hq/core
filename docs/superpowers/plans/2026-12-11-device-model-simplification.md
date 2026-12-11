@@ -76,8 +76,14 @@ milestones):
 
 ## Global constraints (every phase)
 
-- No compatibility of any kind: no shims, no readers for old formats, no aliases. Applied
-  migrations are immutable, so changes go into new migrations (next number at plan time: `0257`).
+- No compatibility of any kind: no shims, no readers for old formats, no aliases, no tolerant
+  reads of stale data (maintainer, again on 2026-12-11).
+  - What an old format left behind is deleted or cleaned up in a new contract migration (tables,
+    columns, stored keys, approval rows, owed outbox rows), or on the machine at login (stale
+    `policy.json`, `host-services.json`, docker-mode credentials).
+  - Machines log in again and devices are recreated.
+  - Applied migrations are immutable, so changes go into new migrations (next number at plan
+    time: `0257`).
 - Never classify devices as "local" or "cloud" in UI, docs or code concepts. A device shows its
   name and its provider's display name.
 - Metadata (169.254.0.0/16, fe80::/10, 100.100.100.200, fd00:ec2::254, 168.63.129.16, metadata
