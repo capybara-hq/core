@@ -62,7 +62,8 @@ export const IDENTITY_REFUSED_REPLY = Object.freeze({ refused: "account_not_allo
  * from a child's data; the SSO flow answers it with `sso.account_not_allowed`.
  */
 export class IsolatedIdentityRefused extends Error {
-  constructor() {
+  /** Who refused: the kernel's allowed-tenants check, or the plugin's closed refusal. */
+  constructor(readonly by: "allowed_tenants" | "plugin") {
     super("The isolated identity source refused the account");
     this.name = "IsolatedIdentityRefused";
   }
@@ -305,7 +306,9 @@ function deriveIdentity(
       z.array(oauthId).max(MAX_PUBLIC_LIST),
       projection[policy.allowedTenantsField],
     );
-    if (allowed.length > 0 && !allowed.includes(tenantId)) throw new IsolatedIdentityRefused();
+    if (allowed.length > 0 && !allowed.includes(tenantId)) {
+      throw new IsolatedIdentityRefused("allowed_tenants");
+    }
   }
   // The reviewed tenant pattern labels tenant settings. Runtime identities use a bounded ID shape.
   if (!/^[a-zA-Z0-9._-]{1,160}$/.test(tenantId)) return refuse();
@@ -391,7 +394,7 @@ export class IdentityExchange {
     this.result = undefined;
     const received = identityCallbackReply(value);
     // the plugin's closed refusal: refused, whatever the exchange gave
-    if ("refused" in received) throw new IsolatedIdentityRefused();
+    if ("refused" in received) throw new IsolatedIdentityRefused("plugin");
     if (result === undefined || received.evidence !== result.evidence) return refuse();
     return result.identity;
   }
