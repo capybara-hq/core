@@ -232,7 +232,7 @@ export class InstanceBinder {
             "The binding does not follow this device's previous binding; the kernel must reconcile",
           );
         // the old generation admits nothing new from here on, whatever the outcome
-        this.bound?.backend.lifecycle.beginDrain();
+        this.bound?.backend.lifecycle.beginDrain("generation");
         const verified = await this.options.verify();
         signal.throwIfAborted();
         live = await this.switchTo(
@@ -279,7 +279,7 @@ export class InstanceBinder {
         `Earlier work on this device is not settled (${pending}); settle it before binding a new instance`,
       );
     if (old) {
-      old.backend.lifecycle.beginDrain();
+      old.backend.lifecycle.beginDrain("generation");
       // what an earlier program run (or a failed worker) left settles first once proven gone
       await old.backend.lifecycle.settleOrphans();
       if (old.binding.instanceGeneration !== next.instanceGeneration) {

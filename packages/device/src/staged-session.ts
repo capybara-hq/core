@@ -52,7 +52,10 @@ export interface StagedSessionState {
   readonly maxPending: number;
   readonly now: () => number;
   readonly running: Map<string, { op: string; ctl: AbortController; done: Promise<void> }>;
-  /** Set by {@link drainStagedSession}; never cleared in this process (a drained device is not reused). */
+  /**
+   * Refuses new admissions: set by {@link drainStagedSession} (for good: a drained device is not
+   * reused) and by a machine stop, which a provider-off close right after clears again.
+   */
   draining: boolean;
   /** Set when a credential change replaced this state: it holds nothing and serves no socket. */
   discarded: boolean;

@@ -367,9 +367,10 @@ export async function login(
         // the old format is never read: what it left in this connection or the state directory goes
         let connectionDirs: string[] = [];
         try {
-          connectionDirs = readdirSync(connectionsDir(deps.machineDir)).map((id) =>
-            join(connectionsDir(deps.machineDir), id),
-          );
+          // a symlinked entry is not followed: only real directories are cleaned
+          connectionDirs = readdirSync(connectionsDir(deps.machineDir))
+            .map((id) => join(connectionsDir(deps.machineDir), id))
+            .filter(isOwnDirectory);
         } catch {
           // none yet
         }
@@ -442,6 +443,14 @@ export async function login(
         // credentials of devices this program no longer serves
         for (const old of oldStateDirs(deps.home, deps.env ?? process.env)) {
           if (old === deps.machineDir || !existsSync(old)) continue;
+          // only what is certainly an old state directory goes: `XDG_CONFIG_HOME=$HOME` names
+          // ~/capybara-device, which held people's working directories in old releases
+          if (!isOldStateDir(old)) {
+            out(
+              `Left ${old} in place: it does not look like the state directory of an earlier release`,
+            );
+            continue;
+          }
           try {
             rmSync(old, { recursive: true, force: true });
             out(`Removed the state directory of an earlier release: ${old}`);
@@ -502,5 +511,45 @@ export async function login(
       `login failed: ${(e as Error).message}`,
       1,
     );
+  }
+}
+
+/** A real directory (not a symlink) owned by this user. */
+function isOwnDirectory(path: string): boolean {
+  try {
+    const st = lstatSync(path);
+    const uid = process.getuid?.();
+    return st.isDirectory() && !st.isSymbolicLink() && (uid === undefined || st.uid === uid);
+  } catch {
+    return false;
+  }
+}
+
+/** A regular file, not a symlink. */
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * An earlier release's state directory: owned by this user, not a symlink, and holding its
+ * markers (`machine.json`, or a `connections/<id>/credential.json` reached without following a
+ * symlink).
+ */
+export function isOldStateDir(dir: string): boolean {
+  if (!isOwnDirectory(dir)) return false;
+  if (isRegularFile(join(dir, "machine.json"))) return true;
+  const connections = join(dir, "connections");
+  if (!isOwnDirectory(connections)) return false;
+  try {
+    return readdirSync(connections).some((id) => {
+      const entry = join(connections, id);
+      return isOwnDirectory(entry) && isRegularFile(join(entry, "credential.json"));
+    });
+  } catch {
+    return false;
   }
 }

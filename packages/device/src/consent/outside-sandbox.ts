@@ -60,7 +60,8 @@ export const OUTSIDE_DIALOG_MARGIN_MS = 2_000;
  * until its admission deadline (`admitBeforeMs`, less {@link OUTSIDE_DIALOG_MARGIN_MS}); then it is
  * refused (`timeout`) while the dialog stays open, and the answer, when it comes, is still stored.
  * An Allow that arrives after the call's deadline turns the switch on and refuses the call, to be
- * retried. The machine's dialog budget bounds the dialogs. The gate returns only when the call may
+ * retried. An aborted call stops waiting (with the signal's reason). The machine's dialog
+ * budget bounds the dialogs. The gate returns only when the call may
  * run, so nothing reaches the worker without it.
  */
 export function outsideSandboxGate(o: {
@@ -69,7 +70,7 @@ export function outsideSandboxGate(o: {
   budget: DialogBudget;
   /** The clock (default `Date.now`); a test seam. */
   now?: () => number;
-}): (scope: { admitBeforeMs: number }) => Promise<void> {
+}): (scope: { admitBeforeMs: number }, signal?: AbortSignal) => Promise<void> {
   const now = o.now ?? Date.now;
   /** The dialog open now, shared by every call that waits for it. */
   let open: Promise<DialogResult> | undefined;
@@ -101,7 +102,8 @@ export function outsideSandboxGate(o: {
     open = answer;
     return answer;
   };
-  return async (scope) => {
+  return async (scope, signal) => {
+    signal?.throwIfAborted();
     if (decided()) return;
     const deadline = scope.admitBeforeMs - OUTSIDE_DIALOG_MARGIN_MS;
     if (deadline <= now()) throw new OutsideSandboxRefusedError("timeout");
@@ -111,14 +113,24 @@ export function outsideSandboxGate(o: {
       pending = ask();
     }
     let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     const late = new Promise<"late">((resolve) => {
       timer = setTimeout(() => resolve("late"), Math.max(0, deadline - now()));
+      // the deadline alone keeps no process alive
+      timer.unref();
+    });
+    // an aborted call stops waiting (the dialog stays open and its answer is still stored)
+    const aborted = new Promise<never>((_, reject) => {
+      if (!signal) return;
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
     });
     let result: DialogResult | "late";
     try {
-      result = await Promise.race([pending, late]);
+      result = await Promise.race([pending, late, aborted]);
     } finally {
       clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
     // the dialog stays open past this call's deadline: its answer is still stored when it comes
     if (result === "late") throw new OutsideSandboxRefusedError("timeout");
