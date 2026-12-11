@@ -52,15 +52,14 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   on the consent); before a conversation exists a page action or query passes the kernel-issued
   person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
   (`device_host_services`, intent first); switching the plugin or the device's provider off, the
-  gate closing (a reach
-  cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
+  gate closing (the
+  machine reporting host services `never`, the platform or org switch, or consent withdrawn), the device's deletion, its person's removal
   and their account's disabling owe its stop in the same transaction until the machine confirms
   it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
   deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
   service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM /
-  SIGINT); on 4004 the program must stop every host service and keep reconnecting with backoff
-  (not exit), so it can confirm the owed stops later (the contract; `capybara-device` follows in
-  its own task)
+  SIGINT); on 4004 the program stops every host service and keeps reconnecting with backoff
+  (not exiting), so it can confirm the owed stops later
   and keeps them only across a network loss; host services never get the conversation-deleted
   notice.
   [browser use spec](../../../docs/superpowers/specs/2026-11-23-browser-use-design.md),
@@ -415,6 +414,10 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
 
 ## Dial-in devices (`packages/kernel/src/dial-in`)
 
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
+
 A provider whose machines connect to the deployment (device provider spec §5) declares
 `permissions.dialIn: { protocol }` and implements `DeviceProvider.dialIn` (`onHello`, optional
 `onFrame` / `onClose`, each called in the credential's organization scope. The connection
@@ -461,9 +464,8 @@ treats a dial-in device like any other (its provider, report and permission supp
   connection's own checks: an event, the periodic credential check (every minute) and a connect
   find the provider `off`, owe the device's not yet owed stops
   (`DialInMachines.oweProviderOffStops`, once per connection) and close with 4004. The contract
-  for the program on 4004: it must stop every host service and keep reconnecting with backoff
-  (do not exit), so it can confirm the owed stops later (`capybara-device` does not do this yet;
-  its own task). While the provider is off each connect is closed 4004 again and the owed stops
+  for the program on 4004: it stops every host service and keeps reconnecting with backoff
+  (does not exit), so it can confirm the owed stops later (`capybara-device` does this). While the provider is off each connect is closed 4004 again and the owed stops
   stay owed (the delivery finds the device unavailable, no retry loop); once it is on again, the
   connect's `recordConnect` owes their delivery.
 - **Relay.** `ctx.dialIn.request(deviceId, body, { timeoutMs, signal })` queues an opaque body on
@@ -588,7 +590,7 @@ treats a dial-in device like any other (its provider, report and permission supp
   Chromium's rendezvous server (`MAC_SERVICE_CHROMIUM_MACH_NAMES`, the patched runtime's `allowMachRegister`;
   core#843; never its `apps.` listener) so the full Chromium build starts under the macOS sandbox, and the launcher
   says so with `CAPYBARA_SERVICE_MACH=chromium`; agent operations can neither read nor write `svc` (the profile)
-  nor `svc-files`, and an owner ceiling change stops the services (`ServiceSupervisor.reconcile`).
+  nor `svc-files`, and the machine withdrawing consent stops the services (`ServiceSupervisor.reconcile`).
 - **Upgrades.** A plugin upgrade (new service files, a new digest) never restarts a running
   service: the old process keeps running until it stops on its own terms (the instance's idle
   suspension, a machine stop, `stopService`, a new instance) and the next start, reviewed again,
@@ -659,7 +661,7 @@ treats a dial-in device like any other (its provider, report and permission supp
   (a job that ran out of retries) and for deleted devices. Placement writes run in
   `@Transactional` methods; the placement lock is taken outside them. Every host call is a silent device use
   (`withDeviceServices`; the instance is resumed); a person scope holds it as `device-owner`.
-  `personalDevices` reports `hostServices` and `outsideSandbox` as `null` while not known. What a
+  `personalDevices` reports `hostServices` as `null` while not known. What a
   provider must do: forward `host: true` on `service.ensure` (with `filesDigest` the SDK
   `deviceServiceFilesDigest` of the files) and throw `DeviceAccessError("host_consent_missing",
   …)` for the machine's `consent_needed` (`{ key, digest, reason, prompt? }`: the owner answered
@@ -667,8 +669,8 @@ treats a dial-in device like any other (its provider, report and permission supp
   `prompt` for `capybara-device prompts allow <id>`); an `ifRunning` ensure finds a
   running host service by its id. A host service's lifetime is not the sandbox's: suspension,
   `create` and the instance's other lifecycle steps leave it running; it ends on
-  `capybara-device` exit, consent revocation, the owner's ceiling turning outside-sandbox work
-  off (`ServiceSupervisor.hostHolds`, checked by the owner reconcile, the consent watch connected
+  `capybara-device` exit, consent revocation, the machine setting host services to `never`
+  (`ServiceSupervisor.hostHolds`, checked by the owner reconcile, the consent watch connected
   or not, and every request), an explicit stop, its extension switched off, the gate closing, or
   its device or person going (above). A descendant that leaves the process group (`setsid`, a
   detached spawn) escapes the group kills; that is the consented code's choice. Host services are
@@ -702,6 +704,10 @@ treats a dial-in device like any other (its provider, report and permission supp
   Always `release()`.
 
 ## Lifecycle: `SandboxService` (`packages/kernel/src/sandbox/sandbox.service.ts`)
+
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
 
 The kernel owns it; the extension implements only primitives. **Do not do scheduling, timing or state tables in the extension**:
 
@@ -884,6 +890,10 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
 
 ## Per-call sandbox escalation
 
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
+
 Running one `Bash` call outside the sandbox (`sandbox: "escalated"` with a justification) is the `outside-sandbox`
 crossing: Request approval asks the person, Approve for me the review model, Auto auto-grants it within the
 outside-sandbox ceiling, except that a sub-agent's escalation or one carrying a credential consent goes to the review
@@ -900,6 +910,10 @@ variable. The device's `commands.log` writes `isolation: "full"` and the grant s
 command. A cloud device has no outside, so an escalation there is refused before any effect.
 
 ## Sandbox network and write rules on the device
+
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
 
 The device workers enforce the sandbox; the kernel only computes the scope. What each worker must hold (the conformance
 suite in `@capybara-hq/testing` checks it):
