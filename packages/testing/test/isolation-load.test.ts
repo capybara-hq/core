@@ -1,8 +1,13 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
 import { describe, expect, it, vi } from "vitest";
+import {
+  ENGINE_PROXY_CONFIG,
+  freeLoopbackPort,
+  loopbackEngineProxyConfig,
+} from "../src/isolation/stack.js";
 import {
   invocationTiming,
   summarizeAdmission,
@@ -196,6 +201,29 @@ describe("load model (isolation capacity spec §1)", () => {
     expect(mean).toBeGreaterThan(225);
     expect(mean).toBeLessThan(275);
     expect(poissonGapMs(0, random)).toBe(Number.POSITIVE_INFINITY);
+  });
+});
+
+describe("the loopback Engine API proxy", () => {
+  it("keeps the shipped policy and moves only its bind to 127.0.0.1", async () => {
+    const shipped = await readFile(ENGINE_PROXY_CONFIG, "utf8");
+    const config = loopbackEngineProxyConfig(shipped, 41234);
+    expect(config).toContain("  bind 127.0.0.1:41234\n");
+    expect(config).not.toMatch(/^\s*bind :2375$/m);
+    // Every other line is the shipped policy's.
+    expect(config.split("\n").filter((line) => !line.includes("bind "))).toEqual(
+      shipped.split("\n").filter((line) => !line.includes("bind ")),
+    );
+    expect(() => loopbackEngineProxyConfig("frontend x\n  bind :8080\n", 1)).toThrow(/bind :2375/);
+    expect(() => loopbackEngineProxyConfig("frontend x\n  bind :2375\n  bind :9999\n", 1)).toThrow(
+      /exactly once/,
+    );
+  });
+
+  it("finds a free loopback port", async () => {
+    const port = await freeLoopbackPort();
+    expect(port).toBeGreaterThan(0);
+    expect(port).toBeLessThan(65_536);
   });
 });
 
