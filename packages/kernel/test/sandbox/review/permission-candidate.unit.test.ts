@@ -160,3 +160,22 @@ describe("capybara-device's own tree", () => {
     });
   });
 });
+
+describe("fail closed", () => {
+  it("a git root at the home itself is never proposed: the target's directory instead", () => {
+    const r = buildPermissionCandidate(write(`${HOME}/notes/today.md`), facts(), [HOME], {
+      gitRoots: new Map([[`${HOME}/notes`, HOME]]),
+    });
+    expect(proposed(r)).toEqual([`${HOME}/notes`]);
+  });
+
+  it("an owner device with no known home proposes nothing: the write is refused", () => {
+    const r = buildPermissionCandidate(write("/srv/app/a.txt"), facts(), []);
+    expect(r).toMatchObject({ kind: "unsupported", code: "protected-path" });
+    if (r.kind === "unsupported") expect(r.message).toContain("has not reported its home");
+    // inside a write root the call needs nothing from the home
+    expect(buildPermissionCandidate(write(`${PROJECT}/a.ts`), facts(), [])).toEqual({
+      kind: "in-scope",
+    });
+  });
+});

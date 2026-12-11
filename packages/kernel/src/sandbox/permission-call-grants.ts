@@ -318,11 +318,13 @@ export class PermissionCallGrants {
       holderConversationId: b.conversationId,
       deviceId: b.deviceId,
     });
-    // never a root the machine refuses whatever the kernel sends, whatever approved it
+    // never a root the machine refuses whatever the kernel sends, whatever approved it; without a
+    // known home nothing can be checked, so nothing is granted (fail closed)
     for (const dir of normalized.writeDirectories)
       if (
         runtimeWriteRootRefusal(dir) !== null ||
-        (home && ownerRootRefusal(dir, home, workspace) !== null)
+        !home ||
+        ownerRootRefusal(dir, home, workspace) !== null
       )
         throw new ApiError("forbidden", `The device never lets sandboxed work write ${dir}`);
     await this.verifyEvidence(candidate, { source: "human", ...decision });

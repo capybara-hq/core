@@ -194,8 +194,8 @@ async function scene(): Promise<Scene> {
   return { db, orgId, deviceId, conversationId, call, execs, machine };
 }
 
-const post = (s: Scene, conv: string, input: Record<string, unknown>) =>
-  s.call(0, "POST", `/api/v1/orgs/${s.orgId}/conversations/${conv}/messages`, {
+const post = (s: Scene, conv: string, input: Record<string, unknown>, replica = 0) =>
+  s.call(replica, "POST", `/api/v1/orgs/${s.orgId}/conversations/${conv}/messages`, {
     text: `tool:Bash:${JSON.stringify(input)}`,
   });
 
@@ -289,10 +289,26 @@ describe("private host revoke (dual replica)", () => {
 
     // replica B (the only worker) delivers the owed job: the machine kills the command's tag
     await waitFor(async () => killed.includes(tag as string), 30_000, "the tag killed");
+    // the acknowledgement is stored: the kill is owed no more
+    await waitFor(
+      async () =>
+        (
+          await s.db
+            .selectFrom("device_private_hosts")
+            .select("kill_acked_at")
+            .where("id", "=", host?.id as string)
+            .executeTakeFirstOrThrow()
+        ).kill_acked_at !== null,
+      30_000,
+      "the kill acknowledged",
+    );
     await terminals(s, conv, 2);
 
-    // a new admission no longer carries the host: the next command asks again
-    expect((await post(s, conv, { command: `curl ${DB}`, description: "Fetch" })).status).toBe(202);
+    // a new admission no longer carries the host: the next command, posted through replica B,
+    // asks again
+    expect((await post(s, conv, { command: `curl ${DB}`, description: "Fetch" }, 1)).status).toBe(
+      202,
+    );
     await pendingAsk(s, conv);
     const last = s.execs.filter((x) => x.command.startsWith("curl")).at(-1);
     expect(last?.scope?.rules?.privateHosts ?? []).not.toContain(DB);

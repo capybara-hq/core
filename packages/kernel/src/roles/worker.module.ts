@@ -63,6 +63,7 @@ import { RuntimeModule } from "../runtime/runtime.module.js";
 import { UsageReportModule } from "../runtime/usage-report.js";
 import { SandboxSweepJobs } from "../sandbox/jobs.js";
 import { LoopbackExpiryJob } from "../sandbox/loopback-expiry.job.js";
+import { PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ShareSweepJob } from "../shares/sweep.job.js";
 import { StoragePurgeJob } from "../storage/purge.js";
@@ -146,6 +147,8 @@ export class WorkerModule {
         AutomationFireModule,
         // the owed conversation notices the sweep delivers
         ConversationNoticesModule,
+        // the owed private host kills the sweep owes again (`PrivateHostKills.sweep`)
+        PrivateHostKillsModule,
       ],
       providers: [
         ExtensionEffectRelay,
