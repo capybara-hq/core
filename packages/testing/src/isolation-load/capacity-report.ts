@@ -48,7 +48,7 @@ function renderMix(lines: string[], mix: MixResult): void {
     `- Members under §1, from the offered runs: ${s.rating.steady} by the 2% steady load, ${s.rating.burst} by the 3% burst; rating **${s.rating.rating}**.`,
     `- From the measured concurrent runs (streams in flight ÷ streams per run): ${s.measuredRating ? `${s.measuredRating.steady} steady, ${s.measuredRating.burst} burst; rating **${s.measuredRating.rating}**${s.measuredRating.rating < s.rating.rating * 0.9 ? " (below the offered rating: the offered load was not sustained)" : ""}` : "n/a"}.`,
     `- Lanes: peak ${fixed(s.lanes.peak, 0)}, mean ${fixed(s.lanes.mean)}.`,
-    `- Memory: ${fixed(s.memory.perLaneMiB, 0)} MiB per lane (planned 120–300 MiB in §4: ${s.memory.withinPlan === null ? "n/a" : s.memory.withinPlan ? "within 20%" : "**outside 20%: update §4**"}), ${fixed(s.memory.nodeMiB, 0)} MiB for the node (kernel RSS peak plus sandboxes).`,
+    `- Memory: ${fixed(s.memory.perLaneMiB, 0)} MiB per lane (§4: 80–300 MiB, ${s.memory.withinPlan === null ? "n/a" : s.memory.withinPlan ? "within 20%" : "**outside 20%: update §4**"}), ${fixed(s.memory.nodeMiB, 0)} MiB for the node (kernel RSS peak plus sandboxes).`,
     `- Kernel CPU: ${fixed(s.kernelCpuCores, 2)} cores. PostgreSQL backends peak: ${s.postgresBackendsPeak}.`,
   );
   const f = mix.fairness;

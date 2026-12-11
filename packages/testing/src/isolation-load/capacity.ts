@@ -20,7 +20,7 @@ import { type IsolationLoadReport, stepMisses } from "./report.js";
 import { COLD_P99_MIN_SAMPLES, type RunOptions, type RunResult, runIsolationLoad } from "./run.js";
 
 /** Planned resident memory per lane (capacity spec §4): `standard` and `stream` lanes. */
-export const PLANNED_LANE_MIB = { standard: 120, stream: 300 } as const;
+export const PLANNED_LANE_MIB = { standard: 80, stream: 300 } as const;
 const MIB = 1024 ** 2;
 
 export interface CapacityOptions {
@@ -87,7 +87,7 @@ export interface SustainableLoad {
   memory: {
     perLaneMiB: number | null;
     nodeMiB: number | null;
-    /** Whether memory per lane is within 20% of the planned 120–300 MiB (§4). */
+    /** Whether memory per lane is within 20% of §4's 80 (measured) to 300 (planned) MiB. */
     withinPlan: boolean | null;
   };
   kernelCpuCores: number;
