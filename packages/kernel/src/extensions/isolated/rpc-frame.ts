@@ -17,6 +17,8 @@ const messages = {
   failed: "Isolated RPC handler failed",
   initialization_failed: "Isolated extension initialization failed",
   setup_failed: "Isolated extension setup failed",
+  // Reported by the child (only diagnostic: the extension could pick it for any setup failure;
+  // it carries no child string and grants nothing)
   contract_refused:
     "Isolated extension setup refused a provider method its extension point does not define",
 } as const;

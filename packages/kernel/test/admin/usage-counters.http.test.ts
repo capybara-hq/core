@@ -249,6 +249,8 @@ it("drops only the failing source and logs it: the report and the other sources 
           expect.stringMatching(/^usage counter source (failed|returned invalid observations)/),
           expect.objectContaining({ orgId, extension: legacy }),
         );
+        // never the provider's own message (it may carry what the provider read)
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("provider down");
       } finally {
         list.mockRestore();
       }

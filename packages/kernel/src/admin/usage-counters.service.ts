@@ -173,11 +173,13 @@ export class UsageCountersService {
         : err instanceof IsolatedRpcError && err.code === "invalid"
           ? "invalid"
           : "unavailable";
+      // the class and closed code only: an in-process provider's message may carry what it read
       this.log.warn("usage counter source failed; it is left out", {
         orgId,
         extension,
         status,
-        err,
+        error: err instanceof Error ? err.name : typeof err,
+        ...(err instanceof IsolatedRpcError && { code: err.code }),
       });
       return absent(status);
     }

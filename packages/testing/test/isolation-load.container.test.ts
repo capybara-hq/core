@@ -512,7 +512,6 @@ describe.skipIf(isolationSkip !== null)(
           const admin = await login({ http: kernelAppHttp(app) }, "counter-admin");
           const a = await createOrg(admin, "Usage A");
           const b = await createOrg(admin, "Usage B");
-          await enableOrgExtension(admin, a, legacy);
           for (const [orgId, count] of [
             [a, 8],
             [b, 54],
