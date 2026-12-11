@@ -24,6 +24,18 @@ export function laneSlots(limits: IsolatedCapacity, laneClass: ServingLaneClass)
     : { unary: limits.streamCallsPerLane, stream: limits.streamStreamsPerLane };
 }
 
+/**
+ * A slot's capacity for `work`: the configured one, never above what its RPC peer was built for
+ * when the lane was created (`LaneReservationState.slots`).
+ */
+export function capOf(
+  slot: { slots?: Record<WorkKind, number> },
+  capacity: Record<WorkKind, number>,
+  work: WorkKind,
+): number {
+  return Math.min(capacity[work], slot.slots?.[work] ?? Infinity);
+}
+
 export const SCALE_DOWN_MS = 60_000;
 const SCALE_UP_UTILIZATION = 0.7;
 const SCALE_DOWN_UTILIZATION = 0.3;
@@ -46,6 +58,12 @@ function changeCount(counts: Map<string, number>, principal: string, delta: 1 | 
 
 export type LaneReservationState = {
   calls: Record<WorkKind, number>;
+  /**
+   * The slots the lane's RPC peer was built for (its `inFlight` and `waits` limits), fixed when the
+   * lane was created: admission never reserves past them, so raising the hot capacity takes effect
+   * on new lanes and never overloads an existing one (#1859 follow-up L1). Absent: no own cap.
+   */
+  slots?: Record<WorkKind, number>;
   ready: boolean;
   closing: boolean;
   idleSince: number;
@@ -135,7 +153,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     const eligible = (slot: Slot): boolean =>
       slot.ready === ready &&
       !slot.closing &&
-      slot.calls[work] < capacity[work] &&
+      slot.calls[work] < capOf(slot, capacity, work) &&
       !(contested && (slot.unaryByPrincipal.get(principal) ?? 0) >= cap);
     let home = dominant ? this.homes.get(principal) : undefined;
     if (home && (!this.slots.has(home) || home.closing)) {
@@ -154,8 +172,8 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
       const matching = dominant && !home && own > slot.calls.unary - own ? own : 0;
       const pressure = slot.pressure?.(now);
       const score =
-        slot.calls.unary / capacity.unary +
-        slot.calls.stream / capacity.stream +
+        slot.calls.unary / capOf(slot, capacity, "unary") +
+        slot.calls.stream / capOf(slot, capacity, "stream") +
         (pressure?.cpu ?? 0) +
         2 * (pressure?.throttled ?? 0) +
         (homes.has(slot) && slot !== home ? HOME_LANE_PENALTY : 0);
@@ -187,24 +205,31 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
       const hot =
         pressure !== undefined &&
         (pressure.cpu >= CPU_SCALE_UP || pressure.throttled >= THROTTLED_SCALE_UP);
-      if (!hot && slot.calls.unary < limit.unary && slot.calls.stream < limit.stream) return false;
+      if (
+        !hot &&
+        slot.calls.unary < capOf(slot, limit, "unary") &&
+        slot.calls.stream < capOf(slot, limit, "stream")
+      )
+        return false;
       if (hot && slot.calls.unary + slot.calls.stream > 0) busyPressure = true;
     }
     return busyPressure;
   }
 
+  /** The share of the slots' capacity in use, each slot counted at its own cap ({@link capOf}). */
   private utilization(slots: readonly Slot[], capacity: Record<WorkKind, number>): number {
     if (slots.length === 0) return 0;
     let unary = 0;
     let streams = 0;
+    let unaryCap = 0;
+    let streamCap = 0;
     for (const slot of slots) {
       unary += slot.calls.unary;
       streams += slot.calls.stream;
+      unaryCap += capOf(slot, capacity, "unary");
+      streamCap += capOf(slot, capacity, "stream");
     }
-    return Math.max(
-      unary / (slots.length * capacity.unary),
-      streams / (slots.length * capacity.stream),
-    );
+    return Math.max(unary / unaryCap, streams / streamCap);
   }
 
   shouldGrow(limits: IsolatedCapacity, laneClass: ServingLaneClass, now: number): boolean {
