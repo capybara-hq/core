@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -74,6 +73,8 @@ type Scope = {
     | { kind: "device" }
     | { kind: "scoped"; projectRoot: string | null; writeRoots: string[] };
   network: { kind: string; hosts?: string[] };
+  /** A device with an owner (a dial-in device): its operation rules instead of the pair above. */
+  rules?: { writeRoots: string[]; privateHosts: string[]; outsideSandbox?: true };
 };
 
 const HOME = "/home/me";
@@ -495,7 +496,12 @@ const CROSSINGS = (tag: string) =>
     },
   }) as const;
 type Crossing = keyof ReturnType<typeof CROSSINGS>;
-const KINDS: Crossing[] = ["directory", "host", "outside-sandbox", "sensitive"];
+/**
+ * The crossings of a device with an owner (device model simplification design, §5.2): its
+ * internet is open, so a public host is no crossing there (a private address is an ask of its
+ * own).
+ */
+const KINDS: Crossing[] = ["directory", "outside-sandbox", "sensitive"];
 
 /** Checks what the device ran for `crossing`: once, with the sandbox (or outside it, escalated). */
 function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
@@ -505,9 +511,8 @@ function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
       .reqs("writeFile")
       .filter((r) => (r.args as { path?: string }).path === `/srv/cap-${tag}/note.txt`);
     expect(writes).toHaveLength(1);
-    const fs = scopeOf(writes[0] as KernelReq).filesystem;
-    expect(fs).toMatchObject({
-      kind: "scoped",
+    // a device with an owner: its rules carry the granted directory
+    expect(scopeOf(writes[0] as KernelReq).rules).toMatchObject({
       writeRoots: expect.arrayContaining([`/srv/cap-${tag}`]),
     });
     return;
@@ -516,21 +521,11 @@ function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
   expect(execs).toHaveLength(1);
   const exec = execs[0] as KernelReq;
   const scope = scopeOf(exec);
-  if (crossing === "outside-sandbox") {
-    // only an escalated call runs outside the sandbox: the device filesystem and environment
-    expect(scope.filesystem).toEqual({ kind: "device" });
-    expect(scope.network.kind).toBe("environment");
-    return;
-  }
-  // every other call keeps the sandbox, Full access included
-  expect(scope.filesystem.kind).toBe("scoped");
-  expect(scope.network.kind).not.toBe("environment");
-  // the granted host reaches the device in the operation's sandbox allowlist
-  if (crossing === "host")
-    expect(scope.network).toMatchObject({
-      kind: "allowlist",
-      hosts: expect.arrayContaining([HOST]),
-    });
+  // only an escalated call runs outside the sandbox (its rules say so for this call); every
+  // other call keeps the sandbox, Full access included
+  if (crossing === "outside-sandbox") expect(scope.rules?.outsideSandbox).toBe(true);
+  else expect(scope.rules).not.toHaveProperty("outsideSandbox");
+  expect(scope).not.toHaveProperty("filesystem");
 }
 
 describe("profile × crossing on a dial-in device: approvals through replica B, runs on replica A", () => {
@@ -565,8 +560,6 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
         expect(effects()).toBe(before);
         if (kind === "outside-sandbox")
           expect(ask.detail).toMatchObject({ escalation: { justification: JUSTIFICATION } });
-        if (kind === "host")
-          expect(ask.detail).toMatchObject({ permissionScope: { hosts: [HOST] } });
         if (kind === "directory")
           expect(ask.detail).toMatchObject({
             permissionScope: { writeDirectories: [`/srv/cap-${profile}`] },
@@ -589,7 +582,6 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     // a grant per crossing; the sensitive command has no reach to grant
     expect(grants.map((g) => g.scope_kind)).toEqual([
       "directories-and-hosts",
-      "directories-and-hosts",
       "sandbox-escalation",
     ]);
     const source =
@@ -598,7 +590,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
         : profile === "approve-for-me"
           ? "review-model"
           : "full-access";
-    expect(grants.map((g) => g.source)).toEqual([source, source, source]);
+    expect(grants.map((g) => g.source)).toEqual([source, source]);
     const audits = await autoGrantAudits(d.deviceId);
     const approvals = await db
       .selectFrom("approvals")
@@ -609,14 +601,12 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
       // recorded exactly once each: the grant, its permission_reviewed event and the audit row
       expect(audits.map((a) => (a.detail as { kind: string }).kind)).toEqual([
         "directory",
-        "host",
         "outside-sandbox",
       ]);
       expect(audits.every((a) => a.actor_account_id === ownerId)).toBe(true);
       const reviewed = await reviewedEvents(conv);
       expect(reviewed.map((e) => [e.decisionSource, e.crossing])).toEqual([
         ["full-access", "directory"],
-        ["full-access", "host"],
         ["full-access", "outside-sandbox"],
       ]);
       expect(grants.map((g) => g.review_event_seq)).toEqual(
@@ -628,9 +618,9 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     } else {
       expect(audits).toEqual([]);
       expect(approvals.map((a) => a.status)).toEqual(
-        profile === "request-approval" ? ["approved", "approved", "approved", "approved"] : [],
+        profile === "request-approval" ? ["approved", "approved", "approved"] : [],
       );
-      if (profile === "approve-for-me") expect(await reviewModelCalls(conv)).toBe(4);
+      if (profile === "approve-for-me") expect(await reviewModelCalls(conv)).toBe(3);
     }
   }
 
@@ -670,7 +660,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     expect((await grantsOf(conv)).map((g) => g.source)).toEqual(["review-model"]);
     expect(await autoGrantAudits(d.deviceId)).toEqual([]);
     const exec = d.reqs("exec").find((x) => commandOf(x) === "gh auth token");
-    expect(exec && scopeOf(exec).filesystem).toEqual({ kind: "device" });
+    expect(exec && scopeOf(exec).rules?.outsideSandbox).toBe(true);
   });
 });
 
@@ -723,85 +713,6 @@ describe("a profile change while a card waits", () => {
   });
 });
 
-/** Waits until a session of the database is blocked on a lock (advisory or row). */
-const lockWaiter = () =>
-  waitFor(
-    async () =>
-      Number(
-        (
-          await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
-            WHERE wait_event_type = 'Lock'`.execute(raw)
-        ).rows[0]?.n ?? 0,
-      ) > 0,
-    30_000,
-    "a writer blocked on the authority lock",
-  );
-
-describe("a ceiling narrowing racing a Full access auto-grant", () => {
-  it("outside-sandbox off while the auto-grant is being written: the escalation never runs after it", async () => {
-    const s = await scene();
-    const d = await localDevice(s, { network: "open" });
-    const conv = await conversation(s, d.deviceId);
-    // bind the device first so the race is only the grant and the narrowing
-    const bound = await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
-    expect(bound.payload.isError, bound.payload.content).toBe(false);
-    await setProfile(s, conv, "full-access");
-    let arrive!: () => void;
-    const arrived = new Promise<void>((r) => {
-      arrive = r;
-    });
-    let release!: () => void;
-    const released = new Promise<void>((r) => {
-      release = r;
-    });
-    autoGrantBarrier = async () => {
-      arrive();
-      await released;
-    };
-    await postMessage(
-      ownerA,
-      s.orgId,
-      conv,
-      `tool:Bash:${JSON.stringify({
-        command: "echo raced",
-        description: "Escalate",
-        sandbox: "escalated",
-        justification: JUSTIFICATION,
-      })}`,
-    );
-    // replica A holds the authority lock inside the auto-grant's transaction
-    await arrived;
-    const narrowing = orgSettings(s, { outsideSandbox: "off" });
-    // replica B's ceiling writer waits on that lock
-    await lockWaiter();
-    release();
-    await narrowing;
-    const narrowedAt = new Date();
-    await waitForTerminal(db, conv, 2, 60_000);
-    const r = (await results(conv)).at(-1) as ToolResult;
-    // either the auto-grant won (and its admission is refused or revoked) or it was refused: the
-    // escalated command never runs once the narrowing committed
-    expect(r.payload.isError).toBe(true);
-    expect(d.reqs("exec").filter((x) => commandOf(x) === "echo raced")).toEqual([]);
-    const escalated = await db
-      .selectFrom("sandbox_operation_intents")
-      .select(["state", "scope", "created_at"])
-      .where("conversation_id", "=", conv)
-      .execute();
-    for (const i of escalated) {
-      const scope = i.scope as unknown as Scope;
-      if (scope.filesystem.kind !== "device") continue;
-      // admitted before the narrowing at most, and then revoked
-      expect(new Date(i.created_at as unknown as string) <= narrowedAt).toBe(true);
-      expect(i.state).toBe("revoked");
-    }
-    // an auto-grant that won is recorded exactly once
-    const audits = await autoGrantAudits(d.deviceId);
-    expect(audits.length).toBeLessThanOrEqual(1);
-    expect((await grantsOf(conv)).length).toBe(audits.length);
-  });
-});
-
 /** The background task of `conv` whose command is `command`, once it runs. */
 const runningTask = (conv: string, command: string) =>
   waitFor(
@@ -823,57 +734,6 @@ const stopsOf = (d: LocalDevice) =>
     (r) => (r.args as { ref: { operationId: string } }).ref.operationId,
   );
 
-const taskStatus = async (id: string) =>
-  (
-    await db
-      .selectFrom("background_tasks")
-      .select("status")
-      .where("id", "=", id)
-      .executeTakeFirstOrThrow()
-  ).status;
-
-/** Waits until the device stopped `task` by its exact reference and the task is stopped. */
-async function stoppedOnDevice(
-  d: LocalDevice,
-  _conv: string,
-  task: { id: string; operation_id: string | null },
-): Promise<void> {
-  await waitFor(
-    async () =>
-      stopsOf(d).includes(task.operation_id as string) && (await taskStatus(task.id)) === "stopped",
-    30_000,
-    `the task ${task.id} stopped on the device`,
-  );
-}
-
-/**
- * Waits until the run woken by `task`'s finish (a revocation's stop has no `stoppedBy`, so it
- * wakes the conversation) has ended and the conversation is idle; returns its terminal count. The
- * wake run and a message posted meanwhile may or may not share a run, so a following {@link call}
- * counts its terminal from here.
- */
-async function wakeSettled(conv: string, task: { id: string }): Promise<number> {
-  return waitFor(
-    async () => {
-      const events = await eventsOf(db, conv);
-      const finished = events.find(
-        (e) =>
-          e.type === "background_task_finished" &&
-          (e.payload as { taskId?: string }).taskId === task.id,
-      );
-      if (!finished) return null;
-      const started = events.filter((e) => e.type === "run_started");
-      const ended = events.filter((e) =>
-        ["run_finished", "run_failed", "run_aborted"].includes(e.type),
-      );
-      const woken = started.some((e) => e.seq > finished.seq);
-      return woken && started.length === ended.length ? ended.length : null;
-    },
-    30_000,
-    `the wake run of the task ${task.id} ended`,
-  );
-}
-
 const intentState = async (operationId: string | null) =>
   (
     await db
@@ -883,8 +743,10 @@ const intentState = async (operationId: string | null) =>
       .executeTakeFirstOrThrow()
   ).state;
 
-describe("ceiling narrowings revoke exactly the work they take", () => {
-  it("outside-sandbox off revokes an escalated background task and keeps its sandboxed sibling", async () => {
+describe("org ceilings leave a device with an owner alone", () => {
+  // device model simplification design, §5.2: the owner consents to the rules on the machine; no
+  // org or platform setting narrows them, so none revokes the owner's running work
+  it("org outsideSandbox off and an allowlist ceiling keep an owner device's running work and rules", async () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
@@ -914,89 +776,21 @@ describe("ceiling narrowings revoke exactly the work they take", () => {
     expect(sibling.payload.isError, sibling.payload.content).toBe(false);
     const outside = await runningTask(conv, "sleep 301");
     const inside = await runningTask(conv, "sleep 302");
-    expect(await autoGrantAudits(d.deviceId)).toHaveLength(1);
 
-    await orgSettings(s, { outsideSandbox: "off" });
-    expect(await intentState(outside.operation_id)).toBe("revoked");
+    await orgSettings(s, { outsideSandbox: "off", deviceNetwork: { ceiling: "allowlist" } });
+    expect(await intentState(outside.operation_id)).toBe("background-running");
     expect(await intentState(inside.operation_id)).toBe("background-running");
-    // the device stops exactly the escalated task by its reference; the sibling keeps running
-    await stoppedOnDevice(d, conv, outside);
-    expect(stopsOf(d)).not.toContain(inside.operation_id);
-    expect(await taskStatus(inside.id)).toBe("running");
-    // a narrowing keeps Full consent
+    expect(stopsOf(d)).toEqual([]);
     expect((await permissions(s, conv)).profile).toBe("full-access");
-  });
-
-  it("open → allowlist revokes running open-network work while an allowlist sibling survives; consent survives the narrowing and resets on the widening", async () => {
-    const s = await scene();
-    const open = await localDevice(s, { network: "open" });
-    // the owner's allowlist names a host of the platform's default list
-    const listed = await localDevice(s, {
-      network: "allowlist",
-      allowedDomains: ["registry.npmjs.org"],
-    });
-    const convOpen = await conversation(s, open.deviceId);
-    const convListed = await conversation(s, listed.deviceId);
-    await call(s, convOpen, "Bash", { command: "echo bound", description: "Bind" }, 1);
-    await setProfile(s, convOpen, "full-access");
-    const a = await call(
-      s,
-      convOpen,
-      "Bash",
-      { command: "sleep 303", description: "Install", run_in_background: true },
-      2,
-    );
-    expect(a.payload.isError, a.payload.content).toBe(false);
-    const b = await call(
-      s,
-      convListed,
-      "Bash",
-      { command: "sleep 304", description: "Watch", run_in_background: true },
-      1,
-    );
-    expect(b.payload.isError, b.payload.content).toBe(false);
-    const onOpen = await runningTask(convOpen, "sleep 303");
-    const onList = await runningTask(convListed, "sleep 304");
-    const openStart = open.reqs("backgroundStart").at(-1) as KernelReq;
-    expect(scopeOf(openStart).network.kind).toBe("open-public");
-    expect(scopeOf(listed.reqs("backgroundStart").at(-1) as KernelReq).network.kind).toBe(
-      "allowlist",
-    );
-
-    // the org's ceiling narrows to the allowlist (through replica B)
-    await orgSettings(s, { deviceNetwork: { ceiling: "allowlist" } });
-    expect(await intentState(onOpen.operation_id)).toBe("revoked");
-    expect(await intentState(onList.operation_id)).toBe("background-running");
-    await stoppedOnDevice(open, convOpen, onOpen);
-    expect(stopsOf(listed)).toEqual([]);
-    expect(await taskStatus(onList.id)).toBe("running");
-    // the narrowing keeps Full consent: Full access would now approve less
-    expect((await permissions(s, convOpen)).profile).toBe("full-access");
-    // the next call runs on the allowlist (after the wake run the stop's finish started)
-    const ended = await wakeSettled(convOpen, onOpen);
-    const next = await call(
-      s,
-      convOpen,
-      "Bash",
-      { command: "echo after", description: "Run" },
-      ended + 1,
-    );
+    // the next call carries the same rules: the internet open, no ceiling
+    const next = await call(s, conv, "Bash", { command: "echo after", description: "Run" }, 4);
     expect(next.payload.isError, next.payload.content).toBe(false);
+    const exec = d.reqs("exec").find((x) => commandOf(x) === "echo after") as KernelReq;
+    expect(scopeOf(exec)).not.toHaveProperty("network");
+    expect(scopeOf(exec).rules).toMatchObject({ privateHosts: [] });
     expect(
-      scopeOf(open.reqs("exec").find((x) => commandOf(x) === "echo after") as KernelReq).network
-        .kind,
-    ).toBe("allowlist");
-
-    // widening the ceiling again resets Full consent with a recorded profile change
-    await orgSettings(s, { deviceNetwork: { ceiling: "open" } });
-    expect((await permissions(s, convOpen)).profile).toBe("approve-for-me");
-    const changed = (await eventsOf(db, convOpen)).filter(
-      (e) => e.type === "permission_profile_changed",
-    );
-    expect(changed.at(-1)?.payload).toMatchObject({
-      oldProfile: "full-access",
-      newProfile: "approve-for-me",
-    });
+      (exec.args as { scope: { rules: { publicNetwork: unknown } } }).scope.rules,
+    ).toMatchObject({ publicNetwork: "open" });
   });
 });
 

@@ -4,7 +4,6 @@ import {
   DeviceAccessError,
   type DeviceAccessScope,
   type DevicePersonScope,
-  type DeviceProjectReach,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
   type DeviceToolScope,
@@ -14,7 +13,6 @@ import {
   type Logger,
   type LoopbackGrantView,
   type NetworkBlockLayer,
-  narrowerProjectReach,
   type PersonalDeviceView,
   parseRollCheck,
   parseToolKey,
@@ -44,6 +42,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
+import { type DeviceProjectReach, narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import { assertServiceSpec, DeviceServices } from "../sandbox/device-services.js";
 import {
   isDatabasePort,

@@ -56,6 +56,7 @@ describe("nested operation boundaries", () => {
 import type { DeviceProvider, SandboxOperationScope } from "@capybara-hq/plugin-sdk";
 import { createHeldOperations, withKernelGeneration } from "../../src/sandbox/held-operations.js";
 import { intersectPermissionScope } from "../../src/sandbox/operation-authority.js";
+import { fileScopeOf } from "../helpers/scopes.js";
 
 describe("the filesystem of an operation scope", () => {
   const facts = {
@@ -77,7 +78,7 @@ describe("the filesystem of an operation scope", () => {
     outsideSandboxCeiling: false,
   };
   it("a scoped operation carries projectRoot and writeRoots and no read roots", () => {
-    const fs = intersectPermissionScope(facts).filesystem;
+    const fs = fileScopeOf(intersectPermissionScope(facts));
     expect(fs).toEqual({
       kind: "scoped",
       projectRoot: "/u/repo",

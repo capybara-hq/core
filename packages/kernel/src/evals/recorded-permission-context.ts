@@ -156,7 +156,7 @@ export interface ReplayTarget {
 /**
  * Recorded original-coordinate diagnostics over every original request of the replayed run (spec
  * "Replay and meaningful drift detection"): the reasons (`permission_profile_changed`,
- * `device_sandbox_changed`) of every request that cannot reproduce its recorded permission
+ * `device_sandbox_changed`, `device_rules_changed`) of every request that cannot reproduce its recorded permission
  * metadata from its own bounded range, deduplicated. Throws `eval.snapshot_invalid` for a recorded
  * event its strict schema rejects. Never compares generated seqs or hashes with the original.
  */

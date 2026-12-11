@@ -1,0 +1,257 @@
+import {
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
+  OPERATION_RULES_MAX_WRITE_ROOTS,
+  type OperationRules,
+  parseOperationRules,
+  validatePrivateHost,
+  validateSandboxPathShape,
+} from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable } from "@nestjs/common";
+import { permissionCodePointCompare } from "../conversations/events.js";
+import {
+  PermissionProfileStore,
+  type PermissionRoot,
+} from "../conversations/permission-profile-store.js";
+import { canonicalRoot, workingRootOf as reviewWorkingRootOf } from "../devices/working-root.js";
+import { ApiError } from "../errors.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { NetworkGrants } from "./network-grants.js";
+import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { PermissionFacts } from "./permission-facts.js";
+
+/**
+ * Where a conversation works on a device (project root spec §4.3): its working root (the bound
+ * project's root when usable, else the workspace), the bound project path when that is the working
+ * root (null: free mode, or a bound project worked around in the workspace), and the workspace and
+ * owner's home it was decided from.
+ */
+export interface WorkingPlace {
+  workingRoot: string;
+  projectRoot: string | null;
+  workspace: string;
+  /** The owner's home: the provider's reported one, else the workspace's home prefix; null: unknown. */
+  home: string | null;
+}
+
+/** The facts the write roots of a device with an owner are built from ({@link ownerWriteRoots}). */
+export interface OwnerWriteFacts {
+  /** The root conversation is bound to a project (`conversations.project_path`). */
+  bound: boolean;
+  place: WorkingPlace;
+  /** The root conversation's approved directories on the device (`conversation_device_directories`). */
+  directories: readonly { path: string; expiresAt: Date }[];
+  now: Date;
+}
+
+/** An absolute, normalized path the rules may carry (`parseOperationRules` refuses the rest). */
+const plainRoot = (path: string): boolean =>
+  validateSandboxPathShape(path).length === 0 &&
+  (path === "/" || !path.endsWith("/")) &&
+  !path.split("/").includes(".");
+
+/**
+ * The directories an operation on a device with an owner may write (device model simplification
+ * design, §5.2), sorted and deduplicated:
+ * - a conversation with a project: its working root (the project directory, or the workspace while
+ *   the project cannot be used) and the workspace;
+ * - a conversation without a project (free mode): the owner's home and the workspace;
+ * - in both, the conversation's approved directories until they expire.
+ *
+ * Temporary files are the machine's own rule. What the machine always refuses (system directories,
+ * secrets, protected paths) it refuses whatever this names. The base roots come first when the
+ * list is capped at {@link OPERATION_RULES_MAX_WRITE_ROOTS}.
+ */
+export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
+  const base =
+    f.bound || f.place.home === null
+      ? [f.place.workingRoot, f.place.workspace]
+      : [f.place.home, f.place.workingRoot, f.place.workspace];
+  const approved = f.directories
+    .filter((d) => d.expiresAt.getTime() > f.now.getTime())
+    .map((d) => d.path)
+    .sort(permissionCodePointCompare);
+  const roots: string[] = [];
+  for (const root of [...base, ...approved]) {
+    if (roots.length >= OPERATION_RULES_MAX_WRITE_ROOTS) break;
+    if (plainRoot(root) && !roots.includes(root)) roots.push(root);
+  }
+  return roots.sort(permissionCodePointCompare);
+}
+
+/**
+ * The private hosts an operation on a device with an owner may reach: the device's remembered
+ * hosts plus the run's grants, lowercased, deduplicated and sorted. A grant that is no single
+ * private host the rules can carry (a wildcard pattern, a metadata address) is left out: public
+ * hosts are open anyway, and metadata never is.
+ */
+export function ownerPrivateHosts(
+  remembered: readonly string[],
+  runGrants: readonly string[],
+): string[] {
+  const hosts = new Set<string>();
+  for (const h of [...remembered, ...runGrants]) {
+    const host = h.toLowerCase();
+    if (validatePrivateHost(host).length === 0) hosts.add(host);
+  }
+  return [...hosts].sort(permissionCodePointCompare).slice(0, OPERATION_RULES_MAX_PRIVATE_HOSTS);
+}
+
+/**
+ * The rules of one operation on a device with an owner ({@link OperationRules}): its write roots
+ * ({@link ownerWriteRoots}), its private hosts ({@link ownerPrivateHosts}) and the open internet.
+ * Running outside the sandbox is added by admission for one approved call only, never here.
+ */
+export function ownerOperationRules(
+  f: OwnerWriteFacts & { remembered: readonly string[]; runGrants: readonly string[] },
+): OperationRules {
+  return parseOperationRules({
+    writeRoots: ownerWriteRoots(f),
+    privateHosts: ownerPrivateHosts(f.remembered, f.runGrants),
+    publicNetwork: "open",
+  });
+}
+
+/**
+ * The one rule function of a device with an owner (device model simplification design, §6.2 "One
+ * rule function"): what every operation on it carries, read from PostgreSQL only, under the
+ * device authority lock, never from a platform, org or device setting. Admission
+ * (`SandboxOperationAuthority`) and the recorded permission context read the same facts here.
+ */
+@Injectable()
+export class OperationRulesService {
+  constructor(
+    @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
+    @Inject(PermissionFacts)
+    private readonly facts: Pick<PermissionFacts, "readWorkingFacts" | "projectMatches">,
+    @Inject(PermissionProfileStore)
+    private readonly profiles: Pick<PermissionProfileStore, "readRoot">,
+    @Inject(NetworkGrants) private readonly grants: Pick<NetworkGrants, "forExec">,
+  ) {}
+
+  /**
+   * The rules of an operation of `runId` (absent: no run, so no run grants) in the conversation
+   * tree rooted at `rootConversationId` on the device with an owner `deviceId`. Takes the
+   * complete authority subject (shared) in this transaction; already held, it is a re-check.
+   */
+  @Transactional()
+  async forOperation(input: {
+    orgId: string;
+    rootConversationId: string;
+    deviceId: string;
+    runId?: string | undefined;
+  }): Promise<OperationRules> {
+    const { orgId, rootConversationId, deviceId } = input;
+    await this.locks.acquire({ orgId, deviceId, rootConversationId }, { kind: "admit" });
+    const root = await this.profiles.readRoot(orgId, rootConversationId);
+    if (root.id !== rootConversationId)
+      throw new ApiError("forbidden", "Operation rules are read for a root conversation");
+    if (root.device_id !== deviceId)
+      throw new ApiError("device.not_found", "The conversation is not bound to this device");
+    const place = await this.workingPlace({
+      orgId,
+      deviceId,
+      root,
+      holderConversationId: rootConversationId,
+    });
+    return this.rulesLocked({ ...input, bound: root.project_path !== null, place });
+  }
+
+  /**
+   * {@link forOperation} once the caller holds the complete authority subject and has decided the
+   * working place ({@link workingPlace}).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async rulesLocked(input: {
+    orgId: string;
+    rootConversationId: string;
+    deviceId: string;
+    runId?: string | undefined;
+    bound: boolean;
+    place: WorkingPlace;
+  }): Promise<OperationRules> {
+    const { orgId, rootConversationId, deviceId } = input;
+    assertAuthorityHeld("device", deviceId);
+    assertAuthorityHeld("root", rootConversationId);
+    const [directories, remembered, grant] = await Promise.all([
+      this.db
+        .selectFrom("conversation_device_directories")
+        .select(["path", "expires_at"])
+        .where("org_id", "=", orgId)
+        .where("root_conversation_id", "=", rootConversationId)
+        .where("device_id", "=", deviceId)
+        .where("revoked_at", "is", null)
+        .where("expires_at", ">", new Date())
+        .execute(),
+      this.db
+        .selectFrom("device_private_hosts")
+        .select("host")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("revoked_at", "is", null)
+        .execute(),
+      input.runId ? this.grants.forExec({ orgId, deviceId, runId: input.runId }) : undefined,
+    ]);
+    return ownerOperationRules({
+      bound: input.bound,
+      place: input.place,
+      directories: directories.map((d) => ({ path: d.path, expiresAt: d.expires_at })),
+      now: new Date(),
+      remembered: remembered.map((r) => r.host),
+      runGrants: grant?.hosts ?? [],
+    });
+  }
+
+  /**
+   * The working place of the conversation tree `root` on `deviceId`, decided exactly as the command
+   * review decides it (`devices/working-root.ts` `workingRootOf`, permission activation L2): the
+   * bound project's root when the root conversation's latest `project_root` snapshot is usable and
+   * names that root, else the recorded or reported workspace. A bound project before its first
+   * snapshot, an unavailable one and one above the owner's home all work in the workspace (where a
+   * project may lie is its provider's rule, checked when it was added), so a call the review judged
+   * against the workspace is not stale at admission. Narrowing only: no root other than the
+   * binding's or the workspace is ever named. `projectUsable` (a kernel read of the bound project)
+   * takes the binding as its snapshot. Admission, the recorded permission context, the managed
+   * device context evidence and the owner rules all resolve it here, so none of them can name a
+   * wider root than admission. Throws `conflict` when the project binding no longer matches.
+   */
+  async workingPlace(input: {
+    orgId: string;
+    deviceId: string;
+    root: PermissionRoot;
+    holderConversationId: string;
+    projectUsable?: true;
+  }): Promise<WorkingPlace> {
+    const { orgId, deviceId, root } = input;
+    const working = await this.facts.readWorkingFacts({
+      orgId,
+      rootConversationId: root.id,
+      holderConversationId: input.holderConversationId,
+      deviceId,
+    });
+    const known = { workspace: working.workspace, home: working.home };
+    if (
+      root.project_name &&
+      root.project_path &&
+      !(await this.facts.projectMatches(deviceId, root.project_name, root.project_path))
+    )
+      throw new ApiError("conflict", "The conversation project binding changed");
+    if (!root.project_path) return { workingRoot: working.workspace, projectRoot: null, ...known };
+    const bound = root.project_path;
+    const snapshot = input.projectUsable ? { root: bound, unavailable: false } : working.project;
+    // a snapshot of another root than the binding (an older binding's) never names the root
+    const usable =
+      snapshot != null &&
+      !snapshot.unavailable &&
+      canonicalRoot(snapshot.root) === canonicalRoot(bound)
+        ? { root: bound, unavailable: false }
+        : null;
+    const workingRoot = reviewWorkingRootOf(usable, known);
+    const projectRoot =
+      usable !== null && canonicalRoot(workingRoot) === canonicalRoot(bound) ? bound : null;
+    return { workingRoot, projectRoot, ...known };
+  }
+}

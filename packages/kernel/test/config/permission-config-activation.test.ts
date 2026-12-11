@@ -17,6 +17,7 @@ import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { NetworkGrants } from "../../src/sandbox/network-grants.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
+import { OperationRulesService } from "../../src/sandbox/operation-rules.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
@@ -156,6 +157,14 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
     k.app.get(NetworkGrants),
     k.app.get(PermissionAuthorityLock),
     k.app.get(PermissionAuthorityEpochStore),
+    new OperationRulesService(
+      db,
+      k.app.get(TransactionHost),
+      k.app.get(PermissionAuthorityLock),
+      facts,
+      k.app.get(PermissionProfileStore),
+      k.app.get(NetworkGrants),
+    ),
   );
   return { service, facts, publication, authority };
 }

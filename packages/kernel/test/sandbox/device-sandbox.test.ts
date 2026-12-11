@@ -1,11 +1,8 @@
-import type {
-  DeviceProjectReach,
-  PermissionProfile,
-  SandboxPermissionSupport,
-} from "@capybara-hq/plugin-sdk";
+import type { PermissionProfile, SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   type ConsentReach,
+  type DeviceProjectReach,
   type DeviceSandboxDeviceLayer,
   type DeviceSandboxOrgLayer,
   type DeviceSandboxPlatformLayer,
@@ -26,6 +23,7 @@ import {
   sandboxNetworkOf,
 } from "../../src/sandbox/operation-authority.js";
 import { ownNetwork } from "../../src/sandbox/permission-facts.js";
+import { fileScopeOf, networkScopeOf } from "../helpers/scopes.js";
 
 const HOSTS = ["example.com", "registry.npmjs.org"];
 
@@ -217,39 +215,6 @@ describe("effectiveDeviceSandbox", () => {
     expect([box.networkMode, box.layer.network]).toEqual(["allowlist", "provider"]);
   });
 
-  it("a crossing the machine's owner keeps closed names the owner layer, generically", () => {
-    const owned: DeviceSandboxProviderLayer = {
-      ...operation,
-      network: { openPublic: false, allowlist: true, perOperationHosts: true },
-      outsideSandbox: false,
-      limitedBy: { outsideSandbox: "owner", openPublic: "owner" },
-    };
-    const box = effectiveDeviceSandbox(platform(), NO_ORG, device(), owned);
-    expect(box.layer).toEqual({ network: "owner", outsideSandbox: "owner" });
-    expect([box.outsideSandbox, box.networkCeiling]).toEqual([false, "allowlist"]);
-    // the owner's clamp, like the provider's, is not a hard per-call host ceiling
-    expect(hostGrantCeiling(box, platform(), NO_ORG).kind).toBe("any");
-    // a narrower platform or org still names itself first
-    expect(
-      effectiveDeviceSandbox(platform({ outsideSandbox: "off" }), NO_ORG, device(), owned).layer,
-    ).toEqual({ network: "owner", outsideSandbox: "platform" });
-    // without limitedBy a closed crossing stays the provider's
-    const { limitedBy: _owner, ...unnamed } = owned;
-    const plain = effectiveDeviceSandbox(platform(), NO_ORG, device(), unnamed);
-    expect(plain.layer).toEqual({ network: "provider", outsideSandbox: "provider" });
-    expect(
-      providerLayerOf({
-        version: 2,
-        boundary: "operation",
-        restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-        network: { openPublic: true, allowlist: true, perOperationHosts: true },
-        outsideSandbox: false,
-        background: true,
-        limitedBy: { outsideSandbox: "owner" },
-      }).limitedBy,
-    ).toEqual({ outsideSandbox: "owner" });
-  });
-
   it("the provider layer is its support; with none known, the same layer for every provider", () => {
     // no crossing: the networks open to the device's choice, no per-call host, nothing outside
     expect(providerLayerOf(null)).toEqual({
@@ -328,8 +293,8 @@ describe("admission: the sandbox is the same under every profile", () => {
           outsideSandboxCeiling: box.outsideSandbox,
         }),
       );
-      expect(scope.filesystem.kind).toBe("scoped");
-      expect(scope.network.kind).toBe(
+      expect(fileScopeOf(scope).kind).toBe("scoped");
+      expect(networkScopeOf(scope).kind).toBe(
         mode === "open" ? "open-public" : mode === "allowlist" ? "allowlist" : "none",
       );
       if (boundary === "instance") {
@@ -352,7 +317,10 @@ describe("admission: the sandbox is the same under every profile", () => {
   it("only an escalated call within the outside-sandbox ceiling gets the device pair", () => {
     for (const profile of PROFILES) {
       const scope = intersectPermissionScope(facts({ profile, escalated: true }));
-      expect([scope.filesystem.kind, scope.network.kind]).toEqual(["device", "environment"]);
+      expect([fileScopeOf(scope).kind, networkScopeOf(scope).kind]).toEqual([
+        "device",
+        "environment",
+      ]);
       expect(() =>
         intersectPermissionScope(facts({ profile, escalated: true, outsideSandboxCeiling: false })),
       ).toThrow(/outside the sandbox/);
@@ -693,9 +661,7 @@ describe("loopback port grants", () => {
     ...operation,
     network: { ...operation.network, loopbackPorts: true },
   };
-  const support = (
-    over: { loopbackPorts?: boolean; limitedBy?: "device-update" } = {},
-  ): SandboxPermissionSupport =>
+  const support = (over: { loopbackPorts?: boolean } = {}): SandboxPermissionSupport =>
     ({
       version: 2,
       boundary: "operation",
@@ -708,7 +674,6 @@ describe("loopback port grants", () => {
       },
       outsideSandbox: true,
       background: true,
-      ...(over.limitedBy !== undefined && { limitedBy: { loopbackPorts: over.limitedBy } }),
     }) as SandboxPermissionSupport;
 
   it("opens loopback ports only with outside-sandbox and provider support", () => {
@@ -734,9 +699,6 @@ describe("loopback port grants", () => {
     const open = effectiveDeviceSandbox(platform(), NO_ORG, device(), supporting);
     expect(loopbackRefusal(open, support({ loopbackPorts: true }), "the org keeps it off")).toBe(
       "running outside the sandbox is not possible here (the org keeps it off)",
-    );
-    expect(loopbackRefusal(open, support({ limitedBy: "device-update" }), null)).toBe(
-      "capybara-device on this device is too old; update capybara-device to let the browser reach local ports",
     );
     expect(loopbackRefusal(open, support(), null)).toBe(
       "this device's provider cannot open a local port to a device service",

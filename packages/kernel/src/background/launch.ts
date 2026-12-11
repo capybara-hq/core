@@ -76,7 +76,7 @@ const within = (path: string, root: string): boolean =>
  * no fallback location, no added root or grant.
  */
 export function assertManagedArtifactAdmitted(
-  scope: Pick<SandboxOperationScope, "filesystem">,
+  scope: Pick<SandboxOperationScope, "filesystem" | "rules">,
   args: { cwd: string; taskId: string; outputPath: string; retainUntilMs: number },
 ): void {
   const deny = (why: string): never => {
@@ -93,8 +93,18 @@ export function assertManagedArtifactAdmitted(
   // case-insensitive: a case-insensitive file system resolves `.GIT` to `.git`
   if (args.outputPath.split("/").some((c) => c.toLowerCase() === ".git"))
     deny("the working root is inside protected Git metadata");
+  // the admitted write roots: a device with an owner's rules (all of them while it runs outside
+  // the sandbox, or `instance`), else its scoped filesystem (a device filesystem has no limit)
   const fs = scope.filesystem;
-  if (fs.kind === "scoped" && !fs.writeRoots.some((root) => within(args.outputPath, root)))
+  const roots: readonly string[] | null =
+    scope.rules !== undefined
+      ? scope.rules.outsideSandbox === true || scope.rules.writeRoots === "instance"
+        ? null
+        : scope.rules.writeRoots
+      : fs?.kind === "scoped"
+        ? fs.writeRoots
+        : null;
+  if (roots !== null && !roots.some((root) => within(args.outputPath, root)))
     deny(`${args.outputPath} is outside the admitted write roots`);
 }
 

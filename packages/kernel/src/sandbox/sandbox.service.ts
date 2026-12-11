@@ -1407,7 +1407,6 @@ export class SandboxService {
           operationId,
           deviceId: ctx.deviceId,
           purpose,
-          ...(authority.projectReach !== undefined && { projectReach: authority.projectReach }),
           writeRoots: [...roots],
           tag: operationId,
         }),
@@ -1432,8 +1431,8 @@ export class SandboxService {
   }
   /**
    * Owner browse scopes never manufacture a conversation or Full consent. `narrow.readRoots`
-   * roots every call's scope at those paths (a project's files: its root), each inside the owner's
-   * ceiling and never wider; none inside it is `device.project_outside_mode`.
+   * roots every call's scope at those paths (a project's files: its root); what the device answers
+   * there is its own rule.
    */
   async withBrowse<T>(
     ctx: { orgId: string; deviceId: string; accountId: string },
@@ -1441,7 +1440,7 @@ export class SandboxService {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<T> {
-    await this.authority.resolveBrowse(ctx, signal, narrow, true);
+    await this.authority.resolveBrowse(ctx, signal, narrow);
     const row = await this.readRow(ctx);
     if (!row) throw deviceNotRunning();
     const entry = await this.require(ctx.deviceId, ctx.orgId);
@@ -1517,15 +1516,15 @@ export class SandboxService {
    * fencing), and the lease
    * is left at once. No conversation holds it and nothing runs in it; what the start caused is
    * not marked seen, so each conversation's next use still learns of it. `narrow` is the browse's
-   * own (see {@link withBrowse}), checked before the start, so a browse the narrowed scope refuses
-   * (`device.project_outside_mode`) never starts the device.
+   * own (see {@link withBrowse}), checked before the start, so a browse admission refuses never
+   * starts the device.
    */
   async ensureRunningForOwner(
     ctx: { orgId: string; deviceId: string; accountId: string },
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<void> {
-    await this.authority.resolveBrowse(ctx, signal, narrow, true);
+    await this.authority.resolveBrowse(ctx, signal, narrow);
     const p = await this.require(ctx.deviceId, ctx.orgId);
     const use: SandboxUseContext = {
       orgId: ctx.orgId,

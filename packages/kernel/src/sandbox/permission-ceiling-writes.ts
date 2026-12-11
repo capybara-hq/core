@@ -1,9 +1,7 @@
-import {
-  type DeviceProjectReach,
-  narrowerProjectReach,
-  type PermissionProfile,
-  type SandboxBrowseScope,
-  type SandboxOperationScope,
+import type {
+  PermissionProfile,
+  SandboxBrowseScope,
+  SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
@@ -15,6 +13,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type DeviceProjectReach, narrowerProjectReach } from "./device-sandbox.js";
 import {
   effectiveAllowedProfiles,
   effectiveProjectReach,
@@ -443,11 +442,16 @@ export function hostsNarrowed(
   );
 }
 
-/** A scope admitted under a wider reach must drain before narrower work is dispatched. */
+/**
+ * Whether a project reach setting narrowed to `next` takes this admitted work: every scope of a
+ * device without an owner (no scope records the reach it ran under, so each one counts as admitted
+ * at `machine`), never one of a device with an owner (its operation `rules`), which no platform or
+ * org setting reaches (device model simplification design, §5.2).
+ */
 export function reachNarrowed(
   scope: SandboxOperationScope | SandboxBrowseScope,
   next: DeviceProjectReach,
 ): boolean {
-  const previous = scope.projectReach?.ceiling ?? "machine";
-  return previous !== next && narrowerProjectReach(previous, next) === next;
+  if ("rules" in scope && scope.rules !== undefined) return false;
+  return next !== "machine";
 }

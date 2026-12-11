@@ -1,11 +1,11 @@
 import { type SandboxLimits, validateAllowHost } from "@capybara-hq/plugin-sdk";
-import type { DeviceExecGrants } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { taskGrantsRunOf } from "../automations/unattended.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { budgetRunOf } from "../runtime/subagents/limits.js";
 import { coversHost } from "./modes.js";
+import type { ExecutionGrants } from "./operation-authority-types.js";
 
 /** The most hosts one exec's grants carry (the device protocol's limit). */
 export const MAX_GRANT_HOSTS = 100;
@@ -92,7 +92,7 @@ export class NetworkGrants {
     orgId: string;
     runId: string;
     deviceId: string;
-  }): Promise<DeviceExecGrants | undefined> {
+  }): Promise<ExecutionGrants | undefined> {
     const run = await this.runGrants(input);
     const task = await this.taskGrants(input);
     if (task === undefined) return run;
@@ -150,7 +150,7 @@ export class NetworkGrants {
     orgId: string;
     runId: string;
     deviceId: string;
-  }): Promise<DeviceExecGrants | undefined> {
+  }): Promise<ExecutionGrants | undefined> {
     const root = await budgetRunOf(this.db.db, input.runId);
     const live = await this.db
       .selectFrom("runs")
@@ -189,7 +189,7 @@ export class NetworkGrants {
     orgId?: string;
     runId: string;
     deviceId: string;
-  }): Promise<DeviceExecGrants | undefined> {
+  }): Promise<ExecutionGrants | undefined> {
     const task = await taskGrantsRunOf(this.db.db, input.runId);
     if (task === null || (input.orgId !== undefined && task.orgId !== input.orgId)) {
       return undefined;

@@ -1,4 +1,4 @@
-import { EXTENSION_NAME_RE, narrowerProjectReach } from "@capybara-hq/plugin-sdk";
+import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { z } from "zod";
 import {
@@ -47,6 +47,7 @@ import {
   platformRetentionRow,
   StoredPlatformRetentionSchema,
 } from "../retention/policy.js";
+import { narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import {
   type AllowedProfilesView,
   applyDevicesNetworkPatch,

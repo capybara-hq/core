@@ -1,15 +1,14 @@
 import {
   DEVICE_SERVICE_ID_RE,
   DeviceAccessError,
-  type DeviceProjectReach,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
-  type ProjectReachAuthority,
   type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
+import type { DeviceProjectReach } from "./device-sandbox.js";
 import { knownLoopbackRefusal } from "./loopback-grant-records.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
@@ -57,7 +56,7 @@ export class DeviceServices {
     @Inject(LoopbackLivePorts) private readonly loopback: Pick<LoopbackLivePorts, "livePorts">,
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
     @Inject(PermissionFacts)
-    private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts" | "projectReachAuthority">,
+    private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts">,
     @Inject(TransactionHost) private readonly serviceTransactions: Pick<TransactionHost, "run">,
     @Inject(PermissionAuthorityLock)
     private readonly authority: Pick<PermissionAuthorityLock, "acquire">,
@@ -106,12 +105,9 @@ export class DeviceServices {
     orgId: string,
     deviceId: string,
     name: string,
-    handle: SandboxHandle,
+    _handle: SandboxHandle,
     signal: AbortSignal,
-    send: (
-      authority: { loopbackPorts?: number[]; projectReach?: ProjectReachAuthority },
-      signal: AbortSignal,
-    ) => Promise<T>,
+    send: (authority: { loopbackPorts?: number[] }, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     return this.locks.run(
       `loopback-set-${deviceId}-${name}`,
@@ -123,19 +119,8 @@ export class DeviceServices {
           const ports = await this.loopback.livePorts(orgId, deviceId, name);
           const device = await this.facts.deviceSandboxFacts(orgId, deviceId);
           const admitted = ports.length > 0 && knownLoopbackRefusal(device) === null;
-          const ceiling = device.box.projectReach;
-          const projectReach =
-            ceiling === undefined
-              ? undefined
-              : await this.facts.projectReachAuthority(orgId, deviceId, ceiling, handle);
           return this.dispatch(combined, () =>
-            send(
-              {
-                ...(admitted && { loopbackPorts: ports }),
-                ...(projectReach !== undefined && { projectReach }),
-              },
-              combined,
-            ),
+            send({ ...(admitted && { loopbackPorts: ports }) }, combined),
           );
         });
         return pending;

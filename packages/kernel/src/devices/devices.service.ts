@@ -32,6 +32,7 @@ import {
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { OrgRole } from "../orgs/roles.js";
+import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import type {
   DeviceSandbox,
@@ -723,6 +724,9 @@ export class DevicesService {
    * widens. Refuses, without writing: the open network above the ceilings or a host outside the
    * org's list (`device.network_not_allowed`), and with `narrowOnly` a widening of the stored
    * setting or of the effective network (`device.network_not_allowed`). Null when nothing changes.
+   * A device with an owner has no network setting: its internet is open and a private address
+   * is asked for in the conversation (device model simplification design, §5.2), so a change is
+   * refused (`device.network_not_allowed`).
    */
   private async planNetwork(
     orgId: string,
@@ -732,10 +736,15 @@ export class DevicesService {
   ) {
     const row = await this.db
       .selectFrom("devices")
-      .select(["network_mode", "network_hosts"])
+      .select(["network_mode", "network_hosts", "provider"])
       .where("id", "=", id)
       .where("org_id", "=", orgId)
       .executeTakeFirstOrThrow();
+    if (deviceHasOwner(this.providers.forDevice(row.provider)))
+      throw new ApiError(
+        "device.network_not_allowed",
+        "This device has an owner: its internet and localhost are open and it has no network setting; a private address is asked for in the conversation when a command reaches it",
+      );
     const own = ownNetwork(row);
     const from: DeviceNetworkSetting = { mode: own.networkMode, hosts: [...own.networkHosts] };
     const to: DeviceNetworkSetting = {
@@ -1703,8 +1712,6 @@ function networkLayerText(layer: DeviceSandboxLayer | null): string {
       return "the organization (an org admin)";
     case "provider":
       return "its sandbox provider";
-    case "owner":
-      return "the owner of the machine it runs on";
     default:
       return "its owner";
   }

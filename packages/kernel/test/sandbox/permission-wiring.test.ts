@@ -50,6 +50,7 @@ import { testMembers } from "../helpers/members.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { enableModelProviders, startKernel, type TestKernel } from "../helpers/runs.js";
+import { fileScopeOf, networkScopeOf } from "../helpers/scopes.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -1498,7 +1499,7 @@ it("the egress kill switch closes every device's sandbox network and moves Full 
         k.app.get(SandboxOperationAuthority).resolve(f.ctx, "exec", new AbortController().signal),
       );
       expect(scope.profile).toBe("approve-for-me");
-      expect(scope.filesystem.kind).toBe("scoped");
+      expect(fileScopeOf(scope).kind).toBe("scoped");
       expect(scope.network).toEqual({ kind: "none" });
     }
   } finally {
@@ -1930,10 +1931,11 @@ describe("approval-only profiles: the device sandbox in admission and the record
       expect(recorded.effectiveProfile).toBe(profile);
       expect(scope.profile).toBe(profile);
       // the sandbox is the same under every profile: scoped, with the device's network
-      expect(scope.filesystem.kind).toBe("scoped");
+      expect(fileScopeOf(scope).kind).toBe("scoped");
       // the scope names the write roots and the project root; the readable directories stay the
       // recorded context's (what the device reads is its own rule)
-      const fs = scope.filesystem.kind === "scoped" ? scope.filesystem : null;
+      const scoped = fileScopeOf(scope);
+      const fs = scoped.kind === "scoped" ? scoped : null;
       expect(recorded.scope?.filesystem).toMatchObject({
         kind: "scoped",
         writeDirectories: fs?.writeRoots,
@@ -1948,7 +1950,7 @@ describe("approval-only profiles: the device sandbox in admission and the record
       expect(recorded.sandbox).toEqual({
         boundary: "operation",
         workingRoot: recorded.scope?.workingRoot,
-        network: { kind: scope.network.kind, hostsCount: network === "open" ? 0 : 1 },
+        network: { kind: networkScopeOf(scope).kind, hostsCount: network === "open" ? 0 : 1 },
         outsideSandbox: true,
         outerNetwork: { kind: "host-environment" },
         perCallHosts: true,
@@ -2106,7 +2108,7 @@ describe("approval-only profiles: the device sandbox in admission and the record
       );
       expect(scope.profile).toBe(profile);
       expect(scope.filesystem).toMatchObject({ kind: "scoped", writeRoots: ["/", "/work"] });
-      expect(Object.keys(scope.filesystem)).not.toContain("readRoots");
+      expect(Object.keys(fileScopeOf(scope))).not.toContain("readRoots");
       const recorded = await context(f as never);
       expect(recorded.sandbox).toMatchObject({ boundary: "instance", outsideSandbox: false });
       expect(recorded.scope?.network).toEqual(scope.network);

@@ -133,7 +133,7 @@ beforeAll(async () => {
         readFile: async (path, opts) => {
           await reach("readFile");
           const fs = scope.filesystem;
-          if (readsInScope && fs.kind === "scoped") {
+          if (readsInScope && fs?.kind === "scoped") {
             const admitted = [
               ...(fs.projectRoot === null ? [] : [fs.projectRoot]),
               ...fs.writeRoots,

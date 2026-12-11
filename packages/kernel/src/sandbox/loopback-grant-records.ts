@@ -148,11 +148,6 @@ export function loopbackRefusal(
 ): string | null {
   if (escalationRefusal !== null && escalationRefusal !== undefined)
     return `running outside the sandbox is not possible here (${escalationRefusal})`;
-  if (
-    support?.network.loopbackPorts !== true &&
-    support?.limitedBy?.loopbackPorts === "device-update"
-  )
-    return "capybara-device on this device is too old; update capybara-device to let the browser reach local ports";
   if (support?.network.loopbackPorts !== true || !box.loopbackPorts)
     return "this device's provider cannot open a local port to a device service";
   return null;

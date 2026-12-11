@@ -65,6 +65,8 @@ type Scope = {
     | { kind: "device" }
     | { kind: "scoped"; projectRoot: string | null; writeRoots: string[] };
   network: { kind: string };
+  /** A device with an owner (a dial-in device): its operation rules instead of the pair above. */
+  rules?: { writeRoots: string[]; privateHosts: string[]; publicNetwork: unknown };
 };
 
 let pgc: TestContainer;
@@ -269,10 +271,6 @@ async function approveThrough(askId: string): Promise<void> {
   });
   expect(res.statusCode, res.body).toBe(200);
 }
-
-/** A restricted scope whose project is `root` (a native read may get no write roots at all). */
-const readsWithin = (root: string) =>
-  expect.objectContaining({ kind: "scoped", projectRoot: root });
 
 /** The restricted scope the provider gets for a conversation working in `root`. */
 const scopedTo = (root: string) => expect.objectContaining({ kind: "scoped", writeRoots: [root] });
@@ -655,7 +653,10 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     expect(first).toBeDefined();
     const scope = ((first as KernelReq).args as { scope: Scope }).scope;
     expect(scope).toMatchObject({ profile: "request-approval", rootConversationId: conv });
-    expect(scope.filesystem).toEqual(readsWithin(PROJECT));
+    // a device with an owner: its rules, never a filesystem; reads are machine-wide, and the
+    // project is writable (a kernel read of the project writes nothing)
+    expect(scope).not.toHaveProperty("filesystem");
+    expect(scope.rules).toMatchObject({ publicNetwork: "open", privateHosts: [] });
     expect(
       machine.frames.some(
         (f) =>
@@ -674,8 +675,8 @@ describe("a dial-in device's project outside its fixed workspace", () => {
         (f.args as { path?: string }).path === `${PROJECT}/NEW.md`,
     );
     expect(write).toBeDefined();
-    expect(((write as KernelReq).args as { scope: Scope }).scope.filesystem).toEqual(
-      scopedTo(PROJECT),
+    expect(((write as KernelReq).args as { scope: Scope }).scope.rules?.writeRoots).toContain(
+      PROJECT,
     );
   }
 
@@ -765,10 +766,10 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     expect(await approvalsOf(conv)).toEqual([]);
     const readReq = native("readFile", `${NOTES}/todo.txt`).at(-1);
     expect(readReq).toBeDefined();
-    const readScope = ((readReq as KernelReq).args as { scope: Scope }).scope.filesystem;
-    expect(readScope).not.toHaveProperty("readRoots");
-    expect(readScope).toEqual(expect.objectContaining({ kind: "scoped" }));
-    expect(readScope.kind === "scoped" && readScope.writeRoots).not.toContain(NOTES);
+    const readScope = ((readReq as KernelReq).args as { scope: Scope }).scope;
+    expect(readScope).not.toHaveProperty("filesystem");
+    expect(readScope.rules?.writeRoots).toContain(PROJECT);
+    expect(readScope.rules?.writeRoots).not.toContain(NOTES);
     await crossing(
       "Edit",
       { file_path: `${NOTES}/todo.txt`, old_string: "milk", new_string: "tea" },
@@ -778,8 +779,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     await crossing("Write", { file_path: `${NOTES}/new.txt`, content: "x" }, "write");
     expect(files.get(`${NOTES}/new.txt`)).toBe("x");
     const writeReq = native("writeFile", `${NOTES}/new.txt`).at(-1);
-    expect(((writeReq as KernelReq).args as { scope: Scope }).scope.filesystem).toMatchObject({
-      kind: "scoped",
+    expect(((writeReq as KernelReq).args as { scope: Scope }).scope.rules).toMatchObject({
       writeRoots: expect.arrayContaining([NOTES]),
     });
 

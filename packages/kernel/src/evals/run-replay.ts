@@ -93,12 +93,22 @@ export interface RunReplayResult {
    * recorded metadata names; the result reports `device_sandbox_changed`.
    */
   deviceSandboxDrift?: true;
+  /**
+   * Set when an original request of the run rebuilds other owner device rules than its recorded
+   * metadata names; the result reports `device_rules_changed`.
+   */
+  deviceRulesDrift?: true;
 }
 
 /** 原运行（基线）的同形摘要。 */
 export type RunBaseline = Omit<
   RunReplayResult,
-  "conversationId" | "outcome" | "unmatched" | "permissionContextDrift" | "deviceSandboxDrift"
+  | "conversationId"
+  | "outcome"
+  | "unmatched"
+  | "permissionContextDrift"
+  | "deviceSandboxDrift"
+  | "deviceRulesDrift"
 >;
 
 /** 测试钩子。 */
@@ -884,6 +894,9 @@ export async function replayRun(
     }),
     ...(permissionDrift.includes("device_sandbox_changed") && {
       deviceSandboxDrift: true as const,
+    }),
+    ...(permissionDrift.includes("device_rules_changed") && {
+      deviceRulesDrift: true as const,
     }),
   };
 }
