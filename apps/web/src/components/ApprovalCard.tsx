@@ -665,16 +665,16 @@ export function commandAskOf(
   item: Pick<ApprovalItem, "command">,
   view: Approval | null | undefined,
 ): CommandAskBlock | undefined {
-  const detail = view?.kind === "command" ? view.command : null;
-  if (detail) {
-    return {
-      kind: detail.kind,
-      command: detail.command,
-      ...(detail.path !== undefined ? { path: detail.path } : {}),
-      reason: detail.reason,
-    };
-  }
-  return item.command;
+  // the card's own fields only: the conversation grant is the page's call (`directoryScope`
+  // "conversation" from its lead), never the kernel's field passed through
+  const from = view?.kind === "command" ? view.command : item.command;
+  if (!from) return undefined;
+  return {
+    kind: from.kind,
+    command: from.command,
+    ...(from.path !== undefined ? { path: from.path } : {}),
+    reason: from.reason,
+  };
 }
 
 /** The `approval.command.lead.*` key of a command ask, and its values. */
