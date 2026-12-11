@@ -25,8 +25,9 @@ Behaviour changes callers can see:
   502 `extension.bad_response`. The kernel adds `Content-Security-Policy: frame-ancestors 'none'`
   and `X-Frame-Options: DENY` (`frame-ancestors 'self'` under `/ui/`) and
   `X-Content-Type-Options: nosniff`.
-- HTML responses (and responses without a `content-type`) get `sandbox` in the kernel's CSP:
-  `allow-scripts allow-forms` under `/ui/`, `allow-forms` elsewhere, never `allow-same-origin`.
+- HTML responses (and responses without a `content-type`) outside `/ui/` get
+  `sandbox allow-forms` in the kernel's CSP (never `allow-same-origin`); `/ui/` pages keep the
+  `/plugin-ui` proxy's embed sandbox.
   A relative `Location` is resolved against the request path and must stay in the plugin.
 - `req.url` has the fixed origin `https://extension.invalid`, never the client's `Host`.
 - A route declared but not bound by the extension answers 501 `extension.route_unbound`.

@@ -53,9 +53,12 @@ export function locationAllowed(location: string, plugin: string, requestPath: s
 
 /**
  * The headers the kernel adds to every extension route response. An HTML response (or one with
- * no `content-type`) is also sandboxed, defence in depth against a deployment that serves the
- * kernel on the web app's origin: no `allow-same-origin`, so its scripts never act as the app;
- * `/ui/` pages (embeds) keep `allow-scripts`, other routes get only `allow-forms`.
+ * no `content-type`) outside `/ui/` is also sandboxed (`sandbox allow-forms`, no
+ * `allow-same-origin`, no scripts), defence in depth against a deployment that serves the kernel
+ * on the web app's origin. `/ui/` pages are not: the browser gets them only through the web app's
+ * `/plugin-ui` proxy, which replaces their CSP with its own sandboxed embed policy and answers
+ * their cross-origin requests (`lib/plugin-ui-proxy.ts`); a kernel sandbox there would only break
+ * a page opened on the kernel directly.
  */
 export function kernelResponseHeaders(
   declaredPath: string,
@@ -65,7 +68,7 @@ export function kernelResponseHeaders(
   const html = contentType === null || /^\s*text\/html\b/i.test(contentType);
   const policy = [
     ui ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
-    ...(html ? [ui ? "sandbox allow-scripts allow-forms" : "sandbox allow-forms"] : []),
+    ...(html && !ui ? ["sandbox allow-forms"] : []),
   ].join("; ");
   return [
     ["content-security-policy", policy],

@@ -132,7 +132,7 @@ describe("declared route responses (plan task 3.2a)", () => {
     expect(locationAllowed("/\\evil.example", "p", at)).toBe(false);
   });
 
-  it("sandboxes HTML responses, scripts only on /ui/ pages (L2)", () => {
+  it("sandboxes HTML responses outside /ui/; /ui/ pages get the proxy's embed sandbox (L2)", () => {
     const csp = (path: string, type: string | null) =>
       Object.fromEntries(kernelResponseHeaders(path, type))["content-security-policy"];
     expect(csp("/x", "text/html; charset=utf-8")).toBe(
@@ -140,9 +140,7 @@ describe("declared route responses (plan task 3.2a)", () => {
     );
     expect(csp("/x", null)).toBe("frame-ancestors 'none'; sandbox allow-forms");
     expect(csp("/x", "application/json")).toBe("frame-ancestors 'none'");
-    expect(csp("/ui/page", "text/html")).toBe(
-      "frame-ancestors 'self'; sandbox allow-scripts allow-forms",
-    );
+    expect(csp("/ui/page", "text/html")).toBe("frame-ancestors 'self'");
     expect(csp("/ui/app.js", "text/javascript")).toBe("frame-ancestors 'self'");
   });
 
