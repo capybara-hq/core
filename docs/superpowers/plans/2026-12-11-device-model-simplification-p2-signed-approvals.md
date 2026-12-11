@@ -62,16 +62,11 @@ Phase 1 must be merged.
 - **`device` dependencies.** It may add no dependency beyond `plugin-sdk` and
   `@anthropic-ai/sandbox-runtime`. The verifier is in the SDK, so `check:deps` stays unchanged.
 
-## Open question for the maintainer (raised by planning)
+## Decided after planning
 
-- **Project directories are not signed.** The spec lists four widening crossings, and adding a
-  project is not one of them. Yet a project directory is writable for every conversation that
-  picks it, and the kernel names it in `writeRoots`. A compromised server could therefore name any
-  unprotected directory as a project, so the machine would accept writes there without a signature.
-  **Recommendation:** from phase 2, adding a project on a device with an owner signs a `directory`
-  statement with `lifetime: device`, revoked when the project is removed. The machine then treats
-  project roots like approved directories. This plan includes it as Task 5 step 3b, pending your
-  ruling. Without it, Task 5 skips that step and §5.5 states the residual.
+- **Project directories are signed (maintainer, 2026-12-11).** From phase 2, adding a project on
+  a device with an owner signs a `directory` statement with `lifetime: device`. The statement is
+  revoked when the project is removed. Task 5 step 3b is in scope.
 
 ## Review Focus
 
@@ -346,7 +341,7 @@ Phase 1 must be merged.
   - Audit: `device.approval_signed`, `device.signature_refused` (also from the machine's
     `signature.refused` event), `device.private_host_granted` / `device.private_host_revoked`
     with `signed: true`.
-- 3b *(pending the open question)*: adding a project on an owner device signs a `directory`
+- 3b: adding a project on an owner device signs a `directory`
   statement (`lifetime: device`). Removing the project owes its revocation.
 - Test: `packages/kernel/test/tools/signed-approvals.test.ts` (integration),
   `test/channels/im-sign-link.test.ts`, `test/sandbox/signed-revocations.container.test.ts`
