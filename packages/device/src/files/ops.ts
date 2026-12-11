@@ -6,7 +6,9 @@
  * 1. resolve the path: the `realpath` of its deepest existing ancestor, the rest appended;
  * 2. refuse what the deny list covers, for reads and writes;
  * 3. for a write, require the resolved path to lie under a write root and outside the protected
- *    paths, and refuse a final component that is a link;
+ *    paths, refuse what the sandbox's git rules refuse (a new `.git` node, a `HEAD` outside an
+ *    existing gitdir: `WritePolicy`, as on macOS and in the Linux merge), and refuse a final
+ *    component that is a link;
  * 4. pin the checked directory and work relative to it: a read opens the final name with
  *    `O_NOFOLLOW`; a write creates missing directories one by one, writes
  *    `.capybara-tmp-<random>` (`O_CREAT|O_EXCL|O_NOFOLLOW`), `fsync`s it and renames it onto the
@@ -63,6 +65,7 @@ import {
   SandboxScopeDeniedError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
+import { WritePolicy } from "../exec/write-vetting.js";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
 import { machineRefusal, writeRootRefusal } from "../rules/write-roots.js";
 
@@ -175,6 +178,7 @@ export function assertMainThread(main: boolean = isMainThread): void {
 /** The fixed rules and write roots of one operation, applied to its file operations. */
 export class MachineFiles {
   private readonly roots: readonly string[];
+  private policy: WritePolicy | undefined;
 
   /**
    * `roots` are the operation's effective write roots; each is resolved and checked again
@@ -206,6 +210,21 @@ export class MachineFiles {
         return [];
       }
     });
+  }
+
+  /**
+   * Refuses what a sandboxed command could not write either: the git rules Seatbelt applies on
+   * macOS and the Linux merge vets with (`WritePolicy`): no new `.git` node (file or directory), no
+   * `HEAD` outside an existing gitdir, no gitdir's trusted files. Names in any case (fail closed).
+   */
+  private vet(path: string, op: "create" | "write", kind: "file" | "directory"): void {
+    this.policy ??= new WritePolicy(this.roots, this.f, true);
+    if (!this.policy.allows(path, op, kind))
+      throw denied(
+        "write",
+        path,
+        "the path is protected (never writable on this device: a new .git, a HEAD outside a repository or git's own configuration)",
+      );
   }
 
   private pin<T>(dir: string, changed: () => Error, fn: () => T): T {
@@ -310,6 +329,8 @@ export class MachineFiles {
         anchor = dirname(anchor);
       }
     }
+    for (let i = 0; i < missing.length; i++)
+      this.vet(join(anchor, ...missing.slice(0, i + 1)), "create", "directory");
     const changed = () => denied("write", target, "a parent directory changed during the write");
     this.pin(anchor, changed, () => {
       let current = anchor;
@@ -333,6 +354,7 @@ export class MachineFiles {
         throw existing.isSymbolicLink()
           ? denied("write", target, "the path is a symbolic link")
           : new Error("Writes require a regular file");
+      this.vet(target, existing ? "write" : "create", "file");
       const mode = existing ? existing.mode & 0o777 : 0o666;
       const tempName = `${MACHINE_WRITE_TEMP_PREFIX}${randomBytes(8).toString("hex")}`;
       const fd = openSync(

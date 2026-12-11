@@ -62,6 +62,29 @@ describe("MachineFiles", () => {
     expect(existsSync(join(proj, ".zshrc"))).toBe(false);
   });
 
+  it("never creates a new .git node or a HEAD outside an existing gitdir, as the sandbox", async () => {
+    const m = files([proj]);
+    for (const target of [
+      // a new .git file (a gitdir pointer) and a new .git directory with what lies beneath
+      join(proj, "lib", ".git"),
+      join(proj, "lib", ".git", "config"),
+      join(proj, "lib", ".GIT", "HEAD"),
+      // a bare-repository lookalike
+      join(proj, "x.git", "HEAD"),
+      join(proj, "HEAD"),
+      join(proj, "lib", "refs", "HEAD"),
+    ]) {
+      await expect(m.writeFile(target, bytes("x")), target).rejects.toThrow(/protected/);
+      expect(existsSync(target), target).toBe(false);
+    }
+    expect(existsSync(join(proj, "lib", ".git"))).toBe(false);
+    expect(existsSync(join(proj, "x.git"))).toBe(false);
+    // git's own HEAD in the existing gitdir stays writable, as do ordinary files beside it
+    await m.writeFile(join(proj, ".git", "HEAD"), bytes("ref: refs/heads/main\n"));
+    await m.writeFile(join(proj, "lib", "a.ts"), bytes("x"));
+    expect(readFileSync(join(proj, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+
   it("never takes the home itself as a write root, so its startup files stay closed", async () => {
     const m = files([home]);
     for (const target of [join(home, ".zshrc"), join(home, "bin", "ls"), join(home, "x")])
