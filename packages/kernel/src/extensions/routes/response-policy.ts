@@ -34,22 +34,41 @@ export interface PolicedResponse {
 export class ResponsePolicyError extends Error {}
 
 /**
- * Whether `location` stays within the extension: a relative reference (no scheme, no `//`
- * authority) that is not root-relative, or a root-relative path under `/plugins/<name>/`.
+ * Whether `location` stays within the extension: resolved against the request's own path (so a
+ * relative `../` is followed exactly as a browser would), the result must be on the kernel's
+ * origin under `/plugins/<name>/`. A scheme, a `//` authority or a backslash is refused outright.
  */
-export function locationAllowed(location: string, plugin: string): boolean {
+export function locationAllowed(location: string, plugin: string, requestPath: string): boolean {
   if (location.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(location)) return false;
   if (location.includes("\\")) return false;
-  if (!location.startsWith("/")) return true;
-  const resolved = new URL(location, "http://kernel.invalid").pathname;
-  return resolved.startsWith(`/plugins/${plugin}/`);
+  const origin = "http://kernel.invalid";
+  let resolved: URL;
+  try {
+    resolved = new URL(location, `${origin}${requestPath}`);
+  } catch {
+    return false;
+  }
+  return resolved.origin === origin && resolved.pathname.startsWith(`/plugins/${plugin}/`);
 }
 
-/** The headers the kernel adds to every extension route response. */
-export function kernelResponseHeaders(declaredPath: string): [string, string][] {
+/**
+ * The headers the kernel adds to every extension route response. An HTML response (or one with
+ * no `content-type`) is also sandboxed, defence in depth against a deployment that serves the
+ * kernel on the web app's origin: no `allow-same-origin`, so its scripts never act as the app;
+ * `/ui/` pages (embeds) keep `allow-scripts`, other routes get only `allow-forms`.
+ */
+export function kernelResponseHeaders(
+  declaredPath: string,
+  contentType: string | null,
+): [string, string][] {
   const ui = declaredPath.startsWith("/ui/");
+  const html = contentType === null || /^\s*text\/html\b/i.test(contentType);
+  const policy = [
+    ui ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
+    ...(html ? [ui ? "sandbox allow-scripts allow-forms" : "sandbox allow-forms"] : []),
+  ].join("; ");
   return [
-    ["content-security-policy", ui ? "frame-ancestors 'self'" : "frame-ancestors 'none'"],
+    ["content-security-policy", policy],
     ...(ui ? [] : ([["x-frame-options", "DENY"]] as [string, string][])),
     ["x-content-type-options", "nosniff"],
   ];
@@ -64,11 +83,13 @@ export async function policeResponse(
   res: Response,
   plugin: string,
   declaration: Pick<HttpPermission, "path" | "response" | "limits">,
+  /** The request's own path (`/plugins/<name>/…`), against which a relative `location` resolves. */
+  requestPath: string,
 ): Promise<PolicedResponse> {
   const headers: [string, string][] = [];
   for (const [name, value] of res.headers) {
     if (!ALLOWED_RESPONSE_HEADERS.has(name)) continue;
-    if (name === "location" && !locationAllowed(value, plugin)) {
+    if (name === "location" && !locationAllowed(value, plugin, requestPath)) {
       await res.body?.cancel().catch(() => {});
       throw new ResponsePolicyError("The route redirected outside its extension");
     }
@@ -76,7 +97,7 @@ export async function policeResponse(
     if (name === "content-length") continue;
     headers.push([name, value]);
   }
-  headers.push(...kernelResponseHeaders(declaration.path));
+  headers.push(...kernelResponseHeaders(declaration.path, res.headers.get("content-type")));
   if (res.body === null) return { status: res.status, headers, body: null };
   if (declaration.response === "stream") return { status: res.status, headers, body: res.body };
   const limit = declaration.limits?.responseBytes ?? HTTP_RESPONSE_BYTES_MAX;

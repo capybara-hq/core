@@ -192,20 +192,13 @@ describe("插件路由分发", () => {
     expect(r.body).toBe("");
   });
 
-  it("malformed Host is 400 validation_failed without an error log", async () => {
+  it("a malformed Host changes nothing: the handler's URL has the fixed origin (L4)", async () => {
     const lines: Record<string, unknown>[] = [];
     const a = await app(createLogger("debug", { write: (l) => lines.push(JSON.parse(l)) }));
-    let called = false;
-    a.mountPlugins([
-      route("GET", "/plugins/p/x", async () => {
-        called = true;
-        return new Response("x");
-      }),
-    ]);
-    const r = await a.inject({ method: "GET", url: "/plugins/p/x", headers: { host: "a b" } });
-    expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe("validation_failed");
-    expect(called).toBe(false);
+    a.mountPlugins([route("GET", "/plugins/p/x", async (req) => Response.json({ url: req.url }))]);
+    const r = await a.inject({ method: "GET", url: "/plugins/p/x?q=1", headers: { host: "a b" } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ url: "https://extension.invalid/plugins/p/x?q=1" });
     expect(lines.filter((l) => l.level === "error")).toEqual([]);
   });
 
@@ -307,6 +300,29 @@ describe("插件路由分发", () => {
     expect(ui.headers).not.toHaveProperty("x-frame-options");
   });
 
+  it("sandboxes HTML and gives the handler a fixed origin, never the client's Host (L2, L4)", async () => {
+    const a = await app();
+    a.mountPlugins([
+      route(
+        "GET",
+        "/plugins/p/page",
+        async (req) =>
+          new Response(`<p>${new URL(req.url).origin}</p>`, {
+            headers: { "content-type": "text/html" },
+          }),
+      ),
+    ]);
+    const r = await a.inject({
+      method: "GET",
+      url: "/plugins/p/page",
+      headers: { host: "attacker.example" },
+    });
+    expect(r.body).toBe("<p>https://extension.invalid</p>");
+    expect(r.headers["content-security-policy"]).toBe(
+      "frame-ancestors 'none'; sandbox allow-forms",
+    );
+  });
+
   it("allows a redirect only within the extension (3.2a)", async () => {
     const a = await app();
     const to = (location: string) => async () =>
@@ -319,10 +335,14 @@ describe("插件路由分发", () => {
       route("GET", "/plugins/p/escape", to("/plugins/p/../q/next")),
       route("GET", "/plugins/p/abs", to("https://evil.example/")),
       route("GET", "/plugins/p/proto", to("//evil.example/")),
+      route("GET", "/plugins/p/a/b/climb", to("../../../api/v1/x")),
+      route("GET", "/plugins/p/a/b/sibling", to("../../../q/x")),
+      route("GET", "/plugins/p/a/b/up", to("../c")),
     ]);
     for (const [url, location] of [
       ["/plugins/p/rel", "next"],
       ["/plugins/p/own", "/plugins/p/next"],
+      ["/plugins/p/a/b/up", "../c"],
     ] as const) {
       const r = await a.inject({ method: "GET", url });
       expect(r.statusCode, url).toBe(302);
@@ -334,6 +354,8 @@ describe("插件路由分发", () => {
       "/plugins/p/escape",
       "/plugins/p/abs",
       "/plugins/p/proto",
+      "/plugins/p/a/b/climb",
+      "/plugins/p/a/b/sibling",
     ]) {
       const r = await a.inject({ method: "GET", url });
       expect(r.statusCode, url).toBe(502);

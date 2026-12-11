@@ -7,6 +7,7 @@ import {
   routeInput,
 } from "../../src/extensions/routes/request.js";
 import {
+  kernelResponseHeaders,
   locationAllowed,
   policeResponse,
   ResponsePolicyError,
@@ -113,27 +114,51 @@ describe("declared route requests (plan task 3.2a)", () => {
 });
 
 describe("declared route responses (plan task 3.2a)", () => {
-  it("allows a location only within the extension", () => {
-    expect(locationAllowed("next", "p")).toBe(true);
-    expect(locationAllowed("./a/b?x=1", "p")).toBe(true);
-    expect(locationAllowed("/plugins/p/next", "p")).toBe(true);
-    expect(locationAllowed("/plugins/p/../q/x", "p")).toBe(false);
-    expect(locationAllowed("/plugins/pq/x", "p")).toBe(false);
-    expect(locationAllowed("/api/v1/me", "p")).toBe(false);
-    expect(locationAllowed("//evil.example", "p")).toBe(false);
-    expect(locationAllowed("https://evil.example", "p")).toBe(false);
-    expect(locationAllowed("javascript:alert(1)", "p")).toBe(false);
-    expect(locationAllowed("/\\evil.example", "p")).toBe(false);
+  it("allows a location only within the extension, resolved against the request path (L1)", () => {
+    const at = "/plugins/p/a/b";
+    expect(locationAllowed("next", "p", at)).toBe(true);
+    expect(locationAllowed("./c?x=1", "p", at)).toBe(true);
+    expect(locationAllowed("../c", "p", at)).toBe(true);
+    expect(locationAllowed("/plugins/p/next", "p", at)).toBe(true);
+    // a relative ../ that climbs out of the extension is refused, as a browser would resolve it
+    expect(locationAllowed("../../../api/v1/x", "p", at)).toBe(false);
+    expect(locationAllowed("../../other/x", "p", at)).toBe(false);
+    expect(locationAllowed("/plugins/p/../q/x", "p", at)).toBe(false);
+    expect(locationAllowed("/plugins/pq/x", "p", at)).toBe(false);
+    expect(locationAllowed("/api/v1/me", "p", at)).toBe(false);
+    expect(locationAllowed("//evil.example", "p", at)).toBe(false);
+    expect(locationAllowed("https://evil.example", "p", at)).toBe(false);
+    expect(locationAllowed("javascript:alert(1)", "p", at)).toBe(false);
+    expect(locationAllowed("/\\evil.example", "p", at)).toBe(false);
+  });
+
+  it("sandboxes HTML responses, scripts only on /ui/ pages (L2)", () => {
+    const csp = (path: string, type: string | null) =>
+      Object.fromEntries(kernelResponseHeaders(path, type))["content-security-policy"];
+    expect(csp("/x", "text/html; charset=utf-8")).toBe(
+      "frame-ancestors 'none'; sandbox allow-forms",
+    );
+    expect(csp("/x", null)).toBe("frame-ancestors 'none'; sandbox allow-forms");
+    expect(csp("/x", "application/json")).toBe("frame-ancestors 'none'");
+    expect(csp("/ui/page", "text/html")).toBe(
+      "frame-ancestors 'self'; sandbox allow-scripts allow-forms",
+    );
+    expect(csp("/ui/app.js", "text/javascript")).toBe("frame-ancestors 'self'");
   });
 
   it("bounds a unary body, and passes a stream through", async () => {
     const big = new Response(new Uint8Array(10));
     await expect(
-      policeResponse(big, "p", { path: "/x", limits: { responseBytes: 9 } }),
+      policeResponse(big, "p", { path: "/x", limits: { responseBytes: 9 } }, "/plugins/p/x"),
     ).rejects.toBeInstanceOf(ResponsePolicyError);
-    const fits = await policeResponse(new Response("hello"), "p", { path: "/x" });
+    const fits = await policeResponse(new Response("hello"), "p", { path: "/x" }, "/plugins/p/x");
     expect(fits.body).toEqual(new TextEncoder().encode("hello"));
-    const stream = await policeResponse(new Response("s"), "p", { path: "/x", response: "stream" });
+    const stream = await policeResponse(
+      new Response("s"),
+      "p",
+      { path: "/x", response: "stream" },
+      "/plugins/p/x",
+    );
     expect(stream.body).toBeInstanceOf(ReadableStream);
   });
 });

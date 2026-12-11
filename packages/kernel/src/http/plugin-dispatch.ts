@@ -17,6 +17,12 @@ import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
 import { codeForStatus, redactPath } from "./error.filter.js";
 
+/**
+ * The origin of the `Request` a route's handler gets, in both tiers (the isolated child uses the
+ * same): never the client's `Host`, so an absolute link built from `req.url` cannot be steered.
+ */
+export const ROUTE_REQUEST_ORIGIN = "https://extension.invalid";
+
 /** Every extension route lives under this prefix (`ctx.http.route` adds `/plugins/<name>`). */
 export const PLUGIN_PREFIX = "/plugins/";
 
@@ -291,7 +297,7 @@ export async function registerPluginDispatch(
     }
     let out: PolicedResponse;
     try {
-      out = await policeResponse(res, route.plugin, route.declaration);
+      out = await policeResponse(res, route.plugin, route.declaration, path);
     } catch (err) {
       if (!(err instanceof ResponsePolicyError)) throw err;
       log.warn("plugin route response refused", {
@@ -413,13 +419,15 @@ export function stripKernelAuthorization(value: string): string | undefined {
 /**
  * The Web `Request` a route's handler gets: the method, URL and raw body, with only the request
  * headers the route may receive (`forwardedRequestHeaders`: the default set plus its declared
- * ones; never cookies, `authorization` or other privileged headers). `signal` aborts when the
+ * ones; never cookies, `authorization` or other privileged headers), on the fixed origin
+ * {@link ROUTE_REQUEST_ORIGIN}, never the client's `Host`. `signal` aborts when the
  * client disconnects before the response is written.
  */
 function toWebRequest(req: FastifyRequest, route: Route, signal: AbortSignal): Request {
   const headers = forwardedRequestHeaders(route.declaration, req.headers);
   const hasBody = req.method !== "GET" && req.method !== "HEAD" && Buffer.isBuffer(req.body);
-  return new Request(`http://${req.headers.host ?? "localhost"}${req.url}`, {
+  // a fixed origin: the client's Host never reaches the handler's URL (links built from it)
+  return new Request(`${ROUTE_REQUEST_ORIGIN}${req.url}`, {
     method: req.method,
     headers,
     signal,

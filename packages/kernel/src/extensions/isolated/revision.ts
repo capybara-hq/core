@@ -13,6 +13,7 @@ import {
   type IdentitySource,
   identityExchangeKey,
   type PluginExtensionSection,
+  type RouteCaller,
   type RouteHandler,
   routeKey,
   type SetupCheckArgs,
@@ -1008,7 +1009,10 @@ async function bind(
           throw error;
         }
         const orgId = "orgId" in caller ? caller.orgId : undefined;
-        const reply = await send<unknown>(id, [frame, serializable(caller as Meta)], {
+        // the caller without its config: the child gets the effective config only through the
+        // invocation's config versions (never a second copy in the arguments)
+        const { config: _config, ...publicCaller } = caller as RouteCaller & { config?: unknown };
+        const reply = await send<unknown>(id, [frame, serializable(publicCaller as Meta)], {
           ...(orgId !== undefined && { orgId }),
           ...("config" in caller && { config: caller.config }),
           signal: req.signal,

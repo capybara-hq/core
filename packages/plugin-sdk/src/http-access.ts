@@ -117,7 +117,11 @@ export interface RouteInput {
   body?: unknown;
 }
 
-/** A route handler: the Web request, the verified caller and the validated input. */
+/**
+ * A route handler: the Web request, the verified caller and the validated input. `req.url` has a
+ * fixed origin (`https://extension.invalid`), never the client's `Host`: build external links from
+ * config, not from `req.url`.
+ */
 export type RouteHandler = (
   req: Request,
   caller: RouteCaller,

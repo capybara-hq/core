@@ -25,6 +25,10 @@ Behaviour changes callers can see:
   502 `extension.bad_response`. The kernel adds `Content-Security-Policy: frame-ancestors 'none'`
   and `X-Frame-Options: DENY` (`frame-ancestors 'self'` under `/ui/`) and
   `X-Content-Type-Options: nosniff`.
+- HTML responses (and responses without a `content-type`) get `sandbox` in the kernel's CSP:
+  `allow-scripts allow-forms` under `/ui/`, `allow-forms` elsewhere, never `allow-same-origin`.
+  A relative `Location` is resolved against the request path and must stay in the plugin.
+- `req.url` has the fixed origin `https://extension.invalid`, never the client's `Host`.
 - A route declared but not bound by the extension answers 501 `extension.route_unbound`.
 - A request path with an encoded `/`, `\` or `.` answers 400 `validation_failed`.
 - A unary response is limited to 16 MiB (or the route's lower `limits.responseBytes`); routes that
