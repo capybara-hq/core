@@ -2722,6 +2722,50 @@ it("leases a stream invocation past the unary ceiling in unary terms (plan task 
   expect(options?.lease?.hardMs).toBeLessThanOrEqual(900_000);
 });
 
+it("leases a leased codec method from its ready lane up to the caller's deadline (3.2e)", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  const beforeReady = gate();
+  const starting = gate();
+  beforeInitialize = (orgId) => {
+    if (orgId !== "fetch-org") return;
+    starting.resolve();
+    return beforeReady.promise;
+  };
+  const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+  // a WebFetch call with 300 s left: the lane start has its 10 s budget, then the method limit
+  // (600 s) runs from the ready lane, capped by the caller's deadline
+  const codec = new CodecInvocation(
+    { invocation: "fetch", mode: "org", orgId: "fetch-org", role: "api", revision: "revision-a" },
+    {
+      parentDeadline: performance.now() + 300_000,
+      maxTimeoutMs: 600_000,
+      maxReferences: 1,
+      laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
+    },
+  );
+  const pending = codec
+    .run(() =>
+      lanes.invoke("run", ["page"], {
+        ...org("fetch-org"),
+        codec,
+        deadline: codec.deadline,
+        work: "stream",
+        lease: { hardMs: LANE_COLD_START_BUDGET_MS + 600_000 },
+      }),
+    )
+    .finally(() => codec.close());
+  await starting.promise;
+  await vi.advanceTimersByTimeAsync(250);
+  beforeReady.resolve();
+  await expect(pending).resolves.toBe("page");
+  const options = calls.mock.calls.find(([method]) => method === "invoke")?.[2];
+  // unary terms renewed by the kernel; the hard limit is what the caller has left after the start
+  expect(options?.timeoutMs).toBeLessThanOrEqual(60_000);
+  expect(options?.lease?.hardMs).toBe(300_000 - 250);
+});
+
 it("dispatches a queued codec with only its remaining budget and drops an expired waiter", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const lanes = supervisor(

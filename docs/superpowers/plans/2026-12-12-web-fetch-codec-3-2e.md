@@ -52,9 +52,10 @@ hard limit enforced by the kernel) together with leased lane invocations (#1859:
 ### 2.2 Leased codec methods (generic, in `codecs/index.ts` and `lanes.ts`)
 
 - **Opt-in per method:** a codec method may declare `lease: true` with a `maxTimeoutMs` above
-  `CODEC_RPC_CEILING_MS`. For `web-fetch.fetch` that bound is `web.fetch.timeoutMs`'s schema
-  maximum, read per call. Unary methods keep the 60 s ceiling; a unary codec call with a deadline
-  above 60 s is still refused, as today.
+  `CODEC_RPC_CEILING_MS`. For `web-fetch.fetch` that bound is the codec's own ceiling, 10 minutes
+  (`web.fetch.timeoutMs` has no schema maximum), and the WebFetch call's deadline caps it further.
+  Unary methods keep the 60 s ceiling: the registry refuses a unary method above it, and a unary
+  codec call with a deadline above 60 s is still refused, as today.
 - **`lanes.invoke` leases a codec invocation when its method is leased:**
   - The RPC call gets `lease: { hardMs }`, with `hardMs` the codec deadline remaining.
   - Each term is at most the unary ceiling and is renewed by the kernel.
@@ -184,3 +185,44 @@ All four decisions approved, with these additions:
 3. **The hop bound's error is actionable**, and the refusal is logged with closed fields only
    (plugin, org, hops), never the URL.
 4. One core PR, reviewed alone by 8634d152.
+
+## As built
+
+- **The two phases** (approval 1): the codec invocation starts with the lane start budget
+  (`LANE_COLD_START_BUDGET_MS`, 10 s) as its deadline. At `laneReady()` the deadline becomes the
+  ready time plus the method limit (10 minutes), capped by the parent deadline: the WebFetch call's
+  `toolCallDeadlines` entry and the call's own facts. `lanes.invoke` then sets the RPC call's hard
+  limit to what remains of that deadline (`leaseRemainingMs`), in unary terms the kernel renews.
+  Time the lane start did not use is not added; the lease's `hardMs` (10 s + 10 minutes, at most
+  `MAX_RPC_LEASE_MS`) is only the outer cap. Tests: `isolated-lanes.test.ts` (the lease's hard
+  limit after a 250 ms cold start is the caller's 300 s minus 250 ms; red without the `lanes.ts`
+  change), `isolated-revision.test.ts` (10 s before the lane, the caller's deadline after).
+- **The page limit and the sink** (approval 2):
+  - The kernel asks for `min(web.fetch.maxPageChars, 2,097,152)` characters, read per call
+    (hot). The sink is four bytes a character: 1.6 MB at the default 400,000 characters. Raising
+    `maxPageChars` raises it up to the absolute cap `CODEC_SINK_MAX_BYTES`, 8 MiB, which no
+    setting changes. A longer page is cut to 2,097,152 characters in isolation; the WebFetch tool
+    cuts it to `maxPageChars` anyway.
+  - Each in-flight fetch holds one stream slot of a standard lane, so one replica holds at most
+    `servingLanes × standardStreamsPerLane` sinks per provider extension. With the `standard`
+    preset that is 8 × 16 = 128 fetches: about 205 MB at the default page limit, 1 GiB at the
+    8 MiB cap. At the schema maximum (64 lanes × 256 streams) the theoretical bound is 128 GiB,
+    so an operator who raises both settings sizes the replica for it. A sink only holds what the
+    provider wrote, and it is dropped when the invocation ends.
+- **The hop bound** (approval 3): the broker counts every `net.fetch` of the invocation before any
+  other check. The eleventh is refused and logged as a warning, "isolated codec call exceeded its
+  network request bound", with `plugin`, `orgId` and `hops` only. The adapter then reports the
+  fetch as a `ToolError`: "The page needed more than 10 network requests (redirects included);
+  fetch the final URL directly or use another source."
+- **Config.** `web-fetch.configured` gets the public projection and credential presence, like
+  `web-search.configured`. `web-fetch.fetch` gets the org's effective config the way a tool does,
+  through the invocation's config version, not in its arguments. Credential placements cover only
+  `directory.listMembers` and `web-search.search` in the SDK, and 3.2e makes no SDK change. A
+  placement for `web-fetch.fetch` (so jina's key stays with the kernel) belongs with the plugin
+  evidence of 3.3a, as an SDK change of its own.
+- **Seam and fixture.** `webFetchFixture` makes `web-fetch@1` isolatable for the named plugin in
+  tests only (`tokens.ts`, `admission.ts`, `isolation-test-seam.ts`, the testing package's
+  admission flags). The `isolation-web-fetch` fixture follows redirects by hand through `ctx.net`.
+  The container test covers a same-site redirect, a 300 KB page through the sink, a redirect loop
+  stopped at 10 requests with the actionable error, and a hop to `169.254.169.254` refused by the
+  broker.

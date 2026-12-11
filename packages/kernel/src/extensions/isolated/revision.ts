@@ -28,6 +28,8 @@ import {
   type UiRenderArgs,
   type UiView,
   type UsageCounterProvider,
+  type WebFetchPage,
+  type WebFetchProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
@@ -105,7 +107,11 @@ import {
   probeIdentityPolicy,
 } from "./codecs/identity-source.js";
 import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
-import { configuredReply, projectProviderConfig } from "./codecs/provider-config.js";
+import {
+  configuredReply,
+  type ProviderConfigured,
+  projectProviderConfig,
+} from "./codecs/provider-config.js";
 import {
   pushApps,
   pushAppsRequest,
@@ -122,6 +128,15 @@ import {
   triggerVisibilityBatches,
   triggerVisible,
 } from "./codecs/trigger-source.js";
+import {
+  fetchReply,
+  fetchRequest,
+  WEB_FETCH_DEFAULT_CHARS,
+  WEB_FETCH_NET_LIMIT,
+  webFetchChars,
+  webFetchCodec,
+  webFetchSinkBytes,
+} from "./codecs/web-fetch.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { type ConnectorPin, type ConnectorSend, isolatedConnector } from "./connector-adapter.js";
@@ -156,6 +171,7 @@ for (const codec of [
   pushProviderCodec,
   triggerSourceCodec,
   webSearchCodec,
+  webFetchCodec,
 ]) {
   codecRegistry.register(codec);
 }
@@ -244,6 +260,11 @@ const endpoints = z.discriminatedUnion("kind", [
     configured: z.boolean(),
   }),
   z.strictObject({
+    kind: z.literal("web-fetch"),
+    id: z.literal("web-fetch"),
+    configured: z.boolean(),
+  }),
+  z.strictObject({
     kind: z.literal("file-preview"),
     id: z.literal("file-preview"),
     previewers: z.array(previewMetadata).min(1).max(ISOLATED_MAX_CALLBACKS),
@@ -284,6 +305,7 @@ const KINDS = new Set([
   "push-provider",
   "directory",
   "web-search",
+  "web-fetch",
   "file-preview",
   "identity-source",
   "connector",
@@ -401,6 +423,9 @@ export function registeredCallbacks(
           endpoint.configured ? "web-search.configured" : undefined,
         ];
         break;
+      case "web-fetch":
+        additional = ["web-fetch.fetch", endpoint.configured ? "web-fetch.configured" : undefined];
+        break;
       case "file-preview":
         if (
           new Set(endpoint.previewers.map((previewer) => previewer.id)).size !==
@@ -487,6 +512,8 @@ interface RevisionOptions {
   effective: (
     orgId: string,
   ) => Promise<{ ok: boolean; config?: unknown; source?: "platform" | "copy" }>;
+  /** `web.fetch.maxPageChars`, read per fetch (hot); the codec caps it to its sink (3.2e). */
+  webFetchMaxChars?: (() => number) | undefined;
 }
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
@@ -710,6 +737,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             revision: options.revision,
             pushBroker,
             readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
+            webFetchMaxChars: options.webFetchMaxChars,
             network: options.broker.network,
             deploymentSchema: config?.deployment,
           },
@@ -743,6 +771,10 @@ type CodecCall = {
   confirmResult?: () => Promise<void>;
   /** The kernel's scheduling identity of a call without tool dispatch metadata (a sign-in's). */
   admission?: AdmissionIdentity;
+  /** The invocation's result sink in bytes (a result larger than an RPC frame; plan task 3.2e). */
+  sinkBytes?: number;
+  /** The extension's `net.fetch` requests allowed in the invocation (each redirect hop is one). */
+  netFetchLimit?: number;
 };
 
 type Meta = {
@@ -807,7 +839,11 @@ async function bind(
     network,
     deploymentSchema,
     readOrgAdmissionPolicy,
-  }: Pick<RevisionOptions, "manifest" | "revision" | "readOrgAdmissionPolicy"> & {
+    webFetchMaxChars,
+  }: Pick<
+    RevisionOptions,
+    "manifest" | "revision" | "readOrgAdmissionPolicy" | "webFetchMaxChars"
+  > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
     deploymentSchema: z.core.$ZodType | undefined;
@@ -844,7 +880,8 @@ async function bind(
       dispatchCall?: ToolCallContext;
       orgIngress?: boolean;
       codecCall?: CodecCall;
-      finish?: (value: unknown) => T | Promise<T>;
+      /** Maps the reply to the result, with the codec invocation (its sink and counts) at hand. */
+      finish?: (value: unknown, codec: CodecInvocation<unknown, unknown>) => T | Promise<T>;
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
       exchange?: Pick<Invocation, "http" | "lease" | "work">;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
@@ -894,13 +931,22 @@ async function bind(
           { invocation: randomUUID(), mode, orgId, role, revision },
           {
             maxTimeoutMs: method.maxTimeoutMs,
+            // a unary method within the RPC ceiling; a leased one (3.2e) within its lane start
+            // budget plus its method limit; either way within the caller's own deadline
             parentDeadline: Math.min(
               codecCall?.deadline ?? Infinity,
               facts?.deadlineAt ?? Infinity,
-              receivedAt + CODEC_RPC_CEILING_MS,
+              receivedAt +
+                (method.lease
+                  ? LANE_COLD_START_BUDGET_MS + method.maxTimeoutMs
+                  : CODEC_RPC_CEILING_MS),
             ),
             maxReferences: codecCall?.credentialOperation ? 16 : 1,
             laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
+            ...(codecCall?.sinkBytes !== undefined && { sinkBytes: codecCall.sinkBytes }),
+            ...(codecCall?.netFetchLimit !== undefined && {
+              netFetchLimit: codecCall.netFetchLimit,
+            }),
             ...(meta.signal && { signal: meta.signal }),
           },
         )
@@ -1025,6 +1071,14 @@ async function bind(
           ...(codecCall?.privateSearch && { privateSearch: true }),
           ...exchange,
           ...(connectorCall && { connector: connectorCall }),
+          // a leased codec method holds a stream slot under an RPC lease bounded by the codec
+          // deadline (the lane renews it; the codec ends it at its deadline)
+          ...(method?.lease && {
+            work: "stream" as const,
+            lease: {
+              hardMs: Math.min(LANE_COLD_START_BUDGET_MS + method.maxTimeoutMs, MAX_RPC_LEASE_MS),
+            },
+          }),
         };
         if (pin) {
           // a connector session lives in the child that opened it: every call runs on its lane
@@ -1054,7 +1108,7 @@ async function bind(
     try {
       const value = await codec.run(async () => {
         const reply = await invoke();
-        return finish ? finish(reply) : reply;
+        return finish ? finish(reply, codec) : reply;
       });
       codec.complete();
       return value;
@@ -1474,6 +1528,54 @@ async function bind(
           ),
       };
       ctx.provide(webSearchCodec.point, isolatedPoint(point));
+      break;
+    }
+    case "web-fetch": {
+      // plan task 3.2e: `fetch` is leased (past the unary ceiling, bounded by the WebFetch call's
+      // deadline), its markdown arrives through the invocation's sink, and its `net.fetch`
+      // requests are bounded; `configured` stays a short unary call
+      // `configured` answers through the lane, so asynchronously; the kernel awaits it either way
+      const point: Omit<WebFetchProvider, "configured"> & { configured?: ProviderConfigured } = {
+        ...(descriptor.configured && {
+          configured: async (config: unknown, _presence?: unknown, orgId?: string) =>
+            configuredReply(
+              await send(
+                "web-fetch.configured",
+                [projectProviderConfig(deploymentSchema, config)],
+                { orgId, config: {} },
+                {
+                  codecCall: {
+                    point: webFetchCodec.point,
+                    method: "configured",
+                    roles: ["api", "gateway", "worker"],
+                    providerProbe: true,
+                  },
+                },
+              ),
+            ),
+        }),
+        fetch: async ({ url, orgId, config, signal }) => {
+          const maxChars = webFetchChars(webFetchMaxChars?.() ?? WEB_FETCH_DEFAULT_CHARS);
+          return send<WebFetchPage>(
+            "web-fetch.fetch",
+            (codec) => [fetchRequest({ url, orgId: codec.laneScope().orgId, maxChars })],
+            // the provider reads the org's effective config through the invocation, like a tool
+            { orgId, config, signal },
+            {
+              codecCall: {
+                point: webFetchCodec.point,
+                method: "fetch",
+                deadline: toolCallDeadlines.get(signal),
+                roles: ["api", "worker"],
+                sinkBytes: webFetchSinkBytes(maxChars),
+                netFetchLimit: WEB_FETCH_NET_LIMIT,
+              },
+              finish: (value, codec) => fetchReply(value, codec.sink, codec.netFetchCount),
+            },
+          );
+        },
+      };
+      ctx.provide(webFetchCodec.point, isolatedPoint(point as WebFetchProvider));
       break;
     }
     case "file-preview": {

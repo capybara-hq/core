@@ -26,7 +26,64 @@ function validTimeout(ms: number): boolean {
 }
 
 export interface CodecMethod {
+  /** The method limit; above {@link CODEC_RPC_CEILING_MS} only for a leased method. */
   readonly maxTimeoutMs: number;
+  /**
+   * A leased method (plan task 3.2e): its call runs past the unary RPC ceiling under an RPC lease
+   * in a stream slot, renewed by the kernel and bounded by the codec deadline.
+   */
+  readonly lease?: true;
+}
+
+/** The absolute cap of a codec invocation's result sink ({@link CodecSink}), however it is sized. */
+export const CODEC_SINK_MAX_BYTES = 8 * 1024 * 1024;
+/** The largest chunk one `codec.write` carries. */
+export const CODEC_SINK_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * A codec invocation's result larger than an RPC frame (plan task 3.2e): the child writes it in
+ * chunks (`codec.write`) before it answers; the kernel takes it whole with the reply. Bounded by
+ * its own cap and {@link CODEC_SINK_MAX_BYTES}; one write at a time; closed once taken.
+ */
+export class CodecSink {
+  private readonly chunks: Uint8Array[] = [];
+  private size = 0;
+  private closed = false;
+  readonly maxBytes: number;
+
+  constructor(maxBytes: number) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new IsolatedRpcError("invalid");
+    this.maxBytes = Math.min(maxBytes, CODEC_SINK_MAX_BYTES);
+  }
+
+  /** One chunk from the child; over the cap, empty, too large or after {@link take}: refused. */
+  write(chunk: unknown): void {
+    if (
+      this.closed ||
+      !(chunk instanceof Uint8Array) ||
+      chunk.byteLength === 0 ||
+      chunk.byteLength > CODEC_SINK_CHUNK_BYTES ||
+      this.size + chunk.byteLength > this.maxBytes
+    ) {
+      throw new IsolatedRpcError("refused");
+    }
+    this.chunks.push(Uint8Array.from(chunk));
+    this.size += chunk.byteLength;
+  }
+
+  /** The bytes written, once: later writes are refused. */
+  take(): Buffer {
+    this.closed = true;
+    const out = Buffer.concat(this.chunks, this.size);
+    this.chunks.length = 0;
+    return out;
+  }
+
+  /** The invocation ended without taking it: drop what was written. */
+  close(): void {
+    this.closed = true;
+    this.chunks.length = 0;
+  }
 }
 
 export interface ExtensionCodec {
@@ -55,9 +112,15 @@ export class CodecRegistry {
       throw new IsolatedRpcError("invalid");
     }
     const registered: Record<string, CodecMethod> = Object.create(null);
-    for (const [method, { maxTimeoutMs }] of Object.entries(methods)) {
-      if (!isMethod(method) || !validTimeout(maxTimeoutMs)) throw new IsolatedRpcError("invalid");
-      registered[method] = Object.freeze({ maxTimeoutMs });
+    for (const [method, { maxTimeoutMs, lease }] of Object.entries(methods)) {
+      if (
+        !isMethod(method) ||
+        !validTimeout(maxTimeoutMs) ||
+        // a unary method keeps the RPC ceiling; only a leased method may run longer
+        (lease !== true && maxTimeoutMs > CODEC_RPC_CEILING_MS)
+      )
+        throw new IsolatedRpcError("invalid");
+      registered[method] = Object.freeze({ maxTimeoutMs, ...(lease === true && { lease }) });
     }
     this.codecs.set(point, Object.freeze({ point, methods: Object.freeze(registered) }));
   }
@@ -93,6 +156,13 @@ interface InvocationOptions {
    * {@link IsolatedLaneColdStart}. Without it the method limit starts at construction.
    */
   laneStartBudgetMs?: number;
+  /** A result sink of this many bytes ({@link CodecSink}; capped by {@link CODEC_SINK_MAX_BYTES}). */
+  sinkBytes?: number;
+  /**
+   * How many `net.fetch` requests the extension may make in this invocation (each redirect hop is
+   * one); past it the broker refuses ({@link takeNetFetch}).
+   */
+  netFetchLimit?: number;
 }
 
 type Reference<Handle, Callback> = { expiresAt: number } & (
@@ -135,6 +205,8 @@ export class CodecInvocation<Handle, Callback> {
       signal,
       now,
       laneStartBudgetMs,
+      sinkBytes,
+      netFetchLimit,
     }: InvocationOptions,
   ) {
     if (
@@ -156,6 +228,12 @@ export class CodecInvocation<Handle, Callback> {
     this.coldStarting = this.preLane;
     this.current = Math.min(parentDeadline, started + (laneStartBudgetMs ?? maxTimeoutMs));
     this.maxReferences = maxReferences;
+    if (sinkBytes !== undefined) this.sink = new CodecSink(sinkBytes);
+    if (netFetchLimit !== undefined) {
+      if (!Number.isSafeInteger(netFetchLimit) || netFetchLimit < 0)
+        throw new IsolatedRpcError("invalid");
+      this.netFetchLimit = netFetchLimit;
+    }
     this.parent = signal;
     if (signal?.aborted) {
       this.close();
@@ -208,6 +286,29 @@ export class CodecInvocation<Handle, Callback> {
   /** Ends the invocation with the lane wait's failure (a host-only error, never a child's). */
   failColdStart(error: IsolatedRpcError): void {
     this.end(error);
+  }
+
+  /** The invocation's result sink, when it was built with one. */
+  readonly sink: CodecSink | undefined;
+  private readonly netFetchLimit: number | undefined;
+  private netFetches = 0;
+  private netLimitHit = false;
+
+  /**
+   * Counts one `net.fetch` of the extension in this invocation: false once past its limit (the
+   * broker refuses it and the adapter reports {@link netLimitExceeded}). Always true without one.
+   */
+  takeNetFetch(): boolean {
+    if (this.netFetchLimit === undefined) return true;
+    this.netFetches += 1;
+    if (this.netFetches <= this.netFetchLimit) return true;
+    this.netLimitHit = true;
+    return false;
+  }
+
+  /** The requests made, and whether one was refused over the limit. */
+  get netFetchCount(): { count: number; exceeded: boolean } {
+    return { count: this.netFetches, exceeded: this.netLimitHit };
   }
 
   get referenceCount(): number {
@@ -313,6 +414,7 @@ export class CodecInvocation<Handle, Callback> {
     clearTimeout(this.timer);
     this.parent?.removeEventListener("abort", this.cancel);
     this.references.clear();
+    this.sink?.close();
     this.controller.abort(typeof reason === "string" ? new IsolatedRpcError(reason) : reason);
   }
 

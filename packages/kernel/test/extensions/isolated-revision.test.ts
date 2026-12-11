@@ -14,8 +14,10 @@ import {
   secret,
   staticManifestOf,
   staticPermissionDeclarations,
+  ToolError,
   type ToolHandler,
   type ToolSpec,
+  type WebFetchProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
@@ -1291,6 +1293,87 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
   } finally {
     await adapter.dispose();
   }
+});
+
+describe("isolated web fetch (3.2e)", () => {
+  const page = "héllo ".repeat(20_000);
+
+  it("leases the fetch in a stream slot, gives the provider the org's config and reads the page from the sink", async () => {
+    transport.register.mockResolvedValue([
+      { kind: "web-fetch", id: "web-fetch", configured: false },
+    ]);
+    transport.invoke.mockImplementationOnce(async (_id, args, scope) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Fetch did not have a codec");
+      codec.bindLane({ ...codec.scope, lane: "test-lane" });
+      expect((args as unknown as () => unknown[])()).toEqual([
+        { url: "https://example.test/page", orgId: "org-a", maxChars: 400_000 },
+      ]);
+      // the provider reads its credentials from the org's effective config, like a tool
+      expect(scope.config).toEqual({ token: "fetch-sek" });
+      expect(scope.work).toBe("stream");
+      expect(scope.lease).toEqual({ hardMs: 610_000 });
+      // two phases: the lane start budget before the lane is ready, then the method limit (600 s)
+      // from the ready lane, capped by the caller's deadline, never by the 60 s unary ceiling
+      expect(codec.deadline).toBeLessThanOrEqual(performance.now() + 10_000);
+      codec.laneReady();
+      expect(codec.deadline).toBe(deadline);
+      const bytes = Buffer.from(page, "utf8");
+      for (let at = 0; at < bytes.byteLength; at += 64 * 1024)
+        codec.sink?.write(bytes.subarray(at, at + 64 * 1024));
+      return { finalUrl: "https://example.test/final", chars: [...page].length } as never;
+    });
+    const adapter = await fixture(["worker"]);
+    const signal = new AbortController().signal;
+    const deadline = performance.now() + 300_000;
+    toolCallDeadlines.set(signal, deadline);
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+      await expect(
+        provider.fetch({
+          url: "https://example.test/page",
+          orgId: "org-a",
+          config: { token: "fetch-sek" },
+          signal,
+        }),
+      ).resolves.toEqual({ finalUrl: "https://example.test/final", markdown: page });
+      expect(transport.invoke).toHaveBeenCalledWith(
+        "web-fetch.fetch",
+        expect.any(Function),
+        expect.objectContaining({ orgId: "org-a", role: "worker" }),
+      );
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it("reports a fetch past its request bound as an actionable tool error", async () => {
+    transport.register.mockResolvedValue([
+      { kind: "web-fetch", id: "web-fetch", configured: false },
+    ]);
+    transport.invoke.mockImplementationOnce(async (_id, _args, scope) => {
+      const codec = scope.codec;
+      if (!codec) throw new Error("Fetch did not have a codec");
+      for (let hop = 0; hop < 11; hop++) codec.takeNetFetch();
+      return { error: "unavailable" } as never;
+    });
+    const adapter = await fixture(["worker"]);
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+      const fetching = provider.fetch({
+        url: "https://example.test/loop",
+        orgId: "org-a",
+        config: {},
+        signal: new AbortController().signal,
+      });
+      await expect(fetching).rejects.toBeInstanceOf(ToolError);
+      await expect(fetching).rejects.toThrow(/more than 10 network requests/);
+    } finally {
+      await adapter.dispose();
+    }
+  });
 });
 
 const authorizeVariants = {

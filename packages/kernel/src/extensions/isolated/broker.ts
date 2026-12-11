@@ -852,6 +852,24 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         if (!scope.http) return refuse();
         return scope.http.dispatch(name, args, signal);
       }
+      // a codec invocation's result larger than a frame (plan task 3.2e): one chunk at a time
+      // into its bounded sink; only while the invocation lives
+      if (name === "codec.write") {
+        const sink = scope.codec?.sink;
+        if (!sink || args.length !== 1 || scope.codec?.signal.aborted) return refuse();
+        sink.write(args[0]);
+        return null;
+      }
+      // a codec invocation's bound on the extension's requests (each redirect hop is one): past
+      // it, refused; logged with closed fields only, never the URL
+      if (name === "net.fetch" && scope.codec && !scope.codec.takeNetFetch()) {
+        ctx.log.warn("isolated codec call exceeded its network request bound", {
+          plugin: options.plugin,
+          orgId: org,
+          hops: scope.codec.netFetchCount.count,
+        });
+        return refuse();
+      }
       if (name === "secrets.configReference") {
         if (
           args.length !== 1 ||

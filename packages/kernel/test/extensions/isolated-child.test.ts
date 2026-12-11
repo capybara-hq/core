@@ -856,6 +856,70 @@ it("registers paging, search, and preview render and reads file bytes only throu
   ]);
 });
 
+it("registers a web fetch provider whose page goes through the sink before the reply (3.2e)", async () => {
+  const written: Uint8Array[] = [];
+  const { handle, broker } = await fixture(
+    `
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: ["web-fetch@1"],
+      setup(ctx) {
+        ctx.provide("web-fetch@1", {
+          configured: (config) => config.enabled === true,
+          fetch: async ({ url, orgId, config }) => ({
+            finalUrl: url + "#" + orgId,
+            title: config.title,
+            markdown: "é".repeat(70000),
+          }),
+        });
+      },
+    };
+  `,
+    async (method, payload) => {
+      if (method !== "broker.codec.write" || !(payload instanceof RpcByteChunk))
+        throw new Error(`unexpected broker call ${method}`);
+      expect(payload.metadata).toEqual({ invocation: "fetch-invocation", args: [] });
+      written.push(payload.bytes);
+      return null;
+    },
+  );
+  await expect(handle("initialize", initialize, signal)).resolves.toMatchObject({
+    callbacks: [{ kind: "web-fetch", id: "web-fetch", configured: true }],
+  });
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "web-fetch.configured",
+        invocation: "fetch-probe",
+        args: [{ config: { enabled: true }, credentialPresent: {} }],
+      },
+      signal,
+    ),
+  ).resolves.toBe(true);
+  // the provider gets the invocation's effective config, never one from the arguments
+  await prepareFixtureConfig(handle, { title: "Configured" });
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "web-fetch.fetch",
+        invocation: "fetch-invocation",
+        configVersion: fixtureConfigVersion,
+        args: [{ url: "https://example.test/", orgId: "org", maxChars: 50_000 }],
+      },
+      signal,
+    ),
+  ).resolves.toEqual({
+    finalUrl: "https://example.test/#org",
+    title: "Configured",
+    chars: 50_000,
+  });
+  // 50,000 two-byte characters, cut to maxChars, in chunks of at most 64 KiB
+  expect(written.map((chunk) => chunk.byteLength)).toEqual([65_536, 34_464]);
+  expect(Buffer.concat(written).toString("utf8")).toBe("é".repeat(50_000));
+  expect(broker).toHaveBeenCalledTimes(2);
+});
+
 it("registers a counter's SDK methods and refuses a custom method with a closed code", async () => {
   const { handle } = await fixture(`
     export default {

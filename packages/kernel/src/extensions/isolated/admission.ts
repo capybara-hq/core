@@ -309,6 +309,8 @@ export interface IsolatedSectionGrant {
    * isolatable: tests only, through the isolation test seam; production admission is unchanged.
    */
   connectorFixture?: true;
+  /** TESTS ONLY: `web-fetch@1` runs isolated before the catalog marks it (3.2e). */
+  webFetchFixture?: true;
 }
 
 /**
@@ -328,7 +330,8 @@ export function assertIsolatedSection(
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
-    (grant.connectorFixture === true && point === "connector@1");
+    (grant.connectorFixture === true && point === "connector@1") ||
+    (grant.webFetchFixture === true && point === "web-fetch@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
   // setup checks, whose config the revision narrows to the policy projection (revision.ts). The

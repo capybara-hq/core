@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { getEventListeners } from "node:events";
 import type { ExtensionPointRef, FilePreviewArgs } from "@capybara-hq/plugin-sdk";
-import { secret, WebProviderError } from "@capybara-hq/plugin-sdk";
+import { secret, ToolError, WebProviderError } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HookRegistry, type HookSource } from "../../src/extensions/hooks.js";
@@ -32,10 +32,13 @@ import {
   validateCodecFrame,
 } from "../../src/extensions/isolated/codecs/framing.js";
 import {
+  CODEC_SINK_CHUNK_BYTES,
+  CODEC_SINK_MAX_BYTES,
   type CodecAdmissionScope,
   CodecInvocation,
   CodecRegistry,
   type CodecScope,
+  CodecSink,
 } from "../../src/extensions/isolated/codecs/index.js";
 import { projectProviderConfig } from "../../src/extensions/isolated/codecs/provider-config.js";
 import {
@@ -51,6 +54,17 @@ import {
   triggerVisibilityBatches,
   triggerVisible,
 } from "../../src/extensions/isolated/codecs/trigger-source.js";
+import {
+  fetchReply,
+  fetchRequest,
+  runFetch,
+  WEB_FETCH_MAX_CHARS,
+  WEB_FETCH_MAX_MS,
+  WEB_FETCH_NET_LIMIT,
+  webFetchChars,
+  webFetchCodec,
+  webFetchSinkBytes,
+} from "../../src/extensions/isolated/codecs/web-fetch.js";
 import {
   runSearch,
   searchReply,
@@ -114,6 +128,21 @@ describe("isolated codec registry", () => {
     expect(() =>
       registry.register({ point: "channel@1", methods: { connect: { maxTimeoutMs: Infinity } } }),
     ).toThrow();
+  });
+
+  it("lets only a leased method run past the unary RPC ceiling (3.2e)", () => {
+    const registry = new CodecRegistry();
+    expect(() =>
+      registry.register({ point: "channel@1", methods: { connect: { maxTimeoutMs: 60_001 } } }),
+    ).toThrow(new IsolatedRpcError("invalid"));
+    registry.register({
+      point: "channel@1",
+      methods: { connect: { maxTimeoutMs: 600_000, lease: true }, ping: { maxTimeoutMs: 60_000 } },
+    });
+    expect(registry.get("channel@1")?.methods).toEqual({
+      connect: { maxTimeoutMs: 600_000, lease: true },
+      ping: { maxTimeoutMs: 60_000 },
+    });
   });
 });
 
@@ -831,5 +860,176 @@ describe("file preview codec", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("codec result sink (3.2e)", () => {
+  const bytes = (size: number) => new Uint8Array(size).fill(97);
+
+  it("holds chunks up to its cap and hands them over once", () => {
+    const sink = new CodecSink(10);
+    sink.write(bytes(4));
+    sink.write(bytes(6));
+    expect(() => sink.write(bytes(1))).toThrow(new IsolatedRpcError("refused"));
+    expect(sink.take().toString()).toBe("a".repeat(10));
+    // after the reply took it, nothing more is accepted
+    expect(() => sink.write(bytes(1))).toThrow(new IsolatedRpcError("refused"));
+  });
+
+  it("refuses empty, oversized and non-byte chunks, and never grows past its hard cap", () => {
+    const sink = new CodecSink(CODEC_SINK_MAX_BYTES * 4);
+    expect(sink.maxBytes).toBe(CODEC_SINK_MAX_BYTES);
+    for (const chunk of [bytes(0), bytes(CODEC_SINK_CHUNK_BYTES + 1), "text", [1, 2]]) {
+      expect(() => sink.write(chunk)).toThrow(new IsolatedRpcError("refused"));
+    }
+    sink.write(bytes(CODEC_SINK_CHUNK_BYTES));
+    expect(() => new CodecSink(0)).toThrow(new IsolatedRpcError("invalid"));
+  });
+
+  it("copies each chunk, so the writer cannot change what was written", () => {
+    const sink = new CodecSink(4);
+    const chunk = bytes(4);
+    sink.write(chunk);
+    chunk.fill(98);
+    expect(sink.take().toString()).toBe("aaaa");
+  });
+
+  it("is refused once its invocation ends, by completion or abort", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const aborted = new AbortController();
+      const owned = invocation({ sinkBytes: 8, signal: aborted.signal });
+      owned.sink?.write(bytes(2));
+      aborted.abort();
+      expect(() => owned.sink?.write(bytes(2))).toThrow(new IsolatedRpcError("refused"));
+      expect(owned.sink?.take().byteLength).toBe(0);
+      const done = invocation({ sinkBytes: 8 });
+      done.complete();
+      expect(() => done.sink?.write(bytes(2))).toThrow(new IsolatedRpcError("refused"));
+      expect(invocation().sink).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts net.fetch requests against the invocation's bound", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const bounded = invocation({ netFetchLimit: 2 });
+      expect([bounded.takeNetFetch(), bounded.takeNetFetch()]).toEqual([true, true]);
+      expect(bounded.netFetchCount).toEqual({ count: 2, exceeded: false });
+      expect(bounded.takeNetFetch()).toBe(false);
+      expect(bounded.netFetchCount).toEqual({ count: 3, exceeded: true });
+      const unbounded = invocation();
+      for (let i = 0; i < 50; i++) expect(unbounded.takeNetFetch()).toBe(true);
+      expect(() => invocation({ netFetchLimit: -1 })).toThrow(new IsolatedRpcError("invalid"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("web fetch codec (3.2e)", () => {
+  const call = fetchRequest({ url: "https://example.test/page", orgId: "org", maxChars: 5 });
+
+  async function fetched(markdown: string, request = call) {
+    const sink = new CodecSink(webFetchSinkBytes(request.maxChars));
+    const reply = await runFetch(
+      request,
+      async () => ({ finalUrl: "https://example.test/final", title: "Title", markdown }),
+      async (chunk) => sink.write(chunk),
+    );
+    return { reply, sink };
+  }
+
+  it("binds a leased fetch and a unary configured probe", () => {
+    expect(webFetchCodec.methods.configured).toEqual({ maxTimeoutMs: 2_000 });
+    expect(webFetchCodec.methods.fetch).toEqual({ maxTimeoutMs: WEB_FETCH_MAX_MS, lease: true });
+    expect(WEB_FETCH_NET_LIMIT).toBe(10);
+  });
+
+  it("sizes the sink from the page limit, within its hard cap", () => {
+    expect(webFetchChars(400_000)).toBe(400_000);
+    expect(webFetchSinkBytes(400_000)).toBe(1_600_000);
+    // a larger page limit raises the sink with it, up to the hard cap
+    expect(webFetchChars(10_000_000)).toBe(WEB_FETCH_MAX_CHARS);
+    expect(webFetchSinkBytes(WEB_FETCH_MAX_CHARS)).toBe(CODEC_SINK_MAX_BYTES);
+    expect(() => fetchRequest({ ...call, maxChars: WEB_FETCH_MAX_CHARS + 1 })).toThrow(
+      IsolatedRpcError,
+    );
+    expect(() => fetchRequest({ ...call, config: {} })).toThrow(IsolatedRpcError);
+  });
+
+  it("cuts the markdown to maxChars, sends it through the sink and checks it on return", async () => {
+    const { reply, sink } = await fetched("héllo wörld");
+    expect(reply).toEqual({ finalUrl: "https://example.test/final", title: "Title", chars: 5 });
+    expect(fetchReply(reply, sink, { exceeded: false })).toEqual({
+      finalUrl: "https://example.test/final",
+      title: "Title",
+      markdown: "héllo",
+    });
+  });
+
+  it("writes a page larger than one chunk in chunks", async () => {
+    const request = fetchRequest({ ...call, maxChars: 300_000 });
+    const writes: number[] = [];
+    const sink = new CodecSink(webFetchSinkBytes(request.maxChars));
+    const reply = await runFetch(
+      request,
+      async () => ({ finalUrl: "https://example.test/", markdown: "a".repeat(300_000) }),
+      async (chunk) => {
+        writes.push(chunk.byteLength);
+        sink.write(chunk);
+      },
+    );
+    expect(writes.every((size) => size <= CODEC_SINK_CHUNK_BYTES)).toBe(true);
+    expect(writes.reduce((a, b) => a + b, 0)).toBe(300_000);
+    expect(fetchReply(reply, sink, { exceeded: false }).markdown).toHaveLength(300_000);
+  });
+
+  it("refuses markdown that does not match the reply's length or is not UTF-8", async () => {
+    const { reply, sink } = await fetched("hello");
+    expect(() => fetchReply({ ...reply, chars: 4 }, sink, { exceeded: false })).toThrow(
+      new IsolatedRpcError("invalid"),
+    );
+    const broken = new CodecSink(8);
+    broken.write(new Uint8Array([0xc3]));
+    expect(() => fetchReply({ ...reply, chars: 1 }, broken, { exceeded: false })).toThrow(
+      new IsolatedRpcError("invalid"),
+    );
+    expect(() =>
+      fetchReply({ ...reply, markdown: "x" }, new CodecSink(8), { exceeded: false }),
+    ).toThrow(IsolatedRpcError);
+  });
+
+  it("carries only the provider's error kind", async () => {
+    const error = await runFetch(
+      call,
+      async () => {
+        throw new WebProviderError("private canary", { kind: "blocked" });
+      },
+      async () => {},
+    );
+    expect(error).toEqual({ error: "blocked" });
+    expect(() => fetchReply(error, undefined, { exceeded: false })).toThrow(
+      new WebProviderError("Isolated fetch provider failed", { kind: "blocked" }),
+    );
+    await expect(
+      runFetch(
+        call,
+        async () => {
+          throw new Error("private canary");
+        },
+        async () => {},
+      ),
+    ).resolves.toEqual({ error: "unavailable" });
+  });
+
+  it("turns a fetch past its request bound into an actionable tool error", async () => {
+    const error = { error: "unavailable" };
+    expect(() => fetchReply(error, undefined, { exceeded: true })).toThrow(ToolError);
+    expect(() => fetchReply(error, undefined, { exceeded: true })).toThrow(
+      /more than 10 network requests \(redirects included\); fetch the final URL directly/,
+    );
   });
 });
