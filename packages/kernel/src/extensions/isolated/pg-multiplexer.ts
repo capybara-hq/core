@@ -1069,6 +1069,56 @@ interface Frame {
 /** One client connection of a lane, from its startup to its close. */
 type PauseReason = "pending" | "backend" | "budget";
 
+/**
+ * A client timer the kernel freezes while it does not read the connection: a paused connection
+ * cannot finish its message or batch, so the time limit counts only while it can. A frozen
+ * connection's bytes are within the input budget, and its invocation's lease still ends it.
+ */
+class ReadingTimer {
+  private timer: NodeJS.Timeout | undefined;
+  private remaining: number | undefined;
+  private started = 0;
+
+  constructor(private readonly fire: () => void) {}
+
+  get active(): boolean {
+    return this.remaining !== undefined;
+  }
+
+  start(ms: number, frozen: boolean): void {
+    this.clear();
+    this.remaining = ms;
+    if (!frozen) this.run();
+  }
+
+  freeze(): void {
+    if (!this.timer || this.remaining === undefined) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.remaining = Math.max(0, this.remaining - (performance.now() - this.started));
+  }
+
+  thaw(): void {
+    if (this.remaining !== undefined && !this.timer) this.run();
+  }
+
+  clear(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.remaining = undefined;
+  }
+
+  private run(): void {
+    this.started = performance.now();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.remaining = undefined;
+      this.fire();
+    }, this.remaining);
+    this.timer.unref();
+  }
+}
+
 class ClientConnection {
   readonly fakeKey = Buffer.concat([randomBytes(4), randomBytes(4)]);
   private record: LeaseRecord | undefined;
@@ -1079,7 +1129,16 @@ class ClientConnection {
   private batchBytes = 0;
   private batchRefusal: PgRefusal | undefined;
   /** From a batch's first message to its Sync or Flush. */
-  private batchTimer: NodeJS.Timeout | undefined;
+  private readonly batchTimer = new ReadingTimer(() =>
+    this.fatal(
+      clientError(
+        "08P01",
+        "The extended-protocol messages were not followed by Sync or Flush in time",
+        "Send Sync after each statement's messages; the kernel closes connections that hold an unfinished batch.",
+        "FATAL",
+      ),
+    ),
+  );
   private processing: Promise<void> = Promise.resolve();
   /** Received messages not handled yet: {@link PENDING_BYTES}, {@link PENDING_FRAMES}. */
   private pendingBytes = 0;
@@ -1091,7 +1150,16 @@ class ClientConnection {
   closed = false;
   private readonly abort = new AbortController();
   /** From the first byte of a partial message: {@link ASSEMBLY_MS}. */
-  private assemblyTimer: NodeJS.Timeout | undefined;
+  private readonly assemblyTimer = new ReadingTimer(() =>
+    this.fatal(
+      clientError(
+        "08P01",
+        "The PostgreSQL message did not arrive whole in time",
+        "Send each message without pauses; the kernel closes connections that leave a message unfinished.",
+        "FATAL",
+      ),
+    ),
+  );
   private transactionTimer: NodeJS.Timeout | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
 
@@ -1232,27 +1300,15 @@ class ClientConnection {
     }
     // the partial message now buffered started after the last completed one
     if (completed > 0 || this.reader.buffered === 0) {
-      clearTimeout(this.assemblyTimer);
-      this.assemblyTimer = undefined;
+      this.assemblyTimer.clear();
     }
-    if (this.reader.buffered > 0 && !this.assemblyTimer) this.startAssemblyTimer();
+    if (this.reader.buffered > 0 && !this.assemblyTimer.active) {
+      this.assemblyTimer.start(
+        Math.min(ASSEMBLY_MS, this.options.limits().idleInTransactionMs),
+        this.pauses.size > 0,
+      );
+    }
     this.account();
-  }
-
-  private startAssemblyTimer(): void {
-    this.assemblyTimer = setTimeout(
-      () =>
-        this.fatal(
-          clientError(
-            "08P01",
-            "The PostgreSQL message did not arrive whole in time",
-            "Send each message without pauses; the kernel closes connections that leave a message unfinished.",
-            "FATAL",
-          ),
-        ),
-      Math.min(ASSEMBLY_MS, this.options.limits().idleInTransactionMs),
-    );
-    this.assemblyTimer.unref();
   }
 
   private handled(frame: Frame): void {
@@ -1286,14 +1342,19 @@ class ClientConnection {
     this.budget.change(this, this.lane, delta);
   }
 
+  /** The kernel stops reading: the message and batch time limits stop with it. */
   private pause(reason: PauseReason): void {
     this.pauses.add(reason);
     this.socket.pause();
+    this.assemblyTimer.freeze();
+    this.batchTimer.freeze();
   }
 
   private resume(reason: PauseReason): void {
     if (!this.pauses.delete(reason) || this.pauses.size > 0 || this.closed) return;
     this.socket.resume();
+    this.assemblyTimer.thaw();
+    this.batchTimer.thaw();
   }
 
   private async handle(frame: Frame): Promise<void> {
@@ -1349,25 +1410,11 @@ class ClientConnection {
    * messages without one would otherwise stay in the kernel for the invocation's life.
    */
   private startBatchTimer(): void {
-    clearTimeout(this.batchTimer);
-    this.batchTimer = setTimeout(
-      () =>
-        this.fatal(
-          clientError(
-            "08P01",
-            "The extended-protocol messages were not followed by Sync or Flush in time",
-            "Send Sync after each statement's messages; the kernel closes connections that hold an unfinished batch.",
-            "FATAL",
-          ),
-        ),
-      this.options.limits().idleInTransactionMs,
-    );
-    this.batchTimer.unref();
+    this.batchTimer.start(this.options.limits().idleInTransactionMs, this.pauses.size > 0);
   }
 
   private endBatch(): void {
-    clearTimeout(this.batchTimer);
-    this.batchTimer = undefined;
+    this.batchTimer.clear();
     this.batch = [];
     this.batchBytes = 0;
     this.batchRefusal = undefined;
@@ -1515,7 +1562,7 @@ class ClientConnection {
     const backend = this.backend;
     this.endBorrow();
     this.endBatch();
-    clearTimeout(this.assemblyTimer);
+    this.assemblyTimer.clear();
     this.record?.clients.delete(this);
     this.lane.clients.delete(this);
     this.budget.forget(this);

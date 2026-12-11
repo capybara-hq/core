@@ -453,8 +453,7 @@ it("closes a budget leader that leaves its message unfinished, and the others th
   // 5 of its 6 MiB, then nothing: over the 4 MiB lane budget, it is the lane's only reader
   stalled.send(Buffer.concat([head, Buffer.alloc(5 * MIB, 0x78)]));
   await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(5 * MIB);
-  // the others' own messages get the full assembly time
-  limits.idleInTransactionMs = 60_000;
+  // the others' messages start later and wait paused: their time limit is frozen meanwhile
   const others = await Promise.all([0, 1].map(() => rawChild("org-a")));
   const statements = others.map((_, i) => `select '${String(i).repeat(2 * MIB)}'`);
   for (const [i, raw] of others.entries()) raw.send(frame("Q", `${statements[i]}\0`));
@@ -483,4 +482,52 @@ it("over a budget made of batches, lets the connection with the largest batch re
   smaller.send(frame("S", ""));
   await expect.poll(() => smaller.received.filter((m) => m.type === "Z").length).toBe(2);
   await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+});
+
+/** A Query message's header announcing `bytes` of body, and its first `sent` body bytes. */
+function partialQuery(bytes: number, sent: number): Buffer {
+  const head = Buffer.alloc(5);
+  head.write("Q", 0, "latin1");
+  head.writeUInt32BE(4 + bytes, 1);
+  return Buffer.concat([head, Buffer.alloc(sent, 0x78)]);
+}
+
+it("freezes a paused connection's message time limit: a slow leader that started later goes first", async () => {
+  limits.idleInTransactionMs = 300;
+  const steady = await rawChild("org-a");
+  const body = `select '${"a".repeat(3 * MIB)}'\0`;
+  const message = frame("Q", body);
+  // the steady connection's message starts first: 1 MiB of its 3 MiB
+  steady.send(message.subarray(0, MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  // a slow one starts a larger message later and stalls: over the 4 MiB lane budget, it leads
+  const slow = await rawChild("org-a");
+  slow.send(partialQuery(6 * MIB, 4 * MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // the rest of the steady message waits unread while its connection is paused
+  steady.send(message.subarray(MIB));
+  await slow.closed;
+  expect(errorCodes(slow)).toEqual(["08P01"]);
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  expect(errorCodes(steady)).toEqual([]);
+  expect(fake.queries).toContain(body.slice(0, -1));
+});
+
+it("freezes a paused connection's batch time limit: a slow leader that started later goes first", async () => {
+  limits.idleInTransactionMs = 300;
+  const steady = await rawChild("org-a");
+  // the steady connection's batch starts first: 1 MiB of Parse messages, no Sync yet
+  steady.send(
+    Buffer.concat(Array.from({ length: 64 }, () => parse(`select '${"b".repeat(16 * 1024)}'`))),
+  );
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  const slow = await rawChild("org-a");
+  slow.send(partialQuery(6 * MIB, 4 * MIB));
+  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // its Sync waits unread while the connection is paused
+  steady.send(frame("S", ""));
+  await slow.closed;
+  expect(errorCodes(slow)).toEqual(["08P01"]);
+  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  expect(errorCodes(steady)).toEqual([]);
 });

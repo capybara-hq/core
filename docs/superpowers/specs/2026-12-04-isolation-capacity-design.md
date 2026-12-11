@@ -452,8 +452,10 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   (256 MiB): past either, every connection of the lane (or the multiplexer) but the one with the
   most input it can complete (its partial message and open batch) stops reading until the total
   drains, so some message or batch always completes. A message must arrive whole within 30 s (or
-  the idle-in-transaction timeout, if shorter) of its first byte, so a slow leader, or a paused
-  connection's partial message, holds the others at most that long.
+  the idle-in-transaction timeout, if shorter) of its first byte, so a slow leader holds the
+  others at most that long. That limit and the batch limit count only while the kernel reads the
+  connection: a connection the kernel pauses (budget or backpressure) cannot finish its message,
+  so its timers freeze; its bytes stay within the budget and its invocation's lease still ends it.
 - What one child connection holds in the kernel is bounded: past 1 MiB or 256 unhandled messages
   its socket pauses (backpressure) until half is handled; an extended-protocol batch past 1024
   messages or 16 MiB before its Sync, a batch not completed by Sync or Flush within the
