@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -222,13 +223,17 @@ const closedConsent = (epoch: string): MachineConsent =>
   }) as MachineConsent;
 
 /**
- * The bridge socket of the connection directory `stateDir`'s network namespace (holder `pid`): in
- * the machine's `run/` directory, short enough for a socket; in `stateDir` itself when it is not a
- * connection directory (tests).
+ * The bridge socket of one start of the connection directory `stateDir`'s network namespace
+ * (holder `pid`): in the machine's `run/` directory, short enough for a socket and unique; in
+ * `stateDir` itself when it is not a connection directory (tests).
  */
 function bridgeSocketPath(stateDir: string, pid: number): string {
   try {
-    return forwardSocketPathFor(machineDirOfConnection(stateDir), basename(stateDir));
+    return forwardSocketPathFor(
+      machineDirOfConnection(stateDir),
+      basename(stateDir),
+      randomBytes(2).toString("hex"),
+    );
   } catch {
     return join(stateDir, "netns", `forward-${pid}.sock`);
   }

@@ -45,7 +45,7 @@ export interface CliEnv {
   /** Standard input is a terminal (default: `process.stdin.isTTY`): a confirmation may be asked. */
   stdinIsTTY?: boolean;
   /** Whether the OS sandbox can run here, for `login` (default: the runtime's check). */
-  sandboxAvailable?: () => { ok: true } | { ok: false; reason: string };
+  sandboxAvailable?: () => { ok: true } | { ok: false; reason: string; broken?: true };
   /** Linux: why the machine directory cannot hold command overlays, for `login` (a test seam). */
   filesystemProblem?: (dir: string) => string | undefined;
   /** Asks one question on the terminal and resolves the answer (default: node:readline). */

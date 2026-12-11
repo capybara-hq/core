@@ -324,11 +324,16 @@ export function ignoresCase(root: string): boolean {
  *   this namespace without following a final link (`/proc/self/fd/N`), so no path needs escaping
  *   for the mount options and a link swapped in is never mounted through;
  * - a merged directory whose device did not change (nothing mounted there) fails the launch;
- * - then exec: the capabilities of the new namespace end there (the uid is not 0 in it), so
- *   bubblewrap starts unprivileged, as it requires.
+ * - then exec. For a device run by an ordinary user the capabilities of the new namespace end
+ *   there (the uid is not 0 in it), so bubblewrap starts unprivileged, as it requires. A device
+ *   run as root keeps them across the exec (uid 0 in the namespace maps to root); what keeps its
+ *   command from undoing a mount then is bubblewrap's `--cap-drop ALL` (the runtime's
+ *   `capabilityArgs`) and the locked mounts of bubblewrap's own namespace, not the uid.
  *
  * Any failure exits 125 before the command runs, with one line on stderr: a write root is never
- * bound without its overlay.
+ * bound without its overlay. The device runs it from a private staged file
+ * (`python3 -I <file>`, {@link overlayLauncher}), never as an inline argument, so its size never
+ * counts against the command line.
  */
 export const OVERLAY_MOUNTER = `
 import ctypes, os, sys
@@ -383,19 +388,36 @@ except OSError as e:
     die(cmd[0], e.errno)
 `;
 
-/** The words that run {@link OVERLAY_MOUNTER} for `mounts` before the rest of a command line. */
+/**
+ * The most bytes the launcher's words may take: one argument may hold 128 KiB (MAX_ARG_STRLEN) and
+ * the whole command line shares the kernel's limit with the environment, so the launcher keeps
+ * far below both.
+ */
+export const OVERLAY_LAUNCHER_MAX_BYTES = 64 * 1024;
+
+/**
+ * The words that run the staged {@link OVERLAY_MOUNTER} (`script`, a private file of the device)
+ * for `mounts` before the rest of a command line. Refused, naming the cause, when they would not
+ * fit a command line.
+ */
 export function overlayLauncher(
   mounts: readonly { lower: string; upper: string; work: string; merged: string }[],
+  script: string,
   pythonPath: string = OVERLAY_PYTHON,
 ): string[] {
-  return [
+  const words = [
     pythonPath,
     "-I",
-    "-c",
-    OVERLAY_MOUNTER,
+    script,
     ...mounts.flatMap((m) => [m.lower, m.upper, m.work, m.merged]),
     "--",
   ];
+  const bytes = words.reduce((n, w) => n + Buffer.byteLength(w) + 1, 0);
+  if (bytes > OVERLAY_LAUNCHER_MAX_BYTES)
+    throw new SandboxScopeDeniedError(
+      `The command's overlay launcher needs ${bytes} bytes of command line for ${mounts.length} write roots, more than the ${OVERLAY_LAUNCHER_MAX_BYTES} it may take (MAX_ARG_STRLEN and the kernel's command line limit); run the command with fewer or shorter write roots`,
+    );
+  return words;
 }
 
 /**
@@ -501,6 +523,8 @@ export interface CommandOverlayOptions {
   writable: readonly string[];
   /** Places the command writes directly (its temporary directory, sandbox home). */
   unvetted: readonly string[];
+  /** The staged {@link OVERLAY_MOUNTER} (a private file of the device): what mounts the overlays. */
+  mounterPath?: string;
   pythonPath?: string;
   onDiagnostic?: (text: string) => void;
   seams?: OverlaySeams;
@@ -599,6 +623,8 @@ export class CommandOverlay {
 
   /** The runtime's `filesystem.linuxOverlayLauncher`: mounts every overlay, then runs bwrap. */
   get launcher(): string[] {
+    if (!this.options.mounterPath)
+      throw new SandboxScopeDeniedError("The command's overlay needs the device's staged mounter");
     return overlayLauncher(
       this.states.map((s) => ({
         lower: s.root,
@@ -606,6 +632,7 @@ export class CommandOverlay {
         work: s.work,
         merged: s.mountPoint,
       })),
+      this.options.mounterPath,
       this.options.pythonPath,
     );
   }

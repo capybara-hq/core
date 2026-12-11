@@ -10,7 +10,8 @@ connection directory every command is denied. Now the device mounts each command
 (a user and mount namespace of the command's own, `userxattr`) and bubblewrap only binds the
 mounted directory; the runtime manifest marks the executable files and staging gives them 0500
 whatever the installed mode; the staged helpers are readable inside the sandbox. `login` checks
-bwrap, socat, ripgrep, pasta and python3, runs one command the way every sandboxed command runs,
-refuses `~/.capybara/device` on overlayfs or NFS and a home whose path leaves no room for the unix
-sockets, and the network namespace's bridge socket moved to `~/.capybara/device/run/` (in the
-connection directory its path passed the socket limit with a home of 15 bytes).
+bwrap, socat, ripgrep, pasta and python3, runs one real sandboxed command through the operation
+worker (refusing to log in when it fails although the dependencies are present), refuses `~/.capybara/device` on overlayfs or NFS and a home whose path leaves no room for the unix
+sockets, and the network namespace's bridge socket moved to `~/.capybara/device/run/`, one per namespace
+instance (in the connection directory its path passed the socket limit with a home of 15 bytes).
+bubblewrap and nsenter are resolved to absolute paths once per process.

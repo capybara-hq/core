@@ -105,7 +105,7 @@ beforeEach(() => {
 });
 
 /** What the OS sandbox check answers (login and mode never run the real one in tests). */
-let sandbox: { ok: true } | { ok: false; reason: string } = { ok: true };
+let sandbox: { ok: true } | { ok: false; reason: string; broken?: true } = { ok: true };
 beforeEach(() => {
   sandbox = { ok: true };
 });
@@ -464,6 +464,23 @@ describe("login", () => {
     });
     expect(opened).toEqual([]);
     expect(existsSync(join(machineDir(), "connections"))).toBe(false);
+  });
+
+  it("refuses before asking anything when a real sandboxed command fails here", async () => {
+    sandbox = {
+      ok: false,
+      reason: "a program every sandboxed command starts through could not run",
+      broken: true,
+    };
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base, "--json"])).toBe(1);
+    expect(out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1)).toMatchObject({
+      event: "error",
+      code: "sandbox_broken",
+      message: expect.stringContaining("Sandboxed commands fail on this machine: a program every"),
+    });
+    expect(opened).toEqual([]);
+    expect(tokenAnswers).toHaveLength(1);
   });
 
   it("says sandboxed work cannot run when the OS sandbox is unavailable, and what to do", async () => {

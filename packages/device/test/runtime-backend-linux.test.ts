@@ -8,7 +8,7 @@ import {
   statfsSync,
   symlinkSync,
 } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, get, type Server } from "node:http";
 import {
   createConnection,
@@ -27,15 +27,23 @@ import type {
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionNetns } from "../src/exec/linux-netns.js";
-import { CONFLICT_MARK, OVERLAY_MAX_BYTES } from "../src/exec/linux-overlay.js";
+import {
+  CONFLICT_MARK,
+  OVERLAY_MAX_BYTES,
+  OVERLAY_MOUNTER,
+  overlayLauncher,
+} from "../src/exec/linux-overlay.js";
 import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { overlayUpperProblem } from "../src/exec/overlay-fs.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
+import { acquireSealedRuntime } from "../src/exec/runtime-source.js";
 import {
+  type LinuxSandboxProbeOptions,
   linuxInstallHint,
   linuxNamespaceProblems,
   linuxSandboxProbe,
+  probeFailure,
   sandboxAvailability,
 } from "../src/exec/sandbox-check.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
@@ -209,6 +217,33 @@ describe.runIf(linux && required && missing !== undefined)("Linux sandbox is req
   });
 });
 
+/**
+ * Runs `argv` in the user and network namespaces of `pid` with CAP_NET_ADMIN kept (as the
+ * namespace's owner may): what `nsenter --keep-caps` does, which util-linux has only from 2.40
+ * (Ubuntu 24.04 ships 2.39). setns into the user namespace gives every capability in it; the
+ * capability is made inheritable and ambient so it survives the exec of a non-root program.
+ */
+function asNamespaceOwner(pid: number, argv: string[]): void {
+  const script = [
+    "import ctypes, os, sys",
+    "libc = ctypes.CDLL(None, use_errno=True)",
+    "pid = sys.argv[1]",
+    "for ns, flag in (('user', 0x10000000), ('net', 0x40000000)):",
+    "    fd = os.open('/proc/%s/ns/%s' % (pid, ns), os.O_RDONLY)",
+    "    assert libc.setns(fd, flag) == 0, os.strerror(ctypes.get_errno())",
+    "    os.close(fd)",
+    "class Header(ctypes.Structure): _fields_ = [('version', ctypes.c_uint32), ('pid', ctypes.c_int)]",
+    "class Data(ctypes.Structure): _fields_ = [('effective', ctypes.c_uint32), ('permitted', ctypes.c_uint32), ('inheritable', ctypes.c_uint32)]",
+    "header, data = Header(0x20080522, 0), (Data * 2)()",
+    "assert libc.capget(ctypes.byref(header), data) == 0",
+    "data[0].inheritable |= 1 << 12",
+    "assert libc.capset(ctypes.byref(header), data) == 0, os.strerror(ctypes.get_errno())",
+    "assert libc.prctl(47, 2, 12, 0, 0) == 0, os.strerror(ctypes.get_errno())",
+    "os.execvp(sys.argv[2], sys.argv[2:])",
+  ].join("\n");
+  execFileSync("python3", ["-I", "-c", script, String(pid), ...argv]);
+}
+
 describe("Linux dependency check", () => {
   const probe = (over: Partial<Record<string, string | undefined>> = {}) => ({
     which: (n: string) => (over[`which:${n}`] === "" ? undefined : `/usr/bin/${n}`),
@@ -257,12 +292,49 @@ describe("Linux dependency check", () => {
     expect(linuxInstallHint("ID=fedora")).toMatch(/sudo dnf install /);
     expect(linuxInstallHint("ID=arch")).toMatch(/sudo pacman -S /);
   });
+  it("names the cause of a probe command's failure: the overlay mount (125), a helper (127)", () => {
+    const o = { stateDir: "/h/.capybara/device", appArmor: "" };
+    expect(
+      probeFailure(
+        125,
+        "capybara-device could not mount the command overlay (/w): Invalid argument\n",
+        o,
+      ),
+    ).toMatch(
+      /mounting the command's overlay .*Invalid argument.*not overlayfs, NFS, FUSE, CIFS\/SMB, 9p or eCryptfs/,
+    );
+    expect(probeFailure(127, "bash: /x/apply-seccomp: No such file or directory\n", o)).toMatch(
+      /a program every sandboxed command starts through could not run .*apply-seccomp.*reinstall capybara-device/,
+    );
+    expect(probeFailure(1, "bwrap: Unknown option --foo\n", o)).toMatch(/bubblewrap 0\.8 or later/);
+  });
+  it("refuses an overlay launcher that would not fit a command line", () => {
+    const long = `/${"d".repeat(4000)}`;
+    const mounts = Array.from({ length: 5 }, () => ({
+      lower: long,
+      upper: long,
+      work: long,
+      merged: long,
+    }));
+    expect(() => overlayLauncher(mounts, "/m.py")).toThrow(
+      /more than the 65536 it may take \(MAX_ARG_STRLEN/,
+    );
+    expect(overlayLauncher(mounts.slice(0, 1), "/m.py").slice(0, 3)).toEqual([
+      "/usr/bin/python3",
+      "-I",
+      "/m.py",
+    ]);
+  });
   it("refuses a state directory on overlayfs or NFS, naming the fix", () => {
     const on = (type: number) => overlayUpperProblem("/home/u/.capybara/device", () => ({ type }));
     expect(on(0x794c7630)).toMatch(
       /\/home\/u\/\.capybara\/device is on overlayfs, .*mount a volume or bind mount at ~\/\.capybara/,
     );
     expect(on(0x6969)).toMatch(/is on NFS/);
+    expect(on(0x65735546)).toMatch(/is on FUSE/);
+    expect(on(0xff534d42)).toMatch(/is on CIFS/);
+    expect(on(0x01021997)).toMatch(/is on 9p/);
+    expect(on(0xf15f)).toMatch(/is on eCryptfs/);
     expect(on(0xef53)).toBeUndefined();
   });
 });
@@ -271,28 +343,58 @@ describe("Linux dependency check", () => {
 // the device's own overlay mount, bubblewrap binding it). It must pass on bubblewrap 0.9 (Ubuntu
 // 24.04), which has no --overlay.
 describe.runIf(ready)("Linux login probe", () => {
-  it("writes through the device's overlay into its upper directory, and leaves nothing", async () => {
-    const stateDir = join(root, "probe-state");
-    await mkdir(stateDir, { mode: 0o700 });
-    expect(await linuxSandboxProbe({ stateDir })).toEqual({ ok: true });
-    expect(readdirSync(stateDir)).toEqual([]);
+  /** A home of the probe's own, its state directory, and the probe on the workspace runtime. */
+  const probe = async (name: string, over: Partial<LinuxSandboxProbeOptions> = {}) => {
+    const probeHome = join(root, name);
+    const stateDir = join(probeHome, ".capybara/device");
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    const r = await linuxSandboxProbe({
+      stateDir,
+      home: probeHome,
+      // a source tree has no shipped manifest: the workspace runtime, staged in the probe's
+      // denied directory as the program stages it
+      verify: (stageIn) => sealWorkspaceRuntime(stageIn),
+      ...over,
+    });
+    return { r, probeHome, stateDir };
+  };
+  // the probe sealed its own (removed) copy: the other tests launch from theirs again
+  afterAll(async () => {
+    if (ready) Object.assign(seal, await sealWorkspaceRuntime(state));
   });
-  it("names the bubblewrap that cannot run as the device runs it", async () => {
-    const stateDir = join(root, "probe-state-bwrap");
-    await mkdir(stateDir, { mode: 0o700 });
-    const r = await linuxSandboxProbe({ stateDir, bwrap: "/bin/false" });
-    expect(r).toMatchObject({ ok: false });
-    expect(!r.ok && r.reason).toMatch(/bubblewrap cannot run a command the way/);
+
+  it("runs a real sandboxed command: its write reaches the machine; nothing is left", async () => {
+    const { r, probeHome, stateDir } = await probe("probe-ok");
+    expect(r).toEqual({ ok: true });
+    // only the (empty) socket directory remains, and an empty workspace directory
+    expect(readdirSync(stateDir)).toEqual(["run"]);
+    expect(readdirSync(join(stateDir, "run"))).toEqual([]);
+    expect(readdirSync(join(probeHome, ".capybara/workspace"))).toEqual([]);
   });
+
+  it("fails when the staged seccomp helper is broken", async () => {
+    const { r } = await probe("probe-broken", {
+      afterVerify: async (hash) => {
+        const held = await acquireSealedRuntime(hash);
+        held.release();
+        const helper = held.stagedFile(`vendor/seccomp/${process.arch}/apply-seccomp`);
+        if (!helper) throw new Error("no staged helper");
+        await chmod(helper, 0o400);
+      },
+    });
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.reason).toMatch(/apply-seccomp/);
+  });
+
   it.runIf(statfsSync("/").type === 0x794c7630)(
     "refuses a state directory on overlayfs (a container's root)",
     async () => {
-      const stateDir = await mkdtemp("/var/tmp/cap-probe-");
+      const home = await mkdtemp("/var/tmp/cap-probe-");
       try {
-        const r = await linuxSandboxProbe({ stateDir });
+        const r = await linuxSandboxProbe({ stateDir: join(home, "state"), home });
         expect(!r.ok && r.reason).toMatch(/is on overlayfs, .*mount a volume or bind mount/);
       } finally {
-        await rm(stateDir, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true });
       }
     },
   );
@@ -500,19 +602,24 @@ setInterval(() => {}, 1000);`,
     }
   });
 
-  /** A backend in free mode: the write root is a home of its own (fixed rules for that home). */
+  /**
+   * A backend in free mode on a home of its own: the write root is the connection's device
+   * workspace, `~/.capybara/workspace/<deviceId>` (free mode no longer writes the home).
+   */
   async function freeMode(name: string) {
     const fakeHome = join(root, name);
-    await mkdir(fakeHome);
+    const workspace = join(fakeHome, ".capybara/workspace/x");
+    await mkdir(workspace, { recursive: true });
     const homeState = join(root, `${name}-state`);
     await mkdir(homeState, { mode: 0o700 });
     const homeBackend = createRuntimeBackend({
       outsideSandbox: async () => {},
       fixed: fixedRules({
         home: fakeHome,
-        stateDir: join(fakeHome, "capybara-device"),
-        connectionDir: join(fakeHome, "capybara-device/connections/x"),
+        stateDir: join(fakeHome, ".capybara/device"),
+        connectionDir: join(fakeHome, ".capybara/device/connections/x"),
         otherConnectionDirs: [],
+        ownFreeRoot: workspace,
       }),
       stateDir: homeState,
       runtimeHash: seal.runtimeHash,
@@ -523,12 +630,12 @@ setInterval(() => {}, 1000);`,
       homeBackend.exec(
         {
           scope: scope(),
-          args: { command, cwd: fakeHome, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
+          args: { command, cwd: workspace, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
         },
-        rulesWith({ writeRoots: [fakeHome] }),
+        rulesWith({ writeRoots: [workspace] }),
         signal,
       );
-    return { fakeHome, exec };
+    return { fakeHome, workspace, exec };
   }
 
   const git = (...args: string[]) => execFileSync("git", args);
@@ -940,8 +1047,8 @@ setInterval(() => {}, 1000);`,
     expect(existsSync(join(repo, ".git/sequencer"))).toBe(false);
   });
 
-  it("free mode: the home's persistence locations never reach the machine, the rest does", async () => {
-    const { fakeHome, exec } = await freeMode("fake-home");
+  it("free mode: the home's persistence locations stay unwritable, the device workspace is written", async () => {
+    const { fakeHome, workspace, exec } = await freeMode("fake-home");
     const targets = {
       fish: ".config/fish/functions/ls.fish",
       gitconfig: ".gitconfig",
@@ -952,19 +1059,20 @@ setInterval(() => {}, 1000);`,
       autostart: ".config/autostart/x.desktop",
       systemdUser: ".config/systemd/user/x.service",
       bashrc: ".bashrc",
-      scratch: "scratch/x",
     };
-    const script = Object.entries(targets)
-      .map(
+    const at = (rel: string) => JSON.stringify(join(fakeHome, rel));
+    const script = [
+      ...Object.entries(targets).map(
         ([k, rel]) =>
-          `(mkdir -p "$(dirname ${JSON.stringify(join(fakeHome, rel))})" && printf x > ${JSON.stringify(join(fakeHome, rel))}) 2>/dev/null || echo ${k}:failed`,
-      )
-      .join("; ");
+          `(mkdir -p "$(dirname ${at(rel)})" && printf x > ${at(rel)}) 2>/dev/null && echo ${k}:written`,
+      ),
+      `mkdir -p scratch && printf x > scratch/x && echo scratch:written`,
+    ].join("; ");
     const r = await exec(script);
-    expect(r.stdout, r.stderr).toBe("");
+    expect(r.stdout, r.stderr).toBe("scratch:written\n");
     for (const [k, rel] of Object.entries(targets))
-      expect(existsSync(join(fakeHome, rel)), k).toBe(k === "scratch");
-    expect(r.droppedCount).toBeGreaterThanOrEqual(9);
+      expect(existsSync(join(fakeHome, rel)), k).toBe(false);
+    expect(readFileSync(join(workspace, "scratch/x"), "utf8")).toBe("x");
   });
 
   it("a service listens on its own socket; no host socket is reached", async () => {
@@ -1177,6 +1285,62 @@ setInterval(() => {}, 1000);`,
     expect(readdirSync(overlayDir)).toEqual([]);
   });
 
+  it("a command cannot unmount or remount its bound write root", async () => {
+    const p = JSON.stringify(project);
+    const r = await run(
+      [
+        `umount ${p} 2>/dev/null && echo UNMOUNTED`,
+        `umount -l ${p} 2>/dev/null && echo LAZY`,
+        `mount -o remount,bind,ro ${p} 2>/dev/null && echo REMOUNTED`,
+        `mount -t tmpfs none ${p} 2>/dev/null && echo MOUNTED`,
+        "printf x > still-writable && echo done",
+      ].join("; "),
+    );
+    expect(r.stdout, r.stderr).toBe("done\n");
+    expect(readFileSync(join(project, "still-writable"), "utf8")).toBe("x");
+  });
+
+  it("a command reaches none of its overlay's upper, work or merged directories", async () => {
+    await writeFile(join(project, "seen-through-merged"), "x");
+    const d = JSON.stringify(overlayDir);
+    const r = await run(
+      [
+        // the device's overlay directory is under the denied state directory: empty to the command
+        `ls -A ${d} 2>/dev/null | wc -l`,
+        // its own merged directory is listed in mountinfo (a shadowed copy of the mount) but cannot
+        // be reached; upper and work are named nowhere, only by descriptor
+        `for m in $(grep -o "${overlayDir}/[^ ]*/merged" /proc/self/mountinfo); do cat "$m/seen-through-merged" 2>/dev/null && echo REACHED; done`,
+        `grep -cE "${overlayDir}/[^ ]*/(upper|work)" /proc/self/mountinfo`,
+        "true",
+      ].join("; "),
+    );
+    expect(r.stdout.split(/\s+/).filter(Boolean)).toEqual(["0", "0"]);
+  });
+
+  it("the overlay mounter refuses a merged directory that is a link (exit 125)", async () => {
+    const base = await mkdtemp(join(root, "mounter-"));
+    for (const d of ["lower", "upper", "work", "real"]) await mkdir(join(base, d));
+    await symlink(join(base, "real"), join(base, "merged"));
+    await writeFile(join(base, "mounter.py"), OVERLAY_MOUNTER);
+    const argv = [
+      "-I",
+      join(base, "mounter.py"),
+      ...["lower", "upper", "work", "merged"].map((d) => join(base, d)),
+      "--",
+      "/bin/true",
+    ];
+    const status = await new Promise<{ code: number | null; stderr: string }>((resolveRun) => {
+      const child = spawn("/usr/bin/python3", argv, { stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.on("data", (c: Buffer) => {
+        stderr += c.toString();
+      });
+      child.on("close", (code) => resolveRun({ code, stderr }));
+    });
+    expect(status.code).toBe(125);
+    expect(status.stderr).toMatch(/could not mount the command overlay .*merged/);
+  });
+
   it("overlay markers a command sets itself are ignored", async () => {
     // the kernel stores them as user.overlay.overlay.*: only its own markers are honoured
     await mkdir(join(project, "marks"), { recursive: true });
@@ -1238,20 +1402,7 @@ setInterval(() => {}, 1000);`,
       await routed.start();
       expect((await runWith(routed)).exitCode).toBe(0);
       // the owner keeps its capabilities in the namespace; a sandboxed command joins without them
-      execFileSync("nsenter", [
-        "--preserve-credentials",
-        "--keep-caps",
-        "--user",
-        "--net",
-        "-t",
-        String(routed.pid),
-        "ip",
-        "addr",
-        "add",
-        "10.77.0.2/24",
-        "dev",
-        "lo",
-      ]);
+      asNamespaceOwner(routed.pid, ["ip", "addr", "add", "10.77.0.2/24", "dev", "lo"]);
       await expect(runWith(routed)).rejects.toThrow(/would bypass the proxy/);
       // pasta killed: the namespace reports it and refuses further commands
       await ended.start();

@@ -10,7 +10,8 @@ import { credentialPath, readCredential, stateDir, writePrivate } from "./state.
  *   machine.json                 { "version": 1 }
  *   run/                         0700; the unix sockets of each running connection
  *     <sha256(deviceId)[:16]>.sock         its control socket
- *     <sha256(deviceId)[:16]>.fwd          Linux: its network namespace's forwarder bridge
+ *     <sha256(deviceId)[:16]>.<4 hex>      Linux: its network namespace's forwarder bridge
+ *     probe-<8 hex>.f                      Linux: login's sandbox probe, while it runs
  *   connections/<deviceId>/      0700; credential.json, consent.json, prompts.json, state.lock,
  *                                pid, commands.log, service.log, other private files
  *
@@ -93,14 +94,38 @@ export function controlSocketPathFor(machineDir: string, deviceId: string): stri
 }
 
 /**
- * Linux: the socket of the bridge into the connection's network namespace,
- * `<machineDir>/run/<first 16 hex of sha256(deviceId)>.fwd`: fixed length too, no longer than the
- * control socket (in the connection directory, with a UUID device id, the path passed the limit
- * with a home of 15 bytes). One namespace runs per connection at a time; its bridge replaces a
- * file left at the path.
+ * Linux: the socket of the bridge into one instance of the connection's network namespace,
+ * `<machineDir>/run/<first 16 hex of sha256(deviceId)>.<instance>`, `instance` 4 hex (random per
+ * start): as long as the control socket's path, whatever the device id (in the connection
+ * directory, with a UUID device id, the path passed the limit with a home of 15 bytes), and one
+ * instance's teardown never removes another's socket.
  */
-export function forwardSocketPathFor(machineDir: string, deviceId: string): string {
-  return join(runDir(machineDir), `${runName(deviceId)}.fwd`);
+export function forwardSocketPathFor(
+  machineDir: string,
+  deviceId: string,
+  instance: string,
+): string {
+  if (!/^[0-9a-f]{4}$/.test(instance)) throw new Error("A bridge instance is 4 hex digits");
+  return join(runDir(machineDir), `${runName(deviceId)}.${instance}`);
+}
+
+/**
+ * Linux: the bridge socket of `login`'s sandbox probe, `<machineDir>/run/probe-<8 hex>.f`
+ * (`instance`, random per probe): shorter than the control socket's path.
+ */
+export function probeSocketPathFor(machineDir: string, instance: string): string {
+  if (!/^[0-9a-f]{8}$/.test(instance)) throw new Error("A probe instance is 8 hex digits");
+  return join(runDir(machineDir), `probe-${instance}.f`);
+}
+
+/** Every kind of socket path the program makes in `machineDir`, at its longest. */
+export function machineSocketPaths(machineDir: string): string[] {
+  const id = "x";
+  return [
+    controlSocketPathFor(machineDir, id),
+    forwardSocketPathFor(machineDir, id, "ffff"),
+    probeSocketPathFor(machineDir, "ffffffff"),
+  ];
 }
 
 /**
@@ -109,9 +134,11 @@ export function forwardSocketPathFor(machineDir: string, deviceId: string): stri
  */
 export const SOCKET_PATH_MAX_BYTES = 103;
 
-/** The longest socket path a machine directory makes (the control socket's name is the longest). */
+/** The longest of {@link machineSocketPaths}: what `login` checks against the limit. */
 export function longestSocketPath(machineDir: string): string {
-  return controlSocketPathFor(machineDir, "x");
+  return machineSocketPaths(machineDir).reduce((a, b) =>
+    Buffer.byteLength(b) > Buffer.byteLength(a) ? b : a,
+  );
 }
 
 /**

@@ -22,6 +22,8 @@ import {
   controlSocketPathFor,
   forwardSocketPathFor,
   longestSocketPath,
+  machineSocketPaths,
+  probeSocketPathFor,
 } from "../src/connections.js";
 import { queryControl } from "../src/control/client.js";
 import {
@@ -192,14 +194,17 @@ describe("control socket: where and with which permissions", () => {
     expect(existsSync(controlSocketPath(base))).toBe(false);
   });
 
-  it("socket names have a fixed length, whatever the device id; the control socket is the longest", () => {
+  it("socket names have a fixed length, whatever the device id; none is longer than the control socket", () => {
     const longest = "a".repeat(128);
-    expect(controlSocketPathFor(m, longest).length).toBe(controlSocketPathFor(m, "e1").length);
-    expect(forwardSocketPathFor(m, longest).length).toBe(forwardSocketPathFor(m, "e1").length);
-    expect(forwardSocketPathFor(m, longest).length).toBeLessThan(
-      controlSocketPathFor(m, longest).length,
-    );
-    expect(longestSocketPath(m).length).toBe(controlSocketPathFor(m, longest).length);
+    const control = controlSocketPathFor(m, longest);
+    expect(control.length).toBe(controlSocketPathFor(m, "e1").length);
+    expect(forwardSocketPathFor(m, longest, "0a1b").length).toBe(control.length);
+    expect(probeSocketPathFor(m, "0a1b2c3d").length).toBeLessThan(control.length);
+    // each start of a namespace has its own socket: one teardown never removes another's
+    expect(forwardSocketPathFor(m, "e1", "0a1b")).not.toBe(forwardSocketPathFor(m, "e1", "ffff"));
+    expect(() => forwardSocketPathFor(m, "e1", "../x")).toThrow();
+    expect(machineSocketPaths(m)).toHaveLength(3);
+    expect(Buffer.byteLength(longestSocketPath(m))).toBe(Buffer.byteLength(control));
     // a home up to 60 bytes fits: `/.capybara/device/run/<16 hex>.sock` is 43 more
     const home60 = `/${"h".repeat(59)}`;
     expect(Buffer.byteLength(longestSocketPath(join(home60, ".capybara/device")))).toBe(103);

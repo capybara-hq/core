@@ -54,7 +54,13 @@ import {
   writeCredential,
 } from "../state.js";
 
-type SandboxResult = { ok: true } | { ok: false; reason: string };
+/**
+ * `broken`: the sandbox's dependencies are here, but a command run the way every sandboxed
+ * command runs failed (Linux): the install is defective, and `login` refuses rather than connect a
+ * device whose every command would fail. Without `broken` the sandbox is only missing: `login`
+ * connects and says what to install.
+ */
+type SandboxResult = { ok: true } | { ok: false; reason: string; broken?: true };
 
 /**
  * The OS sandbox check `login` uses (default: the runtime's dependency check, then on Linux one
@@ -65,13 +71,15 @@ export type SandboxCheck = () => SandboxResult | Promise<SandboxResult>;
 async function checkSandbox(
   check: SandboxCheck | undefined,
   machineDir: string,
+  home: string,
   platform: NodeJS.Platform,
 ): Promise<SandboxResult> {
   if (check !== undefined) return check();
   const { sandboxAvailability, linuxSandboxProbe } = await import("../exec/sandbox-check.js");
   const available = sandboxAvailability();
   if (!available.ok || platform !== "linux") return available;
-  return linuxSandboxProbe({ stateDir: machineDir });
+  const probed = await linuxSandboxProbe({ stateDir: machineDir, home });
+  return probed.ok ? probed : { ...probed, broken: true };
 }
 
 /**
@@ -342,6 +350,14 @@ export async function login(
     if (problem !== undefined)
       return fail("machine_dir_unusable", `Cannot use ${deps.machineDir}: ${problem}.`, 1);
   }
+  // also before the person approves anything: one command run as every sandboxed command runs
+  const available = await checkSandbox(deps.sandboxAvailable, deps.machineDir, deps.home, platform);
+  if (!available.ok && available.broken)
+    return fail(
+      "sandbox_broken",
+      `Sandboxed commands fail on this machine: ${available.reason}. Fix this, then log in again.`,
+      1,
+    );
 
   try {
     const auth = await authorize(fetchFn, baseUrl, {
@@ -436,7 +452,6 @@ export async function login(
           }
         /** Why sandboxed work cannot run here: the OS sandbox is missing. */
         let noSandbox: string | undefined;
-        const available = await checkSandbox(deps.sandboxAvailable, deps.machineDir, platform);
         if (!available.ok) noSandbox = available.reason;
         // the consent text says what the deployment can do here; the question is asked once per
         // connection (a connection that already has its consent keeps it)

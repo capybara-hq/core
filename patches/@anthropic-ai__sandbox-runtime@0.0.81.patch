@@ -1,5 +1,5 @@
 diff --git a/dist/sandbox/linux-sandbox-utils.js b/dist/sandbox/linux-sandbox-utils.js
-index b3acba671fe6356ad5d9e187ca13753f345f931b..5c9e1b38cac47af88906ccf108e8d61f849fce65 100644
+index b3acba671fe6356ad5d9e187ca13753f345f931b..11a4c1f7676bff9616bfd8fb918a561af6d0cc58 100644
 --- a/dist/sandbox/linux-sandbox-utils.js
 +++ b/dist/sandbox/linux-sandbox-utils.js
 @@ -818,7 +818,8 @@ export class WorkingDirectoryChanged extends Error {
@@ -134,7 +134,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..5c9e1b38cac47af88906ccf108e8d61f
   */
  export async function wrapCommandWithSandboxLinux(params) {
 -    const { command, commandId, needsNetworkRestriction, httpSocketPath, socksSocketPath, httpProxyPort, socksProxyPort, proxyAuthToken, caCertPath, javaAgentJarPath, unsetEnvVars, setEnvVars, maskedFileBinds, maskedFileStoreDir, enableWeakerNestedSandbox, allowNestedUserNamespaces, allowAllUnixSockets, binShell, ripgrepConfig = { command: 'rg' }, mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH, allowGitConfig = false, gitSafeDirectories, seccompConfig, bwrapPath, socatPath, observeSocketPath, abortSignal, } = params;
-+    const { command, commandId, needsNetworkRestriction, httpSocketPath, socksSocketPath, httpProxyPort, socksProxyPort, proxyAuthToken, caCertPath, javaAgentJarPath, unsetEnvVars, setEnvVars, maskedFileBinds, maskedFileStoreDir, enableWeakerNestedSandbox, allowNestedUserNamespaces, allowAllUnixSockets, binShell, ripgrepConfig = { command: 'rg' }, mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH, allowGitConfig = false, gitSafeDirectories, seccompConfig, bwrapPath, socatPath, observeSocketPath, abortSignal, networkNamespacePid, } = params;
++    const { command, commandId, needsNetworkRestriction, httpSocketPath, socksSocketPath, httpProxyPort, socksProxyPort, proxyAuthToken, caCertPath, javaAgentJarPath, unsetEnvVars, setEnvVars, maskedFileBinds, maskedFileStoreDir, enableWeakerNestedSandbox, allowNestedUserNamespaces, allowAllUnixSockets, binShell, ripgrepConfig = { command: 'rg' }, mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH, allowGitConfig = false, gitSafeDirectories, seccompConfig, bwrapPath, socatPath, observeSocketPath, abortSignal, networkNamespacePid, nsenterPath, } = params;
      // bubblewrap takes no patterns, so every path here is a name. The literal
      // lists are folded into the lists they belong to, once, so that nothing
      // below can read a list and miss them; a pattern in `allowOnly` that is no
@@ -149,7 +149,7 @@ index b3acba671fe6356ad5d9e187ca13753f345f931b..5c9e1b38cac47af88906ccf108e8d61f
 +        throw new Error(`Invalid linuxNetworkNamespacePid ${networkNamespacePid}`);
 +    }
 +    const launcher = networkNamespacePid !== undefined
-+        ? ['nsenter', '--preserve-credentials', '--user', '--net', '-t', String(networkNamespacePid), '--']
++        ? [nsenterPath ?? 'nsenter', '--preserve-credentials', '--user', '--net', '-t', String(networkNamespacePid), '--']
 +        : [];
 +    // capybara patch: write roots mounted as overlays need the embedder's launcher, which mounts
 +    // them (inside the namespace joined above) and then runs bwrap
@@ -589,10 +589,10 @@ index 54970f754e71188fb6ab98971b39560b0b8f8724..f69144351e5c8dc090cc20cd182bbc76
      };
  }
 diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
-index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..18c2e192ac1c416c79e9ac3e7b666b132d4764e2 100644
+index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..1dfdeae87b9417d0f23434c67680be3e5fc62b8e 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
-@@ -608,6 +608,35 @@ export const NetworkConfigSchema = z.object({
+@@ -608,6 +608,41 @@ export const NetworkConfigSchema = z.object({
          'deniedDomains. A permitted name that resolves only into these is refused instead of dialed. A name may ' +
          'resolve to a denied address only if that IP literal (and port) is itself in allowedDomains. Not evaluated ' +
          'for connections routed through parentProxy (including one taken from HTTP_PROXY/HTTPS_PROXY) or mitmProxy (that hop resolves the name).'),
@@ -608,6 +608,12 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..18c2e192ac1c416c79e9ac3e7b666b13
 +        .min(2)
 +        .optional()
 +        .describe('Linux only: the pid of a process whose user and network namespaces every sandboxed command joins (nsenter) instead of bwrap --unshare-net, so the commands share one loopback. The embedder owns that namespace and keeps it free of any route but loopback: the proxy stays the only way out. Each command gets its own relay address (127.x.y.z) in it.'),
++    // capybara patch: the absolute nsenter that joins linuxNetworkNamespacePid (default: PATH)
++    linuxNsenterPath: z
++        .string()
++        .startsWith('/')
++        .optional()
++        .describe('Linux only: the absolute path of the nsenter that joins linuxNetworkNamespacePid (default: nsenter on PATH)'),
 +    // capybara patch: the embedder's decision on an address the guard would refuse
 +    allowResolved: z
 +        .custom(val => typeof val === 'function', { message: 'allowResolved must be a function' })
@@ -628,7 +634,7 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..18c2e192ac1c416c79e9ac3e7b666b13
      allowUnixSockets: z
          .array(z.string())
          .optional()
-@@ -640,6 +669,18 @@ export const NetworkConfigSchema = z.object({
+@@ -640,6 +675,18 @@ export const NetworkConfigSchema = z.object({
      }))
          .optional()
          .describe('macOS only: Additional XPC/Mach service names to allow looking up. Supports trailing-wildcard prefix matching (e.g., "2BUA8C4S2C.com.1password.*"). Needed for tools like 1Password CLI, Playwright, or the iOS Simulator that communicate via XPC.'),
@@ -647,7 +653,7 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..18c2e192ac1c416c79e9ac3e7b666b13
      httpProxyPort: z
          .number()
          .int()
-@@ -832,6 +873,32 @@ export const FilesystemConfigSchema = z.object({
+@@ -832,6 +879,32 @@ export const FilesystemConfigSchema = z.object({
          .boolean()
          .optional()
          .describe('Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.'),
@@ -681,7 +687,7 @@ index 76b00b1dc82a2d42a451a9f58068cbbd5e68da75..18c2e192ac1c416c79e9ac3e7b666b13
  /**
   * Configuration schema for ignoring specific sandbox violations
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index d475e55977bf54a2fe00a0c6aba38313761d55aa..7afeac096d5175174c2a5b6c764d2ff9d2d7c533 100644
+index d475e55977bf54a2fe00a0c6aba38313761d55aa..50adab96fa7fdfccb4efa8ffd604bec6760765fc 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
 @@ -26,6 +26,8 @@ import { canonicalizeHost, isValidHost, redactUrl, resolveParentProxy, } from '.
@@ -753,12 +759,13 @@ index d475e55977bf54a2fe00a0c6aba38313761d55aa..7afeac096d5175174c2a5b6c764d2ff9
                  ignoreViolations: getIgnoreViolations(),
                  allowPty,
                  allowGitConfig: getAllowGitConfig(),
-@@ -2040,6 +2067,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -2040,6 +2067,9 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  bwrapPath: config?.bwrapPath,
                  socatPath: config?.socatPath,
                  observeSocketPath: linuxMonitor?.observeSocketPath,
 +                // capybara patch: the embedder's shared network namespace
 +                networkNamespacePid: config?.network?.linuxNetworkNamespacePid,
++                nsenterPath: config?.network?.linuxNsenterPath,
                  abortSignal,
              }).catch((err) => {
                  // It awaits once more, for its scan: see the invariant above.
