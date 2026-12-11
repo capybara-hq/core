@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -37,7 +38,7 @@ import {
   SHA256,
   sandboxBind,
 } from "./engine-policy.js";
-import { EngineVaults } from "./engine-vaults.js";
+import { EngineVaults, VAULT_CLASS_FILE } from "./engine-vaults.js";
 
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
@@ -166,6 +167,9 @@ async function launchBody(req: IncomingMessage): Promise<LaunchBody> {
   }
 }
 
+/** The caller closed its request before the launch finished: the launch is not needed. */
+class Abandoned extends Error {}
+
 async function launch(
   options: EngineProxyOptions,
   capacity: GuardCapacity,
@@ -173,8 +177,10 @@ async function launch(
   owner: string,
   name: string,
   state: { createdVault: boolean; attempted: boolean },
+  gone: AbortSignal,
 ) {
   const { digest, incarnation, postgresPort } = body;
+  if (gone.aborted) throw new Abandoned();
   const prepared = await stageBinds(
     join(options.stateDirectory, "stage"),
     join(options.stateDirectory, "binds"),
@@ -197,7 +203,17 @@ async function launch(
     body.class,
     capacity.classes[body.class],
   );
+  // the class, for the reservation after a guard restart while no container exists yet
+  await writeFile(
+    join(options.stateDirectory, "binds", owner, name, VAULT_CLASS_FILE),
+    body.class,
+    {
+      flag: "wx",
+      mode: 0o444,
+    },
+  ).catch(() => refuse());
   await prepared.verify();
+  if (gone.aborted) throw new Abandoned();
   state.attempted = true;
   const created = await docker(options, "POST", `/containers/create?name=${name}`, {
     ...container,
@@ -207,10 +223,28 @@ async function launch(
   const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
   if (!CONTAINER_ID.test(Id ?? "") || Warnings?.length)
     throw new Error("Engine did not confirm isolated resources");
+  if (gone.aborted) return discard(options, Id, state);
   await prepared.verify();
   const started = await docker(options, "POST", `/containers/${Id}/start`);
   if (started.status !== 204) throw new Error("Engine start failed");
+  if (gone.aborted) return discard(options, Id, state);
   return { status: 201, data: Buffer.from(JSON.stringify({ Id })) };
+}
+
+/**
+ * Removes a container its caller no longer waits for, so it holds no reservation. Once the Engine
+ * confirms, the vault goes too (`attempted` reset); otherwise the vault stays for the sweep.
+ */
+async function discard(
+  options: EngineProxyOptions,
+  id: string,
+  state: { attempted: boolean },
+): Promise<never> {
+  const removed = await docker(options, "DELETE", `/containers/${id}?force=true&v=true`).catch(
+    () => undefined,
+  );
+  if (removed?.status === 204 || removed?.status === 404) state.attempted = false;
+  throw new Abandoned();
 }
 
 interface Inspect {
@@ -432,8 +466,6 @@ async function dispatch(
   const owner = ownerHash(req);
   const path = requestPath(req);
   const method = req.method;
-  // every authenticated request is the owner's heartbeat (a kernel reads the budget every 5 s)
-  vaults.admission.touch(owner);
   const createPrefix = "/containers/create?name=";
   if (
     method === "POST" &&
@@ -467,14 +499,25 @@ async function dispatch(
     // In the launch pipeline from here: a removal of the name waits for it (409).
     launching.add(name);
     const state = { createdVault: false, attempted: false };
+    // the caller gave up (its request closed before the response): stop waiting, skip a launch
+    // not yet created, and remove a container created after it left
+    const gone = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) gone.abort();
+    });
     let releaseSlot: (() => void) | undefined;
     try {
-      releaseSlot = await launches.acquire(owner, body.priority);
+      releaseSlot = await launches.acquire(owner, body.priority, gone.signal);
+      if (gone.signal.aborted) return;
       if (!releaseSlot) {
         writeCapacity(res, "launches", capacity.maxLaunches);
         return;
       }
-      finish(res, await launch(options, capacity, body, owner, name, state));
+      try {
+        finish(res, await launch(options, capacity, body, owner, name, state, gone.signal));
+      } catch (error) {
+        if (!(error instanceof Abandoned)) throw error;
+      }
     } finally {
       try {
         if (!state.attempted) {
@@ -527,13 +570,11 @@ async function dispatch(
 
 async function attach(
   options: EngineProxyOptions,
-  admission: SandboxAdmission,
   req: IncomingMessage,
   client: Duplex,
   head: Buffer,
 ) {
   const owner = ownerHash(req);
-  admission.touch(owner);
   const path = requestPath(req);
   const match = /^\/containers\/([a-f0-9]{64})\/attach\?(.*)$/.exec(path);
   const id = match?.[1];
@@ -602,7 +643,12 @@ export async function createEngineProxy(options: EngineProxyOptions) {
   const admission = new SandboxAdmission(capacity, options.now);
   const node: Node = {
     vaults: new EngineVaults(options.stateDirectory, admission),
-    launches: new LaunchScheduler(capacity.maxLaunches, options.timers),
+    launches: new LaunchScheduler(
+      capacity.maxLaunches,
+      options.timers,
+      undefined,
+      () => admission.liveOwners().length,
+    ),
     capacity,
   };
   await node.vaults.recover(await startupInventory(options));
@@ -620,7 +666,7 @@ export async function createEngineProxy(options: EngineProxyOptions) {
   server.maxRequestsPerSocket = 1;
   server.on("upgrade", (req, stream, head) => {
     stream.on("error", () => stream.destroy());
-    void attach(options, admission, req, stream, head).catch(() => {
+    void attach(options, req, stream, head).catch(() => {
       stream.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     });
   });

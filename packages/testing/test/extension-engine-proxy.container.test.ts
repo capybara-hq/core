@@ -814,6 +814,7 @@ async function guardLauncher(root: string, port: number) {
     secret: string,
     cls: "standard" | "stream" | "control",
     priority: "demand" | "prewarm",
+    signal?: AbortSignal,
   ) => {
     const name = `capybara-extension-22222222-2222-4222-8222-${(++next).toString().padStart(12, "0")}`;
     await writeFile(join(staging, `${name}.tgz`), archive);
@@ -822,6 +823,7 @@ async function guardLauncher(root: string, port: number) {
       method: "POST",
       headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret, "Content-Type": "application/json" },
       body: JSON.stringify({ digest, incarnation: name.slice(-36), class: cls, priority }),
+      ...(signal && { signal }),
     });
     return { name, response };
   };
@@ -965,6 +967,103 @@ it("queues two replicas' simultaneous cold starts instead of refusing them, dema
     expect((await g.budget(replicaA)).launches).toMatchObject({ active: 0, waiting: 0 });
   } finally {
     if (!engine.opened()) engine.open();
+    guard.closeAllConnections();
+    await Promise.all(
+      [engine.daemon, guard, ...g.listeners].map(
+        (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+      ),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("drops a launch whose kernel gave up while it waited, and never creates it (3.1b M3)", async () => {
+  const root = await realpath(await mkdtemp("/tmp/cap-gone-"));
+  await Promise.all([mkdir(join(root, "stage")), mkdir(join(root, "binds"))]);
+  const image = `sha256:${"a".repeat(64)}`;
+  const replicaA = "b".repeat(64);
+  const replicaB = "c".repeat(64);
+  const engine = await capacityEngine(root, image);
+  const guard = await createEngineProxy({
+    socket: engine.socket,
+    image,
+    stateDirectory: root,
+    capacity: capacity(8, 1),
+  });
+  guard.listen(0, "127.0.0.1");
+  await once(guard, "listening");
+  const address = guard.address();
+  if (!address || typeof address === "string") throw new Error("Missing guard listener");
+  const g = await guardLauncher(root, address.port);
+  try {
+    // A's launch holds the only slot at the Engine
+    const held = await g.launch(replicaA, "standard", "demand");
+    for (let i = 0; i < 500 && engine.arrivals.length < 1; i++) await g.budget(replicaA);
+    // B's launch waits for it, then B gives up
+    const giveUp = new AbortController();
+    const abandoned = await g.launch(replicaB, "standard", "demand", giveUp.signal);
+    let view = await g.budget(replicaB);
+    for (let i = 0; i < 500 && view.launches.waiting < 1; i++) view = await g.budget(replicaB);
+    expect(view).toMatchObject({ sandboxes: 2, launches: { waiting: 1 } });
+    giveUp.abort();
+    await expect(abandoned.response).rejects.toThrow();
+    // it left the queue and its reservation went with it, before any slot freed
+    for (let i = 0; i < 500 && view.launches.waiting > 0; i++) view = await g.budget(replicaB);
+    expect(view).toMatchObject({ sandboxes: 1, launches: { active: 1, waiting: 0 } });
+    engine.open();
+    expect((await held.response).status).toBe(201);
+    // the slot freed, and the Engine never saw the abandoned launch
+    expect((await g.budget(replicaB)).launches).toMatchObject({ active: 0, waiting: 0 });
+    expect(engine.arrivals).toEqual([held.name]);
+  } finally {
+    if (!engine.opened()) engine.open();
+    guard.closeAllConnections();
+    await Promise.all(
+      [engine.daemon, guard, ...g.listeners].map(
+        (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+      ),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reserves a staged vault as the class it records after a guard restart (3.1b L1)", async () => {
+  const root = await realpath(await mkdtemp("/tmp/cap-class-"));
+  await Promise.all([mkdir(join(root, "stage")), mkdir(join(root, "binds"))]);
+  const image = `sha256:${"a".repeat(64)}`;
+  const owner = "b".repeat(64);
+  const ownerHash = createHash("sha256").update(owner).digest("hex");
+  // a stream launch was staged (no container yet) when the guard restarted
+  const staged = join(
+    root,
+    "binds",
+    ownerHash,
+    "capybara-extension-44444444-4444-4444-8444-444444444444",
+  );
+  await mkdir(staged, { recursive: true });
+  await writeFile(join(staged, "class"), "stream");
+  const engine = await capacityEngine(root, image);
+  engine.open();
+  const guard = await createEngineProxy({
+    socket: engine.socket,
+    image,
+    stateDirectory: root,
+    capacity: capacity(8, 2),
+  });
+  guard.listen(0, "127.0.0.1");
+  await once(guard, "listening");
+  const address = guard.address();
+  if (!address || typeof address === "string") throw new Error("Missing guard listener");
+  const g = await guardLauncher(root, address.port);
+  try {
+    expect(await g.budget(owner)).toMatchObject({ reservedBytes: 384 * MIB, sandboxes: 1 });
+    // a launch records its class in its vault
+    const launched = await g.launch(owner, "control", "demand");
+    expect((await launched.response).status).toBe(201);
+    expect(await readFile(join(root, "binds", ownerHash, launched.name, "class"), "utf8")).toBe(
+      "control",
+    );
+  } finally {
     guard.closeAllConnections();
     await Promise.all(
       [engine.daemon, guard, ...g.listeners].map(

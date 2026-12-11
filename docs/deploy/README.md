@@ -1259,21 +1259,41 @@ suits a host whose Engine runs only extension sandboxes. Examples of the default
 15.1 GiB give a 7.55 GiB budget, 40 sandboxes and 8 launches; 8 GiB gives 21 sandboxes.
 
 Admission reserves each sandbox's memory limit, not its live usage (measured `standard` sandboxes
-use 73–80 MiB of their 192 MiB). Each live supervisor process (one that called the guard in the
-last 30 s; kernels read the budget every 5 s) is guaranteed `limit ÷ live supervisors` of both
-the count and the memory; above that it is first come, first served. A supervisor that stops
-calling, such as one from before a kernel restart, no longer counts: its share is released while
-its remaining sandboxes still count against the node.
+use 73–80 MiB of their 192 MiB). The count limit is computed from the `standard` memory, and the
+budget bounds the memory of every class, so a larger `control` or `stream` class is still held to
+the budget.
+
+Each live supervisor process is guaranteed `limit ÷ live supervisors` of both the count and the
+memory; above that it is first come, first served. A supervisor is live while it holds a sandbox
+or started a launch in the last 30 s. Reading the budget or attaching does not count. So an idle
+replica keeps no share, and a busy replica can use the whole node. A supervisor from before a
+kernel restart stops counting once its sandboxes are gone and 30 s have passed. At most 64 live
+supervisors get a share (the earliest); later ones use what is left, first come.
+
+Supervisors identify themselves by their owner header. The guard trusts every caller on its
+internal network, which only the kernels on the node reach: keep the guard and its HAProxy off any
+other network. For the same reason, `GET /capybara/budget` shows each caller the node's totals and
+the number of live supervisors. These are the same deployment's figures, never another
+supervisor's identity or usage.
 
 A launch that finds no free slot waits up to 5 s. Waiting `demand` launches go before `prewarm`
 ones, the supervisor holding the fewest launches first. `prewarm` launches hold at most three
 quarters of the slots, so a cold start is never blocked behind another replica's warm-up.
 
+The wait queue holds at most 4 launches per slot, and each supervisor at most
+`max(2, ceil(4 × slots ÷ live supervisors))` of them. A `demand` launch that finds the queue, or
+its own share, full takes the place of a waiting `prewarm` launch, which is refused at once with
+`launches`.
+
+A launch whose caller closed its request is dropped. A waiting launch leaves the queue and frees
+its reservation; a launch not yet created is skipped; a container created after the caller left
+is removed at once.
+
 A refusal is a 503 response `{ "code": "extension_sandbox_capacity", "kind", "limit", "message" }`:
 
 | `kind` | Meaning | `limit` |
 | --- | --- | --- |
-| `launches` | No launch slot freed within the wait, or too many launches already wait. Transient. | Concurrent launches |
+| `launches` | No launch slot freed within the wait, the queue had no place for it, or a `demand` launch took its place. Transient. | Concurrent launches |
 | `sandboxes` | The node's live sandbox count is reached (keeping other supervisors' shares). Lasts until sandboxes end. | Sandboxes |
 | `budget` | The node's sandbox memory has no room for this class (keeping other supervisors' shares). Lasts until sandboxes end. | Bytes |
 
@@ -1282,7 +1302,9 @@ A refusal is a 503 response `{ "code": "extension_sandbox_capacity", "kind", "li
 shares, `admits` per class, `launches` (`max`, `active`, `waiting`) and the class table. Each
 kernel replica uses it for the `capybara_isolation_node_sandbox_bytes` gauge and to skip a
 scale-up lane start (`capybara_isolation_rejections_total{reason="node_budget"}`) while the node
-has no room; a group's first lane and crash replacements always go to the guard.
+has no room; a group's first lane and crash replacements always go to the guard. After a
+`sandboxes` or `budget` refusal, from the guard or from the reading, the replica starts no lane
+for 1 s and reads the budget again.
 
 Use the [Docker Engine v1.44 API reference](https://docs.docker.com/reference/api/engine/version/v1.44/)
 for request shapes. Deny exec, image mutations, container updates, network and volume operations,

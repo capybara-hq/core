@@ -52,8 +52,9 @@ it only serves as the worked example.
 - Overrides per node: `EXTENSION_ENGINE_<CLASS>_MEMORY` and `EXTENSION_ENGINE_<CLASS>_CPUS`.
   Memory must lie between 64 MiB and budget / 4; CPUs between 0.1 and `NCPU`. Out of range fails
   startup.
-- Each sandbox gets a label `com.capybara.extension-sandbox.class`, so admission state can be
-  rebuilt from inventory (§6).
+- Each sandbox gets a label `com.capybara.extension-sandbox.class`, and its vault a `class` file
+  (review L1), so admission state can be rebuilt after a restart, even for a vault whose container
+  was not created yet (§6).
 
 ## 3. Live sandboxes: `maxSandboxes` and owner floors
 
@@ -64,11 +65,13 @@ it only serves as the worked example.
   Reservations, not live RSS, decide admission: limits are what the cgroups enforce, and measured
   RSS sits well below them.
 - **Owner floors (spec §4).** Owners are the kernel incarnations, the hash of the per-process
-  owner secret. **Addition (liveness):** only live owners count: those that made any guard
-  request in the last 30 s. Each kernel replica reads the budget every 5 s, which is its
-  heartbeat. An incarnation from before a kernel restart stops calling. After 30 s it no longer
-  thins the floors, while its remaining sandboxes still count against the node. A unit test covers
-  the release of a vanished owner's floor. With `n` owners, each is
+  owner secret. **Addition (liveness), revised by review M2:** an owner is live while it
+  holds a sandbox or started a launch in the last 30 s; budget reads and attaches do not count. An
+  idle replica therefore keeps no floor and a busy one can use the whole node, which a unit test
+  covers. An incarnation from before a kernel restart stops counting once it holds nothing and 30 s
+  have passed; its sandboxes still count against the node until they end. At most 64 live owners
+  get a floor (the earliest); later ones share what is left. Owners are self-declared, so the guard
+  trusts every caller on its internal network, which only kernels reach (the deploy docs say so). With `n` owners, each is
   guaranteed `floor(maxSandboxes / n)` sandboxes and `floor(budget / n)` memory. Owner `o` is
   admitted when:
 
@@ -98,6 +101,14 @@ it only serves as the worked example.
   - A waiter gives up after 5 s with today's 503 `kind: "launches"`. That is half the guard's
     10 s request timeout, with a launch taking about 3.1 s on prod. At most `4 × max` waiters are
     held; beyond that the refusal is immediate.
+- **Review M1:** the wait queue holds at most `4 × max`, and each owner at most
+  `max(2, ceil(4 × max ÷ live owners))`. A `demand` launch that finds either full takes the place of
+  a waiting `prewarm` launch, which is refused with `launches` (transient: the kernel queues it
+  again). A queued launch's reservation is released at once when it is evicted, cancelled or times
+  out.
+- **Review M3:** a launch whose caller closed its request is dropped. Its waiter leaves the queue;
+  a launch not yet created is skipped; a container created after the caller left is removed at
+  once and its reservation released.
 - Together these give the plan's test, "prewarm doesn't block a cold start". They also remove the
   2-replica warm-up refusals seen in 2.7a.
 - **Addition (2.7c(b)):** a test of two owners cold-starting at once beyond the slots. Their
@@ -139,6 +150,9 @@ ExtensionEngineCapacityKind`, validated against `EXTENSION_ENGINE_CAPACITY_KINDS
     counts it, and work keeps queueing on the existing lanes, which are never evicted (§3).
     After a refusal, scale-up starts wait 1 s before the reading is checked again; the scheduler
     wakes then instead of retrying on every pass.
+  - **Review M4:** a guard refusal of kind `sandboxes` or `budget` does the same for **every**
+    start, including a group's first lane and crash replacements: no start for 1 s, and the
+    reading is refreshed. A `launches` refusal is transient and changes nothing here.
   - The first lane of a group for `demand`, and `crash` replacements, always go to the guard,
     which decides. A reading older than 15 s never blocks a start.
 

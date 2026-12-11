@@ -2912,7 +2912,10 @@ describe("the node budget and launch priority (plan task 3.1b)", () => {
       callsPerLane: 2,
     }));
     const lanes = supervisor(quota, undefined, undefined, undefined, undefined, {
-      nodeBudget: { admits: (laneClass) => laneClass === "standard" && room },
+      nodeBudget: {
+        admits: (laneClass) => laneClass === "standard" && room,
+        refresh: async () => {},
+      },
       demand: {
         configuredFloor: () => 0,
         report: vi.fn(),
@@ -2956,5 +2959,32 @@ describe("the node budget and launch priority (plan task 3.1b)", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(warm).resolves.toBe(true);
     expect(created.filter(({ org: id }) => id === "b")).toHaveLength(1);
+  });
+
+  it("holds every start for a second after the guard refuses one for the node's budget (M4)", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const refresh = vi.fn(async () => {});
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      nodeBudget: { admits: () => true, refresh },
+    });
+    await lanes.register();
+    const start = vi.mocked(startExtensionSandbox);
+    start.mockClear();
+    start.mockImplementation(async () => {
+      throw new ExtensionSandboxCapacityError("Extension sandbox memory budget reached", "budget");
+    });
+    // new calls keep arriving for a group with no lane; the guard keeps refusing its first lane
+    // for the node's budget, which each refused call is told
+    const calls: Promise<unknown>[] = [];
+    for (let i = 0; i < 50; i++) {
+      calls.push(lanes.invoke("run", ["a"], org("a")).catch((error: unknown) => error));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    // at most one start per recheck interval (5 s: about 5), not one per call or start token
+    expect(start.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(start.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(refresh).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.all(calls);
   });
 });

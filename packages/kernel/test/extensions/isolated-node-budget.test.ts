@@ -60,7 +60,7 @@ describe("the replica's node budget reader (plan task 3.1b)", () => {
     expect(reader.admits("stream")).toBe(false);
   });
 
-  it("reads on its interval while started (its heartbeat to the guard) and stops on stop", async () => {
+  it("reads on its interval while started and stops on stop", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const read = vi.fn(async () => view(true));
     const reader = new NodeBudgetReader({ read });

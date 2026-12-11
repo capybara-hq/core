@@ -204,9 +204,11 @@ export interface IsolatedLaneOptions {
    * The node budget as last read from the guard (plan task 3.1b): whether a sandbox of a class
    * would be admitted for this process now. Scale-up starts (`pressure`, `prewarm`, `cutover`, a
    * further `demand` lane) are skipped when it says no; a group's first lane and crash
-   * replacements always go to the guard. Absent: no check.
+   * replacements always go to the guard. A guard refusal for the node's limits (`sandboxes`,
+   * `budget`) holds every start for the recheck interval and refreshes the reading. Absent: no
+   * check.
    */
-  nodeBudget?: { admits(laneClass: LaneClass): boolean } | undefined;
+  nodeBudget?: { admits(laneClass: LaneClass): boolean; refresh(): Promise<void> } | undefined;
 }
 
 /** How long scale-up starts wait after the node budget refused one before they check again. */
@@ -1545,14 +1547,15 @@ export class IsolatedLanes {
     group: ServingGroup,
     warmReason?: "prewarm" | "cutover" | "pressure",
   ): ServingLane | undefined {
-    // A scale-up start waits for room on the node (the guard's last budget reading); a group's
-    // first lane and a crash replacement go to the guard, which decides.
+    // After the node refused a start (the guard, or its last reading for a scale-up), no start
+    // until the recheck: the scheduler wakes then. A scale-up start also waits for the reading to
+    // show room; a group's first lane and a crash replacement go to the guard, which decides.
+    const now = performance.now();
+    if (now < this.budgetBlockedUntil) return;
     const scaleUp =
       warmReason !== undefined ||
       (group.crashedAt === undefined && [...group.slots].some((slot) => !slot.closing));
     if (scaleUp) {
-      const now = performance.now();
-      if (now < this.budgetBlockedUntil) return;
       if (this.options.nodeBudget?.admits(this.laneClass) === false) {
         // recheck after a while (the scheduler wakes then), not on every scheduling pass
         this.budgetBlockedUntil = now + NODE_BUDGET_RECHECK_MS;
@@ -1664,7 +1667,6 @@ export class IsolatedLanes {
           this.forgetEmptyGroup(group);
         }
       }
-      const grown = [...group.slots].some((slot) => !slot.closing);
       if (
         !backingOff &&
         !budgetBlocked &&
@@ -1674,11 +1676,7 @@ export class IsolatedLanes {
         this.startServing(group, "pressure");
         next = Math.min(next, quota.nextStart("serving", now));
       }
-      if (
-        !backingOff &&
-        !(budgetBlocked && grown) &&
-        group.shouldGrow(limits, this.laneClass, now)
-      ) {
+      if (!backingOff && !budgetBlocked && group.shouldGrow(limits, this.laneClass, now)) {
         if (group.waiting.length === 0) this.startServing(group);
         if (!quota.atCapacity("serving")) next = Math.min(next, quota.nextStart("serving", now));
       }
@@ -2206,8 +2204,14 @@ export class IsolatedLanes {
           // Diagnostics must leave lane teardown and backoff intact.
         }
       };
-      // The guard refusing a launch for lack of capacity is not a crash: no backoff.
+      // The guard refusing a launch for lack of capacity is not a crash: no backoff. A refusal for
+      // the node's limits holds every start for the recheck interval and refreshes the reading
+      // (a refusal for launch slots is transient: the start is simply retried).
       if (failure !== "engine_capacity") crash("start_failed");
+      else if (error instanceof ExtensionSandboxCapacityError && error.kind !== "launches") {
+        this.budgetBlockedUntil = performance.now() + NODE_BUDGET_RECHECK_MS;
+        void this.options.nodeBudget?.refresh().catch(() => {});
+      }
       if (close) await close().catch(() => this.options.cleanupFault());
       else {
         await gate?.close().catch(() => this.options.cleanupFault());

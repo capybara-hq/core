@@ -1,6 +1,11 @@
-import { lstat, readdir, rm, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import type { SandboxAdmission, SandboxClass, SandboxRefusal } from "./engine-admission.js";
+import {
+  SANDBOX_CLASSES,
+  type SandboxAdmission,
+  type SandboxClass,
+  type SandboxRefusal,
+} from "./engine-admission.js";
 import { protectedBind, protectedStage } from "./engine-binds.js";
 import {
   CONTAINER_ID,
@@ -11,6 +16,17 @@ import {
 
 const RECENT_VAULT_MS = 2 * EXTENSION_ENGINE_REQUEST_TIMEOUT_MS;
 const STAGED_ARCHIVE_MAX_AGE_MS = 60 * 60 * 1000;
+/** A file in each vault naming the sandbox class it was staged for (read back at a restart). */
+export const VAULT_CLASS_FILE = "class";
+
+/** The class a vault records, or undefined when it records none (or not a valid one). */
+async function vaultClass(path: string): Promise<SandboxClass | undefined> {
+  const file = join(path, VAULT_CLASS_FILE);
+  const stat = await lstat(file).catch(unlessMissing);
+  if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 16) return undefined;
+  const text = await readFile(file, "utf8").catch(() => "");
+  return SANDBOX_CLASSES.find((cls) => cls === text);
+}
 
 function unlessMissing(error: NodeJS.ErrnoException): undefined {
   if (error.code !== "ENOENT") throw error;
@@ -46,8 +62,8 @@ export class EngineVaults {
 
   /**
    * Rebuilds the vaults at startup from the Engine inventory (`engine`: each sandbox name with its
-   * class) and removes abandoned ones. A vault without a container is kept, as `standard`, while a
-   * create may still be under way.
+   * class) and removes abandoned ones. A recent vault without a container is kept while a create
+   * may still be under way, reserved as the class its {@link VAULT_CLASS_FILE} records.
    */
   async recover(engine: ReadonlyMap<string, SandboxClass>): Promise<void> {
     const root = join(this.stateDirectory, "binds");
@@ -69,7 +85,11 @@ export class EngineVaults {
         const stat = await protectedBind(path, "directory");
         // A name in the inventory or a recent create may still need its bind sources.
         if (engine.has(name) || stat.mtimeMs >= now - RECENT_VAULT_MS)
-          this.admission.restore(path, owner, engine.get(name) ?? "standard");
+          this.admission.restore(
+            path,
+            owner,
+            engine.get(name) ?? (await vaultClass(path)) ?? "standard",
+          );
         else abandoned.push(path);
       }
     }

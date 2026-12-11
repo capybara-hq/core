@@ -1,6 +1,6 @@
 import type { NodeBudgetView, SandboxClass } from "./engine-admission.js";
 
-/** How often a replica reads its node's budget (also its heartbeat to the guard). */
+/** How often a replica reads its node's budget. */
 export const NODE_BUDGET_INTERVAL_MS = 5_000;
 /** A reading older than this never blocks a lane start. */
 export const NODE_BUDGET_STALE_MS = 15_000;
@@ -16,8 +16,8 @@ export interface NodeBudgetReaderOptions {
 /**
  * One replica's view of its node's sandbox budget (plan task 3.1b): reads the guard every
  * {@link NODE_BUDGET_INTERVAL_MS} while started. The reading is a hint for lane scale-up and the
- * `node_sandbox_bytes` gauge; the guard stays the authority on every launch. The reads also keep
- * this process counted as a live owner for the guard's floors.
+ * `node_sandbox_bytes` gauge; the guard stays the authority on every launch. Reads do not make
+ * this process a live owner: only holding sandboxes or launching does.
  *
  * Its timer is node-local supervision, like the lane timers: it holds no shared state, and is
  * stopped on shutdown.

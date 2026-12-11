@@ -3,6 +3,7 @@ import {
   type GuardCapacity,
   guardCapacity,
   LaunchScheduler,
+  MAX_FLOOR_OWNERS,
   OWNER_LIVE_MS,
   SandboxAdmission,
   type SchedulerTimers,
@@ -114,8 +115,8 @@ describe("sandbox admission", () => {
   it("keeps each other live owner's unused floor free", () => {
     let now = 0;
     const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
-    admission.touch("b");
-    // two live owners: a floor of 2 sandboxes each
+    // b just started a launch: two live owners, a floor of 2 sandboxes each
+    admission.launched("b");
     expect(admission.reserve("a1", "a", "standard")).toBe("reserved");
     expect(admission.reserve("a2", "a", "standard")).toBe("reserved");
     expect(admission.reserve("a3", "a", "standard")).toBe("sandboxes");
@@ -130,18 +131,32 @@ describe("sandbox admission", () => {
     });
   });
 
-  it("releases a vanished owner's floor once it has been silent past the liveness window", () => {
+  it("lets a busy replica use the whole node while another replica on it is idle (M2)", () => {
     let now = 0;
     const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
-    admission.touch("old");
+    // the idle replica only reads the budget: that keeps no floor
+    admission.view("idle", { max: 2, active: 0, waiting: 0 });
+    for (let i = 0; i < 4; i++) {
+      now += 1_000;
+      expect(admission.reserve(`busy${i}`, "busy", "standard")).toBe("reserved");
+    }
+    expect(admission.view("busy", { max: 2, active: 0, waiting: 0 })).toMatchObject({
+      liveOwners: 1,
+      sandboxes: 4,
+    });
+  });
+
+  it("releases a vanished owner's floor once it holds nothing and launched nothing for 30 s", () => {
+    let now = 0;
+    const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
+    admission.launched("old");
     expect(admission.reserve("a1", "a", "standard")).toBe("reserved");
     expect(admission.reserve("a2", "a", "standard")).toBe("reserved");
-    // the old incarnation still counts: its unused floor of 2 stays free
+    // the old incarnation launched recently: its unused floor of 2 stays free
     expect(admission.reserve("a3", "a", "standard")).toBe("sandboxes");
     expect(admission.view("a", { max: 2, active: 0, waiting: 0 }).liveOwners).toBe(2);
     now += OWNER_LIVE_MS + 1;
     // a kernel restart left it silent: its floor is released and no longer thins a's share
-    admission.touch("a");
     expect(admission.reserve("a3", "a", "standard")).toBe("reserved");
     expect(admission.reserve("a4", "a", "standard")).toBe("reserved");
     expect(admission.view("a", { max: 2, active: 0, waiting: 0 })).toMatchObject({
@@ -150,7 +165,30 @@ describe("sandbox admission", () => {
     });
   });
 
-  it("counts a silent owner's sandboxes against the node but gives it no floor", () => {
+  it("keeps a floor for an owner while it holds sandboxes, launching or not", () => {
+    let now = 0;
+    const admission = new SandboxAdmission(small({ maxSandboxes: 4 }), () => now);
+    expect(admission.reserve("b1", "b", "standard")).toBe("reserved");
+    now += OWNER_LIVE_MS + 1;
+    // b holds one of its floor of 2: one more stays free for it
+    expect(admission.reserve("a1", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a2", "a", "standard")).toBe("reserved");
+    expect(admission.reserve("a3", "a", "standard")).toBe("sandboxes");
+  });
+
+  it("gives a floor to at most 64 live owners; later ones share what is left", () => {
+    const admission = new SandboxAdmission(small({ maxSandboxes: 4096, budgetBytes: 1024 * GIB }));
+    for (let i = 0; i < MAX_FLOOR_OWNERS; i++) admission.launched(`o${i}`);
+    expect(admission.view("late", { max: 2, active: 0, waiting: 0 })).toMatchObject({
+      liveOwners: MAX_FLOOR_OWNERS,
+      owner: { floorSandboxes: 0, floorBytes: 0 },
+    });
+    expect(admission.view("o0", { max: 2, active: 0, waiting: 0 }).owner.floorSandboxes).toBe(
+      Math.floor(4096 / MAX_FLOOR_OWNERS),
+    );
+  });
+
+  it("counts a silent owner's sandboxes against the node", () => {
     let now = 0;
     const admission = new SandboxAdmission(small({ maxSandboxes: 3 }), () => now);
     admission.restore("gone1", "gone", "standard");
@@ -308,5 +346,60 @@ describe("launch scheduler", () => {
     r.release("b1");
     await a4;
     expect(r.order).toEqual(["a1", "a2", "a3", "b1", "b2", "a4"]);
+  });
+
+  it("caps each owner's waiting launches, so one owner's prewarm burst leaves room for another's demand (M1)", async () => {
+    const t = manualTimers();
+    // 2 slots, two live owners: each may hold max(2, ceil(8 / 2)) = 4 waiting launches
+    const scheduler = new LaunchScheduler(2, t.timers, undefined, () => 2);
+    expect(scheduler.ownerWaitMax).toBe(4);
+    const r = recorder(scheduler);
+    await r.launch("a1", "a", "demand");
+    await r.launch("a2", "a", "demand");
+    const burst = Array.from({ length: 6 }, (_, i) => r.launch(`p${i}`, "a", "prewarm"));
+    // a's share holds four; the rest are refused at once (transient: the kernel queues them again)
+    expect(scheduler.stats().waiting).toBe(4);
+    expect(await burst[4]).toBeUndefined();
+    expect(await burst[5]).toBeUndefined();
+    // b's cold start still gets a place, and the first free slot
+    const cold = r.launch("cold", "b", "demand");
+    r.release("a1");
+    await cold;
+    expect(r.order).toEqual(["a1", "a2", "cold"]);
+  });
+
+  it("lets a demand launch take a waiting prewarm's place when the queue is full (M1)", async () => {
+    const scheduler = new LaunchScheduler(1, manualTimers().timers);
+    const r = recorder(scheduler);
+    await r.launch("a1", "a", "demand");
+    const warm = Array.from({ length: 4 }, (_, i) => r.launch(`p${i}`, "a", "prewarm"));
+    expect(scheduler.stats().waiting).toBe(4);
+    const cold = r.launch("cold", "b", "demand");
+    // the newest prewarm made room: refused at once, the demand waits in its place
+    expect(await warm[3]).toBeUndefined();
+    expect(scheduler.stats().waiting).toBe(4);
+    r.release("a1");
+    await cold;
+    expect(r.order).toEqual(["a1", "cold"]);
+    // with the queue full again, a prewarm finds no place to take
+    void r.launch("p4", "a", "prewarm");
+    expect(scheduler.stats().waiting).toBe(4);
+    expect(await r.launch("late", "c", "prewarm")).toBeUndefined();
+  });
+
+  it("drops a waiter whose caller gave up, and never grants it (M3)", async () => {
+    const t = manualTimers();
+    const scheduler = new LaunchScheduler(1, t.timers);
+    const held = await scheduler.acquire("a", "demand");
+    const gone = new AbortController();
+    const waiting = scheduler.acquire("b", "demand", gone.signal);
+    expect(scheduler.stats().waiting).toBe(1);
+    gone.abort();
+    expect(await waiting).toBeUndefined();
+    expect(scheduler.stats()).toMatchObject({ active: 1, waiting: 0 });
+    expect(t.pending()).toBe(0);
+    held?.();
+    expect(scheduler.stats().active).toBe(0);
+    expect(await scheduler.acquire("b", "demand", AbortSignal.abort())).toBeUndefined();
   });
 });
