@@ -1046,6 +1046,45 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     });
   });
 
+  it.each([
+    ["zh", "本次会话已允许"],
+    ["en", "Allowed for this conversation"],
+  ] as const)(
+    "an allowed directory reads as allowed for this conversation (%s)",
+    async (locale, word) => {
+      const directory = {
+        ...DETAIL,
+        kind: "write" as const,
+        command: "Write",
+        path: "~/code/app/src/main.ts",
+        rule: null,
+        permissionScope: DIRECTORY,
+        lifetime: "conversation" as const,
+      };
+      stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, {
+            approval: {
+              ...APPROVAL_COMMAND({ command: directory }),
+              status: "approved",
+              scope: "once",
+              decidedBy: "a1",
+              decidedAt: EXPIRES,
+            },
+          }),
+      });
+      const { container } = renderPage(<ApprovalCard orgId="o1" item={directoryItem()} />, {
+        locale,
+      });
+      await vi.waitFor(() =>
+        expect(container.querySelector('[data-part="tool-line"]')?.textContent).toMatch(
+          new RegExp(`^${word} `),
+        ),
+      );
+      expect(container.textContent).not.toMatch(/Allowed \(once\)|已允许（一次）/);
+    },
+  );
+
   /** A private address a device with an owner refused (kernel `CommandNetworkAskDetail`). */
   const PRIVATE = {
     kind: "command" as const,
@@ -1105,6 +1144,26 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       hosts: ["db.internal:5432"],
     });
     expect(await screen.findByText(/Allowed on this device/)).toBeTruthy();
+  });
+
+  it("once the detail is read, its class wins over the log's private hint", async () => {
+    // the call's network_blocked named a private address, but the ask itself is a public one
+    const { class: _, ...publicDetail } = PRIVATE;
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: APPROVAL_PRIVATE({
+            detail: { ...publicDetail, hosts: [{ host: "files.slack.com", port: 443 }] },
+            scopes: ["once", "always"],
+          }),
+        }),
+    });
+    const { container } = renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, {
+      locale: "en",
+    });
+    expect(await screen.findByRole("button", { name: /^Allow this time/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Allow on this device/ })).toBeNull();
+    expect(container.querySelector('[data-variant="private"]')).toBeNull();
   });
 
   it("the private card is the private one from the log before the read, in Chinese", async () => {

@@ -419,6 +419,10 @@ export function ApprovalCard({
           // a crossing's reach and an escalation's justification are drawn below the card; a
           // review rule's own reason says what the lead cannot, so it stays as detail text
           ...(lead.detail ? { detail: asked.reason } : {}),
+          // allowed, a directory for this conversation reads so, never "once"
+          ...(lead.key.startsWith("directoryConversation")
+            ? { lifetime: "conversation" as const }
+            : {}),
         };
   const scope = permissionScopeOf(item, view);
   const escalation = escalationOf(item, view);
@@ -426,7 +430,7 @@ export function ApprovalCard({
   // decision 2026-11-21); decided or superseded, only its one line remains.
   const details = useCardDetails(scope, escalation, command?.path);
   // a directory for this conversation (a device with an owner): its button and hint say so
-  const forConversation = lead?.key.startsWith("directoryConversation") === true;
+  const forConversation = command?.lifetime === "conversation";
   const siteDetail = siteApprovalOf(view);
   const site = siteDetail ?? item.site;
   const detail = view?.kind === "network" && view.detail?.kind !== "site" ? view.detail : undefined;

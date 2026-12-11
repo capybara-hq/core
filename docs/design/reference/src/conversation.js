@@ -505,6 +505,8 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function approval(o) {
     if (String(o.state).startsWith("network")) return networkApproval(o);
     if (String(o.state).startsWith("command")) return commandApproval(o);
+    if (o.state === "directory-conversation-allowed")
+      return `<div class="r-tline">${icon("check", 12)}<span class="r-tlabel">本次会话已允许 <span class="r-faint">Write · ${esc(H.decided.who)}</span><span class="r-faint"> · ${esc(H.command.at)}</span></span></div>`;
     if (o.state === "directory-conversation") return directoryApproval();
     const A = H.approval;
     const W = H.decided;
