@@ -51,10 +51,12 @@ export type DeviceNetworkMode = "open" | "allowlist" | "none";
 
 /**
  * The layer that set a sandbox ceiling: the platform (super admin), the organization (its
- * admins), the device (its own network choice), the owner of the machine it runs on (as its
- * provider reports it) or the provider.
+ * admins), the device (its own network choice) or the provider.
  */
-export type DeviceSandboxLayer = "platform" | "org" | "device" | "owner" | "provider";
+export type DeviceSandboxLayer = "platform" | "org" | "device" | "provider";
+
+/** When the computer of a device with an owner keeps itself awake (kernel `devices.keep_awake`). */
+export type DeviceKeepAwake = "off" | "while-busy" | "connected";
 
 /**
  * A device's sandbox in effect (kernel `DeviceSandboxView`, approval-only profiles design, "UI"),
@@ -114,6 +116,11 @@ export interface Device {
   filesLost: boolean;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   limits: DeviceLimits;
+  /**
+   * A device with an owner: when its computer keeps itself awake (`while-busy` until set); null for
+   * a device without an owner.
+   */
+  keepAwake: DeviceKeepAwake | null;
   createdAt: string;
 }
 
@@ -209,6 +216,14 @@ export function resetPollInterval(
     return false;
   return d.filesLost || d.sandbox.pendingFilesReset ? RESET_POLL_MS : false;
 }
+
+/**
+ * Whether a person owns the device's machine (device model simplification §5.1): its rules are the
+ * §5.2 owner column, it remembers approvals and has keep awake instead of a network setting. In
+ * phase 1 a device whose provider serves dial-in (`device-local`), as the kernel's
+ * `deviceHasOwner`; phase 3 reads the provider's `owner` declaration here.
+ */
+export const deviceHasOwner = (e: Pick<Device, "dialIn">): boolean => e.dialIn;
 
 /** A device's name for people: its own name, else the localized "Personal" for the default. */
 export const deviceName = (e: Pick<Device, "name">, personal: string): string => e.name ?? personal;
@@ -314,6 +329,41 @@ export const setDeviceNetwork = (
     method: "PATCH",
     body: JSON.stringify({ network }),
   });
+
+/**
+ * When the computer of a device with an owner keeps itself awake (`PATCH …/devices/:id`); any
+ * other device refuses it (`device.setting_not_allowed`).
+ */
+export const setDeviceKeepAwake = (orgId: string, id: string, keepAwake: DeviceKeepAwake) =>
+  apiFetch<{ device: Device }>(`${org(orgId)}/${enc(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ keepAwake }),
+  });
+
+/**
+ * A private host a device with an owner remembers (kernel `DevicePrivateHost`, device model
+ * simplification §5.2): its owner's approval in a conversation, valid on the device until revoked.
+ */
+export interface DevicePrivateHost {
+  id: string;
+  host: string;
+  /** The conversation approval that remembered it; null when it has none. */
+  approvalId: string | null;
+  /** The account that approved it (the device's owner). */
+  grantedBy: string;
+  createdAt: string;
+}
+
+/** `GET …/devices/:id/private-hosts`: its owner or an org admin (anyone else: `device.not_found`). */
+export const listDevicePrivateHosts = (orgId: string, id: string) =>
+  apiFetch<{ items: DevicePrivateHost[] }>(`${org(orgId)}/${enc(id)}/private-hosts`);
+
+/**
+ * Revokes one remembered private host: the device's running commands are stopped
+ * (`device.private_host_not_found` when it is no longer remembered).
+ */
+export const revokeDevicePrivateHost = (orgId: string, id: string, hostId: string) =>
+  apiFetch<void>(`${org(orgId)}/${enc(id)}/private-hosts/${enc(hostId)}`, { method: "DELETE" });
 
 /** A project on a device (project root §4.1; kernel `DeviceProjectView`). */
 export interface DeviceProject {

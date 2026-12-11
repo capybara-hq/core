@@ -1,5 +1,6 @@
 import {
   getDevice,
+  listDevicePrivateHosts,
   listDeviceProjectCandidates,
   listDeviceProjectFiles,
   listDeviceProjects,
@@ -32,6 +33,17 @@ export const deviceProjectsQuery = (orgId: string, id: string) =>
   defineQuery({
     key: keys.org(orgId).deviceProjects(id),
     fn: () => listDeviceProjects(orgId, id),
+    freshness: "live",
+  });
+
+/**
+ * The private hosts a device with an owner remembers (device model simplification §5.2): the
+ * device page's approvals.
+ */
+export const devicePrivateHostsQuery = (orgId: string, id: string) =>
+  defineQuery({
+    key: keys.org(orgId).devicePrivateHosts(id),
+    fn: () => listDevicePrivateHosts(orgId, id),
     freshness: "live",
   });
 

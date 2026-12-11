@@ -670,7 +670,6 @@
       "project_name_invalid": "该项目名称不可用：请使用 1-64 个字符，不能是 . 或 ..，不含 / 或控制字符，首尾不留空格。",
       "project_name_taken": "这台设备上已有同名项目，请换一个名称。",
       "project_limit_reached": "这台设备的项目已达 100 个上限，请先移除一个再添加。",
-      "project_outside_mode": "该目录超出了该设备的项目范围。项目范围为工作区时，只有工作区内的目录可以作为项目；电脑的所有者可以在电脑上放宽范围。",
       "project_path_missing": "设备上不存在该目录，请检查路径。",
       "project_path_too_broad": "这个目录包含主目录（或其他人的文件），范围太大。请选择项目自己的目录，或主目录及其下的目录。",
       "project_refused": "设备拒绝了这个目录。",
@@ -691,7 +690,8 @@
       "provider_unavailable": "这台设备的提供方可能在本组织未开启、未安装、不接受机器连接，或已被平台暂停。平台暂停请联系超级管理员恢复，其他情况请联系组织管理员。",
       "provider_required": "请选择一个设备提供方。如果没有可选的，请联系组织管理员开启。如果提供方已被平台暂停，请联系超级管理员恢复。",
       "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。",
-      "setting_not_allowed": "保持唤醒是用 capybara-device 连接的电脑的设置；这台设备没有所有者的电脑。"
+      "setting_not_allowed": "保持唤醒是用 capybara-device 连接的电脑的设置；这台设备没有所有者的电脑。",
+      "private_host_not_found": "这台设备已不再记住这个私有主机，请刷新页面。"
     },
     "app_auth": {
       "code_invalid": "登录链接已失效，请在 {product} 应用中重新登录。",
@@ -2267,14 +2267,12 @@
       "limited": {
         "platform": "平台已限定为白名单（超级管理员设置）",
         "org": "组织已限定为白名单（组织管理员设置）",
-        "provider": "设备类型已限定为白名单",
-        "owner": "设备所在电脑的所有者已限定为白名单"
+        "provider": "设备类型已限定为白名单"
       },
       "closed": {
         "platform": "平台已关闭网络（超级管理员设置）",
         "org": "组织已关闭网络（组织管理员设置）",
-        "provider": "设备类型已关闭网络",
-        "owner": "设备所在电脑的所有者已关闭网络"
+        "provider": "设备类型已关闭网络"
       },
       "hosts": "这台设备的主机",
       "hostsHelp": "设备自己的清单只能收窄组织的清单：不在组织清单里的主机会被拒绝。没有自己的主机时，使用组织的主机。",
@@ -2289,10 +2287,65 @@
       "pendingNextUse": "下次使用时生效，文件保留。",
       "pendingFilesReset": "重建文件后生效。"
     },
+    "approvals": {
+      "title": "批准",
+      "description": "在会话里批准的私有网络主机，会一直在这台设备上允许，直到你撤销。每次批准和访问都记入审计。",
+      "label": "记住的私有主机",
+      "empty": "这台设备上还没有批准过私有主机。",
+      "approvedAt": "批准于 {at}",
+      "revoke": "撤销",
+      "revokeLabel": "撤销 {host}",
+      "revokeTitle": "撤销对 {host} 的访问？",
+      "revokeHint": "这台设备上的智能体将不能再访问 {host}，正在运行的命令会被停止。下次访问时会在会话里重新询问。",
+      "revoked": "已撤销对 {host} 的访问。",
+      "loadFailed": "批准加载失败。",
+      "retry": "重试"
+    },
+    "keepAwake": {
+      "title": "保持唤醒",
+      "description": "电脑是否为这台设备阻止自己休眠。",
+      "label": "让电脑保持唤醒",
+      "options": {
+        "off": "关闭",
+        "while-busy": "智能体工作时",
+        "connected": "连接期间一直保持"
+      },
+      "saved": "已保存保持唤醒设置。"
+    },
     "overview": {
       "about": "说明",
       "noReport": "设备的提供方没有回应。",
-      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。"
+      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。",
+      "rules": {
+        "title": "这台设备可以做什么",
+        "groupFiles": "文件",
+        "groupNetwork": "网络",
+        "groupPrograms": "程序",
+        "line": "{rule}：{value}",
+        "consent": "所有者连接这台电脑时，已在电脑上同意了这些规则。",
+        "read": "读文件",
+        "readValue": "整台电脑，禁止名单除外（密钥、凭据和设备程序自己的状态）",
+        "writeProject": "写文件（有项目）",
+        "writeProjectValue": "项目目录、工作区和临时目录",
+        "writeFree": "写文件（无项目）",
+        "writeFreeValue": "{dir}、工作区和临时目录",
+        "extraDir": "其他目录",
+        "extraDirValue": "在会话里询问，只对这个会话有效",
+        "protected": "受保护的路径",
+        "protectedValue": "Shell 启动文件、~/.ssh、git 钩子和配置：沙箱里永远不可写",
+        "internet": "公共互联网",
+        "internetValue": "开放",
+        "localhost": "localhost",
+        "localhostValue": "开放；开发服务器默认使用 HOST=127.0.0.1",
+        "private": "私有网络",
+        "privateValue": "第一次访问某台主机时在会话里询问；批准后在这台设备上记住",
+        "metadata": "元数据地址",
+        "metadataValue": "始终关闭",
+        "outside": "在沙箱外运行",
+        "outsideValue": "每次调用在会话里询问",
+        "services": "主机服务",
+        "servicesValue": "关闭，除非所有者在电脑上允许"
+      }
     },
     "files": {
       "title": "文件"

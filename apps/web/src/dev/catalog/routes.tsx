@@ -44,6 +44,8 @@ export const PAGE_ROUTES = [
   "pages/plugin-permission-review",
   "pages/plugin-permission-restore",
   "pages/app-reauthentication",
+  // a device with an owner: rules, approvals and keep awake (device model simplification §6.8)
+  "pages/device-owner",
   // one private endpoint state each (#1536; `visual/permission-private-endpoints.spec.ts`)
   "pages/plugin-permission-endpoints-configured",
   "pages/plugin-permission-endpoints-missing",

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Badge,
   Button,
   Callout,
   DangerConfirm,
@@ -30,7 +29,6 @@ import { useRouter } from "../../../../i18n/navigation";
 import {
   type Device,
   deleteDevice,
-  deviceCeilingMark,
   deviceState,
   isDeviceName,
   providerLabel,
@@ -50,11 +48,12 @@ import NotFound from "../../not-found";
 /**
  * `/devices/[id]`: one device, the same page for every provider (device provider design §6.6;
  * DetailPage, one centred column). Its head is the `DeviceNameplate` band — name, the provider's
- * display name, status light and the sandbox mark on the left, program version (a dial-in
+ * display name and status light on the left, program version (a dial-in
  * device's machine), last seen (the machine's, else the instance's last use) and creation time on
  * the right — the page's one bright element, and the page's title: the PageHeader is title-less,
  * so the name is said once (`titleHidden`). Tabs Overview (the provider's report, the network
- * setting, recent changes, files, then the danger zone: sections in columns by count) and Projects
+ * setting or, on a device with an owner, its rules, approvals and keep awake, recent changes,
+ * files, then the danger zone: sections in columns by count) and Projects
  * (the projects: one section, so stacked; spec §5.3 "Columns by count").
  * Rename, Rebuild files (only when the provider's report offers a reset and its files are lost, a
  * change waits for a file reset. The reset runs as a job, so the page polls until the files are back) and
@@ -171,7 +170,6 @@ function Detail({
         : state === "online"
           ? "online"
           : "offline";
-  const mark = deviceCeilingMark(e);
   return (
     <>
       <DetailPage
@@ -207,7 +205,6 @@ function Detail({
             version={e.machine?.programVersion ?? null}
             lastSeen={e.machine !== null ? e.machine.lastSeenAt : (e.instance?.lastUsedAt ?? null)}
             created={e.createdAt}
-            badge={<Badge>{t(`sandbox.mark.${mark}`)}</Badge>}
             labels={{ state: { [npState]: t(`state.${state}`) } }}
           />
         }
