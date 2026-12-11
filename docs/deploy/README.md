@@ -1188,7 +1188,7 @@ Set these fields on the serving roles through the deployment override.
   short-lived package archive and the private per-lane PostgreSQL socket in this directory.
 - `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
   database as the dedicated logins. The kernel verifies that database and mounts only its
-  per-lane gateway socket into each workload.
+  per-lane socket of the PostgreSQL multiplexer into each workload.
 - `extensionHost.dir` is a per-replica cache private to the kernel. The guard only
   sees the staged transport files. The runtime sees the guarded package snapshot read-only.
 
@@ -1196,11 +1196,36 @@ For a local declaration, set `extensions` to the intentionally packaged `.tgz` p
 The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
 
 Isolated extensions need a dedicated database login, which only split mode gives. The sandbox
-never holds that login's password: the child authenticates to its lane's gate with a single-use
-token from the kernel, and the gate logs in to PostgreSQL by SCRAM-SHA-256 with the sealed
-password, following rotations. The upstream socket must ask for SCRAM-SHA-256; the gate refuses
-trust, password, MD5 and other methods, and verifiers above 16384 iterations (each refusal is a
-warning naming the plugin and the reason). Without a healthy supervisor or a verified dedicated
+never holds that login's password. Each replica runs one PostgreSQL multiplexer per isolated
+extension login, in the kernel process: each lane gets its own socket from it, and each child
+connection authenticates with a single-use lease token the kernel issues for one invocation (the
+connection serves only that invocation and closes when it ends). The multiplexer logs in to
+PostgreSQL by SCRAM-SHA-256 with the sealed password, following rotations. The upstream socket must
+ask for SCRAM-SHA-256; the multiplexer refuses trust, password, MD5 and other methods, and verifiers
+above 16384 iterations (each refusal is a warning naming the plugin and the reason).
+
+The multiplexer pools transactions: each client transaction borrows one of the login's backends
+and returns it idle. Before the transaction's first statement the kernel runs `DISCARD ALL` and
+sets the org scope (`capybara.org_id`, `capybara.scope`, `capybara.rls`) and the plugin's search
+path, so nothing a previous transaction left survives; a backend whose preparation fails is
+destroyed. Transaction pooling refuses what would outlive a transaction, each with an SQLSTATE and
+a hint: named prepared statements and portals, the function call protocol, `COPY`, `LISTEN`,
+session `SET` / `RESET`, `DISCARD`, SQL `PREPARE`, cursors `WITH HOLD`, session advisory locks
+(use `ctx.lock` or `pg_advisory_xact_lock`) and writes to the kernel's `capybara.*` settings. Use
+`SET LOCAL` inside a transaction instead of session settings. The multiplexer cancels a transaction
+held past the login's `db.extensionStatementTimeoutMs`, or idle in a transaction past
+`db.extensionIdleTransactionTimeoutMs`. The org scope is the authoritative default of every
+transaction, not a boundary between the tenants of one extension: its login owns its schema.
+
+**Sizing the extension logins.** Each replica opens at most
+`extensionHost.capacity.backendsPerLogin` backends per isolated extension login (presets: dev 2,
+standard 4, large 8; an idle backend closes after `backendIdleMs`), however many lanes and orgs it
+serves. Set `db.extensionConnectionLimit` (each login's `CONNECTION LIMIT`) to at least
+`replicas × backendsPerLogin + db.extensionPoolMax + 2` (the in-process pool, the migration and the
+relay); a replica warns at its first isolated start when its own share alone does not fit. Size
+PostgreSQL's `max_connections` as the kernel pools (`db.poolMax` per replica and the role pools)
+plus that limit for each extension login with database access. Extensions that declare no
+database access open no backends. Without a healthy supervisor or a verified dedicated
 database identity it remains unavailable too. The bundled bootstrap pins and verified official marketplace packages run through
 the existing trusted path. An approved policy remains required even when its extension cannot
 activate. A newly enabled policy denies protected calls during the extension's cold isolated
@@ -1210,8 +1235,8 @@ retry on reconciliation. A refused declaration still fails startup.
 
 Each replica caches broker grants by running instance and org. A cold grant checks PostgreSQL.
 Effective config is resolved separately for each call. Replacement and revocation fence in-flight
-broker work on replicas that receive the change and retire affected lanes and their database
-gates. Periodic reconciliation revalidates cached grants, including idle ones.
+broker work on replicas that receive the change and retire affected lanes, their lease tokens
+and their database connections. Periodic reconciliation revalidates cached grants, including idle ones.
 
 #### Engine API policy
 

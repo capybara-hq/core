@@ -2184,6 +2184,33 @@ export class ExtensionHost {
     return tier.then((t) => (t === "refused" ? t : this.afterRevocation(revision, t)));
   }
 
+  /** {@link warnConnectionBudget} warned on this replica. */
+  private connectionBudgetWarned = false;
+
+  /**
+   * Warns once per replica when an extension login's connection limit cannot hold what this
+   * replica alone opens for it: the multiplexer's backends, the in-process pool and the migration
+   * and relay sessions (isolation capacity spec, "PostgreSQL"). The limit has to hold every
+   * replica's share: `replicas × backendsPerLogin` plus the rest.
+   */
+  private warnConnectionBudget(): void {
+    if (this.connectionBudgetWarned) return;
+    const { db } = this.config.get();
+    const backends = this.capacity().backendsPerLogin;
+    const needed = backends + db.extensionPoolMax + 2;
+    if (needed <= db.extensionConnectionLimit) return;
+    this.connectionBudgetWarned = true;
+    this.log.warn(
+      "db.extensionConnectionLimit is below what one replica opens for an isolated extension login",
+      {
+        extensionConnectionLimit: db.extensionConnectionLimit,
+        backendsPerLogin: backends,
+        extensionPoolMax: db.extensionPoolMax,
+        needed,
+      },
+    );
+  }
+
   /**
    * The isolated test harness's admission for a config-declared archive (tests only:
    * `KERNEL_ISOLATION_TEST_SEAMS`, never config); undefined without the seam.
@@ -4223,6 +4250,7 @@ export class ExtensionHost {
         };
         refreshFloor();
         const declared = spec.manifest.permissions?.network ?? [];
+        this.warnConnectionBudget();
         // abort-any(cached): built once when an isolated instance is set up; lives as long as the
         // instance
         manifest = await isolatedRevision({
@@ -4303,7 +4331,7 @@ export class ExtensionHost {
             );
           },
           onGateRefusal: (reason, suppressed) => {
-            this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
+            this.log.warn("Isolated PostgreSQL multiplexer refused an upstream login", {
               plugin: name,
               reason,
               suppressed,
