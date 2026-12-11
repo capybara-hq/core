@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ignoresCase } from "../src/exec/linux-overlay.js";
+import { ignoresCase, reportablePaths } from "../src/exec/linux-overlay.js";
 import { runtimeConfig, writeRuleParts } from "../src/exec/runtime-config.js";
 import {
   linkReachesUnvetted,
@@ -163,6 +163,13 @@ describe("links the merge drops", () => {
     ).toBe(false);
     expect(linkReachesUnvetted(at("l"), "/usr/lib/x", unvetted, false)).toBe(false);
     expect(linkReachesUnvetted(at("l"), ".gitignore", unvetted, false)).toBe(false);
+  });
+});
+
+describe("the paths a merge report lists", () => {
+  it("leaves out a directory name with a backslash and a new .git below it, keeping the rest", () => {
+    expect(reportablePaths(["/w/a\\b/.git", "/w/c/.git", "relative"])).toEqual(["/w/c/.git"]);
+    expect(reportablePaths(Array.from({ length: 30 }, (_, i) => `/w/${i}`))).toHaveLength(20);
   });
 });
 

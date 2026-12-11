@@ -477,13 +477,29 @@ describe("settings and dropped paths", () => {
     });
     // the empty list of macOS is no field at all
     expect(parseOperationResult("exec", { ...base, dropped: [] })).not.toHaveProperty("dropped");
-    for (const bad of [
-      { dropped: ["relative"] },
-      { dropped: Array.from({ length: 21 }, (_, i) => `/w/${i}`) },
-      { dropped: ["/a", "/b"], droppedCount: 1 },
-      { conflicts: ["rel"] },
-      { mergeError: "" },
-    ])
-      expect(() => parseOperationResult("exec", { ...base, ...bad })).toThrow(DeviceProtocolError);
+  });
+
+  it("one bad reported path never fails an exec result: it is dropped, the counts stay", () => {
+    const base = { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+    const parse = (extra: object) => parseOperationResult("exec", { ...base, ...extra });
+    // a directory name with a backslash and a new `.git` below it
+    expect(
+      parse({ dropped: ["/w/a\\b/.git", "/w/c/.git"], droppedCount: 2, conflicts: ["rel"] }),
+    ).toMatchObject({ exitCode: 0, dropped: ["/w/c/.git"], droppedCount: 2 });
+    expect(parse({ dropped: ["relative", 7], droppedCount: 2 })).toEqual({
+      ...base,
+      droppedCount: 2,
+    });
+    expect(parse({ dropped: Array.from({ length: 21 }, (_, i) => `/w/${i}`) })).toMatchObject({
+      dropped: Array.from({ length: 20 }, (_, i) => `/w/${i}`),
+      droppedCount: 20,
+    });
+    // a count below the paths listed is raised to them; a malformed one is the list's length
+    expect(parse({ dropped: ["/a", "/b"], droppedCount: 1 })).toMatchObject({ droppedCount: 2 });
+    expect(parse({ conflicts: ["/a"], conflictCount: "x" })).toMatchObject({ conflictCount: 1 });
+    expect(parse({ dropped: "nope" })).toEqual(base);
+    // an empty merge error is none; a long one is clipped
+    expect(parse({ mergeError: "" })).toEqual(base);
+    expect(parse({ mergeError: "x".repeat(5000) })).toMatchObject({ mergeError: "x".repeat(4096) });
   });
 });

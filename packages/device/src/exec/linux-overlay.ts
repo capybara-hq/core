@@ -59,7 +59,7 @@ import {
 import { chmod, lstat, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import { SandboxScopeDeniedError, validateSandboxPathShape } from "@capybara-hq/plugin-sdk";
 import { pinned } from "../files/ops.js";
 import { coveredBy, type FixedRules } from "../rules/fixed.js";
 import { linkReachesUnvetted, type WriteKind, type WriteOp, WritePolicy } from "./write-vetting.js";
@@ -369,6 +369,17 @@ interface RootState {
   droppedDirs: Set<string>;
 }
 
+/**
+ * The paths a report lists: only the well-formed ones the protocol carries (a directory name with
+ * a backslash is left out, never failing the command's result), at most {@link OVERLAY_REPORT_MAX};
+ * the counts stay complete.
+ */
+export function reportablePaths(paths: Iterable<string>): string[] {
+  return [...paths]
+    .filter((p) => validateSandboxPathShape(p).length === 0)
+    .slice(0, OVERLAY_REPORT_MAX);
+}
+
 /** What the merges of one command report. */
 export interface OverlayReport {
   dropped: string[];
@@ -536,9 +547,9 @@ export class CommandOverlay {
 
   report(): OverlayReport {
     return {
-      dropped: [...this.dropped].slice(0, OVERLAY_REPORT_MAX),
+      dropped: reportablePaths(this.dropped),
       droppedCount: this.dropped.size,
-      conflicts: [...this.conflicts].slice(0, OVERLAY_REPORT_MAX),
+      conflicts: reportablePaths(this.conflicts),
       conflictCount: this.conflicts.size,
       ...(this.mergeError ? { mergeError: this.mergeError } : {}),
     };

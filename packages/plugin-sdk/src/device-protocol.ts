@@ -490,27 +490,29 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
           // dropped
         }
       }
-      // the paths a device kept from the machine, and the ones the merge left as they were
+      // the paths a device kept from the machine, and the ones the merge left as they were: a
+      // report, so one bad entry is dropped, never failing the command's result; the counts stay
+      // as reported (never below the paths listed)
       for (const [list, count] of [
         ["dropped", "droppedCount"],
         ["conflicts", "conflictCount"],
       ] as const) {
-        if (r[list] !== undefined) {
-          const paths = boundedArray(r[list], list, EXEC_DROPPED_MAX, "paths").map((p, i) =>
-            absolutePath(p, `field "${list}[${i}]"`),
-          );
+        if (Array.isArray(r[list])) {
+          const paths = (r[list] as unknown[])
+            .filter(
+              (p): p is string => typeof p === "string" && !validateSandboxPathShape(p).length,
+            )
+            .slice(0, EXEC_DROPPED_MAX);
           if (paths.length > 0) out[list] = paths;
         }
-        if (r[count] !== undefined) {
-          const n = r[count];
-          if (typeof n !== "number" || !Number.isSafeInteger(n) || n < (out[list]?.length ?? 0))
-            throw new DeviceProtocolError(
-              `field "${count}" must be an integer no smaller than the ${list} listed`,
-            );
-          if (n > 0) out[count] = n;
-        }
+        const n = r[count];
+        const listed = out[list]?.length ?? 0;
+        const reported = typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
+        if (Math.max(reported, listed) > 0) out[count] = Math.max(reported, listed);
       }
-      if (r.mergeError !== undefined) out.mergeError = string(r.mergeError, 4096);
+      // a longer explanation is clipped; an empty one is none
+      if (typeof r.mergeError === "string" && r.mergeError.length > 0)
+        out.mergeError = r.mergeError.slice(0, 4096);
       return out;
     }
     case "readFile": {
