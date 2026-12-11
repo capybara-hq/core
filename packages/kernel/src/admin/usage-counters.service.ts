@@ -7,6 +7,8 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
+import { COUNTER_READ_TIMEOUT_MS } from "../extensions/isolated/codecs/counter.js";
+import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { ExtensionPointServing } from "../extensions/point-serving.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
 import {
@@ -16,12 +18,15 @@ import {
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 import { addDays, dateIn, USAGE_WINDOW_DAYS } from "./usage.service.js";
 
 const MAX_SOURCES = 16;
 const CONCURRENT_SOURCES = 4;
-const SOURCE_TIMEOUT_MS = 2500;
+/** Per source: one slow or failing provider never holds or fails the report. */
+const SOURCE_TIMEOUT_MS = COUNTER_READ_TIMEOUT_MS;
 
 export interface UsageCounterSource {
   extension: string;
@@ -45,6 +50,7 @@ export class UsageCountersService {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(ExtensionPointServing) private readonly serving: ExtensionPointServing,
+    @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
 
   read(orgId: string, tz: string): Promise<UsageCounterReport> {
@@ -147,15 +153,33 @@ export class UsageCountersService {
         signal,
       );
       const observations = readCounterObservations(result, days, Date.now());
-      if (observations === null) return absent("invalid");
+      if (observations === null) {
+        this.log.warn("usage counter source returned invalid observations; it is left out", {
+          orgId,
+          extension,
+        });
+        return absent("invalid");
+      }
       if (observations.length === 0) return absent("empty");
       const latestObservationAt = observations.reduce(
         (latest, row) => (row.observedAt > latest ? row.observedAt : latest),
         "",
       );
       return { extension, status: "ready", latestObservationAt, observations };
-    } catch {
-      return absent(signal.aborted ? "timed_out" : "unavailable");
+    } catch (err) {
+      // a provider error drops this one source; the report and the other sources stand
+      const status = signal.aborted
+        ? "timed_out"
+        : err instanceof IsolatedRpcError && err.code === "invalid"
+          ? "invalid"
+          : "unavailable";
+      this.log.warn("usage counter source failed; it is left out", {
+        orgId,
+        extension,
+        status,
+        err,
+      });
+      return absent(status);
     }
   }
 }

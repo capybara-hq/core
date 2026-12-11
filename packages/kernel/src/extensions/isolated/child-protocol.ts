@@ -78,6 +78,7 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "directory.listMembers" &&
     callback !== "web-search.configured" &&
     callback !== "web-search.search" &&
+    callback !== "counter.configured" &&
     callback !== "identity-source.authorizeUrl" &&
     callback !== "identity-source.callback"
   );
@@ -108,7 +109,13 @@ export type ChildCallback =
       subjectLinkId?: "trigger-source.subjectLink";
     }
   | { kind: "context"; id: "context.provide" }
-  | { kind: "counter"; id: "counter.report" }
+  | {
+      kind: "counter";
+      id: "counter";
+      reportId?: "counter.report";
+      readId?: "counter.readUsageCounters";
+      configured: boolean;
+    }
   | {
       kind: "push-provider";
       id: "push-provider";

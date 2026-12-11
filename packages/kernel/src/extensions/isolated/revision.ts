@@ -22,6 +22,7 @@ import {
   type UiQueryArgs,
   type UiRenderArgs,
   type UiView,
+  type UsageCounterProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
@@ -64,6 +65,8 @@ import {
   type CounterReportAdapter,
   counterAck,
   counterCodec,
+  counterReadReply,
+  counterReadRequest,
   counterRequest,
 } from "./codecs/counter.js";
 import { directoryCodec, directoryReply, directoryRequest } from "./codecs/directory.js";
@@ -189,7 +192,15 @@ const endpoints = z.discriminatedUnion("kind", [
     subjectLinkId: z.literal("trigger-source.subjectLink").optional(),
   }),
   z.strictObject({ kind: z.literal("context"), id: z.literal("context.provide") }),
-  z.strictObject({ kind: z.literal("counter"), id: z.literal("counter.report") }),
+  z
+    .strictObject({
+      kind: z.literal("counter"),
+      id: z.literal("counter"),
+      reportId: z.literal("counter.report").optional(),
+      readId: z.literal("counter.readUsageCounters").optional(),
+      configured: z.boolean(),
+    })
+    .refine((counter) => counter.reportId !== undefined || counter.readId !== undefined),
   z.strictObject({
     kind: z.literal("push-provider"),
     id: z.literal("push-provider"),
@@ -315,6 +326,13 @@ export function registeredCallbacks(
         additional = [
           "directory.listMembers",
           endpoint.configured ? "directory.configured" : undefined,
+        ];
+        break;
+      case "counter":
+        additional = [
+          endpoint.reportId,
+          endpoint.readId,
+          endpoint.configured ? "counter.configured" : undefined,
         ];
         break;
       case "web-search":
@@ -1073,26 +1091,74 @@ async function bind(
       break;
     }
     case "counter": {
-      const point: CounterReportAdapter = {
-        report: async (event, signal, { config }, deadline) => {
-          if (!manifest.permissions?.hooks?.includes("usage.report"))
-            throw new IsolatedRpcError("refused");
-          counterAck(
-            await send(
-              id,
-              [counterRequest(event)],
-              { orgId: event.orgId, signal, config },
-              {
-                codecCall: {
-                  point: counterCodec.point,
-                  method: "report",
-                  deadline,
-                  roles: ["worker"],
-                },
+      const report: CounterReportAdapter["report"] = async (
+        event,
+        signal,
+        { config },
+        deadline,
+      ) => {
+        if (!manifest.permissions?.hooks?.includes("usage.report"))
+          throw new IsolatedRpcError("refused");
+        counterAck(
+          await send(
+            "counter.report",
+            [counterRequest(event)],
+            { orgId: event.orgId, signal, config },
+            {
+              codecCall: {
+                point: counterCodec.point,
+                method: "report",
+                deadline,
+                roles: ["worker"],
               },
-            ),
-          );
-        },
+            },
+          ),
+        );
+      };
+      const readUsageCounters: UsageCounterProvider["readUsageCounters"] = async ({
+        orgId,
+        tz,
+        days,
+        config,
+        signal,
+      }) =>
+        counterReadReply(
+          await send(
+            "counter.readUsageCounters",
+            [counterReadRequest({ orgId, tz, days })],
+            { orgId, config, signal },
+            {
+              codecCall: {
+                point: counterCodec.point,
+                method: "readUsageCounters",
+                roles: ["api"],
+              },
+            },
+          ),
+        );
+      const configured = async (config: unknown, _presence?: unknown, orgId?: string) =>
+        configuredReply(
+          await send(
+            "counter.configured",
+            [projectProviderConfig(deploymentSchema, config)],
+            { orgId, config: {} },
+            {
+              codecCall: {
+                point: counterCodec.point,
+                method: "configured",
+                roles: ["api", "worker"],
+                providerProbe: true,
+              },
+            },
+          ),
+        );
+      // only the methods the child registered: an absent one stays absent (no report, no read)
+      const point: Partial<CounterReportAdapter & UsageCounterProvider> & {
+        configured?: typeof configured;
+      } = {
+        ...(descriptor.configured && { configured }),
+        ...(descriptor.reportId && { report }),
+        ...(descriptor.readId && { readUsageCounters }),
       };
       ctx.provide(counterCodec.point, point);
       break;

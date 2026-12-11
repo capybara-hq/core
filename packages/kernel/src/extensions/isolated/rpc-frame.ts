@@ -17,6 +17,8 @@ const messages = {
   failed: "Isolated RPC handler failed",
   initialization_failed: "Isolated extension initialization failed",
   setup_failed: "Isolated extension setup failed",
+  contract_refused:
+    "Isolated extension setup refused a provider method its extension point does not define",
 } as const;
 
 export type IsolatedRpcErrorCode = keyof typeof messages;

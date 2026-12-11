@@ -855,3 +855,84 @@ it("registers paging, search, and preview render and reads file bytes only throu
     "broker.preview.read",
   ]);
 });
+
+it("registers a counter's SDK methods and refuses a custom method with a closed code", async () => {
+  const { handle } = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: ["counter@1"],
+      setup(ctx) {
+        ctx.provide("counter@1", {
+          configured: (config, present) => config.enabled === true && present.token === true,
+          readUsageCounters: async ({ orgId, tz, days, config, signal }) => [{
+            day: days[0].day, metric: orgId + "-" + tz, unit: config.unit,
+            count: signal.aborted ? 0 : 1, observedAt: days[0].from,
+          }],
+        });
+      },
+    };
+  `);
+  await expect(handle("initialize", initialize, signal)).resolves.toMatchObject({
+    callbacks: [
+      { kind: "counter", id: "counter", readId: "counter.readUsageCounters", configured: true },
+    ],
+  });
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "counter.configured",
+        invocation: "counter-probe",
+        args: [{ config: { enabled: true }, credentialPresent: { token: true } }],
+      },
+      signal,
+    ),
+  ).resolves.toBe(true);
+  await prepareFixtureConfig(handle, { unit: "count" });
+  const day = {
+    day: "2026-12-10",
+    from: "2026-12-10T00:00:00.000Z",
+    to: "2026-12-11T00:00:00.000Z",
+  };
+  await expect(
+    handle(
+      "invoke",
+      {
+        callback: "counter.readUsageCounters",
+        invocation: "counter-read",
+        configVersion: fixtureConfigVersion,
+        args: [{ orgId: "org", tz: "UTC", days: [day] }],
+      },
+      signal,
+    ),
+  ).resolves.toEqual([
+    { day: day.day, metric: "org-UTC", unit: "count", count: 1, observedAt: day.from },
+  ]);
+});
+
+it("refuses an isolated counter with a custom method, and one with neither method", async () => {
+  const custom = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: ["counter@1"],
+      setup(ctx) {
+        ctx.provide("counter@1", { readUsageCounters: async () => [], secretCanaryMethod: () => 17 });
+      },
+    };
+  `);
+  await expect(custom.handle("initialize", initialize, signal)).rejects.toMatchObject({
+    code: "contract_refused",
+    message:
+      "Isolated extension setup refused a provider method its extension point does not define",
+  });
+  await expect(
+    custom.handle("initialize", initialize, signal).catch((error: Error) => error.message),
+  ).resolves.not.toContain("secretCanaryMethod");
+  const empty = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: ["counter@1"],
+      setup(ctx) { ctx.provide("counter@1", { configured: () => true }); },
+    };
+  `);
+  await expect(empty.handle("initialize", initialize, signal)).rejects.toMatchObject({
+    code: "setup_failed",
+  });
+});
