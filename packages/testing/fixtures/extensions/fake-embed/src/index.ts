@@ -123,7 +123,7 @@ export default defineExtension({
           { method: "GET", path: "/ui/panel.js", access: "public" },
           { method: "GET", path: "/ui/claims", access: "embed" },
           { method: "POST", path: "/ui/events", access: "embed" },
-          { method: "GET", path: "/ui/events", access: "embed" },
+          { method: "GET", path: "/ui/events", access: "embed", response: "stream" },
         ],
         purpose: {
           en: "Serve test embed assets and exchange scoped events over token-checked routes.",
@@ -149,83 +149,87 @@ export default defineExtension({
       caller.access === "embed" && caller.scope === "org" ? caller : null;
     const page = async () =>
       new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
-    ctx.http.route("GET", "/ui/panel", page);
-    ctx.http.route("GET", "/ui/panel-conv", page);
-    ctx.http.route(
-      "GET",
-      "/ui/panel.js",
-      async () =>
+    ctx.http.registerRouter({ "GET /ui/panel": page });
+    ctx.http.registerRouter({ "GET /ui/panel-conv": page });
+    ctx.http.registerRouter({
+      "GET /ui/panel.js": async () =>
         new Response(SCRIPT, { headers: { "content-type": "text/javascript; charset=utf-8" } }),
-    );
-
-    ctx.http.route("GET", "/ui/claims", async (_req, caller) => {
-      const claims = auth(caller);
-      return claims ? json(200, claims) : unauthorized();
     });
 
-    ctx.http.route("POST", "/ui/events", async (req, caller) => {
-      const claims = auth(caller);
-      if (!claims) return unauthorized();
-      const body = EventBody.safeParse(await req.json().catch(() => undefined));
-      if (!body.success) {
-        return json(400, { error: { code: "validation_failed", message: "text is required" } });
-      }
-      await ctx.bus.publish(topic(claims.orgId), {
-        conversationId: claims.conversationId ?? null,
-        text: body.data.text,
-      });
-      return json(202, { published: true });
+    ctx.http.registerRouter({
+      "GET /ui/claims": async (_req, caller) => {
+        const claims = auth(caller);
+        return claims ? json(200, claims) : unauthorized();
+      },
     });
 
-    ctx.http.route("GET", "/ui/events", async (req, caller) => {
-      const claims = auth(caller);
-      if (!claims) return unauthorized();
-      // ends when the client disconnects or the token expires (`caller.exp`)
-      const done = AbortSignal.any([
-        req.signal,
-        AbortSignal.timeout(Math.max(1, claims.exp * 1000 - Date.now())),
-      ]);
-      const enc = new TextEncoder();
-      let closed = false;
-      let unsubscribe: (() => Promise<void>) | undefined;
-      const stream = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          const send = (s: string) => {
-            if (!closed) controller.enqueue(enc.encode(s));
-          };
-          const finish = () => {
-            if (closed) return;
+    ctx.http.registerRouter({
+      "POST /ui/events": async (req, caller) => {
+        const claims = auth(caller);
+        if (!claims) return unauthorized();
+        const body = EventBody.safeParse(await req.json().catch(() => undefined));
+        if (!body.success) {
+          return json(400, { error: { code: "validation_failed", message: "text is required" } });
+        }
+        await ctx.bus.publish(topic(claims.orgId), {
+          conversationId: claims.conversationId ?? null,
+          text: body.data.text,
+        });
+        return json(202, { published: true });
+      },
+    });
+
+    ctx.http.registerRouter({
+      "GET /ui/events": async (req, caller) => {
+        const claims = auth(caller);
+        if (!claims) return unauthorized();
+        // ends when the client disconnects or the token expires (`caller.exp`)
+        const done = AbortSignal.any([
+          req.signal,
+          AbortSignal.timeout(Math.max(1, claims.exp * 1000 - Date.now())),
+        ]);
+        const enc = new TextEncoder();
+        let closed = false;
+        let unsubscribe: (() => Promise<void>) | undefined;
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const send = (s: string) => {
+              if (!closed) controller.enqueue(enc.encode(s));
+            };
+            const finish = () => {
+              if (closed) return;
+              closed = true;
+              void unsubscribe?.().catch(() => {});
+              try {
+                controller.close();
+              } catch {
+                // already cancelled
+              }
+            };
+            unsubscribe = await ctx.bus.subscribe(topic(claims.orgId), (m) => {
+              const msg = m as { conversationId?: unknown; text?: unknown } | null;
+              if ((msg?.conversationId ?? null) !== (claims.conversationId ?? null)) return;
+              send(`event: event\ndata: ${JSON.stringify({ text: String(msg?.text ?? "") })}\n\n`);
+            });
+            if (done.aborted) {
+              finish();
+              return;
+            }
+            done.addEventListener("abort", finish, { once: true });
+            send("event: ready\ndata: {}\n\n");
+          },
+          cancel() {
             closed = true;
             void unsubscribe?.().catch(() => {});
-            try {
-              controller.close();
-            } catch {
-              // already cancelled
-            }
-          };
-          unsubscribe = await ctx.bus.subscribe(topic(claims.orgId), (m) => {
-            const msg = m as { conversationId?: unknown; text?: unknown } | null;
-            if ((msg?.conversationId ?? null) !== (claims.conversationId ?? null)) return;
-            send(`event: event\ndata: ${JSON.stringify({ text: String(msg?.text ?? "") })}\n\n`);
-          });
-          if (done.aborted) {
-            finish();
-            return;
-          }
-          done.addEventListener("abort", finish, { once: true });
-          send("event: ready\ndata: {}\n\n");
-        },
-        cancel() {
-          closed = true;
-          void unsubscribe?.().catch(() => {});
-        },
-      });
-      return new Response(stream, {
-        headers: {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache",
-        },
-      });
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache",
+          },
+        });
+      },
     });
   },
 });

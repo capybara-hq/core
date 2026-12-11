@@ -510,18 +510,31 @@ function scanContext(
           if (!m.secrets) {
             add(n, "perm-secrets", "ctx.secrets.set requires permissions.secrets");
           }
-        } else if (area === "http" && method === "route") {
-          const verb = args[0] ? stringValue(resolve(args[0], decls)) : undefined;
-          const path = args[1] ? stringValue(resolve(args[1], decls)) : undefined;
-          if (verb === undefined || path === undefined) {
-            return dynamic(n, "perm-http", "the route method and path");
+        } else if (area === "http" && method === "registerRouter") {
+          // the handler IDs are the object's keys: each must be a declared "METHOD path"
+          const router = args[0] ? resolve(args[0], decls) : undefined;
+          if (router?.type !== "ObjectExpression") {
+            return dynamic(n, "perm-http", "the routes bound by ctx.http.registerRouter");
           }
-          if (!m.http.has(`${verb} ${path}`)) {
-            add(
-              n,
-              "perm-http",
-              `Route "${verb} ${path}" is not declared; add it to permissions.http ({ method, path, access }) in the extension manifest`,
-            );
+          for (const entry of (router as Node & { properties: Node[] }).properties) {
+            const p = entry as Node & { computed?: boolean; key?: Node };
+            const key =
+              p.type === "Property" && p.key
+                ? p.computed
+                  ? stringValue(resolve(p.key, decls))
+                  : p.key.type === "Identifier"
+                    ? undefined
+                    : stringValue(p.key)
+                : undefined;
+            if (key === undefined) {
+              dynamic(n, "perm-http", "the route key bound by ctx.http.registerRouter");
+            } else if (!m.http.has(key)) {
+              add(
+                n,
+                "perm-http",
+                `Route "${key}" is not declared; add it to permissions.http ({ method, path, access }) in the extension manifest`,
+              );
+            }
           }
         } else if (area === "tools" && method === "register") {
           const spec = args[0] ? resolve(args[0], decls) : undefined;
@@ -712,7 +725,7 @@ function scanContext(
           const ok =
             outer?.type === "MemberExpression" &&
             outer.object === n &&
-            ((name === "http" && memberName(outer) === "route") ||
+            ((name === "http" && memberName(outer) === "registerRouter") ||
               (name === "tools" && memberName(outer) === "register") ||
               (name === "hooks" && memberName(outer) === "on") ||
               (name === "setup" && memberName(outer) === "check") ||
@@ -769,7 +782,7 @@ function scanFile(
 /**
  * 插件权限静态检查（AST）：把 setup(ctx) 里对平台能力的访问与 defineExtension 清单比对。规则：
  * - perm-secrets: a secret operation is missing its write, raw-read, or reference declaration;
- * - perm-http：ctx.http.route(method, path) 不在 permissions.http 里；
+ * - perm-http: a key of ctx.http.registerRouter ("METHOD path") is not in permissions.http;
  * - perm-tools：ctx.tools.register({ name }) 的名字不在 permissions.tools 里；
  * - perm-extension-point: direct extension point access was removed;
  * - perm-ui: the id of ctx.ui.view|action(id) is in neither permissions.ui.views nor

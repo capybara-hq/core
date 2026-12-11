@@ -50,7 +50,7 @@ export default defineExtension(
         }
         return rows.map((row) => row.label).join(",");
       };
-      ctx.http.route("GET", "/scope", async () => Response.json(await observe("route")));
+      ctx.http.registerRouter({ "GET /scope": async () => Response.json(await observe("route")) });
       ctx.queue.define<{ orgId: string }>("scope-probe", async () => {
         await observe("queue");
       });

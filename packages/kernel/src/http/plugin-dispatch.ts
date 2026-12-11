@@ -1,11 +1,17 @@
 import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import type { Logger, RouteCaller } from "@capybara-hq/plugin-sdk";
+import { type Logger, type RouteCaller, type RouteInput, routeKey } from "@capybara-hq/plugin-sdk";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import FindMyWay from "find-my-way";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
+import { forwardedRequestHeaders, pathEscapes, routeInput } from "../extensions/routes/request.js";
+import {
+  type PolicedResponse,
+  policeResponse,
+  ResponsePolicyError,
+} from "../extensions/routes/response-policy.js";
+import { createPluginRouter, type PluginRouter } from "../extensions/routes/table.js";
 import { ISOLATION_UNAVAILABLE_MESSAGE } from "../extensions/sources.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
@@ -13,14 +19,6 @@ import { codeForStatus, redactPath } from "./error.filter.js";
 
 /** Every extension route lives under this prefix (`ctx.http.route` adds `/plugins/<name>`). */
 export const PLUGIN_PREFIX = "/plugins/";
-
-/**
- * The extension route table: the route record matching a method and path (no query string) with
- * its path parameters; HEAD without a route of its own matches the GET record (its access too).
- */
-export interface PluginRouter {
-  find(method: string, path: string): { route: Route; params: Record<string, string> } | undefined;
-}
 
 /**
  * Resolves the caller of an extension route from its declared access (`PluginRouteAccess`), run
@@ -73,32 +71,6 @@ export function pluginOfPath(path: string): string | undefined {
 }
 
 /**
- * Builds the extension route table with find-my-way (the same path syntax as Fastify); throws for
- * a path outside `/plugins/`.
- */
-export function createPluginRouter(routes: Route[]): PluginRouter {
-  const router = FindMyWay();
-  for (const r of routes) {
-    if (!r.path.startsWith(PLUGIN_PREFIX)) {
-      throw new Error(`plugin route ${r.method} ${r.path} is outside ${PLUGIN_PREFIX}`);
-    }
-    router.on(r.method, r.path, () => {}, { route: r });
-  }
-  const lookup = (m: string, path: string) => {
-    const found = router.find(m as FindMyWay.HTTPMethod, path);
-    const route = (found?.store as { route: Route } | undefined)?.route;
-    return found && route
-      ? { route, params: { ...found.params } as Record<string, string> }
-      : undefined;
-  };
-  return {
-    find(method, path) {
-      return lookup(method, path) ?? (method === "HEAD" ? lookup("GET", path) : undefined);
-    },
-  };
-}
-
-/**
  * Registers `/plugins/*` in its own encapsulated scope and hands each request to the extension handler
  * as a Web `Request`: the scope removes the default parsers and takes every content type as a raw
  * Buffer, so the body the extension gets is the bytes the client sent.
@@ -111,7 +83,7 @@ export function createPluginRouter(routes: Route[]): PluginRouter {
  *   (its access and params) and answers with no body; a `public` / `embed` record matching the
  *   org mount `/plugins/<plugin>/orgs[/...]` (decoded) counts as no match;
  * - the matched record's access is resolved by `access` (authentication, authorization, effective
- *   config, the public write throttle, see plugin-route-access.ts): an `ApiError` answers its
+ *   config, the public write throttle, see extensions/routes/auth.ts): an `ApiError` answers its
  *   status and envelope, any other failure is logged and answers 500 `internal`. A refusal never
  *   reaches the handler. The match and the caller are kept per request (a WeakMap entry).
  * Then the handler stage:
@@ -182,7 +154,10 @@ export async function registerPluginDispatch(
     return table !== undefined && current(table).served.has(route);
   };
   /** What `onRequest` established for a request the handler stage may serve. */
-  const resolved = new WeakMap<FastifyRequest, { route: Route; caller: RouteCaller }>();
+  const resolved = new WeakMap<
+    FastifyRequest,
+    { route: Route; caller: RouteCaller; params: Record<string, string> }
+  >();
 
   const unavailable = async (reply: FastifyReply, plugin: string, fallback: string) => {
     const isolation = await getTable()
@@ -202,7 +177,11 @@ export async function registerPluginDispatch(
     const decoded = safeDecode(path);
     const rawPlugin = pluginOfPath(path);
     const plugin = rawPlugin === undefined ? undefined : safeDecode(rawPlugin);
-    if (decoded === undefined || (rawPlugin !== undefined && plugin === undefined)) {
+    if (
+      decoded === undefined ||
+      (rawPlugin !== undefined && plugin === undefined) ||
+      pathEscapes(path, decoded)
+    ) {
       return reply.code(400).send(errorBody("validation_failed", "Malformed request"));
     }
     const table = getTable();
@@ -223,7 +202,7 @@ export async function registerPluginDispatch(
       log.error("plugin route access failed", { method: req.method, path: redactPath(path), err });
       return reply.code(500).send(errorBody("internal", "Internal error"));
     }
-    resolved.set(req, { route: match.route, caller });
+    resolved.set(req, { route: match.route, caller, params: match.params });
   };
 
   const handler = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -231,7 +210,7 @@ export async function registerPluginDispatch(
     const entry = resolved.get(req);
     // onRequest answered every request it did not resolve; this is only a guard
     if (!entry) return reply.code(500).send(errorBody("internal", "Internal error"));
-    const { route, caller } = entry;
+    const { route, caller, params } = entry;
     // the route stopped being served while the body was read (onRequest matched it before)
     if (!servesNow(route)) {
       return unavailable(reply, route.plugin, `Route ${req.method} ${path} is not available now`);
@@ -253,15 +232,41 @@ export async function registerPluginDispatch(
       inFlight.delete(ac);
       if (!reply.raw.writableFinished) ac.abort();
     });
+    const routeHandler = route.handler;
+    if (!routeHandler) {
+      return reply
+        .code(501)
+        .send(
+          errorBody(
+            "extension.route_unbound",
+            `Route ${req.method} ${path} is declared but not served by the extension`,
+          ),
+        );
+    }
+    const key = routeKey(route.declaration);
+    const body = Buffer.isBuffer(req.body) ? req.body : undefined;
+    let input: RouteInput;
+    try {
+      const search = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+      // the org mount's `:orgId` is the kernel's, not the route's: handlers trust `caller.orgId`
+      const { orgId: _mount, ...own } = params;
+      const routeParams = route.access === "member" || route.access === "admin" ? own : params;
+      input = routeInput(key, route.declaration, req.method, routeParams, search, body);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        return reply.code(err.status).send(errorBody(err.code, err.message));
+      }
+      throw err;
+    }
     let webReq: Request;
     try {
-      webReq = toWebRequest(req, ac.signal);
+      webReq = toWebRequest(req, route, ac.signal);
     } catch {
       return reply.code(400).send(errorBody("validation_failed", "Malformed request"));
     }
     let res: Response;
     try {
-      res = await route.handler(webReq, caller);
+      res = await routeHandler(webReq, caller, input);
     } catch (err) {
       if (err instanceof ApiError && err.code === "model.hook_denied") {
         log.warn("plugin handler refused: a policy hook denied its model call", {
@@ -284,17 +289,32 @@ export async function registerPluginDispatch(
           errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
         );
     }
-    reply.code(res.status);
-    for (const [name, value] of res.headers) {
-      if (name !== "set-cookie") reply.header(name, value);
+    let out: PolicedResponse;
+    try {
+      out = await policeResponse(res, route.plugin, route.declaration);
+    } catch (err) {
+      if (!(err instanceof ResponsePolicyError)) throw err;
+      log.warn("plugin route response refused", {
+        method: req.method,
+        path: redactPath(path),
+        reason: err.message,
+      });
+      return reply.code(502).send(errorBody("extension.bad_response", err.message));
     }
-    for (const cookie of res.headers.getSetCookie()) reply.header("set-cookie", cookie);
-    if (res.body === null) return reply.send();
+    reply.code(out.status);
+    const grouped = new Map<string, string[]>();
+    for (const [name, value] of out.headers)
+      grouped.set(name, [...(grouped.get(name) ?? []), value]);
+    for (const [name, values] of grouped) {
+      reply.header(name, values.length === 1 ? values[0] : values);
+    }
+    if (out.body === null) return reply.send();
     if (req.method === "HEAD") {
-      await res.body.cancel().catch(() => {});
+      if (!(out.body instanceof Uint8Array)) await out.body.cancel().catch(() => {});
       return reply.send();
     }
-    return reply.send(Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>));
+    if (out.body instanceof Uint8Array) return reply.send(Buffer.from(out.body));
+    return reply.send(Readable.fromWeb(out.body as NodeReadableStream<Uint8Array>));
   };
 
   await fastify.register(async (scope) => {
@@ -391,31 +411,13 @@ export function stripKernelAuthorization(value: string): string | undefined {
 }
 
 /**
- * Fastify request -> Web `Request`: array headers joined with `, ` (`set-cookie` kept one by one);
- * no body for GET / HEAD; kernel credentials removed (session cookies, an Authorization header
- * with a kernel token); `signal` aborts when the client disconnects before the response is written.
+ * The Web `Request` a route's handler gets: the method, URL and raw body, with only the request
+ * headers the route may receive (`forwardedRequestHeaders`: the default set plus its declared
+ * ones; never cookies, `authorization` or other privileged headers). `signal` aborts when the
+ * client disconnects before the response is written.
  */
-function toWebRequest(req: FastifyRequest, signal: AbortSignal): Request {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue;
-    if (name === "cookie") {
-      const kept = stripKernelCookies(Array.isArray(value) ? value.join("; ") : value);
-      if (kept !== undefined) headers.set(name, kept);
-      continue;
-    }
-    if (name === "authorization") {
-      const kept = stripKernelAuthorization(Array.isArray(value) ? value.join(", ") : value);
-      if (kept !== undefined) headers.set(name, kept);
-      continue;
-    }
-    if (Array.isArray(value)) {
-      if (name === "set-cookie") for (const v of value) headers.append(name, v);
-      else headers.set(name, value.join(", "));
-    } else {
-      headers.set(name, value);
-    }
-  }
+function toWebRequest(req: FastifyRequest, route: Route, signal: AbortSignal): Request {
+  const headers = forwardedRequestHeaders(route.declaration, req.headers);
   const hasBody = req.method !== "GET" && req.method !== "HEAD" && Buffer.isBuffer(req.body);
   return new Request(`http://${req.headers.host ?? "localhost"}${req.url}`, {
     method: req.method,

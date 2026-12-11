@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { PLUGIN_PUBLIC_WRITE_LIMIT } from "../../src/http/plugin-route-access.js";
+import { PLUGIN_PUBLIC_WRITE_LIMIT } from "../../src/extensions/routes/auth.js";
 import { setUnscopedQueryCheck, unscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { routeAccessCalls } from "../fixtures/plugins/route-access/index.js";
@@ -141,16 +141,16 @@ describe("public routes", () => {
     expect((r.json() as Body).caller).toEqual({ access: "public" });
   });
 
-  it("kernel tokens are stripped before the handler; other authorization stays", async () => {
+  it("no authorization or cookie reaches the handler, kernel token or not (3.2a)", async () => {
     for (const token of [ownerPat, "cap_svc_whatever"]) {
       const r = await call({ url: "/plugins/route-access/ping", token });
       expect((r.json() as Body).auth, token).toBeNull();
     }
     const sig = await call({
       url: "/plugins/route-access/ping",
-      headers: { authorization: "Signature abc" },
+      headers: { authorization: "Signature abc", cookie: "theme=dark" },
     });
-    expect((sig.json() as Body).auth).toBe("Signature abc");
+    expect(sig.json()).toMatchObject({ auth: null, cookie: null });
   });
 
   it("unsafe methods are limited per client IP; reads are not", async () => {
@@ -349,7 +349,7 @@ describe("embed routes", () => {
     expect((r.json() as Body).caller).toEqual({ access: "public" });
   });
 
-  it("a valid org token as Bearer or ?token=: the caller, and the handler keeps the embed token", async () => {
+  it("a valid org token as Bearer or ?token=: the caller; the token itself stays with the kernel", async () => {
     const token = await issue(orgA);
     const bearer = await call({ url: "/plugins/route-access/ui/data", token });
     expect(bearer.statusCode, bearer.body).toBe(200);
@@ -366,7 +366,7 @@ describe("embed routes", () => {
     expect(body.caller).not.toHaveProperty("conversationId");
     expect(typeof body.caller.exp).toBe("number");
     expect(body.caller.exp as number).toBeGreaterThan(Date.now() / 1000);
-    expect(body.auth).toBe(`Bearer ${token}`);
+    expect(body.auth).toBeNull();
     const query = await call({ url: `/plugins/route-access/ui/data?token=${token}` });
     expect(query.statusCode, query.body).toBe(200);
     expect((query.json() as Body).caller).toMatchObject({ access: "embed", orgId: orgA });

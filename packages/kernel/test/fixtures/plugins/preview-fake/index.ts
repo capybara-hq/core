@@ -139,12 +139,15 @@ export default defineExtension(
         ],
       };
       ctx.provide(FILE_PREVIEW_EXTENSION_POINT, provider);
-      ctx.http.route("GET", "/ui/docx", async () => new Response("docx page"));
-      ctx.http.route("GET", "/ui/panel", async () => new Response("panel page"));
-      ctx.http.route("GET", "/ui/claims", async (_req, caller) => Response.json(caller));
-      ctx.http.route("GET", "/ui/verify", async (req) =>
-        Response.json({ claims: await ctx.ui.verifyEmbedToken(req.headers.get("x-token") ?? "") }),
-      );
+      ctx.http.registerRouter({ "GET /ui/docx": async () => new Response("docx page") });
+      ctx.http.registerRouter({ "GET /ui/panel": async () => new Response("panel page") });
+      ctx.http.registerRouter({ "GET /ui/claims": async (_req, caller) => Response.json(caller) });
+      ctx.http.registerRouter({
+        "GET /ui/verify": async (req) =>
+          Response.json({
+            claims: await ctx.ui.verifyEmbedToken(req.headers.get("x-token") ?? ""),
+          }),
+      });
     },
   }),
 );

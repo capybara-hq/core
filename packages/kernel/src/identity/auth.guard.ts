@@ -121,7 +121,7 @@ export async function authenticateOrgUploader(
 }
 
 /**
- * Before the body is read, for an extension `member` / `admin` route (plugin-route-access.ts): only
+ * Before the body is read, for an extension `member` / `admin` route (extensions/routes/auth.ts): only
  * a personal API token (`Authorization: Bearer cap_pat_…`) authenticates; a session cookie is
  * ignored (no credential), so no CSRF check applies. No or an unknown token -> `auth.required`; a
  * service token -> `forbidden`; a disabled account -> `auth.account_disabled`; one that must change
@@ -158,7 +158,7 @@ export async function authenticatePersonalToken(
  * The account state is read live from PG on every request, never cached in the process.
  * The default HTTP quota runs next and uses the principal placed on the request here.
  * Extension routes `/plugins/*` do not go through Nest or this guard: the plugin dispatch
- * authenticates them by their declared access (plugin-route-access.ts, personal tokens only).
+ * authenticates them by their declared access (extensions/routes/auth.ts, personal tokens only).
  */
 @Injectable()
 export class AuthGuard implements CanActivate {

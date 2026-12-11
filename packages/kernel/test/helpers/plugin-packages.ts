@@ -469,7 +469,7 @@ export default defineExtension({
             : { from: NAME, version: VERSION },
       );
     }
-    ctx.http.route("GET", "/version", async () => new Response(VERSION));
+    ctx.http.registerRouter({ "GET /version": async () => new Response(VERSION) });
     ctx.tools.register(${JSON.stringify(spec)}, async () => {
       if (dir) {
         writeFileSync(join(dir, "started-" + VERSION + "-" + process.pid), "");

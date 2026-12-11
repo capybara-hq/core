@@ -72,6 +72,7 @@ const ADMISSION_FLAGS = new Set([
   "browserFullAccess",
   "identitySourceFixture",
   "pushProviderFixture",
+  "httpRoutesFixture",
 ]);
 const HOSTNAME =
   /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -244,6 +245,7 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
+  if (flags?.httpRoutesFixture === true) points.push("permissions.http");
   return points.length > 0 ? points : undefined;
 }
 

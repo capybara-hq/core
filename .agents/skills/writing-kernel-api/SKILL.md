@@ -5,7 +5,7 @@ description: 'Use when adding or changing kernel code wired into its Nest applic
 
 # Writing kernel code and the kernel HTTP API
 
-The kernel is **one standard NestJS application on Fastify** (spec `docs/superpowers/specs/2026-10-28-nest-kernel-design.md`; the decisions made during its implementation, cited below as "decision R<n>", are the spec's appendix "Decisions made during implementation", R1–R26 and N1–N10; the spec's status is implemented). Only the kernel uses Nest: **extensions never see Nest**; they get the SDK `ctx`, and extension routes are still `ctx.http.route(method, path, (req: Request) => Promise<Response>)` (see `.agents/skills/writing-extensions`).
+The kernel is **one standard NestJS application on Fastify** (spec `docs/superpowers/specs/2026-10-28-nest-kernel-design.md`; the decisions made during its implementation, cited below as "decision R<n>", are the spec's appendix "Decisions made during implementation", R1–R26 and N1–N10; the spec's status is implemented). Only the kernel uses Nest: **extensions never see Nest**; they get the SDK `ctx`, and extension routes are declared in `permissions.http` and bound with `ctx.http.registerRouter({ "METHOD path": (req: Request, caller, input) => Promise<Response> })` (see `.agents/skills/writing-extensions`).
 
 Reference implementation: `packages/kernel/src/orgs/` (`orgs.module.ts`, `orgs.controller.ts`, `members.service.ts`, `org.guard.ts`, `org-lock.ts`).
 

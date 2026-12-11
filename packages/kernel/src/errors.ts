@@ -142,6 +142,10 @@ export const ERROR_CODES = {
   /** The extension registers no tool of that name (org tool switches, layering spec A §7). */
   "extension.tool_not_found": 404,
   "extension.unavailable": 503,
+  /** A route `permissions.http` declares that the extension bound no handler to (plan task 3.2a). */
+  "extension.route_unbound": 501,
+  /** An extension route's response broke the kernel's response policy (size, redirect). */
+  "extension.bad_response": 502,
   "extension.config_invalid": 400,
   "extension.config_readonly": 409,
   "extension.field_not_overridable": 400,

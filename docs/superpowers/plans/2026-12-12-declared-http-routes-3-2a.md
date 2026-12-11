@@ -89,7 +89,8 @@ ctx.http.registerRouter({
 ```
 
 - Each key is a handler ID, exactly `METHOD path` as declared.
-- It is called once in `setup`. An undeclared key is an `ExtensionPermissionError`.
+- It may be called more than once during `setup` (a plugin can bind routes from several
+  modules); an undeclared key is an `ExtensionPermissionError` and a repeated key throws.
 - A declared route with no handler answers 501 `extension.route_unbound`, and the review flags it.
 - The handler keeps the Web `Request` and the verified `caller`. A third argument carries what
   the kernel already validated: `params`, `query`, and `body` (parsed JSON, or bytes for `raw`).
@@ -211,7 +212,8 @@ policy.
   Failures are 400 `validation_failed`, with paths and no values.
 - **Schema subset.** The isolated tool-input subset (`isolated/admission.ts`). `pattern` and
   `format` are hints the handler enforces; the kernel never compiles them, the same rule as
-  isolated tools. A route schema outside the subset is refused at review.
+  isolated tools. A route schema outside the subset refuses the extension's load (the subset
+  checker is kernel code, so the SDK and `capybara-plugin check` check only the schema's shape).
 - **Missing schemas.** Without `schema.params` each param is a string of at most 256 bytes.
   Without `schema.query` the query passes unvalidated, as today. A body without `schema.body`
   is `raw`.
@@ -250,6 +252,12 @@ style test seam.
   response policy.
 - A child-supplied org or token has no effect.
 - `response: "stream"` routes are not served on the isolated path until 3.2b.
+- Bodies travel base64 inside one RPC frame (256 KiB), so an isolated route's request and
+  response bodies are at most 128 KiB each until 3.2b's credit-framed bodies; over it the kernel
+  answers 413 or 502.
+- The seam is the admission flag `httpRoutesFixture` (`IsolationTestAdmission`): the execution
+  decision treats that plugin's `permissions.http` keys as fitting isolation and
+  `assertIsolatedSection` admits its routes. Nothing in production sets it.
 - Withdrawal and revocation are unchanged.
 
 ## 8. Boundary with 3.2b, 3.2c and 3.1c

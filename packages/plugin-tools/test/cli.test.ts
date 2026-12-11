@@ -133,7 +133,7 @@ export default defineExtension({
   provides: [],
   permissions: { http: [{ method: "GET", path: "/ping" }] },
   setup(ctx) {
-    ctx.http.route("GET", "/ping", async () => Response.json({}));
+    ctx.http.registerRouter({ "GET /ping": async () => Response.json({}) });
   },
 });
 `;

@@ -205,66 +205,75 @@ export default defineExtension({
       },
     );
 
-    ctx.http.route("GET", "/counts", async (req) => {
-      const params = new URL(req.url).searchParams;
-      const orgId = params.get("orgId") ?? "";
-      // with conversationId: `last` holds that conversation's last payload per mount; with purpose:
-      // the last payload of that purpose (model mounts)
-      const conv = params.get("conversationId");
-      const purpose = params.get("purpose");
-      const counts: Record<string, number> = {};
-      const last: Record<string, unknown> = {};
-      // the mounts it registers (the lifecycle mounts are not among them), as permissions.hooks
-      for (const m of [
-        "model.request",
-        "model.response",
-        "tool.preExecute",
-        "tool.postExecute",
-        "usage.report",
-        "handler",
-      ]) {
-        counts[m] = Number((await ctx.kv.get(`count:${orgId}:${m}`)) ?? 0);
-        const raw = await ctx.kv.get(
-          purpose !== null
-            ? `lastp:${orgId}:${purpose}:${m}`
-            : conv === null
-              ? `last:${orgId}:${m}`
-              : `lastc:${conv}:${m}`,
-        );
-        if (raw !== null) last[m] = JSON.parse(raw);
-      }
-      return Response.json({
-        counts,
-        last,
-        evalObserved: Number((await ctx.kv.get(`eval-observed:${orgId}`)) ?? 0),
-      });
+    ctx.http.registerRouter({
+      "GET /counts": async (req) => {
+        const params = new URL(req.url).searchParams;
+        const orgId = params.get("orgId") ?? "";
+        // with conversationId: `last` holds that conversation's last payload per mount; with purpose:
+        // the last payload of that purpose (model mounts)
+        const conv = params.get("conversationId");
+        const purpose = params.get("purpose");
+        const counts: Record<string, number> = {};
+        const last: Record<string, unknown> = {};
+        // the mounts it registers (the lifecycle mounts are not among them), as permissions.hooks
+        for (const m of [
+          "model.request",
+          "model.response",
+          "tool.preExecute",
+          "tool.postExecute",
+          "usage.report",
+          "handler",
+        ]) {
+          counts[m] = Number((await ctx.kv.get(`count:${orgId}:${m}`)) ?? 0);
+          const raw = await ctx.kv.get(
+            purpose !== null
+              ? `lastp:${orgId}:${purpose}:${m}`
+              : conv === null
+                ? `last:${orgId}:${m}`
+                : `lastc:${conv}:${m}`,
+          );
+          if (raw !== null) last[m] = JSON.parse(raw);
+        }
+        return Response.json({
+          counts,
+          last,
+          evalObserved: Number((await ctx.kv.get(`eval-observed:${orgId}`)) ?? 0),
+        });
+      },
     });
-    ctx.http.route("GET", "/usage", async (req) => {
-      const ids = (new URL(req.url).searchParams.get("eventIds") ?? "").split(",").filter(Boolean);
-      const out: Record<string, { calls: number; last: unknown; holder: string | null }> = {};
-      for (const id of ids) {
-        // the count first, then the payload: the handler writes the payload before it counts the
-        // delivery, so a count of at least 1 read here always comes with its payload
-        const calls = Number((await ctx.kv.get(`usage:${id}`)) ?? 0);
-        const last = await ctx.kv.get(`usage-last:${id}`);
-        out[id] = {
-          calls,
-          last: last === null ? null : JSON.parse(last),
-          holder: await ctx.kv.get(`usage-holder:${id}`),
-        };
-      }
-      return Response.json(out);
+    ctx.http.registerRouter({
+      "GET /usage": async (req) => {
+        const ids = (new URL(req.url).searchParams.get("eventIds") ?? "")
+          .split(",")
+          .filter(Boolean);
+        const out: Record<string, { calls: number; last: unknown; holder: string | null }> = {};
+        for (const id of ids) {
+          // the count first, then the payload: the handler writes the payload before it counts the
+          // delivery, so a count of at least 1 read here always comes with its payload
+          const calls = Number((await ctx.kv.get(`usage:${id}`)) ?? 0);
+          const last = await ctx.kv.get(`usage-last:${id}`);
+          out[id] = {
+            calls,
+            last: last === null ? null : JSON.parse(last),
+            holder: await ctx.kv.get(`usage-holder:${id}`),
+          };
+        }
+        return Response.json(out);
+      },
     });
-    ctx.http.route("GET", "/whoami", async () =>
-      Response.json({
-        instanceId,
-        delivered: Number((await ctx.kv.get(`usage-by:${instanceId}`)) ?? 0),
-      }),
-    );
-    ctx.http.route("POST", "/config", async (req) => {
-      const { orgId, ...cfg } = (await req.json()) as ProbeConfig & { orgId: string };
-      await ctx.kv.set(`cfg:${orgId}`, JSON.stringify(cfg), TTL);
-      return Response.json({ ok: true });
+    ctx.http.registerRouter({
+      "GET /whoami": async () =>
+        Response.json({
+          instanceId,
+          delivered: Number((await ctx.kv.get(`usage-by:${instanceId}`)) ?? 0),
+        }),
+    });
+    ctx.http.registerRouter({
+      "POST /config": async (req) => {
+        const { orgId, ...cfg } = (await req.json()) as ProbeConfig & { orgId: string };
+        await ctx.kv.set(`cfg:${orgId}`, JSON.stringify(cfg), TTL);
+        return Response.json({ ok: true });
+      },
     });
   },
 });

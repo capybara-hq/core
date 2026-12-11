@@ -54,7 +54,7 @@ export default defineExtension(
         ],
       };
       ctx.provide(FILE_PREVIEW_EXTENSION_POINT, provider);
-      ctx.http.route("GET", "/ui/old", async () => new Response("old"));
+      ctx.http.registerRouter({ "GET /ui/old": async () => new Response("old") });
     },
   }),
 );

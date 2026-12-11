@@ -20,6 +20,6 @@ export default defineExtension({
     ],
   },
   setup(ctx) {
-    ctx.http.route("GET", "/pid", async () => Response.json({ pid: process.pid }));
+    ctx.http.registerRouter({ "GET /pid": async () => Response.json({ pid: process.pid }) });
   },
 });

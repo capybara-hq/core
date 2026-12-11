@@ -2117,7 +2117,7 @@ export interface ExtensionContext {
         on<K extends AvailableHook>(mount: K, handler: HookHandler<K>, opts: HookOptions): void;
     };
     http: {
-        route(method: "GET" | "POST" | "PUT" | "DELETE", path: string, handler: (req: Request, caller: RouteCaller) => Promise<Response>): void;
+        registerRouter(handlers: Readonly<Record<string, RouteHandler>>): void;
     };
     inbox: InboxCtx;
     kv: {
@@ -2923,13 +2923,64 @@ export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | un
 export const HTTP_ACCESS: readonly ["public", "embed", "member", "admin"];
 
 // @public
+export const HTTP_BODY_MODES: readonly ["json", "raw"];
+
+// @public
+export const HTTP_DEFAULT_REQUEST_HEADERS: readonly string[];
+
+// @public
+export const HTTP_HEADERS_MAX = 16;
+
+// @public
+export const HTTP_METHODS: readonly ["GET", "POST", "PUT", "DELETE"];
+
+// @public
+export const HTTP_PATH_MAX = 256;
+
+// @public
+export const HTTP_REQUEST_BYTES_MAX: number;
+
+// @public
+export const HTTP_RESPONSE_BYTES_MAX: number;
+
+// @public
+export const HTTP_RESPONSE_MODES: readonly ["unary", "stream"];
+
+// @public
 export type HttpAccess = (typeof HTTP_ACCESS)[number];
+
+// @public
+export type HttpBodyMode = (typeof HTTP_BODY_MODES)[number];
+
+// @public
+export type HttpMethod = (typeof HTTP_METHODS)[number];
 
 // @public
 export interface HttpPermission {
     access: HttpAccess;
-    method: "GET" | "POST" | "PUT" | "DELETE";
+    body?: HttpBodyMode;
+    headers?: string[];
+    limits?: {
+        requestBytes?: number;
+        responseBytes?: number;
+    };
+    method: HttpMethod;
     path: string;
+    response?: HttpResponseMode;
+    schema?: HttpRouteSchema;
+}
+
+// @public
+export type HttpResponseMode = (typeof HTTP_RESPONSE_MODES)[number];
+
+// @public
+export function httpRouteProblems(routes: readonly HttpPermission[]): string[];
+
+// @public
+export interface HttpRouteSchema {
+    body?: Record<string, unknown>;
+    params?: Record<string, unknown>;
+    query?: Record<string, unknown>;
 }
 
 // @public
@@ -3344,6 +3395,9 @@ export function isPermissionProfile(value: unknown): value is PermissionProfile;
 
 // @public
 export function isPlatformOnly(schema: z.ZodTypeAny): boolean;
+
+// @public
+export function isPrivilegedRequestHeader(name: string): boolean;
 
 // @public
 export function isProjectPathRefusedError(e: unknown): e is ProjectPathRefusedError;
@@ -4319,6 +4373,9 @@ export function parseToolKey(key: string): ParsedToolKey | null;
 
 // @public
 export function parseViewerContext(body: Uint8Array | string): DeviceServiceViewerContext | null;
+
+// @public
+export function pathProblems(path: string): string[];
 
 // @public
 export const PEOPLE_FIELD_KEY_PREFIX = "permissions.people.fields:";
@@ -5303,6 +5360,19 @@ export type RouteCaller = {
     role: UiRole;
     config: unknown;
 };
+
+// @public
+export type RouteHandler = (req: Request, caller: RouteCaller, input: RouteInput) => Promise<Response>;
+
+// @public
+export interface RouteInput {
+    body?: unknown;
+    params: Record<string, unknown>;
+    query: Record<string, unknown>;
+}
+
+// @public
+export function routeKey(route: Pick<HttpPermission, "method" | "path">): string;
 
 // @public
 export type RunLifecycleDeclineReason = "declined" | "off" | "paused" | "expired" | "undelivered";

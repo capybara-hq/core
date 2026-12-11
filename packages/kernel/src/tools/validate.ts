@@ -211,3 +211,20 @@ export function validateInput(
   const errors = (fn.errors ?? []).map(describe);
   return `Invalid arguments for ${key}: ${errors.join("; ")}\nInput schema: ${JSON.stringify(spec.inputSchema)}`;
 }
+
+/**
+ * Validates one part of an extension route request (`params`, `query` or `body`) against the
+ * route's declared schema, compiled as untrusted (no `pattern`, `patternProperties` or `format`;
+ * the handler enforces those). Returns the error paths (no values), `[]` when valid, or `null`
+ * when the schema cannot be compiled (the caller fails closed).
+ */
+export function validateRoutePart(
+  key: string,
+  schema: Record<string, unknown>,
+  value: unknown,
+): string[] | null {
+  const fn = compile(key, schema, true, undefined);
+  if (!fn) return null;
+  if (fn(value)) return [];
+  return (fn.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`);
+}

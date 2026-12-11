@@ -35,12 +35,15 @@ export default defineExtension({
     ],
   },
   setup(ctx) {
-    ctx.http.route("POST", "/inc", async () =>
-      Response.json({ count: await ctx.kv.incr("n", { ttlSeconds: 3600 }) }),
-    );
-    ctx.http.route("GET", "/count", async () => {
-      const v = await ctx.kv.get("n");
-      return Response.json({ count: v === null ? 0 : Number(v) });
+    ctx.http.registerRouter({
+      "POST /inc": async () =>
+        Response.json({ count: await ctx.kv.incr("n", { ttlSeconds: 3600 }) }),
+    });
+    ctx.http.registerRouter({
+      "GET /count": async () => {
+        const v = await ctx.kv.get("n");
+        return Response.json({ count: v === null ? 0 : Number(v) });
+      },
     });
   },
 });

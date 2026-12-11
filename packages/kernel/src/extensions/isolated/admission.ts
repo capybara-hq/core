@@ -265,6 +265,8 @@ export interface IsolatedSectionGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
+  /** TESTS ONLY: unary declared routes run isolated before HTTP is marked isolatable (3.2a). */
+  httpRoutesFixture?: true;
 }
 
 /**
@@ -305,7 +307,7 @@ export function assertIsolatedSection(
     manifest.ui?.some(
       (entry) => entry.kind !== "view" && !(inPage && entry.kind === "component"),
     ) ||
-    permissions?.http ||
+    (permissions?.http && grant.httpRoutesFixture !== true) ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||
     permissions?.policyHooks?.length ||

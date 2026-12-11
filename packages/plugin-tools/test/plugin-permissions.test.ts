@@ -203,7 +203,7 @@ it("checks bare and inline members without treating a family as a blanket declar
         },
         setup(ctx) {
           ctx.storage.get("example");
-          ctx.http.route("GET", "/records", () => {});
+          ctx.http.registerRouter({ "GET /records": () => {} });
           ctx.tools.register({ name: "read" });
           ctx.tools.register({ name: "list" });
           ctx.tools.register({ name: "search" });

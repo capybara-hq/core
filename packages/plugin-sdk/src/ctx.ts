@@ -11,7 +11,7 @@ import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
 import type { ExtensionPointRef } from "./extension-point.js";
 import type { AvailableHook, HookHandler, HookOptions } from "./hooks.js";
-import type { RouteCaller } from "./http-access.js";
+import type { RouteHandler } from "./http-access.js";
 import type { InboxCtx } from "./inbox.js";
 import type {
   ImageAspectRatio,
@@ -548,15 +548,15 @@ export interface ExtensionContext {
   db: Kysely<any>;
   http: {
     /**
-     * Mounted at `/plugins/<name><path>` (`public`, `embed`) or `/plugins/<name>/orgs/:orgId<path>`
-     * (`member`, `admin`), as `permissions.http` declares. The kernel enforces the access before
-     * the handler runs and passes the resolved caller; trust only `caller`.
+     * Binds handlers to the routes `permissions.http` declares, keyed by handler ID: exactly
+     * `METHOD path` as declared (`routeKey`). Mounted at `/plugins/<name><path>` (`public`,
+     * `embed`) or `/plugins/<name>/orgs/:orgId<path>` (`member`, `admin`). The kernel serves only
+     * declared routes: it enforces the access, validates the declared schema and limits, and
+     * passes the verified caller and the validated input; trust only those. May be called more
+     * than once during `setup`; an undeclared or repeated key throws. A declared route left
+     * unbound answers 501 `extension.route_unbound`.
      */
-    route(
-      method: "GET" | "POST" | "PUT" | "DELETE",
-      path: string,
-      handler: (req: Request, caller: RouteCaller) => Promise<Response>,
-    ): void;
+    registerRouter(handlers: Readonly<Record<string, RouteHandler>>): void;
   };
   tools: {
     /**

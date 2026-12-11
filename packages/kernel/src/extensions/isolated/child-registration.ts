@@ -24,6 +24,7 @@ import { counterReadRequest, counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
 import { previewMetadata, previewReply, previewRequest } from "./codecs/file-preview.js";
 import { checkControlReply } from "./codecs/framing.js";
+import { decodeHttpRequest, encodeHttpResponse } from "./codecs/http.js";
 import {
   IDENTITY_REFUSED_REPLY,
   identityAuthorizeRequest,
@@ -41,7 +42,7 @@ type Handler = (
   config: unknown,
 ) => unknown | Promise<unknown>;
 
-type Runners = Pick<ExtensionContext, "hooks" | "provide" | "setup" | "tools">;
+type Runners = Pick<ExtensionContext, "hooks" | "http" | "provide" | "setup" | "tools">;
 
 /** Functions stay in the child. The kernel receives only validated registration data and IDs. */
 export class ChildRegistrationLedger {
@@ -106,6 +107,31 @@ export class ChildRegistrationLedger {
 
   runners(): Runners {
     return {
+      http: {
+        registerRouter: (handlers) => {
+          if (typeof handlers !== "object" || handlers === null)
+            throw new Error("The isolated route registration is invalid");
+          for (const [route, handler] of Object.entries(handlers)) {
+            if (typeof handler !== "function" || route.length > 300)
+              throw new Error("The isolated route registration is invalid");
+            // The kernel binds the route by its declared key; the id only names the callback.
+            const id = `http:${this.nextOrdinal++}`;
+            this.add({ kind: "http.route", id, route }, [
+              [
+                id,
+                async ([frame, caller], signal, config) => {
+                  const { req, input } = decodeHttpRequest(frame, signal);
+                  if (typeof caller !== "object" || caller === null || Array.isArray(caller))
+                    throw new Error("The isolated route caller is invalid");
+                  // the effective config of an org caller arrives with the call, as in-process
+                  const verified = "orgId" in caller ? { ...caller, config } : caller;
+                  return encodeHttpResponse(await handler(req, verified as never, input));
+                },
+              ],
+            ]);
+          }
+        },
+      },
       tools: {
         register: (spec, handler, opts) => {
           if (validateToolSpec(spec).length > 0 || typeof handler !== "function")

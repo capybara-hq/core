@@ -64,13 +64,15 @@ export default defineExtension(
         ["GET", "/settings"],
       ] as const;
       for (const [method, path] of routes) {
-        ctx.http.route(method, path, async (req, caller) => {
-          routeAccessCalls().push(`${method} ${path}`);
-          return Response.json({
-            caller,
-            auth: req.headers.get("authorization"),
-            cookie: req.headers.get("cookie"),
-          });
+        ctx.http.registerRouter({
+          [`${method} ${path}`]: async (req, caller) => {
+            routeAccessCalls().push(`${method} ${path}`);
+            return Response.json({
+              caller,
+              auth: req.headers.get("authorization"),
+              cookie: req.headers.get("cookie"),
+            });
+          },
         });
       }
     },

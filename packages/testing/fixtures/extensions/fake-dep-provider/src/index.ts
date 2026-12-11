@@ -32,6 +32,6 @@ export default defineExtension({
   setup(ctx) {
     const pong = "pong from fake-dep-provider";
     ctx.provide("counter@1", { ping: () => pong });
-    ctx.http.route("GET", "/ping", async () => new Response(pong));
+    ctx.http.registerRouter({ "GET /ping": async () => new Response(pong) });
   },
 });

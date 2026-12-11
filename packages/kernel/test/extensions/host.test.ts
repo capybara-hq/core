@@ -480,10 +480,10 @@ describe("createExtensionContext rules", () => {
       {},
     );
     const h = async () => new Response("ok");
-    expect(() => ctx.http.route("GET", "x", h)).toThrow(/start with/);
-    ctx.http.route("GET", "/a", h);
-    ctx.http.route("POST", "/a", h);
-    expect(() => ctx.http.route("GET", "/a", h)).toThrow(/duplicate/);
+    expect(() => ctx.http.registerRouter({ "GET x": h })).toThrow(/start with/);
+    ctx.http.registerRouter({ "GET /a": h });
+    ctx.http.registerRouter({ "POST /a": h });
+    expect(() => ctx.http.registerRouter({ "GET /a": h })).toThrow(/duplicate/);
     expect(ctx.routes.map((r) => r.path)).toEqual(["/plugins/ctx-test/a", "/plugins/ctx-test/a"]);
     await ctx.close();
   });

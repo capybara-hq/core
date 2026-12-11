@@ -10,7 +10,7 @@ export default defineExtension(
     provides: [],
     permissions: { http: [{ method: "GET", path: "/ui/board", access: "public" }] },
     setup(ctx) {
-      ctx.http.route("GET", "/ui/board", async () => new Response("board"));
+      ctx.http.registerRouter({ "GET /ui/board": async () => new Response("board") });
     },
   }),
 );

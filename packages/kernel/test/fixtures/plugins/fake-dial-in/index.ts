@@ -561,71 +561,83 @@ export default defineExtension(
       ctx.provide(DEVICE_PROVIDER_EXTENSION_POINT, provider);
 
       // test seams: ctx.dialIn called on whichever replica serves the route
-      ctx.http.route("POST", "/request", async (req) => {
-        const input = (await req.json()) as { deviceId: string; body: unknown; timeoutMs?: number };
-        try {
-          const body = await ctx.dialIn.request(input.deviceId, input.body, {
-            timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-            signal: req.signal,
-          });
-          return Response.json({ ok: true, body });
-        } catch (e) {
-          const error = {
-            name: e instanceof Error ? e.name : "Error",
-            message: e instanceof Error ? e.message : String(e),
-            ...(isRecord(e) && typeof e.code === "string" && { code: e.code }),
-            offline: isDeviceOfflineError(e),
+      ctx.http.registerRouter({
+        "POST /request": async (req) => {
+          const input = (await req.json()) as {
+            deviceId: string;
+            body: unknown;
+            timeoutMs?: number;
           };
-          await ctx.kv.set(`request-error:${input.deviceId}`, JSON.stringify(error), {
-            ttlSeconds: HELLO_TTL_SECONDS,
-          });
-          return Response.json({ ok: false, error });
-        }
-      });
-      ctx.http.route("POST", "/stream", async (req) => {
-        const input = (await req.json()) as { deviceId: string; body: unknown; message?: string };
-        try {
-          const stream = await ctx.dialIn.openStream(input.deviceId, input.body, {
-            signal: req.signal,
-          });
-          let echo: string | null = null;
-          if (input.message !== undefined) {
-            await stream.send(new TextEncoder().encode(input.message));
-            for await (const m of stream.messages) {
-              echo = new TextDecoder().decode(m);
-              break;
-            }
-          }
-          stream.close("done");
-          return Response.json({ ok: true, echo });
-        } catch (e) {
-          return Response.json({
-            ok: false,
-            error: {
+          try {
+            const body = await ctx.dialIn.request(input.deviceId, input.body, {
+              timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+              signal: req.signal,
+            });
+            return Response.json({ ok: true, body });
+          } catch (e) {
+            const error = {
               name: e instanceof Error ? e.name : "Error",
               message: e instanceof Error ? e.message : String(e),
               ...(isRecord(e) && typeof e.code === "string" && { code: e.code }),
-            },
-          });
-        }
+              offline: isDeviceOfflineError(e),
+            };
+            await ctx.kv.set(`request-error:${input.deviceId}`, JSON.stringify(error), {
+              ttlSeconds: HELLO_TTL_SECONDS,
+            });
+            return Response.json({ ok: false, error });
+          }
+        },
       });
-      ctx.http.route("GET", "/online", async (req) => {
-        const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
-        return Response.json({ online: await ctx.dialIn.online(deviceId) });
+      ctx.http.registerRouter({
+        "POST /stream": async (req) => {
+          const input = (await req.json()) as { deviceId: string; body: unknown; message?: string };
+          try {
+            const stream = await ctx.dialIn.openStream(input.deviceId, input.body, {
+              signal: req.signal,
+            });
+            let echo: string | null = null;
+            if (input.message !== undefined) {
+              await stream.send(new TextEncoder().encode(input.message));
+              for await (const m of stream.messages) {
+                echo = new TextDecoder().decode(m);
+                break;
+              }
+            }
+            stream.close("done");
+            return Response.json({ ok: true, echo });
+          } catch (e) {
+            return Response.json({
+              ok: false,
+              error: {
+                name: e instanceof Error ? e.name : "Error",
+                message: e instanceof Error ? e.message : String(e),
+                ...(isRecord(e) && typeof e.code === "string" && { code: e.code }),
+              },
+            });
+          }
+        },
       });
-      ctx.http.route("GET", "/capacity", async (req) => {
-        const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
-        try {
-          return Response.json({ ok: true, capacity: await ctx.dialIn.capacity(deviceId) });
-        } catch (e) {
-          return Response.json({
-            ok: false,
-            error: {
-              name: e instanceof Error ? e.name : "Error",
-              message: e instanceof Error ? e.message : String(e),
-            },
-          });
-        }
+      ctx.http.registerRouter({
+        "GET /online": async (req) => {
+          const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
+          return Response.json({ online: await ctx.dialIn.online(deviceId) });
+        },
+      });
+      ctx.http.registerRouter({
+        "GET /capacity": async (req) => {
+          const deviceId = new URL(req.url).searchParams.get("deviceId") ?? "";
+          try {
+            return Response.json({ ok: true, capacity: await ctx.dialIn.capacity(deviceId) });
+          } catch (e) {
+            return Response.json({
+              ok: false,
+              error: {
+                name: e instanceof Error ? e.name : "Error",
+                message: e instanceof Error ? e.message : String(e),
+              },
+            });
+          }
+        },
       });
     },
   }),

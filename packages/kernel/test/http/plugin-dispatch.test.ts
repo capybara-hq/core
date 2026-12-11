@@ -3,9 +3,9 @@ import type { RouteCaller } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Route } from "../../src/ctx/create-ctx.js";
 import { ApiError } from "../../src/errors.js";
+import { createPluginRouter } from "../../src/extensions/routes/table.js";
 import type { KernelHttpApp } from "../../src/http/app.js";
 import {
-  createPluginRouter,
   type PluginRouteTable,
   type RouteAccessResolver,
   type RouteChange,
@@ -39,6 +39,13 @@ const route = (
   method,
   path,
   access,
+  // the reviewed entry: its path relative to the mount; streamed like the handlers here
+  declaration: {
+    method,
+    path: path.replace(/^\/plugins\/[^/]+(\/orgs\/:orgId)?/, ""),
+    access,
+    response: "stream",
+  },
   handler,
   verifyEmbed: async () => null,
 });
@@ -123,31 +130,37 @@ describe("插件路由分发", () => {
     expect(body.body).toBe("a=1&b=2");
   });
 
-  it("strips kernel session cookies cap_at / cap_rt before the plugin handler", async () => {
+  it("forwards only the default and declared request headers: never a cookie or authorization (3.2a)", async () => {
     const a = await app();
-    a.mountPlugins([
-      route("GET", "/plugins/p/cookie", async (req) =>
-        Response.json({ cookie: req.headers.get("cookie") }),
-      ),
-    ]);
+    const headersRoute = route("POST", "/plugins/p/hook", async (req) =>
+      Response.json(Object.fromEntries(req.headers)),
+    );
+    headersRoute.declaration = { ...headersRoute.declaration, headers: ["x-signature"] };
+    a.mountPlugins([headersRoute]);
     const r = await a.inject({
-      method: "GET",
-      url: "/plugins/p/cookie",
-      headers: { cookie: "cap_at=secret-at; theme=dark; cap_rt=secret-rt;x=1" },
+      method: "POST",
+      url: "/plugins/p/hook",
+      headers: {
+        cookie: "cap_at=secret-at; theme=dark",
+        authorization: "Signature abc",
+        "x-signature": "sig",
+        "x-forwarded-for": "10.0.0.1",
+        "x-other": "1",
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      payload: "{}",
     });
-    expect(r.json()).toEqual({ cookie: "theme=dark; x=1" });
-    const only = await a.inject({
-      method: "GET",
-      url: "/plugins/p/cookie",
-      headers: { cookie: "cap_at=secret-at; cap_rt=secret-rt" },
+    expect(r.statusCode, r.body).toBe(200);
+    const seen = r.json() as Record<string, string>;
+    expect(seen).toMatchObject({
+      accept: "application/json",
+      "content-type": "application/json",
+      "x-signature": "sig",
     });
-    expect(only.json()).toEqual({ cookie: null });
-    const lookalike = await a.inject({
-      method: "GET",
-      url: "/plugins/p/cookie",
-      headers: { cookie: "cap_atx=1; xcap_rt=2" },
-    });
-    expect(lookalike.json()).toEqual({ cookie: "cap_atx=1; xcap_rt=2" });
+    for (const name of ["cookie", "authorization", "x-forwarded-for", "x-other", "host"]) {
+      expect(seen, name).not.toHaveProperty(name);
+    }
   });
 
   it("body over 1 MiB is rejected with 413 before the handler", async () => {
@@ -242,7 +255,7 @@ describe("插件路由分发", () => {
     expect(r.body).toBe('{"a":1}');
   });
 
-  it("copies status, headers and multiple set-cookie", async () => {
+  it("passes the status and allowlisted headers; cookies, CORS and origin-wide headers never leave (3.2a)", async () => {
     const a = await app();
     a.mountPlugins([
       route(
@@ -255,15 +268,77 @@ describe("插件路由分发", () => {
               ["x-a", "1"],
               ["set-cookie", "a=1"],
               ["set-cookie", "b=2"],
+              ["access-control-allow-origin", "*"],
+              ["access-control-allow-credentials", "true"],
+              ["strict-transport-security", "max-age=1"],
+              ["clear-site-data", '"*"'],
+              ["x-frame-options", "ALLOWALL"],
+              ["connection", "close"],
+              ["cache-control", "no-store"],
+              ["etag", '"v1"'],
+              ["content-security-policy", "sandbox"],
             ],
           }),
       ),
+      route("GET", "/plugins/p/ui/page", async () => new Response("page")),
     ]);
     const r = await a.inject({ method: "GET", url: "/plugins/p/h" });
     expect(r.statusCode).toBe(201);
-    expect(r.headers["x-a"]).toBe("1");
-    expect(r.headers["set-cookie"]).toEqual(["a=1", "b=2"]);
     expect(r.body).toBe("x");
+    for (const name of [
+      "x-a",
+      "set-cookie",
+      "access-control-allow-origin",
+      "access-control-allow-credentials",
+      "strict-transport-security",
+      "clear-site-data",
+    ]) {
+      expect(r.headers, name).not.toHaveProperty(name);
+    }
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(r.headers.etag).toBe('"v1"');
+    // the handler's CSP stays beside the kernel's; the kernel frames and sniffs
+    expect(r.headers["content-security-policy"]).toEqual(["sandbox", "frame-ancestors 'none'"]);
+    expect(r.headers["x-frame-options"]).toBe("DENY");
+    expect(r.headers["x-content-type-options"]).toBe("nosniff");
+    // an embed page may be framed by the app
+    const ui = await a.inject({ method: "GET", url: "/plugins/p/ui/page" });
+    expect(ui.headers["content-security-policy"]).toBe("frame-ancestors 'self'");
+    expect(ui.headers).not.toHaveProperty("x-frame-options");
+  });
+
+  it("allows a redirect only within the extension (3.2a)", async () => {
+    const a = await app();
+    const to = (location: string) => async () =>
+      new Response(null, { status: 302, headers: { location } });
+    a.mountPlugins([
+      route("GET", "/plugins/p/rel", to("next")),
+      route("GET", "/plugins/p/own", to("/plugins/p/next")),
+      route("GET", "/plugins/p/api", to("/api/v1/me")),
+      route("GET", "/plugins/p/other", to("/plugins/q/next")),
+      route("GET", "/plugins/p/escape", to("/plugins/p/../q/next")),
+      route("GET", "/plugins/p/abs", to("https://evil.example/")),
+      route("GET", "/plugins/p/proto", to("//evil.example/")),
+    ]);
+    for (const [url, location] of [
+      ["/plugins/p/rel", "next"],
+      ["/plugins/p/own", "/plugins/p/next"],
+    ]) {
+      const r = await a.inject({ method: "GET", url });
+      expect(r.statusCode, url).toBe(302);
+      expect(r.headers.location).toBe(location);
+    }
+    for (const url of [
+      "/plugins/p/api",
+      "/plugins/p/other",
+      "/plugins/p/escape",
+      "/plugins/p/abs",
+      "/plugins/p/proto",
+    ]) {
+      const r = await a.inject({ method: "GET", url });
+      expect(r.statusCode, url).toBe(502);
+      expect(r.json().error.code).toBe("extension.bad_response");
+    }
   });
 
   it("streams response body", async () => {
@@ -553,7 +628,6 @@ describe("route access in the dispatch", () => {
       ["GET", "/plugins/p/orgs/"],
       ["GET", "/plugins/p/orgs/o1/items"],
       ["GET", "/plugins/p/%6Frgs/o1/items"],
-      ["GET", "/plugins/p/orgs%2Fo1/items"],
       ["GET", "/plugins/%70/orgs/o1/items"],
       ["POST", "/plugins/p/orgs/o1/items"],
       ["POST", "/plugins/p/%6frgs/o1/items"],
@@ -562,13 +636,16 @@ describe("route access in the dispatch", () => {
       expect(res.statusCode, `${method} ${url}`).toBe(404);
       expect(res.json().error.code).toBe("not_found");
     }
+    // an encoded separator is refused before matching (3.2a)
+    const escaped = await a.inject({ method: "GET", url: "/plugins/p/orgs%2Fo1/items" });
+    expect(escaped.statusCode).toBe(400);
     expect(calls).toEqual([]);
     // the same routes still serve everything else
     expect((await a.inject({ method: "GET", url: "/plugins/p/orgsx/1" })).statusCode).toBe(200);
     expect((await a.inject({ method: "POST", url: "/plugins/p/a/b/c" })).statusCode).toBe(200);
   });
 
-  it("kernel tokens never reach the handler; an embed token and other cookies do", async () => {
+  it("no credential reaches the handler: kernel tokens, embed tokens and cookies stay with the kernel (3.2a)", async () => {
     const { r } = resolver((rt) => (rt.access === "member" ? member("o1") : { access: "public" }));
     const a = await app(undefined, r);
     a.mountPlugins([
@@ -580,13 +657,62 @@ describe("route access in the dispatch", () => {
       url: "/plugins/p/orgs/o1/items",
       headers: { authorization: "Bearer cap_pat_secret", cookie: "cap_at=s; theme=dark" },
     });
-    expect(m.json()).toMatchObject({ auth: null, cookie: "theme=dark" });
+    expect(m.json()).toMatchObject({ auth: null, cookie: null });
     const e = await a.inject({
       method: "GET",
       url: "/plugins/p/ui/data",
       headers: { authorization: "Bearer eyJhbGc.sig" },
     });
-    expect(e.json().auth).toBe("Bearer eyJhbGc.sig");
+    expect(e.json().auth).toBeNull();
+  });
+
+  // (an injected request resolves dot segments itself; pathEscapes' unit test covers them)
+  it("refuses encoded path escapes before matching (3.2a)", async () => {
+    const { r, calls } = resolver(() => ({ access: "public" }));
+    const a = await app(undefined, r);
+    a.mountPlugins([route("GET", "/plugins/p/*", echo, "public")]);
+    for (const url of ["/plugins/p/a%2Fb", "/plugins/p/a%2fb", "/plugins/p/a%5Cb"]) {
+      const res = await a.inject({ method: "GET", url });
+      expect(res.statusCode, url).toBe(400);
+      expect(res.json().error.code).toBe("validation_failed");
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("passes the route's own validated params, never the org mount's (3.2a)", async () => {
+    const { r } = resolver(() => member("o1"));
+    const a = await app(undefined, r);
+    const items = route(
+      "GET",
+      "/plugins/p/orgs/:orgId/items/:id",
+      async (_req, _caller, input) => Response.json(input.params),
+      "member",
+    );
+    items.declaration = {
+      ...items.declaration,
+      schema: {
+        params: {
+          type: "object",
+          properties: { id: { type: "string", maxLength: 4 } },
+          required: ["id"],
+          additionalProperties: false,
+        },
+      },
+    };
+    a.mountPlugins([items]);
+    const ok = await a.inject({ method: "GET", url: "/plugins/p/orgs/o1/items/i1" });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toEqual({ id: "i1" });
+    const long = await a.inject({ method: "GET", url: "/plugins/p/orgs/o1/items/toolong" });
+    expect(long.statusCode).toBe(400);
+  });
+
+  it("answers 501 for a declared route the extension did not bind (3.2a)", async () => {
+    const a = await app();
+    a.mountPlugins([route("GET", "/plugins/p/unbound", undefined)]);
+    const res = await a.inject({ method: "GET", url: "/plugins/p/unbound" });
+    expect(res.statusCode).toBe(501);
+    expect(res.json().error.code).toBe("extension.route_unbound");
   });
 
   it("routes follow the table revision: a route whose access changed is matched by its new record", async () => {

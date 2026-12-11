@@ -1,0 +1,11 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-http",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fixture: declared HTTP routes served by an isolated extension, for the isolated plugin harness",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

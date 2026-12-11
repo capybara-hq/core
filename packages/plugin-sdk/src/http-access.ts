@@ -14,11 +14,240 @@ import type { UiRole } from "./ui.js";
 export const HTTP_ACCESS = ["public", "embed", "member", "admin"] as const;
 export type HttpAccess = (typeof HTTP_ACCESS)[number];
 
-/** One entry of `permissions.http`. */
+export const HTTP_METHODS = ["GET", "POST", "PUT", "DELETE"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+/** How the kernel reads a request body: parsed `json` (the default with `schema.body`) or `raw` bytes. */
+export const HTTP_BODY_MODES = ["json", "raw"] as const;
+export type HttpBodyMode = (typeof HTTP_BODY_MODES)[number];
+/** `unary`: one bounded response; `stream`: a streamed body (SSE, chunked), in-process only for now. */
+export const HTTP_RESPONSE_MODES = ["unary", "stream"] as const;
+export type HttpResponseMode = (typeof HTTP_RESPONSE_MODES)[number];
+
+/** The largest request body a route may accept (and the default). */
+export const HTTP_REQUEST_BYTES_MAX = 1024 * 1024;
+/** The largest unary response a route may send (and the default). */
+export const HTTP_RESPONSE_BYTES_MAX = 16 * 1024 * 1024;
+/** The longest declared path. */
+export const HTTP_PATH_MAX = 256;
+/** At most this many extra request headers per route. */
+export const HTTP_HEADERS_MAX = 16;
+
+/** Request headers every route receives (when the request has them). */
+export const HTTP_DEFAULT_REQUEST_HEADERS: readonly string[] = [
+  "accept",
+  "accept-language",
+  "content-type",
+  "content-length",
+  "user-agent",
+  "if-none-match",
+  "if-modified-since",
+];
+
+/**
+ * Request headers a route may never declare: credentials, the host, forwarding and proxy
+ * information, kernel headers and hop-by-hop headers stay with the kernel.
+ */
+export function isPrivilegedRequestHeader(name: string): boolean {
+  return (
+    [
+      "cookie",
+      "authorization",
+      "host",
+      "forwarded",
+      "x-real-ip",
+      "connection",
+      "keep-alive",
+      "te",
+      "trailer",
+      "transfer-encoding",
+      "upgrade",
+      "via",
+    ].includes(name) ||
+    name.startsWith("x-forwarded-") ||
+    name.startsWith("proxy-") ||
+    name.startsWith("x-capybara-") ||
+    name.startsWith("sec-websocket-")
+  );
+}
+
+/** What the kernel validates before the handler (JSON Schema, the isolated tool-input subset). */
+export interface HttpRouteSchema {
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  body?: Record<string, unknown>;
+}
+
+/**
+ * One entry of `permissions.http`: the route the kernel serves and checks. Every field is part of
+ * the reviewed manifest.
+ */
 export interface HttpPermission {
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: HttpMethod;
+  /**
+   * Relative to the mount: static segments, `:name` parameters (a whole segment each) and at most
+   * one final `*`; no `.` / `..` segments, `//`, `\`, `%` or non-ASCII.
+   */
   path: string;
   access: HttpAccess;
+  /** Validated by the kernel before the handler runs: a failure is 400 `validation_failed`. */
+  schema?: HttpRouteSchema;
+  /** `json` (default when `schema.body` is set) or `raw` (exact bytes, e.g. a webhook signature). */
+  body?: HttpBodyMode;
+  /** Request headers forwarded beyond {@link HTTP_DEFAULT_REQUEST_HEADERS}; never a privileged one. */
+  headers?: string[];
+  /** Lower only: at most {@link HTTP_REQUEST_BYTES_MAX} / {@link HTTP_RESPONSE_BYTES_MAX}. */
+  limits?: { requestBytes?: number; responseBytes?: number };
+  /** `unary` (default) or `stream`. */
+  response?: HttpResponseMode;
+}
+
+/** A route's handler ID: exactly `METHOD path` as declared. */
+export function routeKey(route: Pick<HttpPermission, "method" | "path">): string {
+  return `${route.method} ${route.path}`;
+}
+
+/** What the kernel validated for a request, passed to the handler as its third argument. */
+export interface RouteInput {
+  /** The path parameters, validated against `schema.params` (strings without one). */
+  params: Record<string, unknown>;
+  /** The query, validated against `schema.query` when declared. */
+  query: Record<string, unknown>;
+  /** The parsed JSON body (`body: "json"`), the exact bytes (`raw`), or undefined without a body. */
+  body?: unknown;
+}
+
+/** A route handler: the Web request, the verified caller and the validated input. */
+export type RouteHandler = (
+  req: Request,
+  caller: RouteCaller,
+  input: RouteInput,
+) => Promise<Response>;
+
+const PARAM_SEGMENT = /^:[A-Za-z_][A-Za-z0-9_]*$/;
+const STATIC_SEGMENT = /^[A-Za-z0-9._~-]*$/;
+const ROUTE_KEYS = new Set([
+  "method",
+  "path",
+  "access",
+  "schema",
+  "body",
+  "headers",
+  "limits",
+  "response",
+]);
+
+/**
+ * The problems of declared routes beyond their basic shape: unknown fields, path patterns
+ * (escapes, mixed or misplaced parameters and wildcards), ambiguous patterns, headers, limits,
+ * schemas and body modes. Shared by the SDK validator, `capybara-plugin check` and kernel
+ * admission.
+ */
+export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
+  const problems: string[] = [];
+  const shapes = new Map<string, string>();
+  for (const route of routes) {
+    const key = routeKey(route);
+    const label = `permissions.http route "${key}"`;
+    for (const field of Object.keys(route)) {
+      if (!ROUTE_KEYS.has(field)) problems.push(`${label} has an unknown field "${field}"`);
+    }
+    problems.push(...pathProblems(route.path).map((p) => `${label} ${p}`));
+    // the same shape with other parameter names would match the same requests
+    const shape = `${route.method} ${route.path
+      .split("/")
+      .map((segment) => (segment.startsWith(":") || segment === "*" ? ":" : segment))
+      .join("/")}`;
+    const other = shapes.get(shape);
+    if (other !== undefined) problems.push(`${label} is ambiguous with "${other}"`);
+    else shapes.set(shape, key);
+    if (route.headers !== undefined) {
+      if (!Array.isArray(route.headers) || route.headers.length > HTTP_HEADERS_MAX) {
+        problems.push(`${label} headers must be a list of at most ${HTTP_HEADERS_MAX} names`);
+      } else {
+        for (const header of route.headers) {
+          if (typeof header !== "string" || !/^[a-z0-9-]{1,64}$/.test(header)) {
+            problems.push(`${label} header "${String(header)}" must be a lower-case header name`);
+          } else if (isPrivilegedRequestHeader(header)) {
+            problems.push(`${label} may not receive the privileged header "${header}"`);
+          }
+        }
+      }
+    }
+    if (route.limits !== undefined) {
+      const { requestBytes, responseBytes, ...rest } = route.limits as Record<string, unknown>;
+      if (Object.keys(rest).length > 0) problems.push(`${label} limits has unknown fields`);
+      for (const [name, value, max] of [
+        ["requestBytes", requestBytes, HTTP_REQUEST_BYTES_MAX],
+        ["responseBytes", responseBytes, HTTP_RESPONSE_BYTES_MAX],
+      ] as const) {
+        if (
+          value !== undefined &&
+          (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max)
+        ) {
+          problems.push(`${label} limits.${name} must be a whole number from 1 to ${max}`);
+        }
+      }
+    }
+    if (route.body !== undefined && !(HTTP_BODY_MODES as readonly string[]).includes(route.body)) {
+      problems.push(`${label} body must be json or raw`);
+    }
+    if (
+      route.response !== undefined &&
+      !(HTTP_RESPONSE_MODES as readonly string[]).includes(route.response)
+    ) {
+      problems.push(`${label} response must be unary or stream`);
+    }
+    if (route.schema !== undefined) {
+      const schema = route.schema as Record<string, unknown>;
+      if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+        problems.push(`${label} schema must be an object`);
+      } else {
+        for (const [part, value] of Object.entries(schema)) {
+          if (!["params", "query", "body"].includes(part)) {
+            problems.push(`${label} schema has an unknown part "${part}"`);
+          } else if (typeof value !== "object" || value === null || Array.isArray(value)) {
+            problems.push(`${label} schema.${part} must be a JSON Schema object`);
+          }
+        }
+        if (schema.body !== undefined && route.method === "GET") {
+          problems.push(`${label} is a GET and takes no body schema`);
+        }
+        if (schema.body !== undefined && route.body === "raw") {
+          problems.push(`${label} has a raw body and takes no body schema`);
+        }
+      }
+    }
+  }
+  return problems;
+}
+
+/** The problems of one route path pattern (empty when it is valid). */
+export function pathProblems(path: string): string[] {
+  const problems: string[] = [];
+  if (path.length > HTTP_PATH_MAX) problems.push(`path is longer than ${HTTP_PATH_MAX} bytes`);
+  if (!/^\/[\x21-\x7e]*$/.test(path)) {
+    problems.push("path must start with / and contain only printable ASCII");
+    return problems;
+  }
+  if (path.includes("%") || path.includes("\\") || path.includes("//")) {
+    problems.push("path must not contain %, \\ or //");
+  }
+  const segments = path.slice(1).split("/");
+  for (const [index, segment] of segments.entries()) {
+    if (segment === "." || segment === "..")
+      problems.push("path must not contain . or .. segments");
+    else if (segment === "*") {
+      if (index !== segments.length - 1) problems.push("path may only end with a * wildcard");
+    } else if (segment.startsWith(":")) {
+      if (!PARAM_SEGMENT.test(segment)) problems.push(`parameter "${segment}" is not a :name`);
+    } else if (!STATIC_SEGMENT.test(segment)) {
+      problems.push(
+        `segment "${segment}" mixes a parameter or wildcard with text, or has other characters`,
+      );
+    }
+  }
+  return problems;
 }
 
 /**

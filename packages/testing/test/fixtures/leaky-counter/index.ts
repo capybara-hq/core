@@ -31,11 +31,15 @@ export default defineExtension({
     ],
   },
   setup(ctx) {
-    ctx.http.route("POST", "/inc", async () => {
-      const next = (counts.get("n") ?? 0) + 1;
-      counts.set("n", next);
-      return Response.json({ count: next });
+    ctx.http.registerRouter({
+      "POST /inc": async () => {
+        const next = (counts.get("n") ?? 0) + 1;
+        counts.set("n", next);
+        return Response.json({ count: next });
+      },
     });
-    ctx.http.route("GET", "/count", async () => Response.json({ count: counts.get("n") ?? 0 }));
+    ctx.http.registerRouter({
+      "GET /count": async () => Response.json({ count: counts.get("n") ?? 0 }),
+    });
   },
 });
