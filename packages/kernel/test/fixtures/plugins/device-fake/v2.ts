@@ -587,6 +587,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           },
         );
         upstream.on("error", () => req.socket.destroy());
+        // a client that goes away (its command ended or was killed) closes the upstream leg too
+        req.socket.once("close", () => upstream.destroy());
         if (target.publicName !== undefined) {
           const untrack = track(id, target.publicName, () => {
             upstream.destroy();
@@ -618,6 +620,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         });
         up.on("error", () => client.destroy());
         client.on("error", () => up.destroy());
+        client.once("close", () => up.destroy());
+        up.once("close", () => client.destroy());
         if (target.publicName !== undefined) {
           const untrack = track(id, target.publicName, () => {
             up.destroy();

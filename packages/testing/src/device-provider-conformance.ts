@@ -1062,10 +1062,12 @@ const cases: Case[] = [
         assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
         const allowance = env.opts.cutAllowanceMs ?? CUT_ALLOWANCE_MS;
         const deadline = returnedAt + allowance;
-        // wait for the device to log the close, or for a beat that already decides the case
+        // wait for the device to log the close or the provider to have ended the holder (ending
+        // the work is a valid way to satisfy a narrowing), or for a beat that decides the case
         const log = await until("the device to log the closed connection", async () => {
           const l = await deviceLog();
-          return l.closed || l.beats.some((t) => t > deadline) ? l : undefined;
+          if (l.closed || l.beats.some((t) => t > deadline)) return l;
+          return (await stateOf(env, tag)) === "exited" ? await deviceLog() : undefined;
         });
         const late = log.beats.filter((t) => t > deadline);
         assert.deepEqual(
@@ -1129,10 +1131,11 @@ const cases: Case[] = [
           !after.includes("reached"),
           `constructing a provider object must not widen the instance's network beyond its latest rules, got ${after.join(", ")}`,
         );
-        // positive control: once rules allow example.com, the same loop reaches it
+        // positive control: a pure widening (nothing the loop had is dropped, so a provider that
+        // ends work only on narrowing keeps it) lets the same loop reach example.com
         const widening = await fresh.exec(
           env.h,
-          env.request("true", { publicNetwork: { allowlist: ["example.com"] } }),
+          env.request("true", { publicNetwork: { allowlist: ["example.org", "example.com"] } }),
           signal(),
         );
         assert.equal(widening.exitCode, 0, `the widening exec runs: ${output(widening)}`);

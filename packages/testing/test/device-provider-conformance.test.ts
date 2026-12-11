@@ -10,6 +10,7 @@ import {
   isFileSystemGoneError,
   isSandboxGoneError,
   type OperationRules,
+  type SandboxHandle,
   type SandboxLimits,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -469,6 +470,48 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
         };
       },
       fails: ["create on a missing file system throws FileSystemGoneError"],
+    },
+    {
+      // an honest provider that cannot narrow in place (device-e2b): whenever an allowlist loses a
+      // host it ends the running background work, otherwise it applies the network
+      label: "ends-work-on-narrowing",
+      provider: () => {
+        const p = fake();
+        const started = new Map<string, string[]>();
+        const last = new Map<string, OperationRules["publicNetwork"]>();
+        const narrows = (
+          from: OperationRules["publicNetwork"] | undefined,
+          to: OperationRules["publicNetwork"],
+        ) =>
+          from !== undefined &&
+          to !== "open" &&
+          (from === "open" || from.allowlist.some((host) => !to.allowlist.includes(host)));
+        const apply = async (h: SandboxHandle, rules: OperationRules, signal: AbortSignal) => {
+          if (narrows(last.get(h.id), rules.publicNetwork)) {
+            const tags = started.get(h.id) ?? [];
+            if (tags.length > 0) await p.kill(h, { tags }, signal);
+          }
+          last.set(h.id, rules.publicNetwork);
+        };
+        return {
+          ...p,
+          create: async (args) => {
+            const h = await p.create(args);
+            last.set(h.id, args.rules.publicNetwork);
+            return h;
+          },
+          exec: async (h, req, signal) => {
+            await apply(h, req.rules, signal);
+            return p.exec(h, req, signal);
+          },
+          startBackground: async (h, req, signal) => {
+            await apply(h, req.rules, signal);
+            started.set(h.id, [...(started.get(h.id) ?? []), req.tag]);
+            return p.startBackground(h, req, signal);
+          },
+        };
+      },
+      fails: [],
     },
     {
       label: "declares owner but gets no signing option",
