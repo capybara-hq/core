@@ -40,6 +40,7 @@
   "extensions/grant-read-failure-converge.dual.test.ts",
   "extensions/isolated-catalog-revocation.dual.test.ts",
   "extensions/isolated-grant-epoch.dual.test.ts",
+  "extensions/isolated-network-policy-cache.dual.test.ts",
   "extensions/isolated-point-retirement.dual.test.ts",
   "extensions/isolated-policy.dual.test.ts",
   "extensions/isolated-secret-reference.dual.test.ts",

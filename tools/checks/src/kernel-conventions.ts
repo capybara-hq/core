@@ -429,6 +429,15 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-cache",
+    path: "packages/kernel/src/extensions/isolated/network-policy-cache.ts",
+    reason:
+      "a per-replica map of org network policies bound to that replica's grant epoch, like the " +
+      "isolated grant cache: an entry is used only at the fresh epoch it was read at and fails " +
+      "closed past grantEpochMaxAgeMs. CacheService is shared and TTL-based, so it cannot follow " +
+      "one replica's epoch or keep the 5 s revocation bound",
+  },
+  {
+    rule: "kc-cache",
     path: "packages/kernel/src/runtime/media-cache.ts",
     reason:
       "a per-run in-process LRU of immutable attachment bytes (keyed by etag), dropped with the " +
