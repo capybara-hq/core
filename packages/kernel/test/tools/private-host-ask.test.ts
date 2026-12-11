@@ -364,7 +364,19 @@ describe("the private-host ask and its outcomes", () => {
     expect(ofType(evs, "network_blocked").map((e) => e.payload.hosts)).toEqual([
       [{ host: DB, port: 5432, layer: "private" }],
     ]);
-    expect(ofType(evs, "approval_requested")[0]?.payload.network).toEqual({ hosts: [DB] });
+    expect(ofType(evs, "approval_requested")[0]?.payload.network).toEqual({
+      hosts: [DB],
+      class: "private",
+    });
+    // the approvals API shows the class in the ask's network detail
+    const api = await s.req({ method: "GET", url: `/api/v1/orgs/${orgId}/approvals/${ask.id}` });
+    expect(api.statusCode, api.body).toBe(200);
+    expect(api.json()).toMatchObject({
+      approval: {
+        kind: "network",
+        detail: { class: "private", hosts: [{ host: DB, port: 5432 }], appliesAt: "next-command" },
+      },
+    });
     expect(ofType(evs, "tool_result")).toEqual([]);
     // "Allow on this device" or "Deny": no run grant option
     const once = await decide(ask.id, { decision: "approve", scope: "once" });

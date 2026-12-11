@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type DeviceReport,
   type LocalizedName,
+  parseMachineConsent,
   pluginDescription,
   type SandboxBrowseScope,
   type SandboxLimits,
@@ -113,6 +114,17 @@ export interface DeviceView {
    * for a device without an owner.
    */
   keepAwake: "off" | "while-busy" | "connected" | null;
+  /**
+   * A device with an owner (`deviceHasOwner`): what its signed-in machine's owner consented to on
+   * the machine for host services (`device_machines.consent`, read only): `state` is the machine's
+   * `hostServices` answer and `services` the services allowed, each with the digest of its files;
+   * `state` null and no services while no machine reported a consent (or the stored one cannot be
+   * read). Null for a device without an owner.
+   */
+  hostServices: {
+    state: "on" | "off" | "never" | null;
+    services: { id: string; digest: string }[];
+  } | null;
   createdAt: string;
 }
 
@@ -1442,6 +1454,7 @@ export class DevicesService {
         "m.os as machine_os",
         "m.program_version as machine_program_version",
         "m.last_seen_at as machine_last_seen_at",
+        "m.consent as machine_consent",
         "i.provider as instance_provider",
         "i.fs_status",
         "i.handle",
@@ -1539,6 +1552,9 @@ export class DevicesService {
         limits: limitsView(device?.limits as DeviceLimits),
         keepAwake: deviceHasOwner(this.providers.forDevice(provider))
           ? (r.keep_awake ?? "while-busy")
+          : null,
+        hostServices: deviceHasOwner(this.providers.forDevice(provider))
+          ? hostServicesView(r.machine_consent)
           : null,
         createdAt: r.created_at.toISOString(),
       };
@@ -1815,4 +1831,21 @@ export function sandboxViewOf(
     layer: { ...box.layer },
     ...extra,
   };
+}
+
+/**
+ * The host services part of an owner device's view: the stored consent of its signed-in machine
+ * (`storedMachineConsent`'s parse), with `state` null when none is stored or it cannot be read.
+ */
+function hostServicesView(consent: unknown): NonNullable<DeviceView["hostServices"]> {
+  if (consent == null) return { state: null, services: [] };
+  try {
+    const c = parseMachineConsent(consent);
+    return {
+      state: c.hostServices,
+      services: c.services.map((x) => ({ id: x.id, digest: x.digest })),
+    };
+  } catch {
+    return { state: null, services: [] };
+  }
 }
