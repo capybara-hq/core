@@ -285,7 +285,7 @@ export class ToolDrift {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** Issues the one-use references a connector session gets instead of credentials. */
     @Inject(ConnectorReferences)
-    private readonly references: Pick<ConnectorReferences, "issue">,
+    private readonly references: Pick<ConnectorReferences, "issue" | "revoke">,
   ) {}
 
   /** The scan period (`tools.driftIntervalHours`). */
@@ -329,21 +329,22 @@ export class ToolDrift {
       return inj;
     };
     let session: Awaited<ReturnType<typeof c.open>> | undefined;
+    // a one-use reference per request; the credential stays in the kernel
+    const references = connectorAuth({
+      references: this.references,
+      plugin: found.plugin,
+      orgId,
+      connector: c,
+      endpoint,
+      injection: tracked,
+      signal,
+      ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
+    });
     try {
       // no onToolsChanged: this session is listing the tools already
       session = await c.open({
         endpoint,
-        // a one-use reference per request; the credential stays in the kernel
-        auth: connectorAuth({
-          references: this.references,
-          plugin: found.plugin,
-          orgId,
-          connector: c,
-          endpoint,
-          injection: tracked,
-          signal,
-          ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
-        }),
+        auth: references,
         onUnauthorized: () => onUnauthorized(injected.at(-1), c),
         signal,
         orgId,
@@ -365,6 +366,7 @@ export class ToolDrift {
       await session?.close().catch((e: unknown) => {
         this.log.warn("connector session close failed", { ...logCtx, orgId, connector, err: e });
       });
+      references.end();
     }
   }
 

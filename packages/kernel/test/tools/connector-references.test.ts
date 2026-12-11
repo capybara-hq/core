@@ -9,6 +9,7 @@ import { z } from "zod";
 import {
   CONNECTOR_REFERENCE_MAX_TTL_MS,
   CONNECTOR_REFERENCES_PER_OPERATION,
+  type ConnectorReferenceAuth,
   ConnectorReferences,
   connectorAuth,
   connectorCredentialOrigins,
@@ -169,7 +170,7 @@ describe("connectorAuth", () => {
     connector: Connector,
     endpoint: unknown,
     injection: AuthInjection,
-  ): (() => Promise<ConnectorCredential>) =>
+  ): ConnectorReferenceAuth =>
     connectorAuth({
       references,
       plugin: "connector-mcp",
@@ -198,6 +199,16 @@ describe("connectorAuth", () => {
     const again = (await auth()).secretRef as string;
     expect(again).not.toBe(ref);
     expect(claim(again)).toMatchObject({ injection: BEARER, origins: [API] });
+  });
+
+  it("revokes the references nobody claimed when the operation ends", async () => {
+    const auth = authFor(marked, { url: `${API}/mcp` }, BEARER);
+    const used = (await auth()).secretRef as string;
+    const unused = (await auth()).secretRef as string;
+    expect(claim(used)).toMatchObject({ injection: BEARER });
+    auth.end();
+    expect(references.size()).toBe(0);
+    expect(() => claim(unused)).toThrow(refusal.message);
   });
 
   it("names the fields to set when the endpoint sets no credential origin", async () => {

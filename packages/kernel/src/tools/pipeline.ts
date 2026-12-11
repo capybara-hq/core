@@ -174,6 +174,7 @@ import { canonicalJson } from "./canonical-json.js";
 import { ConnectorDisabled } from "./connector-disabled.js";
 import {
   CONNECTOR_REFERENCE_MAX_TTL_MS,
+  type ConnectorReferenceAuth,
   ConnectorReferences,
   connectorAuth,
 } from "./connector-references.js";
@@ -620,7 +621,7 @@ interface PipelineDeps {
    * Issues the one-use references connector code gets instead of credentials; absent (hand-built
    * pipelines that pass none): a connection with credentials fails closed.
    */
-  readonly connectorReferences: Pick<ConnectorReferences, "issue"> | undefined;
+  readonly connectorReferences: Pick<ConnectorReferences, "issue" | "revoke"> | undefined;
   readonly breaker: Pick<Breaker, "check" | "failure" | "success">;
   readonly outputs: Pick<ToolOutputs, "save" | "load">;
   /** 策略为 `ask` 时建审批；续跑时读该调用的审批结果。 A refused network host: a network ask. */
@@ -1632,7 +1633,7 @@ export class ToolPipeline {
     /** Connector credential references; absent (hand-built pipelines): credentials fail closed. */
     @Optional()
     @Inject(ConnectorReferences)
-    connectorReferences?: Pick<ConnectorReferences, "issue">,
+    connectorReferences?: Pick<ConnectorReferences, "issue" | "revoke">,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -5598,15 +5599,24 @@ export class ToolPipeline {
     }
 
     let opened: Promise<ConnectorSession> | undefined;
+    let references: ConnectorReferenceAuth | undefined;
     try {
       // suspend 也参与竞速：为问用户中止时立即结束，不等连接器自己收尾
       const r = await this.bounded(
         ctx.signal,
         async (signal) => {
+          references = this.connectorAuth(
+            found.plugin,
+            orgId,
+            connector,
+            app.endpoint,
+            getAuth,
+            signal,
+          );
           opened = connector.open({
             endpoint: app.endpoint,
             // a one-use reference per request; the credential stays in the kernel
-            auth: this.connectorAuth(found.plugin, orgId, connector, app.endpoint, getAuth, signal),
+            auth: references,
             // OAuth: force a refresh under the refresh lock (a refresh another replica made is used
             // as is), then drop this call's cached injection so the retry reads it again. A refused
             // refresh is CredentialMissing, rethrown by the connector and turned into "connection
@@ -5672,6 +5682,7 @@ export class ToolPipeline {
       return clean(this.thrown(tool.key, e));
     } finally {
       if (opened) await this.closeSession(opened, tool.key);
+      references?.end();
     }
   }
 
@@ -5773,6 +5784,7 @@ export class ToolPipeline {
         issue: () => {
           throw new ToolError("Connector credentials are unavailable on this server.");
         },
+        revoke: () => {},
       },
       plugin,
       orgId,

@@ -152,7 +152,7 @@ export class ConnectorContent {
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
     /** Issues the one-use references a connector session gets instead of credentials. */
     @Inject(ConnectorReferences)
-    private readonly references: Pick<ConnectorReferences, "issue">,
+    private readonly references: Pick<ConnectorReferences, "issue" | "revoke">,
   ) {}
 
   private async activeConnectors(orgId: string): Promise<ConnectorRow[]> {
@@ -238,22 +238,23 @@ export class ConnectorContent {
     };
     const redact = () => redactorFor(injected);
     let session: ConnectorSession | undefined;
+    const signal = AbortSignal.timeout(timeoutMs);
+    // a one-use reference per request; the credential stays in the kernel
+    const references = connectorAuth({
+      references: this.references,
+      plugin: found.plugin,
+      orgId,
+      connector,
+      endpoint: app.endpoint,
+      injection: getAuth,
+      signal,
+      ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
+    });
     try {
       await getAuth(); // a missing credential (CredentialMissing) is settled before a session opens
-      const signal = AbortSignal.timeout(timeoutMs);
       session = await connector.open({
         endpoint: app.endpoint,
-        // a one-use reference per request; the credential stays in the kernel
-        auth: connectorAuth({
-          references: this.references,
-          plugin: found.plugin,
-          orgId,
-          connector,
-          endpoint: app.endpoint,
-          injection: getAuth,
-          signal,
-          ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
-        }),
+        auth: references,
         onUnauthorized: async () => {
           const stale = injected.at(-1);
           cached = undefined;
@@ -275,6 +276,7 @@ export class ConnectorContent {
       await session?.close().catch((err: unknown) => {
         this.log.warn("connector session close failed", { orgId, connectorId: app.id, err });
       });
+      references.end();
     }
   }
 

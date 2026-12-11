@@ -159,6 +159,12 @@ export class ConnectorReferences {
     return { injection: issued.injection, origins: issued.origins, signal: issued.signal };
   }
 
+  /** Ends a reference unused: its operation is over (a no-op once claimed or expired). */
+  revoke(ref: string): void {
+    const issued = this.live.get(ref);
+    if (issued !== undefined) this.forget(ref, issued.signal);
+  }
+
   /** Tests only: the number of live references. */
   size(): number {
     this.prune(Date.now());
@@ -233,7 +239,7 @@ export function noCredentialOriginMessage(fields: readonly string[]): string {
  * origin fails with a ToolError naming the fields to set.
  */
 export function connectorAuth(args: {
-  references: Pick<ConnectorReferences, "issue">;
+  references: Pick<ConnectorReferences, "issue" | "revoke">;
   /** The connector extension's plugin name: only its `ctx.net` may claim the reference. */
   plugin: string;
   orgId: string;
@@ -244,8 +250,9 @@ export function connectorAuth(args: {
   signal: AbortSignal;
   /** The operation's deadline from now (capped at {@link CONNECTOR_REFERENCE_MAX_TTL_MS}). */
   ttlMs: number;
-}): () => Promise<ConnectorCredential> {
-  return async () => {
+}): ConnectorReferenceAuth {
+  const issued = new Set<string>();
+  const auth = async (): Promise<ConnectorCredential> => {
     const injection = await args.injection();
     if (
       Object.keys(injection.headers).length === 0 &&
@@ -255,15 +262,27 @@ export function connectorAuth(args: {
     }
     const { origins, fields } = connectorCredentialOrigins(args.connector, args.endpoint);
     if (origins.length === 0) throw new ToolError(noCredentialOriginMessage(fields));
-    return {
-      secretRef: args.references.issue({
-        plugin: args.plugin,
-        orgId: args.orgId,
-        injection,
-        origins,
-        signal: args.signal,
-        ttlMs: args.ttlMs,
-      }),
-    };
+    const secretRef = args.references.issue({
+      plugin: args.plugin,
+      orgId: args.orgId,
+      injection,
+      origins,
+      signal: args.signal,
+      ttlMs: args.ttlMs,
+    });
+    issued.add(secretRef);
+    return { secretRef };
   };
+  return Object.assign(auth, {
+    end: () => {
+      for (const ref of issued) args.references.revoke(ref);
+      issued.clear();
+    },
+  });
 }
+
+/**
+ * {@link connectorAuth}'s `auth`, and `end()`: the operation is over, so the references it issued
+ * and nobody claimed die now, not at their deadline (the operation's signal may never abort).
+ */
+export type ConnectorReferenceAuth = (() => Promise<ConnectorCredential>) & { end(): void };
