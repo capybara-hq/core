@@ -96,10 +96,12 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   their operator-selected archive or in-process entry under the approved bootstrap batch.
   The Linux sandbox enforces process, database and network boundaries. Isolated server code uses
   a dedicated database identity and obtains outbound network access through `ctx.net`.
-  The child never holds a database password:
-  its lane's gate (`isolated/postgres-gate.ts`) admits single-use lane tokens from the host
-  (`gate.token`) and logs in upstream by SCRAM-SHA-256 with the password the host keeps
-  (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
+  The child never holds a database password: each replica's PostgreSQL multiplexer of the
+  login (`isolated/pg-multiplexer.ts`) gives each lane a socket, admits single-use lease tokens
+  issued for one invocation (`db.lease`; the connection serves only that invocation), pools
+  transactions (`DISCARD ALL` and the org scope set by the kernel before each one, session state
+  refused by `pg-sql-guard.ts`) and logs in upstream by SCRAM-SHA-256 with the password the host
+  keeps (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
   [Extension isolation design](../../../docs/superpowers/specs/2026-12-03-extension-isolation-design.md)
 - **Isolation is the boundary; full access is a reviewed exception.** In the isolated tier the
   sandbox enforces what the manifest declares. A revision that runs in process (or in the page, or
