@@ -101,6 +101,19 @@ it("installs self-contained: no dependency is resolved from a registry", async (
   expect(existsSync(join(deviceRoot, "dist/node_modules"))).toBe(false);
 });
 
+it("the manifest marks the seccomp helper of both architectures executable", async () => {
+  const manifest = JSON.parse(
+    await readFile(join(installed, "dist/runtime-manifest.json"), "utf8"),
+  ) as { runtime: unknown[][] };
+  const helpers = manifest.runtime.filter((e) =>
+    /\/vendor\/seccomp\/(x64|arm64)\/apply-seccomp$/.test(String(e[0])),
+  );
+  expect(helpers.map((e) => [String(e[0]).split("/").at(-2), e[3]]).sort()).toEqual([
+    ["arm64", 1],
+    ["x64", 1],
+  ]);
+});
+
 it("the npm-installed bytes verify against the shipped manifest", async () => {
   const manifest = JSON.parse(
     await readFile(join(installed, "dist/runtime-manifest.json"), "utf8"),
@@ -124,13 +137,19 @@ it("a restricted launch imports the staged copy of the npm-installed closure (B-
     held.release();
     const entry = held.entry;
     const jar = held.stagedFile("vendor/java-proxy-agent/srt-proxy-agent.jar");
+    const { stat } = await import("node:fs/promises");
+    const seccomp = {};
+    for (const arch of ["x64", "arm64"]) {
+      const at = held.stagedFile("vendor/seccomp/" + arch + "/apply-seccomp");
+      seccomp[arch] = at && (await stat(at)).mode & 0o777;
+    }
     const { SandboxManager } = await import(pathToFileURL(entry).href);
     const zod = ${JSON.stringify(join(installed, "dist/node_modules/zod/package.json"))};
     const original = await readFile(zod);
     await writeFile(zod, original + " ");
     const refused = await s.acquireSealedRuntime(runtimeHash).then(() => "launched", (e) => e.name + ": " + e.message);
     await writeFile(zod, original);
-    console.log(JSON.stringify({ entry, jar, initialize: typeof SandboxManager.initialize, refused }));`;
+    console.log(JSON.stringify({ entry, jar, seccomp, initialize: typeof SandboxManager.initialize, refused }));`;
   const { stdout } = await run(process.execPath, ["--input-type=module", "-e", script], {
     cwd: dir,
     env,
@@ -138,6 +157,7 @@ it("a restricted launch imports the staged copy of the npm-installed closure (B-
   const out = JSON.parse(stdout) as {
     entry: string;
     jar?: string;
+    seccomp: Record<string, number | undefined>;
     initialize: string;
     refused: string;
   };
@@ -146,6 +166,9 @@ it("a restricted launch imports the staged copy of the npm-installed closure (B-
   expect(out.initialize).toBe("function");
   // the vendored JVM proxy agent is staged with it (workers name it for sandboxed JVMs)
   expect(out.jar?.startsWith(join(await realpath(state), "operation-runtime/"))).toBe(true);
+  // the seccomp helper runs as a program: staged executable for both architectures, though the
+  // tarball keeps no execute bit (0.1.0-rc.60 staged it 0400: every Linux command exited 127)
+  expect(out.seccomp).toEqual({ x64: 0o500, arm64: 0o500 });
   expect(out.refused).toMatch(
     /^SandboxPermissionUnsupportedError: The sandbox runtime changed after it was verified \(changed .*zod\/package\.json\)/,
   );

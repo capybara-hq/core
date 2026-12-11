@@ -2,11 +2,10 @@ import { chmodSync, lstatSync, mkdirSync, type Stats, statSync, unlinkSync } fro
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
 import type { RunningOperation } from "../activity.js";
-import { machineDirOfConnection } from "../connections.js";
+import { machineDirOfConnection, socketPathProblem } from "../connections.js";
 import {
   CONTROL_LINE_MAX_BYTES,
   CONTROL_OPS,
-  CONTROL_PATH_MAX_BYTES,
   CONTROL_WRITE_MAX_BYTES,
   type ControlEvent,
   type ControlRequest,
@@ -52,7 +51,7 @@ function ownerOnlyDirReason(label: string, dir: string, st: Stats): string | und
 /**
  * Why no control socket can be made for the connection whose directory is `stateDir`, from what
  * is visible without binding: a directory that is not a connection's, a path over
- * {@link CONTROL_PATH_MAX_BYTES}, a machine directory or a `run/` directory that is missing, not
+ * `CONTROL_PATH_MAX_BYTES`, a machine directory or a `run/` directory that is missing, not
  * the user's or open to other users (the same owner and mode rule the credential file follows; a
  * missing `run/` is fine, the server makes it 0700). Undefined when nothing is in the way. `status`
  * uses it to explain a runner that does not answer.
@@ -66,13 +65,8 @@ export function controlUnavailableReason(stateDir: string): string | undefined {
   } catch (e) {
     return (e as Error).message;
   }
-  const bytes = Buffer.byteLength(path);
-  if (bytes > CONTROL_PATH_MAX_BYTES) {
-    return (
-      `the control socket path ${path} is ${bytes} bytes, longer than the ` +
-      `${CONTROL_PATH_MAX_BYTES} bytes a unix socket path may have; use a shorter XDG_CONFIG_HOME`
-    );
-  }
+  const tooLong = socketPathProblem(path);
+  if (tooLong !== undefined) return tooLong;
   let st: Stats;
   try {
     st = statSync(machineDir);

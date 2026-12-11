@@ -8,7 +8,7 @@ packageExtensionsChecksum: sha256-0cZncSPSEwwQNUSY8hYcgJSXYV8v7u8/gj131Cn4u4s=
 
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.81':
-    hash: 2d1deb329a2d3e56976155818e4a4c88dc12f690be27218fd7df93a2db9f0c40
+    hash: 399432d5946eeb00f39919ce6abba79449529e40a26b7b6affa7f6501c456ecb
     path: patches/@anthropic-ai__sandbox-runtime@0.0.81.patch
 
 importers:
@@ -254,7 +254,7 @@ importers:
     devDependencies:
       '@anthropic-ai/sandbox-runtime':
         specifier: 0.0.81
-        version: 0.0.81(patch_hash=2d1deb329a2d3e56976155818e4a4c88dc12f690be27218fd7df93a2db9f0c40)
+        version: 0.0.81(patch_hash=399432d5946eeb00f39919ce6abba79449529e40a26b7b6affa7f6501c456ecb)
       '@capybara-hq/plugin-sdk':
         specifier: workspace:^
         version: link:../plugin-sdk
@@ -6037,7 +6037,7 @@ packages:
 
 snapshots:
 
-  '@anthropic-ai/sandbox-runtime@0.0.81(patch_hash=2d1deb329a2d3e56976155818e4a4c88dc12f690be27218fd7df93a2db9f0c40)':
+  '@anthropic-ai/sandbox-runtime@0.0.81(patch_hash=399432d5946eeb00f39919ce6abba79449529e40a26b7b6affa7f6501c456ecb)':
     dependencies:
       '@pondwader/socks5-server': 1.0.10
       commander: 12.1.0

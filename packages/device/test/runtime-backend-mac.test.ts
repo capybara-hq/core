@@ -13,7 +13,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execTimingsOf } from "../src/exec/exec-timing.js";
-import { discardSpareWorker } from "../src/exec/operation-worker.js";
+import { discardSpareWorker, spareWorkerLoaded } from "../src/exec/operation-worker.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
 import { createRuntimeBackend, type RuntimeBackend } from "./helpers/runtime-backend.js";
@@ -235,6 +235,9 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       `(printf x > ${JSON.stringify(p)}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`;
     const first = await run(write(a, "a"));
     expect(first.stdout).toBe("a:ok\n");
+    // the spare the first command left has loaded the runtime (on a loaded machine that can take
+    // longer than a command's 1 s wait for it)
+    expect(await spareWorkerLoaded()).toBe(true);
     // the next command, with no write root, on the worker the first one left warm: that worker
     // had imported the runtime and nothing else, so this command's rules are the only ones
     const second = await run(write(b, "b"), { writeRoots: [] });

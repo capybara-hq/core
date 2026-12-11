@@ -17,7 +17,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunningOperation } from "../src/activity.js";
-import { connectionDir, controlSocketPathFor } from "../src/connections.js";
+import {
+  connectionDir,
+  controlSocketPathFor,
+  forwardSocketPathFor,
+  longestSocketPath,
+  machineSocketPaths,
+  probeSocketPathFor,
+} from "../src/connections.js";
 import { queryControl } from "../src/control/client.js";
 import {
   CONTROL_PATH_MAX_BYTES,
@@ -180,7 +187,27 @@ describe("control socket: where and with which permissions", () => {
     expect(Buffer.byteLength(controlSocketPath(base))).toBeGreaterThan(103);
     const server = await serve(base);
     expect(server).toEqual({ unavailable: expect.stringContaining("103 bytes") });
+    // the fix named is a shorter home: no setting moves ~/.capybara/device (no XDG advice)
+    const reason = (server as { unavailable: string }).unavailable;
+    expect(reason).toMatch(/home directory has a shorter path/);
+    expect(reason).not.toMatch(/XDG/);
     expect(existsSync(controlSocketPath(base))).toBe(false);
+  });
+
+  it("socket names have a fixed length, whatever the device id; none is longer than the control socket", () => {
+    const longest = "a".repeat(128);
+    const control = controlSocketPathFor(m, longest);
+    expect(control.length).toBe(controlSocketPathFor(m, "e1").length);
+    expect(forwardSocketPathFor(m, longest, "0a1b").length).toBe(control.length);
+    expect(probeSocketPathFor(m, "0a1b2c3d").length).toBeLessThan(control.length);
+    // each start of a namespace has its own socket: one teardown never removes another's
+    expect(forwardSocketPathFor(m, "e1", "0a1b")).not.toBe(forwardSocketPathFor(m, "e1", "ffff"));
+    expect(() => forwardSocketPathFor(m, "e1", "../x")).toThrow();
+    expect(machineSocketPaths(m)).toHaveLength(3);
+    expect(Buffer.byteLength(longestSocketPath(m))).toBe(Buffer.byteLength(control));
+    // a home up to 60 bytes fits: `/.capybara/device/run/<16 hex>.sock` is 43 more
+    const home60 = `/${"h".repeat(59)}`;
+    expect(Buffer.byteLength(longestSocketPath(join(home60, ".capybara/device")))).toBe(103);
   });
 
   it("close removes the socket file", async () => {

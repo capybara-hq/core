@@ -120,7 +120,13 @@ describe("sandbox-runtime allowResolved patch", () => {
   it("is in the network schema, and the dropped options are gone", async () => {
     const { NetworkConfigSchema, FilesystemConfigSchema } = await load("sandbox-config.js");
     const shape = NetworkConfigSchema.shape as Record<string, unknown>;
-    for (const key of ["allowResolved", "resolvedAddressStrict", "fakeIpDoh", "allowMachRegister"])
+    for (const key of [
+      "allowResolved",
+      "resolvedAddressStrict",
+      "fakeIpDoh",
+      "allowMachRegister",
+      "linuxNsenterPath",
+    ])
       expect(shape, key).toHaveProperty(key);
     expect(shape).not.toHaveProperty("allowedLoopbackPorts");
     const fs = FilesystemConfigSchema.shape as Record<string, unknown>;
@@ -178,31 +184,47 @@ describe("sandbox-runtime write regex rules patch", () => {
   });
 });
 
-// Linux write roots mounted as overlays (`filesystem.linuxOverlays`): the device vets what a
-// command wrote before merging it (linux-overlay.ts). The mount itself runs in
-// runtime-backend-linux.test.ts.
+// Linux write roots bound from overlays the device mounts itself (`filesystem.linuxOverlays` and
+// `filesystem.linuxOverlayLauncher`): bubblewrap only binds the mounted directory, so bwrap 0.9
+// (no --overlay) works. The device vets what a command wrote before merging it (linux-overlay.ts).
+// The mount itself runs in runtime-backend-linux.test.ts.
 describe("sandbox-runtime Linux overlay patch", () => {
-  it("keeps linuxOverlays in the filesystem schema; the placeholder hand-off is gone", async () => {
+  it("keeps linuxOverlays and the launcher in the filesystem schema", async () => {
     const { FilesystemConfigSchema } = await load("sandbox-config.js");
     const parsed = FilesystemConfigSchema.safeParse({
       denyRead: [],
       allowWrite: ["/w"],
       denyWrite: [],
-      linuxOverlays: [{ path: "/w", upper: "/o/upper", work: "/o/work" }],
+      linuxOverlays: [{ path: "/w", merged: "/o/merged" }],
+      linuxOverlayLauncher: ["/usr/bin/python3", "-I", "-c", "pass", "--"],
     });
-    expect(parsed.data?.linuxOverlays).toEqual([
-      { path: "/w", upper: "/o/upper", work: "/o/work" },
+    expect(parsed.data?.linuxOverlays).toEqual([{ path: "/w", merged: "/o/merged" }]);
+    expect(parsed.data?.linuxOverlayLauncher).toEqual([
+      "/usr/bin/python3",
+      "-I",
+      "-c",
+      "pass",
+      "--",
     ]);
     expect(
       FilesystemConfigSchema.safeParse({
         denyRead: [],
         allowWrite: [],
         denyWrite: [],
-        linuxOverlays: [{ path: "relative", upper: "/u", work: "/w" }],
+        linuxOverlays: [{ path: "relative", merged: "/m" }],
       }).success,
     ).toBe(false);
     const { SandboxManager } = await load("sandbox-manager.js");
     expect(SandboxManager).not.toHaveProperty("handOffLinuxMountPoints");
     expect(SandboxManager).not.toHaveProperty("takeLinuxMountPoints");
+  });
+
+  it("binds the mounted overlay and never asks bubblewrap for one (bwrap 0.9 has no --overlay)", () => {
+    const source = readFileSync(join(root, "dist/sandbox/linux-sandbox-utils.js"), "utf8");
+    expect(source).not.toContain("'--overlay");
+    expect(source).toContain("args.push('--bind', overlay.merged, normalizedPath);");
+    // the launcher runs after nsenter and before bwrap, and overlays without one are refused
+    expect(source).toContain("launcher.push(...overlayLauncher);");
+    expect(source).toContain("Write roots mounted as overlays need linuxOverlayLauncher");
   });
 });

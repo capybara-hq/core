@@ -8,8 +8,10 @@ import { credentialPath, readCredential, stateDir, writePrivate } from "./state.
  * a deployment, keyed by the device id the deployment gave it:
  *
  *   machine.json                 { "version": 1 }
- *   run/                         0700; the control socket of each running connection
- *     <sha256(deviceId)[:16]>.sock
+ *   run/                         0700; the unix sockets of each running connection
+ *     <sha256(deviceId)[:16]>.sock         its control socket
+ *     <sha256(deviceId)[:16]>.<4 hex>      Linux: its network namespace's forwarder bridge
+ *     probe-<8 hex>.f                      Linux: login's sandbox probe, while it runs
  *   connections/<deviceId>/      0700; credential.json, consent.json, prompts.json, state.lock,
  *                                pid, commands.log, service.log, other private files
  *
@@ -77,14 +79,81 @@ export function runDir(machineDir: string): string {
   return join(machineDir, RUN_DIR);
 }
 
+/** The first 16 hex of sha256(deviceId): a connection's fixed-length name in `run/`. */
+function runName(deviceId: string): string {
+  assertDeviceId(deviceId);
+  return createHash("sha256").update(deviceId).digest("hex").slice(0, 16);
+}
+
 /**
  * `<machineDir>/run/<first 16 hex of sha256(deviceId)>.sock`: a fixed-length name, so a long
- * device id or home directory does not push the path past the unix socket limit.
+ * device id does not push the path past the unix socket limit.
  */
 export function controlSocketPathFor(machineDir: string, deviceId: string): string {
-  assertDeviceId(deviceId);
-  const name = createHash("sha256").update(deviceId).digest("hex").slice(0, 16);
-  return join(runDir(machineDir), `${name}.sock`);
+  return join(runDir(machineDir), `${runName(deviceId)}.sock`);
+}
+
+/**
+ * Linux: the socket of the bridge into one instance of the connection's network namespace,
+ * `<machineDir>/run/<first 16 hex of sha256(deviceId)>.<instance>`, `instance` 4 hex (random per
+ * start): as long as the control socket's path, whatever the device id (in the connection
+ * directory, with a UUID device id, the path passed the limit with a home of 15 bytes), and one
+ * instance's teardown never removes another's socket.
+ */
+export function forwardSocketPathFor(
+  machineDir: string,
+  deviceId: string,
+  instance: string,
+): string {
+  if (!/^[0-9a-f]{4}$/.test(instance)) throw new Error("A bridge instance is 4 hex digits");
+  return join(runDir(machineDir), `${runName(deviceId)}.${instance}`);
+}
+
+/**
+ * Linux: the bridge socket of `login`'s sandbox probe, `<machineDir>/run/probe-<8 hex>.f`
+ * (`instance`, random per probe): shorter than the control socket's path.
+ */
+export function probeSocketPathFor(machineDir: string, instance: string): string {
+  if (!/^[0-9a-f]{8}$/.test(instance)) throw new Error("A probe instance is 8 hex digits");
+  return join(runDir(machineDir), `probe-${instance}.f`);
+}
+
+/** Every kind of socket path the program makes in `machineDir`, at its longest. */
+export function machineSocketPaths(machineDir: string): string[] {
+  const id = "x";
+  return [
+    controlSocketPathFor(machineDir, id),
+    forwardSocketPathFor(machineDir, id, "ffff"),
+    probeSocketPathFor(machineDir, "ffffffff"),
+  ];
+}
+
+/**
+ * The longest unix socket path this program binds: macOS `sun_path` holds 104 bytes with its NUL
+ * (Linux 108); one limit everywhere.
+ */
+export const SOCKET_PATH_MAX_BYTES = 103;
+
+/** The longest of {@link machineSocketPaths}: what `login` checks against the limit. */
+export function longestSocketPath(machineDir: string): string {
+  return machineSocketPaths(machineDir).reduce((a, b) =>
+    Buffer.byteLength(b) > Buffer.byteLength(a) ? b : a,
+  );
+}
+
+/**
+ * Why `path` cannot be a unix socket path here (over {@link SOCKET_PATH_MAX_BYTES}), or
+ * undefined. There is no setting that moves `~/.capybara/device`: the fix is a shorter home.
+ */
+export function socketPathProblem(path: string): string | undefined {
+  const bytes = Buffer.byteLength(path);
+  if (bytes <= SOCKET_PATH_MAX_BYTES) return undefined;
+  return (
+    `the socket path ${path} is ${bytes} bytes, longer than the ${SOCKET_PATH_MAX_BYTES} bytes ` +
+    "a unix socket path may have (104 on macOS with its terminating NUL, 108 on Linux); the " +
+    `home directory's path is ${bytes - SOCKET_PATH_MAX_BYTES} bytes too long for it: run ` +
+    "capybara-device as a user whose home directory has a shorter path"
+  );
 }
 
 /** Creates machineDir (0700) and machine.json {version:1} (0600) when absent; throws on another version. */

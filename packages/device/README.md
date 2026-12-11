@@ -146,8 +146,14 @@ mounted as an overlay: what a command writes reaches your files only after the d
 against the same rules macOS enforces (a new `.git`, a `HEAD` outside git's places, a gitdir's
 `config` or hooks, a protected name, a link into a `.git` are dropped and reported; a file you
 changed meanwhile is kept as you left it, with the command's version beside it as
-`<name>.capybara-conflict-<random>`). Linux needs bubblewrap, socat, passt, util-linux, iproute2,
-`/usr/bin/python3` and Linux 5.11 or later; `login` and `start` say what is missing.
+`<name>.capybara-conflict-<random>`). Linux needs bubblewrap (0.8 or later; the device mounts the
+overlays itself, so Ubuntu 24.04's 0.9 works), socat, ripgrep, passt, util-linux, iproute2,
+`/usr/bin/python3`, Linux 5.11 or later and unprivileged user namespaces (on Ubuntu 24.04 and later
+`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`); `login` checks each, runs one
+command the way every sandboxed command runs, and says what to install or change. `~/.capybara`
+must not be on overlayfs or NFS (inside a container, put a volume or bind mount at `~/.capybara`):
+`login` refuses it, as it refuses a home directory whose path leaves no room for the program's
+unix sockets (103 bytes).
 
 File operations (`Read`, `Write`, `Edit`, project browsing) run in this program, not in a helper:
 each resolves the path, refuses the deny list (and, for a write, anything outside the write roots or

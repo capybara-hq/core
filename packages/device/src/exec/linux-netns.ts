@@ -26,9 +26,10 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, readlink, rm } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { SandboxPermissionUnsupportedError } from "@capybara-hq/plugin-sdk";
+import { linuxBinaries } from "./linux-binaries.js";
 
 const run = promisify(execFile);
 
@@ -80,6 +81,13 @@ export interface ConnectionNetnsOptions {
    * as the connection's state directory): it holds the reverse forwarder's unix socket.
    */
   runDir: string;
+  /**
+   * Where the bridge's unix socket goes, asked once per start of the namespace (default:
+   * `forward-<pid>.sock` in {@link runDir}). Its directory must be private (0700) too. The device
+   * passes a short path in `<machine dir>/run/` unique to this namespace instance: a socket path
+   * is limited to 103 bytes, and a teardown removes only its own socket.
+   */
+  bridgeSocket?: (pid: number) => string;
   /** Binaries (default: found on PATH). A test seam and an override for unusual installs. */
   unshare?: string;
   pasta?: string;
@@ -213,6 +221,8 @@ export class ConnectionNetns {
   private holder: ChildProcess | undefined;
   private pastaPid: number | undefined;
   private bridge: ChildProcess | undefined;
+  /** The bridge's socket file, removed on teardown. */
+  private socket: string | undefined;
   private starting: Promise<void> | undefined;
   private failure: Error | undefined;
   private stopped = false;
@@ -255,7 +265,7 @@ export class ConnectionNetns {
   /** `argv` run inside the namespace (its user and network namespaces). */
   wrap(argv: readonly string[]): string[] {
     return [
-      this.o.nsenter ?? "nsenter",
+      this.o.nsenter ?? linuxBinaries().nsenter ?? "nsenter",
       "--preserve-credentials",
       "--user",
       "--net",
@@ -276,7 +286,7 @@ export class ConnectionNetns {
     if (process.platform !== "linux")
       throw new SandboxPermissionUnsupportedError("A connection network namespace is Linux only");
     const holder = spawn(
-      this.o.unshare ?? "unshare",
+      this.o.unshare ?? linuxBinaries().unshare ?? "unshare",
       ["--user", "--net", "--map-current-user", "--keep-caps", "sh", "-c", HOLDER_SCRIPT],
       { stdio: ["pipe", "pipe", "pipe"] },
     );
@@ -301,9 +311,13 @@ export class ConnectionNetns {
     const pidFile = join(this.o.runDir, `pasta-${pid}.pid`);
     await mkdir(this.o.runDir, { recursive: true, mode: 0o700 });
     try {
-      await run(this.o.pasta ?? "pasta", [...PASTA_FLAGS, "-P", pidFile, String(pid)], {
-        timeout: START_TIMEOUT_MS,
-      });
+      await run(
+        this.o.pasta ?? linuxBinaries().pasta ?? "pasta",
+        [...PASTA_FLAGS, "-P", pidFile, String(pid)],
+        {
+          timeout: START_TIMEOUT_MS,
+        },
+      );
       this.pastaPid = Number((await readFile(pidFile, "utf8")).trim());
     } catch (e) {
       const err = e as { stderr?: string; message: string };
@@ -337,7 +351,10 @@ export class ConnectionNetns {
   }
 
   private async startBridge(): Promise<void> {
-    const socket = join(this.o.runDir, `forward-${this.pid}.sock`);
+    const socket =
+      this.o.bridgeSocket?.(this.pid) ?? join(this.o.runDir, `forward-${this.pid}.sock`);
+    await mkdir(dirname(socket), { recursive: true, mode: 0o700 });
+    this.socket = socket;
     const argv = this.wrap([this.o.node ?? process.execPath, "-e", BRIDGE_SOURCE, socket]);
     const bridge = spawn(argv[0] as string, argv.slice(1), { stdio: ["pipe", "pipe", "pipe"] });
     this.bridge = bridge;
@@ -454,7 +471,8 @@ export class ConnectionNetns {
       // forward, which would loop the connection back to the host)
       const listener = (await this.listeners()).get(port);
       if (!listener || listener.inode !== this.forwards.get(port)?.inode) throw new Error("gone");
-      const upstream = createConnection(join(this.o.runDir, `forward-${this.pid}.sock`));
+      if (!this.socket) throw new Error("no bridge");
+      const upstream = createConnection(this.socket);
       upstream.on("error", () => client.destroy());
       client.on("close", () => upstream.destroy());
       const head = Buffer.alloc(3);
@@ -478,6 +496,8 @@ export class ConnectionNetns {
       bridge.kill("SIGKILL");
       await waitExit(bridge);
     }
+    if (this.socket) await rm(this.socket, { force: true });
+    this.socket = undefined;
     const pasta = this.pastaPid;
     this.pastaPid = undefined;
     if (pasta) {

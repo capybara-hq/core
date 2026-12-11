@@ -13,7 +13,13 @@ import {
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { attachExecTimings, phaseClock } from "./exec-timing.js";
-import { CommandOverlay, type OverlayReport, type OverlaySeams } from "./linux-overlay.js";
+import { linuxBinaries } from "./linux-binaries.js";
+import {
+  CommandOverlay,
+  OVERLAY_MOUNTER,
+  type OverlayReport,
+  type OverlaySeams,
+} from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
 import {
@@ -298,7 +304,7 @@ async function stop(){
  try{signalOwned();}catch(error){closing=false;send({event:'error',message:'Owned cancellation remains pending: '+error.code});return;}
  settle();await childClosed;owned.clear();await manager?.reset();process.disconnect?.();
 }
-async function load(message){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',upper:'/u',work:'/w'}]});if(overlays.data?.linuxOverlays?.[0]?.upper!=='/u')throw Error('The sandbox runtime lacks the Linux overlay patch');}loaded=message.runtime;}
+async function load(message){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved&&schema?.shape?.linuxNsenterPath))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');if(process.platform==='linux'){const overlays=fsSchema.safeParse({denyRead:[],allowWrite:[],denyWrite:[],linuxOverlays:[{path:'/p',merged:'/m'}],linuxOverlayLauncher:['/l']});if(overlays.data?.linuxOverlays?.[0]?.merged!=='/m'||overlays.data?.linuxOverlayLauncher?.[0]!=='/l')throw Error('The sandbox runtime lacks the Linux overlay patch');}loaded=message.runtime;}
 process.on('disconnect',stop);process.on('SIGTERM',stop);
 process.on('message',async message=>{try{
  if(message.type==='output-ack'){
@@ -499,6 +505,15 @@ function forkWorker(source: string, cwd: string | undefined): ChildProcess {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     env: workerEnv(),
   });
+}
+
+/**
+ * Test seam: once any spare start has settled, whether a spare is kept (undefined: none) and
+ * whether it loaded the runtime.
+ */
+export async function spareWorkerLoaded(): Promise<boolean | undefined> {
+  await warming;
+  return spare ? spare.loaded : undefined;
 }
 
 /**
@@ -775,8 +790,29 @@ export async function startMacOperationWorker(
           (p): p is string => typeof p === "string",
         );
         if (process.platform === "linux") {
-          // join the connection's namespace instead of one per command (shared loopback)
-          Object.assign(config.network, { linuxNetworkNamespacePid: request.linuxNetnsPid });
+          // The runtime runs its staged helpers inside the sandbox by their path in the staged
+          // copy, which lies in the connection directory every command is denied: the seccomp
+          // helper (every command starts through it; hidden, each one exited 127) and the JVM
+          // proxy agent. Exactly those files are readable again; they are read only, owned by
+          // this program and public code.
+          const seccomp = sealed?.stagedFile(`vendor/seccomp/${process.arch}/apply-seccomp`);
+          const helpers = [seccomp, javaAgent].filter((p): p is string => p !== undefined);
+          if (helpers.length > 0)
+            Object.assign(config.filesystem, {
+              allowRead: [
+                ...((config.filesystem as { allowRead?: string[] }).allowRead ?? []),
+                ...helpers,
+              ],
+            });
+          // join the connection's namespace instead of one per command (shared loopback), through
+          // the nsenter and bubblewrap this process resolved once
+          const bins = linuxBinaries();
+          Object.assign(config.network, {
+            linuxNetworkNamespacePid: request.linuxNetnsPid,
+            ...(bins.nsenter ? { linuxNsenterPath: bins.nsenter } : {}),
+          });
+          if (bins.bwrap) Object.assign(config, { bwrapPath: bins.bwrap });
+          if (bins.socat) Object.assign(config, { socatPath: bins.socat });
           // a command's write roots are overlays the device vets before merging (a service writes
           // only its own directories, directly)
           // (a root that does not exist is not writable at all: the runtime leaves it out)
@@ -790,6 +826,12 @@ export async function startMacOperationWorker(
               );
             overlay = await CommandOverlay.create({
               overlayDir: request.overlayDir,
+              // run from a private staged file: never an inline argument of the command line
+              mounterPath: await stagePrivateSource(
+                request.stateDir,
+                "overlay-mounter.py",
+                OVERLAY_MOUNTER,
+              ),
               roots,
               fixed: request.fixed,
               writable,
@@ -799,7 +841,11 @@ export async function startMacOperationWorker(
               ...(request.overlaySeams ? { seams: request.overlaySeams } : {}),
               ...(request.caseFolding ? { caseFolding: request.caseFolding } : {}),
             });
-            Object.assign(config.filesystem, { linuxOverlays: overlay.mounts });
+            // the device mounts the overlays (bwrap only binds them), so bwrap 0.9 works
+            Object.assign(config.filesystem, {
+              linuxOverlays: overlay.mounts,
+              linuxOverlayLauncher: overlay.launcher,
+            });
           }
           // a mount before any beneath it (an overlay root may hold the temporary directory)
           config.filesystem.allowWrite.sort(

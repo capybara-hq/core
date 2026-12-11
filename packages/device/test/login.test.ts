@@ -54,7 +54,9 @@ const pending = {
 
 beforeEach(async () => {
   seen = [];
-  home = mkdtempSync(join(tmpdir(), "device-login-"));
+  // short: login refuses a machine directory whose socket paths pass 103 bytes, and macOS's
+  // temporary directory alone is about 50
+  home = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "dl-"));
   out = [];
   err = [];
   sleeps = [];
@@ -103,10 +105,17 @@ beforeEach(() => {
 });
 
 /** What the OS sandbox check answers (login and mode never run the real one in tests). */
-let sandbox: { ok: true } | { ok: false; reason: string } = { ok: true };
+let sandbox: { ok: true } | { ok: false; reason: string; broken?: true } = { ok: true };
 beforeEach(() => {
   sandbox = { ok: true };
 });
+
+/**
+ * What `/proc/sys` answers login (Linux): nothing restricted, whatever the machine running the
+ * tests says (GitHub's Ubuntu runners set kernel.apparmor_restrict_unprivileged_userns=1, which
+ * login refuses on); only the AppArmor test sets it.
+ */
+const unrestricted = (_path: string): string | undefined => undefined;
 
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
 const ourPs = () => ({ command: "node /x/bin/capybara-device.mjs start", started: new Date(0) });
@@ -122,6 +131,7 @@ const run = (
     ...(kill && { kill }),
     ps: ourPs,
     sandboxAvailable: () => sandbox,
+    sysctl: unrestricted,
     env: runEnv,
     home,
     platform,
@@ -411,6 +421,101 @@ describe("login", () => {
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
     expect(existsSync(join(dir, "skills"))).toBe(true);
+  });
+
+  it("refuses a machine directory whose socket paths would pass the limit, naming the fix", async () => {
+    // a home this long leaves no room for `run/<16 hex>.sock` within 103 bytes
+    const longHome = join(home, "h".repeat(Math.max(1, 80 - home.length)));
+    tokenAnswers = [granted];
+    const code = await runCli(["login", "--url", base, "--json"], {
+      ps: ourPs,
+      sandboxAvailable: () => sandbox,
+      sysctl: unrestricted,
+      env: runEnv,
+      home: longHome,
+      platform: "linux",
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      openBrowser: (u) => opened.push(u),
+      stdinIsTTY: false,
+    });
+    expect(code).toBe(1);
+    const last = out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1);
+    expect(last).toMatchObject({ event: "error", code: "machine_dir_unusable" });
+    expect(String(last?.message)).toMatch(
+      /longer than the 103 bytes a unix socket path may have .* bytes too long for it: run capybara-device as a user whose home directory has a shorter path/,
+    );
+    expect(String(last?.message)).not.toMatch(/XDG/);
+    // before the person was asked anything
+    expect(opened).toEqual([]);
+    expect(tokenAnswers).toHaveLength(1);
+  });
+
+  it("refuses a machine directory on overlayfs before asking anything", async () => {
+    tokenAnswers = [granted];
+    const code = await runCli(["login", "--url", base, "--json"], {
+      ps: ourPs,
+      sandboxAvailable: () => sandbox,
+      sysctl: unrestricted,
+      filesystemProblem: (dir) => `${dir} is on overlayfs; mount a volume at ~/.capybara`,
+      env: runEnv,
+      home,
+      platform: "linux",
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      openBrowser: (u) => opened.push(u),
+      stdinIsTTY: false,
+    });
+    expect(code).toBe(1);
+    expect(out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1)).toMatchObject({
+      event: "error",
+      code: "machine_dir_unusable",
+      message: expect.stringContaining("is on overlayfs; mount a volume at ~/.capybara"),
+    });
+    expect(opened).toEqual([]);
+    expect(existsSync(join(machineDir(), "connections"))).toBe(false);
+  });
+
+  it("refuses with the fix when AppArmor restricts unprivileged user namespaces (Linux)", async () => {
+    tokenAnswers = [granted];
+    const code = await runCli(["login", "--url", base, "--json"], {
+      ps: ourPs,
+      sandboxAvailable: () => sandbox,
+      sysctl: (p) =>
+        p === "/proc/sys/kernel/apparmor_restrict_unprivileged_userns" ? "1" : undefined,
+      env: runEnv,
+      home,
+      platform: "linux",
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+      openBrowser: (u) => opened.push(u),
+      stdinIsTTY: false,
+    });
+    expect(code).toBe(1);
+    const last = out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1);
+    expect(last).toMatchObject({ event: "error", code: "sandbox_broken" });
+    expect(String(last?.message)).toMatch(
+      /AppArmor restricts .*sudo sysctl kernel\.apparmor_restrict_unprivileged_userns=0.*\/etc\/sysctl\.d\/60-capybara-device\.conf/,
+    );
+    expect(opened).toEqual([]);
+    expect(tokenAnswers).toHaveLength(1);
+  });
+
+  it("refuses before asking anything when a real sandboxed command fails here", async () => {
+    sandbox = {
+      ok: false,
+      reason: "a program every sandboxed command starts through could not run",
+      broken: true,
+    };
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base, "--json"])).toBe(1);
+    expect(out.map((l) => JSON.parse(l) as Record<string, unknown>).at(-1)).toMatchObject({
+      event: "error",
+      code: "sandbox_broken",
+      message: expect.stringContaining("Sandboxed commands fail on this machine: a program every"),
+    });
+    expect(opened).toEqual([]);
+    expect(tokenAnswers).toHaveLength(1);
   });
 
   it("says sandboxed work cannot run when the OS sandbox is unavailable, and what to do", async () => {
