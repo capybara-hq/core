@@ -1,0 +1,704 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer, get, type Server } from "node:http";
+import { createConnection } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  ExecNetworkReport,
+  ExecResult,
+  OperationRules,
+  SandboxOperationScope,
+} from "@capybara-hq/plugin-sdk";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ConnectionNetns } from "../src/exec/linux-netns.js";
+import { startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { createRuntimeBackend, type RuntimeBackend } from "../src/exec/runtime-backend.js";
+import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
+import { linuxNamespaceProblems, sandboxAvailability } from "../src/exec/sandbox-check.js";
+import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
+import { sealWorkspaceRuntime } from "./runtime-seal.js";
+
+// Linux and WSL2 run every sandboxed command through sandbox-runtime (bubblewrap) inside the
+// connection's one network namespace (device model simplification design, §6.1; the phase 1 plan's
+// "Linux loopback spike"): real bwrap, real pasta, real proxy.
+
+const linux = process.platform === "linux";
+const availability = linux ? sandboxAvailability() : undefined;
+const missing = availability && !availability.ok ? availability.reason : undefined;
+const required = process.env.CAPYBARA_TEST_REQUIRE_LINUX_SANDBOX === "1";
+if (linux && missing) console.log(`runtime-backend-linux: skipped, ${missing}`);
+const ready = linux && !missing;
+
+const DEVICE_ID = testDeviceId("runtime-backend-linux");
+const seal = { runtimeHash: "", cleanup: async () => {} };
+const deviceRoot = resolve(fileURLToPath(import.meta.url), "../..");
+let root = "";
+let project = "";
+let home = "";
+let denied = "";
+let state = "";
+let fixed: FixedRules;
+let netns: ConnectionNetns;
+let backend: RuntimeBackend;
+const servers: Server[] = [];
+const diagnostics: string[] = [];
+
+beforeAll(async () => {
+  if (!ready) return;
+  Object.assign(seal, await sealWorkspaceRuntime());
+  root = await realpath(await mkdtemp(join(tmpdir(), "cap-rt-linux-")));
+  project = join(root, "project");
+  home = join(root, "home");
+  denied = join(root, "denied");
+  state = join(root, "state");
+  for (const d of [project, home, denied, state]) await mkdir(d, { mode: 0o700 });
+  await writeFile(join(denied, "secret"), "top-secret");
+  fixed = fixedRules({
+    home,
+    stateDir: state,
+    connectionDir: join(state, "connections", DEVICE_ID),
+    otherConnectionDirs: [denied],
+  });
+  netns = new ConnectionNetns({
+    runDir: join(state, "connections", DEVICE_ID, "netns"),
+    onDiagnostic: (t) => diagnostics.push(t),
+  });
+  backend = createRuntimeBackend({
+    fixed,
+    stateDir: state,
+    runtimeHash: seal.runtimeHash,
+    netns,
+  });
+});
+afterAll(async () => {
+  for (const s of servers) {
+    s.closeAllConnections();
+    await new Promise<void>((r) => s.close(() => r()));
+  }
+  await netns?.stop();
+  await removeTempParent(DEVICE_ID);
+  await seal.cleanup();
+  if (root) await rm(root, { recursive: true, force: true });
+});
+
+const rulesWith = (over: Partial<OperationRules> = {}): OperationRules => ({
+  writeRoots: [project],
+  privateHosts: [],
+  publicNetwork: "open",
+  ...over,
+});
+
+let ops = 0;
+const scope = () =>
+  ({
+    operationId: `op-${++ops}`,
+    tag: "t",
+    deviceId: DEVICE_ID,
+  }) as unknown as SandboxOperationScope;
+function run(
+  command: string,
+  over: Partial<OperationRules> = {},
+  signal: AbortSignal = AbortSignal.timeout(50_000),
+  cwd = project,
+): Promise<ExecResult> {
+  return backend.exec(
+    { scope: scope(), args: { command, cwd, timeoutMs: 40_000, maxOutputBytes: 1 << 16 } },
+    rulesWith(over),
+    signal,
+  );
+}
+
+/** A long-lived sandboxed command (the kernel's managed background exec), stopped by `stop()`. */
+function background(command: string) {
+  const stop = new AbortController();
+  const done = run(command, {}, stop.signal).catch((e: unknown) => e);
+  return {
+    async stop() {
+      stop.abort();
+      await done;
+    },
+  };
+}
+
+const node = JSON.stringify(process.execPath);
+const js = (source: string) => `${node} -e ${JSON.stringify(source)}`;
+const httpServer = (port: number, body: string) =>
+  js(
+    `require('http').createServer((q,r)=>r.end(${JSON.stringify(body)})).listen(${port},'127.0.0.1');setTimeout(()=>{},60000)`,
+  );
+/** curl, retried for up to `seconds` (a new listener takes up to about a second to be mirrored). */
+const curlUntil = (url: string, seconds = 8, extra = "") =>
+  `for i in $(seq 1 ${seconds * 5}); do out=$(curl -s -m 2 ${extra} ${JSON.stringify(url)}) && break; sleep 0.2; done; printf %s "$out"`;
+const network = (r: ExecResult) => r.network as ExecNetworkReport | undefined;
+
+async function until<T>(probe: () => Promise<T | undefined> | T | undefined, ms = 15_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await probe();
+    if (v !== undefined) return v;
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+const hostGet = (host: string, port: number) =>
+  new Promise<string>((resolve, reject) => {
+    const req = get({ host, port, path: "/", timeout: 3000 }, (res) => {
+      let body = "";
+      res.on("data", (c: Buffer) => {
+        body += c.toString();
+      });
+      res.on("end", () => resolve(body));
+    });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+  });
+
+describe.runIf(linux && required && missing !== undefined)("Linux sandbox is required", () => {
+  it("has its dependencies", () => {
+    throw new Error(`CAPYBARA_TEST_REQUIRE_LINUX_SANDBOX=1 but ${missing}`);
+  });
+});
+
+describe("Linux dependency check", () => {
+  const probe = (over: Partial<Record<string, string | undefined>> = {}) => ({
+    which: (n: string) => (over[`which:${n}`] === "" ? undefined : `/usr/bin/${n}`),
+    pastaAccepts: () =>
+      over.help === undefined ? { ok: true, output: "" } : { ok: false, output: over.help },
+    sysctl: (p: string) => over[p],
+    osRelease: () => "",
+  });
+  it("accepts a complete install", () => {
+    expect(linuxNamespaceProblems(probe())).toEqual([]);
+  });
+  it("names missing binaries, an old pasta and the AppArmor restriction", () => {
+    const problems = linuxNamespaceProblems(
+      probe({
+        "which:nsenter": "",
+        help: "pasta: unrecognized option '--no-map-gw'\nUsage: pasta",
+        "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1",
+      }),
+    );
+    expect(problems.join("\n")).toMatch(/nsenter not installed \(util-linux\)/);
+    expect(problems.join("\n")).toMatch(
+      /pasta does not accept the flags it needs .*: pasta: unrecognized option '--no-map-gw'; install a newer passt/,
+    );
+    expect(problems.join("\n")).toMatch(/apparmor_restrict_unprivileged_userns=0/);
+  });
+});
+
+describe.runIf(ready)("Linux commands through bubblewrap in one network namespace", () => {
+  it("next-dev style listener shared", async () => {
+    const server = background(httpServer(3000, "dev-server"));
+    try {
+      const second = await run(curlUntil("http://localhost:3000"));
+      expect(second.stdout).toBe("dev-server");
+      // a sandboxed device service (the browser service's stand-in) reaches it too
+      const serviceDir = join(state, "service");
+      await mkdir(serviceDir, { recursive: true, mode: 0o700 });
+      const handle = await startMacOperationWorker(
+        {
+          kind: "exec",
+          scope: scope(),
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+          fixed,
+          args: {
+            command: js(
+              "require('http').get('http://127.0.0.1:3000',r=>r.pipe(process.stdout)).on('error',e=>console.log('service error',e.code))",
+            ),
+            cwd: serviceDir,
+            timeoutMs: 20_000,
+            maxOutputBytes: 1 << 16,
+          },
+          stateDir: state,
+          runtimeHash: seal.runtimeHash,
+          service: { tmpDir: serviceDir, unixSockets: [serviceDir], writeRoots: [serviceDir] },
+          linuxNetnsPid: netns.pid,
+          beforeLaunch: async () => {},
+          onLaunch: async () => {},
+        },
+        AbortSignal.timeout(30_000),
+      );
+      expect((await handle.completion).stdout).toBe("dev-server");
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("host loopback reachable", async () => {
+    const host = createHttpServer((_q, r) => r.end("host-loopback"));
+    servers.push(host);
+    await new Promise<void>((r) => host.listen(0, "127.0.0.1", r));
+    const port = (host.address() as { port: number }).port;
+    const r = await run(curlUntil(`http://127.0.0.1:${port}/`));
+    expect(r.stdout).toBe("host-loopback");
+  });
+
+  it("sets HOST=127.0.0.1 and a loopback-only NO_PROXY", async () => {
+    const r = await run('printf "%s|%s|%s" "$HOST" "$NO_PROXY" "$HTTP_PROXY"');
+    const [hostVar, noProxy, proxy] = r.stdout.split("|");
+    expect(hostVar).toBe("127.0.0.1");
+    expect(noProxy).toBe(SANDBOX_NO_PROXY);
+    // the command's own relay address in the shared namespace
+    expect(proxy).toMatch(/@127\.\d+\.\d+\.\d+:3128$/);
+  });
+
+  it("metadata and direct private connects refused", async () => {
+    const direct = (url: string) =>
+      `curl -s -m 3 --noproxy '*' -o /dev/null ${url}; echo "direct ${url} exit=$?"`;
+    const r = await run(
+      [
+        direct("http://169.254.169.254/"),
+        direct("http://10.99.0.1:8080/"),
+        direct("http://192.168.1.1/"),
+        "curl -s -m 5 --noproxy '' http://169.254.169.254/latest/meta-data/ | grep -c 'Connection blocked'",
+        "curl -s -m 5 --noproxy '' -o /dev/null -w '%{http_code}\\n' http://10.99.0.1:8080/",
+      ].join("; "),
+    );
+    const lines = r.stdout.trim().split("\n");
+    for (const line of lines.slice(0, 3)) expect(line).not.toMatch(/exit=0$/);
+    expect(lines[3]).toBe("1");
+    expect(lines[4]).not.toBe("200");
+    // the private host is askable, metadata never
+    expect(network(r)).toEqual({ asks: ["10.99.0.1:8080"], privateAccess: [] });
+  });
+
+  it("namespace has no route but loopback", async () => {
+    const r = await run(
+      "ip route; echo routes-end; ip -6 route | grep -v ' dev lo ' ; echo routes6-end; " +
+        "curl -s -m 3 --noproxy '*' -o /dev/null http://1.1.1.1/; echo exit=$?",
+    );
+    expect(r.stdout).toMatch(/^routes-end\nroutes6-end\nexit=(?!0\b)\d+\n$/);
+    await netns.checkEgressInvariant();
+  });
+
+  it("two concurrent execs keep their own proxy relays", async () => {
+    const host = createHttpServer((_q, r) => r.end("ok"));
+    servers.push(host);
+    await new Promise<void>((r) => host.listen(0, "127.0.0.1", r));
+    const port = (host.address() as { port: number }).port;
+    // through the proxy (no NO_PROXY), so a reused relay would answer 407
+    const viaProxy = `curl -s -m 5 --noproxy '' -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:${port}/`;
+    const [a, b] = await Promise.all([
+      run(`${viaProxy}; sleep 1.5; ${viaProxy}`),
+      run(`sleep 0.5; ${viaProxy}; ${viaProxy}`),
+    ]);
+    expect(a.stdout).toBe("200\n200\n");
+    expect(b.stdout).toBe("200\n200\n");
+  });
+
+  it("agent listener reachable from the host on 127.0.0.1 only", async () => {
+    const server = background(httpServer(3001, "agent-server"));
+    try {
+      await until(() => (netns.forwardedPorts().includes(3001) ? true : undefined));
+      expect(await until(() => hostGet("127.0.0.1", 3001).catch(() => undefined))).toBe(
+        "agent-server",
+      );
+      const other = Object.values(networkInterfaces())
+        .flat()
+        .find((i) => i && !i.internal && i.family === "IPv4")?.address;
+      if (other) {
+        const refused = await new Promise<string>((resolve) => {
+          const c = createConnection({ host: other, port: 3001 });
+          c.on("connect", () => {
+            c.destroy();
+            resolve("connected");
+          });
+          c.on("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
+        });
+        expect(refused).toBe("ECONNREFUSED");
+      } else console.log("runtime-backend-linux: no non-loopback address to check");
+    } finally {
+      await server.stop();
+    }
+    await until(() => (netns.forwardedPorts().includes(3001) ? undefined : true));
+  });
+
+  it("holder exits when the device is killed", async () => {
+    // a stand-in device process owning its own namespace, killed without any cleanup
+    const bundle = join(root, "netns-device.mjs");
+    await build({
+      entryPoints: [join(deviceRoot, "src/exec/linux-netns.ts")],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      outfile: join(root, "linux-netns.mjs"),
+      logLevel: "silent",
+    });
+    await writeFile(
+      bundle,
+      `import { ConnectionNetns } from ${JSON.stringify(join(root, "linux-netns.mjs"))};
+const n = new ConnectionNetns({ runDir: ${JSON.stringify(join(root, "killed-netns"))} });
+await n.start();
+console.log(String(n.pid));
+setInterval(() => {}, 1000);`,
+    );
+    const device = spawn(process.execPath, [bundle], { stdio: ["ignore", "pipe", "inherit"] });
+    const pid = Number(
+      await new Promise<string>((r) => device.stdout.once("data", (b: Buffer) => r(b.toString()))),
+    );
+    expect(pid).toBeGreaterThan(1);
+    const alive = (p: number) => {
+      try {
+        // a zombie no one reaped yet counts as gone
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${p}/stat`, "utf8"));
+      } catch {
+        return false;
+      }
+    };
+    expect(alive(pid)).toBe(true);
+    device.kill("SIGKILL");
+    await until(() => (alive(pid) ? undefined : true), 10_000);
+  });
+
+  it("UDP between two execs", async () => {
+    const server = background(
+      js(
+        "const s=require('dgram').createSocket('udp4');s.on('message',(m,r)=>s.send('echo:'+m,r.port,r.address));s.bind(3002,'127.0.0.1');setTimeout(()=>{},60000)",
+      ),
+    );
+    try {
+      const r = await run(
+        js(
+          "const c=require('dgram').createSocket('udp4');let n=0;const t=setInterval(()=>{if(++n>40){console.log('no reply');process.exit(0)}c.send('ping',3002,'127.0.0.1')},200);c.on('message',m=>{console.log(String(m));process.exit(0)})",
+        ),
+      );
+      expect(r.stdout.trim()).toBe("echo:ping");
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("a running command keeps its denies when an earlier command ends", async () => {
+    // the earlier command's wrap made the placeholders (absent protected paths) the later one
+    // has its denies mounted on; removing them when the earlier one ends would lift those denies
+    const envrc = join(project, ".envrc");
+    const first = run("sleep 2");
+    await new Promise((r) => setTimeout(r, 700));
+    const later = run(
+      "for i in $(seq 1 16); do (printf x > .envrc) 2>/dev/null && { echo wrote; exit 0; }; sleep 0.25; done; echo refused",
+    );
+    await first;
+    expect((await later).stdout.trim()).toBe("refused");
+    expect(existsSync(envrc) ? readFileSync(envrc, "utf8") : "").toBe("");
+    // and once no command runs, no placeholder is left in the project
+    expect(existsSync(envrc)).toBe(false);
+  });
+
+  it("writes refused outside roots and in protected paths", async () => {
+    const outside = join(root, "outside.txt");
+    await mkdir(join(project, ".git/hooks"), { recursive: true });
+    const attempts = {
+      inside: join(project, "ok.txt"),
+      outside,
+      zshrc: join(project, ".zshrc"),
+      hooks: join(project, ".git/hooks/pre-commit"),
+      gitconfig: join(project, ".git/config"),
+    };
+    const script = Object.entries(attempts)
+      .map(
+        ([k, p]) => `(printf x > ${JSON.stringify(p)}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`,
+      )
+      .join("; ");
+    const r = await run(script);
+    expect(r.stdout.trim().split("\n")).toEqual([
+      "inside:ok",
+      "outside:no",
+      "zshrc:no",
+      "hooks:no",
+      "gitconfig:no",
+    ]);
+    expect(existsSync(outside)).toBe(false);
+    // a deny-listed directory is an empty scratch mount in the sandbox: a write lands there, never
+    // on the disk
+    await run(`printf x > ${JSON.stringify(join(denied, "new"))} 2>/dev/null; true`);
+    expect(existsSync(join(denied, "new"))).toBe(false);
+  });
+
+  const git = (...args: string[]) => execFileSync("git", args);
+  // rename(2) itself: GNU mv falls back to copying and removing when a rename fails, which would
+  // test the copy (a residual: a new HEAD outside .git), not the move
+  const ren = (from: string, to: string) =>
+    js(`require('fs').renameSync(${JSON.stringify(from)},${JSON.stringify(to)})`);
+  const outcome = (tries: Record<string, string>) =>
+    Object.entries(tries)
+      .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
+      .join("; ");
+
+  it("git keeps working beneath an existing .git: add, commit, branch, checkout", async () => {
+    const repo = join(project, "repo");
+    await mkdir(repo);
+    git("init", "-q", "-b", "main", repo);
+    const r = await run(
+      [
+        "cd repo",
+        "printf a > a.txt",
+        "git add a.txt",
+        "git -c user.name=t -c user.email=t@example.com commit -q -m one",
+        "git checkout -q -b side",
+        "printf b > a.txt",
+        "git -c user.name=t -c user.email=t@example.com commit -q -am two",
+        "git checkout -q main",
+        "git log --oneline --all | wc -l | tr -d ' '",
+      ].join(" && "),
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe("2");
+    expect(readFileSync(join(repo, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+
+  it("an existing .git node is never rewritten or moved (hook routes a and b)", async () => {
+    // (a) a linked worktree's .git file, (b) a nested repository's .git and its hooks
+    await mkdir(join(project, "wt"));
+    await writeFile(join(project, "wt/.git"), "gitdir: /somewhere/real\n");
+    await mkdir(join(project, "nested/.git/hooks"), { recursive: true });
+    const evil = join(root, "evil-gitdir");
+    const r = await run(
+      outcome({
+        a: `printf 'gitdir: ${evil}\\n' > wt/.git`,
+        aMove: ren("wt/.git", "wt/x"),
+        b: ren("nested/.git", "nested/x"),
+        hooks: ren("nested/.git/hooks", "nested/h2"),
+        hook: "printf x > nested/.git/hooks/pre-commit",
+      }),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "a:refused",
+      "aMove:refused",
+      "b:refused",
+      "hooks:refused",
+      "hook:refused",
+    ]);
+    expect(readFileSync(join(project, "wt/.git"), "utf8")).toBe("gitdir: /somewhere/real\n");
+    expect(existsSync(join(project, "nested/.git/hooks"))).toBe(true);
+  });
+
+  it("no repository is made at a write root without one (hook route c at the root)", async () => {
+    const top = join(root, "fresh-root");
+    await mkdir(top);
+    const r = await run(
+      outcome({
+        rename: "mkdir -p y && printf '[core]\\n' > y/config && mv y .git",
+        file: "printf 'gitdir: /x\\n' > .git",
+        init: "git init -q .",
+      }),
+      { writeRoots: [top] },
+      undefined,
+      top,
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "rename:refused",
+      "file:refused",
+      "init:refused",
+    ]);
+    expect(existsSync(join(top, ".git/config"))).toBe(false);
+  });
+
+  it("an existing bare-repository lookalike keeps its HEAD and config", async () => {
+    await mkdir(join(project, "bare/objects"), { recursive: true });
+    await mkdir(join(project, "bare/refs"), { recursive: true });
+    await writeFile(join(project, "bare/HEAD"), "ref: refs/heads/main\n");
+    await writeFile(join(project, "bare/config"), "[core]\n\tbare = true\n");
+    const r = await run(
+      outcome({
+        HEAD: "printf 'ref: refs/heads/x\\n' > bare/HEAD",
+        config: "printf '[core]\\n' > bare/config",
+        hooks: "mkdir -p bare/hooks && printf x > bare/hooks/pre-commit",
+        HEADS: "printf x > bare/HEADS",
+      }),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "HEAD:refused",
+      "config:refused",
+      "hooks:refused",
+      "HEADS:open",
+    ]);
+    expect(readFileSync(join(project, "bare/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+
+  it("no directory holding a HEAD leaves .git; git's own HEAD files stay writable", async () => {
+    const repo = join(project, "carrier");
+    git("init", "-q", "-b", "main", repo);
+    const m = join(repo, ".git/modules/m");
+    for (const d of ["objects", "refs/remotes/origin", "logs"])
+      await mkdir(join(m, d), { recursive: true });
+    await writeFile(join(m, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(join(m, "config"), "[core]\n");
+    await mkdir(join(repo, ".git/refs/remotes/origin"), { recursive: true });
+    await writeFile(join(repo, ".git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n");
+    await mkdir(join(repo, ".git/logs"), { recursive: true });
+    await writeFile(join(repo, ".git/logs/HEAD"), "");
+    const r = await run(
+      outcome({
+        module: ren("carrier/.git/modules/m", "carrier/m"),
+        modules: ren("carrier/.git/modules", "carrier/mm"),
+        remote: ren("carrier/.git/refs/remotes/origin", "carrier/o"),
+        logs: ren("carrier/.git/logs", "carrier/l"),
+        refs: ren("carrier/.git/refs", "carrier/r"),
+        moduleConfig: "printf x > carrier/.git/modules/m/config",
+        ownHead: "printf 'ref: refs/heads/main\\n' > carrier/.git/HEAD",
+        remoteHead:
+          "printf 'ref: refs/remotes/origin/main\\n' > carrier/.git/refs/remotes/origin/HEAD",
+      }),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "module:refused",
+      "modules:refused",
+      "remote:refused",
+      "logs:refused",
+      "refs:refused",
+      "moduleConfig:refused",
+      "ownHead:open",
+      "remoteHead:open",
+    ]);
+    expect(existsSync(join(m, "HEAD"))).toBe(true);
+  });
+
+  it("git's HEAD files outside the write roots stay unwritable", async () => {
+    const other = join(root, "other-repo");
+    git("init", "-q", "-b", "main", other);
+    const r = await run(
+      `(printf 'ref: refs/heads/x\\n' > ${JSON.stringify(join(other, ".git/HEAD"))}) 2>/dev/null && echo open || echo refused`,
+    );
+    expect(r.stdout.trim()).toBe("refused");
+    expect(readFileSync(join(other, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+  });
+
+  it("a cherry-pick range applies and a rebase completes", async () => {
+    const repo = join(project, "picks");
+    git("init", "-q", "-b", "main", repo);
+    const g = (...args: string[]) =>
+      git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args);
+    g("commit", "-q", "--allow-empty", "-m", "base");
+    g("checkout", "-q", "-b", "side");
+    for (const n of ["1", "2"]) {
+      await writeFile(join(repo, n), n);
+      g("add", n);
+      g("commit", "-q", "-m", n);
+    }
+    g("checkout", "-q", "main");
+    await writeFile(join(repo, "m"), "m");
+    g("add", "m");
+    g("commit", "-q", "-m", "m");
+    const id = "-c user.name=t -c user.email=t@example.com";
+    const r = await run(
+      `cd picks && git ${id} cherry-pick main..side >/dev/null 2>&1; echo pick=$?; git checkout -q -b re side~2 && git ${id} rebase -q main 2>&1; echo rebase=$?`,
+      { writeRoots: [repo] },
+    );
+    expect(r.stdout).toMatch(/pick=0\nrebase=0/);
+    expect(git("-C", repo, "log", "--format=%s", "main").toString()).toBe("2\n1\nm\nbase\n");
+    expect(existsSync(join(repo, ".git/sequencer"))).toBe(false);
+  });
+
+  // Linux residual: bubblewrap binds existing paths and takes no patterns, so what is created
+  // during the command where nothing existed at its start, below a write root's top level, is not
+  // refused (Seatbelt's `**/.git` and `**/HEAD` rules refuse it): hook routes c and d in a
+  // subdirectory, a new bare lookalike's HEAD, a new HEAD inside .git, an absent internal
+  // (`commondir`) created inside an existing .git. Recorded so the day it is
+  // closed this flips red and becomes a plain test.
+  it.fails("a new .git or HEAD below the write root's top level is refused", async () => {
+    await mkdir(join(project, "fresh"), { recursive: true });
+    await mkdir(join(project, "sub"), { recursive: true });
+    const repo = join(project, "residual");
+    git("init", "-q", "-b", "main", repo);
+    const r = await run(
+      outcome({
+        c: "mkdir -p fresh/y && printf '[core]\\n' > fresh/y/config && mv fresh/y fresh/.git",
+        d: `printf 'gitdir: ${join(root, "evil-gitdir")}\\n' > sub/.git`,
+        bare: "mkdir -p bare2/objects bare2/refs && printf 'ref: refs/heads/main\\n' > bare2/HEAD",
+        newHead: "mkdir -p residual/.git/foo && printf x > residual/.git/foo/HEAD",
+        commondir: `printf '${join(root, "evil-gitdir")}\\n' > residual/.git/commondir`,
+      }),
+    );
+    console.log(
+      `runtime-backend-linux: residual routes: ${r.stdout.trim().replaceAll("\n", " | ")}`,
+    );
+    expect(r.stdout.trim().split("\n")).toEqual([
+      "c:refused",
+      "d:refused",
+      "bare:refused",
+      "newHead:refused",
+      "commondir:refused",
+    ]);
+  });
+
+  it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
+    const fakeHome = join(root, "fake-home");
+    await mkdir(fakeHome);
+    const homeState = join(root, "fake-home-state");
+    await mkdir(homeState, { mode: 0o700 });
+    const homeBackend = createRuntimeBackend({
+      fixed: fixedRules({
+        home: fakeHome,
+        stateDir: join(fakeHome, "capybara-device"),
+        connectionDir: join(fakeHome, "capybara-device/connections/x"),
+        otherConnectionDirs: [],
+      }),
+      stateDir: homeState,
+      runtimeHash: seal.runtimeHash,
+      netns,
+    });
+    const targets = {
+      fish: ".config/fish/functions/ls.fish",
+      gitconfig: ".gitconfig",
+      gitDir: ".config/git/ignore",
+      zsh: ".oh-my-zsh/custom/x.zsh",
+      nvim: ".config/nvim/init.lua",
+      ipython: ".ipython/profile_default/startup/x.py",
+      autostart: ".config/autostart/x.desktop",
+      systemdUser: ".config/systemd/user/x.service",
+      bashrc: ".bashrc",
+      scratch: "scratch/x",
+    };
+    const script = Object.entries(targets)
+      .map(
+        ([k, rel]) =>
+          `(mkdir -p "$(dirname ${JSON.stringify(join(fakeHome, rel))})" && printf x > ${JSON.stringify(join(fakeHome, rel))}) 2>/dev/null && echo ${k}:ok || echo ${k}:no`,
+      )
+      .join("; ");
+    const r = await homeBackend.exec(
+      {
+        scope: scope(),
+        args: { command: script, cwd: fakeHome, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
+      },
+      rulesWith({ writeRoots: [fakeHome] }),
+      AbortSignal.timeout(50_000),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "fish:no",
+      "gitconfig:no",
+      "gitDir:no",
+      "zsh:no",
+      "nvim:no",
+      "ipython:no",
+      "autostart:no",
+      "systemdUser:no",
+      "bashrc:no",
+      "scratch:ok",
+    ]);
+    for (const [k, rel] of Object.entries(targets))
+      if (k !== "scratch") expect(existsSync(join(fakeHome, rel)), k).toBe(false);
+  });
+
+  it("deny list unreadable", async () => {
+    const r = await run(
+      `cat ${JSON.stringify(join(denied, "secret"))} 2>/dev/null || echo refused`,
+    );
+    expect(r.stdout).not.toContain("top-secret");
+    expect(r.stdout).toContain("refused");
+  });
+
+  it("reported no forwarder or namespace failure, and forwards no host port back", async () => {
+    expect(diagnostics.filter((d) => /namespace ended|forwarder stopped/.test(d))).toEqual([]);
+    // every sandboxed server has stopped: a forward left would be a host port (an operation's
+    // proxy, a test server) that pasta mirrored in, forwarded back to itself
+    await until(() => (netns.forwardedPorts().length === 0 ? true : undefined)).catch(() => {
+      throw new Error(`still forwarded: ${netns.forwardedPorts().join(", ")}`);
+    });
+  });
+});
