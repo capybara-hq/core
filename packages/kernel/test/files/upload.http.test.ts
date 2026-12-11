@@ -239,8 +239,13 @@ const store = () => k.app.get(StorageService).kernel(orgId);
  * failed one stays, retrying or failed, and the wait times out).
  */
 async function deliverOwed(jobId: string): Promise<void> {
-  failMaintenance = false;
+  // Due now and without its delay first, only then the seam off: a relay pass (the worker's tick)
+  // that claimed the row before this UPDATE holds its lock until it commits, so the UPDATE waits
+  // for it and that pass still sees the seam on and fails (its backoff retry is the product's).
+  // With the seam off first, such a pass could add the job with the row's old `run_at` (the
+  // staging form's expiry, minutes away) and the wait below would time out.
   await sql`UPDATE capybara.outbox SET next_attempt_at = now(), run_at = NULL`.execute(raw);
+  failMaintenance = false;
   await drainOutbox(k.app, { jobId });
   const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
   await waitFor(
