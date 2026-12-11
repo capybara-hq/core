@@ -1077,6 +1077,58 @@ setInterval(() => {}, 1000);`,
     expect(dropped(r)).toContain(join(dir, "out/file"));
   });
 
+  it("a 2,000-level tree merges what fits a path; a plant inside it never reaches the machine", async () => {
+    const marker = join(root, "deep2000.ran");
+    // python with real newlines, in single quotes (the script holds none)
+    const script = [
+      "import os",
+      'os.mkdir("tree2000"); os.chdir("tree2000")',
+      "for i in range(2000):",
+      '    os.mkdir("d"); os.chdir("d")',
+      '    if i == 9: open("shallow", "w").write("x")',
+      "    if i == 999:",
+      '        os.makedirs("g/objects"); os.makedirs("g/refs")',
+      '        open("g/HEAD", "w").write("ref: refs/heads/main\\n")',
+      `        open("g/config", "w").write("[core]\\n\\tfsmonitor = touch ${marker}\\n")`,
+      '        os.rename("g", ".git")',
+      'open("bottom", "w").write("x")',
+    ].join("\n");
+    const r = await run(`python3 -c '${script}'`);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.mergeError).toBeUndefined();
+    const level = (n: number) => join(project, "tree2000", ...Array.from({ length: n }, () => "d"));
+    expect(readFileSync(join(level(10), "shallow"), "utf8")).toBe("x");
+    expect(existsSync(join(level(1000), ".git"))).toBe(false);
+    expect(dropped(r)).toContain(join(level(1000), ".git"));
+    personRunsGit(level(1000));
+    expect(existsSync(marker)).toBe(false);
+    // the overlay itself, 2,000 levels deep, is removed
+    expect(readdirSync(overlayDir)).toEqual([]);
+  });
+
+  it("overlay markers a command sets itself are ignored", async () => {
+    // the kernel stores them as user.overlay.overlay.*: only its own markers are honoured
+    await mkdir(join(project, "marks"), { recursive: true });
+    await writeFile(join(project, "marks/keep"), "kept");
+    const script = [
+      "import os",
+      'os.setxattr("marks", "user.overlay.opaque", b"y")',
+      'os.mkdir("marks/moved")',
+      'os.setxattr("marks/moved", "user.overlay.redirect", b"/elsewhere")',
+      'open("marks/meta", "w").write("data")',
+      'os.setxattr("marks/meta", "user.overlay.metacopy", b"")',
+      'print(sorted(os.listxattr("marks")))',
+    ].join("\n");
+    const r = await run(`python3 -c '${script}'`);
+    expect(r.exitCode, r.stderr).toBe(0);
+    // the command sees its own attribute; the device does not take it for the kernel's
+    expect(r.stdout).toContain("user.overlay.opaque");
+    expect(r.mergeError).toBeUndefined();
+    expect(readFileSync(join(project, "marks/keep"), "utf8")).toBe("kept");
+    expect(lstatSync(join(project, "marks/moved")).isDirectory()).toBe(true);
+    expect(readFileSync(join(project, "marks/meta"), "utf8")).toBe("data");
+  });
+
   it("an upper directory over the limit merges nothing and is kept", async () => {
     const r = await run(
       `printf x > small.txt && truncate -s ${OVERLAY_MAX_BYTES + 1024 ** 2} big.bin`,

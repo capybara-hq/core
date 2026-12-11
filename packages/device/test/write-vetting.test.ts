@@ -1,4 +1,8 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ignoresCase } from "../src/exec/linux-overlay.js";
 import { runtimeConfig, writeRuleParts } from "../src/exec/runtime-config.js";
 import {
   linkReachesUnvetted,
@@ -159,5 +163,23 @@ describe("links the merge drops", () => {
     ).toBe(false);
     expect(linkReachesUnvetted(at("l"), "/usr/lib/x", unvetted, false)).toBe(false);
     expect(linkReachesUnvetted(at("l"), ".gitignore", unvetted, false)).toBe(false);
+  });
+});
+
+describe("whether a root ignores case", () => {
+  it("probes with a name of its own, also where the root's name has no letters", () => {
+    const base = mkdtempSync(join(tmpdir(), "cap-case-"));
+    try {
+      const root = join(base, "1234-5678");
+      mkdirSync(root);
+      // what this file system does, found independently
+      writeFileSync(join(base, "probe-abc"), "");
+      const folds = existsSync(join(base, "PROBE-ABC"));
+      expect(ignoresCase(root)).toBe(folds);
+      // the probe is removed
+      expect(readdirSync(root)).toEqual([]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

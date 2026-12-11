@@ -39,7 +39,6 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   type BigIntStats,
-  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -87,11 +86,23 @@ export const OVERLAY_REPORT_MAX = 20;
  * attribute other than opaque: a redirect or metacopy the merge cannot read). Every name is opened
  * relative to its parent's descriptor without following links. A file or directory the command
  * made unreadable to its owner gets owner read (and search) back first; its reported mode is the
- * one it had.
+ * one it had. The walk is iterative (any depth, one descriptor per level on the current path).
+ *
+ * Load-bearing kernel behaviour: an overlay mounted in a user namespace uses `userxattr`, and the
+ * kernel stores a `user.overlay.*` attribute that a caller sets through the overlay as
+ * `user.overlay.overlay.*` in the upper directory. So the opaque, redirect and metacopy markers
+ * the lister reads are only ever the kernel's own; a command cannot forge one (checked by
+ * runtime-backend-linux.test.ts).
  */
 export const OVERLAY_LISTER = `
-import json, os, stat, sys
+import json, os, resource, stat, sys
 root, max_entries, max_bytes = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+# one open descriptor per level of the walk: as many as the hard limit allows
+try:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+except (ValueError, OSError):
+    pass
 out = sys.stdout
 count = 0
 total = 0
@@ -106,6 +117,10 @@ def overlay_attrs(target):
         return []
     return [n for n in names if n.startswith("user.overlay.") or n.startswith("trusted.overlay.")]
 def check(attrs, target, rel):
+    # Only the kernel's own markers reach here. Under userxattr (an overlay mounted in a user
+    # namespace) the kernel escapes a user.overlay.* attribute a caller sets through the overlay
+    # and stores it in the upper directory as user.overlay.overlay.*, whose key here is
+    # "overlay.<name>" and is ignored: a command cannot forge an opaque, redirect or metacopy mark.
     opaque = False
     for name in attrs:
         key = name.split(".", 2)[2]
@@ -127,77 +142,90 @@ def give_back(parent, name, bits):
             os.chmod("/proc/self/fd/%d" % fd, stat.S_IMODE(st.st_mode) | bits)
     finally:
         os.close(fd)
-def walk(fd, rel):
+def visit(fd, rel, name):
+    """Emits one entry; returns the open descriptor of a directory to walk next, else None."""
     global count, total
-    for name in sorted(os.listdir(fd)):
-        p = name if not rel else rel + "/" + name
-        try:
-            name.encode("utf-8")
-        except UnicodeEncodeError:
-            emit({"p": p.encode("utf-8", "replace").decode("utf-8"), "t": "x"})
-            continue
-        try:
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        count += 1
-        if count > max_entries:
-            emit({"limit": "entries", "count": count, "bytes": total})
-            raise Stop()
-        m = st.st_mode
-        e = {"p": p, "m": stat.S_IMODE(m), "i": st.st_ino, "mt": st.st_mtime_ns, "ct": st.st_ctime_ns, "s": st.st_size}
-        if stat.S_ISDIR(m):
-            if m & 0o500 != 0o500:
-                try:
-                    give_back(fd, name, 0o700)
-                except OSError:
-                    pass
+    p = name if not rel else rel + "/" + name
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        emit({"p": p.encode("utf-8", "replace").decode("utf-8"), "t": "x"})
+        return None
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    count += 1
+    if count > max_entries:
+        emit({"limit": "entries", "count": count, "bytes": total})
+        raise Stop()
+    m = st.st_mode
+    e = {"p": p, "m": stat.S_IMODE(m), "i": st.st_ino, "mt": st.st_mtime_ns, "ct": st.st_ctime_ns, "s": st.st_size}
+    if stat.S_ISDIR(m):
+        if m & 0o500 != 0o500:
             try:
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                give_back(fd, name, 0o700)
             except OSError:
-                e["t"] = "u"
-                emit(e)
-                continue
+                pass
+        try:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            e["t"] = "u"
+            emit(e)
+            return None
+        try:
+            e["t"] = "d"
+            e["o"] = 1 if check(overlay_attrs(child), child, p) else 0
+        except BaseException:
+            os.close(child)
+            raise
+        emit(e)
+        return child
+    if stat.S_ISREG(m):
+        total += st.st_size
+        if total > max_bytes:
+            emit({"limit": "bytes", "count": count, "bytes": total})
+            raise Stop()
+        check(overlay_attrs("/proc/self/fd/%d/%s" % (fd, name)), "/proc/self/fd/%d/%s" % (fd, name), p)
+        if m & 0o400 == 0:
             try:
-                e["t"] = "d"
-                e["o"] = 1 if check(overlay_attrs(child), child, p) else 0
-                emit(e)
-                walk(child, p)
-            finally:
-                os.close(child)
-        elif stat.S_ISREG(m):
-            total += st.st_size
-            if total > max_bytes:
-                emit({"limit": "bytes", "count": count, "bytes": total})
-                raise Stop()
-            check(overlay_attrs("/proc/self/fd/%d/%s" % (fd, name)), "/proc/self/fd/%d/%s" % (fd, name), p)
-            if m & 0o400 == 0:
-                try:
-                    give_back(fd, name, 0o600)
-                except OSError:
-                    pass
-            e["t"] = "f"
+                give_back(fd, name, 0o600)
+            except OSError:
+                pass
+        e["t"] = "f"
+    elif stat.S_ISLNK(m):
+        target = os.readlink(name, dir_fd=fd)
+        try:
+            target.encode("utf-8")
+        except UnicodeEncodeError:
+            e["t"] = "x"
             emit(e)
-        elif stat.S_ISLNK(m):
-            target = os.readlink(name, dir_fd=fd)
-            try:
-                target.encode("utf-8")
-            except UnicodeEncodeError:
-                e["t"] = "x"
-                emit(e)
-                continue
-            e["t"] = "l"
-            e["l"] = target
-            emit(e)
-        elif stat.S_ISCHR(m) and st.st_rdev == 0:
-            e["t"] = "w"
-            emit(e)
-        else:
-            e["t"] = "o"
-            emit(e)
+            return None
+        e["t"] = "l"
+        e["l"] = target
+    elif stat.S_ISCHR(m) and st.st_rdev == 0:
+        e["t"] = "w"
+    else:
+        e["t"] = "o"
+    emit(e)
+    return None
+def walk(top):
+    # parents before children, depth first, with an explicit stack (no recursion limit): one
+    # entry per directory on the current path, holding its descriptor and its remaining names
+    stack = [(top, "", iter(sorted(os.listdir(top))))]
+    while stack:
+        fd, rel, names = stack[-1]
+        name = next(names, None)
+        if name is None:
+            stack.pop()
+            os.close(fd)
+            continue
+        child = visit(fd, rel, name)
+        if child is not None:
+            p = name if not rel else rel + "/" + name
+            stack.append((child, p, iter(sorted(os.listdir(child)))))
 try:
-    top = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    walk(top, "")
+    walk(os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
     emit({"end": True, "count": count, "bytes": total})
 except Stop:
     pass
@@ -247,44 +275,78 @@ const recordOf = (s: BigIntStats | undefined): HostRecord =>
 const sameAs = (s: BigIntStats | undefined, r: HostRecord) =>
   "absent" in r ? s === undefined : s !== undefined && s.ino === r.ino && s.mtimeNs === r.mtimeNs;
 
-/** Whether a root ignores case: its own name with the case of its letters swapped is the same. */
-function ignoresCase(root: string): boolean {
-  const name = basename(root);
-  const swapped = name.replace(/[a-z]/gi, (c) =>
-    c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase(),
-  );
-  if (swapped === name) return false;
+/**
+ * Whether a root ignores case: a probe file with letters in its name, made in the root, is found
+ * again under the name in upper case (the same inode), then removed. A root where no probe can be
+ * made counts as ignoring case (the git names are then matched in any case, the stricter reading).
+ */
+export function ignoresCase(root: string): boolean {
+  const name = `.capybara-case-probe-${randomBytes(6).toString("hex")}`;
+  const probe = join(root, name);
+  let fd: number;
   try {
-    const a = lstatSync(root, { bigint: true });
-    const b = lstatSync(join(dirname(root), swapped), { bigint: true });
-    return a.ino === b.ino && a.dev === b.dev;
+    fd = openSync(
+      probe,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
   } catch {
-    return false;
+    return true;
+  }
+  try {
+    const ours = fstatSync(fd, { bigint: true });
+    const twin = lstatOrUndefined(join(root, name.toUpperCase()));
+    return twin !== undefined && twin.ino === ours.ino && twin.dev === ours.dev;
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(probe);
+    } catch {}
   }
 }
 
-/** Removes a device-owned tree, giving its directories owner rights back first. */
-function removeOwnTree(path: string): void {
-  const open = (p: string) => {
-    let info: ReturnType<typeof lstatSync>;
-    try {
-      info = lstatSync(p);
-    } catch {
-      return;
-    }
-    if (!info.isDirectory()) return;
-    try {
-      chmodSync(p, 0o700);
-    } catch {}
-    let names: string[] = [];
-    try {
-      names = readdirSync(p);
-    } catch {}
-    for (const n of names) open(join(p, n));
-  };
-  open(path);
-  rmSync(path, { recursive: true, force: true });
-}
+/**
+ * Removes a device-owned tree (argv: its path) of any depth: iteratively, by descriptor, giving
+ * each directory owner rights back first (the command may have taken them), never following a
+ * link. The overlay's own `work/work` directory is mode 0 too.
+ */
+export const OVERLAY_REMOVER = `
+import os, resource, stat, sys
+try:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+except (ValueError, OSError):
+    pass
+def opendir(name, parent):
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        os.chmod("/proc/self/fd/%d" % fd, 0o700)
+    finally:
+        os.close(fd)
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+path = sys.argv[1]
+try:
+    top = opendir(path, None)
+except FileNotFoundError:
+    sys.exit(0)
+stack = [(top, iter(os.listdir(top)), None, None)]
+while stack:
+    fd, names, parent, name = stack[-1]
+    entry = next(names, None)
+    if entry is None:
+        stack.pop()
+        os.close(fd)
+        if parent is not None:
+            os.rmdir(name, dir_fd=parent)
+        continue
+    st = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+    if stat.S_ISDIR(st.st_mode):
+        child = opendir(entry, fd)
+        stack.append((child, iter(os.listdir(child)), fd, entry))
+    else:
+        os.unlink(entry, dir_fd=fd)
+os.rmdir(path)
+`;
 
 /** One write root of a command's overlay. */
 interface RootState {
@@ -408,7 +470,8 @@ export class CommandOverlay {
         });
       }
     } catch (e) {
-      removeOwnTree(dir);
+      // fresh, shallow and the device's own
+      rmSync(dir, { recursive: true, force: true });
       throw e;
     }
     return new CommandOverlay(dir, states, options);
@@ -475,11 +538,26 @@ export class CommandOverlay {
   }
 
   /** Removes the overlay's directories, unless a merge failed closed (they are kept for the person). */
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.periodic = false;
     clearTimeout(this.timer);
     if (this.mergeError) return;
-    removeOwnTree(this.dir);
+    const failure = await new Promise<string | undefined>((resolve) => {
+      const child = spawn(
+        this.options.pythonPath ?? OVERLAY_PYTHON,
+        ["-I", "-c", OVERLAY_REMOVER, this.dir],
+        { stdio: ["ignore", "ignore", "pipe"] },
+      );
+      let stderr = "";
+      child.stderr.on("data", (c: Buffer) => {
+        if (stderr.length < 4096) stderr += c.toString();
+      });
+      child.on("error", (e) => resolve(e.message));
+      child.on("close", (code) =>
+        resolve(code === 0 ? undefined : stderr.trim().split("\n").pop() || `exit ${code}`),
+      );
+    });
+    if (failure) this.options.onDiagnostic?.(`Removing the overlay ${this.dir} failed: ${failure}`);
   }
 
   private drop(path: string, why: string): void {
@@ -611,8 +689,10 @@ export class CommandOverlay {
             break;
         }
       } catch (err) {
-        if (!(err instanceof MergeRace) && !isMissing(err)) throw err;
-        this.drop(host, "the path changed on the machine during the merge");
+        if (errnoOf(err) === "ENAMETOOLONG") this.drop(host, "its path is too long to merge");
+        else if (err instanceof MergeRace || isMissing(err))
+          this.drop(host, "the path changed on the machine during the merge");
+        else throw err;
         if (e.t === "d") skipped.add(e.p);
       }
       s.seen.set(e.p, sig);
@@ -626,7 +706,8 @@ export class CommandOverlay {
       try {
         this.removal(s, rel, join(s.root, rel));
       } catch (err) {
-        if (!(err instanceof MergeRace) && !isMissing(err)) throw err;
+        if (!(err instanceof MergeRace) && !isMissing(err) && errnoOf(err) !== "ENAMETOOLONG")
+          throw err;
       }
     }
     // the modes of the new directories, deepest first; the owner keeps every right on them, so a
