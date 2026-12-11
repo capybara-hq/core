@@ -345,7 +345,15 @@ export class IsolatedExtensionQuota {
       hardLimit: SERVING_CALLBACKS_PER_EXTENSION,
       target: () => this.limits().callbackLoopTargetPercent / 100,
     });
-    this.principalCap = new AdaptivePrincipalCap(saturation);
+    // Members queue on a loaded replica's event loop before it reaches the callback target, so
+    // the cap reads its own, lower target (2.2i).
+    this.principalCap = new AdaptivePrincipalCap(
+      new LoopSaturation({
+        target: () => this.limits().adaptiveCapLoopTargetPercent / 100,
+        ...(callbackTiming?.utilization && { utilization: callbackTiming.utilization }),
+        ...(callbackTiming?.now && { now: callbackTiming.now }),
+      }),
+    );
     const current = limits();
     this.starts = {
       serving: startBudget(current.startsPerSecond),

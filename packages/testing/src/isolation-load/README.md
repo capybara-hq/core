@@ -69,8 +69,8 @@ once and writes both profiles to separate artifact directories. A regular CI run
 shared upstream.
 
 `comparison_order: repeat` runs the shared profile twice in one job, writing to `shared` and
-`repeat`. The two runs share a runner, so an acceptance that needs two passing runs on the same
-host (plan 2.2i) does not mix runner noise between them.
+`repeat`; `repeat3` adds a third run in `repeat3`. The runs share a runner, so an acceptance over
+several runs on one host (plan 2.2i: the median of three) does not mix runner noise between them.
 
 `--diagnostics` adds fixture timing, MCP request observations and sparse service and CPU
 probes. Use the workflow's `diagnostics` input for a paired diagnostic comparison. Repeat

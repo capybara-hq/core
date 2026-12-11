@@ -38,6 +38,7 @@ describe("configFields", () => {
       "extensionHost.capacity.maxStreamsPerPrincipal",
       "extensionHost.capacity.maxQueueWaitMs",
       "extensionHost.capacity.callbackLoopTargetPercent",
+      "extensionHost.capacity.adaptiveCapLoopTargetPercent",
       "extensionHost.capacity.preflightsPerOrg",
       "extensionHost.capacity.controlLanes",
       "extensionHost.capacity.controlWaiters",
