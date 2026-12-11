@@ -606,6 +606,8 @@ describe.runIf(ready)("Linux commands through bubblewrap in one network namespac
       platform: "node",
       format: "esm",
       outfile: join(root, "linux-netns.mjs"),
+      // the workspace SDK from source: CI checkouts have no built dist
+      conditions: ["@capybara-hq/source"],
       logLevel: "silent",
     });
     await writeFile(
