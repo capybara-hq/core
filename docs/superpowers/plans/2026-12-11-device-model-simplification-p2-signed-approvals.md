@@ -278,9 +278,9 @@ Phase 1 must be merged.
   - `revoked.json`: revoked statement digests with their expiry. A `device`-lifetime entry is kept
     until `logout`.
   - `admitWidening(op, rules, now) → { ok: true } | { ok: false, reason }`. It runs these checks:
-    - each `writeRoots` entry beyond the base (the home in free mode, the workspace, and
-      `.capybara` temp) needs a `directory` approval (lifetime `conversation`), or a `device`
-      approval when Task 5 step 3b is ruled in, or a delegation admitting it;
+    - each `writeRoots` entry beyond the base (the device workspace, which is also free mode's
+      root, and temp) needs one of: a `directory` approval (lifetime `conversation`), a project's
+      `directory` approval (lifetime `device`, Task 5 step 3b), or a delegation admitting it;
     - each `privateHosts` entry needs a `private-host` approval or a delegation;
     - `outsideSandbox` needs an `outside-sandbox` approval whose subject equals
       `sha256(sortedJson({ command, cwd }))`, or a delegation with that kind;
