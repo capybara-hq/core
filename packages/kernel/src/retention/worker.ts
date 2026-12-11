@@ -26,6 +26,8 @@ const REVISIT = 15 * 60_000;
 type Work = Selectable<KernelDatabase["retention_work"]>;
 type Preparation = Awaited<ReturnType<typeof prepareConversationBatch>>;
 const cutoff = (days: number) => new Date(Date.now() - days * DAY);
+/** How long a revoked remembered private host is kept ({@link RetentionWorker}). */
+export const REVOKED_PRIVATE_HOST_DAYS = 30;
 
 @Injectable()
 export class RetentionWorker {
@@ -262,8 +264,12 @@ export class RetentionWorker {
         });
     }
     const auditCount = await this.auditBatch(orgId, policy.auditDays);
+    const hostCount = await this.revokedPrivateHostBatch(orgId);
     const finished =
-      cursors.cursor_id === END && cursors.usage_cursor === END && auditCount < BATCH;
+      cursors.cursor_id === END &&
+      cursors.usage_cursor === END &&
+      auditCount < BATCH &&
+      hostCount < BATCH;
     await this.advance(
       work,
       "ready",
@@ -278,6 +284,31 @@ export class RetentionWorker {
     const policy = await readPlatformRetention(this.db.db, true);
     const count = await this.auditBatch(null, policy.platformAuditDays);
     await this.advance(work, "ready", count === BATCH ? 0 : REVISIT);
+  }
+
+  /**
+   * Revoked remembered private hosts of the org, {@link REVOKED_PRIVATE_HOST_DAYS} after their
+   * revoke and only once the device acknowledged the kill the revoke owed (`kill_acked_at`,
+   * `PrivateHostKills`): a row still owing its kill stays, so the sweep can owe it again. Whatever
+   * the org's retention policy: the revoke and grant stay in the audit log.
+   */
+  private async revokedPrivateHostBatch(orgId: string) {
+    const picked = this.db
+      .selectFrom("device_private_hosts")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("revoked_at", "<", cutoff(REVOKED_PRIVATE_HOST_DAYS))
+      .where("kill_acked_at", "is not", null)
+      .orderBy("id")
+      .limit(BATCH)
+      .forUpdate()
+      .skipLocked();
+    const result = await this.db
+      .deleteFrom("device_private_hosts")
+      .where("org_id", "=", orgId)
+      .where("id", "in", picked)
+      .executeTakeFirst();
+    return Number(result.numDeletedRows);
   }
 
   private async auditBatch(orgId: string | null, days: number | null) {

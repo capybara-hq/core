@@ -430,3 +430,50 @@ it("leaves a deleted child and its dispatch under a live root with a waiting run
     await db.selectFrom("conversations").select("id").where("id", "=", "child").execute(),
   ).toEqual([{ id: "child" }]);
 });
+
+it("purges revoked private hosts after 30 days once their kill is acknowledged", async () => {
+  const { seed, db, sweep, run } = await fixture();
+  await db
+    .insertInto("devices")
+    .values({
+      id: "device",
+      org_id: seed.orgId,
+      owner_kind: "personal",
+      owner_account_id: seed.accountId,
+      name: "Box",
+      provider: "device-local",
+      report: "{}",
+    })
+    .execute();
+  const day = 86_400_000;
+  const host = (id: string, revokedDaysAgo: number | null, acked: boolean) => ({
+    id,
+    org_id: seed.orgId,
+    device_id: "device",
+    host: `${id}.corp`,
+    granted_by: seed.accountId,
+    revoked_at: revokedDaysAgo === null ? null : new Date(Date.now() - revokedDaysAgo * day),
+    kill_tags: revokedDaysAgo === null ? null : [],
+    kill_acked_at: acked ? new Date() : null,
+  });
+  await db
+    .insertInto("device_private_hosts")
+    .values([
+      // old, revoked and its kill acknowledged: purged
+      host("gone", 31, true),
+      // old and revoked, its kill still owed: kept for the sweep to owe it again
+      host("owed", 31, false),
+      // revoked recently: kept
+      host("recent", 5, true),
+      // still remembered: kept
+      host("live", null, false),
+    ])
+    .execute();
+  await sweep.discover();
+  await run("org-scan");
+  expect(
+    (await db.selectFrom("device_private_hosts").select("id").orderBy("id").execute()).map(
+      (r) => r.id,
+    ),
+  ).toEqual(["live", "owed", "recent"]);
+});
