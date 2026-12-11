@@ -1421,7 +1421,7 @@ export interface DevicesTable {
   report: ColumnType<unknown, string | null | undefined, string | null>;
   /** 0176: when {@link report} was stored. */
   report_at: TsNullable;
-  /** 0258: when the machine of a device with an owner keeps itself awake; null: its default. */
+  /** 0259: when the machine of a device with an owner keeps itself awake; null: its default. */
   keep_awake: ColumnType<
     "off" | "while-busy" | "connected" | null,
     "off" | "while-busy" | "connected" | null | undefined,
@@ -1506,14 +1506,14 @@ export interface DeviceMachinesTable {
   last_seen_at: TsNullable;
   created_at: Ts;
   revoked_at: TsNullable;
-  /** 0257: the consent the machine last reported (`MachineConsent`); null: none reported yet. */
+  /** 0258: the consent the machine last reported (`MachineConsent`); null: none reported yet. */
   consent: ColumnType<unknown | null, string | null | undefined, string | null>;
-  /** 0257: the revision of that consent report. */
+  /** 0258: the revision of that consent report. */
   consent_revision: ColumnType<number | null, number | null | undefined, number | null>;
 }
 
 /**
- * 0257: a private host the owner let their device reach, remembered until revoked. At most one
+ * 0258: a private host the owner let their device reach, remembered until revoked. At most one
  * live row (null `revoked_at`) per (device, host).
  */
 export interface DevicePrivateHostsTable {
@@ -1529,14 +1529,14 @@ export interface DevicePrivateHostsTable {
   granted_by: string;
   created_at: Ts;
   revoked_at: TsNullable;
-  /** 0259: the exec tags a revoke owes the kill of (null: not revoked). */
+  /** 0260: the exec tags a revoke owes the kill of (null: not revoked). */
   kill_tags: ColumnType<string[] | null, string[] | null | undefined, string[] | null>;
-  /** 0259: when the device's provider acknowledged that kill (null while owed). */
+  /** 0260: when the device's provider acknowledged that kill (null while owed). */
   kill_acked_at: TsNullable;
 }
 
 /**
- * 0257: a directory outside the device's projects that one conversation tree may use until it
+ * 0258: a directory outside the device's projects that one conversation tree may use until it
  * expires or is revoked. At most one live row per (root conversation, device, path).
  */
 export interface ConversationDeviceDirectoriesTable {

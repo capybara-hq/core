@@ -181,8 +181,8 @@ Phase 1 must be merged.
 
 **Review: independent** (migration, RLS).
 
-**Files:** `packages/kernel/src/migrations/0259_signed_approvals.sql`, `db/kernel-schema.ts`, test
-`packages/kernel/test/migrations/0259.test.ts`
+**Files:** `packages/kernel/src/migrations/0261_signed_approvals.sql`, `db/kernel-schema.ts`, test
+`packages/kernel/test/migrations/0261.test.ts`
 
 **Interfaces:**
 - `account_signing_keys`:
@@ -322,7 +322,7 @@ Phase 1 must be merged.
   - `tools/approvals.service.ts`: an approval card for a widening crossing on an owner device
     creates a signing request. Approve resolves only with a verified assertion. Each kind writes
     its signature to its own place: `approvals.signature`, `device_private_hosts.signature`,
-    `conversation_device_directories` via a new `signature jsonb` column in `0259`.
+    `conversation_device_directories` via a new `signature jsonb` column in `0261`.
   - `sandbox/operation-rules.ts`: `forOperation` attaches `approvals` (the signed statements
     covering each widening part) and the delegation (Task 6).
   - `tools/pipeline.ts`: an outside-sandbox call builds its statement subject from

@@ -6,7 +6,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
-// 0257: remembered private hosts, conversation-scoped directories and the machine's consent report
+// 0258: remembered private hosts, conversation-scoped directories and the machine's consent report
 // (device model simplification design, phase 1).
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let db: ReturnType<typeof createDb>;
@@ -35,7 +35,7 @@ afterAll(async () => {
   await pg?.stop();
 });
 
-it("0257 creates tables with forced RLS", async () => {
+it("0258 creates tables with forced RLS", async () => {
   const { rows } = await sql<{ table: string; enabled: boolean; forced: boolean; policy: boolean }>`
     SELECT c.relname AS "table", c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced,
       EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'org_scope') AS policy

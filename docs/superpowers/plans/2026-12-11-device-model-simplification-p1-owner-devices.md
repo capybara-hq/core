@@ -486,9 +486,9 @@ the recommended mechanism.
 **Review: independent** (migration, RLS).
 
 **Files:**
-- Create: `packages/kernel/src/migrations/0257_device_owner_rules.sql`
+- Create: `packages/kernel/src/migrations/0258_device_owner_rules.sql`
 - Modify: `packages/kernel/src/db/kernel-schema.ts`
-- Test: `packages/kernel/test/migrations/0257.test.ts`
+- Test: `packages/kernel/test/migrations/0258.test.ts`
 
 **Interfaces:**
 - Produces three changes:
@@ -507,11 +507,11 @@ the recommended mechanism.
   matching `0182_rls_policies.sql`'s pattern.
 
 - [ ] **Step 1: Write the failing test.**
-  - `0257 creates tables with forced RLS`: query `pg_class.relforcerowsecurity`.
+  - `0258 creates tables with forced RLS`: query `pg_class.relforcerowsecurity`.
   - `one live host per device`: a second live insert violates the index; insert after a revoke
     succeeds.
   - `cross-org read returns nothing under org scope`.
-- [ ] **Step 2: Run** `pnpm exec vitest run packages/kernel/test/migrations/0257.test.ts`.
+- [ ] **Step 2: Run** `pnpm exec vitest run packages/kernel/test/migrations/0258.test.ts`.
   Expected: FAIL.
 - [ ] **Step 3: Write the migration** (`IF NOT EXISTS`, plain SQL) and schema types.
 - [ ] **Step 4: Run** the test plus `pnpm check` (`check:org-filter`, migration numbering).
@@ -718,7 +718,7 @@ on the most capable model.
 ### Task 13: Keep awake as a device setting (core, kernel + device + design-free web hook)
 
 **Files:**
-- Create: `packages/kernel/src/migrations/0258_device_keep_awake.sql` (`devices.keep_awake text
+- Create: `packages/kernel/src/migrations/0259_device_keep_awake.sql` (`devices.keep_awake text
   null check (keep_awake in ('off','while-busy','connected'))`)
 - Modify: `devices/devices.controller.ts` (PATCH accepts `keepAwake` for owner devices only),
   `dial-in/gateway.ts` (send `{ type: "settings", keepAwake }` after the hello and on change; best
