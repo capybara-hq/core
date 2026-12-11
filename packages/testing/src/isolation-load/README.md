@@ -309,4 +309,84 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   connects through a local Unix socket, so an external PostgreSQL needs a local socket proxy; that
   comes with the `scale` profile. `--postgres-host` and `--redis-host` describe the hosts in the
   report.
+- **Cold samples.** A window's cold p99 needs at least 100 cold samples; with fewer it is "no data",
+  a miss. The harness sizes each step's cold probes so the 1-minute burst reaches that floor.
+- **Ratings.** The rating from the offered runs sits next to one from the measured concurrent runs
+  (model streams in flight ÷ the mix's streams per run). A measured rating well below the offered one
+  means the step did not actually sustain its load. A ramp that reaches `--max-steps` without a miss
+  reports its last step as a lower bound (`≥`).
+
+### On a deployment host (`--reference-host`)
+
+A capacity run on a host that also serves a deployment, such as prod, never touches the deployment's
+data, images or isolation Engine. `--reference-host` refuses to start unless:
+
+- `DOCKER_HOST` names a dedicated dockerd for the test containers: not `/var/run/docker.sock`, not
+  the isolation Engine of the harness, not the deployment's
+  (`/run/capybara-isolation-engine/engine.sock`);
+- no `CAPYBARA_TEST_*_URL` is set (the run reaches no shared test service);
+- the harness's isolation Engine is not the deployment's, and its state directory is new. `--prod-env
+  /opt/capybara/.env` also refuses the deployment's `CAPYBARA_EXTENSION_ENGINE_SOCKET` and
+  `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` if they live elsewhere;
+- the harness's isolation Engine holds no container, and the state directory's `stage` and `binds` are
+  empty;
+- no test container publishes a port beyond loopback.
+
+The guard, the kernel replicas, PostgreSQL and Valkey listen on 127.0.0.1. The fake upstreams listen
+only on the test dockerd's bridge gateway, which the sandboxes reach.
+
+Two dockerds of the harness's own, each with its own data root, exec root, pidfile, socket and bridge,
+run alongside the deployment's daemons and change nothing of theirs:
+
+```sh
+# 1. Test containers (PostgreSQL, Valkey, HAProxy): a plain dockerd, ports on loopback only.
+sudo mkdir -p /var/lib/capybara-load/docker /run/capybara-load-docker
+sudo ip link add capyload0 type bridge && sudo ip addr add 10.213.9.1/24 dev capyload0 \
+  && sudo ip link set capyload0 up
+sudo dockerd --data-root /var/lib/capybara-load/docker --exec-root /run/capybara-load-docker/exec \
+  --pidfile /run/capybara-load-docker/docker.pid \
+  --host unix:///run/capybara-load-docker/docker.sock --group "$(id -gn)" \
+  --bridge capyload0 --ip 127.0.0.1 --iptables=true &
+
+# 2. Isolated sandboxes: a userns-remapped dockerd on cgroup v2 with seccomp, as the deploy guide's
+#    "Supervised third-party extensions" describes, on its own bridge, socket and data root.
+#    The harness user joins the socket's group and is not root (the guard runs as that user).
+sudo groupadd -f capybara-load && sudo usermod -aG capybara-load "$USER"
+sudo mkdir -p /var/lib/capybara-load/engine /run/capybara-load-engine
+sudo ip link add capyload1 type bridge && sudo ip addr add 10.213.10.1/24 dev capyload1 \
+  && sudo ip link set capyload1 up
+sudo dockerd --data-root /var/lib/capybara-load/engine --exec-root /run/capybara-load-engine/exec \
+  --pidfile /run/capybara-load-engine/docker.pid \
+  --host unix:///run/capybara-load-engine/engine.sock --group capybara-load \
+  --bridge capyload1 --userns-remap default --ip 127.0.0.1 &
+
+# The runtime image on the harness Engine, and a new guard state directory (stage and binds on one
+# filesystem, as in the deploy guide).
+docker build --target extension-runtime -f docker/kernel.Dockerfile -t capybara-extension-runtime:load .
+docker save capybara-extension-runtime:load \
+  | docker --host unix:///run/capybara-load-engine/engine.sock load
+sudo mkdir -p /srv/capybara-load/state/{stage,binds}   # then set owners as the deploy guide says
+
+DOCKER_HOST=unix:///run/capybara-load-docker/docker.sock \
+CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/engine.sock \
+CAPYBARA_ISOLATION_LOAD_IMAGE="$(docker --host unix:///run/capybara-load-engine/engine.sock \
+  image inspect --format '{{.Id}}' capybara-extension-runtime:load)" \
+CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/srv/capybara-load/state \
+  pnpm --filter @capybara-hq/testing isolation-load --profile capacity --reference-host \
+  --prod-env /opt/capybara/.env --mixes reference --out /srv/capybara-load/out
+```
+
+Afterwards, remove everything of the run and nothing else:
+
+```sh
+sudo kill "$(cat /run/capybara-load-docker/docker.pid)" "$(cat /run/capybara-load-engine/docker.pid)"
+sudo ip link del capyload0; sudo ip link del capyload1
+sudo gpasswd -d "$USER" capybara-load && sudo groupdel capybara-load
+sudo rm -rf /var/lib/capybara-load /run/capybara-load-docker /run/capybara-load-engine \
+  /srv/capybara-load/state
+```
+
+Keep `/srv/capybara-load/out` (the report) until it is archived. The deployment's `docker ps` and
+`docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a` show the same containers
+before and after the run.
 

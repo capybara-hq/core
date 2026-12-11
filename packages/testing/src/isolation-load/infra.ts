@@ -124,6 +124,9 @@ async function startGuard(profile: IsolationProfile): Promise<ChildProcess> {
         EXTENSION_ENGINE_SOCKET_GID: String(gid),
         EXTENSION_RUNTIME_IMAGE_ID: profile.image,
         EXTENSION_ENGINE_STATE_DIRECTORY: profile.stateDirectory,
+        // Loopback only: HAProxy reaches it through the testcontainers port forwarder on this
+        // host, and nothing else may bypass HAProxy's policy (a reference host is a server).
+        EXTENSION_ENGINE_GUARD_HOST: "127.0.0.1",
       },
       stdio: ["ignore", "ignore", "pipe"],
     },

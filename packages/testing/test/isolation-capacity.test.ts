@@ -1,17 +1,23 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCapacity } from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
+import {
+  PROD_ENGINE_SOCKET,
+  parseEnvFile,
+  productionProblem,
+  referenceHostProblem,
+} from "../src/isolation-load/environment.js";
 import { referenceClass } from "../src/isolation-load/host.js";
 import { memberRating, mixLoad } from "../src/isolation-load/load-model.js";
 import { heavyInFlight } from "../src/isolation-load/observations.js";
 import { capacityProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict, stepMembers } from "../src/isolation-load/ramp.js";
 import type { BudgetResult, IsolationLoadReport } from "../src/isolation-load/report.js";
-import type { RunOptions } from "../src/isolation-load/run.js";
+import { judgeColdSamples, type RunOptions } from "../src/isolation-load/run.js";
 
 const GIB = 1024 ** 3;
 
@@ -159,6 +165,102 @@ describe("ramp command line", () => {
     expect(() => parseCli(["--profile", "capacity", "--growth", "1"])).toThrow(/greater than 1/);
     expect(() => parseCli(["--profile", "ci", "--mixes", "reference"])).toThrow(/ramp profile/);
   });
+
+  it("reads the reference-host options", () => {
+    expect(
+      parseCli(["--profile", "capacity", "--reference-host", "--prod-env", "/opt/x/.env"]),
+    ).toMatchObject({ referenceHost: true, prodEnvFile: "/opt/x/.env" });
+    expect(parseCli(["--profile", "ci"])?.referenceHost).toBeUndefined();
+  });
+});
+
+describe("keeping off a deployment (2.7a review M1, L4)", () => {
+  const profile = (engineSocket: string, stateDirectory: string) => ({
+    engineSocket,
+    stateDirectory,
+    image: `sha256:${"a".repeat(64)}`,
+  });
+
+  it("reads an env file", () => {
+    expect(
+      parseEnvFile(
+        "# comment\nCAPYBARA_EXTENSION_ENGINE_SOCKET=/run/e.sock\nexport A_B='x y'\n\nC=\"q\"\nlower=no\n",
+      ),
+    ).toEqual({ CAPYBARA_EXTENSION_ENGINE_SOCKET: "/run/e.sock", A_B: "x y", C: "q" });
+  });
+
+  it("refuses prod's Engine socket and state directory, from setup.sh, the env or the env file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "prod-"));
+    try {
+      expect(await productionProblem(profile(PROD_ENGINE_SOCKET, dir), { env: {} })).toMatch(
+        /deployment's own isolation Engine/,
+      );
+      expect(
+        await productionProblem(profile("/run/harness/engine.sock", dir), {
+          env: { CAPYBARA_EXTENSION_ENGINE_SOCKET: "/run/harness/engine.sock" },
+        }),
+      ).toMatch(/deployment's own isolation Engine/);
+      // The same directory by another path is still prod's.
+      await mkdir(join(dir, "state"));
+      expect(
+        await productionProblem(profile("/run/harness/engine.sock", join(dir, "state")), {
+          env: {},
+          prodEnv: { CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: join(dir, ".", "state") },
+        }),
+      ).toMatch(/guard state directory: use a new one/);
+      // Past those checks it asks the Engine, which is not there.
+      expect(
+        await productionProblem(profile(join(dir, "none.sock"), join(dir, "state")), { env: {} }),
+      ).toMatch(/did not list its containers/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("needs a dedicated test dockerd and no shared test service on a reference host", async () => {
+    expect(
+      await referenceHostProblem({ CAPYBARA_TEST_DATABASE_URL: "postgres://x", DOCKER_HOST: "" }),
+    ).toMatch(/unset CAPYBARA_TEST_DATABASE_URL/);
+    expect(await referenceHostProblem({})).toMatch(/set DOCKER_HOST/);
+    expect(await referenceHostProblem({ DOCKER_HOST: "tcp://10.0.0.1:2375" })).toMatch(
+      /set DOCKER_HOST/,
+    );
+    expect(await referenceHostProblem({ DOCKER_HOST: "unix:///var/run/docker.sock" })).toMatch(
+      /dedicated dockerd of their own/,
+    );
+    expect(await referenceHostProblem({ DOCKER_HOST: `unix://${PROD_ENGINE_SOCKET}` })).toMatch(
+      /dedicated dockerd/,
+    );
+    expect(
+      await referenceHostProblem(
+        { DOCKER_HOST: "unix:///run/harness/engine.sock" },
+        "/run/harness/engine.sock",
+      ),
+    ).toMatch(/dedicated dockerd/);
+    expect(
+      await referenceHostProblem({ DOCKER_HOST: "unix:///run/capybara-load-docker/docker.sock" }),
+    ).toBeUndefined();
+  });
+});
+
+describe("cold p99 sample floor (2.7a review L3)", () => {
+  const cold = {
+    id: "cold-p99",
+    label: "cold",
+    target: "<= 1",
+    value: 10,
+    unit: "ms",
+    status: "PASS",
+  } as const;
+
+  it("judges a cold p99 with too few samples as no data, a miss", () => {
+    expect(judgeColdSamples([cold], 40, 100)).toEqual([
+      { ...cold, value: null, status: "MISS", note: "no data: 40 cold samples, fewer than 100" },
+    ]);
+    expect(judgeColdSamples([cold], 100, 100)).toEqual([cold]);
+    const skipped = { ...cold, status: "SKIPPED" as const, value: null };
+    expect(judgeColdSamples([skipped], 0, 100)).toEqual([skipped]);
+  });
 });
 
 describe("capacity orchestration", () => {
@@ -256,6 +358,30 @@ describe("capacity orchestration", () => {
       expect(mix?.steps.map((step) => step.members)).toEqual([100, 200, 400]);
       expect(mix?.steps.at(-1)?.misses).toEqual(["warm-p95 (burst)"]);
       expect(mix?.sustainable?.members).toBe(200);
+      expect(mix?.sustainable?.lowerBound).toBe(false);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("labels a sustainable load at the step cap a lower bound", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
+    try {
+      const report = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        ramp: { startMembers: 100, growth: 2, maxSteps: 2, bisect: false },
+        skipFairness: true,
+        runner: fakeRunner(10_000, []),
+      });
+      expect(report.mixes[0]?.stop).toBe("max-steps");
+      expect(report.mixes[0]?.sustainable).toMatchObject({ members: 200, lowerBound: true });
+      // No samples were written: the measured rating has no data.
+      expect(report.mixes[0]?.sustainable?.measuredRating).toBeNull();
+      const markdown = await readFile(join(outDir, "capacity-report.md"), "utf8");
+      expect(markdown).toContain("| reference | ≥ 200 |");
+      expect(markdown).toContain("Sustainable load: ≥ 200 members (lower bound");
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

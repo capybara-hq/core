@@ -5,18 +5,19 @@ import { startFakeModelServer } from "../fake-model-server.js";
 import type { UpstreamObservations } from "./process-protocol.js";
 
 /**
- * The URL of a server listening on every address, on `host` (loopback when undefined): the fakes
- * serve both arms from one process, the control arm on loopback and the isolated arm on `host`.
+ * A fake's URL on `host` (loopback when undefined). Without isolation the fakes listen on
+ * loopback; with it they listen only on `host`, the isolation Engine's bridge gateway, and both
+ * arms use that address (a private host interface, never every interface).
  */
 const onHost = (url: string, host: string | undefined) =>
   url.replace("//0.0.0.0:", `//${host ?? "127.0.0.1"}:`);
 
 /**
- * `host`: a host address the isolated arm reaches; the fakes then listen on every address and
- * report their URLs on loopback and on `host`. Without it they listen on loopback only.
+ * `host`: a host address the isolated arm reaches; the fakes then listen on it only and report
+ * their URLs on it. Without it they listen on loopback only.
  */
 export async function startUpstreams(diagnostics = false, host?: string) {
-  const listen = host === undefined ? {} : { host: "0.0.0.0" };
+  const listen = host === undefined ? {} : { host };
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
     for (const close of stops.reverse()) await close().catch(() => {});
@@ -66,7 +67,7 @@ export async function startUpstreams(diagnostics = false, host?: string) {
 }
 
 export async function startMcpUpstream(diagnostics = false, host?: string) {
-  const listen = host === undefined ? {} : { host: "0.0.0.0" };
+  const listen = host === undefined ? {} : { host };
   let observations: UpstreamObservations = { visits: [], dropped: 0 };
   const mcp = await startFakeMcpServer({
     ...listen,

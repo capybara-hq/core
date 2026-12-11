@@ -1,9 +1,11 @@
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { CapacityConfig } from "@capybara-hq/kernel";
 import { runCapacity } from "./capacity.js";
 import { renderCapacityMarkdown } from "./capacity-report.js";
+import { parseEnvFile } from "./environment.js";
 import { isMix, MIX_NAMES, type Mix } from "./load-model.js";
 import { parseDuration } from "./profile.js";
 import { profileNamed } from "./profiles/index.js";
@@ -28,6 +30,11 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
                       GC, timer gaps, scheduler samples) into <out>/stall
   --capacity <json>   extensionHost.capacity of the isolated arm, e.g. '{"preset":"large"}' or
                       '{"callsPerLane":16,"servingLanes":8}' (default: none, the standard preset)
+  --reference-host    a run on a deployment host (e.g. prod): test containers only on the dedicated
+                      dockerd named by DOCKER_HOST, no CAPYBARA_TEST_*_URL, an empty dedicated
+                      isolation Engine and state directory; anything else refuses to start
+  --prod-env <file>   the deployment's env file (KEY=VALUE): its CAPYBARA_EXTENSION_ENGINE_SOCKET and
+                      _STATE_DIRECTORY are refused as the harness's own
 
 Ramp profiles (capacity):
   --mixes <list>      comma-separated mixes to run (reference, model-heavy, channel-heavy,
@@ -66,6 +73,8 @@ interface CliOptions {
   stall?: boolean;
   capacity?: CapacityConfig;
   ramp?: RampCliOptions;
+  referenceHost?: boolean;
+  prodEnvFile?: string;
 }
 
 /** Parses the arguments; throws on a usage error, returns undefined for --help. */
@@ -95,6 +104,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       fairness: { type: "string" },
       "postgres-host": { type: "string" },
       "redis-host": { type: "string" },
+      "reference-host": { type: "boolean", default: false },
+      "prod-env": { type: "string" },
       help: { type: "boolean", default: false },
     },
   });
@@ -182,6 +193,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(coldBursts !== undefined && { coldBursts }),
     ...(seed !== undefined && { seed }),
     ...(capacity !== undefined && { capacity }),
+    ...(values["reference-host"] && { referenceHost: true }),
+    ...(values["prod-env"] !== undefined && { prodEnvFile: values["prod-env"] }),
   };
 }
 
@@ -198,8 +211,17 @@ export async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return 0;
   }
-  const { profile, out, ramp, ...run } = cli;
+  const { profile, out, ramp, prodEnvFile, ...run } = cli;
   const outDir = resolve(out ?? join(tmpdir(), `isolation-load-${profile.name}-${Date.now()}`));
+  let prodEnv: Record<string, string> | undefined;
+  if (prodEnvFile !== undefined) {
+    try {
+      prodEnv = parseEnvFile(await readFile(prodEnvFile, "utf8"));
+    } catch (error) {
+      console.error(`--prod-env: cannot read ${prodEnvFile}: ${String(error)}`);
+      return 2;
+    }
+  }
   if (ramp) {
     if (run.controlOnly) {
       console.error("A ramp judges added overhead on every step: it needs both arms");
@@ -213,6 +235,8 @@ export async function main(argv: string[]): Promise<number> {
         ...(run.warmupMs !== undefined && { warmupMs: run.warmupMs }),
         ...(run.seed !== undefined && { seed: run.seed }),
         ...(run.capacity !== undefined && { capacity: run.capacity }),
+        ...(run.referenceHost && { referenceHost: true }),
+        ...(prodEnv && { prodEnv }),
         log: (line) => console.error(`[isolation-load] ${line}`),
       });
       console.log(renderCapacityMarkdown(report));
@@ -231,6 +255,7 @@ export async function main(argv: string[]): Promise<number> {
       profile,
       outDir,
       ...run,
+      ...(prodEnv && { prodEnv }),
       log: (line) => console.error(`[isolation-load] ${line}`),
     });
     console.log(renderMarkdown(report));

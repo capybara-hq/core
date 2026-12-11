@@ -1002,6 +1002,8 @@ describe.skipIf(isolationSkip !== null)(
         },
         warmupMs: 1_500,
         fairnessMs: 6_000,
+        // A 3 s burst holds few cold samples: the smoke checks the plumbing, not the p99.
+        minColdSamples: 1,
         // The injected miss at step 2: the ramp stops there and step 1 is the sustainable load.
         adjustStep: (verdict) =>
           verdict.members === 400 ? { ...verdict, pass: false, misses: ["injected"] } : verdict,

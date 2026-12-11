@@ -36,7 +36,7 @@ function renderMix(lines: string[], mix: MixResult): void {
   }
   lines.push(
     "",
-    `### Sustainable load: ${s.members} members`,
+    `### Sustainable load: ${s.lowerBound ? `≥ ${s.members} members (lower bound: the ramp reached its step cap without a miss)` : `${s.members} members`}`,
     "",
     "| Quantity | Steady | Burst |",
     "| --- | ---: | ---: |",
@@ -45,7 +45,8 @@ function renderMix(lines: string[], mix: MixResult): void {
     `| Connector invocations/s (measured) | ${fixed(s.invocationsPerSecond.steady)} | ${fixed(s.invocationsPerSecond.burst)} |`,
     `| Broker callbacks/s | ${fixed(s.callbacksPerSecond.steady)} | ${fixed(s.callbacksPerSecond.burst)} |`,
     "",
-    `- Members under §1: ${s.rating.steady} by the 2% steady load, ${s.rating.burst} by the 3% burst; rating **${s.rating.rating}**.`,
+    `- Members under §1, from the offered runs: ${s.rating.steady} by the 2% steady load, ${s.rating.burst} by the 3% burst; rating **${s.rating.rating}**.`,
+    `- From the measured concurrent runs (streams in flight ÷ streams per run): ${s.measuredRating ? `${s.measuredRating.steady} steady, ${s.measuredRating.burst} burst; rating **${s.measuredRating.rating}**${s.measuredRating.rating < s.rating.rating * 0.9 ? " (below the offered rating: the offered load was not sustained)" : ""}` : "n/a"}.`,
     `- Lanes: peak ${fixed(s.lanes.peak, 0)}, mean ${fixed(s.lanes.mean)}.`,
     `- Memory: ${fixed(s.memory.perLaneMiB, 0)} MiB per lane (planned 120–300 MiB in §4: ${s.memory.withinPlan === null ? "n/a" : s.memory.withinPlan ? "within 20%" : "**outside 20%: update §4**"}), ${fixed(s.memory.nodeMiB, 0)} MiB for the node (kernel RSS peak plus sandboxes).`,
     `- Kernel CPU: ${fixed(s.kernelCpuCores, 2)} cores. PostgreSQL backends peak: ${s.postgresBackendsPeak}.`,
@@ -98,7 +99,7 @@ export function renderCapacityMarkdown(report: CapacityReport): string {
     "| --- | ---: | ---: | ---: |",
     ...report.mixes.map(
       (mix) =>
-        `| ${mix.mix} | ${mix.sustainable?.members ?? "none"} | ${mix.sustainable?.rating.rating ?? "n/a"} | ${minutes(mix.durationMs)} |`,
+        `| ${mix.mix} | ${mix.sustainable ? `${mix.sustainable.lowerBound ? "≥ " : ""}${mix.sustainable.members}` : "none"} | ${mix.sustainable?.rating.rating ?? "n/a"} (measured ${mix.sustainable?.measuredRating?.rating ?? "n/a"}) | ${minutes(mix.durationMs)} |`,
     ),
   );
   for (const mix of report.mixes) renderMix(lines, mix);
