@@ -5,8 +5,8 @@
  * inside them.
  */
 
-import { realpathSync } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
   DEVICE_DEFAULT_STATE_PATH,
   DEVICE_DENIED_SECRET_PATHS,
@@ -105,7 +105,91 @@ export const MACHINE_PROTECTED_HOME_PATHS: readonly string[] = Object.freeze([
   "~/.inputrc",
   "~/.pythonrc",
   "~/.ipython/profile_default/startup",
+  "~/.config/starship.toml",
 ]);
+
+/** The global git configuration files whose includes are protected ({@link gitIncludeTargets}). */
+const GIT_GLOBAL_CONFIGS = ["~/.gitconfig", "~/.config/git/config"];
+
+/** The most bytes read of one git configuration file, and the most files followed. */
+const GIT_CONFIG_MAX_BYTES = 1024 * 1024;
+const GIT_CONFIG_MAX_FILES = 32;
+
+/** The first `max` bytes of a regular file, opened without following a final link; else null. */
+function readSmallFile(path: string, max: number): string | null {
+  let fd: number;
+  try {
+    fd = openSync(resolveMachinePath(path), constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    const buf = Buffer.alloc(max);
+    const n = readSync(fd, buf, 0, max, 0);
+    return buf.subarray(0, n).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A git configuration value: quotes removed, escapes resolved, a trailing comment dropped. */
+function gitConfigValue(raw: string): string {
+  let out = "";
+  let quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i] as string;
+    if (c === "\\" && i + 1 < raw.length) {
+      const n = raw[++i] as string;
+      out += n === "n" ? "\n" : n === "t" ? "\t" : n;
+    } else if (c === '"') quoted = !quoted;
+    else if (!quoted && (c === "#" || c === ";")) break;
+    else out += c;
+  }
+  return out.trim();
+}
+
+/**
+ * The files the owner's global git configuration includes (`include.path`, `includeIf.<cond>.path`),
+ * followed through their own includes: `~/` expands to `home`, a relative path is relative to the
+ * including file's directory. Git reads them like `~/.gitconfig`, so a sandboxed command that
+ * wrote one could set `core.fsmonitor` or `core.hooksPath` for the owner's later git runs. Read
+ * when the rules are built (each operation); unreadable files are skipped.
+ */
+export function gitIncludeTargets(home: string): string[] {
+  const out: string[] = [];
+  const queue = GIT_GLOBAL_CONFIGS.map((e) => underHome(home, e));
+  const seen = new Set<string>();
+  while (queue.length > 0 && seen.size < GIT_CONFIG_MAX_FILES) {
+    const file = queue.shift() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readSmallFile(file, GIT_CONFIG_MAX_BYTES);
+    if (text === null) continue;
+    let section = "";
+    for (const line of text.split(/\r?\n/)) {
+      const header = /^\s*\[\s*([A-Za-z0-9.-]+)(\s+"[^"]*")?\s*\]\s*(.*)$/.exec(line);
+      let rest = line;
+      if (header) {
+        section = (header[1] as string).toLowerCase();
+        rest = header[3] as string;
+      }
+      if (section !== "include" && section !== "includeif") continue;
+      const kv = /^\s*path\s*=\s*(.*)$/i.exec(rest);
+      if (!kv) continue;
+      const value = gitConfigValue(kv[1] as string);
+      if (value === "") continue;
+      const target = value.startsWith("~/")
+        ? join(home, value.slice(2))
+        : isAbsolute(value)
+          ? normalize(value)
+          : resolve(dirname(file), value);
+      out.push(target);
+      queue.push(target);
+    }
+  }
+  return unique(out);
+}
 
 const unique = (paths: string[]) => [...new Set(paths)];
 
@@ -132,6 +216,13 @@ export function fixedRules(input: FixedRulesInput): FixedRules {
       withTarget(join(home, ...names)),
     ),
     ...MACHINE_PROTECTED_HOME_PATHS.flatMap((e) => withTarget(underHome(home, e))),
+    ...gitIncludeTargets(home).flatMap((t) => {
+      try {
+        return withTarget(t);
+      } catch {
+        return [t];
+      }
+    }),
     ...SANDBOX_SYSTEM_WRITE_DENIES,
     ...denyRead,
   ]);

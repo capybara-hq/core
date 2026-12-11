@@ -185,8 +185,8 @@ export interface SeatbeltWriteRule {
   action: "allow" | "deny";
   operations: ("file-write*" | "file-write-create" | "file-write-unlink")[];
   regex: string;
-  /** Only directory vnodes (the patched runtime's `directoryOnly`). */
-  directoryOnly?: true;
+  /** Only vnodes of this type (the patched runtime's `vnodeType`). */
+  vnodeType?: "DIRECTORY" | "SYMLINK";
 }
 
 /** Every write operation by name: Seatbelt lets a specific allow win over a later wildcard deny. */
@@ -198,38 +198,68 @@ const ALL_WRITES: SeatbeltWriteRule["operations"] = [
 
 const regexEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** `name` in any case, as a regex (letters only; `name` holds no regex syntax but `/`). */
+const ci = (name: string) =>
+  name.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+
 /** `.git` in any case, as a regex. */
-const DOT_GIT = "\\.[gG][iI][tT]";
+const DOT_GIT = `\\.${ci("git")}`;
 
 /**
  * Seatbelt write rules (macOS) for the repository attacks the deny globs cannot express, in this
- * order (later rules decide):
+ * order (later rules decide). Seatbelt checks a rename only at the moved node's own two paths, so
+ * each place git trusts is guarded at its own node.
  *
  * 1. The `.git` node itself, anywhere, in any case: never created, written, removed or renamed (to
  *    or from). No `gitdir:` file is planted or rewritten, no repository's `.git` is moved away to
- *    plant a hook and moved back, no prepared directory is moved in under the name. Writes beneath
- *    an existing `.git` stay as the globs allow (commit, checkout); `git init`, `git clone`,
- *    `git worktree add` and a submodule's checkout are refused with it.
- * 2. A file named `HEAD` (any case), anywhere: with `objects/` and `refs/` it would make a
+ *    plant a hook and moved back, no prepared directory is moved in under the name. A directory
+ *    named `<x>.git` (a bare repository) is never created, removed or renamed either. Writes
+ *    beneath an existing `.git` stay as the globs allow (commit, checkout); `git init`, `git
+ *    clone`, `git worktree add` and a submodule's first checkout are refused with it.
+ * 2. In a bare repository `<x>.git` (and `.git`): its `config`, `hooks` (with what lies beneath)
+ *    and `info/attributes` are never created, written, removed or renamed.
+ * 3. A file named `HEAD` (any case), anywhere: with `objects/` and `refs/` it would make a
  *    bare-repository lookalike whose configuration git honours. Then, inside each of `writable`
  *    only, git's own `HEAD` files are allowed again: `.git/HEAD`, `logs/HEAD`,
  *    `refs/remotes/<remote>/HEAD`, its `logs/` twin and `sequencer/head`, in `.git` and in the
- *    gitdirs under `.git/modules` and `.git/worktrees`.
- * 3. Moving or removing a directory that holds one of those `HEAD` files (`logs`, `refs`,
+ *    gitdirs under `.git/modules` and `.git/worktrees`. (Moving `.git/HEAD` away stays possible:
+ *    git replaces it by renaming `HEAD.lock` over it, which Seatbelt checks as an unlink of
+ *    `HEAD`; without it the repository is only unusable, nothing runs.)
+ * 4. Moving or removing a directory that holds one of those `HEAD` files (`logs`, `refs`,
  *    `refs/remotes/<remote>`, `sequencer`, the gitdirs under `modules` and `worktrees`, and what
  *    leads to them): moved out of `.git`, it would be a lookalike whose `config` is no longer
  *    protected. Git cannot remove `.git/sequencer` after a cherry-pick range; the worker removes it
  *    when empty once the command ended ({@link emptyGitSequencers}).
+ * 5. Nothing new under `.git/modules` or `.git/worktrees` becomes a gitdir: no directory is created
+ *    or moved in there (a prepared gitdir whose `config` git would run on the next `git submodule
+ *    update`), except git's own below an existing gitdir (`objects`, `refs`, `logs`, `rebase-*`,
+ *    `sequencer`, `lfs`, `rr-cache`, with what lies beneath them); no symbolic link is created
+ *    anywhere in a `.git`. No `info` directory of a gitdir is created, removed or moved (it holds
+ *    `info/attributes`).
  */
 export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] {
   const head =
     "(HEAD|logs/HEAD|refs/remotes/[^/]+/HEAD|logs/refs/remotes/[^/]+/HEAD|sequencer/head)";
   const gitdirs = `${DOT_GIT}(/(modules|worktrees)/.+)?`;
+  const nested = `${DOT_GIT}/(modules|worktrees)`;
   const carriers =
     "(logs|logs/refs|logs/refs/remotes|logs/refs/remotes/[^/]+|refs|refs/remotes|refs/remotes/[^/]+|sequencer|modules|modules/.+|worktrees|worktrees/.+)";
+  const internals = "(objects|refs|logs|rebase-merge|rebase-apply|sequencer|lfs|rr-cache)";
+  const bareTrusted = `(${ci("config")}|${ci("hooks")}(/.*)?|${ci("info")}/${ci("attributes")})`;
   return [
     { action: "deny", operations: ALL_WRITES, regex: `^(/.*)?/${DOT_GIT}$` },
-    { action: "deny", operations: ALL_WRITES, regex: "^(/.*)?/[hH][eE][aA][dD]$" },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/[^/]*${DOT_GIT}$`,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/[^/]*${DOT_GIT}/${bareTrusted}$`,
+    },
+    { action: "deny", operations: ALL_WRITES, regex: `^(/.*)?/${ci("head")}$` },
     ...writable.map(
       (root): SeatbeltWriteRule => ({
         action: "allow",
@@ -241,7 +271,31 @@ export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] 
       action: "deny",
       operations: ["file-write-unlink"],
       regex: `^(/.*)?/${DOT_GIT}/${carriers}$`,
-      directoryOnly: true,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/${nested}/.+$`,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "allow",
+      operations: ["file-write*", "file-write-create"],
+      regex: `^(/.*)?/${nested}/.+/${internals}(/.*)?$`,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/[^/]*${gitdirs}/${ci("info")}$`,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/${DOT_GIT}/.+$`,
+      vnodeType: "SYMLINK",
     },
   ];
 }

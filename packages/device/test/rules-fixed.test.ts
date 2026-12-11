@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOperationRules } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { fixedRules, MACHINE_PROTECTED_HOME_PATHS } from "../src/rules/fixed.js";
+import { fixedRules, gitIncludeTargets, MACHINE_PROTECTED_HOME_PATHS } from "../src/rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../src/rules/write-roots.js";
 
 const home = "/Users/someone";
@@ -72,6 +72,42 @@ describe("fixed machine rules", () => {
       otherConnectionDirs: [],
     });
     expect(g.protectedWrite).toContain(join(scratch, "dotfiles/nvim"));
+  });
+
+  it("protects the files the owner's global git configuration includes, followed through", () => {
+    scratch = realpathSync(mkdtempSync(join(tmpdir(), "cap-fixed-gitinc-")));
+    const h = join(scratch, "home");
+    mkdirSync(join(h, ".config/git"), { recursive: true });
+    mkdirSync(join(h, "dots"));
+    writeFileSync(
+      join(h, ".gitconfig"),
+      [
+        "[user]",
+        "\tname = o",
+        "[include]",
+        "\tpath = ~/dots/a.inc ; a comment",
+        '[includeIf "gitdir:~/work/"]',
+        '\tPath = "rel/b.inc"',
+        "[core]",
+        "\tpath = /not/an/include",
+      ].join("\n"),
+    );
+    writeFileSync(join(h, "dots/a.inc"), "[include] path = ../dots/c.inc\n");
+    writeFileSync(join(h, ".config/git/config"), "[include]\n\tpath = /abs/d.inc\n");
+    const targets = gitIncludeTargets(h);
+    expect(targets.sort()).toEqual(
+      [join(h, "dots/a.inc"), join(h, "rel/b.inc"), join(h, "dots/c.inc"), "/abs/d.inc"].sort(),
+    );
+    const f = fixedRules({
+      home: h,
+      stateDir: join(h, "capybara-device"),
+      connectionDir: join(h, "capybara-device/connections/a"),
+      otherConnectionDirs: [],
+    });
+    for (const t of targets) expect(f.protectedWrite).toContain(t);
+    expect(f.protectedWrite).toContain(join(h, ".config/starship.toml"));
+    // no configuration at all: nothing to add
+    expect(gitIncludeTargets(join(scratch, "nobody"))).toEqual([]);
   });
 
   it("other connections' directories are denied", () => {

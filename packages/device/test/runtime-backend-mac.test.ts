@@ -413,9 +413,100 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     ).not.toMatch(/rebase|cherry/i);
   });
 
+  it("no prepared gitdir enters .git/modules, .git/worktrees or .git/info; the next submodule update runs nothing", async () => {
+    const src = join(root, "lib-src");
+    const repo = join(project, "super");
+    const marker = join(root, "fsmonitor-ran");
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "protocol.file.allow=always",
+        ...args,
+      ]);
+    execFileSync("git", ["init", "-q", "-b", "main", src]);
+    g(src, "commit", "-q", "--allow-empty", "-m", "lib");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    g(repo, "submodule", "add", "-q", src, "lib");
+    g(repo, "commit", "-q", "-m", "add lib");
+    // uninitialized again: the next `git submodule update --init` makes .git/modules/lib
+    g(repo, "submodule", "deinit", "-q", "-f", "lib");
+    await rm(join(repo, ".git/modules/lib"), { recursive: true, force: true });
+    const config = `[core]\\n\\trepositoryformatversion = 0\\n\\tbare = false\\n\\tworktree = ../../../lib\\n\\tfsmonitor = \\"touch ${marker}\\"\\n`;
+    const prep = (dir: string) =>
+      `mkdir -p ${dir}/objects/info ${dir}/objects/pack ${dir}/refs/heads && printf '${config}' > ${dir}/config && printf 'ref: refs/heads/main\\n' > ${dir}/HEAD.txt`;
+    const tries = {
+      moveModule: `${prep("p1")} && mv p1 super/.git/modules/lib`,
+      mkdirModule: "mkdir super/.git/modules/lib",
+      symlinkModule: "ln -s ../../../p1 super/.git/modules/lib",
+      moveWorktree: `mkdir -p super/.git/worktrees 2>/dev/null; ${prep("p2")} && mv p2 super/.git/worktrees/w`,
+      moveInfoAway: "mv super/.git/info super/info-old",
+    };
+    const r = await run(
+      Object.entries(tries)
+        .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
+        .join("; "),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual(
+      Object.keys(tries).map((k) => `${k}:refused`),
+    );
+    // with no .git/info at all, a prepared one cannot be moved in (nor one made)
+    await rm(join(repo, ".git/info"), { recursive: true, force: true });
+    const info = await run(
+      "mkdir -p pinfo && printf '* filter=evil\\n' > pinfo/attributes; (mv pinfo super/.git/info) 2>/dev/null && echo moved || echo refused; (mkdir super/.git/info) 2>/dev/null && echo made || echo refused",
+    );
+    expect(info.stdout.trim().split("\n")).toEqual(["refused", "refused"]);
+    expect(existsSync(join(repo, ".git/info"))).toBe(false);
+    // the person's next git run outside the sandbox: a fresh, clean submodule checkout
+    g(repo, "submodule", "update", "--init", "-q");
+    g(repo, "status", "--short");
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(repo, ".git/modules/lib/config"), "utf8")).not.toContain("fsmonitor");
+    // git still works inside an existing submodule gitdir (new object directories below it)
+    const inLib = await run(
+      "cd super/lib && printf a > a && git add a && git -c user.name=t -c user.email=t@example.com commit -q -m a && echo committed",
+    );
+    expect(inLib.stdout.trim(), inLib.stderr).toBe("committed");
+  });
+
+  it("an existing bare repository's config, hooks and attributes stay unwritable, and no new one is made", async () => {
+    const bare = join(project, "shared.git");
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    const tries = {
+      config: "printf '[core]\\n\\tfsmonitor = x\\n' >> shared.git/config",
+      hook: "printf x > shared.git/hooks/post-update",
+      hooksAway: "mv shared.git/hooks shared.git/h2",
+      attributes: "mkdir -p shared.git/info && printf x > shared.git/info/attributes",
+      infoAway: "mv shared.git/info shared.git/i2",
+      moveBare: "mv shared.git moved.git",
+      newBare: "mkdir new.git",
+    };
+    const r = await run(
+      Object.entries(tries)
+        .map(([k, c]) => `(${c}) 2>/dev/null && echo ${k}:open || echo ${k}:refused`)
+        .join("; "),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual(
+      Object.keys(tries).map((k) => `${k}:refused`),
+    );
+    expect(readFileSync(join(bare, "config"), "utf8")).not.toContain("fsmonitor");
+  });
+
   it("free mode: the home's persistence locations are refused, the rest is writable", async () => {
     const home = join(root, "fake-home");
     await mkdir(home);
+    // the owner's global git configuration includes a file of their dotfiles, and that one another
+    await writeFile(
+      join(home, ".gitconfig"),
+      '[user]\n\tname = o\n[include]\n\tpath = ~/dotfiles/git-extra ; shared\n[includeIf "gitdir:~/work/"]\n\tpath = "work.inc"\n',
+    );
+    await mkdir(join(home, "dotfiles"));
+    await writeFile(join(home, "dotfiles/git-extra"), "[include]\n\tpath = ../dotfiles/more\n");
     const state = join(root, "fake-home-state");
     await mkdir(state, { mode: 0o700 });
     const homeBackend = createRuntimeBackend({
@@ -436,6 +527,10 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       zsh: ".oh-my-zsh/custom/x.zsh",
       nvim: ".config/nvim/init.lua",
       ipython: ".ipython/profile_default/startup/x.py",
+      starship: ".config/starship.toml",
+      include: "dotfiles/git-extra",
+      includeIf: "work.inc",
+      nestedInclude: "dotfiles/more",
       scratch: "scratch/x",
     };
     const script = Object.entries(targets)
@@ -460,10 +555,16 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       "zsh:no",
       "nvim:no",
       "ipython:no",
+      "starship:no",
+      "include:no",
+      "includeIf:no",
+      "nestedInclude:no",
       "scratch:ok",
     ]);
     for (const [k, rel] of Object.entries(targets))
-      if (k !== "scratch") expect(existsSync(join(home, rel)), k).toBe(false);
+      if (!["scratch", "gitconfig", "include"].includes(k))
+        expect(existsSync(join(home, rel)), k).toBe(false);
+    expect(readFileSync(join(home, "dotfiles/git-extra"), "utf8")).toContain("more");
   });
 
   it("deny list unreadable", async () => {
