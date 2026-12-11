@@ -1393,7 +1393,7 @@ export interface DeviceConsentRefusalDetails {
 }
 
 // @public
-export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "declined" | "changed" | "revoked" | "full";
+export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "declined" | "changed" | "revoked" | "full" | "rate_limited";
 
 // @public
 export interface DeviceFence {
@@ -3343,6 +3343,12 @@ export interface LoopbackGrantView {
 }
 
 // @public
+export const MACHINE_CONSENT_EPOCH_RE: RegExp;
+
+// @public
+export const MACHINE_CONSENT_MAX_REVISION: number;
+
+// @public
 export const MACHINE_CONSENT_MAX_SERVICES = 256;
 
 // @public
@@ -3350,6 +3356,7 @@ export const MACHINE_SYSTEM_DIRECTORIES: readonly string[];
 
 // @public
 export interface MachineConsent {
+    epoch: string;
     hostServices: ConsentState;
     outsideSandbox: ConsentState;
     revision: number;

@@ -163,11 +163,16 @@ describe("metadata and private CIDRs", () => {
 
 describe("machine consent", () => {
   const consent = {
+    epoch: "Zm9vYmFy_epoch-1",
     revision: 3,
     outsideSandbox: "off",
     hostServices: "on",
     services: [{ id: "local-agents.codex", digest: `sha256:${"a".repeat(64)}` }],
   };
+
+  it("takes the largest revision the kernel stores", () => {
+    expect(parseMachineConsent({ ...consent, revision: 2 ** 31 - 1 }).revision).toBe(2 ** 31 - 1);
+  });
 
   it("parses a consent into a frozen copy", () => {
     const parsed = parseMachineConsent(consent);
@@ -179,6 +184,13 @@ describe("machine consent", () => {
     for (const [bad, field] of [
       [{ ...consent, revision: -1 }, /revision/],
       [{ ...consent, revision: 1.5 }, /revision/],
+      // the kernel stores the revision as a PostgreSQL integer
+      [{ ...consent, revision: 2 ** 31 }, /revision must be at most 2147483647/],
+      [{ ...consent, epoch: "" }, /epoch/],
+      [{ ...consent, epoch: "a".repeat(65) }, /epoch/],
+      [{ ...consent, epoch: "has space" }, /epoch/],
+      [{ ...consent, epoch: 7 }, /epoch/],
+      [(({ epoch: _, ...rest }) => rest)(consent), /epoch/],
       [{ ...consent, outsideSandbox: true }, /outsideSandbox/],
       [{ ...consent, hostServices: "always" }, /hostServices/],
       [{ ...consent, services: [{ id: "codex", digest: consent.services[0]?.digest }] }, /id/],
