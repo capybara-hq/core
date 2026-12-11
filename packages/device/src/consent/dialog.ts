@@ -186,27 +186,40 @@ export const zenityProgram: DialogProgram = {
   },
 };
 
+/** The menu tags of the kdialog choices (never shown; the labels are). */
+const KDIALOG_NOT_NOW = "not-now";
+const KDIALOG_ALLOW = "allow";
+
 /** Escapes text for Qt rich text: kdialog guesses markup, so the message is always rich text. */
 const qtText = (s: string) =>
   `<qt>${s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")}</qt>`;
 
 /**
- * kdialog's Yes is its default button (Enter), so Yes is Not now and Allow is No: Enter never
- * allows. Cancel (also Escape) is Don't ask again, which only ever narrows.
+ * kdialog offers two choices, Not now (first and the default) and Allow, as a menu. Its yes/no
+ * boxes cannot be made safe: Enter selects Yes and Escape selects No, so Allow on either button
+ * is one keystroke away. In the menu Enter takes the selected Not now and Escape (Cancel) answers
+ * Not now; Don't ask again stays with the CLI (`services revoke --all`) and the other dialogs.
  */
 export const kdialogProgram: DialogProgram = {
   command: "kdialog",
   args: (message, b) => [
     `--title=${DIALOG_TITLE}`,
-    `--yes-label=${b.notNow}`,
-    `--no-label=${b.allow}`,
-    `--cancel-label=${b.never}`,
-    "--yesnocancel",
+    `--default=${b.notNow}`,
+    "--menu",
     qtText(message),
+    KDIALOG_NOT_NOW,
+    b.notNow,
+    KDIALOG_ALLOW,
+    b.allow,
   ],
-  // 0 yes, 1 no, 2 cancel
-  answer: (code) =>
-    code === 0 ? "not-now" : code === 1 ? "allow" : code === 2 ? "never" : "failed",
+  // 0 with the chosen tag on stdout, 1 Cancel or Escape
+  answer: (code, out) => {
+    if (code === 1) return "not-now";
+    if (code !== 0) return "failed";
+    if (out === KDIALOG_ALLOW) return "allow";
+    if (out === KDIALOG_NOT_NOW) return "not-now";
+    return "failed";
+  },
 };
 
 /**

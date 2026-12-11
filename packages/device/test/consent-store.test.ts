@@ -99,11 +99,12 @@ it("revokeService stops holds (the watch fires)", async () => {
   store.set("hostServices", "on");
   store.allowService("ext.agents", D1, "main.js");
   const seen: (MachineConsent | undefined)[] = [];
-  const watch = store.watch((c) => seen.push(c), { pollMs: 3_600_000 });
+  // a change notification or the poll, whichever comes first (FSEvents may miss a change made
+  // right after the watch starts)
+  const watch = store.watch((c) => seen.push(c), { pollMs: 50 });
   try {
     expect(store.revokeService("ext.agents")).toBe(true);
     expect(store.holds("ext.agents", D1, "main.js")).toBe(false);
-    // the change notification alone (the poll never comes in this test)
     await vi.waitFor(() => expect(seen.at(-1)?.services).toEqual([]), { timeout: 5000 });
     expect(seen.at(-1)?.revision).toBe(3);
   } finally {

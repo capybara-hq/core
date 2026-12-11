@@ -32,6 +32,7 @@ import {
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
 } from "@capybara-hq/plugin-sdk";
+import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
 import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
 import {
@@ -678,6 +679,12 @@ export class ServiceSupervisor {
   ): Promise<string> {
     const consent = this.o.hostConsent;
     if (!consent || !this.o.hostLauncher?.()) throw hostUnsupported();
+    // the entry is shown to the owner: host paths keep to a conservative set of characters
+    for (const path of [spec.entry, ...Object.keys(spec.files ?? {})])
+      if (!validHostPath(path))
+        throw new ServiceSpecError(
+          `A host service path may use only letters, digits and . _ - / @ + (at most 200): ${JSON.stringify(path)}`,
+        );
     if (filesDigest !== undefined && !HOST_DIGEST_RE.test(filesDigest))
       throw new ServiceSpecError(
         "A host service's filesDigest must be the SDK digest of its files (sha256:<64 hex>)",
@@ -698,7 +705,11 @@ export class ServiceSupervisor {
       throw new ServiceFilesNeededError(spec.name, "no files and no digest");
     // a start without files needs stored files of that digest: answered before the owner is
     // asked anything, so a made-up digest never reaches a dialog
-    if (spec.files === undefined) await this.checkStoredDigest(spec.name, digest);
+    if (spec.files === undefined) {
+      await this.checkStoredDigest(spec.name, digest);
+      // the approval binds the entry: it must be one of the stored files of that digest
+      await this.checkStoredEntry(spec.name, spec.entry);
+    }
     const dot = spec.name.indexOf(".");
     // the dialog is built only from the request: the plugin, the service and the program it runs
     await consent.admit({
@@ -1471,6 +1482,28 @@ export class ServiceSupervisor {
     if (stored === undefined) throw new ServiceFilesNeededError(name, "no files are stored");
     if (stored !== digest)
       throw new ServiceFilesNeededError(name, "the stored files have another digest");
+  }
+
+  /**
+   * Refuses (`invalid`) unless `entry` is a regular file in the service's code directory, reached
+   * without following a link and without creating anything.
+   */
+  private async checkStoredEntry(name: string, entry: string): Promise<void> {
+    let path = join(serviceCodeRoot(this.o.deviceDir), name);
+    const parts = entry.split("/");
+    for (const [i, part] of parts.entries()) {
+      path = join(path, part);
+      let st: Awaited<ReturnType<typeof lstat>>;
+      try {
+        st = await lstat(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new ServiceSpecError(`The service entry ${entry} is not one of its stored files`);
+      }
+      const last = i === parts.length - 1;
+      if (last ? !st.isFile() : !st.isDirectory() || st.isSymbolicLink())
+        throw new ServiceSpecError(`The service entry ${entry} is not one of its stored files`);
+    }
   }
 
   /** The alias of {@link servicePaths}: a link in this program's own 0700 directory. */
