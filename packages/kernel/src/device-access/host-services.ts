@@ -1,4 +1,6 @@
 import {
+  type ConsentState,
+  DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
   type DeviceConsentRefusalDetails,
   type DeviceConsentRefusalReason,
@@ -20,6 +22,7 @@ import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
+import { liveGrantServesLocked } from "../extensions/revision-grants.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
@@ -79,6 +82,7 @@ const CONSENT_REASONS: ReadonlySet<string> = new Set<DeviceConsentRefusalReason>
   "changed",
   "revoked",
   "full",
+  "rate_limited",
 ]);
 
 /**
@@ -115,15 +119,17 @@ export function hostConsentText(
     case "timeout":
       return `Waiting for the owner to allow ${serviceId} on the computer.`;
     case "not-now":
-      return `The owner of this computer answered Not now to ${serviceId}. Ask them before you try again: the computer asks them again on the next start.`;
+      return `The owner of this computer chose Not now for ${serviceId}. Ask them before you try again.`;
     case "declined":
-      return `This computer is not showing dialogs for ${serviceId} for now, because it was refused or asked too often a moment ago. Try again in a few minutes, or the owner runs capybara-device prompts list on the computer.`;
+      return `The owner of this computer refused ${serviceId} a moment ago. Ask them before you try again.`;
     case "changed":
-      return `The plugin was updated, so ${serviceId} runs other files now; waiting for the owner to allow it again on the computer.`;
+      return `The owner's approval of ${serviceId} on this computer covers other files: the service's files changed, so the owner must allow it again on the computer.`;
     case "revoked":
       return `The owner of this computer withdrew the permission for ${serviceId}. Starting it again asks them on the computer.`;
     case "full":
       return `This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.`;
+    case "rate_limited":
+      return "This computer is not showing dialogs for now. Try again later, or the owner runs capybara-device prompts list on the computer.";
   }
 }
 
@@ -140,6 +146,18 @@ const PERSON_SCOPE_HOLDER = "device-owner";
 /**
  * The budget of a person-scoped ensure or stop (no tool call signal bounds it): a start may wait
  * up to 90 s for its owner's answer in a dialog on the machine, plus the relay's round trip.
+ *
+ * Person handle contract: a person handle is checked once, at entry ({@link resolveAt}). A
+ * person-scoped call then runs on its own `AbortSignal.timeout(PERSON_SCOPE_TIMEOUT_MS)`, and the
+ * placement lock waits on that signal, independent of the page action or query handler's signal:
+ * the handler may return (and its handle be revoked) while the start goes on, and the start still
+ * records its placement and its audit row. A new call through a revoked handle is refused.
+ *
+ * A tool-scoped call runs on the tool call's signal (`ToolSpec.timeoutMs`, `tools.timeoutMs` by
+ * default, 60 s): a tool that starts host services must declare `timeoutMs` of at least 120 s, or
+ * a first start waiting on the owner's dialog is cut. Such a timeout falls inside
+ * `whileDeviceStarting`, so the model gets the pipeline's "still starting" text (retry, and tell
+ * the user when the tool's time limit is too short), never a bare timeout.
  */
 const PERSON_SCOPE_TIMEOUT_MS = 120_000;
 /** What a person-scoped request adds to its own `timeoutMs` (the device's round trip). */
@@ -320,7 +338,7 @@ export class HostServiceAccess {
         if (found.state === "running" && found.filesDigest === digest) {
           // running on these files: its placement is recorded (a start whose row was lost too)
           await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
-          await this.oweIfOff(a, caller.extension, name);
+          await this.oweIfOff(caller, a, name);
           return { ...found, name };
         }
         // intent first: the row exists before the machine is asked to start anything, so a
@@ -329,6 +347,12 @@ export class HostServiceAccess {
         if (!(await this.enabledNow(a.orgId, caller.extension))) {
           if (found.state !== "running") await this.unplace(a, caller.extension, name);
           throw notEnabled(caller.extension);
+        }
+        // the revision's grant still serves the host key, read after the intent: a revocation
+        // committing from here on finds the row and owes its stop; one before is seen here
+        if (!(await this.grantServes(caller, name))) {
+          if (found.state !== "running") await this.unplace(a, caller.extension, name);
+          throw hostKeyRevoked(caller.extension, name);
         }
         let started: DeviceServiceStatus;
         try {
@@ -346,8 +370,8 @@ export class HostServiceAccess {
           if (started.startedAt !== found.startedAt)
             await this.auditStart(caller, a, name, id, digest, started);
         }
-        // switched off while the machine started it: the stop is owed again
-        await this.oweIfOff(a, caller.extension, name);
+        // switched off or revoked while the machine started it: the stop is owed again
+        await this.oweIfOff(caller, a, name);
         return { ...started, name };
       });
     };
@@ -432,10 +456,23 @@ export class HostServiceAccess {
         hostServices: deviceHasOwner(
           d.provider === null ? undefined : this.providers.forDevice(d.provider),
         )
-          ? await this.gate.consent(args.orgId, d.id)
+          ? await this.consentForDisplay(args.orgId, d.id)
           : null,
       })),
     );
+  }
+
+  /**
+   * The machine's reported host services switch for display: null when none is stored, or when
+   * the stored consent cannot be read (an admission refuses then: the gate fails closed).
+   */
+  private async consentForDisplay(orgId: string, deviceId: string): Promise<ConsentState | null> {
+    try {
+      return await this.gate.consent(orgId, deviceId);
+    } catch (err) {
+      this.log.warn("a device's stored consent cannot be read", { orgId, deviceId, err });
+      return null;
+    }
   }
 
   /**
@@ -726,12 +763,35 @@ export class HostServiceAccess {
 
   /**
    * After a start or a found running service: when the extension is off now (switched off while
-   * the machine worked), the placement is marked owed and its delivery owed, so the switch-off's
-   * stop is never lost.
+   * the machine worked) or its revision's grant no longer serves the host key (revoked meanwhile),
+   * the placement is marked owed and its delivery owed, so the stop is never lost.
    */
-  private async oweIfOff(a: Admitted, extension: string, service: string): Promise<void> {
-    if (await this.enabledNow(a.orgId, extension)) return;
-    await this.oweStop(a.orgId, a.deviceId, extension, service);
+  private async oweIfOff(caller: DeviceAccessCaller, a: Admitted, service: string): Promise<void> {
+    if (
+      (await this.enabledNow(a.orgId, caller.extension)) &&
+      (await this.grantServes(caller, service))
+    )
+      return;
+    await this.oweStop(a.orgId, a.deviceId, caller.extension, service);
+  }
+
+  /**
+   * Whether the calling revision's live grant still serves `permissions.deviceaccess.host:<service>`
+   * now, in a short transaction of its own that locks the grant row `FOR SHARE`: a revocation still
+   * open (it holds the row) is waited out and then seen. True for an instance no grant governs.
+   */
+  @Transactional()
+  private async grantServes(caller: DeviceAccessCaller, service: string): Promise<boolean> {
+    const serves = await liveGrantServesLocked(
+      this.db,
+      caller.extension,
+      {
+        ...(caller.sha256 !== undefined && { sha256: caller.sha256 }),
+        ...(caller.revision !== undefined && { revision: caller.revision }),
+      },
+      `${DEVICE_HOST_KEY_PREFIX}${service}`,
+    );
+    return serves !== false;
   }
 
   @Transactional()
@@ -1053,6 +1113,13 @@ class HostConsentNever extends Error {
     super(HOST_CONSENT_NEVER_TEXT);
     this.name = "HostConsentNever";
   }
+}
+
+function hostKeyRevoked(extension: string, service: string): DeviceAccessError {
+  return new DeviceAccessError(
+    "capability_missing",
+    `The platform revoked the host service ${service} for this revision of ${extension}; a super admin can restore it.`,
+  );
 }
 
 function notEnabled(extension: string): DeviceAccessError {

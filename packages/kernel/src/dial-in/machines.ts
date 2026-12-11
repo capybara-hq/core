@@ -231,6 +231,9 @@ export class DialInMachines {
     program: { version: string; os: string; arch: string; bootId?: string },
     consent?: MachineConsent,
   ): Promise<void> {
+    // the consent first: it takes the device's authority lock, which comes before the machine's
+    // row lock (revokeActive and the sign-out take them in that order)
+    if (consent !== undefined) await this.consents.record(machineId, consent);
     const machine = await this.db
       .updateTable("device_machines")
       .set({
@@ -246,7 +249,6 @@ export class DialInMachines {
       .returning(["org_id", "device_id"])
       .executeTakeFirst();
     if (machine === undefined) return;
-    if (consent !== undefined) await this.consents.record(machineId, consent);
     const owed = await this.db
       .selectFrom("device_host_services")
       .select(owedMarkMicros.as("mark"))

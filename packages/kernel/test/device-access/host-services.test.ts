@@ -103,9 +103,10 @@ const HOST_ECHO_TOOL = `plugin__${EXT}__host_echo`;
 /** The id the machine knows the service by, and its consent key (`<extension>.<service>`). */
 const KEY = `${EXT}.echo-host`;
 /** What a start refused by the machine's default answer (Not now) says. */
-const NOT_NOW_TEXT = `The owner of this computer answered Not now to ${KEY}. Ask them before you try again: the computer asks them again on the next start.`;
+const NOT_NOW_TEXT = `The owner of this computer chose Not now for ${KEY}. Ask them before you try again.`;
 /** A consent report of the machine's owner (host services on, the echo service approved). */
 const consentOf = (over: Partial<MachineConsent> = {}): MachineConsent => ({
+  epoch: "epoch-1",
   revision: 1,
   outsideSandbox: "off",
   hostServices: "on",
@@ -897,11 +898,11 @@ describe("host device services", () => {
       [{ reason: "not-now" }, NOT_NOW_TEXT],
       [
         { reason: "declined" },
-        `This computer is not showing dialogs for ${KEY} for now, because it was refused or asked too often a moment ago. Try again in a few minutes, or the owner runs capybara-device prompts list on the computer.`,
+        `The owner of this computer refused ${KEY} a moment ago. Ask them before you try again.`,
       ],
       [
         { reason: "changed" },
-        `The plugin was updated, so ${KEY} runs other files now; waiting for the owner to allow it again on the computer.`,
+        `The owner's approval of ${KEY} on this computer covers other files: the service's files changed, so the owner must allow it again on the computer.`,
       ],
       [
         { reason: "revoked" },
@@ -910,6 +911,10 @@ describe("host device services", () => {
       [
         { reason: "full" },
         "This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.",
+      ],
+      [
+        { reason: "rate_limited" },
+        "This computer is not showing dialogs for now. Try again later, or the owner runs capybara-device prompts list on the computer.",
       ],
       // a headless machine's queued question names its prompt id
       [

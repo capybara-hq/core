@@ -16,6 +16,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -185,14 +186,18 @@ async function placed(opts: { via?: TestKernel; consent?: MachineConsent } = {})
   return { ...device, machine, ensure };
 }
 
-/** A live grant (recorded on A) of a revision of the extension that covers its host service. */
+/**
+ * The installed revision: a live grant (recorded on A) of a revision of the extension that covers
+ * its host service, made the install's approved revision (its package and install record), so the
+ * plugin runs it as far as the kernel knows and a change of its grant owes the stops.
+ */
 async function granted(): Promise<RevisionIdentity> {
   const revision = {
     plugin: EXT,
     version: `9.${Math.floor(Math.random() * 1e6)}.0`,
     sha512: createHash("sha512").update(randomUUID()).digest("hex"),
   };
-  await asPlatform("grant a test revision", () =>
+  const grant = await asPlatform("grant a test revision", () =>
     a.app.get(ExtensionRevisionGrants).record({
       revision,
       purposes: [
@@ -207,6 +212,19 @@ async function granted(): Promise<RevisionIdentity> {
       approvedBy: ownerId,
     }),
   );
+  const sha256 = createHash("sha256").update(revision.sha512).digest("hex");
+  await sql`INSERT INTO capybara.extension_packages
+      (sha256, name, package_name, version, size, section, blob_store, source, source_ref, sha512)
+    VALUES (${sha256}, ${EXT}, ${`@acme/${EXT}`}, ${revision.version}, 1, '{}', 'pg', 'file',
+      'upload', ${revision.sha512})`.execute(raw);
+  await sql`INSERT INTO capybara.extension_installs
+      (name, sha256, version, source, desired_state, approved_version, approved_sha512,
+       approved_generation)
+    VALUES (${EXT}, ${sha256}, ${revision.version}, 'file', 'enabled', ${revision.version},
+      ${revision.sha512}, ${grant.generation})
+    ON CONFLICT (name) DO UPDATE SET sha256 = excluded.sha256, version = excluded.version,
+      approved_version = excluded.approved_version, approved_sha512 = excluded.approved_sha512,
+      approved_generation = excluded.approved_generation`.execute(raw);
   return revision;
 }
 
@@ -299,6 +317,7 @@ describe("host service stops across replicas", () => {
 
   it("a consent report through replica B refuses the next start on replica A and stops the running one", async () => {
     const consent: MachineConsent = {
+      epoch: "epoch-1",
       revision: 1,
       outsideSandbox: "off",
       hostServices: "on",

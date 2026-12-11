@@ -182,24 +182,31 @@ export async function oweHostServicesStopOfExtension(
 
 /**
  * Owes the stop of host services on one device of `orgId`, in the caller's transaction (`db`):
- * those whose service ids (`<extension>.<service>`) are in `serviceIds`, every one when absent (the
- * machine's owner withdrew consent on the machine, `MachineConsents`). One delivery for the device.
+ * every placement when `keepServiceIds` is absent; otherwise every started placement (one with a
+ * digest: an intent row belongs to the start writing it) whose service id (`<extension>.<service>`)
+ * is not in `keepServiceIds` (the machine's owner withdrew consent on the machine,
+ * `MachineConsents`). One delivery for the device.
  */
 export async function oweHostServicesStopOnDevice(
   db: KernelSchemaDb,
   outbox: Pick<OutboxService, "add">,
-  data: { orgId: string; deviceId: string; serviceIds?: readonly string[] },
+  data: { orgId: string; deviceId: string; keepServiceIds?: readonly string[] },
 ): Promise<void> {
-  if (data.serviceIds !== undefined && data.serviceIds.length === 0) return;
-  const ids = data.serviceIds;
+  const keep = data.keepServiceIds;
   const rows = await withOrgScope(data.orgId, () =>
     db
       .updateTable("device_host_services")
       .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
       .where("org_id", "=", data.orgId)
       .where("device_id", "=", data.deviceId)
-      .$if(ids !== undefined, (q) =>
-        q.where(sql<string>`extension || '.' || service`, "in", [...(ids as readonly string[])]),
+      .$if(keep !== undefined, (q) =>
+        q
+          .where("digest", "is not", null)
+          .$if((keep as readonly string[]).length > 0, (k) =>
+            k.where(sql<string>`extension || '.' || service`, "not in", [
+              ...(keep as readonly string[]),
+            ]),
+          ),
       )
       .returning(owedMarkMicros.as("mark"))
       .execute(),

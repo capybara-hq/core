@@ -1393,6 +1393,7 @@ export function createExtensionContext(
           extension: name,
           services: [...(perms.deviceAccess?.services ?? [])],
           sha256: identity.sha256,
+          ...(identity.revision !== undefined && { revision: identity.revision }),
           // a draining instance (its successor is loaded) never rolls a service back to its files
           superseded: () => disposing || lifecycle.signal.aborted,
           // read from the approved manifest: an upgrade adding it waits for approval again
