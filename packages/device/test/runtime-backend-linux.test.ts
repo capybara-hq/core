@@ -53,6 +53,7 @@ import {
   sandboxAvailability,
 } from "../src/exec/sandbox-check.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { osSandboxRequired } from "./helpers/require-os-sandbox.js";
 import {
   createRuntimeBackend,
   type RuntimeBackend,
@@ -71,7 +72,6 @@ import { sealWorkspaceRuntime } from "./runtime-seal.js";
 const linux = process.platform === "linux";
 const availability = linux ? sandboxAvailability() : undefined;
 const missing = availability && !availability.ok ? availability.reason : undefined;
-const required = process.env.CAPYBARA_TEST_REQUIRE_LINUX_SANDBOX === "1";
 if (linux && missing) console.log(`runtime-backend-linux: skipped, ${missing}`);
 const ready = linux && !missing;
 
@@ -217,11 +217,14 @@ const hostGet = (host: string, port: number) =>
     req.on("timeout", () => req.destroy(new Error("timeout")));
   });
 
-describe.runIf(linux && required && missing !== undefined)("Linux sandbox is required", () => {
-  it("has its dependencies", () => {
-    throw new Error(`CAPYBARA_TEST_REQUIRE_LINUX_SANDBOX=1 but ${missing}`);
-  });
-});
+describe.runIf(linux && osSandboxRequired && missing !== undefined)(
+  "Linux sandbox is required",
+  () => {
+    it("has its dependencies", () => {
+      throw new Error(`CAPYBARA_TEST_REQUIRE_OS_SANDBOX=1 but ${missing}`);
+    });
+  },
+);
 
 /**
  * Runs `argv` in the user and network namespaces of `pid` with CAP_NET_ADMIN kept (as the
