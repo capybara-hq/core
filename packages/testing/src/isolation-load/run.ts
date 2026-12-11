@@ -12,6 +12,7 @@ import {
   probeIsolationProfile,
   productionProblem,
   publishedBeyondLoopback,
+  referenceDaemonsProblem,
   referenceHostProblem,
 } from "./environment.js";
 import { describeServices } from "./host.js";
@@ -262,6 +263,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   if (options.referenceHost) {
     const problem = await referenceHostProblem(options.env ?? process.env, isolation?.engineSocket);
     if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
+    const daemons = await referenceDaemonsProblem(
+      options.env ?? process.env,
+      isolation?.engineSocket,
+    );
+    if (daemons) throw new Error(`Refusing to run on a reference host: ${daemons}`);
     // The start-slot helpers fall back to a shared Redis only without this.
     process.env.CAPYBARA_TEST_NO_SHARED = "1";
   }

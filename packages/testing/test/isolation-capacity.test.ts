@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,9 +7,12 @@ import { runCapacity } from "../src/isolation-load/capacity.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
+  containerdNamespaceProblem,
+  nonLoopbackBindings,
   PROD_ENGINE_SOCKET,
   parseEnvFile,
   productionProblem,
+  referenceDaemonsProblem,
   referenceHostProblem,
 } from "../src/isolation-load/environment.js";
 import { referenceClass } from "../src/isolation-load/host.js";
@@ -240,6 +244,77 @@ describe("keeping off a deployment (2.7a review M1, L4)", () => {
     expect(
       await referenceHostProblem({ DOCKER_HOST: "unix:///run/capybara-load-docker/docker.sock" }),
     ).toBeUndefined();
+  });
+});
+
+describe("the daemons of a reference-host run (2.7a review N-M1, L2, L3)", () => {
+  /** A fake dockerd answering /info on a Unix socket. */
+  const fakeDaemon = async (path: string, info: object): Promise<Server> => {
+    const server = createServer((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(info));
+    });
+    await new Promise<void>((done) => server.listen(path, done));
+    return server;
+  };
+  const own = (id: string, namespace: string) => ({
+    ID: id,
+    Containerd: { Namespaces: { Containers: namespace, Plugins: `${namespace}-plugins` } },
+  });
+
+  it("counts every published port off 127.0.0.1 and ::1", () => {
+    expect(nonLoopbackBindings("pg 127.0.0.1:32768->5432/tcp, [::1]:32768->5432/tcp")).toEqual([]);
+    expect(nonLoopbackBindings("pg 5432/tcp")).toEqual([]);
+    expect(
+      nonLoopbackBindings(
+        "pg 0.0.0.0:1->5432/tcp, :::1->5432/tcp, 10.0.0.5:2->6379/tcp, 127.0.0.1:3->80/tcp",
+      ),
+    ).toEqual(["0.0.0.0:1->5432/tcp", ":::1->5432/tcp", "10.0.0.5:2->6379/tcp"]);
+  });
+
+  it("refuses the default containerd namespaces or none reported", () => {
+    expect(containerdNamespaceProblem("d", own("x", "capyload"))).toBeUndefined();
+    expect(containerdNamespaceProblem("d", own("x", "moby"))).toMatch(/default containerd/);
+    expect(
+      containerdNamespaceProblem("d", {
+        Containerd: { Namespaces: { Containers: "capyload", Plugins: "plugins.moby" } },
+      }),
+    ).toMatch(/plugins\.moby/);
+    expect(containerdNamespaceProblem("d", {})).toMatch(/does not report/);
+  });
+
+  it("checks both dockerds and that testcontainers uses the DOCKER_HOST one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "daemons-"));
+    const servers: Server[] = [];
+    try {
+      const test = join(dir, "test.sock");
+      const engine = join(dir, "engine.sock");
+      const moby = join(dir, "moby.sock");
+      servers.push(await fakeDaemon(test, own("TEST", "capyload")));
+      servers.push(await fakeDaemon(engine, own("ENGINE", "capyengine")));
+      servers.push(await fakeDaemon(moby, own("MOBY", "moby")));
+      const env = { DOCKER_HOST: `unix://${test}` };
+      expect(await referenceDaemonsProblem(env, engine, async () => "TEST")).toBeUndefined();
+      expect(await referenceDaemonsProblem(env, engine, async () => "MOBY")).toMatch(
+        /testcontainers uses another dockerd/,
+      );
+      expect(await referenceDaemonsProblem(env, moby, async () => "TEST")).toMatch(
+        /isolation Engine uses the default containerd namespace/,
+      );
+      expect(
+        await referenceDaemonsProblem(
+          { DOCKER_HOST: `unix://${moby}` },
+          engine,
+          async () => "MOBY",
+        ),
+      ).toMatch(/DOCKER_HOST dockerd uses the default containerd namespace/);
+      expect(
+        await referenceDaemonsProblem({ DOCKER_HOST: `unix://${join(dir, "none.sock")}` }),
+      ).toMatch(/unreachable/);
+    } finally {
+      for (const server of servers) server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
