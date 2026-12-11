@@ -1116,11 +1116,17 @@ plans can cite them:
     `NO_PROXY` without private ranges.
   - The phase 1 plan records the result table.
 - **`~/.capybara` is the home of Capybara's official tools (maintainer, 2026-12-11).**
-  capybara-device keeps its state in `~/.capybara/device` (was `~/.config/capybara-device`;
-  `$XDG_CONFIG_HOME` no longer moves it). Free mode writes `~/.capybara/workspace/<deviceId>`, one
-  directory per connection, so that two connections (two orgs) on one machine never share files;
-  the deny list covers every other connection's directory. Background task output stays in the
-  working root's `.capybara/tasks/`.
+  Layout:
+  - `~/.capybara/device` holds capybara-device's state. It was `~/.config/capybara-device`, and
+    `$XDG_CONFIG_HOME` no longer moves it.
+  - `~/.capybara/workspace/<deviceId>` is the device's workspace. Free mode writes exactly this
+    workspace, with no separate free-mode directory.
+  - `~/.capybara/devices/<deviceId>/…` holds the device's internals: skills, tmp, services.
+  - `~/.capybara/devices/.install-cache` holds the service install cache.
+
+  There is one workspace and one internals directory per connection, so two connections (two orgs)
+  on one machine never share files. The deny list covers every other connection's directories.
+  Background task output stays in the working root's `.capybara/tasks/`.
 - **Free mode writes `~/.capybara/workspace/<deviceId>`, not the whole home (maintainer, 2026-12-11).** Review showed the
   home holds an open-ended set of files that run code later (shell, editor, terminal, direnv, tool
   configs), and on Linux a whole-home write root cannot be protected (bubblewrap cannot deny by
