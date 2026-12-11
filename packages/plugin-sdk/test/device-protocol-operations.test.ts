@@ -20,7 +20,13 @@ const scope = {
   tag: "op",
   rules: { writeRoots: ["/work"], privateHosts: [], publicNetwork: "open" },
 };
-const consent = { revision: 0, outsideSandbox: "off", hostServices: "off", services: [] };
+const consent = {
+  epoch: "e1",
+  revision: 0,
+  outsideSandbox: "off",
+  hostServices: "off",
+  services: [],
+};
 /** A request body (the envelope's `req` carries it with its id and deadline). */
 const frame = (op: string, args: unknown) => ({ op, args });
 describe("protocol 7 operations", () => {
