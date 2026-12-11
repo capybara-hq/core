@@ -65,7 +65,7 @@ export default defineExtension(
         { method: "GET", path: "/ui/docx", access: "public" },
         { method: "GET", path: "/ui/panel", access: "public" },
         { method: "GET", path: "/ui/claims", access: "embed" },
-        { method: "GET", path: "/ui/verify", access: "public" },
+        { method: "GET", path: "/ui/verify", access: "public", headers: ["x-token"] },
       ],
       ui: { embeds: ["docx-embed", "panel-embed"] },
     },

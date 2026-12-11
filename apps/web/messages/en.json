@@ -519,6 +519,8 @@
       "single_provider_enabled": "Only one extension may provide this; disable the enabled one first, then enable this one.",
       "single_provider_required": "A plugin this deployment requires provides this; it can't be replaced.",
       "package_invalid": "The extension package is invalid:",
+      "route_unbound": "This extension declares the route but does not serve it. Ask the extension's publisher to update it.",
+      "bad_response": "The extension answered with a response the platform does not pass on. Ask the extension's publisher to fix it.",
       "no_extension": "This plugin has no extension, so there is no extension to install on the deployment. Install it into the platform catalog instead.",
       "package_too_large": "The extension package is over the size limit.",
       "unavailable": "The extension is unavailable right now.",
