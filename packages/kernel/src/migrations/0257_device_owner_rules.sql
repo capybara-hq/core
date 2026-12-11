@@ -22,8 +22,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS device_private_hosts_live_uidx
   ON device_private_hosts (device_id, host)
   WHERE revoked_at IS NULL;
 
--- The org cascade delete looks rows up by org.
+-- The org cascade delete looks rows up by org; device cleanup by org and device.
 CREATE INDEX IF NOT EXISTS device_private_hosts_org_idx ON device_private_hosts (org_id);
+CREATE INDEX IF NOT EXISTS device_private_hosts_device_idx
+  ON device_private_hosts (org_id, device_id);
 
 DROP POLICY IF EXISTS org_scope ON device_private_hosts;
 CREATE POLICY org_scope ON device_private_hosts
@@ -50,7 +52,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS conversation_device_directories_live_uidx
   ON conversation_device_directories (root_conversation_id, device_id, path)
   WHERE revoked_at IS NULL;
 
--- Device cleanup and the org cascade look rows up by device and by org.
+-- The conversation cascade, device cleanup and the org cascade look rows up by root conversation,
+-- device and org.
+CREATE INDEX IF NOT EXISTS conversation_device_directories_root_idx
+  ON conversation_device_directories (root_conversation_id);
 CREATE INDEX IF NOT EXISTS conversation_device_directories_device_idx
   ON conversation_device_directories (device_id);
 CREATE INDEX IF NOT EXISTS conversation_device_directories_org_idx
