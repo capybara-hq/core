@@ -1,3 +1,4 @@
+import { PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
@@ -59,6 +60,9 @@ export class ReplicaIsolationStore {
       http_replica_id: this.httpReplicaId(),
       probed_at: probe?.at ?? null,
       heartbeat_at: sql<Date>`now()` as unknown as Date,
+      // the provider forcing key retirement waits for every live replica's catalog (2.5b)
+      catalog_version: PERMISSION_CATALOG_VERSION,
+      catalog_reported_at: sql<Date>`now()` as unknown as Date,
     };
     await this.kdb.db
       .insertInto("extension_replica_isolation")
@@ -72,6 +76,8 @@ export class ReplicaIsolationStore {
           http_replica_id: values.http_replica_id,
           probed_at: values.probed_at,
           heartbeat_at: values.heartbeat_at,
+          catalog_version: values.catalog_version,
+          catalog_reported_at: values.catalog_reported_at,
         }),
       )
       .execute();

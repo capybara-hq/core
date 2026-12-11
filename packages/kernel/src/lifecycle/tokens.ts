@@ -19,7 +19,11 @@ export interface IsolationTestAdmission {
   browserFullAccess?: true;
   /** `identity-source@1` runs isolated before the catalog marks it isolatable (2.5a). */
   identitySourceFixture?: true;
-  /** `push-provider@1` runs isolated before the catalog marks it isolatable (2.5b). */
+  /**
+   * `push-provider@1` ran isolated before the catalog marked it isolatable. Since catalog 10
+   * (2.5b) it changes nothing; it stays accepted until the plugins repository's isolated tests
+   * stop passing it.
+   */
   pushProviderFixture?: true;
 }
 

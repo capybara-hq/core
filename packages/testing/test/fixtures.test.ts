@@ -101,6 +101,10 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "isolation-load-legacy-counter": { provides: ["counter@1"] },
   "isolation-trigger-source": { provides: ["trigger-source@1"] },
   "isolation-push": { provides: ["push-provider@1"] },
+  "isolation-context": { provides: ["context@1"] },
+  "isolation-directory": { provides: ["directory@1"] },
+  "isolation-web-search": { provides: ["web-search@1"] },
+  "isolation-file-preview": { provides: ["file-preview@1"] },
 };
 
 let out: string;

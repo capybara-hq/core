@@ -11,7 +11,7 @@ import { z } from "zod";
 
 /**
  * Fixture of `@capybara-hq/testing/isolation`: the smallest brokered push provider
- * (`push-provider@1`, admitted isolated with the harness's `pushProviderFixture`). One reviewed
+ * (`push-provider@1`, an isolatable point since catalog 10). One reviewed
  * endpoint, `deliver`: `POST https://push.isolation.test/send/<device token>` (port 443) with the
  * bearer credential from the secret deployment field `credential`; a test maps that origin to its
  * HTTPS fake's random port with the net seam. For a message whose title or body contains

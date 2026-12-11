@@ -36,7 +36,11 @@ import { fileURLToPath } from "node:url";
  * | `isolation-load-counter` / `isolation-load-legacy-counter` | `counter@1` reporting with org-configurable observations, and a counter with only a custom method to verify trusted placement |
  * | `isolation-load-model` / `isolation-load-channel` / `isolation-load-connector` | the isolation-load harness's workloads (`src/isolation-load`), each one tool whose I/O has the shape of a model provider (`stream`: paced server-sent deltas from `startFakeModelServer`), a channel (`relay`: a card and its updates on `startFakeChannelServer`) or a connector (`lookup`: `ctx.kv`, a counter table through `ctx.db` and one `tools/call` to `startFakeMcpServer`), all through `ctx.net`; each returns its wall-clock timings as JSON text |
  * | `isolation-trigger-source` | a small isolatable extension (`trigger-source@1` declaring `ping.sent`, every account visible) whose `org.page` view `notify` has a UI action posting an inbox item `ping` to the clicker (title `payload.title`, default `Ping`; one per `payload.nonce`); no tools, tables or hooks; for `@capybara-hq/testing/isolation` |
- * | `isolation-push` | a brokered `push-provider@1` (admitted isolated with `pushProviderFixture`): one reviewed bearer endpoint `deliver` (`https://push.isolation.test/send/<token>`); for a message whose title or body contains `undeclared` the template names the undeclared origin `https://undeclared.isolation.test`, which the broker refuses, credential from the secret deployment field `credential`, `apps` default `["com.example.app"]`; 200 is delivered, else transient |
+ * | `isolation-context` | a `context@1` provider (isolatable since catalog 10) whose text is `context for <agentName> in <runId> from process <pid>`; no permissions; for `@capybara-hq/testing/isolation` |
+ * | `isolation-directory` | a `directory@1` provider (isolatable since catalog 10): one page, one active member of tenant `points` per org (`member-<orgId>`, display name `Member from process <pid>`); no config or permissions; for `@capybara-hq/testing/isolation` |
+ * | `isolation-web-search` | a `web-search@1` provider (isolatable since catalog 10): for a query, a result on `https://points.example/search?q=<query>` titled `<query> from process <pid>` and one on `https://blocked.example/`; no config or permissions; for `@capybara-hq/testing/isolation` |
+ * | `isolation-file-preview` | a `file-preview@1` provider (isolatable since catalog 10): view previewer `text` for `text/plain` up to 1 KiB, reading the file through its grant and rendering one text block `<file text> from process <pid>`; no config or permissions; for `@capybara-hq/testing/isolation` |
+ * | `isolation-push` | a brokered `push-provider@1` (isolatable since catalog 10): one reviewed bearer endpoint `deliver` (`https://push.isolation.test/send/<token>`); for a message whose title or body contains `undeclared` the template names the undeclared origin `https://undeclared.isolation.test`, which the broker refuses, credential from the secret deployment field `credential`, `apps` default `["com.example.app"]`; 200 is delivered, else transient |
  */
 export const FAKE_EXTENSIONS = [
   "fake-connector",
@@ -70,6 +74,10 @@ export const FAKE_EXTENSIONS = [
   "isolation-load-legacy-counter",
   "isolation-trigger-source",
   "isolation-push",
+  "isolation-context",
+  "isolation-directory",
+  "isolation-web-search",
+  "isolation-file-preview",
 ] as const;
 
 /**

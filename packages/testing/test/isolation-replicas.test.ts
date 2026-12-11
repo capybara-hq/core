@@ -10,7 +10,7 @@ import { startIsolatedDualReplica } from "../src/isolation/index.js";
 // replicas: a plugin that needs full access gets no grant and the kernel refuses it; a plugin the
 // kernel admits but cannot run isolated (the supervisor's probe fails against an Engine that is
 // not there) fails the child's own `expectIsolated`; and the admission seam reaches the children
-// over their start IPC message (with `pushProviderFixture` the push provider is admitted, then
+// over their start IPC message (with `browserFullAccess` a plugin with a client is admitted, then
 // fails only on the probe). Needs Docker for PostgreSQL and Valkey only.
 
 const ENGINE_NOWHERE = "http://127.0.0.1:9";
@@ -37,7 +37,8 @@ beforeAll(async () => {
     isolation: { engineUrl: ENGINE_NOWHERE, image: `sha256:${"0".repeat(64)}`, socketDir: work },
   };
   const postgres = { adminUrl, socket: join(work, ".s.PGSQL.5432") };
-  const push = (await packFixture("fake-push", work)).file;
+  const channel = (await packFixture("fake-im", work)).file;
+  const client = (await packFixture("fake-client", work)).file;
   const trigger = (await packFixture("isolation-trigger-source", work)).file;
   const start = async (extensions: string[], admission?: Record<string, object>) => {
     const harness = await startIsolatedDualReplica({
@@ -51,9 +52,9 @@ beforeAll(async () => {
     await harness.stop();
     return harness;
   };
-  outcomes.fullAccess = await settle(start([push]));
+  outcomes.fullAccess = await settle(start([channel]));
   outcomes.probe = await settle(start([trigger]));
-  outcomes.admitted = await settle(start([push], { "fake-push": { pushProviderFixture: true } }));
+  outcomes.admitted = await settle(start([client], { "fake-client": { browserFullAccess: true } }));
 });
 
 afterAll(async () => {
@@ -67,7 +68,7 @@ const messageOf = (r: PromiseSettledResult<unknown> | undefined) =>
 describe("startIsolatedDualReplica fails closed", () => {
   it("refuses a plugin that needs full access: no grant, and the kernels refuse to start it", () => {
     expect(messageOf(outcomes.fullAccess)).toMatch(
-      /^isolated test kernel refused: fake-push needs full access \(server\), so it was not approved/,
+      /^isolated test kernel refused: fake-im needs full access \(server\), so it was not approved/,
     );
   });
 
@@ -78,11 +79,11 @@ describe("startIsolatedDualReplica fails closed", () => {
   });
 
   it("hands the admission seam to the children over IPC", () => {
-    // without the seam the kernel refuses the push provider; with it, only the probe fails
+    // without the seam the kernel refuses the client's browser realm; with it, only the probe fails
     const message = messageOf(outcomes.admitted);
     expect(message).not.toContain("needs full access");
     expect(message).toMatch(
-      /replica failed to start \(index \d\): expected fake-push to run isolated, but the isolation supervisor fails/,
+      /replica failed to start \(index \d\): expected fake-client to run isolated, but the isolation supervisor fails/,
     );
   });
 });

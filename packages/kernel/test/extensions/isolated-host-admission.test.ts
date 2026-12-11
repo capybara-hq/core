@@ -308,7 +308,7 @@ it("starts the kernel when a declared extension's sandbox fails and retries on r
   }
 });
 
-it("admits a push provider archive to the isolated tier only through the isolation test seam", async () => {
+it("admits a push provider archive to the isolated tier through the catalog (2.5b)", async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-test-seam-"));
   const archive = join(root, "fixture.tgz");
@@ -366,13 +366,8 @@ it("admits a push provider archive to the isolated tier only through the isolati
       );
       return { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
     };
-    const config = await configOf([archive, plainArchive]);
-    const seam = { admission: { [name]: { pushProviderFixture: true as const } } };
-    // the catalog does not mark push-provider@1 isolatable: production config refuses the archive
-    await expect(
-      startKernelApp(config, { env: {} }, { signals: new EventEmitter() }),
-    ).rejects.toThrow(`Configured extension ${name} was refused`);
-    expect(revision).not.toHaveBeenCalled();
+    const config = await configOf([archive, otherArchive, plainArchive]);
+    const seam = { admission: { [name]: { browserFullAccess: true as const } } };
     // fixture trust and the seam cannot be combined
     await expect(
       startKernelApp(
@@ -381,40 +376,22 @@ it("admits a push provider archive to the isolated tier only through the isolati
         { signals: new EventEmitter() },
       ),
     ).rejects.toThrow("cannot be combined");
-    // a push provider the seam does not name keeps today's refusal beside a named one
-    await expect(
-      startKernelApp(
-        await configOf([archive, otherArchive]),
-        { env: {}, [KERNEL_ISOLATION_TEST_SEAMS]: seam },
-        { signals: new EventEmitter() },
-      ),
-    ).rejects.toThrow(`Configured extension ${other} was refused`);
-    expect(
-      revision.mock.calls.filter(([options]) => options?.manifest?.name === other),
-    ).toHaveLength(0);
-    revision.mockClear();
-    // the seam admits the same archive and hands its grant to the isolated revision
-    app = await startKernelApp(
-      config,
-      { env: {}, [KERNEL_ISOLATION_TEST_SEAMS]: seam },
-      { signals: new EventEmitter() },
-    );
+    expect(revision).not.toHaveBeenCalled();
+    // the catalog marks push-provider@1 isolatable (2.5b): production config admits both push
+    // providers isolated, with no seam
+    app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
     const registry = app.get(ExtensionRegistry);
-    expect(registry.current(name)?.manifest).toMatchObject({ name });
-    expect(registry.current(plain)?.manifest).toMatchObject({ name: plain });
-    const grantOf = (plugin: string) =>
-      revision.mock.calls.find(([options]) => options?.manifest?.name === plugin)?.[0]?.grant;
-    expect(revision).toHaveBeenCalledTimes(2);
-    expect(grantOf(name)).toMatchObject({ pushProviderFixture: true });
-    // the seam names one plugin: the other archive gets nothing from it
-    expect(grantOf(plain)).not.toHaveProperty("pushProviderFixture");
+    for (const plugin of [name, other, plain]) {
+      expect(registry.current(plugin)?.manifest).toMatchObject({ name: plugin });
+    }
+    expect(revision).toHaveBeenCalledTimes(3);
     // The execution decision fits it to isolation: no provider forcing key, no full-access realm.
     // The fake engine fails its probe, so a revision placed isolated records "unavailable" here
-    // (fail closed); without the seam's points the record would be server full access forced by
-    // execution.provider.unsupported:push-provider@1, like the bootstrap grant's realms
+    // (fail closed); before the mark the record was server full access forced by
+    // execution.provider.unsupported:push-provider@1
     const placements = app.get(ExtensionHost).replicaPlacements();
     const placementOf = (plugin: string) => placements.find((p) => p.plugin === plugin);
-    for (const plugin of [name, plain]) {
+    for (const plugin of [name, other, plain]) {
       expect(placementOf(plugin)).toMatchObject({
         decision: { server: { mode: "unavailable" }, fullAccess: {} },
         // the admin view reports where the config-declared archive actually runs (#1519)

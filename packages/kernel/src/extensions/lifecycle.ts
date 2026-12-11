@@ -24,7 +24,7 @@ import {
   STALE_RECONCILE_PERIODS,
 } from "./lifecycle-topics.js";
 import { PLUGINS_MIGRATED_TOPIC } from "./migrate-lock.js";
-import { HostReasonRetirement } from "./realm-retirement.js";
+import { ForcingKeyRetirement } from "./realm-retirement.js";
 import { ReplicaStatusStore } from "./sources.js";
 import { UsageSubscribers } from "./usage-subscribers.js";
 
@@ -76,10 +76,17 @@ export class ExtensionLifecycle {
     @Inject(UsageSubscribers)
     private readonly usageSubscribers: Pick<UsageSubscribers, "invalidate">,
     @Inject(KernelEvents) private readonly events: KernelEvents,
-    /** Retires `host.no-isolation` once the supervisor is ready (plan task 1.3b). */
+    /**
+     * Retires `host.no-isolation` once the supervisor is ready (plan task 1.3b), and the forcing
+     * keys of extension points the catalog marks isolatable once every live replica runs that
+     * catalog (2.5b).
+     */
     @Optional()
-    @Inject(HostReasonRetirement)
-    private readonly retirement?: Pick<HostReasonRetirement, "retireAll">,
+    @Inject(ForcingKeyRetirement)
+    private readonly retirement?: Pick<
+      ForcingKeyRetirement,
+      "retireHostReason" | "retireIsolatedPoints"
+    >,
     /** This replica's isolation probe and placements, read deployment-wide (1.4j). */
     @Optional()
     @Inject(ReplicaIsolationStore)
@@ -255,7 +262,7 @@ export class ExtensionLifecycle {
       // must stay ready across a stability window of consecutive periodic probes.
       this.readyStreak += 1;
       if (this.readyStreak < RETIREMENT_STABLE_PROBES) return;
-      const retired = await this.retirement.retireAll();
+      const retired = await this.retirement.retireHostReason();
       if (retired.length === 0) return;
       this.log.info(
         "isolation supervisor available: retired host.no-isolation from revision grants",
@@ -272,6 +279,36 @@ export class ExtensionLifecycle {
       this.trigger("host-reason-retired");
     } catch (err) {
       this.log.warn("retiring host.no-isolation failed; retrying on the next cycle", { err });
+    }
+  }
+
+  /**
+   * The drain to the isolated form when the catalog marks an extension point isolatable (plan task
+   * 2.5b; spec "Purpose and boundary"): on the first convergence and every periodic one, the
+   * point's forcing keys are retired from live grants once every live replica reports a catalog
+   * that marks it (fail closed: a live replica without a version, or a failed read, retires
+   * nothing). The next convergence places the revision isolated and the in-process generation
+   * drains (1.3e's path).
+   */
+  private async retireIsolatedPoints(): Promise<void> {
+    if (!this.retirement) return;
+    try {
+      const retired = await this.retirement.retireIsolatedPoints();
+      if (retired.length === 0) return;
+      this.log.info("extension points marked isolatable: retired their forcing keys", {
+        revisions: retired.map((r) => ({
+          plugin: `${r.revision.plugin}@${r.revision.version}`,
+          generation: r.generation,
+          retired: r.retired,
+          realmRetired: r.realmRetired,
+          remaining: r.remaining,
+        })),
+      });
+      this.trigger("isolated-points-retired");
+    } catch (err) {
+      this.log.warn("retiring isolated extension point forcing keys failed; retrying later", {
+        err,
+      });
     }
   }
 
@@ -304,7 +341,11 @@ export class ExtensionLifecycle {
       this.log.error("plugin reconcile failed; retrying on the next cycle", { reason, err });
     }
     if (this.stopped) return;
-    if (reason === "periodic" || !this.retirementChecked) await this.retireHostReasons();
+    if (reason === "periodic" || !this.retirementChecked) {
+      await this.retireHostReasons();
+      if (this.stopped) return;
+      await this.retireIsolatedPoints();
+    }
     if (this.stopped) return;
     if (reason === "periodic") {
       // 丢了 plugin-deployment-config 消息时：周期兜底重读生效插件的部署配置（没变时什么都不做）

@@ -196,10 +196,11 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
- * 8: reviewed push delivery; 9: reviewed identity exchange policies). Both targeted version 8
- * during development.
+ * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
+ * plan task 2.5b marks isolatable, see {@link ISOLATED_SINCE}). Both targeted version 8 during
+ * development.
  */
-export const PERMISSION_CATALOG_VERSION = 9;
+export const PERMISSION_CATALOG_VERSION = 10;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -591,11 +592,40 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
   });
 
 /**
- * Extension points whose provider and consumer contracts run isolated. A point is marked here
- * only by its mark task, on runtime evidence (extension permission model plan, "Isolatable is
- * marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key applies.
+ * Each isolatable extension point with the {@link PERMISSION_CATALOG_VERSION} that marked it. A
+ * point is marked here only by its mark task, on runtime evidence (extension permission model
+ * plan, "Isolatable is marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key
+ * applies. The kernel retires a marked point's forcing key from live grants only once every live
+ * replica runs at least that catalog version, so a replica still on an older catalog never finds
+ * the key it forces gone.
  */
-export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze(["trigger-source@1"]);
+export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "trigger-source@1": 2,
+  // 2.5b: the brokered send path (2.3f); push-apns, push-fcm and push-jpush run on the real
+  // isolated tier (plugins#491, run 48726139379)
+  "push-provider@1": 10,
+  // 2.5b: the isolated context codec; the isolation-context fixture answers from the sandboxed
+  // child on the real isolated tier (isolation-points.container.test.ts)
+  "context@1": 10,
+  // 2.5b: the isolated directory codec and the credential broker of 2.3g (Slack, Lark); the
+  // isolation-directory fixture lists from the sandboxed child (isolation-points.container.test.ts)
+  "directory@1": 10,
+  // 2.5b: the isolated web search codec, the credential broker of 2.3g and Jina's platform-only
+  // search URL; the isolation-web-search fixture searches from the sandboxed child
+  // (isolation-points.container.test.ts)
+  "web-search@1": 10,
+  // 2.5b: the isolated file preview codec and its read grant; the isolation-file-preview fixture
+  // renders from the sandboxed child (isolation-points.container.test.ts)
+  "file-preview@1": 10,
+});
+
+/**
+ * Extension points whose provider and consumer contracts run isolated: the keys of
+ * {@link ISOLATED_SINCE}.
+ */
+export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze(
+  Object.keys(ISOLATED_SINCE),
+);
 
 /**
  * Whether the kernel provides the isolated client realm (the remote-rendering bridge, plan phase

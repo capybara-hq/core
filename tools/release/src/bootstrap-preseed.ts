@@ -23,7 +23,7 @@ import {
   type MergedBootstrapManifest,
   REVIEW_CONTRACT_VERSION,
 } from "@capybara-hq/kernel";
-import { PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
+import { ISOLATED_SINCE, PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
 
 /** The preseed record, next to the compose files. */
 export const PRESEED_FILE = "docker/bootstrap-preseed.json";
@@ -42,6 +42,11 @@ export interface BootstrapPreseed {
   batchContract: number;
   reviewContract: number;
   catalog: number;
+  /**
+   * The extension points the catalog marks isolatable, with the version that marked each
+   * (`ISOLATED_SINCE`, keys sorted): a mark changes a providing pin's review at the same version.
+   */
+  isolatedSince: Record<string, number>;
   /** The fresh batch hash per host profile. */
   reviews: Record<(typeof PRESEED_HOSTS)[number], string>;
 }
@@ -77,6 +82,9 @@ export async function computePreseed(o: {
     batchContract: BOOTSTRAP_REVIEW_CONTRACT,
     reviewContract: REVIEW_CONTRACT_VERSION,
     catalog: PERMISSION_CATALOG_VERSION,
+    isolatedSince: Object.fromEntries(
+      Object.entries(ISOLATED_SINCE).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ),
     reviews,
   };
 }

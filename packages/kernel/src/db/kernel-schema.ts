@@ -2019,6 +2019,10 @@ export interface ExtensionReplicaIsolationTable {
   http_replica_id: string | null;
   probed_at: TsNullable;
   heartbeat_at: Generated<Date>;
+  /** 0257: the permission catalog version the replica runs; null for a replica from before. */
+  catalog_version: ColumnType<number | null, number | null | undefined, number | null>;
+  /** 0257: when the replica last wrote `catalog_version`; it counts only while `= heartbeat_at`. */
+  catalog_reported_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
 }
 
 export interface ExtensionReplicaStatusTable {

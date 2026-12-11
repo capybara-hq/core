@@ -1,0 +1,240 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
+import type {
+  ContextProvider,
+  Directory,
+  FilePreviewArgs,
+  FilePreviewProvider,
+  WebSearchProvider,
+} from "@capybara-hq/plugin-sdk";
+import { afterAll, describe, expect, it } from "vitest";
+// the kernel's render entry point attaches the file's read source to the args it passes; the
+// harness's kernel runs from source, so this is the module instance its isolated adapter reads
+import { previewSources } from "../../kernel/src/extensions/isolated/codecs/file-preview.js";
+import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
+import {
+  executionTierOf,
+  expectIsolated,
+  type IsolatedTestKernel,
+  type IsolationStack,
+  packPluginArchive,
+  startIsolatedTestKernel,
+  startIsolationStack,
+} from "../src/isolation/index.js";
+import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { createLocalAccount, createOrg, enableOrgExtension, login } from "../src/kernel-helpers.js";
+
+// Runtime evidence for the extension points plan task 2.5b marks isolatable (catalog 10): for each
+// point, a packed fixture provider runs on the real isolated tier (isolation profile only, like
+// isolation.container.test.ts) and a kernel call through its registration is answered by the
+// sandboxed child. Each fixture fails here if it would need full access: the harness grants only a
+// review that asks for none (the kernel then refuses to start it), the tier must be isolated, and
+// the answer names a process other than the kernel's.
+
+const docker = dockerUnavailable();
+const probe = await probeIsolationProfile();
+const skip = docker ?? (probe.ok ? null : probe.reason);
+const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
+
+describe.runIf(required && skip !== null)("the isolation profile is required", () => {
+  it("is configured", () => {
+    throw new Error(`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1 but: ${skip}`);
+  });
+});
+
+const dirs: string[] = [];
+let stack: IsolationStack | undefined;
+afterAll(async () => {
+  await stack?.stop();
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function sharedStack(): Promise<IsolationStack> {
+  if (!probe.ok) throw new Error(probe.reason);
+  stack ??= await startIsolationStack({
+    engineSocket: probe.profile.engineSocket,
+    stateDir: probe.profile.stateDirectory,
+    image: probe.profile.image,
+  });
+  return stack;
+}
+
+/**
+ * Starts an isolated test kernel running only `fixture`, with an org that enabled it, asserts the
+ * fixture runs isolated under a grant with no full-access realm, then hands both to `use`.
+ */
+async function withIsolatedPoint(
+  fixture: FakeExtensionName,
+  use: (kernel: IsolatedTestKernel, orgId: string) => Promise<void>,
+): Promise<void> {
+  const work = await mkdtemp(join(tmpdir(), `isolation-points-${fixture}-`));
+  dirs.push(work);
+  const archive = await packPluginArchive(fakeExtensionDir(fixture), work);
+  const kernel = await startIsolatedTestKernel({
+    stack: await sharedStack(),
+    extensions: [archive.file],
+    config: { roles: ["api", "worker"] },
+  });
+  try {
+    await expectIsolated(kernel, fixture);
+    expect(executionTierOf(kernel, fixture)).toBe("isolated");
+    const raw = createDb(kernel.db.adminUrl, 1);
+    try {
+      const grant = await kernelDb(raw)
+        .selectFrom("extension_revision_grants")
+        .select(["realms", "state"])
+        .where("plugin", "=", fixture)
+        .where("state", "in", ["approved", "partially_revoked"])
+        .executeTakeFirstOrThrow();
+      // no full-access realm: the review placed it isolated (catalog 10 marks the point)
+      expect(grant.realms).toEqual({});
+      await createLocalAccount(kernelDb(raw), "points-admin");
+    } finally {
+      await raw.destroy();
+    }
+    const req = await login(kernel, "points-admin");
+    const orgId = await createOrg(req, `Points ${fixture}`);
+    await enableOrgExtension(req, orgId, fixture);
+    await use(kernel, orgId);
+  } finally {
+    await kernel.close();
+  }
+}
+
+/** The kernel-side registration of a point the fixture provides (the isolated adapter). */
+function provided<T>(kernel: IsolatedTestKernel, plugin: string, point: `${string}@${number}`): T {
+  const impl = kernel.app.get(ExtensionRegistry).current(plugin)?.provided.get(point);
+  if (impl === undefined) throw new Error(`${plugin} provides no ${point}`);
+  return impl as T;
+}
+
+/** The process id an answer names (`from process <pid>`). */
+function answeringProcess(text: string): number {
+  const match = /from process (\d+)/.exec(text);
+  if (!match?.[1]) throw new Error(`no process in ${JSON.stringify(text)}`);
+  return Number(match[1]);
+}
+
+describe.skipIf(skip !== null)(
+  `isolatable extension points on the real isolated tier${skip ? ` (skipped: ${skip})` : ""}`,
+  () => {
+    it("context@1: the sandboxed provider adds its context", async () => {
+      await withIsolatedPoint("isolation-context", async (kernel, orgId) => {
+        const context = provided<ContextProvider>(kernel, "isolation-context", "context@1");
+        const runId = randomUUID();
+        const result = await context.provide({
+          orgId,
+          accountId: randomUUID(),
+          agentId: randomUUID(),
+          agentName: "Points agent",
+          conversationId: randomUUID(),
+          runId,
+          source: "web",
+          role: "owner",
+          ownerAccountId: randomUUID(),
+          ownerName: "Owner",
+          tools: [],
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(result?.text).toMatch(new RegExp(`^context for Points agent in ${runId} from`));
+        expect(answeringProcess(result?.text ?? "")).not.toBe(process.pid);
+      });
+    });
+
+    it("directory@1: the sandboxed provider lists the org's members", async () => {
+      await withIsolatedPoint("isolation-directory", async (kernel, orgId) => {
+        const directory = provided<Directory>(kernel, "isolation-directory", "directory@1");
+        const page = await directory.listMembers({
+          orgId,
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(page.next).toBeUndefined();
+        expect(page.members).toEqual([
+          {
+            externalId: `member-${orgId}`,
+            tenantId: "points",
+            emailVerified: false,
+            displayName: expect.stringMatching(/^Member from process \d+$/),
+            active: true,
+          },
+        ]);
+        expect(answeringProcess(page.members[0]?.displayName ?? "")).not.toBe(process.pid);
+      });
+    });
+
+    it("web-search@1: the sandboxed provider searches, its results filtered", async () => {
+      await withIsolatedPoint("isolation-web-search", async (kernel, orgId) => {
+        const search = provided<WebSearchProvider>(kernel, "isolation-web-search", "web-search@1");
+        const { results } = await search.search({
+          query: "capybara points",
+          blockedDomains: ["blocked.example"],
+          maxResults: 5,
+          orgId,
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(results).toEqual([
+          {
+            title: expect.stringMatching(/^capybara points from process \d+$/),
+            url: "https://points.example/search?q=capybara%20points",
+          },
+        ]);
+        expect(answeringProcess(results[0]?.title ?? "")).not.toBe(process.pid);
+      });
+    });
+
+    it("file-preview@1: the sandboxed previewer reads the file through its grant", async () => {
+      await withIsolatedPoint("isolation-file-preview", async (kernel, orgId) => {
+        const { previewers } = provided<FilePreviewProvider>(
+          kernel,
+          "isolation-file-preview",
+          "file-preview@1",
+        );
+        const [text] = previewers;
+        expect(text).toMatchObject({ id: "text", maxBytes: 1024 });
+        if (!text?.render) throw new Error("the text previewer renders no view");
+        const bytes = new TextEncoder().encode("hello points");
+        const signal = AbortSignal.timeout(30_000);
+        const args: FilePreviewArgs = {
+          source: "share",
+          orgId,
+          shareId: randomUUID(),
+          locale: "en",
+          file: {
+            id: randomUUID(),
+            name: "hello.txt",
+            contentType: "text/plain",
+            size: bytes.length,
+          },
+          config: {},
+          signal,
+          read: async () => bytes,
+        };
+        // as the kernel's render entry point does once it authorized the file
+        previewSources.set(args, {
+          open: async () =>
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes);
+                controller.close();
+              },
+            }),
+          deadline: performance.now() + 30_000,
+        });
+        const view = await text.render(args);
+        expect(view.blocks).toEqual([
+          { type: "text", markdown: expect.stringMatching(/^hello points from process \d+$/) },
+        ]);
+        const [block] = view.blocks;
+        expect(answeringProcess(block?.type === "text" ? block.markdown : "")).not.toBe(
+          process.pid,
+        );
+      });
+    });
+  },
+);

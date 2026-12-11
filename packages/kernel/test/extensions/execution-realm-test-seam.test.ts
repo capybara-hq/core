@@ -20,24 +20,24 @@ import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
  * decision and the review hash are unchanged.
  */
 
-const purpose = { en: "Delivers push notifications", zh: "发送推送通知" };
-const PUSH = "execution.provider.unsupported:push-provider@1";
-const pushSet = buildPermissionSet({
-  provides: ["push-provider@1"],
+const purpose = { en: "Signs people in", zh: "登录用户" };
+const PROVIDER = "execution.provider.unsupported:identity-source@1";
+const providerSet = buildPermissionSet({
+  provides: ["identity-source@1"],
   config: { deployment: [] },
   tables: [],
   permissions: { network: ["api.example.com"] },
   purposes: new Map([
-    ["provides:push-provider@1", purpose],
+    ["provides:identity-source@1", purpose],
     ["permissions.network:api.example.com", purpose],
   ]),
 });
-const PUSH_KEYS = permissionKeys(pushSet);
+const PROVIDER_KEYS = permissionKeys(providerSet);
 const RAW_EGRESS = "permissions.fullaccess.rawegress";
 
 const review = (over: Partial<ReviewInput> = {}): ReviewInput => ({
   revision: { plugin: "p", version: "1.0.0", sha512: "a".repeat(128) },
-  set: pushSet,
+  set: providerSet,
   host: "available",
   server: true,
   approvalScope: { mode: "all" },
@@ -47,46 +47,49 @@ const review = (over: Partial<ReviewInput> = {}): ReviewInput => ({
 });
 
 describe("executionDecision without the isolation test seam", () => {
-  it("keeps a push provider in server full access with its provider forcing key", () => {
-    expect(PUSH_KEYS).toEqual(["permissions.network:api.example.com", "provides:push-provider@1"]);
-    expect(executionDecision({ keys: PUSH_KEYS, server: true, host: "available" })).toEqual({
+  it("keeps an unmarked provider in server full access with its provider forcing key", () => {
+    expect(PROVIDER_KEYS).toEqual([
+      "permissions.network:api.example.com",
+      "provides:identity-source@1",
+    ]);
+    expect(executionDecision({ keys: PROVIDER_KEYS, server: true, host: "available" })).toEqual({
       kind: "code",
-      server: { mode: "full-access", forcingKeys: [PUSH] },
+      server: { mode: "full-access", forcingKeys: [PROVIDER] },
       browser: { mode: "none" },
       device: { mode: "none" },
-      fullAccess: { server: [PUSH] },
+      fullAccess: { server: [PROVIDER] },
       unknownKeys: [],
       confirmable: true,
     });
   });
 
-  it("keeps the review hash computed before the seam existed", () => {
+  it("keeps the review hash the catalog alone gives", () => {
     const display = reviewDisplay(review());
     expect(display.execution).toEqual({
       kind: "code",
       server: "full-access",
       browser: "none",
       device: "none",
-      realms: { server: [PUSH] },
+      realms: { server: [PROVIDER] },
       confirmable: true,
     });
-    // computed on the code before `testIsolatedPoints` was added
+    // pinned: without the seam the hash is what the catalog alone gives (catalog 10)
     expect(revisionReviewHash(display)).toBe(
-      "review:v1:0880bfd174007f10b3ce9564228bc786ba57260f9bd86030962cdb16517401c9",
+      "review:v1:43dffee39928bbf702848463523dbfbc6201a5fafe682b3e03b8746579f202ad",
     );
     expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(
-      "review:v1:0880bfd174007f10b3ce9564228bc786ba57260f9bd86030962cdb16517401c9",
+      "review:v1:43dffee39928bbf702848463523dbfbc6201a5fafe682b3e03b8746579f202ad",
     );
   });
 });
 
 describe("executionDecision with the isolation test seam", () => {
-  const points = ["push-provider@1"];
+  const points = ["identity-source@1"];
 
   it("places the named fixture point's server isolated", () => {
     expect(
       executionDecision({
-        keys: PUSH_KEYS,
+        keys: PROVIDER_KEYS,
         server: true,
         host: "available",
         testIsolatedPoints: points,
@@ -106,7 +109,7 @@ describe("executionDecision with the isolation test seam", () => {
   });
 
   it("only tightens: every other forcing key still forces its realm", () => {
-    const withRawEgress = [...PUSH_KEYS, RAW_EGRESS];
+    const withRawEgress = [...PROVIDER_KEYS, RAW_EGRESS];
     const d = executionDecision({
       keys: withRawEgress,
       server: true,
@@ -121,7 +124,7 @@ describe("executionDecision with the isolation test seam", () => {
     // a host without isolation keeps its own reason
     expect(
       executionDecision({
-        keys: PUSH_KEYS,
+        keys: PROVIDER_KEYS,
         server: true,
         host: "not_configured",
         testIsolatedPoints: points,
@@ -130,7 +133,7 @@ describe("executionDecision with the isolation test seam", () => {
     // a failing supervisor stays fail closed
     expect(
       executionDecision({
-        keys: PUSH_KEYS,
+        keys: PROVIDER_KEYS,
         server: true,
         host: "failing",
         testIsolatedPoints: points,
@@ -139,7 +142,7 @@ describe("executionDecision with the isolation test seam", () => {
     // a config schema outside the isolated subset still forces
     expect(
       executionDecision({
-        keys: PUSH_KEYS,
+        keys: PROVIDER_KEYS,
         server: true,
         host: "available",
         configSchemaIsolatable: false,
@@ -148,7 +151,7 @@ describe("executionDecision with the isolation test seam", () => {
     ).toEqual({ mode: "full-access", forcingKeys: [CONFIG_SCHEMA_UNSUPPORTED_KEY] });
     // an unknown key still forces and blocks confirmation
     const unknown = executionDecision({
-      keys: [...PUSH_KEYS, "permissions.unknownthing"],
+      keys: [...PROVIDER_KEYS, "permissions.unknownthing"],
       server: true,
       host: "available",
       testIsolatedPoints: points,
@@ -161,14 +164,14 @@ describe("executionDecision with the isolation test seam", () => {
     // a point it does not name still forces
     expect(
       executionDecision({
-        keys: ["provides:identity-source@1", ...PUSH_KEYS],
+        keys: ["provides:channel@1", ...PROVIDER_KEYS],
         server: true,
         host: "available",
         testIsolatedPoints: points,
       }).server,
     ).toEqual({
       mode: "full-access",
-      forcingKeys: ["execution.provider.unsupported:identity-source@1"],
+      forcingKeys: ["execution.provider.unsupported:channel@1"],
     });
   });
 

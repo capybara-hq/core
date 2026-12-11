@@ -69,8 +69,9 @@ await stack.stop();
     closes the kernel and throws. A returned kernel runs every archive isolated.
   - `net.allowInsecureLoopback` is off (and cannot be turned on): the isolated lanes' `ctx.net` gets
     no plain-http loopback exemption. Reach a fake through `net` below (https with the test CA).
-  - `admission`: per plugin, `pushProviderFixture` / `identitySourceFixture` admit
-    `push-provider@1` / `identity-source@1` isolated before the catalog marks them isolatable;
+  - `admission`: per plugin, `identitySourceFixture` admits `identity-source@1` isolated before
+    the catalog marks it isolatable (`pushProviderFixture` is still accepted and changes nothing:
+    the catalog marks `push-provider@1` isolatable since catalog 10);
     `browserFullAccess` lets a client entry run in the page beside an isolated server. Nothing widens
     the server realm.
   - `net`: `{ hosts: { "api.vendor.example": ["127.0.0.1"] }, ca }` maps reviewed hostnames to
@@ -127,8 +128,7 @@ on a random port; the URL, the Host header and TLS SNI keep the reviewed hostnam
 of the same hostname is not redirected.
 
 `isolation-push` (in `fixtures/extensions`) is a brokered push provider with one reviewed bearer
-endpoint, `https://push.isolation.test` on port 443. Admitted with
-`admission: { "isolation-push": { pushProviderFixture: true } }` and
+endpoint, `https://push.isolation.test` on port 443. Admitted isolated by the catalog, with
 `net: { hosts: { "push.isolation.test:443": { address: "127.0.0.1", port } }, ca }`, its deliveries
 reach an HTTPS fake on that random port, with the device token and the bearer credential placed by
 the kernel's push broker. For a message whose title or body contains `undeclared`, its template

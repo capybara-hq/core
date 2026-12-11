@@ -2,9 +2,12 @@ import {
   defineExtension,
   ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
+  ISOLATED_SINCE,
+  PERMISSION_CATALOG_VERSION,
   PERMISSION_FAMILIES,
   PERMISSION_REALM_FIT,
   type PluginExtensionSection,
+  PROVIDER_CONTRACTS,
   permissionCatalogMatches,
   type StaticConfigField,
   staticManifestOf,
@@ -254,6 +257,16 @@ describe("PERMISSION_REALM_FIT", () => {
   it("is frozen, as are the isolated points", () => {
     expect(Object.isFrozen(PERMISSION_REALM_FIT)).toBe(true);
     expect(Object.isFrozen(ISOLATED_EXTENSION_POINTS)).toBe(true);
+    expect(Object.isFrozen(ISOLATED_SINCE)).toBe(true);
+  });
+
+  it("dates every isolated point by a catalog version this catalog has reached", () => {
+    expect([...ISOLATED_EXTENSION_POINTS].sort()).toEqual(Object.keys(ISOLATED_SINCE).sort());
+    for (const [point, since] of Object.entries(ISOLATED_SINCE)) {
+      expect(PROVIDER_CONTRACTS[point], point).toBeDefined();
+      expect(Number.isInteger(since) && since >= 2, point).toBe(true);
+      expect(since, point).toBeLessThanOrEqual(PERMISSION_CATALOG_VERSION);
+    }
   });
 
   it("says where every catalog family runs", () => {

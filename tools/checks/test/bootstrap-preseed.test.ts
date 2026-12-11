@@ -10,7 +10,7 @@ import {
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
-import { PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
+import { ISOLATED_SINCE, PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { pluginTgz } from "../../../packages/kernel/test/helpers/plugin-packages.js";
 import { checkBootstrapPreseed, checkBootstrapPreseedHashes } from "../src/bootstrap-preseed.js";
@@ -43,6 +43,7 @@ async function fixture(
       batchContract: BOOTSTRAP_REVIEW_CONTRACT,
       reviewContract: REVIEW_CONTRACT_VERSION,
       catalog: PERMISSION_CATALOG_VERSION,
+      isolatedSince: ISOLATED_SINCE,
       reviews: { not_configured: a, available: b },
       ...over.preseed,
     }),
@@ -90,6 +91,23 @@ describe("bootstrap-preseed", () => {
   it("fails when the kernel's review contract or catalog changed", async () => {
     expect(await rules(await fixture({ preseed: { catalog: -1 } }))).toEqual([
       ["docker/bootstrap-preseed.json", expect.stringMatching(/computed with catalog -1/)],
+    ]);
+  });
+
+  it("fails when the catalog marks other points isolatable at the same catalog version", async () => {
+    // a mark changes the review of a pin that provides the point (it no longer forces full
+    // access) without a catalog bump: the offline half must see it
+    const { "trigger-source@1": _, ...fewer } = { ...ISOLATED_SINCE };
+    expect(
+      await rules(await fixture({ preseed: { isolatedSince: { ...ISOLATED_SINCE, "x@1": 1 } } })),
+    ).toEqual([
+      ["docker/bootstrap-preseed.json", expect.stringMatching(/computed with isolatedSince /)],
+    ]);
+    expect(await rules(await fixture({ preseed: { isolatedSince: fewer } }))).toEqual([
+      ["docker/bootstrap-preseed.json", expect.stringMatching(/computed with isolatedSince /)],
+    ]);
+    expect(await rules(await fixture({ preseed: { isolatedSince: undefined } }))).toEqual([
+      ["docker/bootstrap-preseed.json", expect.stringMatching(/computed with isolatedSince /)],
     ]);
   });
 

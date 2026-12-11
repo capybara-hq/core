@@ -33,7 +33,7 @@ import { PluginGuides } from "./plugin-guides.js";
 import { PluginIcons } from "./plugin-icons.js";
 import { ExtensionPointDefaults } from "./point-defaults.js";
 import { ExtensionPointServingModule } from "./point-serving.js";
-import { HostReasonRetirement } from "./realm-retirement.js";
+import { ForcingKeyRetirement } from "./realm-retirement.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevocations } from "./revocation.js";
 import { SingleProviderGuard } from "./single-provider.js";
@@ -88,7 +88,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionLifecycle,
     ExtensionRevocations,
     ExtensionPermissions,
-    HostReasonRetirement,
+    ForcingKeyRetirement,
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,
@@ -117,7 +117,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionLifecycle,
     ExtensionRevocations,
     ExtensionPermissions,
-    HostReasonRetirement,
+    ForcingKeyRetirement,
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,

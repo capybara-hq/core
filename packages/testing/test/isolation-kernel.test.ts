@@ -42,17 +42,13 @@ beforeAll(async () => {
     },
   };
   const postgres = { adminUrl, socket: join(work, ".s.PGSQL.5432") };
-  const start = async (
-    fixture: "fake-push" | "isolation-trigger-source" | "isolation-push",
-    admission?: Record<string, { pushProviderFixture: true }>,
-  ) => {
+  const start = async (fixture: "fake-im" | "isolation-trigger-source" | "isolation-push") => {
     const archive = await packFixture(fixture, work);
     const kernel = await startIsolatedTestKernel({
       stack,
       postgres,
       redisUrl: redis.url,
       extensions: [archive.file],
-      ...(admission !== undefined && { admission }),
       config: { roles: ["api"] },
     });
     // not expected: close what started so the file does not leak a kernel
@@ -60,7 +56,7 @@ beforeAll(async () => {
     return kernel;
   };
   // sequential: both kernels share the Redis
-  fullAccess = await start("fake-push").then(
+  fullAccess = await start("fake-im").then(
     (value) => ({ status: "fulfilled", value }) as const,
     (reason: unknown) => ({ status: "rejected", reason }) as const,
   );
@@ -68,9 +64,7 @@ beforeAll(async () => {
     (value) => ({ status: "fulfilled", value }) as const,
     (reason: unknown) => ({ status: "rejected", reason }) as const,
   );
-  pushAdmitted = await start("isolation-push", {
-    "isolation-push": { pushProviderFixture: true },
-  }).then(
+  pushAdmitted = await start("isolation-push").then(
     (value) => ({ status: "fulfilled", value }) as const,
     (reason: unknown) => ({ status: "rejected", reason }) as const,
   );
@@ -89,7 +83,7 @@ describe("startIsolatedTestKernel fails closed", () => {
   it("refuses a plugin that needs full access: no grant, and the kernel refuses to start it", () => {
     expect(fullAccess.status).toBe("rejected");
     expect(messageOf(fullAccess)).toMatch(
-      /^isolated test kernel refused: fake-push needs full access \(server\), so it was not approved/,
+      /^isolated test kernel refused: fake-im needs full access \(server\), so it was not approved/,
     );
   });
 
@@ -100,7 +94,7 @@ describe("startIsolatedTestKernel fails closed", () => {
     );
   });
 
-  it("admits the brokered push fixture with pushProviderFixture: it fails only on the probe", () => {
+  it("admits the brokered push fixture (marked isolatable, 2.5b): it fails only on the probe", () => {
     expect(messageOf(pushAdmitted)).not.toContain("needs full access");
     expect(messageOf(pushAdmitted)).toMatch(
       /expected isolation-push to run isolated, but the isolation supervisor fails its \w+ check/,
