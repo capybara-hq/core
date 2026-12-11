@@ -486,7 +486,13 @@ tarball=$(grep -o 'node-v[0-9.]*-linux-x64.tar.xz' SHASUMS256.txt | head -1)
 curl -fsSLO "https://nodejs.org/dist/latest-v24.x/$tarball" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -
 mkdir -p node && tar -xJf "$tarball" -C node --strip-components 1 && rm "$tarball"
 export PATH=$HOME/node/bin:$PATH
-git clone https://github.com/capybara-hq/core.git core && cd core
+# A failed && list does not stop `set -e`: retry the clone, and stop if it never succeeds.
+for attempt in 1 2 3; do
+  git clone https://github.com/capybara-hq/core.git core && break
+  rm -rf core; sleep 10
+done
+[ -d core ] || { echo 'git clone failed'; exit 1; }
+cd core
 npm install -g "$(node -p 'require("./package.json").packageManager')"
 pnpm install --frozen-lockfile
 

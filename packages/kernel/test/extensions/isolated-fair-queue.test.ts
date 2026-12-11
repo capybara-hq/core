@@ -57,22 +57,6 @@ describe("isolated fair queue", () => {
     expect(queue.size).toBe(0);
   });
 
-  it("counts a principal's queued calls and the queue's total, for the adaptive cap (2.7b)", () => {
-    const queue = new FairQueue();
-    const heavy = request("o", "heavy", "c", () => false);
-    const removeA = queue.add(heavy);
-    const removeB = queue.add(request("o", "heavy", "d", () => false));
-    queue.add(request("o", "member", "e", () => false));
-    expect(queue.principalQueued(heavy)).toBe(2);
-    expect(queue.principalQueued(request("o", "member", "x", () => false))).toBe(1);
-    expect(queue.principalQueued(request("o", "nobody", "x", () => false))).toBe(0);
-    expect(queue.queuedTotal()).toBe(3);
-    removeA();
-    removeB();
-    expect(queue.principalQueued(heavy)).toBe(0);
-    expect(queue.queuedTotal()).toBe(1);
-  });
-
   it("rotates an organization once its credit crosses zero", () => {
     const queue = new FairQueue();
     const admitted: string[] = [];

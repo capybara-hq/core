@@ -44,7 +44,6 @@ describe("extensionHost.capacity presets", () => {
       maxQueueWaitMs: 10_000,
       callbackLoopTargetPercent: 60,
       adaptiveCapLoopTargetPercent: 40,
-      adaptiveCapQueuedWeightPercent: 0,
       backendIdleMs: 10_000,
       backendsPerLogin: 4,
       preflightsPerOrg: 8,

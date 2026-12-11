@@ -154,14 +154,6 @@ export const CAPACITY_FIELDS = {
       "Event-loop utilization percentage above which a replica lowers the in-flight cap of the principal holding most of an isolated extension's calls",
     presets: { dev: 40, standard: 40, large: 40 },
   },
-  adaptiveCapQueuedWeightPercent: {
-    min: 0,
-    max: 100,
-    hot: true,
-    description:
-      "Weight of a principal's queued calls when the adaptive cap judges which principal dominates an isolated extension: 0 counts reserved calls only, 100 counts reserved plus queued calls (demand)",
-    presets: { dev: 0, standard: 0, large: 0 },
-  },
   preflightsPerOrg: {
     min: 1,
     max: 1_024,
