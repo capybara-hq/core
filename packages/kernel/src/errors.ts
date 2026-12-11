@@ -679,9 +679,14 @@ export const ERROR_CODES = {
   /** A cloud device's earlier instance may run legacy work no evidence can cover (8.5). */
   /**
    * A cloud device's network above its org's or the platform's ceiling, a host outside its org's
-   * list, or a widening through an API token or the Platform tool (narrow only).
+   * list, or a widening through an API token or the Platform tool (narrow only); any network
+   * change on a device with an owner, which has no network setting.
    */
   "device.network_not_allowed": 400,
+  /**
+   * A setting the device does not have: keep awake on a device without an owner (only a computer
+   * connected with capybara-device keeps itself awake).
+   */
   "device.setting_not_allowed": 400,
   /** The device remembers no live private host with this id (never remembered, or revoked). */
   "device.private_host_not_found": 404,

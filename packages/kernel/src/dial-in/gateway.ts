@@ -47,7 +47,7 @@ import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from
 import { LIST_TTL_MARGIN_MS } from "./relay.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
-/** WebSocket close codes the gateway uses (the program reads 4002 and 4003; 4004 is owed). */
+/** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
   shutdown: 1001,

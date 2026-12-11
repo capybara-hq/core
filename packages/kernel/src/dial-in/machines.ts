@@ -215,17 +215,6 @@ export class DialInMachines {
   }
 
   /**
-   * What a machine's hello envelope says about its program, recorded once the connection holds the
-   * device's lease (before the provider's `onHello`): its version, OS and architecture, and the
-   * host's boot identity (none clears the stored one). Marks the machine seen. A revoked machine
-   * is left alone. The hello body's machine `consent`, when the protocol carries one, is recorded
-   * in the same transaction ({@link MachineConsents.record}: a revision no higher than the stored
-   * one changes nothing). A device with host service stops still owed (its extension was switched
-   * off while the machine was away, or the consent withdrew them) owes their delivery now:
-   * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
-   * up.
-   */
-  /**
    * The gateway found the device's provider switched off (a connect, an event, the periodic
    * check, a switch-off notice) and closes its machine with `DEVICE_CLOSE_PROVIDER_OFF`: owes
    * the stop of every host service on the device not owed yet, and its delivery. The switch-off's
@@ -243,6 +232,17 @@ export class DialInMachines {
     });
   }
 
+  /**
+   * What a machine's hello envelope says about its program, recorded once the connection holds the
+   * device's lease (before the provider's `onHello`): its version, OS and architecture, and the
+   * host's boot identity (none clears the stored one). Marks the machine seen. A revoked machine
+   * is left alone. The hello body's machine `consent`, when the protocol carries one, is recorded
+   * in the same transaction ({@link MachineConsents.record}: a revision no higher than the stored
+   * one changes nothing). A device with host service stops still owed (its extension was switched
+   * off while the machine was away, or the consent withdrew them) owes their delivery now:
+   * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
+   * up.
+   */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async recordConnect(

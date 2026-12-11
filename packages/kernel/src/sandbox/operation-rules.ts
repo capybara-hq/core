@@ -40,8 +40,6 @@ export interface WorkingPlace {
 
 /** The facts the write roots of a device with an owner are built from ({@link ownerWriteRoots}). */
 export interface OwnerWriteFacts {
-  /** The root conversation is bound to a project (`conversations.project_path`). */
-  bound: boolean;
   place: WorkingPlace;
   /** The root conversation's approved directories on the device (`conversation_device_directories`). */
   directories: readonly { path: string; expiresAt: Date }[];
@@ -188,7 +186,7 @@ export class OperationRulesService {
       root,
       holderConversationId: rootConversationId,
     });
-    return this.rulesLocked({ ...input, bound: root.project_path !== null, place });
+    return this.rulesLocked({ ...input, place });
   }
 
   /**
@@ -201,7 +199,6 @@ export class OperationRulesService {
     rootConversationId: string;
     deviceId: string;
     runId?: string | undefined;
-    bound: boolean;
     place: WorkingPlace;
   }): Promise<OperationRules> {
     const { orgId, rootConversationId, deviceId } = input;
@@ -220,7 +217,6 @@ export class OperationRulesService {
       input.runId ? this.grants.forExec({ orgId, deviceId, runId: input.runId }) : undefined,
     ]);
     return ownerOperationRules({
-      bound: input.bound,
       place: input.place,
       directories,
       now,

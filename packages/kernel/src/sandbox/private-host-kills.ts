@@ -143,7 +143,7 @@ export class PrivateHostKills {
       queue: "cap-kernel-maintenance",
       name: PRIVATE_HOST_REVOKE_JOB,
       jobId: `${PRIVATE_HOST_REVOKE_JOB}-${hostId}-${window}`,
-      data: { orgId, deviceId, hostId } satisfies Omit<PrivateHostRevokeData, "tags">,
+      data: { orgId, deviceId, hostId } satisfies PrivateHostRevokeData,
       orgId,
     });
   }

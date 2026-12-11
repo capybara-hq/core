@@ -971,7 +971,6 @@ export class SandboxOperationAuthority {
           deviceId,
           rootConversationId: input.root.id,
           runId: input.runId,
-          bound: input.root.project_path !== null,
           place,
         })
       : null;

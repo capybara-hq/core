@@ -4336,10 +4336,12 @@ function isEditorOrLogoutRc(t: string): boolean {
 
 /**
  * Home locations whose files run later without the person asking: PATH shims (`~/.local/bin`,
- * `~/bin`, `~/.cargo/bin`),
- * desktop autostart entries, and the device's own work directory `~/capybara-device` (other
- * conversations' background task scripts live there). The work directory counts only when the
- * workspace is not inside it: a free conversation's workspace is a directory of it.
+ * `~/bin`, `~/.cargo/bin`), desktop autostart entries, and the work directory of earlier
+ * capybara-device releases, `~/capybara-device` (a machine still on one keeps other
+ * conversations' background task scripts there). That directory counts only when the workspace is
+ * not inside it (on such a release a free conversation's workspace is a directory of it). The
+ * current program's tree, `~/.capybara`, needs no rule here: the machine never lets sandboxed work
+ * write it beyond the connection's own workspace (`machineWriteRootRefusal`).
  */
 function isRunLaterHomePath(t: string, facts: ResolvedFacts): boolean {
   const under = (dir: string) => t === dir || t.startsWith(`${dir}/`);

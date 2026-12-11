@@ -29,7 +29,6 @@ const WORKSPACE = "/Users/me/.capybara/workspace/device-1";
 const NOW = new Date("2026-12-11T12:00:00Z");
 
 const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
-  bound: false,
   place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: HOME },
   directories: [],
   now: NOW,
@@ -37,7 +36,6 @@ const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
 });
 
 const project = (path: string, over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
-  bound: true,
   place: { workingRoot: path, projectRoot: path, workspace: WORKSPACE, home: HOME },
   directories: [],
   now: NOW,
