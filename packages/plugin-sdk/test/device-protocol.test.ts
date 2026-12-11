@@ -18,57 +18,33 @@ import {
 
 /*
  * The value guards of the device protocol (per-operation arguments and results, the hello's
- * optional fields), exercised through the protocol 7 bodies (`parseDeviceFrame`) that use them.
+ * optional fields), exercised through the protocol 8 bodies (`parseDeviceFrame`) that use them.
  */
 
 const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
 const consent = { revision: 4, outsideSandbox: "off", hostServices: "never", services: [] };
-/** A protocol 7 hello body of a bound instance. */
-const hello = {
-  roots,
-  sessionIsolation: true,
-  permissionSupport: {
-    version: 2,
-    boundary: "operation",
-    restricted: null,
-    network: { openPublic: false, allowlist: false, perOperationHosts: false },
-    outsideSandbox: false,
-    background: false,
-  },
-  consent,
-  instanceGeneration: "g",
-};
+/** A protocol 8 hello body. */
+const hello = { roots, sessionIsolation: true, consent };
 const parseHello = (o: unknown) => parseDeviceFrame(o, "hello");
 
-const scope = {
-  operationId: "op",
-  admitBeforeMs: 1000,
-  deviceId: "d",
-  rootConversationId: "r",
-  profileRevision: 1,
-  ceilingRevision: "c",
-  profile: "approve-for-me",
-  actor: { accountId: "a", conversationId: "r" },
-  tag: "op",
-  rules: { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" },
-};
-/** A request body: a native operation carries its admitted scope, a lifecycle one does not. */
+const rules = { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" };
+/** The operations that carry the operation's rules. */
+const WORK = ["exec", "backgroundStart", "readFile", "writeFile", "stat"];
+/** A request body: a work operation carries its rules, the others do not. */
 const req = (op: string, args: unknown) => ({
   op,
-  args:
-    op === "create" || op === "stop" || typeof args !== "object" || args === null
-      ? args
-      : { ...args, scope },
+  args: !WORK.includes(op) || typeof args !== "object" || args === null ? args : { ...args, rules },
 });
 const parse = (op: string, args: unknown) => () => parseDeviceFrame(req(op, args), "req");
 
-const limits = {
-  cpu: 1,
-  memoryMb: 512,
-  diskMb: 1024,
-  network: { kind: "allowlist", hosts: [] },
+const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 600 };
+const exec = {
+  command: "ls",
+  timeoutMs: 1000,
+  maxOutputBytes: 100,
+  tag: "op",
+  actor: { accountId: "a", conversationId: "r" },
 };
-const exec = { command: "ls", timeoutMs: 1000, maxOutputBytes: 100 };
 
 describe("device protocol value guards", () => {
   it("rootsOf falls back to DEFAULT_SANDBOX_ROOTS", () => {
@@ -105,15 +81,15 @@ describe("device protocol value guards", () => {
       ["exec", { ...exec, command: 1 }],
       ["exec", { ...exec, timeoutMs: 0 }],
       ["exec", { ...exec, maxOutputBytes: 1.5 }],
-      // the operation's rules replace the exec limits and grants of protocol 6
+      // the operation's rules replace the exec limits and grants of earlier protocols
       ["exec", { ...exec, limits }],
       [
         "exec",
         { ...exec, grants: { hosts: [], source: { kind: "run", id: "r", accountId: "a" } } },
       ],
-      // the mode tier is gone: unknown limits keys are refused, not ignored
+      // the network left the limits: unknown limits keys are refused, not ignored
       ["create", { limits: { ...limits, mode: "auto" } }],
-      ["create", { limits: { ...limits, network: { ...limits.network, hosts: ["10.0.0.1"] } } }],
+      ["create", { limits: { ...limits, network: { kind: "allowlist", hosts: [] } } }],
       ["exec", { ...exec, cwd: 1 }],
       ["exec", { ...exec, env: { A: 1 } }],
       ["readFile", { path: "/a", maxBytes: -1 }],
@@ -121,9 +97,7 @@ describe("device protocol value guards", () => {
       ["writeFile", { path: "/a" }],
       ["stat", {}],
       ["create", {}],
-      ["stop", { reason: "x" }],
-      ["killTagged", { tags: ["a"] }],
-      ["killAll", {}],
+      ["kill", { tags: [1] }],
     ];
     for (const [op, args] of bads) {
       expect(parse(op, args), `${op} ${JSON.stringify(args)}`).toThrow(DeviceProtocolError);
@@ -134,55 +108,23 @@ describe("device protocol value guards", () => {
       ["writeFile", { path: "/a", dataB64: "" }],
       ["stat", { path: "/a" }],
       ["create", { limits }],
-      ["create", { limits: { ...limits, network: { kind: "open-public", hosts: [] } } }],
-      ["stop", { reason: "deleted" }],
+      ["kill", { tags: ["a"] }],
+      ["destroy", {}],
     ];
     for (const [op, args] of goods) expect(parse(op, args)().op, op).toBe(op);
   });
 
-  it("names the nested path when network.hosts is malformed", () => {
-    const bad = { limits: { ...limits, network: { ...limits.network, hosts: [1] } } };
-    expect(parse("create", bad)).toThrow('field "network.hosts" must be an array of strings');
-  });
-
-  it("refuses an operation scope without the operation's rules", () => {
-    const { rules: _, ...bare } = scope;
-    const legacy = {
-      ...bare,
-      filesystem: { kind: "scoped", projectRoot: "/w", writeRoots: ["/w"] },
-      network: { kind: "none" },
-    };
-    for (const op of ["exec", "readFile"]) {
-      const args = op === "exec" ? exec : { path: "/w/a", maxBytes: 1 };
-      expect(() => parseDeviceFrame({ op, args: { ...args, scope: legacy } }, "req")).toThrow(
-        /rules/,
-      );
-    }
-    const badRules = { ...scope, rules: { ...scope.rules, writeRoots: ["w"] } };
+  it("names the field when the rules are malformed", () => {
     expect(() =>
-      parseDeviceFrame({ op: "exec", args: { ...exec, scope: badRules } }, "req"),
+      parseDeviceFrame(
+        { op: "exec", args: { ...exec, rules: { ...rules, writeRoots: ["w"] } } },
+        "req",
+      ),
     ).toThrow(/writeRoots\[0\] must be absolute/);
   });
 
-  it("refuses the rules of a device without an owner on the owner wire", () => {
-    const ownerless = [
-      [{ ...scope.rules, writeRoots: "instance" }, /never the instance/],
-      [{ ...scope.rules, publicNetwork: { allowlist: ["registry.npmjs.org"] } }, /network open/],
-    ] as const;
-    for (const [rules, message] of ownerless)
-      for (const [op, args] of [
-        ["exec", exec],
-        ["writeFile", { path: "/w/a", dataB64: "" }],
-        ["backgroundStart", { ...exec, taskId: "t", outputPath: "/w/out", retainUntilMs: 2000 }],
-      ] as const)
-        expect(
-          () => parseDeviceFrame({ op, args: { ...args, scope: { ...scope, rules } } }, "req"),
-          `${op} ${JSON.stringify(rules)}`,
-        ).toThrow(message);
-  });
-
   it("parseOpResult validates results per op", () => {
-    const execRes = { exitCode: null, stdout: "", stderr: "", truncated: false, timedOut: true };
+    const execRes = { exitCode: null, timedOut: true, stdout: "", stderr: "", truncated: false };
     expect(parseOpResult("exec", execRes)).toEqual(execRes);
     expect(parseOpResult("exec", { ...execRes, exitCode: 0 }).exitCode).toBe(0);
     expect(() => parseOpResult("exec", { ...execRes, stdout: 1 })).toThrow(DeviceProtocolError);
@@ -196,7 +138,7 @@ describe("device protocol value guards", () => {
     expect(parseOpResult("stat", null)).toBeNull();
     expect(parseOpResult("stat", { size: 1, isDir: false })).toEqual({ size: 1, isDir: false });
     expect(() => parseOpResult("stat", { size: 1 })).toThrow(DeviceProtocolError);
-    for (const op of ["writeFile", "killTagged", "killAll", "stop"] as const) {
+    for (const op of ["writeFile", "suspend", "destroy"] as const) {
       expect(parseOpResult(op, null)).toBeNull();
       expect(() => parseOpResult(op, {})).toThrow(DeviceProtocolError);
     }
@@ -208,7 +150,7 @@ describe("device protocol value guards", () => {
   });
 
   describe("network reports (exec result)", () => {
-    const base = { exitCode: 1, stdout: "", stderr: "", truncated: false, timedOut: false };
+    const base = { exitCode: 1, timedOut: false, stdout: "", stderr: "", truncated: false };
 
     it("works without network and keeps a valid report", () => {
       expect(parseOpResult("exec", base)).toEqual(base);
@@ -216,7 +158,7 @@ describe("device protocol value guards", () => {
       expect(parseOpResult("exec", { ...base, network })).toEqual({ ...base, network });
     });
 
-    it("drops a malformed or oversized report without failing the result", () => {
+    it("refuses a malformed or oversized report", () => {
       const tooMany = Array.from({ length: 21 }, (_, i) => `h${i}.lan`);
       for (const network of [
         "x",
@@ -227,9 +169,9 @@ describe("device protocol value guards", () => {
         { asks: ["169.254.169.254"], privateAccess: [] },
         { asks: tooMany, privateAccess: [] },
       ]) {
-        const r = parseOpResult("exec", { ...base, network });
-        expect(r, JSON.stringify(network)).toEqual(base);
-        expect("network" in r).toBe(false);
+        expect(() => parseOpResult("exec", { ...base, network }), JSON.stringify(network)).toThrow(
+          DeviceProtocolError,
+        );
       }
     });
   });
@@ -248,7 +190,7 @@ describe("device protocol value guards", () => {
         expect(() => parseHello(bad), JSON.stringify(bad.consent)).toThrow(DeviceProtocolError);
     });
 
-    it("refuses a hello with an owner ceiling: unknown keys are refused", () => {
+    it("refuses a hello with an owner ceiling or permission support: unknown keys are refused", () => {
       const ownerCeiling = {
         version: 3,
         sequence: 0,
@@ -259,6 +201,14 @@ describe("device protocol value guards", () => {
         projectReach: "workspace",
       };
       expect(() => parseHello({ ...hello, ownerCeiling })).toThrow(DeviceProtocolError);
+      for (const removed of [
+        { permissionSupport: { version: 2 } },
+        { instanceGeneration: "1" },
+        { runtimeIdentity: {} },
+      ])
+        expect(() => parseHello({ ...hello, ...removed }), JSON.stringify(removed)).toThrow(
+          DeviceProtocolError,
+        );
     });
 
     it("keeps known features and drops the removed ones like any unknown one", () => {
@@ -478,10 +428,10 @@ describe("project refusals", () => {
       expect(() => parseDeviceFrame(res(bad), "res")).toThrow(DeviceProtocolError);
   });
 
-  it("the protocol version is the one this phase speaks; capybara-device/6 is refused", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(7);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/7");
+  it("the protocol version is the one this phase speaks; capybara-device/7 is refused", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(8);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/8");
     // the kernel admits a machine only when its protocol equals the provider's declared one
-    expect(DEVICE_DIAL_IN_PROTOCOL === "capybara-device/6").toBe(false);
+    expect((DEVICE_DIAL_IN_PROTOCOL as string) === "capybara-device/7").toBe(false);
   });
 });

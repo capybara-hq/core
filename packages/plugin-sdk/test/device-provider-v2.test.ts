@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { DEVICE_PROTOCOL_VERSION, parseDeviceFrame } from "../src/device-protocol.js";
 import {
   assertDeviceProviderDeclarations,
   DEVICE_PROVIDER_EXTENSION_POINT,
@@ -75,6 +76,11 @@ describe("device-provider@2", () => {
     );
     expect(() => assertDeviceProviderDeclarations(null)).toThrow(TypeError);
     expect(() => assertDeviceProviderDeclarations([])).toThrow(TypeError);
+  });
+
+  it("protocol is 8 and has no scoped operations", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(8);
+    expect(() => parseDeviceFrame({ op: "prepareReadFile", args: {} }, "req")).toThrow();
   });
 
   it("parses an exec result's network report, capped at 20 per list", () => {
