@@ -196,10 +196,11 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
  * endpoint aliases; 4: silent tool invocation; 5: scoped named secrets;
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
- * 8: reviewed push delivery; 9: reviewed identity exchange policies). Both targeted version 8
- * during development.
+ * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
+ * plan task 2.5b marks isolatable, see {@link ISOLATED_SINCE}). Both targeted version 8 during
+ * development.
  */
-export const PERMISSION_CATALOG_VERSION = 9;
+export const PERMISSION_CATALOG_VERSION = 10;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -600,6 +601,9 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
  */
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   "trigger-source@1": 2,
+  // 2.5b: the brokered send path (2.3f); push-apns, push-fcm and push-jpush run on the real
+  // isolated tier (plugins#491, run 48726139379)
+  "push-provider@1": 10,
 });
 
 /**

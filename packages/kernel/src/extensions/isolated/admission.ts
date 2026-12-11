@@ -267,7 +267,7 @@ export interface IsolatedSectionGrant {
   browserFullAccess?: boolean;
   /** Exercises the identity adapter without changing production placement before 2.5a. */
   identitySourceFixture?: true;
-  /** Exercises the push broker isolated without changing production placement before 2.5b. */
+  /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
 }
 

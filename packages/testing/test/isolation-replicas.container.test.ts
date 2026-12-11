@@ -32,7 +32,7 @@ type PushCoverage = { appId: string; providers: string[] };
 // `@capybara-hq/testing/isolation` slice 2 for real (isolation profile only, like
 // isolation.container.test.ts): two isolated replicas where a revocation on replica 0 makes
 // replica 1 stop serving the plugin with its hints dropped (the grant epoch alone), and a brokered
-// push provider admitted with `pushProviderFixture` whose reviewed origin (port 443) the net seam
+// push provider (the catalog marks push-provider@1 isolatable, 2.5b) whose reviewed origin (port 443) the net seam
 // maps to a local HTTPS fake on a random port with a test CA. The push comes from a real event made
 // through the public API (an inbox item posted by an isolated plugin's UI action): its delivery
 // reaches the fake with the kernel-placed credential, and a template naming an origin no endpoint
@@ -222,7 +222,6 @@ describe.skipIf(skip !== null)(
         const kernel = await startIsolatedTestKernel({
           stack: await sharedStack(),
           extensions: archives.map((a) => a.file),
-          admission: { [push]: { pushProviderFixture: true } },
           // warnings and errors, for the diagnostics of a timed-out wait
           log: {
             level: "warn",
