@@ -56,7 +56,7 @@ describe("GET /api/v1/meta", () => {
       icon: null,
       icons: { app: null, maskable: null, favicon: null },
       // no dial-in provider speaking capybara-device is loaded: the SDK's major
-      protocols: { device: { min: 6, max: 6 } },
+      protocols: { device: { min: DEVICE_PROTOCOL_VERSION, max: DEVICE_PROTOCOL_VERSION } },
       features: { appSignIn: false, push: [] },
       appRedirectUris: [],
       appSchemes: [],
