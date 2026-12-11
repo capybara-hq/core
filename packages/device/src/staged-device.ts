@@ -426,7 +426,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // each running host process is recorded in the connection's directory; what a previous run of
   // this program left running (it died without stopping them) is killed now, before anything starts
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
-  if (hostServices) {
+  // the sweep reads macOS's process table (`ps -wwE`, `kern.boottime`); elsewhere the lifeline
+  // guard alone ends what a killed run left
+  if (hostServices && platform === "darwin") {
     const log = o.log ?? ((line: string) => console.error(line));
     // a failure to read the process table is logged and never blocks the start
     const killed = sweepHostLeftovers(hostRecordDir, { warn: log });

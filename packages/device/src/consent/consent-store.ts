@@ -7,7 +7,7 @@ import {
   type MachineConsent,
 } from "@capybara-hq/plugin-sdk";
 import { withPolicyLock, writePrivate } from "../state.js";
-import { CONSENT_TEXT_DIGEST } from "./texts.js";
+import { CONSENT_TEXT_DIGEST, isSafeText } from "./texts.js";
 
 /** The consent file's name in a connection's directory (`<machineDir>/connections/<deviceId>`). */
 export const CONSENT_FILE = "consent.json";
@@ -18,11 +18,13 @@ export const SERVICE_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 /** How often {@link ConsentStore.watch} reads the file besides its change notifications. */
 export const CONSENT_POLL_MS = 2_000;
 
-/** A host service the owner approved, bound to the digest of its files. */
+/** A host service the owner approved, bound to the digest of its files and its entry. */
 export interface ServiceApproval {
   /** `<extension>.<service>`, the device service id. */
   id: string;
   digest: string;
+  /** The entry file it runs, relative to its code directory (the program the owner was shown). */
+  entry: string;
   /** ISO 8601. */
   allowedAt: string;
 }
@@ -49,6 +51,29 @@ export class ConsentFileError extends Error {
     );
     this.name = "ConsentFileError";
   }
+}
+
+/** An approval would exceed {@link MACHINE_CONSENT_MAX_SERVICES}; nothing was written. */
+export class ConsentFullError extends Error {
+  constructor() {
+    super(
+      `At most ${MACHINE_CONSENT_MAX_SERVICES} host services can be approved on this machine; revoke one first (capybara-device services revoke)`,
+    );
+    this.name = "ConsentFullError";
+  }
+}
+
+/** A service entry as an approval stores it: a plain relative path, shown to the owner as is. */
+export function validServiceEntry(entry: unknown): entry is string {
+  return (
+    typeof entry === "string" &&
+    entry.length > 0 &&
+    entry.length <= 512 &&
+    isSafeText(entry) &&
+    !entry.startsWith("/") &&
+    !entry.includes("\\") &&
+    entry.split("/").every((s) => s !== "" && s !== "." && s !== "..")
+  );
 }
 
 const STATES: readonly string[] = ["on", "off", "never"];
@@ -138,20 +163,23 @@ export class ConsentStore {
     });
   }
 
-  /** Approves `id` with exactly `digest`, replacing an earlier approval of the service. */
-  allowService(id: string, digest: string): void {
+  /**
+   * Approves `id` with exactly `digest` and `entry`, replacing an earlier approval of the service.
+   * Throws {@link ConsentFullError} (writing nothing) past {@link MACHINE_CONSENT_MAX_SERVICES}.
+   */
+  allowService(id: string, digest: string, entry: string): void {
     checkId(id);
     if (!SERVICE_DIGEST_RE.test(digest)) throw new Error(`Invalid files digest ${digest}`);
+    if (!validServiceEntry(entry))
+      throw new Error(`Invalid service entry ${JSON.stringify(entry)}`);
     this.update((f) => {
-      if (f.services.some((s) => s.id === id && s.digest === digest)) return undefined;
+      if (f.services.some((s) => s.id === id && s.digest === digest && s.entry === entry))
+        return undefined;
       const others = f.services.filter((s) => s.id !== id);
-      if (others.length >= MACHINE_CONSENT_MAX_SERVICES)
-        throw new Error(
-          `At most ${MACHINE_CONSENT_MAX_SERVICES} host services can be approved; revoke one first`,
-        );
+      if (others.length >= MACHINE_CONSENT_MAX_SERVICES) throw new ConsentFullError();
       return {
         ...f,
-        services: [...others, { id, digest, allowedAt: this.now().toISOString() }],
+        services: [...others, { id, digest, entry, allowedAt: this.now().toISOString() }],
       };
     });
   }
@@ -177,14 +205,17 @@ export class ConsentStore {
   }
 
   /**
-   * Whether the host service `id` may run with the files of `digest`: host services on and the
-   * service approved with exactly this digest. False on any doubt (fail closed).
+   * Whether the host service `id` may run `entry` from the files of `digest`: host services on and
+   * the service approved with exactly this digest and entry. False on any doubt (fail closed).
    */
-  holds(id: string, digest: string | undefined): boolean {
+  holds(id: string, digest: string | undefined, entry: string): boolean {
     if (digest === undefined) return false;
     try {
-      const c = this.read();
-      return c.hostServices === "on" && c.services.some((s) => s.id === id && s.digest === digest);
+      const f = this.readFile();
+      return (
+        f.hostServices === "on" &&
+        f.services.some((s) => s.id === id && s.digest === digest && s.entry === entry)
+      );
     } catch {
       return false;
     }
@@ -286,17 +317,20 @@ function parseConsentFile(raw: unknown, file: string): ConsentFile {
       throw bad("a service is not an object");
     const r = e as Record<string, unknown>;
     if (
-      Object.keys(r).some((k) => k !== "id" && k !== "digest" && k !== "allowedAt") ||
+      Object.keys(r).some(
+        (k) => k !== "id" && k !== "digest" && k !== "entry" && k !== "allowedAt",
+      ) ||
       typeof r.id !== "string" ||
       !DEVICE_SERVICE_ID_RE.test(r.id) ||
       typeof r.digest !== "string" ||
       !SERVICE_DIGEST_RE.test(r.digest) ||
+      !validServiceEntry(r.entry) ||
       !isIso(r.allowedAt)
     )
       throw bad("a service is malformed");
     if (seen.has(r.id)) throw bad(`the service ${r.id} repeats`);
     seen.add(r.id);
-    return { id: r.id, digest: r.digest, allowedAt: r.allowedAt };
+    return { id: r.id, digest: r.digest, entry: r.entry, allowedAt: r.allowedAt };
   });
   return {
     version: 1,

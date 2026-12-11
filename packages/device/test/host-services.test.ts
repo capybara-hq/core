@@ -67,6 +67,8 @@ async function fixture(
     answers?: DialogAnswer[];
     /** Another dialog (default: the fake one answering {@link answers}). */
     dialog?: (queue: PromptsQueue) => Dialog;
+    /** The clock of the remembered refusals. */
+    now?: () => number;
     /** The first wait of the host event resend timer. */
     eventResendMs?: number;
   } = {},
@@ -97,7 +99,11 @@ async function fixture(
     workspace,
     launcher: () => sandboxed.launcher,
     hostLauncher: () => o.hostLauncher ?? host.launcher,
-    hostConsent: new HostConsent(consent, { dialog: () => dialog, queue }),
+    hostConsent: new HostConsent(consent, {
+      dialog: () => dialog,
+      queue,
+      ...(o.now && { now: o.now }),
+    }),
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
@@ -111,7 +117,7 @@ async function fixture(
 /** The owner turns host services on and approves `f` of the service (as a dialog's Allow does). */
 function allow(consent: ConsentStore, f: Record<string, string> = files()) {
   consent.set("hostServices", "on");
-  consent.allowService(KEY, digestOf(f));
+  consent.allowService(KEY, digestOf(f), Object.keys(f)[0] as string);
 }
 
 const files = (main = "// agents v1") => ({ "main.js": main });
@@ -364,6 +370,7 @@ it("off shows the combined dialog once and Allow sets on plus the service", asyn
         plugin: "ext",
         name: "agents",
         program: expect.stringMatching(/svc-files\/ext\.agents\/main\.js$/),
+        entry: "main.js",
         digest: digestOf(files()),
       },
     },
@@ -393,6 +400,139 @@ it("Don't ask again sets never; concurrent requests share one dialog", async () 
   expect(b).toMatchObject({ ok: false, error: { reason: "never" } });
   expect(asked).toHaveLength(1);
   expect(consent.read().hostServices).toBe("never");
+});
+
+it("a host entry with control or format characters is refused before any dialog", async () => {
+  const { supervisor, asked, host } = await fixture({ answers: ["allow"] });
+  for (const entry of [
+    "main\n.js",
+    "a\u202e.js",
+    "\u001b[31m.js",
+    "x\u2028y.js",
+    "\u0085.js",
+    "z\u200b.js",
+  ]) {
+    // with the files, and digest-only (where the entry need not be one of them)
+    expect(
+      await serveServiceOp(supervisor, hostEnsure({ [entry]: "// x" }), signal()),
+    ).toMatchObject({ ok: false, error: { kind: "invalid" } });
+    expect(
+      await serveServiceOp(
+        supervisor,
+        {
+          op: "service.ensure",
+          host: true,
+          spec: { name: KEY, entry, args: [] },
+          filesDigest: digestOf(files()),
+        },
+        signal(),
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "invalid" } });
+  }
+  expect(asked).toEqual([]);
+  expect(host.calls).toHaveLength(0);
+});
+
+it("a digest-only start without stored files answers files_needed before asking", async () => {
+  const { supervisor, asked, consent } = await fixture({ answers: ["allow"] });
+  const digestOnly = (digest: string) => ({
+    op: "service.ensure",
+    host: true,
+    spec: { name: KEY, entry: "main.js", args: [] },
+    filesDigest: digest,
+  });
+  expect(await serveServiceOp(supervisor, digestOnly(digestOf(files())), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "files_needed" },
+  });
+  // stored files of another digest: a made-up digest never reaches a dialog either
+  allow(consent);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  await supervisor.stop(KEY, signal());
+  consent.set("hostServices", "off");
+  expect(
+    await serveServiceOp(supervisor, digestOnly(`sha256:${"9".repeat(64)}`), signal()),
+  ).toMatchObject({ ok: false, error: { kind: "files_needed" } });
+  expect(asked).toEqual([]);
+});
+
+it("Not now is remembered for five minutes per service, files and entry", async () => {
+  let now = 1_000_000;
+  const { supervisor, asked } = await fixture({ now: () => now, answers: ["not-now", "timeout"] });
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", reason: "not-now" },
+  });
+  // the same question again: refused without a dialog
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", reason: "declined" },
+  });
+  expect(asked).toHaveLength(1);
+  // other files are another question (and an unanswered one is remembered too)
+  const v2 = files("// agents v2");
+  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
+    error: { reason: "timeout" },
+  });
+  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
+    error: { reason: "declined" },
+  });
+  expect(asked).toHaveLength(2);
+  // five minutes later the owner is asked again
+  now += 5 * 60_000;
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    error: { reason: "not-now" },
+  });
+  expect(asked).toHaveLength(3);
+});
+
+it("a different entry with the same digest asks again", async () => {
+  const { supervisor, asked, consent, host } = await fixture();
+  const both = { "main.js": "// main", "other.js": "// other" };
+  allow(consent, both);
+  const other = hostEnsure(both);
+  const res = await serveServiceOp(
+    supervisor,
+    { ...other, spec: { ...other.spec, entry: "other.js" } },
+    signal(),
+  );
+  expect(res).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", digest: digestOf(both) },
+  });
+  expect(asked).toMatchObject([
+    { kind: "service", updated: true, service: { entry: "other.js", digest: digestOf(both) } },
+  ]);
+  expect(host.calls).toHaveLength(0);
+});
+
+it("the combined Allow past the approval limit changes nothing", async () => {
+  const { connDir, supervisor, consent } = await fixture({ answers: ["allow"] });
+  const at = new Date().toISOString();
+  const services = Array.from({ length: 256 }, (_, i) => ({
+    id: `ext.s${i}`,
+    digest: digestOf(files()),
+    entry: "main.js",
+    allowedAt: at,
+  }));
+  await writeFile(
+    join(connDir, CONSENT_FILE),
+    JSON.stringify({
+      version: 1,
+      textDigest: `sha256:${"0".repeat(64)}`,
+      consentedAt: at,
+      outsideSandbox: "off",
+      hostServices: "off",
+      services,
+      revision: 7,
+    }),
+    { mode: 0o600 },
+  );
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: false,
+    error: { kind: "consent_needed", reason: "full" },
+  });
+  expect(consent.read()).toMatchObject({ hostServices: "off", revision: 7 });
 });
 
 it("prompts allow admits exactly the queued digest", async () => {
@@ -476,7 +616,7 @@ it("a consent file other users can write allows nothing", async () => {
   allow(consent);
   const { chmod } = await import("node:fs/promises");
   await chmod(join(connDir, CONSENT_FILE), 0o666);
-  expect(consent.holds(KEY, digestOf(files()))).toBe(false);
+  expect(consent.holds(KEY, digestOf(files()), "main.js")).toBe(false);
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
     error: { kind: "denied" },
@@ -604,15 +744,15 @@ it("services list, enable, revoke and revoke --all change the consent", async ()
   expect(lines.join("\n")).toContain("Approved services: none");
   expect(await cli(["services", "enable"])).toBe(0);
   expect(store.read().hostServices).toBe("on");
-  store.allowService(KEY, digest);
-  store.allowService("ext.other", digest);
+  store.allowService(KEY, digest, "main.js");
+  store.allowService("ext.other", digest, "main.js");
   lines.length = 0;
   expect(await cli(["services", "list"])).toBe(0);
   expect(lines.join("\n")).toContain("Host services: on");
   expect(lines.join("\n")).toContain(`${KEY}  ${digest}`);
   expect(await cli(["services", "revoke", KEY])).toBe(0);
-  expect(store.holds(KEY, digest)).toBe(false);
-  expect(store.holds("ext.other", digest)).toBe(true);
+  expect(store.holds(KEY, digest, "main.js")).toBe(false);
+  expect(store.holds("ext.other", digest, "main.js")).toBe(true);
   expect(await cli(["services", "revoke", "--all"])).toBe(0);
   expect(store.read()).toMatchObject({ hostServices: "off", services: [] });
 });
@@ -625,9 +765,9 @@ it("consent for one connection does not allow another", async () => {
   // with two connections the command needs one named, like every per-connection command
   expect(await cli(["services", "enable"])).toBe(1);
   expect(await cli(["services", "enable", "-c", "dev-a"])).toBe(0);
-  a.allowService(KEY, digest);
-  expect(a.holds(KEY, digest)).toBe(true);
-  expect(b.holds(KEY, digest)).toBe(false);
+  a.allowService(KEY, digest, "main.js");
+  expect(a.holds(KEY, digest, "main.js")).toBe(true);
+  expect(b.holds(KEY, digest, "main.js")).toBe(false);
   // dev-b's program, reading its own consent, still refuses the start
   const { supervisor } = await fixture({ consentDir: dirs["dev-b"] as string });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({

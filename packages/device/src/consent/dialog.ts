@@ -190,19 +190,23 @@ export const zenityProgram: DialogProgram = {
 const qtText = (s: string) =>
   `<qt>${s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")}</qt>`;
 
+/**
+ * kdialog's Yes is its default button (Enter), so Yes is Not now and Allow is No: Enter never
+ * allows. Cancel (also Escape) is Don't ask again, which only ever narrows.
+ */
 export const kdialogProgram: DialogProgram = {
   command: "kdialog",
   args: (message, b) => [
     `--title=${DIALOG_TITLE}`,
-    `--yes-label=${b.allow}`,
-    `--no-label=${b.never}`,
-    `--cancel-label=${b.notNow}`,
+    `--yes-label=${b.notNow}`,
+    `--no-label=${b.allow}`,
+    `--cancel-label=${b.never}`,
     "--yesnocancel",
     qtText(message),
   ],
   // 0 yes, 1 no, 2 cancel
   answer: (code) =>
-    code === 0 ? "allow" : code === 1 ? "never" : code === 2 ? "not-now" : "failed",
+    code === 0 ? "not-now" : code === 1 ? "allow" : code === 2 ? "never" : "failed",
 };
 
 /**

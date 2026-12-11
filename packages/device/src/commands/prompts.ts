@@ -18,8 +18,9 @@ function apply(store: ConsentStore, p: QueuedPrompt): string {
     store.set("outsideSandbox", "on");
     return "Approved calls may now run outside the sandbox on this computer.";
   }
+  // the approval first: past the limit it writes nothing and the switch stays as it was
+  store.allowService(p.service.id, p.service.digest, p.service.entry);
   if (p.kind === "host-services") store.set("hostServices", "on");
-  store.allowService(p.service.id, p.service.digest);
   return `Allowed ${p.service.id} with files ${p.service.digest}; its next start runs it.`;
 }
 
@@ -44,7 +45,12 @@ export async function promptsCommand(
       const lang = deps.lang ?? consentLanguage();
       for (const p of prompts) {
         out(`${p.id}  asked ${p.createdAt}`);
-        out(`  ${dialogMessage(p, lang)}`);
+        // the program JSON-quoted: whatever it holds reads as one quoted value
+        const shown =
+          p.kind === "outside-sandbox"
+            ? p
+            : { ...p, service: { ...p.service, program: JSON.stringify(p.service.program) } };
+        out(`  ${dialogMessage(shown, lang)}`);
         if (p.kind !== "outside-sandbox") out(`  files ${p.service.digest}`);
       }
       out("Answer with: capybara-device prompts allow <id> | prompts deny <id>");

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -13,6 +13,7 @@ const service = (digest = D1, id = "ext.agents") => ({
   plugin: id.split(".")[0] as string,
   name: id.split(".")[1] as string,
   program: `/d/svc-files/${id}/main.js`,
+  entry: "main.js",
   digest,
 });
 
@@ -50,6 +51,27 @@ it("queues each question once in a private file, the newest kept", () => {
   expect(() => queue.list()).toThrow(/other users/);
 });
 
+it("a prompt showing control or format characters is refused", async () => {
+  const queue = new PromptsQueue(dir);
+  for (const program of [
+    "/d/a\u001b[2K/main.js",
+    "/d/a\nfake line/main.js",
+    "/d/\u202egnp/main.js",
+  ])
+    expect(() =>
+      queue.enqueue({ kind: "host-services", service: { ...service(), program } }),
+    ).toThrow(/plain text/);
+  // a file holding one (written by something else) is refused as a whole
+  const id = queue.enqueue({ kind: "host-services", service: service() });
+  const file = join(dir, PROMPTS_FILE);
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  raw.prompts[0].service.program = "/d/x\u2028y/main.js";
+  writeFileSync(file, JSON.stringify(raw), { mode: 0o600 });
+  expect(() => queue.list()).toThrow(/malformed/);
+  expect(await run({ action: "allow", id })).toBe(1);
+  expect(new ConsentStore(dir).read().revision).toBe(0);
+});
+
 it("prompts list shows each question with its id", async () => {
   expect(await run({ action: "list" })).toBe(0);
   expect(lines).toEqual(["No questions are waiting on this machine."]);
@@ -57,8 +79,9 @@ it("prompts list shows each question with its id", async () => {
   lines.length = 0;
   expect(await run({ action: "list" })).toBe(0);
   expect(lines.join("\n")).toContain(id);
+  // the program JSON-quoted
   expect(lines.join("\n")).toContain(
-    "ext wants to start agents on this computer as you: /d/svc-files/ext.agents/main.js",
+    'ext wants to start agents on this computer as you: "/d/svc-files/ext.agents/main.js"',
   );
   expect(lines.join("\n")).toContain(D1);
 });
@@ -79,8 +102,8 @@ it("prompts allow records exactly what the prompt named", async () => {
     services: [{ id: "ext.agents", digest: D1 }],
   });
   expect(await run({ action: "allow", id: single })).toBe(0);
-  expect(store.holds("ext.other", D2)).toBe(true);
-  expect(store.holds("ext.agents", D2)).toBe(false);
+  expect(store.holds("ext.other", D2, "main.js")).toBe(true);
+  expect(store.holds("ext.agents", D2, "main.js")).toBe(false);
   expect(await run({ action: "allow", id: outside })).toBe(0);
   expect(store.read().outsideSandbox).toBe("on");
   expect(queue.list()).toEqual([]);
