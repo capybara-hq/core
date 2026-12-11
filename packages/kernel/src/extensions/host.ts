@@ -189,6 +189,7 @@ import {
   observeNodeSandboxBytes,
 } from "./isolated/metrics.js";
 import { isolatedDestinationAllowed } from "./isolated/network-allowance.js";
+import { NetworkPolicyCache } from "./isolated/network-policy-cache.js";
 import { NodeBudgetReader } from "./isolated/node-budget.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import {
@@ -1035,6 +1036,8 @@ export class ExtensionHost {
    * an instance with a package opened its permission lease.
    */
   private readonly grantEpoch: GrantEpoch;
+  /** Each org's network policy for isolated `ctx.net` checks, per grant epoch (plan task 2.7c). */
+  private readonly networkPolicies: NetworkPolicyCache;
   private readonly epochReader: ReturnType<typeof grantEpochReader>;
   /** Which orgs get their own label on the isolation metrics (the largest few). */
   private readonly orgLabels: OrgLabels;
@@ -1287,6 +1290,10 @@ export class ExtensionHost {
       },
       onFault: (err) => this.log.warn("reading the extension grant epoch failed", { err }),
     });
+    this.networkPolicies = new NetworkPolicyCache(
+      (org) => this.allowances.policyFor(org),
+      () => this.grantEpoch.fresh(),
+    );
     this.isolatedGrants = new IsolatedInvocationGrants(
       this.grantEpoch,
       capacity.grantCacheEntries,
@@ -4334,7 +4341,7 @@ export class ExtensionHost {
             },
             network: (url, orgId) =>
               isolatedDestinationAllowed(declared, url, orgId, (org) =>
-                this.allowances.policyFor(org),
+                this.networkPolicies.get(org),
               ),
           },
         });

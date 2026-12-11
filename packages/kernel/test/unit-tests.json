@@ -97,6 +97,7 @@
   "extensions/isolated-lanes.test.ts",
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-metrics.test.ts",
+  "extensions/isolated-network-policy-cache.test.ts",
   "extensions/isolated-node-budget.test.ts",
   "extensions/isolated-official-setup.test.ts",
   "extensions/isolated-postgres-gate.test.ts",

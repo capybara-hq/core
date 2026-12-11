@@ -115,6 +115,7 @@ interface Instruments {
   laneExits: Counter;
   startFailures: Counter;
   launchRetries: Counter;
+  networkPolicyReads: Counter;
   coldWait: Counter;
   rejections: Counter;
   searchLogsSuppressed: Counter;
@@ -178,6 +179,11 @@ function create(meter: Meter): Instruments {
       unit: "{lane}",
       description:
         "Initialized isolated lanes that ended, by reason (normal, idle_reap, crash, killed)",
+    }),
+    networkPolicyReads: meter.createCounter("capybara.isolation.network_policy_reads", {
+      unit: "{read}",
+      description:
+        "Org network policy lookups of isolated ctx.net calls, by result (hit: cached at the fresh grant epoch; miss: read from PostgreSQL)",
     }),
     startFailures: meter.createCounter("capybara.isolation.lane_start_failures", {
       unit: "{lane}",
@@ -310,6 +316,11 @@ function instruments(): Instruments {
 }
 
 /** Reports the grant epoch's age on this replica until the returned function is called. */
+/** One org network policy lookup of the isolated broker (`network-policy-cache.ts`). */
+export function recordNetworkPolicyRead(result: "hit" | "miss"): void {
+  instruments().networkPolicyReads.add(1, { result });
+}
+
 export function observeGrantEpochLag(source: LagSource): () => void {
   instruments();
   lagSources.add(source);

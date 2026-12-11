@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 import { Inject, Injectable, Module } from "@nestjs/common";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { publicSuffixWildcard } from "../devices/public-suffix.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
@@ -14,8 +15,10 @@ import { OrgLock, OrgLockModule } from "./org-lock.js";
 /**
  * Org network allowances (plugin safe fetch spec): the internal endpoints a super admin lets one
  * org's extension requests (`ctx.net.fetch` made for that org) reach although they resolve to
- * private or loopback addresses. Stored in `capybara.org_network_allowances`, read from PG on every
- * call (no in-process cache: a removal takes effect on the next request on every replica).
+ * private or loopback addresses. Stored in `capybara.org_network_allowances` and read from PG for
+ * every in-process request. The isolated broker caches each org's policy per grant epoch
+ * (`isolated/network-policy-cache.ts`): a change advances the epoch (migration 0261), so every
+ * replica reads the new policy within the 5 s revocation bound.
  *
  * An entry is one of:
  * - a hostname or a `*.domain` wildcard (https, any port; the domain has at least two labels and is
@@ -363,20 +366,33 @@ export class OrgNetworkAllowances {
    * and CIDRs `allowPrivateHosts`. A deleted (or unknown) org allows nothing.
    */
   async policyFor(orgId: string): Promise<OrgNetworkPolicy> {
-    const rows = await this.db
-      .selectFrom("org_network_allowances as a")
-      .innerJoin("orgs as o", "o.id", "a.org_id")
-      .select("a.entry")
-      .where("a.org_id", "=", orgId)
-      .where("o.deleted_at", "is", null)
-      .orderBy("a.created_at")
-      .execute();
-    const policy: OrgNetworkPolicy = { allowPrivateHosts: [], trustedOrigins: [] };
-    for (const { entry } of rows) {
-      (isOrigin(entry) ? policy.trustedOrigins : policy.allowPrivateHosts).push(entry);
-    }
-    return policy;
+    return readOrgNetworkPolicy(this.db, orgId);
   }
+}
+
+/**
+ * The exemptions of an org-bound request, read from PostgreSQL ({@link OrgNetworkAllowances.policyFor}).
+ * Its tables carry the grant epoch trigger (migration 0261), which the isolated policy cache
+ * relies on.
+ */
+export async function readOrgNetworkPolicy(
+  db: Pick<KernelSchemaDb, "selectFrom">,
+  orgId: string,
+): Promise<OrgNetworkPolicy> {
+  const rows = await db
+    .selectFrom("org_network_allowances as a")
+    .innerJoin("orgs as o", "o.id", "a.org_id")
+    .select("a.entry")
+    .where("a.org_id", "=", orgId)
+    .where("o.deleted_at", "is", null)
+    // a stable order that reads no audit column (the grant epoch trigger ignores those)
+    .orderBy("a.entry")
+    .execute();
+  const policy: OrgNetworkPolicy = { allowPrivateHosts: [], trustedOrigins: [] };
+  for (const { entry } of rows) {
+    (isOrigin(entry) ? policy.trustedOrigins : policy.allowPrivateHosts).push(entry);
+  }
+  return policy;
 }
 
 /** The raw entry as echoed in an error, cut to {@link ECHO_MAX_LENGTH} characters. */

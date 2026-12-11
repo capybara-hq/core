@@ -33,6 +33,10 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
+import {
+  OrgNetworkAllowances,
+  readOrgNetworkPolicy,
+} from "../../src/orgs/network-allowances.service.js";
 import { OrgsService } from "../../src/orgs/orgs.service.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -145,6 +149,8 @@ describe("trigger coverage", () => {
           permissions: [] as unknown as PermissionSet,
           orgId: scope,
         });
+    // the isolated broker's network policy, cached per grant epoch (plan task 2.7c)
+    await readOrgNetworkPolicy(compileDb, "org");
     const isolatedQueries = [...queries];
     await readGrantSurfacesBySha256(compileDb, ["sha"]);
     // the deployed revision's grant (replica rows bound by the revision they serve)
@@ -195,6 +201,7 @@ describe("trigger coverage", () => {
     expect(read).toContain("extension_revision_grants");
     expect(read).toContain("extension_replica_status");
     expect(read).toContain("extension_revision_grant_orgs");
+    expect(read).toContain("org_network_allowances");
     expect(read.filter((name) => !byTable.has(name))).toEqual([]);
     const text = isolatedQueries.join("\n");
     /**
@@ -476,6 +483,21 @@ describe("existing revoking writers", () => {
     expect(
       await moved(() => asPlatform("uninstall the fixture", () => ops.uninstall(name, null))),
     ).toBe(1n);
+  });
+
+  it("org network allowance added and removed (org.network_allowance_added / _removed)", async () => {
+    const allowances = k.app.get(OrgNetworkAllowances);
+    const actor = { accountId: ownerId };
+    let id = "";
+    expect(
+      await moved(async () => {
+        id = (await withOrgScope(orgId, () => allowances.add(orgId, "internal.example.com", actor)))
+          .id;
+      }),
+    ).toBe(1n);
+    expect(await moved(() => withOrgScope(orgId, () => allowances.remove(orgId, id, actor)))).toBe(
+      1n,
+    );
   });
 
   it("org deletion (org.deleted)", async () => {
