@@ -1,9 +1,9 @@
 /**
  * The machine's operation backend on `@anthropic-ai/sandbox-runtime` (device model simplification
  * design, §6.1 "Sandbox runtime"): every sandboxed command runs in the runtime's sandbox
- * (Seatbelt on macOS; bubblewrap on Linux, added with the Linux backend) under
- * {@link runtimeConfig}, and file operations run in this process ({@link MachineFiles}). Shared by
- * the platforms; only the worker that runs a command differs.
+ * (Seatbelt on macOS; bubblewrap on Linux and WSL2, in the connection's one network namespace,
+ * {@link ConnectionNetns}) under `runtimeConfig`, and file operations run in this process
+ * ({@link MachineFiles}). Shared by the platforms.
  */
 
 import {
@@ -17,6 +17,7 @@ import {
 import { MachineFiles } from "../files/ops.js";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
+import type { ConnectionNetns } from "./linux-netns.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "./operation-worker.js";
 
 /** One command of an operation. */
@@ -43,7 +44,13 @@ export interface RuntimeBackendOptions {
   /** The connection's temporary directory (default: the worker's, `capybara-op-<deviceId>`). */
   tempDir?: string;
   onDiagnostic?: (text: string) => void;
-  /** The worker (default: the macOS worker on darwin); a test seam. */
+  /**
+   * Linux: the connection's network namespace (owned by the staged device, which stops it on every
+   * terminal end of the connection). Started here before the first sandboxed command; required
+   * for sandboxed commands on Linux.
+   */
+  netns?: ConnectionNetns;
+  /** The worker (default: the operation worker on macOS and Linux); a test seam. */
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
   /** A test seam: the home and environment of version managers. */
   toolHome?: MacWorkerRequest["toolHome"];
@@ -54,9 +61,9 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBackend {
   const start = async (request: MacWorkerRequest, signal: AbortSignal) => {
     if (options.startWorker) return options.startWorker(request, signal);
-    if (process.platform !== "darwin")
+    if (process.platform !== "darwin" && process.platform !== "linux")
       throw new SandboxPermissionUnsupportedError(
-        "Sandboxed commands on this platform are not available yet",
+        "Sandboxed commands are not available on this platform; on Windows run capybara-device inside WSL2",
       );
     const { startMacOperationWorker } = await import("./operation-worker.js");
     return startMacOperationWorker(request, signal);
@@ -92,6 +99,16 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
         for (const r of refused)
           options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);
       }
+      let linuxNetnsPid: number | undefined;
+      if (process.platform === "linux" && !rules.outsideSandbox) {
+        if (!options.netns)
+          throw new SandboxPermissionUnsupportedError(
+            "Sandboxed commands on Linux need the connection's network namespace",
+          );
+        await options.netns.start();
+        signal.throwIfAborted();
+        linuxNetnsPid = options.netns.pid;
+      }
       const worker = await start(
         {
           kind: "exec",
@@ -104,6 +121,7 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
           ...(options.sandboxHome ? { sandboxHome: options.sandboxHome } : {}),
           ...(options.tempDir ? { tempDir: options.tempDir } : {}),
           ...(options.toolHome ? { toolHome: options.toolHome } : {}),
+          ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
           ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
           beforeLaunch: async () => signal.throwIfAborted(),
           onLaunch: async () => {},

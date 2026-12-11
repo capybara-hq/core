@@ -9,6 +9,7 @@ import {
   SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
 import type { FixedRules } from "../rules/fixed.js";
+import { linuxDenyWrite, linuxGitRules, linuxPlaceholders } from "./linux-write-denies.js";
 import type { LocalExecAuthority } from "./operation-types.js";
 import {
   askAllFor,
@@ -52,8 +53,9 @@ export interface TrustedLaunchIdentity {
 }
 
 /**
- * One command for the macOS worker (trusted construction). Every sandboxed command runs through
- * `@anthropic-ai/sandbox-runtime` (Seatbelt) with the configuration {@link runtimeConfig} builds
+ * One command for the operation worker (trusted construction; macOS and Linux). Every sandboxed
+ * command runs through `@anthropic-ai/sandbox-runtime` (Seatbelt on macOS, bubblewrap in the
+ * connection's network namespace on Linux) with the configuration {@link runtimeConfig} builds
  * from the operation's `rules` inside the machine's `fixed` rules; `rules.outsideSandbox` runs it
  * unwrapped, with the device program's environment minus every `CAPYBARA_` variable
  * ({@link escalatedEnvironment}). Whether such a call may run (the owner's consent) is decided
@@ -110,6 +112,12 @@ export interface MacWorkerRequest {
    * directory) and register Chromium's Mach services ({@link macServiceMachRules}); nothing else.
    */
   service?: { tmpDir: string; unixSockets: readonly string[]; writeRoots: readonly string[] };
+  /**
+   * Linux: the pid of the connection's network namespace holder (`ConnectionNetns`), which
+   * every sandboxed command and service of the connection joins (one shared loopback). A
+   * sandboxed Linux launch without it is refused.
+   */
+  linuxNetnsPid?: number;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -266,11 +274,11 @@ process.on('message',async message=>{try{
   if(credit && credit.seq===message.seq){const pending=credit;credit=undefined;if(message.ok)pending.resolve();else{outputFailed=true;pending.reject(Error('Managed sink failed'));child?.stdout.resume();}}
  }else if(message.type==='init'){
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
-  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported macOS sandbox runtime');await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);}
+  if(!full){let schema,fsSchema;({SandboxManager:manager,NetworkConfigSchema:schema,FilesystemConfigSchema:fsSchema}=await import(pathToFileURL(message.runtime)));if(!(schema?.shape?.resolvedAddressStrict&&schema?.shape?.fakeIpDoh&&schema?.shape?.allowResolved))throw Error('The sandbox runtime lacks the network patch');const probe=fsSchema?.safeParse?.({denyRead:[],allowWrite:[],denyWrite:[],writeRegexRules:[{action:'deny',operations:['file-write*'],regex:'^/probe$',vnodeType:'DIRECTORY'}]});if(!probe?.success||probe.data?.writeRegexRules?.[0]?.vnodeType!=='DIRECTORY')throw Error('The sandbox runtime lacks the write rules patch');message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);if(process.platform==='linux'){if(typeof manager.handOffLinuxMountPoints!=='function')throw Error('The sandbox runtime lacks the Linux placeholder patch');manager.handOffLinuxMountPoints();}}
   send({event:'ready',proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;
-  const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
+  const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script,mountPoints:full||process.platform!=='linux'?[]:manager.takeLinuxMountPoints()});
  }else if(message.type==='execute'){
   if(!wrapped||child||closing)throw Error('Immutable worker already consumed');
   child=spawn('/bin/bash',['-c',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe']});
@@ -392,9 +400,17 @@ export async function startMacOperationWorker(
   signal: AbortSignal,
 ): Promise<MacWorkerHandle> {
   signal.throwIfAborted();
-  if (process.platform !== "darwin")
+  if (process.platform !== "darwin" && process.platform !== "linux")
     throw new SandboxPermissionUnsupportedError(
-      "macOS operation workers are unavailable on this platform",
+      "Operation workers are unavailable on this platform",
+    );
+  if (
+    process.platform === "linux" &&
+    request.rules.outsideSandbox !== true &&
+    !(Number.isSafeInteger(request.linuxNetnsPid) && (request.linuxNetnsPid as number) > 1)
+  )
+    throw new SandboxPermissionUnsupportedError(
+      "A sandboxed command on Linux needs the connection's network namespace",
     );
   let readyResolve!: () => void;
   let readyReject!: (e: unknown) => void;
@@ -443,6 +459,8 @@ export async function startMacOperationWorker(
   // the places a sandboxed command may write, for the clean-up after it ended
   let writable: readonly string[] = [];
   const full = request.rules.outsideSandbox === true;
+  // Linux: this command holds the process's placeholders until its worker ended
+  let placeholdersHeld = false;
   const completion = (async (): Promise<ExecResult> => {
     try {
       // Sandboxed workers import only the sealed private copy of the verified runtime closure the
@@ -513,6 +531,23 @@ export async function startMacOperationWorker(
         writable = [...(config.filesystem.allowWrite ?? [])].filter(
           (p): p is string => typeof p === "string",
         );
+        if (process.platform === "linux") {
+          // join the connection's namespace instead of one per command (shared loopback)
+          Object.assign(config.network, { linuxNetworkNamespacePid: request.linuxNetnsPid });
+          // bubblewrap holds no `**` pattern: name every `.git` in the write roots literally
+          const git = linuxGitRules(
+            config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
+          );
+          config.filesystem.allowWrite.push(...git.allowWrite);
+          config.filesystem.denyWrite = linuxDenyWrite([
+            ...config.filesystem.denyWrite,
+            ...git.denyWrite,
+          ]);
+          if (git.truncated)
+            request.onDiagnostic?.(
+              `Stopped looking for git repositories to protect at ${git.truncated}: too many directories in the write roots`,
+            );
+        }
       }
       const initialized = message(runtime, "ready");
       runtime.send({
@@ -548,9 +583,16 @@ export async function startMacOperationWorker(
       // the call's environment (a NO_PROXY or HOST it sets still applies)
       const inner = `${full ? "" : sandboxShellPrefix(tmp)}${!full && exports ? `${exports}; ` : ""}exec /bin/bash -c ${shellQuote(args.command)}${request.managedOutput ? " 2>&1" : ""}`;
       const worker = runtime;
+      if (process.platform === "linux" && !full && !placeholdersHeld) {
+        linuxPlaceholders.begin();
+        placeholdersHeld = true;
+      }
       const wrapped = message(worker, "wrapped");
       worker.send({ type: "wrap", script: inner });
-      const script = String((await wrapped).script);
+      const wrappedInfo = await wrapped;
+      // Linux: the placeholders this wrap made, removed by the device once no command runs
+      if (Array.isArray(wrappedInfo.mountPoints)) linuxPlaceholders.add(wrappedInfo.mountPoints);
+      const script = String(wrappedInfo.script);
       await request.beforeLaunch();
       controller.signal.throwIfAborted();
       const cap = new OutputCap(args.maxOutputBytes);
@@ -682,6 +724,7 @@ export async function startMacOperationWorker(
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }
+      if (placeholdersHeld) linuxPlaceholders.end();
       // the sandbox keeps git from removing `.git/sequencer`: once the command is gone, the
       // trusted process removes it where empty
       if (!full && execStarted)

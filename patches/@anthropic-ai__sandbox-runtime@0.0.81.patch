@@ -1,3 +1,296 @@
+diff --git a/dist/sandbox/linux-sandbox-utils.js b/dist/sandbox/linux-sandbox-utils.js
+index b3acba671fe6356ad5d9e187ca13753f345f931b..1daefec6f61470b0d8c0e69a7432fd4ddff4fd17 100644
+--- a/dist/sandbox/linux-sandbox-utils.js
++++ b/dist/sandbox/linux-sandbox-utils.js
+@@ -512,6 +512,37 @@ const bwrapMountPoints = new Set();
+ // points — never before, because a live bind's source must stay.
+ // generateFilesystemArgs pins it read-only inside every sandbox that uses it.
+ let emptyMountSourceDir;
++/**
++ * capybara patch: the source bound on the placeholder of an absent write-denied file: an empty,
++ * read-only regular file in a private directory of this process. /dev/null was bound there, and
++ * bubblewrap's binds are nodev, so the placeholder could not even be read (EACCES): git, reading
++ * the denied but absent `$HOME/.gitconfig`, failed on it. Read, this one is empty, as the absent
++ * file would be; written, it refuses. Revalidated like the empty directory below.
++ */
++let emptyMountSourceFile;
++function ensureEmptyMountSourceFile() {
++    if (emptyMountSourceFile !== undefined) {
++        try {
++            const dir = fs.lstatSync(path.dirname(emptyMountSourceFile));
++            const file = fs.lstatSync(emptyMountSourceFile);
++            if (dir.isDirectory() && dir.uid === process.getuid?.() && (dir.mode & 0o077) === 0 &&
++                file.isFile() && file.uid === process.getuid?.() && file.size === 0 &&
++                (file.mode & 0o222) === 0) {
++                return emptyMountSourceFile;
++            }
++        }
++        catch {
++            // Gone, or no longer inspectable: make a new one below.
++        }
++    }
++    const dir = fs.mkdtempSync(path.join(tmpdir(), 'srt-empty-file-'));
++    fs.chmodSync(dir, 0o700);
++    const file = path.join(dir, 'empty');
++    fs.writeFileSync(file, '', { mode: 0o444, flag: 'wx' });
++    fs.chmodSync(file, 0o444);
++    emptyMountSourceFile = file;
++    return file;
++}
+ function ensureEmptyMountSourceDir() {
+     if (emptyMountSourceDir !== undefined) {
+         // Revalidated, not trusted: the path is under the system temp dir, which
+@@ -818,7 +849,8 @@ export class WorkingDirectoryChanged extends Error {
+  * so a prefix (`exec`, `timeout 30`) or a suffix (`&& next`) still composes.
+  * Throws {@link LinuxSandboxProfileError} when the profile cannot run.
+  */
+-function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
++// capybara patch: `launcher`, the words that run bwrap (nsenter into a shared network namespace)
++function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts, launcher = []) {
+     // Whose the arguments are and what lowers each share: the mandatory denies
+     // follow from what the working directory holds, not from the configuration.
+     const shares = () => `${mounts.mandatoryDenyArgs} of its arguments are built-in write protection, in no list of the configuration: shell and tool settings and each git repository's hooks and config, in and below the working directory, and the directories holding them. For fewer, run from a directory with fewer repositories in it, or allow writing to fewer of them; a lower mandatoryDenySearchDepth leaves the deeper ones unprotected. The other ${bwrapArgs.length - mounts.mandatoryDenyArgs} are what the configuration expands to: each path takes about three arguments, each environment variable two`;
+@@ -831,7 +863,7 @@ function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
+     if (mountWords.some(word => word.includes('\0'))) {
+         throw new LinuxSandboxProfileError('nul_in_path', 'Sandbox profile contains a path with a NUL byte, which neither a command line nor a file of bwrap arguments can carry');
+     }
+-    const inline = quote([bwrapBinary, ...bwrapArgs]);
++    const inline = quote([...launcher, bwrapBinary, ...bwrapArgs]);
+     const inlineBytes = Buffer.byteLength(inline, 'utf8');
+     const limit = maxArgStrlen() - 1;
+     if (inlineBytes <= limit - ARG_HEADROOM_BYTES) {
+@@ -857,6 +889,7 @@ function renderBwrapInvocation(bwrapBinary, bwrapArgs, mounts) {
+         `exec ${BWRAP_ARGS_FD}<"$1" && shift && exec "$@"`,
+         'srt-args',
+         bwrapArgsProfilePath(argsFd),
++        ...launcher,
+         bwrapBinary,
+         ...bwrapArgs.slice(0, mounts.start),
+         '--args',
+@@ -916,6 +949,24 @@ function registerExitCleanupHandler() {
+  *
+  * Also closes the `--args` profiles the wraps of this batch opened.
+  */
++/**
++ * capybara patch: placeholders handed off to the embedder instead of removed here. The count above
++ * is this process's; an embedder that runs each command in a process of its own would otherwise
++ * have one command's cleanup remove the placeholders a command of another process still has its
++ * denies mounted on, which lifts them (a write there then lands on the host). Once handed off,
++ * cleanup removes none: the embedder takes them ({@link takeBwrapMountPoints}) and removes them
++ * once no command of any of its processes runs.
++ */
++let mountPointsHandedOff = false;
++export function handOffBwrapMountPoints() {
++    mountPointsHandedOff = true;
++}
++/** capybara patch: the placeholders made so far (absent paths bwrap made), forgotten here. */
++export function takeBwrapMountPoints() {
++    const taken = [...bwrapMountPoints];
++    bwrapMountPoints.clear();
++    return taken;
++}
+ export function cleanupBwrapMountPoints(opts) {
+     if (!opts?.force) {
+         if (activeSandboxCount > 0) {
+@@ -932,7 +983,8 @@ export function cleanupBwrapMountPoints(opts) {
+     }
+     // Deepest first: a sandbox wrapped while another's directory mount point is
+     // there gets its own inside it, and a directory goes only when it is empty.
+-    const deepestFirst = [...bwrapMountPoints].sort((a, b) => b.length - a.length);
++    // capybara patch: none once handed off to the embedder
++    const deepestFirst = mountPointsHandedOff ? [] : [...bwrapMountPoints].sort((a, b) => b.length - a.length);
+     for (const mountPoint of deepestFirst) {
+         try {
+             // Only remove if it's still the empty file/directory bwrap created.
+@@ -956,7 +1008,19 @@ export function cleanupBwrapMountPoints(opts) {
+             // Ignore cleanup errors — the file may have already been removed
+         }
+     }
+-    bwrapMountPoints.clear();
++    if (!mountPointsHandedOff)
++        bwrapMountPoints.clear();
++    // capybara patch: the empty file source goes too (a live sandbox keeps its bind of it)
++    if (emptyMountSourceFile !== undefined) {
++        try {
++            fs.unlinkSync(emptyMountSourceFile);
++            fs.rmdirSync(path.dirname(emptyMountSourceFile));
++        }
++        catch {
++            // Gone already, or no longer ours as made: left alone.
++        }
++        emptyMountSourceFile = undefined;
++    }
+     if (emptyMountSourceDir !== undefined) {
+         try {
+             // rmdirSync, not a recursive remove: it neither follows a symlink nor
+@@ -1435,11 +1499,49 @@ const RELAYS_LISTEN = [
+     'done',
+     'unset _srt_since _srt_now _srt_up _srt_counts _srt_kind _srt_skip _srt_inuse _srt_http _srt_socks',
+ ];
++/**
++ * capybara patch: a command's own relay address in a network namespace other commands share
++ * (linuxNetworkNamespacePid). Fixed ports on 127.0.0.1 would collide: the second command's relay
++ * fails to bind and its proxy settings reach the first command's relay, whose proxy credential
++ * differs (407). Any 127.x.y.z is loopback on Linux; 127.0.x.x is left to the usual names.
++ */
++function relayAddress() {
++    const b = randomBytes(3);
++    return `127.${1 + (b[0] % 254)}.${b[1]}.${1 + (b[2] % 254)}`;
++}
++/**
++ * capybara patch: the readiness wait of {@link RELAYS_LISTEN} for relays on `address`: both of
++ * this command's listeners in /proc/net/tcp (LISTEN, state 0A), not the namespace-wide socket
++ * count, which other commands' sockets already satisfy. /proc/net/tcp prints an IPv4 address as
++ * the host's 32-bit word, so both byte orders are matched. Same rules as RELAYS_LISTEN: no
++ * program started, no `!`.
++ */
++function relaysListenOn(address) {
++    const octets = address.split('.').map(Number);
++    const hex = (list) => list.map(o => o.toString(16).toUpperCase().padStart(2, '0')).join('');
++    const forms = [...new Set([hex([...octets].reverse()), hex(octets)])];
++    const patterns = forms.flatMap(f => [`${f}:0C38:0A`, `${f}:0438:0A`]).join('|');
++    return [
++        '_srt_since=',
++        'while kill -0 "$_srt_http" "$_srt_socks" 2>/dev/null; do',
++        '  _srt_up=0',
++        '  while read -r _srt_skip _srt_local _srt_skip _srt_state _srt_skip; do',
++        `    case "$_srt_local:$_srt_state" in ${patterns}) _srt_up=$((_srt_up + 1)) ;; esac`,
++        '  done < /proc/net/tcp || break',
++        '  [ "$_srt_up" -lt 2 ] || break',
++        '  read -r _srt_now _srt_skip 2>/dev/null < /proc/uptime || break',
++        '  _srt_now=1${_srt_now%.*}${_srt_now#*.}',
++        '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 30 ] || break',
++        'done',
++        'unset _srt_since _srt_now _srt_up _srt_local _srt_state _srt_skip _srt_http _srt_socks',
++    ];
++}
+ /**
+  * Build the command that runs inside the sandbox.
+- * Sets up HTTP proxy on port 3128 and SOCKS proxy on port 1080
++ * Sets up HTTP proxy on port 3128 and SOCKS proxy on port 1080 (capybara patch: on `relayHost`
++ * only, when given)
+  */
+-function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, applySeccompPrefix, shell, socatPath) {
++function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, applySeccompPrefix, shell, socatPath, relayHost) {
+     // Default to bash for backward compatibility
+     const shellPath = shell || 'bash';
+     // Host filesystem is bind-mounted into the sandbox, so an explicit
+@@ -1454,8 +1556,10 @@ function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, apply
+     // nothing listens; one that takes IPv4 refuses a client to which `localhost`
+     // is ::1 and that tries no second address. So the family is named: IPv6 with
+     // IPv4 mapped in, which serves both, and IPv4 alone where that fails.
+-    const relay = (port, socketPath) => `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} UNIX-CONNECT:${socketPath} || ` +
+-        `exec ${socat} TCP4-LISTEN:${port},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`;
++    const relay = (port, socketPath) => relayHost
++        ? `{ exec ${socat} TCP4-LISTEN:${port},bind=${relayHost},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`
++        : `{ ${socat} TCP6-LISTEN:${port},ipv6only=0,${listen} UNIX-CONNECT:${socketPath} || ` +
++            `exec ${socat} TCP4-LISTEN:${port},${listen} UNIX-CONNECT:${socketPath}; } >/dev/null 2>&1 &`;
+     const socatCommands = [
+         relay(3128, httpSocketPath),
+         '_srt_http=$!',
+@@ -1467,7 +1571,7 @@ function buildSandboxCommand(httpSocketPath, socksSocketPath, userCommand, apply
+         // command (the kill), so under zsh a failing command reported 0. Single
+         // quotes, so $? and $rc are read when the trap runs, not when it is set.
+         "trap 'rc=$?; kill %1 %2 2>/dev/null; exit $rc' EXIT",
+-        ...RELAYS_LISTEN,
++        ...(relayHost ? relaysListenOn(relayHost) : RELAYS_LISTEN),
+     ];
+     // apply-seccomp runs after socat so socat can still create Unix sockets.
+     if (applySeccompPrefix) {
+@@ -1719,6 +1823,8 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+     // tampered with in between) would leave the binds already emitted pointing
+     // at a directory this same call has just judged not ours.
+     let emptySource;
++    // capybara patch: the empty file source (ensureEmptyMountSourceFile)
++    let emptyFileSource;
+     // Where a mount given `p` lands: `p` fully resolved, every symlink on the
+     // way and not one hop. One resolution per path per wrap, so every predicate
+     // below sees the same answer, and none before the mandatory-deny scan's
+@@ -2339,7 +2445,8 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+                 case MountPointKind.Directory:
+                     return (emptySource ?? (emptySource = ensureEmptyMountSourceDir()));
+                 case MountPointKind.File:
+-                    return '/dev/null';
++                    // capybara patch: an empty regular file (ensureEmptyMountSourceFile)
++                    return (emptyFileSource ?? (emptyFileSource = ensureEmptyMountSourceFile()));
+                 case MountPointKind.Unmakeable:
+                     // Never mounted: unmakeableDenyDests keeps it out of what is emitted.
+                     return '/dev/null';
+@@ -2799,6 +2906,10 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+     // like the store, to overlay any earlier --bind that covers it. A same-uid
+     // process on the host can still swap the source between wrap and run, which
+     // is outside what this library defends against.
++    // capybara patch: the empty file's directory is kept read-only too
++    if (emptyFileSource !== undefined) {
++        args.push('--ro-bind', path.dirname(emptyFileSource), path.dirname(emptyFileSource));
++    }
+     if (emptySource !== undefined) {
+         args.push('--ro-bind', emptySource, emptySource);
+     }
+@@ -2851,7 +2962,7 @@ async function generateFilesystemArgs(readConfig, writeConfig, maskedFileBinds,
+  * inheritable sets.
+  */
+ export async function wrapCommandWithSandboxLinux(params) {
+-    const { command, commandId, needsNetworkRestriction, httpSocketPath, socksSocketPath, httpProxyPort, socksProxyPort, proxyAuthToken, caCertPath, javaAgentJarPath, unsetEnvVars, setEnvVars, maskedFileBinds, maskedFileStoreDir, enableWeakerNestedSandbox, allowNestedUserNamespaces, allowAllUnixSockets, binShell, ripgrepConfig = { command: 'rg' }, mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH, allowGitConfig = false, gitSafeDirectories, seccompConfig, bwrapPath, socatPath, observeSocketPath, abortSignal, } = params;
++    const { command, commandId, needsNetworkRestriction, httpSocketPath, socksSocketPath, httpProxyPort, socksProxyPort, proxyAuthToken, caCertPath, javaAgentJarPath, unsetEnvVars, setEnvVars, maskedFileBinds, maskedFileStoreDir, enableWeakerNestedSandbox, allowNestedUserNamespaces, allowAllUnixSockets, binShell, ripgrepConfig = { command: 'rg' }, mandatoryDenySearchDepth = DEFAULT_MANDATORY_DENY_SEARCH_DEPTH, allowGitConfig = false, gitSafeDirectories, seccompConfig, bwrapPath, socatPath, observeSocketPath, abortSignal, networkNamespacePid, } = params;
+     // bubblewrap takes no patterns, so every path here is a name. The literal
+     // lists are folded into the lists they belong to, once, so that nothing
+     // below can read a list and miss them; a pattern in `allowOnly` that is no
+@@ -2889,6 +3000,16 @@ export async function wrapCommandWithSandboxLinux(params) {
+     // tag from a single key the same way.
+     const attributionKey = encodeSandboxedCommand(attributionKeyFor(command, commandId));
+     const bwrapArgs = ['--new-session', '--die-with-parent'];
++    // capybara patch: join the embedder's network namespace (its owner's user namespace with it)
++    // instead of a new one, with this command's own relay address in it
++    if (networkNamespacePid !== undefined &&
++        !(Number.isSafeInteger(networkNamespacePid) && networkNamespacePid > 1)) {
++        throw new Error(`Invalid linuxNetworkNamespacePid ${networkNamespacePid}`);
++    }
++    const launcher = networkNamespacePid !== undefined
++        ? ['nsenter', '--preserve-credentials', '--user', '--net', '-t', String(networkNamespacePid), '--']
++        : [];
++    const relayHost = networkNamespacePid !== undefined ? relayAddress() : undefined;
+     let applySeccompPrefix;
+     try {
+         // ========== SECCOMP FILTER (Unix Socket Blocking) ==========
+@@ -2961,7 +3082,9 @@ export async function wrapCommandWithSandboxLinux(params) {
+         if (needsNetworkRestriction) {
+             // Always unshare network namespace to isolate network access
+             // This removes all network interfaces, effectively blocking all network
+-            bwrapArgs.push('--unshare-net');
++            // capybara patch: a shared namespace (launcher) replaces the command's own
++            if (networkNamespacePid === undefined)
++                bwrapArgs.push('--unshare-net');
+             // If proxy sockets are provided, bind them into the sandbox to allow
+             // filtered network access through the proxy. If not provided, network
+             // is completely blocked (empty allowedDomains = block all)
+@@ -2988,7 +3111,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+                 // which forwards to the Unix socket that bridges to the host's proxy server
+                 const proxyEnv = generateProxyEnvVars(3128, // Internal HTTP listener port
+                 1080, // Internal SOCKS listener port
+-                caCertPath, proxyAuthToken, writeConfig === undefined, attributionKey);
++                caCertPath, proxyAuthToken, writeConfig === undefined, attributionKey, relayHost ?? 'localhost');
+                 bwrapArgs.push(...proxyEnv.flatMap((env) => {
+                     const firstEq = env.indexOf('=');
+                     const key = env.slice(0, firstEq);
+@@ -3106,7 +3229,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+         // so socat starts before seccomp is applied. Otherwise invoke apply-seccomp
+         // directly if we have a binary.
+         if (needsNetworkRestriction && httpSocketPath && socksSocketPath) {
+-            const sandboxCommand = buildSandboxCommand(httpSocketPath, socksSocketPath, command, applySeccompPrefix, shell, socatPath);
++            const sandboxCommand = buildSandboxCommand(httpSocketPath, socksSocketPath, command, applySeccompPrefix, shell, socatPath, relayHost);
+             bwrapArgs.push(sandboxCommand);
+         }
+         else if (applySeccompPrefix) {
+@@ -3116,7 +3239,7 @@ export async function wrapCommandWithSandboxLinux(params) {
+         else {
+             bwrapArgs.push(command);
+         }
+-        const wrappedCommand = renderBwrapInvocation(bwrapPath ?? 'bwrap', bwrapArgs, mounts);
++        const wrappedCommand = renderBwrapInvocation(bwrapPath ?? 'bwrap', bwrapArgs, mounts, launcher);
+         const restrictions = [];
+         if (needsNetworkRestriction)
+             restrictions.push('network');
 diff --git a/dist/sandbox/macos-sandbox-utils.js b/dist/sandbox/macos-sandbox-utils.js
 index 0e598b6..c6bfecb 100644
 --- a/dist/sandbox/macos-sandbox-utils.js
@@ -68,7 +361,7 @@ index 0e598b6..c6bfecb 100644
          allowGitConfig,
          enableWeakerNetworkIsolation,
 diff --git a/dist/sandbox/resolved-address-guard.js b/dist/sandbox/resolved-address-guard.js
-index 54970f7..f691443 100644
+index 54970f754e71188fb6ab98971b39560b0b8f8724..f69144351e5c8dc090cc20cd182bbc76125dfd33 100644
 --- a/dist/sandbox/resolved-address-guard.js
 +++ b/dist/sandbox/resolved-address-guard.js
 @@ -25,6 +25,8 @@
@@ -388,7 +681,7 @@ diff --git a/dist/sandbox/sandbox-config.js b/dist/sandbox/sandbox-config.js
 index 76b00b1..2bf2440 100644
 --- a/dist/sandbox/sandbox-config.js
 +++ b/dist/sandbox/sandbox-config.js
-@@ -608,6 +608,28 @@ export const NetworkConfigSchema = z.object({
+@@ -608,6 +608,35 @@ export const NetworkConfigSchema = z.object({
          'deniedDomains. A permitted name that resolves only into these is refused instead of dialed. A name may ' +
          'resolve to a denied address only if that IP literal (and port) is itself in allowedDomains. Not evaluated ' +
          'for connections routed through parentProxy (including one taken from HTTP_PROXY/HTTPS_PROXY) or mitmProxy (that hop resolves the name).'),
@@ -397,6 +690,13 @@ index 76b00b1..2bf2440 100644
 +        .boolean()
 +        .optional()
 +        .describe('If true, an IP-literal destination is judged by the resolved-address rules like a resolved name (the built-in classes, deniedResolvedAddresses, deniedDomains literals, this host\'s addresses), and localhost names get no loopback carve-out.'),
++    // capybara patch: one network namespace shared by every command of an embedder's connection
++    linuxNetworkNamespacePid: z
++        .number()
++        .int()
++        .min(2)
++        .optional()
++        .describe('Linux only: the pid of a process whose user and network namespaces every sandboxed command joins (nsenter) instead of bwrap --unshare-net, so the commands share one loopback. The embedder owns that namespace and keeps it free of any route but loopback: the proxy stays the only way out. Each command gets its own relay address (127.x.y.z) in it.'),
 +    // capybara patch: the embedder's decision on an address the guard would refuse
 +    allowResolved: z
 +        .custom(val => typeof val === 'function', { message: 'allowResolved must be a function' })
@@ -417,7 +717,7 @@ index 76b00b1..2bf2440 100644
      allowUnixSockets: z
          .array(z.string())
          .optional()
-@@ -640,6 +662,18 @@ export const NetworkConfigSchema = z.object({
+@@ -640,6 +669,18 @@ export const NetworkConfigSchema = z.object({
      }))
          .optional()
          .describe('macOS only: Additional XPC/Mach service names to allow looking up. Supports trailing-wildcard prefix matching (e.g., "2BUA8C4S2C.com.1password.*"). Needed for tools like 1Password CLI, Playwright, or the iOS Simulator that communicate via XPC.'),
@@ -436,7 +736,7 @@ index 76b00b1..2bf2440 100644
      httpProxyPort: z
          .number()
          .int()
-@@ -832,6 +866,17 @@ export const FilesystemConfigSchema = z.object({
+@@ -832,6 +873,17 @@ export const FilesystemConfigSchema = z.object({
          .boolean()
          .optional()
          .describe('Allow writes to .git/config files (default: false). Enables git remote URL updates while keeping .git/hooks protected.'),
@@ -455,9 +755,18 @@ index 76b00b1..2bf2440 100644
  /**
   * Configuration schema for ignoring specific sandbox violations
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index d475e55..60aa7c8 100644
+index d475e55977bf54a2fe00a0c6aba38313761d55aa..94716b14a4e9663d74466075c466add9a83690b2 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
+@@ -14,7 +14,7 @@ import { whichSync } from '../utils/which.js';
+ import { getPlatform, getWslVersion } from '../utils/platform.js';
+ import * as fs from 'fs';
+ import { randomBytes } from 'node:crypto';
+-import { WorkingDirectoryChanged, wrapCommandWithSandboxLinux, initializeLinuxNetworkBridge, checkLinuxDependencies, cleanupBwrapMountPoints, linuxGetCwdMandatoryDenyPaths, } from './linux-sandbox-utils.js';
++import { WorkingDirectoryChanged, wrapCommandWithSandboxLinux, initializeLinuxNetworkBridge, checkLinuxDependencies, cleanupBwrapMountPoints, linuxGetCwdMandatoryDenyPaths, handOffBwrapMountPoints, takeBwrapMountPoints, } from './linux-sandbox-utils.js';
+ import { expandReadDenyGlobLinuxSteps } from './read-deny-glob.js';
+ import { wrapCommandWithSandboxMacOS, startMacOSSandboxLogMonitor, } from './macos-sandbox-utils.js';
+ import { startLinuxSandboxViolationMonitor, } from './linux-violation-monitor.js';
 @@ -26,6 +26,8 @@ import { canonicalizeHost, isValidHost, redactUrl, resolveParentProxy, } from '.
  import { ALLOWED_DOMAIN_ENTRY_MESSAGE, isValidAllowedDomainEntry, matchesDomainPattern, matchesDomainPatternWithPort, stripDomainPatternPort, } from './domain-pattern.js';
  import { createResolvedAddressGuard, isResolvedAddressDenied, } from './resolved-address-guard.js';
@@ -521,3 +830,106 @@ index d475e55..60aa7c8 100644
                  ignoreViolations: getIgnoreViolations(),
                  allowPty,
                  allowGitConfig: getAllowGitConfig(),
+@@ -2040,6 +2061,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+                 bwrapPath: config?.bwrapPath,
+                 socatPath: config?.socatPath,
+                 observeSocketPath: linuxMonitor?.observeSocketPath,
++                // capybara patch: the embedder's shared network namespace
++                networkNamespacePid: config?.network?.linuxNetworkNamespacePid,
+                 abortSignal,
+             }).catch((err) => {
+                 // It awaits once more, for its scan: see the invariant above.
+@@ -2627,6 +2650,9 @@ export const SandboxManager = {
+     askCallbackDenyReason: true,
+     cleanupAfterCommand,
+     reset,
++    // capybara patch: Linux placeholders removed by the embedder
++    handOffLinuxMountPoints: handOffBwrapMountPoints,
++    takeLinuxMountPoints: takeBwrapMountPoints,
+     getMitmCA: () => mitmCA,
+     getWindowsProfileRead: () => windowsProfileRead,
+     getWindowsProfileReadWarnings: () => [...windowsProfileReadWarnings],
+diff --git a/dist/sandbox/sandbox-utils.js b/dist/sandbox/sandbox-utils.js
+index f2f122821ae19cc7d705f13eba853ed4d47f30dd..7ce42e7737d4495de0d7a60c6716e51c386ed15c 100644
+--- a/dist/sandbox/sandbox-utils.js
++++ b/dist/sandbox/sandbox-utils.js
+@@ -664,7 +664,9 @@ export const CA_TRUST_VARS = [
+     // must override it explicitly.
+     'NIX_SSL_CERT_FILE',
+ ];
+-export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath, proxyAuthToken, skipTmpdir, encodedCommand) {
++// capybara patch: proxyHost, the in-sandbox relay address (a per-command loopback address in a
++// shared network namespace; localhost otherwise)
++export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath, proxyAuthToken, skipTmpdir, encodedCommand, proxyHost = 'localhost') {
+     // When the proxy requires auth, embed the credential in the URL so clients
+     // send Proxy-Authorization automatically. Only the sandbox child sees this
+     // env, so the token never reaches host processes.
+@@ -720,11 +722,11 @@ export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath,
+     envVars.push(`NO_PROXY=${noProxyAddresses}`);
+     envVars.push(`no_proxy=${noProxyAddresses}`);
+     if (httpProxyPort) {
+-        envVars.push(`HTTP_PROXY=http://${auth}localhost:${httpProxyPort}`);
+-        envVars.push(`HTTPS_PROXY=http://${auth}localhost:${httpProxyPort}`);
++        envVars.push(`HTTP_PROXY=http://${auth}${proxyHost}:${httpProxyPort}`);
++        envVars.push(`HTTPS_PROXY=http://${auth}${proxyHost}:${httpProxyPort}`);
+         // Lowercase versions for compatibility with some tools
+-        envVars.push(`http_proxy=http://${auth}localhost:${httpProxyPort}`);
+-        envVars.push(`https_proxy=http://${auth}localhost:${httpProxyPort}`);
++        envVars.push(`http_proxy=http://${auth}${proxyHost}:${httpProxyPort}`);
++        envVars.push(`https_proxy=http://${auth}${proxyHost}:${httpProxyPort}`);
+         if (proxyAuthToken) {
+             // Pre-send Basic so git never gets a 407 and never invokes a
+             // credential helper for the proxy URL (Windows GCM intercepts the
+@@ -739,8 +741,8 @@ export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath,
+     // SOCKS to it still reaches the SOCKS handler. Falls back to socks5h://
+     // only when no HTTP proxy port exists, which no current caller configures.
+     const connectProxyUrl = httpProxyPort
+-        ? `http://${auth}localhost:${httpProxyPort}`
+-        : `socks5h://${auth}localhost:${socksProxyPort}`;
++        ? `http://${auth}${proxyHost}:${httpProxyPort}`
++        : `socks5h://${auth}${proxyHost}:${socksProxyPort}`;
+     // ALL_PROXY: prefer the HTTP proxy URL over SOCKS. httpx (and similar
+     // Python clients) eagerly import `socksio` at client construction when
+     // ALL_PROXY is a socks5h:// URL and crash with ImportError in envs that
+@@ -787,7 +789,7 @@ export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath,
+         else if (platform === 'macos') {
+             // A SOCKS listener that wants no token of ours, an external one
+             // included: BSD nc's SOCKS5 support (-X 5 -x).
+-            envVars.push(`GIT_SSH_COMMAND=ssh ${sshMuxOverride} -o ProxyCommand='nc -X 5 -x localhost:${socksProxyPort} %h %p'`);
++            envVars.push(`GIT_SSH_COMMAND=ssh ${sshMuxOverride} -o ProxyCommand='nc -X 5 -x ${proxyHost}:${socksProxyPort} %h %p'`);
+         }
+         else if (platform === 'linux' && httpProxyPort) {
+             // Linux: use socat HTTP CONNECT via the HTTP proxy bridge.
+@@ -796,7 +798,7 @@ export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath,
+             const socatAuth = proxyAuthToken
+                 ? `,proxyauth=${userRaw}:${proxyAuthToken}`
+                 : '';
+-            envVars.push(`GIT_SSH_COMMAND=ssh ${sshMuxOverride} -o ProxyCommand='socat - PROXY:localhost:%h:%p,proxyport=${httpProxyPort}${socatAuth}'`);
++            envVars.push(`GIT_SSH_COMMAND=ssh ${sshMuxOverride} -o ProxyCommand='socat - PROXY:${proxyHost}:%h:%p,proxyport=${httpProxyPort}${socatAuth}'`);
+         }
+         // FTP proxy support (use socks5h for DNS resolution through proxy).
+         // Deliberately not connectProxyUrl: given an http:// ftp_proxy, curl does
+@@ -804,18 +806,18 @@ export function generateProxyEnvVars(httpProxyPort, socksProxyPort, caCertPath,
+         // `GET ftp://host/path HTTP/1.1` to the proxy — which the mux does not
+         // implement, and an env var can't ask curl for --proxytunnel. socks5h is
+         // transparent at the TCP layer, so it is the value that works here.
+-        envVars.push(`FTP_PROXY=socks5h://${auth}localhost:${socksProxyPort}`);
+-        envVars.push(`ftp_proxy=socks5h://${auth}localhost:${socksProxyPort}`);
++        envVars.push(`FTP_PROXY=socks5h://${auth}${proxyHost}:${socksProxyPort}`);
++        envVars.push(`ftp_proxy=socks5h://${auth}${proxyHost}:${socksProxyPort}`);
+         // rsync proxy support — RSYNC_PROXY is host:port only, no userinfo. With
+         // proxy auth on, rsync via this var fails at the CONNECT (407); use SSH
+         // transport or wrap with proxychains instead.
+-        envVars.push(`RSYNC_PROXY=localhost:${socksProxyPort}`);
++        envVars.push(`RSYNC_PROXY=${proxyHost}:${socksProxyPort}`);
+         // Database tools NOTE: Most database clients don't have built-in proxy support
+         // You typically need to use SSH tunneling or a SOCKS wrapper like tsocks/proxychains
+         // Docker CLI uses HTTP for the API
+         // This makes Docker use the HTTP proxy for registry operations
+-        envVars.push(`DOCKER_HTTP_PROXY=http://${auth}localhost:${httpProxyPort || socksProxyPort}`);
+-        envVars.push(`DOCKER_HTTPS_PROXY=http://${auth}localhost:${httpProxyPort || socksProxyPort}`);
++        envVars.push(`DOCKER_HTTP_PROXY=http://${auth}${proxyHost}:${httpProxyPort || socksProxyPort}`);
++        envVars.push(`DOCKER_HTTPS_PROXY=http://${auth}${proxyHost}:${httpProxyPort || socksProxyPort}`);
+         // Google Cloud SDK - has specific proxy settings.
+         // proxy/type names the protocol the *proxy* speaks, not the traffic it
+         // tunnels. Our HTTP CONNECT proxy carries TLS to Google APIs, so the
