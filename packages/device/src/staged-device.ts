@@ -15,7 +15,7 @@ import type { DeviceFeature } from "@capybara-hq/plugin-sdk/device-protocol";
 import { RunningOperations } from "./activity.js";
 import { CommandLog } from "./command-log.js";
 import { listConnections, machineDirOfConnection } from "./connections.js";
-import { ConsentStore } from "./consent/consent-store.js";
+import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
 import { type Dialog, pickDialog } from "./consent/dialog.js";
 import { DialogBudget } from "./consent/dialog-budget.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
@@ -207,7 +207,10 @@ export type OwnedStop = { operationId: string; result: SandboxStopResult };
 export const unconfirmedStops = (stops: readonly OwnedStop[]) =>
   stops.filter((s) => s.result.outcome !== "stopped" && s.result.outcome !== "already-exited");
 
-/** The consent reported while the file cannot be trusted: nothing it guards is allowed. */
+/**
+ * The consent reported while the file cannot be trusted: nothing it guards is allowed. Its
+ * epoch is a fresh one ({@link newConsentEpoch}), never the last readable file's.
+ */
 const closedConsent = (epoch: string): MachineConsent =>
   Object.freeze({
     epoch,
@@ -500,14 +503,21 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const backend = () => binder.current()?.backend ?? UNBOUND_BACKEND;
   /** The machine stop in flight or last made ({@link StagedDevice.cancelOwners}). */
   let cancelling: Promise<unknown> = Promise.resolve();
-  let lastEpoch = "unreadable";
+  /**
+   * The epoch of the closed consent reported while the file cannot be read: a fresh one, so
+   * the kernel and device-local accept it as a new state (an epoch they have not seen replaces
+   * the stored consent and owes the stops of withdrawn services), kept while the file stays
+   * unreadable so repeated reports do not churn. A readable file's own epoch differs from it.
+   */
+  let closedEpoch: string | null = null;
   const consentReport = (): MachineConsent => {
     try {
       const c = consent.read();
-      lastEpoch = c.epoch;
+      closedEpoch = null;
       return c;
     } catch {
-      return closedConsent(lastEpoch);
+      closedEpoch ??= newConsentEpoch();
+      return closedConsent(closedEpoch);
     }
   };
 
