@@ -26,6 +26,8 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { linuxAppArmorRestriction } from "../src/exec/apparmor.js";
+import { findInSystemDirs, SYSTEM_DIRS, SYSTEM_PROGRAMS } from "../src/exec/linux-binaries.js";
 import { ConnectionNetns } from "../src/exec/linux-netns.js";
 import {
   CONFLICT_MARK,
@@ -34,7 +36,11 @@ import {
   overlayLauncher,
 } from "../src/exec/linux-overlay.js";
 import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
-import { startMacOperationWorker } from "../src/exec/operation-worker.js";
+import {
+  discardSpareWorker,
+  spareWorkerLoaded,
+  startMacOperationWorker,
+} from "../src/exec/operation-worker.js";
 import { overlayUpperProblem } from "../src/exec/overlay-fs.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { acquireSealedRuntime } from "../src/exec/runtime-source.js";
@@ -293,7 +299,7 @@ describe("Linux dependency check", () => {
     expect(linuxInstallHint("ID=arch")).toMatch(/sudo pacman -S /);
   });
   it("names the cause of a probe command's failure: the overlay mount (125), a helper (127)", () => {
-    const o = { stateDir: "/h/.capybara/device", appArmor: "" };
+    const o = "/h/.capybara/device";
     expect(
       probeFailure(
         125,
@@ -307,6 +313,43 @@ describe("Linux dependency check", () => {
       /a program every sandboxed command starts through could not run .*apply-seccomp.*reinstall capybara-device/,
     );
     expect(probeFailure(1, "bwrap: Unknown option --foo\n", o)).toMatch(/bubblewrap 0\.8 or later/);
+  });
+  it("finds the sandbox's programs only as regular executables in system directories", async () => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "cap-bins-")));
+    try {
+      const [dirOnly, notExec, good] = ["a", "b", "c"].map((d) => join(base, d)) as [
+        string,
+        string,
+        string,
+      ];
+      for (const d of [dirOnly, notExec, good]) await mkdir(d);
+      await mkdir(join(dirOnly, "bwrap"));
+      await writeFile(join(notExec, "bwrap"), "#!/bin/sh\n", { mode: 0o644 });
+      await writeFile(join(good, "bwrap"), "#!/bin/sh\n", { mode: 0o755 });
+      expect(findInSystemDirs("bwrap", [dirOnly, notExec, good])).toBe(join(good, "bwrap"));
+      expect(findInSystemDirs("bwrap", [dirOnly, notExec])).toBeUndefined();
+      // PATH is never consulted, and the system directories are fixed
+      expect(SYSTEM_DIRS).toEqual([
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+      ]);
+      for (const p of ["bwrap", "nsenter", "socat", "unshare", "pasta", "python3"])
+        expect(SYSTEM_PROGRAMS.has(p)).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+  it("names AppArmor's restriction with the fix and how to keep it", () => {
+    const set = linuxAppArmorRestriction((p) =>
+      p === "/proc/sys/kernel/apparmor_restrict_unprivileged_userns" ? "1" : undefined,
+    );
+    expect(set).toMatch(/sudo sysctl kernel\.apparmor_restrict_unprivileged_userns=0/);
+    expect(set).toMatch(/\/etc\/sysctl\.d\/60-capybara-device\.conf/);
+    expect(linuxAppArmorRestriction(() => "0")).toBeUndefined();
   });
   it("refuses an overlay launcher that would not fit a command line", () => {
     const long = `/${"d".repeat(4000)}`;
@@ -364,8 +407,12 @@ describe.runIf(ready)("Linux login probe", () => {
   });
 
   it("runs a real sandboxed command: its write reaches the machine; nothing is left", async () => {
+    discardSpareWorker();
     const { r, probeHome, stateDir } = await probe("probe-ok");
     expect(r).toEqual({ ok: true });
+    // no spare worker started in the probe's (removed) directory, and no probe directory is left
+    expect(await spareWorkerLoaded()).toBeUndefined();
+    expect(readdirSync(stateDir).filter((n) => n.startsWith(".sandbox-probe-"))).toEqual([]);
     // only the (empty) socket directory remains, and an empty workspace directory
     expect(readdirSync(stateDir)).toEqual(["run"]);
     expect(readdirSync(join(stateDir, "run"))).toEqual([]);

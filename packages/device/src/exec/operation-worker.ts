@@ -508,6 +508,15 @@ function forkWorker(source: string, cwd: string | undefined): ChildProcess {
 }
 
 /**
+ * Test seam: once any spare start has settled, whether a spare is kept (undefined: none) and
+ * whether it loaded the runtime.
+ */
+export async function spareWorkerLoaded(): Promise<boolean | undefined> {
+  await warming;
+  return spare ? spare.loaded : undefined;
+}
+
+/**
  * Ends the spare worker, if any, and any spare still starting (a superseded backend, a test's
  * clean-up).
  */
@@ -803,6 +812,7 @@ export async function startMacOperationWorker(
             ...(bins.nsenter ? { linuxNsenterPath: bins.nsenter } : {}),
           });
           if (bins.bwrap) Object.assign(config, { bwrapPath: bins.bwrap });
+          if (bins.socat) Object.assign(config, { socatPath: bins.socat });
           // a command's write roots are overlays the device vets before merging (a service writes
           // only its own directories, directly)
           // (a root that does not exist is not writable at all: the runtime leaves it out)

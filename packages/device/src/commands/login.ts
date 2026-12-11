@@ -35,6 +35,7 @@ import {
   consentLanguage,
   LOGIN_QUESTION,
 } from "../consent/texts.js";
+import { linuxAppArmorRestriction } from "../exec/apparmor.js";
 import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
@@ -73,7 +74,14 @@ async function checkSandbox(
   machineDir: string,
   home: string,
   platform: NodeJS.Platform,
+  sysctl: ((path: string) => string | undefined) | undefined,
 ): Promise<SandboxResult> {
+  // AppArmor's restriction stops every sandboxed command: refused with the fix, not connected
+  // (light: no sandbox runtime is loaded for it)
+  if (platform === "linux") {
+    const appArmor = linuxAppArmorRestriction(sysctl);
+    if (appArmor) return { ok: false, reason: appArmor, broken: true };
+  }
   if (check !== undefined) return check();
   const { sandboxAvailability, linuxSandboxProbe } = await import("../exec/sandbox-check.js");
   const available = sandboxAvailability();
@@ -125,6 +133,8 @@ export interface LoginDeps {
    * its file system type, `overlayUpperProblem`); injectable for tests.
    */
   filesystemProblem?: (dir: string) => string | undefined;
+  /** Linux: reads a `/proc/sys/...` value (default: the file); injectable for tests. */
+  sysctl?: (path: string) => string | undefined;
   /** Asks one question on the terminal; absent when standard input is not one. */
   ask?: (question: string) => Promise<string>;
   /** Reads one line of standard input, undefined at its end: the `--json` answer. */
@@ -351,7 +361,13 @@ export async function login(
       return fail("machine_dir_unusable", `Cannot use ${deps.machineDir}: ${problem}.`, 1);
   }
   // also before the person approves anything: one command run as every sandboxed command runs
-  const available = await checkSandbox(deps.sandboxAvailable, deps.machineDir, deps.home, platform);
+  const available = await checkSandbox(
+    deps.sandboxAvailable,
+    deps.machineDir,
+    deps.home,
+    platform,
+    deps.sysctl,
+  );
   if (!available.ok && available.broken)
     return fail(
       "sandbox_broken",

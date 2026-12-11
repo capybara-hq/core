@@ -356,9 +356,11 @@ phase:
 Seatbelt on macOS, bubblewrap on Linux and WSL2. Native Windows is refused at `login` and `start`
 with a message pointing to WSL2 **(decided)**. On Linux, `login` checks for `bwrap`, `socat`, `pasta`, `python3` and ripgrep (`rg`, which
 the runtime uses), and for Linux ≥ 5.11, and says how to install or upgrade them (apt, dnf, pacman, zypper, apk). It then runs one
-command the way every sandboxed command runs (the connection's namespace, the device's overlay mount, bubblewrap with the runtime's
-options), so unprivileged user namespaces, AppArmor's `kernel.apparmor_restrict_unprivileged_userns` and the overlay are proven,
-not inferred from versions. It refuses `~/.capybara/device` on overlayfs or NFS (a container's root: put a volume or bind mount at
+command through the operation worker the way every sandboxed command runs (the connection's namespace, the device's overlay mount,
+bubblewrap with the runtime's options, the seccomp helper), so the overlay and bubblewrap are proven, not inferred from versions; if
+the dependencies are present but that command fails, `login` refuses. AppArmor's `kernel.apparmor_restrict_unprivileged_userns=1`
+(Ubuntu 24.04 and later) is read from the sysctl before that, and `login` refuses with the fix (`sudo sysctl
+kernel.apparmor_restrict_unprivileged_userns=0`, kept in `/etc/sysctl.d/60-capybara-device.conf`) (maintainer, 2026-12-12). It refuses `~/.capybara/device` on overlayfs or NFS (a container's root: put a volume or bind mount at
 `~/.capybara`) and a home whose path leaves no room for the program's unix sockets (103 bytes; nothing moves `~/.capybara/device`)
 (core#1556 acceptance, 2026-12-12).
 

@@ -6,6 +6,8 @@ import { release, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { probeSocketPathFor } from "../connections.js";
+import { linuxAppArmorRestriction } from "./apparmor.js";
+import { findInSystemDirs, SYSTEM_PROGRAMS } from "./linux-binaries.js";
 import { ConnectionNetns, PASTA_FLAGS } from "./linux-netns.js";
 import { OVERLAY_PYTHON } from "./linux-overlay.js";
 import { NO_OVERLAY_UPPER_NAMES, overlayUpperProblem } from "./overlay-fs.js";
@@ -72,6 +74,8 @@ export interface LinuxProbe {
 
 const hostProbe: LinuxProbe = {
   which(name) {
+    // the programs the device runs by absolute path are found where it finds them
+    if (SYSTEM_PROGRAMS.has(name)) return findInSystemDirs(name);
     for (const dir of (process.env.PATH ?? "").split(delimiter)) {
       if (!dir) continue;
       const path = join(dir, name);
@@ -138,12 +142,8 @@ export function linuxNamespaceProblems(probe: LinuxProbe): string[] {
       );
     }
   }
-  if (probe.sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1")
-    problems.push(
-      "AppArmor restricts unprivileged user namespaces (Ubuntu 24.04 and later); allow them with " +
-        "`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` (and the same line in " +
-        "/etc/sysctl.d/60-capybara-device.conf to keep it)",
-    );
+  const appArmor = linuxAppArmorRestriction((path) => probe.sysctl(path));
+  if (appArmor) problems.push(appArmor);
   if (probe.sysctl("/proc/sys/kernel/unprivileged_userns_clone") === "0")
     problems.push(
       "unprivileged user namespaces are off; allow them with `sudo sysctl kernel.unprivileged_userns_clone=1`",
@@ -188,8 +188,6 @@ export interface LinuxSandboxProbeOptions {
   /** The home directory: the probe's write root goes in `~/.capybara/workspace`, as a device's. */
   home: string;
   pythonPath?: string;
-  /** The AppArmor switch (default: read from /proc). */
-  sysctl?: (path: string) => string | undefined;
   /**
    * Verifies the installed runtime and stages it in `stageIn` (default: the shipped manifest's
    * verification, as `start` does). A test seam: a source tree has no shipped manifest.
@@ -200,17 +198,13 @@ export interface LinuxSandboxProbeOptions {
 }
 
 /** Why a probe command that ran failed, from its exit code and what it said. */
-export function probeFailure(
-  exitCode: number | null,
-  stderr: string,
-  o: { stateDir: string; appArmor: string },
-): string {
+export function probeFailure(exitCode: number | null, stderr: string, stateDir: string): string {
   const said = stderr.trim().split("\n").filter(Boolean).pop() ?? "";
   if (exitCode === 125 || said.includes("could not mount the command overlay"))
     return (
       `mounting the command's overlay in a user namespace failed (${said || `exit ${exitCode}`}): ` +
-      `it needs Linux 5.11 or later and a file system for ${o.stateDir} that keeps user extended ` +
-      `attributes (ext4, xfs, btrfs; tmpfs from Linux 6.6; not ${NO_OVERLAY_UPPER_NAMES})${o.appArmor}`
+      `it needs Linux 5.11 or later and a file system for ${stateDir} that keeps user extended ` +
+      `attributes (ext4, xfs, btrfs; tmpfs from Linux 6.6; not ${NO_OVERLAY_UPPER_NAMES})`
     );
   if (exitCode === 127 || exitCode === 126)
     return (
@@ -221,9 +215,9 @@ export function probeFailure(
   if (said.startsWith("bwrap:"))
     return (
       `bubblewrap cannot run a command the way capybara-device runs it (${said}): it needs ` +
-      `bubblewrap 0.8 or later and unprivileged user namespaces${o.appArmor}`
+      `bubblewrap 0.8 or later and unprivileged user namespaces`
     );
-  return `a sandboxed command failed (exit ${exitCode}${said ? `: ${said}` : ""})${o.appArmor}`;
+  return `a sandboxed command failed (exit ${exitCode}${said ? `: ${said}` : ""})`;
 }
 
 /** Removes a probe tree whose overlay work directory has mode 0. */
@@ -252,12 +246,20 @@ async function removeProbeTree(dir: string): Promise<void> {
 export async function linuxSandboxProbe(
   o: LinuxSandboxProbeOptions,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const sysctl = o.sysctl ?? hostProbe.sysctl;
-  const appArmor =
-    sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1"
-      ? "; AppArmor restricts unprivileged user namespaces here: allow them with " +
-        "`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`"
-      : "";
+  // a machine under load can be slow to start the first command: a timeout is tried once more
+  const first = await probeOnce(o);
+  if (first.ok || !first.timedOut) return strip(first);
+  return strip(await probeOnce(o));
+}
+
+type ProbeResult = { ok: true } | { ok: false; reason: string; timedOut?: true };
+const strip = (r: ProbeResult): { ok: true } | { ok: false; reason: string } =>
+  r.ok ? r : { ok: false, reason: r.reason };
+const isTimeout = (e: unknown) =>
+  (e as Error)?.name === "TimeoutError" ||
+  /did not start within/.test(String((e as Error)?.message));
+
+async function probeOnce(o: LinuxSandboxProbeOptions): Promise<ProbeResult> {
   const pythonPath = o.pythonPath ?? OVERLAY_PYTHON;
   await mkdir(o.stateDir, { recursive: true, mode: 0o700 });
   const fsProblem = overlayUpperProblem(o.stateDir);
@@ -304,6 +306,7 @@ export async function linuxSandboxProbe(
       return {
         ok: false,
         reason: `the connection's network namespace cannot start here: ${(e as Error).message}`,
+        ...(isTimeout(e) ? { timedOut: true as const } : {}),
       };
     }
     const { startMacOperationWorker } = await import("./operation-worker.js");
@@ -337,6 +340,8 @@ export async function linuxSandboxProbe(
           overlayDir: join(dir, "overlay"),
           beforeLaunch: async () => {},
           onLaunch: async () => {},
+          // no spare worker: it would start in the probe's directory as that is removed
+          spareWorker: () => false,
         },
         AbortSignal.timeout(60_000),
       );
@@ -345,15 +350,19 @@ export async function linuxSandboxProbe(
       return {
         ok: false,
         reason: `a sandboxed command cannot start here: ${(e as Error).message}`,
+        ...(isTimeout(e) ? { timedOut: true as const } : {}),
       };
     }
+    if (result.timedOut)
+      return {
+        ok: false,
+        reason: "a sandboxed command did not finish within 30 s",
+        timedOut: true,
+      };
     if (result.exitCode !== 0)
       return {
         ok: false,
-        reason: probeFailure(result.exitCode ?? null, result.stderr ?? "", {
-          stateDir: o.stateDir,
-          appArmor,
-        }),
+        reason: probeFailure(result.exitCode ?? null, result.stderr ?? "", o.stateDir),
       };
     const landed = await readFile(join(project, "probe"), "utf8").catch(() => "");
     if (landed !== "ok\n" || result.mergeError)
