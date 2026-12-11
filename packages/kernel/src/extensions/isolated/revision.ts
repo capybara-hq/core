@@ -104,7 +104,7 @@ import {
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
-import { publishPreflight, tracePreflight } from "./diagnostics.js";
+import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
@@ -855,7 +855,9 @@ async function bind(
           if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
           config = resolved.config;
         }
-        grant = await authorize(orgId);
+        grant = preflightTrace
+          ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
+          : await authorize(orgId);
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
           const read = linkSignals([grant.signal, meta.signal, codec?.signal]);

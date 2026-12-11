@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
 import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
-import { classify, drive } from "./driver.js";
+import { classify, drive, type StepSchedule } from "./driver.js";
 import { dockerUnavailable, type IsolationProfile, probeIsolationProfile } from "./environment.js";
+import { describeServices } from "./host.js";
 import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
@@ -62,6 +63,8 @@ export interface RunOptions {
   seed?: number;
   /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
   capacity?: CapacityConfig;
+  /** A capacity ramp step (plan 2.7a): the org's members, its heavy principals and the phases. */
+  step?: { members: number; heavyPrincipals: number; schedule: StepSchedule };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Progress lines. */
@@ -74,19 +77,24 @@ export interface RunResult {
   broken?: string;
 }
 
-/** The runner implemented here: one deployment of one org on one replica count, no scenarios. */
+/**
+ * The runner implemented here: one deployment of one org on one replica count, no scenarios. A
+ * ramp profile runs through `runCapacity`, which calls this runner once per step.
+ */
 export function assertRunnable(profile: IsolationLoadProfile): void {
   const deployment = profile.deployments[0];
+  if (profile.ramp !== undefined) {
+    throw new Error(`The ${profile.name} profile is a ramp: run it with runCapacity`);
+  }
   if (
     profile.replicas.length !== 1 ||
     profile.deployments.length !== 1 ||
     deployment?.orgs.length !== 1 ||
-    profile.burst !== undefined ||
     profile.scenarios.rollingUpgrade ||
     profile.scenarios.revisionCutover
   ) {
     throw new Error(
-      `The ${profile.name} profile is not implemented (task 4.1e/4.3a): this runner drives one org on one replica count without a burst, rolling upgrade or revision cutover`,
+      `The ${profile.name} profile is not implemented: this runner drives one org on one replica count without a rolling upgrade or revision cutover`,
     );
   }
 }
@@ -168,7 +176,15 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       },
     },
   });
-  const org = profile.deployments[0]?.orgs[0];
+  const profileOrg = profile.deployments[0]?.orgs[0];
+  const org =
+    profileOrg && options.step
+      ? {
+          ...profileOrg,
+          members: options.step.members,
+          heavyPrincipals: options.step.heavyPrincipals,
+        }
+      : profileOrg;
   const replicas = profile.replicas[0];
   if (!org || replicas === undefined) throw new Error("The profile names no org or replica count");
   const seed = options.seed ?? 1;
@@ -203,7 +219,10 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     splitHeavyUpstream: options.splitHeavyUpstream,
     diagnostics: options.diagnostics,
   });
+  const services = await describeServices(infra.pgAdminUrl, infra.redisUrl);
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
+  // A ramp step judges the steady and the burst window separately (plan 2.7a).
+  const windowArms: Partial<Record<ArmKind, { steady: ArmReport; burst: ArmReport }>> = {};
   let revocation: RevocationResult = {
     status: "skipped",
     reason: isolationReason ?? "the isolated arm did not run",
@@ -295,6 +314,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             heavyPrincipals: org.heavyPrincipals,
             seed,
             ...(options.heavyRate !== undefined && { heavyRate: options.heavyRate }),
+            ...(options.step && { schedule: options.step.schedule }),
             onPhase,
           });
         } finally {
@@ -360,6 +380,24 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           join(options.outDir, `samples-${kind}.jsonl`),
           samples.map((sample) => JSON.stringify(sample)).join("\n"),
         );
+        if (options.step?.schedule.burst) {
+          windowArms[kind] = {
+            steady: armReport(
+              kind,
+              replicas,
+              driven,
+              samples.filter((sample) => sample.phase === "steady-a"),
+              measured,
+            ),
+            burst: armReport(
+              kind,
+              replicas,
+              driven,
+              samples.filter((sample) => sample.phase === "steady-b"),
+              measured,
+            ),
+          };
+        }
         arms[kind] = {
           ...armReport(kind, replicas, driven, samples, measured),
           ...(upstreamDropped !== undefined && { upstreamDropped }),
@@ -413,6 +451,23 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     const overhead =
       arms.isolated && arms.control ? overheadOf(arms.isolated, arms.control) : undefined;
     const resolved = resolveCapacity(capacity);
+    const windowBudgets = (window: "steady" | "burst") => {
+      const isolatedWindow = windowArms.isolated?.[window];
+      const controlWindow = windowArms.control?.[window];
+      return evaluateBudgets({
+        budgets: profile.budgets,
+        isolated: isolatedWindow,
+        control: controlWindow,
+        overhead:
+          isolatedWindow && controlWindow ? overheadOf(isolatedWindow, controlWindow) : undefined,
+        revocation: { status: "skipped", reason: "not part of a ramp step" },
+        skipReason: isolationReason,
+      });
+    };
+    const windows =
+      windowArms.isolated && windowArms.control
+        ? { steady: windowBudgets("steady"), burst: windowBudgets("burst") }
+        : undefined;
     const fairnessChecks =
       arms.isolated && arms.control
         ? checkFairness(arms.isolated, arms.control, resolved.maxUnaryPerPrincipal)
@@ -448,6 +503,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),
       revocation,
+      ...(windows && { windows }),
+      services,
       budgets: evaluateBudgets({
         budgets: profile.budgets,
         isolated: arms.isolated,

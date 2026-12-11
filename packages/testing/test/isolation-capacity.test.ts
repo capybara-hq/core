@@ -1,0 +1,302 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { runCapacity } from "../src/isolation-load/capacity.js";
+import { parseCli } from "../src/isolation-load/cli.js";
+import type { Sample } from "../src/isolation-load/driver.js";
+import { referenceClass } from "../src/isolation-load/host.js";
+import { memberRating, mixLoad } from "../src/isolation-load/load-model.js";
+import { heavyInFlight } from "../src/isolation-load/observations.js";
+import { capacityProfile } from "../src/isolation-load/profiles/index.js";
+import { runRamp, type StepVerdict, stepMembers } from "../src/isolation-load/ramp.js";
+import type { BudgetResult, IsolationLoadReport } from "../src/isolation-load/report.js";
+import type { RunOptions } from "../src/isolation-load/run.js";
+
+const GIB = 1024 ** 3;
+
+/** A step that passes up to `limit` members and misses above it. */
+const passUpTo =
+  (limit: number) =>
+  async (members: number): Promise<StepVerdict<null>> => ({
+    members,
+    pass: members <= limit,
+    misses: members <= limit ? [] : ["warm-p95 (burst)"],
+    detail: null,
+  });
+
+describe("capacity ramp", () => {
+  const config = { startMembers: 500, growth: 1.25, maxSteps: 12, bisect: false };
+
+  it("grows geometrically and stops at the first miss, keeping the last pass", async () => {
+    expect([0, 1, 2, 3].map((index) => stepMembers(config, index))).toEqual([500, 625, 781, 977]);
+    const result = await runRamp(config, passUpTo(800));
+    expect(result.steps.map((s) => [s.members, s.pass])).toEqual([
+      [500, true],
+      [625, true],
+      [781, true],
+      [977, false],
+    ]);
+    expect(result.sustainable?.members).toBe(781);
+    expect(result.stop).toBe("miss");
+  });
+
+  it("bisects once between the last pass and the miss", async () => {
+    const result = await runRamp({ ...config, bisect: true }, passUpTo(900));
+    expect(result.steps.map((s) => s.members)).toEqual([500, 625, 781, 977, 879]);
+    expect(result.sustainable?.members).toBe(879);
+    const failed = await runRamp({ ...config, bisect: true }, passUpTo(800));
+    expect(failed.steps.at(-1)?.members).toBe(879);
+    expect(failed.sustainable?.members).toBe(781);
+  });
+
+  it("has no sustainable load when the first step misses, and stops at the step cap", async () => {
+    expect((await runRamp({ ...config, bisect: true }, passUpTo(100))).sustainable).toBeUndefined();
+    const capped = await runRamp({ ...config, maxSteps: 3 }, passUpTo(1_000_000));
+    expect(capped.steps).toHaveLength(3);
+    expect(capped.stop).toBe("max-steps");
+    expect(capped.sustainable?.members).toBe(781);
+  });
+
+  it("refuses a ladder that cannot grow", async () => {
+    await expect(runRamp({ ...config, growth: 1 }, passUpTo(10))).rejects.toThrow(/greater than 1/);
+  });
+});
+
+describe("mixes, member rating and the host class", () => {
+  it("scales one workload by 3 per skewed mix", () => {
+    const reference = mixLoad(1_000, "reference");
+    expect(reference.steady).toEqual({
+      modelStreams: 20,
+      toolInvocationsPerSecond: 4,
+      inboundEventsPerSecond: 2,
+    });
+    expect(reference.burst.modelStreams).toBe(30);
+    expect(mixLoad(1_000, "model-heavy").steady.modelStreams).toBe(60);
+    expect(mixLoad(1_000, "connector-heavy").burst.toolInvocationsPerSecond).toBeCloseTo(18);
+    expect(mixLoad(1_000, "channel-heavy").steady.inboundEventsPerSecond).toBeCloseTo(6);
+  });
+
+  it("rates members by the smaller of the 2% and 3% figures", () => {
+    expect(memberRating({ steadyRuns: 20, burstRuns: 30 })).toEqual({
+      steady: 1_000,
+      burst: 1_000,
+      rating: 1_000,
+    });
+    expect(memberRating({ steadyRuns: 20, burstRuns: 24 })).toMatchObject({ rating: 800 });
+  });
+
+  it("counts a host within 10% of 4 vCPU / 16 GiB as reference class", () => {
+    expect(referenceClass({ cpus: 4, memoryBytes: 15.5 * GIB })).toBe(true);
+    expect(referenceClass({ cpus: 4, memoryBytes: 7 * GIB })).toBe(false);
+    expect(referenceClass({ cpus: 8, memoryBytes: 16 * GIB })).toBe(false);
+  });
+});
+
+describe("the heavy principal's in-flight observations", () => {
+  const call = (start: number, end: number): Sample => ({
+    arm: "isolated",
+    phase: "steady-b",
+    workload: "connector",
+    principal: "heavy",
+    member: 0,
+    replica: 0,
+    kind: "warm",
+    ok: true,
+    issuedAt: start,
+    endedAt: end,
+    latencyMs: end - start,
+    replicaAcceptedAt: start,
+    replicaCompletedAt: end,
+    dispatchMs: 0,
+  });
+
+  it("finds the largest count per 250 ms window, the capped share and the swings", () => {
+    // Window 0: 3 calls at once (capped below 8); window 1: 8 at once; window 2: 2.
+    const samples = [
+      ...Array.from({ length: 3 }, () => call(0, 100)),
+      ...Array.from({ length: 8 }, () => call(260, 400)),
+      ...Array.from({ length: 2 }, () => call(510, 700)),
+    ];
+    const observed = heavyInFlight(samples, 8);
+    expect(observed.windows).toBe(3);
+    expect(observed.distribution).toEqual({ 3: 1, 8: 1, 2: 1 });
+    expect(observed.cappedShare).toBeCloseTo(2 / 3);
+    // capped → uncapped → capped: 2 swings in 0.75 s.
+    expect(observed.swingsPerMinute).toBeCloseTo(2 / (750 / 60_000));
+    expect(heavyInFlight([], 8)).toMatchObject({ windows: 0, cappedShare: null });
+  });
+});
+
+describe("ramp command line", () => {
+  it("reads the ramp options for a ramp profile only", () => {
+    expect(
+      parseCli([
+        "--profile",
+        "capacity",
+        "--mixes",
+        "reference,connector-heavy",
+        "--start-members",
+        "200",
+        "--growth",
+        "1.5",
+        "--steady",
+        "30s",
+        "--burst",
+        "10s",
+        "--no-bisect",
+        "--postgres-host",
+        "same host",
+      ]),
+    ).toMatchObject({
+      ramp: {
+        mixes: ["reference", "connector-heavy"],
+        ramp: { startMembers: 200, growth: 1.5, steadyMs: 30_000, burstMs: 10_000, bisect: false },
+        hosts: { postgres: "same host" },
+      },
+    });
+    expect(() => parseCli(["--profile", "capacity", "--mixes", "huge"])).toThrow(/unknown mix/);
+    expect(() => parseCli(["--profile", "capacity", "--growth", "1"])).toThrow(/greater than 1/);
+    expect(() => parseCli(["--profile", "ci", "--mixes", "reference"])).toThrow(/ramp profile/);
+  });
+});
+
+describe("capacity orchestration", () => {
+  const budget = (id: string, status: BudgetResult["status"]): BudgetResult => ({
+    id,
+    label: id,
+    target: "<= 1",
+    value: 0,
+    unit: "ms",
+    status,
+  });
+
+  /** A runner that writes no samples and passes steps up to `limit` members. */
+  const fakeRunner = (limit: number, calls: RunOptions[]) => async (options: RunOptions) => {
+    calls.push(options);
+    const members = options.step?.members ?? options.profile.deployments[0]?.orgs[0]?.members ?? 0;
+    const status: BudgetResult["status"] = members <= limit ? "PASS" : "MISS";
+    const report = {
+      harness: "isolation-load",
+      version: 1,
+      profile: options.profile.name,
+      status: "completed",
+      startedAt: "",
+      finishedAt: "",
+      host: { platform: "linux", arch: "x64", node: "v24", cpus: 4, memoryBytes: 16 * GIB },
+      isolation: { available: true, image: "sha256:image" },
+      arms: {},
+      revocation: { status: "skipped", reason: "test" },
+      budgets: [],
+      windows: { steady: [budget("warm-p95", "PASS")], burst: [budget("warm-p95", status)] },
+      services: { postgres: { version: "17", maxConnections: "200", sharedBuffers: "1GB" } },
+      notes: [],
+    } as unknown as IsolationLoadReport;
+    await writeFile(join(options.outDir, "marker"), "").catch(() => {});
+    return { report };
+  };
+
+  it("ramps each requested mix, honours an injected miss and writes the capacity report", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
+    try {
+      const calls: RunOptions[] = [];
+      const report = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference", "connector-heavy"],
+        ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
+        skipFairness: true,
+        runner: fakeRunner(1_000, calls),
+        // The injected miss at step 2 of each mix: the ramp stops and step 1 is sustainable.
+        adjustStep: (verdict) =>
+          verdict.members === 200 ? { ...verdict, pass: false, misses: ["injected"] } : verdict,
+      });
+      expect(report.mixes.map((mix) => mix.mix)).toEqual(["reference", "connector-heavy"]);
+      for (const mix of report.mixes) {
+        expect(mix.steps.map((step) => [step.members, step.pass])).toEqual([
+          [100, true],
+          [200, false],
+        ]);
+        expect(mix.sustainable?.members).toBe(100);
+        expect(mix.sustainable?.rating.rating).toBe(100);
+        expect(mix.durationMs).toBeGreaterThanOrEqual(0);
+      }
+      // Every step runs both arms with no heavy principal and a steady window plus a burst.
+      expect(calls[0]?.step).toMatchObject({
+        members: 100,
+        heavyPrincipals: 0,
+        schedule: { steadyMs: 300_000, burst: { durationMs: 60_000 } },
+      });
+      expect(calls[0]?.profile.ramp).toBeUndefined();
+      expect(report.host.services?.postgres?.version).toBe("17");
+      const markdown = await readFile(join(outDir, "capacity-report.md"), "utf8");
+      expect(markdown).toContain("## Mix: connector-heavy");
+      expect(markdown).toContain("| 2 | 200 |");
+      expect(markdown).toContain("injected");
+      expect(
+        JSON.parse(await readFile(join(outDir, "capacity-report.json"), "utf8")),
+      ).toMatchObject({ kind: "capacity", status: "completed" });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops when a budget misses in the burst window", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
+    try {
+      const report = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
+        skipFairness: true,
+        runner: fakeRunner(300, []),
+      });
+      const [mix] = report.mixes;
+      expect(mix?.steps.map((step) => step.members)).toEqual([100, 200, 400]);
+      expect(mix?.steps.at(-1)?.misses).toEqual(["warm-p95 (burst)"]);
+      expect(mix?.sustainable?.members).toBe(200);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts an isolated arm with no successful call as a miss, a broken control as a failure", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
+    try {
+      const calls: RunOptions[] = [];
+      const passing = fakeRunner(10_000, calls);
+      const overloaded = async (options: RunOptions) => {
+        const result = await passing(options);
+        return (options.step?.members ?? 0) > 150
+          ? { ...result, broken: "the isolated arm produced no successful calls (queue_full: 9)" }
+          : result;
+      };
+      const report = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
+        skipFairness: true,
+        runner: overloaded,
+      });
+      expect(report.mixes[0]?.steps.at(-1)?.misses[0]).toMatch(/^overloaded: the isolated arm/);
+      expect(report.mixes[0]?.sustainable?.members).toBe(100);
+      await expect(
+        runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["reference"],
+          ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: false },
+          skipFairness: true,
+          runner: async (options) => ({
+            ...(await passing(options)),
+            broken: "the in-process control arm produced no successful calls",
+          }),
+        }),
+      ).rejects.toThrow(/no usable data: the in-process control arm/);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+});

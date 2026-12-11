@@ -1,12 +1,12 @@
 import type { IsolationLoadProfile } from "../profile.js";
+import { capacityProfile } from "./capacity.js";
 import { ciProfile } from "./ci.js";
-import { fullProfile } from "./full.js";
 
-export { ciProfile, fullProfile };
+export { capacityProfile, ciProfile };
 
 export const PROFILES: Readonly<Record<string, IsolationLoadProfile>> = {
   ci: ciProfile,
-  full: fullProfile,
+  capacity: capacityProfile,
 };
 
 export function profileNamed(name: string): IsolationLoadProfile {

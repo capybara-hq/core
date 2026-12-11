@@ -276,6 +276,8 @@ export {
   type IsolatedPreflightDiagnostic,
   type IsolatedServingDiagnostic,
 } from "./extensions/isolated/diagnostics.js";
+// Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
+export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,

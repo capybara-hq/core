@@ -215,13 +215,16 @@ export function principalDeferrals(
   snapshots: readonly HostSnapshot[],
   window: { start: number; end: number },
   plugin: string,
+  /** `adaptive`: only deferrals under the saturation-adaptive cap (plan 2.2i). */
+  cap?: "fixed" | "adaptive",
 ): number | null {
   const inside = snapshots.filter(({ at }) => at >= window.start && at <= window.end);
   const first = inside[0];
   const last = inside.at(-1);
   if (!first || !last || first === last) return null;
   const name = "capybara.isolation.principal_deferrals";
-  return sumOf(last.points, name, { plugin }) - sumOf(first.points, name, { plugin });
+  const match = cap === undefined ? { plugin } : { plugin, cap };
+  return sumOf(last.points, name, match) - sumOf(first.points, name, match);
 }
 
 /** The window's view of the host metrics, or undefined when no snapshot falls inside it. */

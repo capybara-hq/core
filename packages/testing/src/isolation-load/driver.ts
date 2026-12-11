@@ -70,6 +70,8 @@ export interface KernelTiming {
   /** Callback admission to broker settlement, summed: the kernel's own handling. */
   callbackHandlingMs: number;
   preflightMs?: number;
+  /** Of `preflightMs`, the time spent in the grant check (shared or the call's own). */
+  preflightGrantMs?: number;
   preflight?: "admitted" | "preflight_limit";
 }
 
@@ -87,6 +89,7 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     callbackHandlingMs,
     ...(trace.preflight && {
       preflightMs: Math.max(0, trace.preflight.endedAt - trace.preflight.startedAt),
+      ...(trace.preflight.grantMs !== undefined && { preflightGrantMs: trace.preflight.grantMs }),
       preflight: trace.preflight.outcome,
     }),
   };
@@ -107,6 +110,13 @@ export interface DriverResult {
   heavyStartedAt?: number;
   runnerCpu?: RunnerCpu;
   pgAcquires?: IsolatedPgAcquireDiagnostic[];
+}
+
+/** A capacity ramp step's phases (plan 2.7a). */
+export interface StepSchedule {
+  offered: OfferedLoad;
+  steadyMs: number;
+  burst?: { offered: OfferedLoad; durationMs: number };
 }
 
 /** What a fixed-rate heavy principal offered and what the in-flight cap let through. */
@@ -178,6 +188,12 @@ export async function drive(opts: {
    * principals) instead of the closed loop; the profile's concurrency becomes the in-flight cap.
    */
   heavyRate?: number;
+  /**
+   * A capacity ramp step (plan 2.7a): `steady-a` offers `offered` for `steadyMs`, then `steady-b`
+   * is the burst, offering `burst.offered` for `burst.durationMs`. Without it, the load is the §1
+   * steady load for `members` and `steady-b` turns the heavy principals on.
+   */
+  schedule?: StepSchedule;
   onPhase(phase: Phase | null): Promise<void>;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
@@ -190,7 +206,7 @@ export async function drive(opts: {
   // not depend on how many heavy calls the replica completed.
   const heavyRandom = opts.heavyRate === undefined ? random : seededRandom(opts.seed + 7_919);
   const zipf = zipfSampler(opts.members, profile.load.zipfExponent, random);
-  const offered = steadyLoad(opts.members);
+  const offered = opts.schedule?.offered ?? steadyLoad(opts.members);
   const accounts = Array.from({ length: opts.members }, () => randomUUID());
   const heavyAccounts = Array.from({ length: opts.heavyPrincipals }, () => randomUUID());
   const samples: Sample[] = [];
@@ -403,8 +419,10 @@ export async function drive(opts: {
     await opts.onPhase("steady-a");
     phase = "steady-a";
     const start = now();
-    const half = profile.durationMs / 2;
-    const probeEvery = profile.durationMs / (profile.load.cold.bursts + 1);
+    const schedule = opts.schedule;
+    const half = schedule ? schedule.steadyMs : profile.durationMs / 2;
+    const second = schedule ? (schedule.burst?.durationMs ?? 0) : profile.durationMs - half;
+    const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
     let probes = 0;
     probeTimer = setInterval(() => {
       if (!running || probes >= profile.load.cold.bursts) return;
@@ -418,7 +436,18 @@ export async function drive(opts: {
     const heavyStartedAt = now();
     stopRunnerCpu = monitorRunnerCpu();
     heavyOn = true;
-    if (heavyStats) heavy.push(heavyStream(heavyStats, profile.durationMs - half));
+    // The burst adds the difference to the steady load: more streams and faster arrivals.
+    const burst = schedule?.burst?.offered;
+    if (burst) {
+      for (let index = offered.modelStreams; index < burst.modelStreams; index++) {
+        streamers.push(streamer());
+      }
+      stops.push(
+        arrivals(burst.toolInvocationsPerSecond - offered.toolInvocationsPerSecond, "connector"),
+        arrivals(burst.inboundEventsPerSecond - offered.inboundEventsPerSecond, "channel"),
+      );
+    }
+    if (heavyStats) heavy.push(heavyStream(heavyStats, second));
     for (let index = 0; !heavyStats && index < opts.heavyPrincipals; index++) {
       for (let worker = 0; worker < profile.load.heavy.concurrency; worker++) {
         heavy.push(
@@ -429,7 +458,7 @@ export async function drive(opts: {
         );
       }
     }
-    await pause(profile.durationMs - half);
+    await pause(second);
     const end = now();
     running = false;
     const runnerCpu = stopRunnerCpu();

@@ -1,0 +1,113 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { CapacityReport, MixResult } from "./capacity.js";
+import { renderPreflight } from "./kernel-trace.js";
+
+const GIB = 1024 ** 3;
+
+const fixed = (value: number | null | undefined, digits = 1) =>
+  value === null || value === undefined ? "n/a" : value.toFixed(digits);
+const percent = (value: number | null | undefined) =>
+  value === null || value === undefined ? "n/a" : `${(value * 100).toFixed(1)}%`;
+const minutes = (ms: number) => `${(ms / 60_000).toFixed(1)} min`;
+
+function renderMix(lines: string[], mix: MixResult): void {
+  lines.push(
+    "",
+    `## Mix: ${mix.mix}`,
+    "",
+    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.`,
+  );
+  lines.push(
+    "",
+    "| Step | Members | Streams (steady / burst) | Invocations/s offered (steady / burst) | Inbound/s offered (steady / burst) | Result | Misses | Step time |",
+    "| ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |",
+  );
+  mix.steps.forEach((step, index) => {
+    const { steady, burst } = step.offered;
+    lines.push(
+      `| ${index + 1} | ${step.members} | ${steady.modelStreams} / ${burst.modelStreams} | ${fixed(steady.toolInvocationsPerSecond)} / ${fixed(burst.toolInvocationsPerSecond)} | ${fixed(steady.inboundEventsPerSecond)} / ${fixed(burst.inboundEventsPerSecond)} | ${step.pass ? "PASS" : "MISS"} | ${step.misses.join(", ") || "—"} | ${minutes(step.durationMs)} |`,
+    );
+  });
+  const s = mix.sustainable;
+  if (!s) {
+    lines.push("", "No sustainable load: the first step already missed a budget.");
+    return;
+  }
+  lines.push(
+    "",
+    `### Sustainable load: ${s.members} members`,
+    "",
+    "| Quantity | Steady | Burst |",
+    "| --- | ---: | ---: |",
+    `| Concurrent isolated calls (streams + unary in flight) | ${fixed(s.concurrentCalls.steady)} | ${fixed(s.concurrentCalls.burst)} |`,
+    `| Concurrent streams | ${s.streams.steady} | ${s.streams.burst} |`,
+    `| Connector invocations/s (measured) | ${fixed(s.invocationsPerSecond.steady)} | ${fixed(s.invocationsPerSecond.burst)} |`,
+    `| Broker callbacks/s | ${fixed(s.callbacksPerSecond.steady)} | ${fixed(s.callbacksPerSecond.burst)} |`,
+    "",
+    `- Members under §1: ${s.rating.steady} by the 2% steady load, ${s.rating.burst} by the 3% burst; rating **${s.rating.rating}**.`,
+    `- Lanes: peak ${fixed(s.lanes.peak, 0)}, mean ${fixed(s.lanes.mean)}.`,
+    `- Memory: ${fixed(s.memory.perLaneMiB, 0)} MiB per lane (planned 120–300 MiB in §4: ${s.memory.withinPlan === null ? "n/a" : s.memory.withinPlan ? "within 20%" : "**outside 20%: update §4**"}), ${fixed(s.memory.nodeMiB, 0)} MiB for the node (kernel RSS peak plus sandboxes).`,
+    `- Kernel CPU: ${fixed(s.kernelCpuCores, 2)} cores. PostgreSQL backends peak: ${s.postgresBackendsPeak}.`,
+  );
+  const f = mix.fairness;
+  if (f) {
+    lines.push(
+      "",
+      `### Fairness at ${f.members} members`,
+      "",
+      `Members' connector p95 rise with one heavy principal: isolated ${percent(f.memberRise)}, in-process control ${percent(f.controlRise)}.${f.overBudget ? " **Above 20%: a fix task before phase 3.**" : ""}`,
+    );
+  }
+  const o = mix.observations;
+  if (o) {
+    lines.push(
+      "",
+      "### Observations for 2.2g–2.2i (record only)",
+      "",
+      `1. Heavy principal's throughput (successful calls in the heavy phase): ${o.heavyCalls.capOn} with the adaptive cap, ${o.heavyCalls.capOff ?? "n/a"} with it off (${percent(o.heavyCalls.change)}).`,
+      `2. Adaptive cap: loop targets ${o.loopTargets.adaptiveCap}% (cap) and ${o.loopTargets.callbacks}% (callbacks); constants ×${o.constants.decrease}, +${o.constants.increase}, floor ${o.constants.floor}. The cap held in ${percent(o.inFlight.cappedShare)} of ${o.inFlight.windows} windows; principal deferrals ${o.principalDeferrals ?? "n/a"}, of which adaptive ${o.adaptiveDeferrals ?? "n/a"}. Heavy in-flight per window: ${
+        Object.entries(o.inFlight.distribution)
+          .map(([count, windows]) => `${count}: ${windows}`)
+          .join(", ") || "n/a"
+      }.`,
+      `3. Oscillation (review L2): ${fixed(o.inFlight.swingsPerMinute)} swings per minute between capped and uncapped windows. A high rate argues for judging dominance on demand (reserved plus queued calls).`,
+      `4. Preflight (the parked join-pending-grant patch): ${o.callbacksPerCall === null ? "" : `${fixed(o.callbacksPerCall)} callbacks per call. `}Cold and fenced outcomes and the share of preflight time in the grant check are in the table below.`,
+    );
+    if (o.preflight) renderPreflight(lines, o.preflight);
+  }
+}
+
+export function renderCapacityMarkdown(report: CapacityReport): string {
+  const host = report.host;
+  const lines: string[] = [`# Isolation capacity: \`${report.profile}\` profile`, ""];
+  if (report.status === "skipped") {
+    lines.push(`Skipped: ${report.skipReason ?? "no reason given"}.`, "");
+    return lines.join("\n");
+  }
+  const services = host.services;
+  lines.push(
+    `- Host: ${host.os}, ${host.cpus} vCPU, ${(host.memoryBytes / GIB).toFixed(1)} GiB, Node ${host.node}. ${host.referenceClass ? "Reference class (4 vCPU / 16 GiB ± 10%)." : "**Not reference class: this result is its own row, never the reference row.**"}`,
+    `- PostgreSQL: ${services?.postgres ? `${services.postgres.version}, max_connections ${services.postgres.maxConnections}, shared_buffers ${services.postgres.sharedBuffers}` : "unknown"}${host.postgres ? ` on ${host.postgres}` : ", a container on this host"}. Redis: ${services?.redis?.version ?? "unknown"}${host.redis ? ` on ${host.redis}` : ", a container on this host"}.`,
+    `- Kernel checkout ${host.source?.checkout ?? "unknown"} (main base ${host.source?.mainBase ?? "unknown"}), runtime image ${host.image ?? "unknown"}.`,
+    `- Replicas: ${report.replicas}. Ramp: from ${report.ramp.startMembers} members, ×${report.ramp.growth} per step, at most ${report.ramp.maxSteps} steps, bisection ${report.ramp.bisect ? "on" : "off"}; each step ${minutes(report.ramp.steadyMs)} steady (2%) plus ${minutes(report.ramp.burstMs)} burst (3%), both arms.`,
+    `- Capacity config: \`${JSON.stringify(report.capacity)}\`.`,
+    `- Started ${report.startedAt}, finished ${report.finishedAt}.`,
+    "",
+    "| Mix | Sustainable members | Rating | Run time |",
+    "| --- | ---: | ---: | ---: |",
+    ...report.mixes.map(
+      (mix) =>
+        `| ${mix.mix} | ${mix.sustainable?.members ?? "none"} | ${mix.sustainable?.rating.rating ?? "n/a"} | ${minutes(mix.durationMs)} |`,
+    ),
+  );
+  for (const mix of report.mixes) renderMix(lines, mix);
+  lines.push("");
+  return lines.join("\n");
+}
+
+export async function writeCapacityReport(outDir: string, report: CapacityReport): Promise<void> {
+  await mkdir(outDir, { recursive: true });
+  await writeFile(join(outDir, "capacity-report.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(join(outDir, "capacity-report.md"), renderCapacityMarkdown(report));
+}

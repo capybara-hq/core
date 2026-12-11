@@ -3,7 +3,7 @@
 The acceptance harness of the [isolation capacity design](../../../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md)
 (§8). It drives real kernel replicas through the real isolated host (supervisor, Engine guard and
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
-built the `ci` profile and the hook for the `full` profile.
+built the `ci` profile; plan task 2.7a adds the `capacity` ramp (the `scale` profile follows).
 
 The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
 which selects the `standard` preset for replica-local lane groups and scaling.
@@ -17,7 +17,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--profile` | `ci` | `ci` or `full` (the `full` runner is not implemented yet) |
+| `--profile` | `ci` | `ci`, or `capacity` (a ramp: see [Capacity ramp](#capacity-ramp)) |
 | `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a local smoke run |
 | `--warmup` | profile (`ci`: 15s) | Warm-up per arm, not measured |
 | `--cold-bursts` | profile (`ci`: 40) | Cold-grant probe bursts per arm |
@@ -218,11 +218,8 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
   (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated
   user-namespaced Engine, see [tools/ci/README.md](../../../../tools/ci/README.md).
-- **`full`**: the 10k and 100k orgs and the reference large deployment (one 100k org plus four
-  5k orgs) on 2, 4, 8 and 16 replicas, 30 minutes steady plus a 5 minute burst, with a rolling
-  upgrade and a revision cutover. Its shape is validated, but running it throws "not implemented
-  (task 4.1e/4.3a)". Its runner (multiple orgs, replica sweeps, burst, scenarios) and the manual
-  workflow (4.1f) come with those tasks.
+- **`capacity`**: one replica on one reference-class host, a ramp per workload mix (below). It
+  replaces the old declared `full` profile.
 
 The fairness report includes baseline and loaded member admission and dispatch timings on the
 replica carrying the heavy connector calls. The replica timestamps preflight, queue entry,
@@ -248,3 +245,68 @@ its first sample after it was ready, which is the first handler start on that la
 starts during the phase is therefore not charged for its own start-up burst. The report also
 shows the whole-phase values for reference, and the loaded replica's handler p95 rise minus the
 unloaded replica's rise. The raw cgroup counters go to `lane-cpu-<arm>.jsonl` beside the samples.
+
+## Capacity ramp
+
+`--profile capacity` (plan 2.7a, capacity spec §8) finds the sustainable load of one replica on one
+host, per workload mix:
+
+```sh
+pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes reference \
+  --postgres-host "same host, container" --redis-host "same host, container" --out /srv/capacity
+```
+
+- **Steps.** A step is a member count: the first is `--start-members` (500), each next one
+  `--growth` (×1.25) more. A step's load follows §1 for its members under the mix:
+  - `reference`: the §1 ratios;
+  - `model-heavy`: streams ×3;
+  - `channel-heavy`: inbound events and their sends ×3;
+  - `connector-heavy`: tool invocations and their callbacks ×3.
+
+  It holds the 2% steady load for `--steady` (5m), then the 3% burst for `--burst` (1m), on both
+  arms. The in-process control arm runs at the same load on every step, because the budgets are
+  added overhead.
+- **Pass.** A step passes when every §1 budget holds in the steady window and in the burst window:
+  - warm p95/p99;
+  - cold p95/p99;
+  - time to first delta p95;
+  - stream throughput loss;
+  - lane start p95/p99;
+  - cold-wait ratio;
+  - no `overloaded` rejection.
+
+  An isolated arm without a single successful call counts as a miss (overload). A broken control
+  arm ends the run.
+- **Stop.** The ramp stops at the first miss, measures once halfway between the last pass and the
+  miss (`--no-bisect` turns that off), and never runs more than `--max-steps` (12) steps. The last
+  passing step is the sustainable load, rated in members as the sustained runs ÷ 2% and ÷ 3%, the
+  smaller.
+- **Fairness phase.** At the sustainable load the harness runs twice for `--fairness` (10m, half
+  without and half with one heavy principal), with diagnostics:
+  - with the adaptive cap;
+  - with it off (`adaptiveCapLoopTargetPercent: 100`).
+
+  It records the members' p95 rise and the 2.2g–2.2i observations (record only):
+  1. the heavy principal's throughput with and without the cap;
+  2. the loop targets and constants, the share of 250 ms windows in which the cap held, the heavy
+     principal's in-flight distribution and adaptive deferrals;
+  3. the swings per minute between capped and uncapped windows (review L2);
+  4. the cold and fenced preflight outcomes and the share of preflight time in the grant check (the
+     parked join-pending-grant patch).
+- **Output.** `capacity-report.json` and `capacity-report.md`, written after every mix:
+  - the host (vCPU, memory, reference class within 10% of 4 vCPU / 16 GiB), PostgreSQL and Redis
+    versions and limits, and the checkout and image;
+  - per mix, the steps with their misses and run times;
+  - the sustainable row: concurrent calls and streams, invocations/s, callbacks/s, lanes, memory
+    per lane against §4's 120–300 MiB, node memory, kernel CPU, PostgreSQL backends, and the
+    member rating;
+  - the fairness phase and the observations.
+
+  Each step keeps its own `report.json` and samples under `<mix>/step-NN-<members>/`.
+- **Splitting a long run.** `--mixes` runs a subset. Each mix's run time is in the report, so a full
+  run can be split into several maintenance windows.
+- **PostgreSQL and Redis.** They run as containers on the same host. The per-lane PostgreSQL gate
+  connects through a local Unix socket, so an external PostgreSQL needs a local socket proxy; that
+  comes with the `scale` profile. `--postgres-host` and `--redis-host` describe the hosts in the
+  report.
+

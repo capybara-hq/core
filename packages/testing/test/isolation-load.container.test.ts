@@ -29,6 +29,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { IsolatedLanes } from "../../kernel/src/extensions/isolated/lanes.js";
 import { fakeExtensionDir, packFixture } from "../src/fixtures.js";
 import { startArm } from "../src/isolation-load/arm.js";
+import { runCapacity } from "../src/isolation-load/capacity.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   dockerUnavailable,
@@ -43,7 +44,7 @@ import {
   upstreamUrls,
   WORKLOADS,
 } from "../src/isolation-load/infra.js";
-import { ciProfile } from "../src/isolation-load/profiles/index.js";
+import { capacityProfile, ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
 import { runIsolationLoad } from "../src/isolation-load/run.js";
 import {
@@ -983,6 +984,55 @@ describe.skipIf(isolationSkip !== null)(
       expect(markdown).toMatch(
         /\| isolated \| replica 0 \| .*\| steady-b \| .*\| (?:[\d.]+ ms|n\/a) \|/,
       );
+    });
+
+    it("ramps the capacity profile, stops at an injected miss and records the observations", async () => {
+      const dir = await outDir();
+      const report = await runCapacity({
+        profile: capacityProfile,
+        outDir: dir,
+        mixes: ["reference"],
+        ramp: {
+          startMembers: 200,
+          growth: 2,
+          maxSteps: 3,
+          bisect: false,
+          steadyMs: 6_000,
+          burstMs: 3_000,
+        },
+        warmupMs: 1_500,
+        fairnessMs: 6_000,
+        // The injected miss at step 2: the ramp stops there and step 1 is the sustainable load.
+        adjustStep: (verdict) =>
+          verdict.members === 400 ? { ...verdict, pass: false, misses: ["injected"] } : verdict,
+      });
+      expect(report.status).toBe("completed");
+      const [mix] = report.mixes;
+      expect(mix?.steps.map((step) => step.members)).toEqual([200, 400]);
+      expect(mix?.sustainable).toMatchObject({ members: 200, rating: { rating: 200 } });
+      // Each step judged both windows on both arms: the burst raised the offered load.
+      const step = mix?.steps[0];
+      expect(step?.budgets?.steady.map((b) => b.id)).toEqual(expect.arrayContaining(["warm-p95"]));
+      expect(step?.budgets?.burst.map((b) => b.id)).toEqual(expect.arrayContaining(["warm-p95"]));
+      expect(step?.offered.burst.modelStreams).toBeGreaterThan(
+        step?.offered.steady.modelStreams ?? 0,
+      );
+      const samples = (await readFile(join(dir, step?.dir ?? "", "samples-isolated.jsonl"), "utf8"))
+        .split("\n")
+        .map((line) => JSON.parse(line) as Sample);
+      expect(samples.some((sample) => sample.phase === "steady-b")).toBe(true);
+      // The fairness phase ran with the adaptive cap and without it, with the kernel trace on.
+      expect(mix?.fairness?.members).toBe(200);
+      expect(mix?.observations?.heavyCalls.capOn).toBeGreaterThan(0);
+      expect(mix?.observations?.heavyCalls.capOff).toBeGreaterThan(0);
+      expect(mix?.observations?.inFlight.windows).toBeGreaterThan(0);
+      expect(mix?.observations?.loopTargets).toEqual({ adaptiveCap: 40, callbacks: 60 });
+      expect(mix?.observations?.preflight?.length).toBeGreaterThan(0);
+      expect(mix?.sustainable?.callbacksPerSecond.steady).toEqual(expect.any(Number));
+      expect(report.host.services?.postgres?.version).toEqual(expect.any(String));
+      const markdown = await readFile(join(dir, "capacity-report.md"), "utf8");
+      expect(markdown).toContain("### Observations for 2.2g–2.2i (record only)");
+      expect(markdown).toContain("Grant check share");
     });
   },
 );
