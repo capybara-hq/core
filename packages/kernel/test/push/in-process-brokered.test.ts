@@ -19,7 +19,7 @@ import {
 import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
+import { createExtensionContext, type KernelDeps, LiveConfig } from "../../src/ctx/create-ctx.js";
 import { createDb } from "../../src/db/pool.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import {
@@ -129,6 +129,9 @@ const Config = platformOnly(
   }),
 );
 
+/** The deployment config the extension read at the start of its setup. */
+let configAtSetup: unknown;
+
 /** What the plugin's brokered implementation received (to prove no token or credential). */
 const pluginSaw: unknown[] = [];
 
@@ -197,6 +200,11 @@ function inProcess(o: {
   withBrokered?: boolean;
   /** Provide the brokered implementation as a class instance instead of a plain object. */
   brokeredClass?: boolean;
+  /** Declare no push endpoint (no permissions.pushDelivery). */
+  noPushDelivery?: boolean;
+  /** The deployment config schema and value (default: Config with the credential). */
+  schema?: z.ZodTypeAny;
+  config?: LiveConfig;
   send?: PushProvider["send"];
 }) {
   const provides = `provides:${PUSH_PROVIDER_EXTENSION_POINT}`;
@@ -228,10 +236,12 @@ function inProcess(o: {
     provides: [PUSH_PROVIDER_EXTENSION_POINT],
     permissions: {
       network: ["push.example.com", "oauth.example.com"],
-      pushDelivery: [o.endpoint],
+      ...(o.noPushDelivery !== true && { pushDelivery: [o.endpoint] }),
     } as never,
-    config: { deployment: Config },
+    config: { deployment: o.schema ?? Config },
     setup(ctx) {
+      // what the extension reads first, before it provides anything
+      configAtSetup = structuredClone(ctx.config);
       ctx.provide(PUSH_PROVIDER_EXTENSION_POINT, {
         apps: () => ["com.example.app"],
         send,
@@ -256,7 +266,7 @@ function inProcess(o: {
   const ctx = createExtensionContext(
     deps,
     manifest,
-    { apps: ["com.example.app"], credential: o.credential },
+    o.config ?? { apps: ["com.example.app"], credential: o.credential },
     undefined,
     { sha256: "a".repeat(64), inProcess: true, db },
   );
@@ -366,6 +376,69 @@ describe("in-process brokered push", () => {
       }
     },
   );
+
+  it("hides the push credential from ctx.config from the start of setup, through hot changes", async () => {
+    // a nested credential field
+    const Nested = platformOnly(
+      z.object({
+        apps: z.array(z.string()).default(["com.example.app"]),
+        vendor: z.object({ token: secret(z.string()), team: z.string() }),
+      }),
+    );
+    const endpoint = {
+      ...bearerEndpoint(),
+      credential: { scheme: "bearer" as const, field: "vendor.token" },
+    };
+    const live = new LiveConfig({
+      apps: ["com.example.app"],
+      vendor: { token: SECRET, team: "T1" },
+    });
+    const h = inProcess({ endpoint, credential: SECRET, schema: Nested, config: live });
+    try {
+      const provider = await h.setup();
+      expect(configAtSetup).toEqual({ apps: ["com.example.app"], vendor: { team: "T1" } });
+      expect(h.ctx.config).toEqual({ apps: ["com.example.app"], vendor: { team: "T1" } });
+      // a hot change: the new value is hidden as well, and the broker uses it
+      live.value = { apps: ["com.example.app"], vendor: { token: "rotated-secret", team: "T2" } };
+      expect(h.ctx.config).toEqual({ apps: ["com.example.app"], vendor: { team: "T2" } });
+      expect(JSON.stringify(h.ctx.config)).not.toContain("rotated-secret");
+      await deliver(provider);
+      expect(seen.at(-1)?.headers.authorization).toBe("Bearer rotated-secret");
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("hides a JSON credential field (a service account) from ctx.config", async () => {
+    const account = JSON.stringify({
+      private_key: "-----BEGIN PRIVATE KEY-----x",
+      client_email: "a@b",
+    });
+    const h = inProcess({ endpoint: googleEndpoint(), credential: account });
+    try {
+      await h.setup();
+      expect(configAtSetup).toEqual({ apps: ["com.example.app"] });
+      expect(JSON.stringify(h.ctx.config)).not.toContain("PRIVATE KEY");
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("leaves ctx.config as it is for a revision that declares no push endpoint", async () => {
+    const h = inProcess({
+      endpoint: bearerEndpoint(),
+      credential: SECRET,
+      withBrokered: false,
+      noPushDelivery: true,
+    });
+    try {
+      await h.setup();
+      expect(configAtSetup).toEqual({ apps: ["com.example.app"], credential: SECRET });
+      expect(h.ctx.config).toEqual({ apps: ["com.example.app"], credential: SECRET });
+    } finally {
+      await h.ctx.close();
+    }
+  });
 
   it("drops the exchanged token after a 401, and after classify reports auth", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });

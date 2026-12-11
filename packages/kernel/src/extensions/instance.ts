@@ -191,6 +191,14 @@ export class ExtensionInstance {
     return this.live.value;
   }
 
+  /**
+   * The deployment config as the extension's `ctx.config` shows it: without the push
+   * credentials an in-process push provider leaves to the kernel's broker.
+   */
+  get extensionConfig(): unknown {
+    return this.ctx.config;
+  }
+
   /** 部署配置摘要（见 `deploymentConfigHash`；hot 改动后随之更新）。 */
   get configHash(): string {
     return this.hash;
