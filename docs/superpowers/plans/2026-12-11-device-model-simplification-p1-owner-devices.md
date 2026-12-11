@@ -558,8 +558,9 @@ the recommended mechanism.
     - `outsideSandbox: true` only when the call carries an approved escalation.
   - It reads PG under the device authority lock (`PermissionAuthorityLock.acquire({kind:"admit"})`).
   - `deviceHasOwner(device): boolean`: in phase 1, the device's provider serves dial-in.
-  - The epoch bumps on a private-host remember or revoke, a directory grant or revoke, and a
-    machine consent revision (Tasks 10–12). It no longer bumps on ceilings for owner devices.
+  - The device epoch bumps on a private-host remember or revoke and a
+    machine consent revision (Tasks 11–12); a directory grant or revoke bumps the root epoch
+    (Task 10). It no longer bumps on ceilings for owner devices.
   - The Full-access consent binds to `(deviceId, epoch revision)`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -595,7 +596,7 @@ the recommended mechanism.
     `machineWriteRootRefusal(path, home)` to `device-rules.ts` in Task 1, shared with Task 2.
   - `tools/approvals.service.ts`: an approved `directory` crossing on an owner device writes a
     `conversation_device_directories` row (24 h, `lifetime: conversation`) instead of a per-call
-    grant, audits `device.directory_granted`, and bumps the device epoch.
+    grant, audits `device.directory_granted`, and bumps the root conversation epoch (the row is scoped to that conversation tree; a device bump would stale other conversations' asks).
   - `tools/pipeline.ts`: a call whose path is covered by a live directory row needs no ask.
 - Git-root lookup: through the existing kernel-read surface (`resolveKernelRead`), a `stat` of
   `<ancestor>/.git` walking up at most 12 levels.
