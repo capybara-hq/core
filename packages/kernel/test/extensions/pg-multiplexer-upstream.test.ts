@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import pg from "pg";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
 import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
@@ -87,6 +87,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const socket of raws.splice(0)) socket.destroy();
   fake?.releaseCancels();
   await Promise.allSettled(clients.splice(0).map((client) => client.end()));
@@ -147,10 +148,28 @@ async function rawChild(orgId = "org-a", on: PgLaneSocket = lane): Promise<RawCh
   startup.writeUInt32BE(196608, 4);
   params.copy(startup, 8);
   socket.write(startup);
-  await expect.poll(() => received.some((m) => m.type === "R")).toBe(true);
+  await until(() => received.some((m) => m.type === "R"));
   socket.write(frame("p", `${on.lease({ orgId, signal: controller.signal })}\0`));
-  await expect.poll(() => received.some((m) => m.type === "Z")).toBe(true);
+  await until(() => received.some((m) => m.type === "Z"));
   return { socket, received, closed, send: (bytes) => socket.write(bytes) };
+}
+
+/**
+ * Waits until `check` holds, looking again after every turn of the event loop: a wait on the
+ * sockets' and the multiplexer's state with no window of its own (the test's timeout bounds it), so
+ * a loaded machine makes it slower, never red.
+ */
+async function until(check: () => boolean): Promise<void> {
+  while (!check()) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * The multiplexer's time limits run on a test clock (its `setTimeout` and `performance.now`):
+ * which limit expires first is decided by the clock the test advances, never by how fast a loaded
+ * machine runs. Socket I/O and {@link until} stay real.
+ */
+function clockControlled(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 }
 
 /** The SQLSTATE of each ErrorResponse a raw child got. */
@@ -250,7 +269,7 @@ it("recovers a rotated password once, then serves with it", async () => {
   fake.holdTerminated = true;
   const client = child();
   const connected = client.connect();
-  await expect.poll(() => fake.terminated.length).toBe(1);
+  await until(() => fake.terminated.length === 1);
   expect(fake.logins.ok).toBe(1);
   fake.releaseTerminated();
   await connected;
@@ -278,16 +297,16 @@ it("pauses a child that writes while it waits for a backend, holding a bounded a
   const statement = `select '${"x".repeat(32 * 1024)}'`;
   for (let i = 0; i < 128; i++) flood.send(frame("Q", `${statement}\0`));
   // 4 MiB written: the multiplexer stops reading at its budget while the borrow waits
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(1024 * 1024);
+  await until(() => mux.stats().bufferedBytes > 1024 * 1024);
   expect(mux.stats().waiting).toBe(1);
   expect(flood.socket.writableLength).toBeGreaterThan(0);
   // the backend comes back: the child's messages flow again, all of them
   await holder.query("commit");
-  await expect.poll(() => fake.queries.filter((sql) => sql === statement).length).toBe(128);
+  await until(() => fake.queries.filter((sql) => sql === statement).length === 128);
   sampling = false;
   await sampler;
   expect(peak).toBeLessThan(1.25 * 1024 * 1024);
-  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+  await until(() => mux.stats().bufferedBytes === 0);
 });
 
 it("closes a child whose Parse is never followed by Sync, before borrowing", async () => {
@@ -324,9 +343,9 @@ it("closes a child that announces a message over 32 MiB, buffering none of it", 
 it("destroys a backend its child left mid-pipeline (Flush, no Sync), never pooling it", async () => {
   const raw = await rawChild();
   raw.send(Buffer.concat([parse("select 1"), bind(), execute(), frame("H", "")]));
-  await expect.poll(() => mux.stats().borrowed).toBe(1);
+  await until(() => mux.stats().borrowed === 1);
   raw.socket.destroy();
-  await expect.poll(() => mux.stats().backends).toBe(0);
+  await until(() => mux.stats().backends === 0);
   // the next borrower gets a fresh session
   const next = child();
   await next.connect();
@@ -341,13 +360,13 @@ it("hands a cancelled backend to the next borrower only after PostgreSQL took th
   const a = child("org-a");
   await a.connect();
   const slow = a.query("select slow");
-  await expect.poll(() => fake.held.length).toBe(1);
+  await until(() => fake.held.length === 1);
   await cancelRequest(a);
-  await expect.poll(() => fake.cancelled.length).toBe(1);
+  await until(() => fake.cancelled.length === 1);
   const b = child("org-b");
   await b.connect();
   const next = b.query("select 2");
-  await expect.poll(() => mux.stats().waiting).toBe(1);
+  await until(() => mux.stats().waiting === 1);
   // the statement finishes before the cancel lands: the backend is idle, but not handed over
   fake.held[0]?.reply(ok());
   await slow;
@@ -367,9 +386,9 @@ it("destroys a backend whose cancel PostgreSQL never confirms", async () => {
   const a = child("org-a");
   await a.connect();
   const slow = a.query("select slow");
-  await expect.poll(() => fake.held.length).toBe(1);
+  await until(() => fake.held.length === 1);
   await cancelRequest(a);
-  await expect.poll(() => fake.cancelled.length).toBe(1);
+  await until(() => fake.cancelled.length === 1);
   fake.held[0]?.reply(ok());
   await slow;
   const b = child("org-b");
@@ -391,7 +410,7 @@ it("serves waiting orgs in turn and refuses past an org's queue cap with an acti
     const client = child(orgId);
     await client.connect();
     waiting.push(client.query("select 1"));
-    await expect.poll(() => mux.stats().waiting).toBe(waiting.length);
+    await until(() => mux.stats().waiting === waiting.length);
   }
   // fill org-b's queue to its cap; the next one is refused, the connection kept
   for (let i = 3; i < 32; i++) {
@@ -399,7 +418,7 @@ it("serves waiting orgs in turn and refuses past an org's queue cap with an acti
     await client.connect();
     waiting.push(client.query("select 1"));
   }
-  await expect.poll(() => mux.stats().waiting).toBe(33);
+  await until(() => mux.stats().waiting === 33);
   const refused = child("org-b");
   await refused.connect();
   const error = await refused.query("select 1").catch((e: unknown) => e);
@@ -434,33 +453,37 @@ it("keeps the client input of many connections within the lane and multiplexer b
   for (const [i, raw] of children.entries()) raw.send(frame("Q", `${statements[i]}\0`));
   // every statement reaches the upstream and every child gets its answer
   for (const raw of children) {
-    await expect.poll(() => raw.received.filter((m) => m.type === "Z").length).toBe(2);
+    await until(() => raw.received.filter((m) => m.type === "Z").length === 2);
   }
   sampling = false;
   await sampler;
   expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(6);
   // the budget plus the one message still being read past it, and a socket chunk
   expect(peak).toBeLessThanOrEqual(6 * MIB + 2 * MIB + 256 * 1024);
-  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+  await until(() => mux.stats().bufferedBytes === 0);
 });
 
 it("closes a budget leader that leaves its message unfinished, and the others then complete", async () => {
   limits.idleInTransactionMs = 1_500;
+  clockControlled();
   const stalled = await rawChild("org-a");
   const head = Buffer.alloc(5);
   head.write("Q", 0, "latin1");
   head.writeUInt32BE(4 + 6 * MIB, 1);
   // 5 of its 6 MiB, then nothing: over the 4 MiB lane budget, it is the lane's only reader
   stalled.send(Buffer.concat([head, Buffer.alloc(5 * MIB, 0x78)]));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(5 * MIB);
+  // all of it in the kernel (none still on the way) before its time limit can pass
+  await until(() => stalled.socket.writableLength === 0 && mux.stats().bufferedBytes >= 5 * MIB);
   // the others' messages start later and wait paused: their time limit is frozen meanwhile
   const others = await Promise.all([0, 1].map(() => rawChild("org-a")));
   const statements = others.map((_, i) => `select '${String(i).repeat(2 * MIB)}'`);
   for (const [i, raw] of others.entries()) raw.send(frame("Q", `${statements[i]}\0`));
+  // exactly the limit passes: the leader's timer is due; a paused connection's is frozen
+  await vi.advanceTimersByTimeAsync(1_500);
   await stalled.closed;
   expect(errorCodes(stalled)).toEqual(["08P01"]);
   for (const raw of others) {
-    await expect.poll(() => raw.received.filter((m) => m.type === "Z").length).toBe(2);
+    await until(() => raw.received.filter((m) => m.type === "Z").length === 2);
   }
   expect(fake.queries.filter((sql) => statements.includes(sql))).toHaveLength(2);
 });
@@ -472,16 +495,16 @@ it("over a budget made of batches, lets the connection with the largest batch re
   const larger = await rawChild("org-a");
   // 3 MiB of Parse messages, no Sync: under the 4 MiB lane budget
   larger.send(Buffer.concat(Array.from({ length: 192 }, () => statement(2))));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(3 * MIB);
+  await until(() => mux.stats().bufferedBytes >= 3 * MIB);
   // 1.5 MiB more from the other: over the budget, only the larger batch may keep reading
   smaller.send(Buffer.concat(Array.from({ length: 96 }, () => statement(1))));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  await until(() => mux.stats().bufferedBytes > 4 * MIB);
   larger.send(frame("S", ""));
-  await expect.poll(() => larger.received.filter((m) => m.type === "Z").length).toBe(2);
+  await until(() => larger.received.filter((m) => m.type === "Z").length === 2);
   // its batch went upstream: the lane is under budget and the other one finishes too
   smaller.send(frame("S", ""));
-  await expect.poll(() => smaller.received.filter((m) => m.type === "Z").length).toBe(2);
-  await expect.poll(() => mux.stats().bufferedBytes).toBe(0);
+  await until(() => smaller.received.filter((m) => m.type === "Z").length === 2);
+  await until(() => mux.stats().bufferedBytes === 0);
 });
 
 /** A Query message's header announcing `bytes` of body, and its first `sent` body bytes. */
@@ -494,62 +517,74 @@ function partialQuery(bytes: number, sent: number): Buffer {
 
 it("freezes a paused connection's message time limit: a slow leader that started later goes first", async () => {
   limits.idleInTransactionMs = 1_500;
+  clockControlled();
   const steady = await rawChild("org-a");
   const body = `select '${"a".repeat(3 * MIB)}'\0`;
   const message = frame("Q", body);
   // the steady connection's message starts first: 1 MiB of its 3 MiB
   steady.send(message.subarray(0, MIB));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  await until(() => mux.stats().bufferedBytes >= MIB);
   // a slow one starts a larger message later and stalls: over the 4 MiB lane budget, it leads
   const slow = await rawChild("org-a");
   slow.send(partialQuery(6 * MIB, 4 * MIB));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // all of its 4 MiB in the kernel (none still on the way): over the 4 MiB lane budget
+  await until(() => slow.socket.writableLength === 0 && mux.stats().bufferedBytes >= 5 * MIB);
   // the rest of the steady message waits unread while its connection is paused
   steady.send(message.subarray(MIB));
+  // exactly the limit passes: the leader's timer is due; a paused connection's is frozen
+  await vi.advanceTimersByTimeAsync(1_500);
   await slow.closed;
   expect(errorCodes(slow)).toEqual(["08P01"]);
-  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  await until(() => steady.received.filter((m) => m.type === "Z").length === 2);
   expect(errorCodes(steady)).toEqual([]);
   expect(fake.queries).toContain(body.slice(0, -1));
 });
 
 it("freezes a paused connection's batch time limit: a slow leader that started later goes first", async () => {
   limits.idleInTransactionMs = 1_500;
+  clockControlled();
   const steady = await rawChild("org-a");
   // the steady connection's batch starts first: 1 MiB of Parse messages, no Sync yet
   steady.send(
     Buffer.concat(Array.from({ length: 64 }, () => parse(`select '${"b".repeat(16 * 1024)}'`))),
   );
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  await until(() => mux.stats().bufferedBytes >= MIB);
   const slow = await rawChild("org-a");
   slow.send(partialQuery(6 * MIB, 4 * MIB));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // all of its 4 MiB in the kernel (none still on the way): over the 4 MiB lane budget
+  await until(() => slow.socket.writableLength === 0 && mux.stats().bufferedBytes >= 5 * MIB);
   // its Sync waits unread while the connection is paused
   steady.send(frame("S", ""));
+  // exactly the limit passes: the leader's timer is due; a paused connection's is frozen
+  await vi.advanceTimersByTimeAsync(1_500);
   await slow.closed;
   expect(errorCodes(slow)).toEqual(["08P01"]);
-  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  await until(() => steady.received.filter((m) => m.type === "Z").length === 2);
   expect(errorCodes(steady)).toEqual([]);
 });
 
 it("freezes a paused connection's idle-in-transaction limit: a slow leader that started later goes first", async () => {
   limits.idleInTransactionMs = 1_500;
+  clockControlled();
   fake.answer = (sql) => (sql === "begin" ? begun() : ok());
   const steady = await rawChild("org-a");
   // in a transaction: its idle limit runs from the BEGIN's ReadyForQuery
   steady.send(frame("Q", "begin\0"));
-  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(2);
+  await until(() => steady.received.filter((m) => m.type === "Z").length === 2);
   const body = `select '${"c".repeat(3 * MIB)}'\0`;
   const message = frame("Q", body);
   steady.send(message.subarray(0, MIB));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThanOrEqual(MIB);
+  await until(() => mux.stats().bufferedBytes >= MIB);
   const slow = await rawChild("org-a");
   slow.send(partialQuery(6 * MIB, 4 * MIB));
-  await expect.poll(() => mux.stats().bufferedBytes).toBeGreaterThan(4 * MIB);
+  // all of its 4 MiB in the kernel (none still on the way): over the 4 MiB lane budget
+  await until(() => slow.socket.writableLength === 0 && mux.stats().bufferedBytes >= 5 * MIB);
   steady.send(message.subarray(MIB));
+  // exactly the limit passes: the leader's timer is due; a paused connection's is frozen
+  await vi.advanceTimersByTimeAsync(1_500);
   await slow.closed;
   expect(errorCodes(slow)).toEqual(["08P01"]);
-  await expect.poll(() => steady.received.filter((m) => m.type === "Z").length).toBe(3);
+  await until(() => steady.received.filter((m) => m.type === "Z").length === 3);
   expect(errorCodes(steady)).toEqual([]);
   expect(fake.queries).toContain(body.slice(0, -1));
 });

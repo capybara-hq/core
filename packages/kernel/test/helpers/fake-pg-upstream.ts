@@ -124,14 +124,30 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
     socket.once("close", () => fake.sockets.delete(socket));
     socket.on("error", () => {});
     let buffer = Buffer.alloc(0);
+    // chunks of an incomplete message wait here until it can be whole: a multi-MiB message costs
+    // one copy, not one per chunk (a loaded test machine would spend seconds on quadratic copying)
+    let waiting: Buffer[] = [];
+    let waitingBytes = 0;
+    let missing = 0;
     let phase: "startup" | "sasl" | "final" | "ready" = "startup";
     let firstBare = "";
     let serverFirst = "";
+    /** Stops reading until `total` bytes are buffered (the rest of an incomplete message). */
+    const incomplete = (total: number) => {
+      missing = total - buffer.length;
+    };
     socket.on("data", (bytes: Buffer) => {
-      buffer = Buffer.concat([buffer, bytes]);
+      waiting.push(bytes);
+      waitingBytes += bytes.length;
+      if (waitingBytes < missing) return;
+      buffer = Buffer.concat([buffer, ...waiting]);
+      waiting = [];
+      waitingBytes = 0;
+      missing = 0;
       for (;;) {
         if (phase === "startup") {
-          if (buffer.length < 4 || buffer.length < buffer.readUInt32BE(0)) return;
+          if (buffer.length < 4) return incomplete(4);
+          if (buffer.length < buffer.readUInt32BE(0)) return incomplete(buffer.readUInt32BE(0));
           const packet = buffer.subarray(0, buffer.readUInt32BE(0));
           buffer = buffer.subarray(packet.length);
           if (packet.readUInt32BE(4) === 80877102) {
@@ -166,7 +182,9 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
           }
           continue;
         }
-        if (buffer.length < 5 || buffer.length < buffer.readUInt32BE(1) + 1) return;
+        if (buffer.length < 5) return incomplete(5);
+        if (buffer.length < buffer.readUInt32BE(1) + 1)
+          return incomplete(buffer.readUInt32BE(1) + 1);
         const type = String.fromCharCode(buffer[0] as number);
         const body = buffer.subarray(5, buffer.readUInt32BE(1) + 1);
         buffer = buffer.subarray(body.length + 5);
