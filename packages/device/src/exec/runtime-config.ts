@@ -216,8 +216,9 @@ const DOT_GIT = `\\.${ci("git")}`;
  *    named `<x>.git` (a bare repository) is never created, removed or renamed either. Writes
  *    beneath an existing `.git` stay as the globs allow (commit, checkout); `git init`, `git
  *    clone`, `git worktree add` and a submodule's first checkout are refused with it.
- * 2. In a bare repository `<x>.git` (and `.git`): its `config`, `hooks` (with what lies beneath)
- *    and `info/attributes` are never created, written, removed or renamed.
+ * 2. In a bare repository `<x>.git` (and `.git`): its `config`, `config.worktree`, `commondir`,
+ *    `gitdir`, `hooks` (with what lies beneath) and `info/attributes` are never created, written,
+ *    removed or renamed.
  * 3. A file named `HEAD` (any case), anywhere: with `objects/` and `refs/` it would make a
  *    bare-repository lookalike whose configuration git honours. Then, inside each of `writable`
  *    only, git's own `HEAD` files are allowed again: `.git/HEAD`, `logs/HEAD`,
@@ -233,19 +234,32 @@ const DOT_GIT = `\\.${ci("git")}`;
  * 5. Nothing new under `.git/modules` or `.git/worktrees` becomes a gitdir: no directory is created
  *    or moved in there (a prepared gitdir whose `config` git would run on the next `git submodule
  *    update`), except git's own below an existing gitdir (`objects`, `refs`, `logs`, `rebase-*`,
- *    `sequencer`, `lfs`, `rr-cache`, with what lies beneath them); no symbolic link is created
- *    anywhere in a `.git`. No `info` directory of a gitdir is created, removed or moved (it holds
- *    `info/attributes`).
+ *    `sequencer`, `lfs`, `rr-cache`, with what lies beneath them); `.git/modules` and
+ *    `.git/worktrees` themselves (any case) are never created, removed or moved, so no prepared
+ *    tree comes in whole where none exists yet; no symbolic link is created anywhere in a `.git`.
+ *    No `info` directory of a gitdir is created, removed or moved (it holds `info/attributes`).
+ *    Below a submodule's or worktree's gitdir, git's `rebase-merge`, `rebase-apply` and
+ *    `rr-cache` may be removed again (a rebase there completes), and no `HEAD` is ever made in
+ *    them, so moving one out carries no repository.
  */
 export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] {
   const head =
     "(HEAD|logs/HEAD|refs/remotes/[^/]+/HEAD|logs/refs/remotes/[^/]+/HEAD|sequencer/head)";
   const gitdirs = `${DOT_GIT}(/(modules|worktrees)/.+)?`;
-  const nested = `${DOT_GIT}/(modules|worktrees)`;
-  const carriers =
-    "(logs|logs/refs|logs/refs/remotes|logs/refs/remotes/[^/]+|refs|refs/remotes|refs/remotes/[^/]+|sequencer|modules|modules/.+|worktrees|worktrees/.+)";
+  // `modules` and `worktrees` in any case: on a case-insensitive file system `.git/MODULES` is
+  // `.git/modules` to git
+  const nested = `${DOT_GIT}/(${ci("modules")}|${ci("worktrees")})`;
+  const carriers = ci(
+    "(logs|logs/refs|logs/refs/remotes|logs/refs/remotes/[^/]+|refs|refs/remotes|refs/remotes/[^/]+|sequencer|modules|modules/.+|worktrees|worktrees/.+)",
+  );
+  // A directory git makes below an existing gitdir. A gitdir planted inside one (say
+  // `modules/lib/objects/x` with a HEAD) is inert: none of these is ever moved out of `.git`
+  // (rule 4), no submodule is named that way without a change to the protected `.gitmodules`, and
+  // its `config` stays unwritable under the globs.
   const internals = "(objects|refs|logs|rebase-merge|rebase-apply|sequencer|lfs|rr-cache)";
-  const bareTrusted = `(${ci("config")}|${ci("hooks")}(/.*)?|${ci("info")}/${ci("attributes")})`;
+  // git's transient state of a rebase, removed when it ends; never holds a HEAD
+  const transient = "(rebase-merge|rebase-apply|rr-cache)";
+  const bareTrusted = `(${ci("config")}|${ci("config")}\\.${ci("worktree")}|${ci("commondir")}|${ci("gitdir")}|${ci("hooks")}(/.*)?|${ci("info")}/${ci("attributes")})`;
   return [
     { action: "deny", operations: ALL_WRITES, regex: `^(/.*)?/${DOT_GIT}$` },
     {
@@ -281,8 +295,26 @@ export function gitWriteRules(writable: readonly string[]): SeatbeltWriteRule[] 
     },
     {
       action: "allow",
-      operations: ["file-write*", "file-write-create"],
+      // creation only: a directory of these is never removed or moved out (rule 4)
+      operations: ["file-write-create"],
       regex: `^(/.*)?/${nested}/.+/${internals}(/.*)?$`,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "allow",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/${nested}/.+/${transient}(/.*)?$`,
+      vnodeType: "DIRECTORY",
+    },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/${nested}/.+/${ci(transient)}/(.*/)?${ci("head")}$`,
+    },
+    {
+      action: "deny",
+      operations: ALL_WRITES,
+      regex: `^(/.*)?/${nested}$`,
       vnodeType: "DIRECTORY",
     },
     {

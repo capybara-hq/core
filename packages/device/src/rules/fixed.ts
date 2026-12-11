@@ -150,15 +150,32 @@ function gitConfigValue(raw: string): string {
 }
 
 /**
- * The files the owner's global git configuration includes (`include.path`, `includeIf.<cond>.path`),
- * followed through their own includes: `~/` expands to `home`, a relative path is relative to the
- * including file's directory. Git reads them like `~/.gitconfig`, so a sandboxed command that
- * wrote one could set `core.fsmonitor` or `core.hooksPath` for the owner's later git runs. Read
- * when the rules are built (each operation); unreadable files are skipped.
+ * The owner's global git configuration files besides `~/.gitconfig` and `~/.config/git/config`
+ * (protected anyway), as this program's environment names them: `$GIT_CONFIG_GLOBAL` and
+ * `$XDG_CONFIG_HOME/git/config` (absolute paths only).
  */
-export function gitIncludeTargets(home: string): string[] {
+function gitGlobalConfigsFromEnv(env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [];
-  const queue = GIT_GLOBAL_CONFIGS.map((e) => underHome(home, e));
+  const global = env.GIT_CONFIG_GLOBAL;
+  if (global && isAbsolute(global)) out.push(normalize(global));
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg && isAbsolute(xdg)) out.push(join(xdg, "git", "config"));
+  return out;
+}
+
+/**
+ * The owner's global git configuration files named by the environment
+ * ({@link gitGlobalConfigsFromEnv}) and the files the global configuration includes
+ * (`include.path`, `includeIf.<cond>.path`), followed through their own includes: `~/` expands to
+ * `home`, a relative path is relative to the including file's directory. Git reads them like
+ * `~/.gitconfig`, so a sandboxed command that wrote one could set `core.fsmonitor` or
+ * `core.hooksPath` for the owner's later git runs. Read when the rules are built (each operation);
+ * unreadable files are skipped.
+ */
+export function gitIncludeTargets(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const fromEnv = gitGlobalConfigsFromEnv(env);
+  const out: string[] = [...fromEnv];
+  const queue = [...GIT_GLOBAL_CONFIGS.map((e) => underHome(home, e)), ...fromEnv];
   const seen = new Set<string>();
   while (queue.length > 0 && seen.size < GIT_CONFIG_MAX_FILES) {
     const file = queue.shift() as string;

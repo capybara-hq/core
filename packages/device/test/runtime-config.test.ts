@@ -121,19 +121,24 @@ describe("the git write rules", () => {
   const rules = gitWriteRules(["/Users/a/my.proj"]);
   type Op = "create" | "write" | "unlink";
   type Kind = "file" | "dir" | "symlink";
-  /** The last matching rule decides, as in Seatbelt (default: allowed). */
+  /**
+   * Seatbelt's decision (default: allowed): among the matching rules that name the operation
+   * itself (`file-write-create`, `file-write-unlink`) the last decides; only when none does, the
+   * last matching `file-write*` rule decides. Plain writes are named by `file-write*` alone.
+   */
   const decide = (path: string, op: Op = "create", kind: Kind = "file") => {
-    let verdict = "allow";
     const vnode = { file: undefined, dir: "DIRECTORY", symlink: "SYMLINK" }[kind];
+    const specific =
+      op === "create" ? "file-write-create" : op === "unlink" ? "file-write-unlink" : undefined;
+    let named: string | undefined;
+    let wildcard: string | undefined;
     for (const r of rules) {
       if (r.vnodeType && r.vnodeType !== vnode) continue;
-      const named =
-        r.operations.includes("file-write*") ||
-        (op === "create" && r.operations.includes("file-write-create")) ||
-        (op === "unlink" && r.operations.includes("file-write-unlink"));
-      if (named && new RegExp(r.regex).test(path)) verdict = r.action;
+      if (!new RegExp(r.regex).test(path)) continue;
+      if (specific && r.operations.includes(specific)) named = r.action;
+      else if (r.operations.includes("file-write*")) wildcard = r.action;
     }
-    return verdict;
+    return named ?? wildcard ?? "allow";
   };
   const P = "/Users/a/my.proj";
 
@@ -182,6 +187,18 @@ describe("the git write rules", () => {
     for (const d of ["modules/lib", "modules/a/b", "worktrees/w", "info", "modules/lib/info"])
       expect(decide(`${P}/.git/${d}`, "create", "dir"), d).toBe("deny");
     expect(decide(`${P}/.git/modules/lib`, "create", "symlink")).toBe("deny");
+    for (const d of ["modules", "MODULES", "worktrees", "Worktrees", "MODULES/lib"])
+      for (const op of ["create", "unlink"] as const)
+        expect(decide(`${P}/.git/${d}`, op, "dir"), `${op} ${d}`).toBe("deny");
+    // git's transient rebase state below a submodule gitdir comes and goes, without a HEAD in it
+    for (const d of ["rebase-merge", "rebase-apply", "rr-cache/ab"])
+      for (const op of ["create", "unlink"] as const)
+        expect(decide(`${P}/.git/modules/lib/${d}`, op, "dir"), `${op} ${d}`).toBe("allow");
+    for (const d of ["refs", "logs", "sequencer", "objects"])
+      expect(decide(`${P}/.git/modules/lib/${d}`, "unlink", "dir"), d).toBe("deny");
+    for (const p of ["rebase-merge/HEAD", "REBASE-MERGE/x/head", "rr-cache/ab/HEAD"])
+      expect(decide(`${P}/.git/modules/lib/${p}`), p).toBe("deny");
+    expect(decide(`${P}/.git/modules/lib/rebase-merge/head-name`)).toBe("allow");
     expect(decide(`${P}/.git/info/x`, "create", "symlink")).toBe("deny");
     for (const d of [
       "modules/lib/objects/ab",
@@ -190,7 +207,6 @@ describe("the git write rules", () => {
       "worktrees/w/rebase-merge",
       "objects/ab",
       "refs/heads/topic",
-      "worktrees",
     ])
       expect(decide(`${P}/.git/${d}`, "create", "dir"), d).toBe("allow");
     // files inside an existing submodule gitdir stay git's
@@ -198,7 +214,14 @@ describe("the git write rules", () => {
   });
 
   it("keeps a bare repository's config, hooks and attributes, and no *.git directory is made or moved", () => {
-    for (const p of ["shared.git/config", "shared.git/hooks/post-update", "x.GIT/Info/Attributes"])
+    for (const p of [
+      "shared.git/config",
+      "shared.git/config.worktree",
+      "shared.git/commondir",
+      "shared.git/gitdir",
+      "shared.git/hooks/post-update",
+      "x.GIT/Info/Attributes",
+    ])
       expect(decide(`${P}/${p}`, "write"), p).toBe("deny");
     for (const op of ["create", "unlink"] as const) {
       expect(decide(`${P}/shared.git`, op, "dir"), op).toBe("deny");
