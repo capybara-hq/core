@@ -6,18 +6,24 @@ import type { UpstreamObservations } from "./process-protocol.js";
 
 /**
  * A fake's URL on `host` (loopback when undefined). Without isolation the fakes listen on
- * loopback; with it they listen only on `host`, the isolation Engine's bridge gateway, and both
- * arms use that address (a private host interface, never every interface).
+ * loopback; with it they listen on exactly two addresses, never every interface: `host`, the
+ * isolation Engine's bridge gateway the isolated arm's sandboxes reach, and loopback for the
+ * in-process control arm (an in-process call without an org may not reach a private address).
  */
-const onHost = (url: string, host: string | undefined) =>
-  url.replace("//0.0.0.0:", `//${host ?? "127.0.0.1"}:`);
+const onHost = (url: string, host: string | undefined) => {
+  const address = host ?? "127.0.0.1";
+  return url.replace(
+    /^(\w+:\/\/)(?:\[[^\]]+\]|[^/:]+):/,
+    `$1${address.includes(":") ? `[${address}]` : address}:`,
+  );
+};
 
 /**
- * `host`: a host address the isolated arm reaches; the fakes then listen on it only and report
- * their URLs on it. Without it they listen on loopback only.
+ * `host`: a host address the isolated arm reaches; the fakes then listen on it and on loopback
+ * and report both URLs. Without it they listen on loopback only.
  */
 export async function startUpstreams(diagnostics = false, host?: string) {
-  const listen = host === undefined ? {} : { host };
+  const listen = host === undefined ? {} : { host, extraHosts: ["127.0.0.1"] };
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
     for (const close of stops.reverse()) await close().catch(() => {});
@@ -67,7 +73,7 @@ export async function startUpstreams(diagnostics = false, host?: string) {
 }
 
 export async function startMcpUpstream(diagnostics = false, host?: string) {
-  const listen = host === undefined ? {} : { host };
+  const listen = host === undefined ? {} : { host, extraHosts: ["127.0.0.1"] };
   let observations: UpstreamObservations = { visits: [], dropped: 0 };
   const mcp = await startFakeMcpServer({
     ...listen,

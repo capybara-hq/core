@@ -337,8 +337,9 @@ data, images or isolation Engine. `--reference-host` refuses to start unless:
   `~/.testcontainers.properties` or a Docker context.
 
 The guard, the kernel replicas (`http.host` 127.0.0.1 in the test kernel config, #1805),
-PostgreSQL and Valkey listen on loopback. The fake upstreams listen only on the isolation Engine's
-bridge gateway, which the sandboxes reach without NAT.
+PostgreSQL and Valkey listen on loopback. The fake upstreams listen on exactly two addresses: the
+isolation Engine's bridge gateway, which the sandboxes reach without NAT, and loopback for the
+in-process control arm.
 
 The harness brings two dockerds of its own. Each has its own data root, exec root, pidfile, socket,
 bridge and containerd namespaces, as CI's dedicated dockerd does. Neither touches iptables (no

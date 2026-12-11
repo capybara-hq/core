@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -18,6 +17,7 @@ import {
   McpError,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { listenOn } from "./listen.js";
 
 /** 工具处理函数抛出它 → 服务以 JSON-RPC 错误（该 code 与消息）响应，而不是 `isError` 结果。 */
 export class FakeMcpRpcError extends Error {
@@ -109,6 +109,11 @@ export interface FakeMcpServerOptions {
    * requests may reach (loopback never is for them).
    */
   host?: string;
+  /**
+   * More addresses to listen on, on the same port (e.g. loopback for an in-process kernel next to
+   * a bridge address for isolated sandboxes). The URL names `host`.
+   */
+  extraHosts?: readonly string[];
 
   /** 给出时声明 resources 能力（空数组也算支持）。 */
   resources?: FakeMcpResource[];
@@ -485,8 +490,7 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
     });
   });
   const host = opts.host ?? "127.0.0.1";
-  await new Promise<void>((resolve) => http.listen(0, host, resolve));
-  const { port } = http.address() as AddressInfo;
+  const { port, closeExtras } = await listenOn(http, host, opts.extraHosts);
   base = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   return {
     url: `${base}/mcp`,
@@ -497,6 +501,7 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
       new Promise<void>((resolve, reject) => {
         for (const t of sessions.values()) void t.close();
         sessions.clear();
+        void closeExtras();
         http.closeAllConnections();
         http.close((err) => (err ? reject(err) : resolve()));
       }),

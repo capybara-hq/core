@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { listenOn } from "./listen.js";
 
 export interface FakeRequest {
   path: string;
@@ -38,6 +38,11 @@ export async function startFakeModelServer(
      * requests may reach (loopback never is for them).
      */
     host?: string;
+    /**
+     * More addresses to listen on, on the same port (e.g. loopback for an in-process kernel next to
+     * a bridge address for isolated sandboxes). The URL names `host`.
+     */
+    extraHosts?: readonly string[];
   } = {},
 ): Promise<FakeModelServer> {
   const host = opts.host ?? "127.0.0.1";
@@ -109,13 +114,13 @@ export async function startFakeModelServer(
       }
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, host, resolve));
-  const { port } = server.address() as AddressInfo;
+  const { port, closeExtras } = await listenOn(server, host, opts.extraHosts);
   return {
     url: `http://${urlHost(host)}:${port}`,
     requests,
     stop: () =>
       new Promise<void>((resolve) => {
+        void closeExtras();
         server.close(() => resolve());
         server.closeAllConnections();
       }),
