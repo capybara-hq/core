@@ -1016,6 +1016,27 @@ interface CallAudit {
   durationMs: number | null;
   connectorId: string | null;
   authorization?: Authorization;
+  /** More audit rows of the call, written once with its `tool.called`. */
+  audits?: AuditEntry[];
+}
+
+/**
+ * `device.private_host_accessed` rows of one call: one per host its report says it reached on a
+ * device with an owner (the call is the operation).
+ */
+function privateAccessAudits(
+  ctx: Pick<ToolStepContext, "accountId" | "orgId" | "conversationId" | "runId">,
+  callId: string,
+  deviceId: string,
+  hosts: readonly string[],
+): AuditEntry[] {
+  return [...new Set(hosts)].sort().map((host) => ({
+    actorAccountId: ctx.accountId,
+    orgId: ctx.orgId,
+    action: "device.private_host_accessed",
+    target: deviceId,
+    detail: { deviceId, host, conversationId: ctx.conversationId, runId: ctx.runId, callId },
+  }));
 }
 
 const approvalAuthorization = (a: ApprovalRecord): Authorization => ({
@@ -2631,11 +2652,6 @@ export class ToolPipeline {
       // again, another command printing the same code) does not show the same code twice (P-D13)
       pre.push(deviceCodeEvent(ctx.runId, ctx.step, call.id, loginCode));
     }
-    const callAudit: CallAudit = {
-      durationMs,
-      connectorId: tool.source.kind === "connector" ? tool.source.connectorId : null,
-      authorization,
-    };
     // a foreground command refused network hosts (network ask-to-allow spec §6.2): display-only
     // `network_blocked` before the result, then an ask to the device owner (the run waits; the
     // result is written when the ask settles) or notes after the output
@@ -2643,10 +2659,18 @@ export class ToolPipeline {
       outcome.kind === "result" && tool.source.kind === "builtin"
         ? networkReportOf(outcome.result)
         : undefined;
-    // a device with an owner: every private host the command reached, audited once per
-    // (operation, host) (device model simplification design §6.9)
-    if (reported !== undefined && reported.privateAccess.length > 0)
-      await this.auditPrivateAccess(ctx, call.id, reported.deviceId, reported.privateAccess);
+    const callAudit: CallAudit = {
+      durationMs,
+      connectorId: tool.source.kind === "connector" ? tool.source.connectorId : null,
+      authorization,
+      // a device with an owner: every private host the command reached, audited once per
+      // (operation, host) with the call's `tool.called`, in the transaction of its result
+      // (device model simplification design §6.9)
+      ...(reported !== undefined &&
+        reported.privateAccess.length > 0 && {
+          audits: privateAccessAudits(ctx, call.id, reported.deviceId, reported.privateAccess),
+        }),
+    };
     const commandReport =
       reported !== undefined && reported.blocked.length > 0
         ? { deviceId: reported.deviceId, blocked: reported.blocked }
@@ -4180,41 +4204,6 @@ export class ToolPipeline {
       this.deps.log.warn("private address ask not decided automatically; asking the person", {
         conversationId: ctx.conversationId,
         callId,
-        err,
-      });
-    }
-  }
-
-  /**
-   * `device.private_host_accessed` once per (operation, host): the hosts a command's report says
-   * it reached on a device with an owner, one row each, keyed by the call's operation (its run and
-   * call). Failing to audit never fails the call.
-   */
-  private async auditPrivateAccess(
-    ctx: ToolStepContext,
-    callId: string,
-    deviceId: string,
-    hosts: readonly string[],
-  ): Promise<void> {
-    try {
-      for (const host of [...new Set(hosts)].sort())
-        await audit(this.deps.db, {
-          actorAccountId: ctx.accountId,
-          orgId: ctx.orgId,
-          action: "device.private_host_accessed",
-          target: deviceId,
-          detail: {
-            deviceId,
-            host,
-            conversationId: ctx.conversationId,
-            runId: ctx.runId,
-            callId,
-          },
-        });
-    } catch (err) {
-      this.deps.log.warn("private host access not audited", {
-        conversationId: ctx.conversationId,
-        deviceId,
         err,
       });
     }
@@ -5954,6 +5943,7 @@ export class ToolPipeline {
         ...callAudit.authorization,
       },
     });
+    for (const a of callAudit.audits ?? []) await audit(t, a);
     return out;
   }
 }

@@ -92,6 +92,7 @@ import {
 import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
 import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
+import { PrivateHostKills, PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
 import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/private-hosts.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
@@ -159,7 +160,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(SandboxService)
     private readonly sandbox: Pick<
       SandboxService,
-      "destroyDevice" | "resetFileSystem" | "revokeDeadHolder" | "killTags"
+      "destroyDevice" | "resetFileSystem" | "revokeDeadHolder"
     >,
     @Inject(ToolDrift) private readonly drift: Pick<ToolDrift, "check">,
     @Inject(DirectorySync) private readonly directory: Pick<DirectorySync, "runSyncJob">,
@@ -197,6 +198,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
+    @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
   ) {
     super();
   }
@@ -420,12 +422,11 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         );
         return;
       // a revoked private host: the device's commands that may hold it are killed by their exec
-      // tags; a failure throws, so the job stays owed until the provider answered
+      // tags. A failure throws (the job is retried); once its retries are spent the row stays
+      // owed and the sweep owes it again (`PrivateHostKills`)
       case PRIVATE_HOST_REVOKE_JOB: {
         const data = job.data as PrivateHostRevokeData;
-        await withOrgScope(data.orgId, () =>
-          this.sandbox.killTags(data.orgId, data.deviceId, data.tags, AbortSignal.timeout(30_000)),
-        );
+        await withOrgScope(data.orgId, () => this.privateHostKills.deliver(data));
         return;
       }
       // a switched-off extension's host services on the machines that run them (local agents
@@ -517,6 +518,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     GitModule,
     // a browser kill's fan-out to open pages
     ClientModule,
+    // a revoked private host's owed kill
+    PrivateHostKillsModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [

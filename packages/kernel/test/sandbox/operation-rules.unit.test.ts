@@ -232,4 +232,15 @@ describe("owner operation rules", () => {
     ];
     expect(ownerWriteRoots(free({ directories }))).toEqual([WORKSPACE]);
   });
+
+  it("with no known home only the workspace is named: no project or approved root unchecked", () => {
+    const place = {
+      workingRoot: "/srv/app",
+      projectRoot: "/srv/app",
+      workspace: WORKSPACE,
+      home: null,
+    };
+    const directories = [{ path: "/srv/lib", expiresAt: new Date(NOW.getTime() + 60_000) }];
+    expect(ownerWriteRoots(project("/srv/app", { place, directories }))).toEqual([WORKSPACE]);
+  });
 });

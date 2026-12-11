@@ -9,7 +9,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
-import { assertAuthorityWriteHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { assertAuthorityWriteHeld } from "./permission-authority-lock.js";
 
 /** How long an approved directory stays writable for its conversation (spec §5.2: like `/add-dir`). */
 export const CONVERSATION_DIRECTORY_TTL_HOURS = 24;
@@ -23,8 +23,8 @@ export interface ConversationDirectory {
 
 /**
  * The live approved directories of the conversation tree rooted at `rootConversationId` on
- * `deviceId` (not revoked, not expired at `now`). The one read of these rows: the owner rules
- * (`OperationRulesService`) and {@link ConversationDirectories} both use it.
+ * `deviceId` (not revoked, not expired at `now`): the one read of these rows, by the owner rules
+ * (`OperationRulesService`).
  */
 export async function liveConversationDirectories(
   db: KernelSchemaDb,
@@ -47,8 +47,8 @@ export async function liveConversationDirectories(
  * The directories a conversation may write on a device with an owner beyond its project, approved
  * in the conversation (device model simplification design, §5.2 "Extra writable directory"): valid
  * for that conversation tree only, for {@link CONVERSATION_DIRECTORY_TTL_HOURS} hours, never a
- * project and never remembered on the device. A grant or a revoke bumps the tree's root authority
- * epoch in the same transaction, so admissions and pending asks of that tree see it at once; the
+ * project and never remembered on the device. A grant bumps the tree's root authority epoch in the
+ * same transaction, so admissions and pending asks of that tree see it at once; the
  * owner rules read the rows under the same locks ({@link liveConversationDirectories}).
  */
 @Injectable()
@@ -56,7 +56,6 @@ export class ConversationDirectories {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
   ) {}
 
@@ -133,45 +132,6 @@ export class ConversationDirectories {
     });
     await this.bumpRoot(subject);
     return { id: row.id, path: row.path, expiresAt: row.expires_at };
-  }
-
-  /** The live approved directories of a tree on a device ({@link liveConversationDirectories}). */
-  async live(input: {
-    orgId: string;
-    rootConversationId: string;
-    deviceId: string;
-  }): Promise<ConversationDirectory[]> {
-    return liveConversationDirectories(this.db.db, { ...input, now: new Date() });
-  }
-
-  /**
-   * Revokes the live directory `id` of the tree rooted at `rootConversationId` on `deviceId` and
-   * bumps the root epoch, so no later admission of the tree writes there; false when it was not
-   * live. Takes the root write lock itself.
-   */
-  @Transactional()
-  async revoke(input: {
-    orgId: string;
-    rootConversationId: string;
-    deviceId: string;
-    id: string;
-  }): Promise<boolean> {
-    const { orgId, rootConversationId, deviceId } = input;
-    const subject = { orgId, deviceId, rootConversationId };
-    await this.locks.acquire(subject, { kind: "write", level: "root" });
-    const row = await this.db.db
-      .updateTable("conversation_device_directories")
-      .set({ revoked_at: new Date() })
-      .where("id", "=", input.id)
-      .where("org_id", "=", orgId)
-      .where("root_conversation_id", "=", rootConversationId)
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .returning("id")
-      .executeTakeFirst();
-    if (!row) return false;
-    await this.bumpRoot(subject);
-    return true;
   }
 
   private async bumpRoot(subject: {

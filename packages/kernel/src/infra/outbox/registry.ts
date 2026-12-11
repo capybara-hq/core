@@ -597,11 +597,13 @@ export const OUTBOX_JOBS = {
     },
   },
   // `sandbox/private-hosts.ts` PRIVATE_HOST_REVOKE_JOB: owed by the transaction that revokes a
-  // remembered private host (`DevicePrivateHosts.revoke`), under `privateHostRevokeJobId`
+  // remembered private host (`DevicePrivateHosts.revoke`), under `privateHostRevokeJobId`, and
+  // owed again by `PrivateHostKills.sweep` under `<that id>-w<window>` while the kill stays owed.
+  // The retries below are a fast path: the row (`kill_acked_at` null) is what keeps it owed
   "device-private-host-revoke": {
     queue: "cap-kernel-maintenance",
     idempotent:
-      "kills the device's commands by their exec tags; killing a tag that no longer runs is a no-op, and the job is acknowledged only once the provider answered",
+      "kills the row's recorded exec tags and then sets kill_acked_at; an acknowledged row does nothing, and killing a tag that no longer runs is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: {
       attempts: 10,
