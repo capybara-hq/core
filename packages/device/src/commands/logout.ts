@@ -25,8 +25,8 @@ const POLL_MS = 100;
 
 /**
  * `logout` of one connection: removes its login service (which stops it) or stops a running
- * program, then forgets the credential on this machine. Its policy.json, logs and working
- * directory stay, and so do the other connections. Revoking it on the platform is done there.
+ * program, then forgets the credential on this machine. Its consent, logs, device directory and
+ * workspace stay, and so do the other connections. Revoking it on the platform is done there.
  */
 export async function logout(
   conn: { stateDir: string; deviceId: string },

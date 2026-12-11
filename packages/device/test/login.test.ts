@@ -596,6 +596,24 @@ describe("login", () => {
     for (const gone of ["ceiling", "project reach", "allowlist"]) expect(text).not.toContain(gone);
   });
 
+  it("a new login removes an earlier release's state directory and every connection's leftovers", async () => {
+    // an earlier release's state, with a credential of a device it served
+    const old = join(home, ".config", "capybara-device");
+    mkdirSync(join(old, "connections", "dev-old"), { recursive: true });
+    writeFileSync(join(old, "connections", "dev-old", "credential.json"), "{}", { mode: 0o600 });
+    // another connection of this machine with old-format files and a staged runtime copy
+    const other = stateDir("dev-other");
+    mkdirSync(join(other, "operation-runtime", "x"), { recursive: true });
+    writeFileSync(join(other, "policy.json"), "{}", { mode: 0o600 });
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(existsSync(old)).toBe(false);
+    expect(out).toContain(`Removed the state directory of an earlier release: ${old}`);
+    expect(existsSync(join(other, "policy.json"))).toBe(false);
+    expect(existsSync(join(other, "operation-runtime"))).toBe(false);
+    expect(existsSync(credFile())).toBe(true);
+  });
+
   it("tightens a machine directory other users can read to 0700", async () => {
     mkdirSync(machineDir(), { recursive: true, mode: 0o755 });
     chmodSync(machineDir(), 0o755);

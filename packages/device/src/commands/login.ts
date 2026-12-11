@@ -1,6 +1,15 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   DEVICE_PROTOCOL_VERSION,
@@ -22,8 +31,11 @@ import {
   consentLanguage,
   LOGIN_QUESTION,
 } from "../consent/texts.js";
+import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
+import { readRunningPid } from "../pid.js";
+import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
 import {
   type Credential,
@@ -75,6 +87,8 @@ export interface LoginDeps {
   readLine?: () => Promise<string | undefined>;
   /** The language of the consent text and the question (default: the environment's). */
   lang?: ConsentLanguage;
+  /** The environment (default: this process's): where an earlier release kept its state. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** The login question without its terminal answer hint, for a client that draws its own. */
@@ -351,9 +365,24 @@ export async function login(
         // Recreates a lost directory, marker or root: the device starts afresh.
         prepareDeviceDir(dir, workspace);
         // the old format is never read: what it left in this connection or the state directory goes
-        for (const d of [connDir, deps.machineDir])
+        let connectionDirs: string[] = [];
+        try {
+          connectionDirs = readdirSync(connectionsDir(deps.machineDir)).map((id) =>
+            join(connectionsDir(deps.machineDir), id),
+          );
+        } catch {
+          // none yet
+        }
+        for (const d of [...new Set([connDir, ...connectionDirs]), deps.machineDir])
           try {
             const removed = removeOldFormatFiles(d);
+            // the staged runtime of a connection whose program is not running is staged again
+            // at its next start (a running program keeps the copy it verified)
+            const staged = join(d, STAGED_RUNTIME_DIR);
+            if (d !== deps.machineDir && existsSync(staged) && readRunningPid(d) === undefined) {
+              rmSync(staged, { recursive: true, force: true });
+              removed.push(STAGED_RUNTIME_DIR);
+            }
             if (removed.length > 0)
               out(`Removed old-format files from ${d}: ${removed.join(", ")}`);
           } catch (e) {
@@ -409,6 +438,19 @@ export async function login(
           ...(nonEmpty(granted.deviceName) && { deviceName: granted.deviceName }),
           ...(nonEmpty(granted.orgName) && { orgName: granted.orgName }),
         });
+        // the state directory of an earlier release goes once the new login is stored: it holds
+        // credentials of devices this program no longer serves
+        for (const old of oldStateDirs(deps.home, deps.env ?? process.env)) {
+          if (old === deps.machineDir || !existsSync(old)) continue;
+          try {
+            rmSync(old, { recursive: true, force: true });
+            out(`Removed the state directory of an earlier release: ${old}`);
+          } catch (e) {
+            err(
+              `Cannot remove the state directory of an earlier release ${old}: ${(e as Error).message}`,
+            );
+          }
+        }
         const replaced = served !== undefined;
         emit({ event: "done", deviceId, orgId: granted.orgId, dir, workspace, replaced });
         out(

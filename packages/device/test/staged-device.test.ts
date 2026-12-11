@@ -231,7 +231,8 @@ function staged(
   const roots = { workspace, tmp: join(deviceDir, "tmp") };
   const scope = (operationId: string): SandboxOperationScope => ({
     operationId,
-    admitBeforeMs: 1000,
+    // past the outside-sandbox dialog's margin on the fixture clock (1)
+    admitBeforeMs: 100_000,
     deviceId: "d",
     rootConversationId: "r",
     profileRevision: 1,
@@ -660,8 +661,12 @@ describe("staged device parts (W3-M)", () => {
     async (answer) => {
       const s = staged({ outside: "off", dialog: { ask: async () => ({ answer }) } });
       await s.device.binder.bind(request(G1, B1, null), signal());
-      await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(/outside_sandbox_refused/);
-      await expect(s.startTask(`task-${answer}`)).rejects.toThrow(/outside_sandbox_refused/);
+      // never refuses; not now and no answer leave the question open (consent_needed)
+      const code = answer === "never" ? /^outside_sandbox_refused:/ : /^consent_needed:/;
+      await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(code);
+      await expect(s.startTask(`task-${answer}`)).rejects.toThrow(
+        answer === "never" ? /^outside_sandbox_refused:/ : /consent_needed|outside_sandbox_refused/,
+      );
       expect(s.launched).toHaveLength(0);
       expect(s.device.consent.readFile().outsideSandbox).toBe(answer === "never" ? "never" : "off");
     },
@@ -950,6 +955,45 @@ describe("staged connection (W3-M)", () => {
     ready(k, 1);
     expect(await res(k, "b1")).toMatchObject({ ok: true, result: { bindingId: B1 } });
     expect(k.frames.find((f) => f.frame.id === "b1")?.conn).toBe(1);
+  });
+
+  it("a kernel stop frame then close 4004 keeps reconnecting and admits work again", async () => {
+    const k = await kernel();
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    const errs: string[] = [];
+    let ended = false;
+    const conn = connectStaged(s.device, {
+      err: (l) => errs.push(l),
+      bootId: null,
+      sleep: async () => {},
+      closeTimeoutMs: 50,
+      lang: "en",
+    });
+    void conn.done.then(() => {
+      ended = true;
+    });
+    await k.waitFor("hello", () => k.of("hello", 0)[0]);
+    ready(k, 0);
+    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    await res(k, "b1");
+    await s.startTask("task-1");
+    k.send(0, { type: "stop", reason: "stop" });
+    await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+    k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    // still off at the next hello: refused again, said once
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+    k.sockets[1]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await k.waitFor("third hello", () => k.of("hello", 2)[0], 5000);
+    expect(errs.filter((l) => l === PROVIDER_OFF_MESSAGE.en)).toHaveLength(1);
+    // past the kernel stop's close timeout the program still serves
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ended).toBe(false);
+    // the provider is on again: new work is admitted
+    ready(k, 2);
+    await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
+    for (const f of s.finishers) f();
+    conn.stop();
+    expect(await conn.done).toBe(0);
   });
 
   it("a machine stop exact-stops the owned work, answers, and ends the program", async () => {

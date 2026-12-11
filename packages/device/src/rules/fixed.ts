@@ -28,8 +28,9 @@ import {
  * deepest existing ancestor, see {@link resolveMachinePath}).
  *
  * - `denyRead`: never read nor written: the SDK's secret paths under `home` (and the targets they
- *   link to), this program's state directory, this connection's directory, and every other
- *   connection's state and working directory.
+ *   link to), this program's state directory and the one earlier releases used
+ *   ({@link oldStateDirs}), this connection's directory, and every other connection's state and
+ *   working directory.
  * - `protectedWrite`: never written, besides `denyRead` and the path patterns the SDK checks
  *   anywhere (`isSandboxWriteDenied`): the home-anchored write denies,
  *   {@link MACHINE_PROTECTED_HOME_PATHS}, the targets they link to, and the system write denies. Pattern rules that apply under any directory (`.git/hooks`,
@@ -251,6 +252,18 @@ const withTarget = (entry: string) => [entry, resolveMachinePath(entry)];
 /** `~/x` under `home`. */
 const underHome = (home: string, entry: string) => join(home, entry.slice(2));
 
+/**
+ * Where earlier releases kept this program's state (`~/.config/capybara-device`, or under an
+ * absolute `$XDG_CONFIG_HOME`): such a directory may still hold deployment credentials of devices
+ * not yet revoked, so it stays on the deny list whether or not it exists. `login` removes it.
+ */
+export function oldStateDirs(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const out = [join(home, ".config", "capybara-device")];
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg && isAbsolute(xdg)) out.push(join(normalize(xdg), "capybara-device"));
+  return unique(out);
+}
+
 /** The fixed rules of a connection (see {@link FixedRules}). */
 export function fixedRules(input: FixedRulesInput): FixedRules {
   const home = resolveMachinePath(input.home);
@@ -260,6 +273,8 @@ export function fixedRules(input: FixedRulesInput): FixedRules {
       withTarget(underHome(home, e)),
     ),
     stateDir,
+    // the state directory of earlier releases: its credentials stay secret
+    ...oldStateDirs(home).flatMap((d) => withTarget(d)),
     resolveMachinePath(input.connectionDir),
     ...input.otherConnectionDirs.map(resolveMachinePath),
     ...(input.extraDenied ?? []).map(resolveMachinePath),

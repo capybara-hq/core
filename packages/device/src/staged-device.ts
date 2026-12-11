@@ -96,6 +96,7 @@ const UNBOUND_BACKEND = new Proxy(
 /** The lifecycle of an unbound program: it owns nothing. */
 const IDLE_LIFECYCLE: MacOperationBackend["lifecycle"] = {
   beginDrain: () => {},
+  endDrain: () => {},
   ownership: () => ({ workers: 0, cancellations: 0, collectors: 0, persistence: 0 }),
   settle: async () => {},
   unsettledOtherGenerations: () => 0,
@@ -187,6 +188,11 @@ export interface StagedDevice {
    * settled when `signal` aborts reports `cancel-pending`.
    */
   cancelOwners(signal: AbortSignal): Promise<OwnedStop[]>;
+  /**
+   * Takes new admissions again after {@link cancelOwners} when the program goes on serving: the
+   * deployment's stop was followed by the provider turning off (close 4004), not by an end.
+   */
+  resumeAdmission(): void;
   /**
    * The program's end: stops every service, host services included, and releases what
    * construction acquired. `start` calls it on every terminal end, never on a network loss.
@@ -355,7 +361,12 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const dialog = o.consentDialog ?? pickDialog({ queue: prompts, platform });
   // one dialog budget for the machine's questions, host services and outside-sandbox calls alike
   const budget = new DialogBudget();
-  const outsideSandbox = outsideSandboxGate({ consent, dialog: () => dialog, budget });
+  const outsideSandbox = outsideSandboxGate({
+    consent,
+    dialog: () => dialog,
+    budget,
+    ...(o.backendDependencies?.now && { now: o.backendDependencies.now }),
+  });
 
   // the operations executing now, for the local control socket
   const running = new RunningOperations();
@@ -374,7 +385,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       stateDir,
       roots,
       fixed,
-      outsideSandbox: () => outsideSandbox(),
+      outsideSandbox: (scope: { admitBeforeMs: number }) => outsideSandbox(scope),
       // HOME of a sandboxed command: the device's own, next to its roots
       sandboxHome: deviceSandboxHome(deviceDir),
       runtimeHash,
@@ -568,6 +579,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         graceMs: MACHINE_STOP_GRACE_MS,
         signal,
       });
+    },
+    resumeAdmission() {
+      binder.current()?.backend.lifecycle.endDrain();
     },
     async dispose() {
       // this program ends: every service ends with it, host services included, and the

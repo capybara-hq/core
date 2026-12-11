@@ -128,6 +128,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   let exitAfterStop: { exit: number; message?: string } | undefined;
   /** The kernel sent `stop` (reason `stop`): the program ends at the next close. */
   let kernelStopped = false;
+  let kernelStopTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The provider-off line was said since the last connection that got ready. */
+  let providerOffSaid = false;
   let session: ((end: SessionEnd) => void) | undefined;
   let state: StagedSessionState = device.states.for(started);
 
@@ -145,6 +148,21 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
     const s = session;
     session = undefined;
     s?.(end);
+  };
+  /** Writes the provider-off line to the command log (best effort). */
+  const logProviderOff = (message: string): void => {
+    try {
+      device.owner.log?.append({
+        time: new Date().toISOString(),
+        op: "provider-off",
+        tag: null,
+        actor: null,
+        exitCode: null,
+        detail: message,
+      });
+    } catch {
+      // the local log never affects the connection
+    }
   };
   const halt = (): void => {
     stopping = true;
@@ -254,6 +272,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       let liveness: ReturnType<typeof setTimeout> | undefined;
       let stable: ReturnType<typeof setTimeout> | undefined;
       let consentWatch: { close(): void } | undefined;
+      let served: ReturnType<typeof serveStagedSession> | undefined;
       let opened = false;
       let answered = false;
       // why this socket failed, for the offline state its close reports
@@ -274,7 +293,6 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
           lastReportAt = undefined;
         }, stableMs);
         void (async () => {
-          let served: ReturnType<typeof serveStagedSession>;
           // what the hello carried: a consent event is sent only for another epoch or revision
           let sent = "";
           try {
@@ -307,11 +325,11 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
           // sent last, so a change made while the hello was built is still announced
           consentWatch = device.consent.watch(
             () => {
-              if (!served.ready() || sock.readyState !== WebSocket.OPEN) return;
+              if (!served?.ready() || sock.readyState !== WebSocket.OPEN) return;
               const consent = device.consentReport();
               const key = consentKey(consent);
               if (key === sent) return;
-              if (served.event({ type: "consent", consent })) sent = key;
+              if (served?.event({ type: "consent", consent })) sent = key;
               else
                 err(
                   "The consent does not fit the connection's frame capacity; the deployment " +
@@ -363,21 +381,26 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         // the provider was turned off: every host service stops now (a terminal end for them,
         // never a network loss); the program then reconnects with backoff, and the kernel sends
         // the stops it owes once the provider is on again (answered ok: they already stopped)
+        if (served?.ready()) providerOffSaid = false;
         if (code === DEVICE_CLOSE_PROVIDER_OFF) {
           const message = PROVIDER_OFF_MESSAGE[lang];
+          // a kernel `stop` right before this close does not end the program: it reconnects and
+          // admits work again once the provider is on (a drain the owner asked for stays)
+          if (kernelStopped) {
+            kernelStopped = false;
+            clearTimeout(kernelStopTimer);
+            if (!draining) {
+              cancelling = undefined;
+              state.draining = false;
+              device.resumeAdmission();
+            }
+          }
           setState("offline", message);
-          err(message);
-          try {
-            device.owner.log?.append({
-              time: new Date().toISOString(),
-              op: "provider-off",
-              tag: null,
-              actor: null,
-              exitCode: null,
-              detail: message,
-            });
-          } catch {
-            // the local log never affects the connection
+          // said once per provider-off spell, not at every refused reconnect
+          if (!providerOffSaid) {
+            providerOffSaid = true;
+            err(message);
+            logProviderOff(message);
           }
           void device.services
             .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
@@ -455,9 +478,12 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
     if (kernelStopped || stopping || exitAfterStop) return;
     kernelStopped = true;
     void stopOwned().then(() => {
-      setTimeout(() => {
-        if (!exitAfterStop && !stopping) finish({ exit: 0, message: KERNEL_STOPPED_MESSAGE });
-      }, closeTimeoutMs).unref();
+      if (!kernelStopped) return;
+      kernelStopTimer = setTimeout(() => {
+        if (kernelStopped && !exitAfterStop && !stopping)
+          finish({ exit: 0, message: KERNEL_STOPPED_MESSAGE });
+      }, closeTimeoutMs);
+      kernelStopTimer.unref();
     });
   }
   function stop(): void {

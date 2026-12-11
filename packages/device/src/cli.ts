@@ -184,6 +184,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
         ...(io.readLine && { readLine: io.readLine }),
         lang: consentLanguage({ env: io.env ?? process.env, platform }),
+        env: io.env ?? process.env,
       });
     case "logout": {
       let conn: { stateDir: string; deviceId: string };

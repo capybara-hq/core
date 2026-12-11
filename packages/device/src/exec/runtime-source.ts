@@ -16,6 +16,9 @@ import { dirname, join, relative } from "node:path";
 import { SANDBOX_RUNTIME_SOURCE, SandboxPermissionUnsupportedError } from "@capybara-hq/plugin-sdk";
 
 /** The owner's private `operation-runtime` directory inside the state directory. */
+/** The directory in a connection's state directory holding its staged runtime copies. */
+export const STAGED_RUNTIME_DIR = "operation-runtime";
+
 async function privateRuntimeDir(stateDir: string): Promise<{ dir: string; uid: number }> {
   const base = await realpath(stateDir);
   const info = await lstat(stateDir);
@@ -26,7 +29,7 @@ async function privateRuntimeDir(stateDir: string): Promise<{ dir: string; uid: 
     info.uid !== process.getuid?.()
   )
     throw new Error("Runtime state directory must be private and owner controlled");
-  const dir = join(base, "operation-runtime");
+  const dir = join(base, STAGED_RUNTIME_DIR);
   await mkdir(dir, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== "EEXIST") throw e;
   });

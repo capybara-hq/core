@@ -65,6 +65,7 @@ beforeAll(async () => {
     otherConnectionDirs: [denied],
   });
   backend = createRuntimeBackend({
+    outsideSandbox: async () => {},
     fixed,
     stateDir: state,
     runtimeHash: seal.runtimeHash,
@@ -627,6 +628,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     const state = join(root, "fake-home-state");
     await mkdir(state, { mode: 0o700 });
     const homeBackend = createRuntimeBackend({
+      outsideSandbox: async () => {},
       fixed: fixedRules({
         home,
         stateDir: join(home, "capybara-device"),

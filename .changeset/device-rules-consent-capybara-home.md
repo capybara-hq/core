@@ -1,0 +1,5 @@
+---
+"@capybara-hq/device": minor
+---
+
+Breaking (release candidate): capybara-device runs every operation under the rules the deployment sends with it (protocol 7), inside fixed machine rules, with the owner's consent on the machine. The state directory moves to `~/.capybara/device` (devices in `~/.capybara/devices/<id>`, the workspace and free-mode root in `~/.capybara/workspace/<id>`); `XDG_CONFIG_HOME` no longer moves it, the old `~/.config/capybara-device` stays denied to the sandbox and `login` removes it. The `ceiling`, `policy` and `keep-awake` commands are removed (keep awake is a device setting on the device page), docker mode is gone, and `login` refuses `--mode` and `--dir`. `status --json` drops `mode` and `sharedProjects` and adds `workspace` and `consent`; the live status drops `mode`. An approved call outside the sandbox asks the owner in a dialog the first time; the machine shows at most five consent dialogs per ten minutes. Linux runs commands in bubblewrap in one network namespace per connection with vetted overlays. Every machine logs in again (`capybara-device login`).
