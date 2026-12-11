@@ -107,7 +107,7 @@ import {
   triggerVisible,
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
-import { isolatedPointImpl } from "./cold-start.js";
+import { markIsolatedPoint } from "./cold-start.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
@@ -714,10 +714,9 @@ async function readBoundedAdmissionPolicy(
   }
 }
 
-/** Marks a kernel-built point implementation as isolated, for `isolatedCallBudget`. */
+/** Records a kernel-built point implementation as isolated, for `isolatedCallBudget`. */
 function isolatedPoint<T extends object>(point: T): T {
-  Object.defineProperty(point, isolatedPointImpl, { value: true });
-  return point;
+  return markIsolatedPoint(point);
 }
 
 async function bind(

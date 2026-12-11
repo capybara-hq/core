@@ -10,11 +10,17 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 export const LANE_COLD_START_BUDGET_MS = 10_000;
 
 /**
- * Marks an extension point implementation the kernel built for an isolated extension
- * (isolated/revision.ts): its calls may first wait for a lane to start. Kernel-only: an
- * in-process extension cannot reach this symbol.
+ * The extension point implementations the kernel built for isolated extensions
+ * (isolated/revision.ts): their calls may first wait for a lane to start. Module-private and keyed
+ * by identity, so neither an in-process extension nor a Proxy can claim a membership.
  */
-export const isolatedPointImpl = Symbol("isolatedPointImpl");
+const isolatedPoints = new WeakSet<object>();
+
+/** Records `impl` as an isolated extension point implementation (isolated/revision.ts only). */
+export function markIsolatedPoint<T extends object>(impl: T): T {
+  isolatedPoints.add(impl);
+  return impl;
+}
 
 /**
  * A caller's time limit for one call to `impl`: `timeoutMs` (the SDK contract) for an in-process
@@ -23,7 +29,7 @@ export const isolatedPointImpl = Symbol("isolatedPointImpl");
  * the method's `maxTimeoutMs` once its lane is ready.
  */
 export function isolatedCallBudget(impl: unknown, timeoutMs: number): number {
-  const isolated = typeof impl === "object" && impl !== null && isolatedPointImpl in impl;
+  const isolated = typeof impl === "object" && impl !== null && isolatedPoints.has(impl);
   return isolated ? timeoutMs + LANE_COLD_START_BUDGET_MS : timeoutMs;
 }
 

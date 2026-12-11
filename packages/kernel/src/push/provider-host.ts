@@ -11,11 +11,14 @@ import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 
 /**
- * The budget for one provider's `apps()`, for the public meta (it lists coverage on every request)
- * and for a device registration. An isolated provider answers from its deployment lane, which may
- * first have to start (after a deploy or an idle reap): both callers add the lane start budget with
- * `isolatedCallBudget`, so a registration is not refused (`push.provider_unavailable`, which a
- * client takes as final) while the lane starts.
+ * The budget for one provider's `apps()`. An isolated provider answers from its deployment lane,
+ * which may first have to start (after a deploy or an idle reap):
+ * - a device registration adds the lane start budget (`isolatedCallBudget`), so it is not refused
+ *   with `push.provider_unavailable` (which a client takes as final) while the lane starts;
+ * - the public meta, which every client reads on every request, keeps this budget alone: on a cold
+ *   lane it lists the provider as not covering anything this time, and since the call it gave up
+ *   on is not cancelled (`apps()` takes no signal), the lane keeps starting and the next request
+ *   lists the coverage.
  */
 export const PUSH_APPS_TIMEOUT_MS = 2_000;
 
@@ -59,7 +62,8 @@ export class PushProviderHost {
    */
   async covers(plugin: string, appId: string, provider = this.provider(plugin)): Promise<boolean> {
     if (provider === null) return false;
-    return (await this.appsOf(plugin, provider, "warn")).includes(appId);
+    const budget = isolatedCallBudget(provider, PUSH_APPS_TIMEOUT_MS);
+    return (await this.appsOf(plugin, provider, "warn", budget)).includes(appId);
   }
 
   /** Every covered app id with its providers, sorted by app id, then provider name. */
@@ -67,7 +71,13 @@ export class PushProviderHost {
     const byApp = new Map<string, Set<string>>();
     await Promise.all(
       (await this.availableEntries()).map(async (entry) => {
-        const apps = await this.appsOf(entry.plugin, entry.impl as PushProvider, "debug");
+        // the public meta: no lane start budget (see PUSH_APPS_TIMEOUT_MS)
+        const apps = await this.appsOf(
+          entry.plugin,
+          entry.impl as PushProvider,
+          "debug",
+          PUSH_APPS_TIMEOUT_MS,
+        );
         for (const appId of apps) {
           const set = byApp.get(appId) ?? new Set<string>();
           set.add(entry.plugin);
@@ -97,19 +107,21 @@ export class PushProviderHost {
   }
 
   /**
-   * `apps()` of one provider within {@link PUSH_APPS_TIMEOUT_MS} (plus the lane start budget for
-   * an isolated provider); a throw is logged with the plugin name only (never config). The public
-   * meta lists coverage on every request, so that path logs at debug, not warn.
+   * `apps()` of one provider within `timeoutMs`; a throw is logged with the plugin name only (never
+   * config). The public meta lists coverage on every request, so that path logs at debug, not warn.
+   * Giving up does not cancel the call (`apps()` takes no signal): an isolated lane it started
+   * keeps starting.
    */
   private async appsOf(
     plugin: string,
     provider: PushProvider,
     level: "warn" | "debug",
+    timeoutMs: number,
   ): Promise<readonly string[]> {
     try {
       return await untilAborted(
         Promise.resolve().then(() => provider.apps()),
-        AbortSignal.timeout(isolatedCallBudget(provider, PUSH_APPS_TIMEOUT_MS)),
+        AbortSignal.timeout(timeoutMs),
       );
     } catch {
       this.log[level]("push provider apps() failed", { plugin });

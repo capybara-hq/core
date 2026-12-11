@@ -935,6 +935,8 @@ it("adapts configuration probes without sending credential values or allowing eg
     // Kernel callers add the lane start budget for the kernel-built isolated point.
     expect(isolatedCallBudget(provider, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
     expect(isolatedCallBudget({ ...provider }, 2_000)).toBe(2_000);
+    // membership is by identity: a Proxy whose `has` trap claims every key gets no extra budget
+    expect(isolatedCallBudget(new Proxy({}, { has: () => true }), 2_000)).toBe(2_000);
     await expect(
       withOrgScope("org-a", () => provider.configured?.({ token: "secret canary" })),
     ).resolves.toBe(true);

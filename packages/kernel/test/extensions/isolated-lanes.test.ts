@@ -2775,7 +2775,11 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(true);
     expect(await pending).toMatchObject({ code: "cancelled" });
+    // The caller's abort ends its wait, not the lane start: the lane comes up, and the next call
+    // is served by that same lane
     lane.release();
+    await expect(codecCall(lanes, "cold", ["next"])).resolves.toBe("next");
+    expect(created.filter(({ org }) => org === "cold")).toHaveLength(1);
   });
 
   it("shares one lane start among concurrent cold calls of the same org", async () => {

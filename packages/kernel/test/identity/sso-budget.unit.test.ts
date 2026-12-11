@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isolatedIdentityRevision } from "../../src/extensions/isolated/codecs/identity-source.js";
 import {
   IsolatedLaneColdStart,
-  isolatedPointImpl,
   LANE_COLD_START_BUDGET_MS,
+  markIsolatedPoint,
 } from "../../src/extensions/isolated/cold-start.js";
 import type { ExternalIdentities } from "../../src/identity/external.js";
 import type { SessionStepUp } from "../../src/identity/session-step-up.js";
@@ -41,7 +41,7 @@ function flow(source: IdentitySource) {
 
 function isolated(source: IdentitySource): IdentitySource {
   Object.defineProperty(source, isolatedIdentityRevision, { value: "revision" });
-  Object.defineProperty(source, isolatedPointImpl, { value: true });
+  markIsolatedPoint(source);
   return source;
 }
 

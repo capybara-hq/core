@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CapabilityAvailability } from "../../src/extensions/capability-availability.js";
 import {
   IsolatedLaneColdStart,
-  isolatedPointImpl,
   LANE_COLD_START_BUDGET_MS,
+  markIsolatedPoint,
 } from "../../src/extensions/isolated/cold-start.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import type { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
@@ -27,7 +27,7 @@ type Provide = ContextProvider["provide"];
 
 function service(provide: Provide, isolated = false) {
   const impl: ContextProvider = { provide };
-  if (isolated) Object.defineProperty(impl, isolatedPointImpl, { value: true });
+  if (isolated) markIsolatedPoint(impl);
   const warn = vi.fn();
   const svc = new PluginContextService(
     {} as KernelDb,
