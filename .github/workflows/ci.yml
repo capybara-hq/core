@@ -44,6 +44,7 @@ jobs:
       e2e: ${{ steps.plan.outputs.e2e }}
       docker: ${{ steps.plan.outputs.docker }}
       bootstrap-network: ${{ steps.plan.outputs.bootstrap-network }}
+      device-os: ${{ steps.plan.outputs.device-os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -312,6 +313,57 @@ jobs:
             apps/web/test-results
           retention-days: 7
 
+  # The device's real OS sandbox tests (the device-os vitest project), with the sandbox's programs
+  # installed; CAPYBARA_TEST_REQUIRE_OS_SANDBOX turns a skip for a missing sandbox into a failure.
+  device-linux:
+    needs: changes
+    if: needs.changes.outputs.device-os == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the sandbox's programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap socat ripgrep passt iproute2 util-linux python3
+          bwrap --version
+      # Ubuntu 24.04 refuses unprivileged user namespaces through AppArmor by default.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Device OS sandbox tests (with the packed tarball's smoke test)
+        env:
+          CAPYBARA_TEST_REQUIRE_OS_SANDBOX: "1"
+        run: pnpm exec vitest run --project device-os
+
+  device-macos:
+    needs: changes
+    if: needs.changes.outputs.device-os == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Device OS sandbox tests (real Seatbelt)
+        env:
+          CAPYBARA_TEST_REQUIRE_OS_SANDBOX: "1"
+        run: pnpm exec vitest run --project device-os
+
   # The release images, built for linux/amd64 only (the runner's platform), loaded into the runner's
   # Docker and never pushed; then the compose smoke test runs against them (docker/compose.yaml from
   # scratch, see the script header). arm64 is built only by the release (release.yml, native runners).
@@ -395,7 +447,7 @@ jobs:
   # report failure when an upstream job failed instead of being skipped (skipped = passed).
   ci-ok:
     if: ${{ always() && !github.event.pull_request.draft }}
-    needs: [changes, ci, test, web, e2e, visual, docker]
+    needs: [changes, ci, test, web, e2e, visual, docker, device-linux, device-macos]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -407,13 +459,15 @@ jobs:
           E2E: ${{ needs.changes.outputs.e2e }}:${{ needs.e2e.result }}
           VISUAL: ${{ needs.changes.outputs.visual }}:${{ needs.visual.result }}
           DOCKER: ${{ needs.changes.outputs.docker }}:${{ needs.docker.result }}
+          DEVICE_LINUX: ${{ needs.changes.outputs.device-os }}:${{ needs.device-linux.result }}
+          DEVICE_MACOS: ${{ needs.changes.outputs.device-os }}:${{ needs.device-macos.result }}
         run: |
           # Each job is "<planned>:<result>".
-          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER"
+          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER device-linux=$DEVICE_LINUX device-macos=$DEVICE_MACOS"
           fail=0
           [ "$CHANGES" = "success" ] || fail=1
           [ "$CI_JOB" = "success" ] || fail=1
-          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER"; do
+          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER" "$DEVICE_LINUX" "$DEVICE_MACOS"; do
             case "$r" in
               true:success | false:success | false:skipped) ;;
               *) fail=1 ;;

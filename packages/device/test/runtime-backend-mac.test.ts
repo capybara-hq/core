@@ -16,6 +16,7 @@ import { execTimingsOf } from "../src/exec/exec-timing.js";
 import { discardSpareWorker, spareWorkerLoaded } from "../src/exec/operation-worker.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { osSandboxRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend, type RuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
@@ -117,6 +118,13 @@ function run(
 const network = (r: ExecResult) => r.network as ExecNetworkReport | undefined;
 const curl = (url: string) =>
   `/usr/bin/curl --silent --show-error --max-time 8 ${JSON.stringify(url)}; echo " exit=$?"`;
+
+// the private-host tests skip without such an address, except where they are required
+it.runIf(darwin && osSandboxRequired && !lanAddress)("has a private non-loopback address", () => {
+  throw new Error(
+    "CAPYBARA_TEST_REQUIRE_OS_SANDBOX=1 but this Mac has no private non-loopback IPv4 address",
+  );
+});
 
 describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
   it("loopback listener reached from a second exec", async () => {

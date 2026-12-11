@@ -12,6 +12,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
@@ -24,7 +25,8 @@ const DEVICE_ID = testDeviceId("mac-open-network");
 // Every refusal here is the proxy's own answer, given before anything is dialed.
 //
 // The public reach needs the internet: it runs only when this process reaches https://1.1.1.1
-// itself (behind a fake-IP resolver the proxy re-resolves names through DNS-over-HTTPS).
+// itself (behind a fake-IP resolver the proxy re-resolves names through DNS-over-HTTPS); CI's
+// device-macos job requires it (CAPYBARA_TEST_REQUIRE_OS_SANDBOX).
 
 const darwin = process.platform === "darwin";
 const seal = { runtimeHash: "", cleanup: async () => {} };
@@ -193,7 +195,8 @@ it.runIf(darwin)("loopback is open, directly and through the proxy", async () =>
 });
 
 it.runIf(darwin)("the open network reaches a public address literal", async (context) => {
-  if (!internet) context.skip("no internet: the public reach is covered by the guard tests only");
+  if (!internet)
+    skipUnlessRequired(context, "no internet: the public reach is covered by the guard tests only");
   const result = await run(probes({ literal: "https://1.1.1.1/" }));
   expect(statuses(result.stdout).literal, result.stderr).toMatch(/^[23]\d\d$/);
 });
@@ -201,7 +204,8 @@ it.runIf(darwin)("the open network reaches a public address literal", async (con
 it.runIf(darwin)(
   "the open network reaches a public name, behind a fake-IP resolver too",
   async (context) => {
-    if (!internet) context.skip("no internet: https://1.1.1.1 is unreachable from this process");
+    if (!internet)
+      skipUnlessRequired(context, "no internet: https://1.1.1.1 is unreachable from this process");
     const result = await run(probes({ name: "https://one.one.one.one/" }));
     expect(statuses(result.stdout).name, result.stderr).toMatch(/^[23]\d\d$/);
   },
@@ -216,7 +220,8 @@ const NODE_VERDICT = `fetch(process.argv[1]).then(() => console.log("ok"), (e) =
 // TrustEvaluationAgent when /etc/ssl/cert.pem lacks a chain's anchor (example.com's SSL.com 2022
 // chain); Node's fetch carries its own CA store.
 it.runIf(darwin)("a sandboxed HTTPS fetch trusts what the system trusts", async (context) => {
-  if (!internet) context.skip("no internet: https://1.1.1.1 is unreachable from this process");
+  if (!internet)
+    skipUnlessRequired(context, "no internet: https://1.1.1.1 is unreachable from this process");
   const sites = ["https://example.com/", "https://github.com/"];
   const result = await run(
     sites

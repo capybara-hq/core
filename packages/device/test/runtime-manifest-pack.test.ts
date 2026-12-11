@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
 
 // The published tarball must install exactly the bytes its manifest names (B4 fix round 1, I3):
 // pack it as the release does (pnpm pack: prepack bundles the runtime closure and writes the
@@ -173,6 +174,88 @@ it("a restricted launch imports the staged copy of the npm-installed closure (B-
     /^SandboxPermissionUnsupportedError: The sandbox runtime changed after it was verified \(changed .*zod\/package\.json\)/,
   );
 });
+
+// The build-mode regression class (0.1.0-rc.60: every Linux command exited 127 because the packed
+// tarball lost the seccomp helper's execute bit): one real sandboxed command, launched by the
+// npm-installed modules from the runtime they staged in the device's state directory, as the
+// program does. CI's device-linux and device-macos jobs require it.
+it.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "the npm-installed package runs a real sandboxed command",
+  async (context) => {
+    if (process.platform === "linux") {
+      const { sandboxAvailability } = await import("../src/exec/sandbox-check.js");
+      const available = sandboxAvailability();
+      if (!available.ok) skipUnlessRequired(context, `no Linux sandbox: ${available.reason}`);
+    }
+    const base = join(dir, "smoke");
+    const [home, state, project] = ["home", "state", "project"].map((d) => join(base, d)) as [
+      string,
+      string,
+      string,
+    ];
+    for (const d of [home, state, project]) await mkdir(d, { recursive: true, mode: 0o700 });
+    const module = (path: string) => JSON.stringify(join(installed, "dist", path));
+    const script = `
+      import { rm } from "node:fs/promises";
+      import { realpathSync } from "node:fs";
+      import { tmpdir } from "node:os";
+      import { join } from "node:path";
+      const manifest = await import(${module("exec/runtime-manifest.js")});
+      const worker = await import(${module("exec/operation-worker.js")});
+      const config = await import(${module("exec/runtime-config.js")});
+      const shared = await import(${module("exec/shared.js")});
+      const { fixedRules } = await import(${module("rules/fixed.js")});
+      const [home, state, project] = ${JSON.stringify([home, state, project])};
+      const deviceId = "pack-smoke-" + process.pid;
+      const connectionDir = join(state, "connections", deviceId);
+      const { runtimeHash } = await manifest.verifyInstalledRuntime({ pythonPath: "/usr/bin/python3",
+        roots: { workspace: "/w", skills: "/s", tmp: "/t" } }, undefined, { stageIn: state });
+      let netns;
+      if (process.platform === "linux") {
+        const { ConnectionNetns } = await import(${module("exec/linux-netns.js")});
+        netns = new ConnectionNetns({ runDir: join(connectionDir, "netns") });
+        await netns.start();
+      }
+      const rules = { writeRoots: [project], privateHosts: [], publicNetwork: "open" };
+      let result;
+      try {
+        const handle = await worker.startMacOperationWorker({
+          kind: "exec",
+          scope: { operationId: "op-smoke", tag: "smoke", deviceId },
+          rules,
+          fixed: fixedRules({ home, stateDir: state, connectionDir, otherConnectionDirs: [] }),
+          args: { command: "printf sandboxed > out.txt && cat out.txt", cwd: project,
+            timeoutMs: 40000, maxOutputBytes: 65536 },
+          stateDir: state,
+          runtimeHash,
+          ...(netns ? { linuxNetnsPid: netns.pid, overlayDir: join(connectionDir, "overlay") } : {}),
+          beforeLaunch: async () => {},
+          onLaunch: async () => {},
+        }, AbortSignal.timeout(50000));
+        result = await handle.completion;
+      } finally {
+        worker.discardSpareWorker();
+        await netns?.stop();
+        for (const b of new Set([shared.macUserTempDir(), realpathSync(tmpdir())]))
+          if (b) await rm(join(b, config.privateTempParentName(deviceId)), { recursive: true, force: true });
+      }
+      console.log(JSON.stringify(result));
+      process.exit(0);`;
+    const { stdout } = await run(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: base,
+      env: { ...env, HOME: home },
+    });
+    const result = JSON.parse(stdout.trim().split("\n").at(-1) as string) as {
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+    };
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe("sandboxed");
+    // the write reached the machine (on Linux through the vetted overlay merge)
+    expect(await readFile(join(project, "out.txt"), "utf8")).toBe("sandboxed");
+  },
+);
 
 it("a changed installed byte fails verification", async () => {
   await appendFile(

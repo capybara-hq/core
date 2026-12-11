@@ -237,6 +237,14 @@ export function verifySteps(plan: Plan, base: string, opts: VerifyOptions = {}):
   for (const id of ["web", "visual", "e2e", "docker"] as const) {
     if (plan[id]) steps.push({ id, title: id, cmd: null, note: "CI runs this" });
   }
+  // CI's device-linux and device-macos jobs: dedicated runners with the OS sandbox installed
+  if (plan.deviceOs)
+    steps.push({
+      id: "device-os",
+      title: "Device OS sandbox (Linux, macOS)",
+      cmd: null,
+      note: "CI runs this",
+    });
   return steps;
 }
 
