@@ -1097,6 +1097,14 @@ export interface ConversationTargetInfo {
 }
 
 // @public
+export const COUNTER_PROVIDER_METHODS: readonly ["readUsageCounters", "report", "configured"];
+
+// @public
+export interface CounterProvider extends Partial<UsageCounterProvider>, Partial<UsageCounterReporter> {
+    configured?(config: unknown, credentialPresent?: Readonly<Record<string, boolean>>): boolean | Promise<boolean>;
+}
+
+// @public
 export const CREDENTIAL_PLACEMENT_KEY_PREFIXES: readonly ["permissions.net.bearer:", "permissions.net.credential-exchange:"];
 
 // @public

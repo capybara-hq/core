@@ -42,10 +42,9 @@ export interface UsageCounterObservation {
 }
 
 /**
- * Usage reporting runs only for trusted providers in the server realm. The counter@1 extension
- * point retains its server-realm forcing key. A provider opts in by implementing
- * `readUsageCounters` on its counter@1 registration and returns observations for the requested
- * organization and days. These figures are separate from model usage and billing.
+ * A provider opts in to usage reporting by implementing `readUsageCounters` on its counter@1
+ * registration and returns observations for the requested organization and days. These figures
+ * are separate from model usage and billing.
  */
 export interface UsageCounterProvider {
   readUsageCounters(request: UsageCounterRequest): Promise<readonly UsageCounterObservation[]>;
@@ -55,4 +54,34 @@ export interface UsageCounterProvider {
 export interface UsageCounterReporter {
   /** Use payload.eventId as the idempotency key. */
   report(payload: UsageReportPayload, signal: AbortSignal, call: HookCall): Promise<void>;
+}
+
+/** The methods a counter@1 registration may offer (see {@link CounterProvider}). */
+export const COUNTER_PROVIDER_METHODS = Object.freeze([
+  "readUsageCounters",
+  "report",
+  "configured",
+] as const);
+
+/**
+ * What a counter@1 extension provides (`ctx.provide("counter@1", provider)`): at least one of
+ * `readUsageCounters` (the admin overview's usage counters) and `report` (`usage.report`
+ * delivery, with that hook's permission), and optionally `configured`.
+ *
+ * On the isolated tier these are the only methods: a registration with any other method (a custom
+ * method another extension would call) is refused, naming it. A revision that runs in process
+ * keeps its custom methods.
+ */
+export interface CounterProvider
+  extends Partial<UsageCounterProvider>,
+    Partial<UsageCounterReporter> {
+  /**
+   * False when this org's effective config lacks what the counter needs: the overview then reads
+   * no observations from it. A pure function of the config (no requests); in isolation, secret
+   * fields arrive only as presence flags (`credentialPresent`), never their values.
+   */
+  configured?(
+    config: unknown,
+    credentialPresent?: Readonly<Record<string, boolean>>,
+  ): boolean | Promise<boolean>;
 }

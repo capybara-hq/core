@@ -1,4 +1,4 @@
-import { defineExtension, type UsageCounterProvider } from "@capybara-hq/plugin-sdk";
+import { type CounterProvider, defineExtension } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 
 const config = z.object({
@@ -84,6 +84,6 @@ export default defineExtension({
           ? [observation, { ...observation, count: count + 1 }, later]
           : [observation, observation, later];
       },
-    } satisfies UsageCounterProvider & { configured(value: unknown): boolean });
+    } satisfies CounterProvider);
   },
 });
