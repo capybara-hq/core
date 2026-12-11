@@ -1066,14 +1066,12 @@ never publish the socket proxy on a host address". The skill's full text drops:
 
 ## Open questions for the maintainer
 
-Every question raised in review is answered above. Planning raised one new question:
+None open. Every question raised in review or planning is answered.
 
-- **Project directories on a device with an owner are not signed.** The kernel names the project
-  root in `writeRoots`, and adding a project is not one of the four widening crossings. A
-  compromised server could therefore name any unprotected directory as a project.
-  - **Recommendation:** from phase 2, adding a project on a device with an owner signs a
-    `directory` statement with `lifetime: device`, revoked when the project is removed.
-  - Phase 2 plan Task 5 step 3b depends on this ruling. Without it, §5.5 states the residual.
+- **Adding a project on a device with an owner is signed (maintainer, 2026-12-11).** From phase 2,
+  adding a project signs a `directory` statement with `lifetime: device`, revoked when the project
+  is removed. The machine treats project roots like approved directories, so a compromised server
+  cannot name an arbitrary directory as a project.
 
 **Planning notes (2026-12-11).** Corrections and calls made while planning, recorded here so the
 plans can cite them:
