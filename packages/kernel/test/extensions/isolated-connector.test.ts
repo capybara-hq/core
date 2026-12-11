@@ -363,6 +363,11 @@ async function revision(capacity = STANDARD_CAPACITY) {
         connector: connector as Connector,
         endpoint,
         injection: read,
+        refresh: async () => {
+          const stale = injected.at(-1);
+          cached = undefined;
+          await o.refresh?.(stale);
+        },
         signal,
         ttlMs: 30_000,
       });
@@ -371,11 +376,7 @@ async function revision(capacity = STANDARD_CAPACITY) {
         session = await (connector as Connector).open({
           endpoint,
           auth,
-          onUnauthorized: async () => {
-            const stale = injected.at(-1);
-            cached = undefined;
-            await o.refresh?.(stale);
-          },
+          onUnauthorized: auth.onUnauthorized,
           signal,
           orgId: ORG,
           ...(o.elicit && { onElicit: o.elicit.handle }),

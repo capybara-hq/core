@@ -111,8 +111,10 @@ describe("ConnectorReferences", () => {
     expect(() => claim("whatever")).toThrow(refusal.message);
   });
 
-  it("expires at its TTL, capped at a minute", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+  it("expires at its TTL on the monotonic clock, capped at a minute", () => {
+    // performance.now only: a wall-clock change neither stretches nor cuts a reference's life
+    vi.useFakeTimers({ toFake: ["performance"] });
+    vi.setSystemTime(new Date("2026-12-12T00:00:00Z"));
     const short = issue({ ttlMs: 5_000 });
     const long = issue({ ttlMs: 10 * 60_000 });
     const fresh = issue({ ttlMs: 10 * 60_000 });
@@ -123,6 +125,13 @@ describe("ConnectorReferences", () => {
     vi.advanceTimersByTime(1);
     expect(() => claim(long)).toThrow(refusal.message);
     expect(references.size()).toBe(0);
+  });
+
+  it("ignores the wall clock: moving it does not expire a reference", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const ref = issue({ ttlMs: 5_000 });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect(claim(ref).injection).toBe(BEARER);
   });
 
   it("dies with its operation: an abort prunes every reference of it, and none is issued after", () => {
@@ -162,6 +171,42 @@ const connectorWith = (schema: z.ZodTypeAny): Connector => ({
 });
 
 describe("connectorAuth", () => {
+  let refreshes = 0;
+  const warnings: { msg: string; fields?: unknown }[] = [];
+  const log = { warn: (msg: string, fields?: unknown) => void warnings.push({ msg, fields }) };
+  beforeEach(() => {
+    refreshes = 0;
+    warnings.length = 0;
+  });
+
+  it("refreshes only after a 401 for one of its references, and once per operation", async () => {
+    const auth = authFor(marked, { url: `${API}/mcp` }, BEARER);
+    // no 401 seen: nothing happens but a warning with closed fields
+    await auth();
+    await auth.onUnauthorized();
+    expect(refreshes).toBe(0);
+    expect(warnings).toEqual([
+      {
+        msg: "connector onUnauthorized without a 401 for its credential",
+        fields: { plugin: "connector-mcp", orgId: "org-a" },
+      },
+    ]);
+    // a 200 for a claimed reference is no 401 either
+    claim((await auth()).secretRef as string).observe?.(200);
+    await auth.onUnauthorized();
+    expect(refreshes).toBe(0);
+    // a 401 for a claimed reference: one refresh
+    claim((await auth()).secretRef as string).observe?.(401);
+    await auth.onUnauthorized();
+    expect(refreshes).toBe(1);
+    // alternating auth and onUnauthorized 50 times, even with more 401s: still one
+    for (let i = 0; i < 50; i++) {
+      claim((await auth()).secretRef as string).observe?.(401);
+      await auth.onUnauthorized();
+    }
+    expect(refreshes).toBe(1);
+  });
+
   const marked = connectorWith(
     z.object({ url: credentialOrigin(z.url()), docs: z.url().optional() }),
   );
@@ -178,6 +223,10 @@ describe("connectorAuth", () => {
       connector,
       endpoint,
       injection: async () => injection,
+      refresh: async () => {
+        refreshes++;
+      },
+      log,
       signal: operation.signal,
       ttlMs: 30_000,
     });

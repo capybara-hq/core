@@ -202,16 +202,21 @@ export interface KernelNetInjection {
   sources: readonly AbortSignal[];
   /** Called when a reflected credential was removed from the response. */
   rewritten?(): void;
+  /** Told the response's status (the reference's issuer watches for a 401). */
+  observe?(status: number): void;
 }
 
 const isInjection = (c: KernelNetCredential | KernelNetInjection): c is KernelNetInjection =>
   (c as Partial<KernelNetInjection>).kind === "injection";
 
 const SCHEME = /^(?:Bearer|Basic|Token)\s+(.+)$/i;
+/** A Basic password at least this long is also removed when a response echoes it alone. */
+const BASIC_PASSWORD_MIN = 8;
 
 /**
  * The values of an injection a response might reflect: every header and query value, the token
- * after an auth scheme, a Basic credential's decoded `user:password`, and the percent-encoded and
+ * after an auth scheme, a Basic credential's decoded `user:password` (and its password alone, from
+ * {@link BASIC_PASSWORD_MIN} characters), and the percent-encoded and
  * form-encoded forms of the query values (as a URL echo carries them).
  */
 export function injectedValues(injection: AuthInjection): string[] {
@@ -221,7 +226,13 @@ export function injectedValues(injection: AuthInjection): string[] {
     const token = SCHEME.exec(value)?.[1];
     if (token === undefined) continue;
     out.add(token);
-    if (/^basic\s/i.test(value)) out.add(Buffer.from(token, "base64").toString("utf8"));
+    if (/^basic\s/i.test(value)) {
+      const pair = Buffer.from(token, "base64").toString("utf8");
+      out.add(pair);
+      // the password echoed alone too; a short one is left out, or it would blank common text
+      const password = pair.slice(pair.indexOf(":") + 1);
+      if (pair.includes(":") && password.length >= BASIC_PASSWORD_MIN) out.add(password);
+    }
   }
   for (const value of Object.values(injection.query ?? {})) {
     out.add(value);
@@ -636,6 +647,7 @@ export function createExtensionNet(
         injection: claimed.injection,
         origins: claimed.origins,
         sources: [claimed.signal],
+        ...(claimed.observe && { observe: claimed.observe }),
         rewritten: () => {
           if (logged) return;
           logged = true;
@@ -747,6 +759,8 @@ export function createExtensionNet(
           fingerprint(["connector", ...values]),
           target.href,
         );
+        // the issuer gates its refresh on this: only a 401 for its own credential counts
+        injection.observe?.(response.status);
         const sanitized = sanitizePlacedCredential(
           response,
           values,

@@ -5611,23 +5611,24 @@ export class ToolPipeline {
             connector,
             app.endpoint,
             getAuth,
-            signal,
-          );
-          opened = connector.open({
-            endpoint: app.endpoint,
-            // a one-use reference per request; the credential stays in the kernel
-            auth: references,
             // OAuth: force a refresh under the refresh lock (a refresh another replica made is used
             // as is), then drop this call's cached injection so the retry reads it again. A refused
             // refresh is CredentialMissing, rethrown by the connector and turned into "connection
-            // required" below.
-            onUnauthorized: async () => {
+            // required" below. Run once per call, after a 401 for one of its references.
+            async () => {
               const stale = injected.at(-1);
               injection = undefined;
               await credentials
                 .onUnauthorized(orgId, connectorId, auth, ctx.accountId, stale, personalUse)
                 .catch(noteDisabled);
             },
+            signal,
+          );
+          opened = connector.open({
+            endpoint: app.endpoint,
+            // a one-use reference per request; the credential stays in the kernel
+            auth: references,
+            onUnauthorized: references.onUnauthorized,
             signal,
             orgId,
             onElicit: elicit.handle,
@@ -5776,6 +5777,7 @@ export class ToolPipeline {
     connector: Parameters<typeof connectorAuth>[0]["connector"],
     endpoint: unknown,
     injection: () => Promise<AuthInjection>,
+    refresh: () => Promise<void>,
     signal: AbortSignal,
   ) {
     const references = this.deps.connectorReferences;
@@ -5791,6 +5793,8 @@ export class ToolPipeline {
       connector,
       endpoint,
       injection,
+      refresh,
+      log: this.deps.log,
       signal,
       ttlMs: Math.min(this.config.get().tools.timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
     });

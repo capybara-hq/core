@@ -164,6 +164,8 @@ export interface Invocation {
 /** A connector session call's kernel side, as the broker reaches it (isolated/connector-adapter). */
 export interface IsolatedConnectorCallScope {
   callback(id: unknown, payload: unknown, signal: AbortSignal): Promise<unknown>;
+  /** Whether this session's `auth` issued `ref`: only its own session may claim a reference. */
+  owns(ref: string): boolean;
 }
 
 /**

@@ -78,6 +78,8 @@ const refused = () => new IsolatedRpcError("refused");
  */
 class SessionCallbacks {
   private readonly kinds = new Map<string, CallbackKind>();
+  /** The references this session's `auth` handed out (bounded by the registry's per-operation cap). */
+  private readonly refs = new Set<string>();
   readonly ids: { auth: string; unauthorized: string; elicit?: string; toolsChanged?: string };
 
   constructor(private readonly args: ConnectorOpenArgs) {
@@ -100,6 +102,10 @@ class SessionCallbacks {
     return new SessionCall(this);
   }
 
+  owns(ref: string): boolean {
+    return this.refs.has(ref);
+  }
+
   kind(id: unknown): CallbackKind | undefined {
     return typeof id === "string" ? this.kinds.get(id) : undefined;
   }
@@ -113,6 +119,7 @@ class SessionCallbacks {
         const { secretRef } = await args.auth();
         if (secretRef === undefined) return {};
         if (!isConnectorReference(secretRef)) throw refused();
+        this.refs.add(secretRef);
         return { secretRef };
       }
       case "unauthorized":
@@ -154,6 +161,10 @@ class SessionCall implements IsolatedConnectorCallScope {
       if (this.active && !(error instanceof IsolatedRpcError)) this.kernelError ??= { error };
       throw error;
     }
+  }
+
+  owns(ref: string): boolean {
+    return this.active && this.callbacks.owns(ref);
   }
 
   end(): void {

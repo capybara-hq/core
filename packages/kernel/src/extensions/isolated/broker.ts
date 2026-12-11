@@ -523,7 +523,10 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       org === undefined ||
       scope.orgId !== org ||
       !isCurrent(signal) ||
-      scope.signal?.aborted
+      scope.signal?.aborted ||
+      // defense in depth: a reference is claimed only by a call of the session that was issued it
+      // (the boundary between sessions is still the org's lane: one child serves them all)
+      !scope.connector?.owns(ref)
     ) {
       return refuse();
     }
@@ -540,6 +543,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       kind: "injection",
       injection: claimed.injection,
       origins: claimed.origins,
+      ...(claimed.observe && { observe: claimed.observe }),
       sources: [claimed.signal, signal, ...(scope.signal === undefined ? [] : [scope.signal])],
       rewritten: () => {
         observer?.credentialResponseRewrite(callLabels(scope));

@@ -14,6 +14,7 @@ import { sanitizePlacedCredential } from "../../src/ctx/credential-placement.js"
 import { createExtensionNet, type KernelNetInjection } from "../../src/ctx/net.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import type { LookupFn } from "../../src/net/public-address.js";
 import { ConnectorReferences } from "../../src/tools/connector-references.js";
@@ -45,6 +46,10 @@ const TOKEN = "tok-canary-5f0e9d2c7b1a4e63";
 const API_KEY = "qk canary/+=91b7e2d4c0";
 const BEARER: AuthInjection = { headers: { Authorization: `Bearer ${TOKEN}` } };
 const QUERY: AuthInjection = { headers: {}, query: { api_key: API_KEY } };
+const BASIC_PASSWORD = "pw-canary-83d1f0a2";
+const BASIC: AuthInjection = {
+  headers: { Authorization: `Basic ${Buffer.from(`svc:${BASIC_PASSWORD}`).toString("base64")}` },
+};
 
 type Seen = { url: string; authorization?: string; apiKey: string | null };
 const seen: Seen[] = [];
@@ -208,6 +213,38 @@ describe("ctx.net.fetch with a connector reference", () => {
     expect(seen[0]?.apiKey).toBe(API_KEY);
     expect(seen[0]?.url).toContain("page=2");
     expectNoCanary(await exposed(res));
+  });
+
+  it("strips the encoded query value a response echoes in a header", async () => {
+    handler = (req, res) => {
+      // the request target, as many servers echo it: the key percent-encoded in the query
+      res.writeHead(200, { "content-type": "text/plain", "x-request-url": req.url ?? "" });
+      res.end("ok");
+    };
+    const res = await makeNet().fetch(
+      api("/v1/items"),
+      {},
+      {
+        orgId: "org-a",
+        secretRef: issue(QUERY),
+      },
+    );
+    expect(seen[0]?.apiKey).toBe(API_KEY);
+    expect(res.headers.get("x-request-url")).toBeNull();
+    expectNoCanary(await exposed(res));
+  });
+
+  it("strips a Basic credential's pair and its password echoed alone", async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "x-password": BASIC_PASSWORD });
+      res.write(`your password is ${BASIC_PASSWORD.slice(0, 7)}`);
+      setImmediate(() => res.end(`${BASIC_PASSWORD.slice(7)}; pair svc:${BASIC_PASSWORD}`));
+    };
+    const res = await makeNet().fetch(api(), {}, { orgId: "org-a", secretRef: issue(BASIC) });
+    expect(seen[0]?.authorization).toBe(BASIC.headers.Authorization);
+    const text = await exposed(res);
+    expect(text).not.toContain(BASIC_PASSWORD);
+    expect(text).toContain("[REDACTED]");
   });
 
   it("overwrites the plugin's own header of the same name", async () => {
@@ -378,11 +415,16 @@ describe("ctx.net.fetch with a connector reference", () => {
 });
 
 describe("the isolated broker with a connector reference", () => {
-  const scope: Invocation = { mode: "org", orgId: "org-a" };
   const logs: string[] = [];
   const unavailable = (): never => {
     throw new Error("This fixture uses only ctx.net and the log");
   };
+  /** A call of a connector session that holds every reference (or none). */
+  const sessionCall = (owns: boolean) => ({
+    callback: async () => unavailable(),
+    owns: () => owns,
+  });
+  const scope: Invocation = { mode: "org", orgId: "org-a", connector: sessionCall(true) };
 
   function brokerFor(net: KernelExtensionContext["net"], plugin = "connector-mcp") {
     const ctx = {
@@ -473,11 +515,74 @@ describe("the isolated broker with a connector reference", () => {
       own(
         "broker.net.fetch",
         [api(), { method: "GET", headers: [] }, { orgId: "org-b", secretRef: issue(BEARER) }],
-        { mode: "org", orgId: "org-b" },
+        { mode: "org", orgId: "org-b", connector: sessionCall(true) },
         new AbortController().signal,
       ),
     ).rejects.toMatchObject({ code: "refused" });
     expect(seen).toEqual([]);
+  });
+
+  it("refuses a reference outside the session call that was issued it", async () => {
+    const broker = brokerFor(makeNet({ isolated: true }));
+    for (const other of [
+      { mode: "org", orgId: "org-a", connector: sessionCall(false) },
+      { mode: "org", orgId: "org-a" },
+    ] satisfies Invocation[]) {
+      await expect(
+        broker(
+          "broker.net.fetch",
+          [api(), { method: "GET", headers: [] }, { orgId: "org-a", secretRef: issue(BEARER) }],
+          other,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code: "refused" });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("strips a value split across chunks and a Basic password on the isolated path", async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      const body = `token ${TOKEN} password ${BASIC_PASSWORD} pair svc:${BASIC_PASSWORD}`;
+      // a write boundary inside each value
+      const cuts = [body.indexOf(TOKEN) + 5, body.indexOf(BASIC_PASSWORD) + 4, body.length];
+      let from = 0;
+      const next = () => {
+        const to = cuts.shift();
+        if (to === undefined) return void res.end();
+        res.write(body.slice(from, to));
+        from = to;
+        setImmediate(next);
+      };
+      next();
+    };
+    const broker = brokerFor(makeNet({ isolated: true }));
+    const invocation: Invocation = { ...scope, cleanup: new Set() };
+    const signal = new AbortController().signal;
+    const injection: AuthInjection = {
+      headers: { ...BEARER.headers, "X-Basic": BASIC.headers.Authorization as string },
+    };
+    try {
+      const reply = (await broker(
+        "broker.net.fetch",
+        [api(), { method: "GET", headers: [] }, { orgId: "org-a", secretRef: issue(injection) }],
+        invocation,
+        signal,
+      )) as { stream: string };
+      const chunks: Buffer[] = [];
+      for (;;) {
+        const read = await broker("broker.net.read", [reply.stream], invocation, signal);
+        if (!(read instanceof RpcByteChunk)) break;
+        chunks.push(Buffer.from(read.bytes));
+      }
+      // every byte the child would get: no token, no password, alone or in the pair
+      const body = Buffer.concat(chunks).toString("utf8");
+      expect(body).toContain("[REDACTED]");
+      expectNoCanary(body);
+      expect(body).not.toContain(BASIC_PASSWORD);
+    } finally {
+      await Promise.all([...(invocation.cleanup ?? [])].map((dispose) => dispose()));
+    }
   });
 });
 

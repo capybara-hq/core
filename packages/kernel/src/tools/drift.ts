@@ -337,6 +337,8 @@ export class ToolDrift {
       connector: c,
       endpoint,
       injection: tracked,
+      refresh: () => onUnauthorized(injected.at(-1), c),
+      log: this.log,
       signal,
       ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
     });
@@ -345,7 +347,7 @@ export class ToolDrift {
       session = await c.open({
         endpoint,
         auth: references,
-        onUnauthorized: () => onUnauthorized(injected.at(-1), c),
+        onUnauthorized: references.onUnauthorized,
         signal,
         orgId,
       });

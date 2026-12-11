@@ -247,6 +247,12 @@ export class ConnectorContent {
       connector,
       endpoint: app.endpoint,
       injection: getAuth,
+      refresh: async () => {
+        const stale = injected.at(-1);
+        cached = undefined;
+        await this.credentials.onUnauthorized(orgId, app.id, auth, accountId, stale, use);
+      },
+      log: this.log,
       signal,
       ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
     });
@@ -255,11 +261,7 @@ export class ConnectorContent {
       session = await connector.open({
         endpoint: app.endpoint,
         auth: references,
-        onUnauthorized: async () => {
-          const stale = injected.at(-1);
-          cached = undefined;
-          await this.credentials.onUnauthorized(orgId, app.id, auth, accountId, stale, use);
-        },
+        onUnauthorized: references.onUnauthorized,
         signal,
         orgId,
       });

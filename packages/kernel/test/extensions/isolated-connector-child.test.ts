@@ -6,6 +6,7 @@ import {
   credentialOrigin,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
+import { startFakeOAuthServer } from "@capybara-hq/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -25,6 +26,7 @@ import type {
   IsolatedConnectorCallScope,
   IsolatedSessionLease,
 } from "../../src/extensions/isolated/lanes.js";
+import { ConnectorReferences, connectorAuth } from "../../src/tools/connector-references.js";
 
 // The child's connector sessions (plan task 3.2d) and the kernel's session facade, wired directly:
 // `send` runs the child's handler as the lane would run one invocation, and a child callback reaches
@@ -171,7 +173,7 @@ describe("child connector sessions", () => {
         endpoint: { url: "https://api.example.com/mcp" },
         callbacks: { auth: reference().slice(4), unauthorized: reference().slice(4) },
       },
-      { callback: async () => ({}) },
+      { callback: async () => ({}), owns: () => false },
     )) as { handle: string };
     const handle = reply.handle;
     // the same handle on another lane is unknown there
@@ -254,6 +256,97 @@ describe("child connector sessions", () => {
     await listing;
     // the session's optional callbacks were never offered: none was provided
     expect(Object.keys(idsA).sort()).toEqual(["auth", "unauthorized"]);
+  });
+
+  it("cannot make the kernel refresh at will: one refresh, only after a 401 for its reference", async () => {
+    const oauth = await startFakeOAuthServer({
+      clients: [{ clientId: "client", clientSecret: "s3cret" }],
+    });
+    try {
+      // the kernel's refresh: a real token request to the authorization server
+      const refresh = async () => {
+        await fetch(`${oauth.issuer}/token`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: `Basic ${Buffer.from("client:s3cret").toString("base64")}`,
+          },
+          body: "grant_type=client_credentials",
+        });
+      };
+      const references = new ConnectorReferences();
+      const connector = scripted({ tools: () => [], opened: [], closed: 0 });
+      const endpoint = { url: "https://api.example.com/mcp" };
+      const auth = connectorAuth({
+        references,
+        plugin: "scripted",
+        orgId: ORG,
+        connector,
+        endpoint,
+        injection: async () => ({ headers: { Authorization: "Bearer stored-token" } }),
+        refresh,
+        signal: new AbortController().signal,
+        ttlMs: 30_000,
+      });
+      const script: Script = { tools: () => [], opened: [], closed: 0 };
+      const child = lane("lane-a", ORG);
+      const { kernel, sent } = facade(child, scripted(script));
+      const session = await kernel.open({ ...openArgs(auth), onUnauthorized: auth.onUnauthorized });
+      const ids = sent.find((entry) => entry.method === "open")?.request.callbacks as Record<
+        string,
+        string
+      >;
+      let live: IsolatedConnectorCallScope | undefined;
+      let finish!: () => void;
+      const held = new Promise<void>((resolve) => {
+        script.tools = () => {
+          live = sent.at(-1)?.call as IsolatedConnectorCallScope;
+          resolve();
+          return new Promise((done) => {
+            finish = () => done([]);
+          });
+        };
+      });
+      const listing = session.listTools();
+      await held;
+      const scope = live as IsolatedConnectorCallScope;
+      const signal = new AbortController().signal;
+      const tokenRequests = () => oauth.tokenRequests.length;
+      // a child alternating auth and unauthorized 50 times, never sending a request: no refresh
+      for (let i = 0; i < 50; i++) {
+        await scope.callback(ids.auth, undefined, signal);
+        await scope.callback(ids.unauthorized, undefined, signal);
+      }
+      expect(tokenRequests()).toBe(0);
+      // a request with its reference got a 401 (the kernel's request path reports it): one refresh
+      const { secretRef } = (await scope.callback(ids.auth, undefined, signal)) as {
+        secretRef: string;
+      };
+      const claimed = references.claim({
+        plugin: "scripted",
+        orgId: ORG,
+        ref: secretRef,
+        url: `${endpoint.url}`,
+      });
+      claimed.observe?.(401);
+      await scope.callback(ids.unauthorized, undefined, signal);
+      expect(tokenRequests()).toBe(1);
+      // and never again in this operation, whatever the child does
+      for (let i = 0; i < 50; i++) {
+        const next = (await scope.callback(ids.auth, undefined, signal)) as { secretRef: string };
+        references
+          .claim({ plugin: "scripted", orgId: ORG, ref: next.secretRef, url: endpoint.url })
+          .observe?.(401);
+        await scope.callback(ids.unauthorized, undefined, signal);
+      }
+      expect(tokenRequests()).toBe(1);
+      finish();
+      await listing;
+      await session.close();
+      auth.end();
+    } finally {
+      await oauth.stop();
+    }
   });
 
   it("never lets anything but a connector reference cross as auth()", async () => {

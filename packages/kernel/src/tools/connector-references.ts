@@ -5,6 +5,7 @@ import {
   connectorEndpointJsonSchema,
   credentialOriginFields,
   credentialOrigins,
+  type Logger,
   type SecretReference,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
@@ -55,6 +56,8 @@ export interface ClaimedConnectorCredential {
   origins: readonly string[];
   /** The operation the reference belonged to: the request follows it. */
   signal: AbortSignal;
+  /** Told the status of the credentialed response (the issuer watches for a 401). */
+  observe?(status: number): void;
 }
 
 interface Issued {
@@ -63,7 +66,9 @@ interface Issued {
   injection: AuthInjection;
   origins: readonly string[];
   signal: AbortSignal;
+  /** On the monotonic clock (`performance.now()`): a wall-clock change never stretches it. */
   expiresAt: number;
+  observe?(status: number): void;
 }
 
 interface Operation {
@@ -84,6 +89,7 @@ export class ConnectorReferences {
     origins: readonly string[];
     signal: AbortSignal;
     ttlMs: number;
+    observe?(status: number): void;
   }): SecretReference {
     const { plugin, orgId, injection, signal } = args;
     const origins = [...new Set(args.origins)];
@@ -97,7 +103,7 @@ export class ConnectorReferences {
     ) {
       return unavailable();
     }
-    const now = Date.now();
+    const now = performance.now();
     this.prune(now);
     let operation = this.operations.get(signal);
     if (operation === undefined) {
@@ -120,6 +126,7 @@ export class ConnectorReferences {
       origins,
       signal,
       expiresAt: now + Math.min(args.ttlMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
+      ...(args.observe && { observe: args.observe }),
     });
     operation.refs.add(ref);
     return ref as SecretReference;
@@ -148,7 +155,7 @@ export class ConnectorReferences {
       return unavailable();
     }
     if (
-      issued.expiresAt <= Date.now() ||
+      issued.expiresAt <= performance.now() ||
       issued.signal.aborted ||
       issued.plugin !== args.plugin ||
       issued.orgId !== args.orgId ||
@@ -156,7 +163,12 @@ export class ConnectorReferences {
     ) {
       return unavailable();
     }
-    return { injection: issued.injection, origins: issued.origins, signal: issued.signal };
+    return {
+      injection: issued.injection,
+      origins: issued.origins,
+      signal: issued.signal,
+      ...(issued.observe && { observe: issued.observe }),
+    };
   }
 
   /** Ends a reference unused: its operation is over (a no-op once claimed or expired). */
@@ -167,7 +179,7 @@ export class ConnectorReferences {
 
   /** Tests only: the number of live references. */
   size(): number {
-    this.prune(Date.now());
+    this.prune(performance.now());
     return this.live.size;
   }
 
@@ -244,11 +256,17 @@ export function noCredentialOriginMessage(fields: readonly string[]): string {
 }
 
 /**
- * `ConnectorOpenArgs.auth` for one kernel operation: reads the credential through the caller's own
- * `injection` (its caching, its record of what was injected for result redaction, its 401 refresh)
- * and hands the connector a one-use reference to it, never the value. A connection that
- * authenticates with nothing gets `{}`; one with credentials whose endpoint sets no credential
- * origin fails with a ToolError naming the fields to set.
+ * `ConnectorOpenArgs.auth` and `onUnauthorized` for one kernel operation. `auth` reads the
+ * credential through the caller's own `injection` (its caching, its record of what was injected
+ * for result redaction) and hands the connector a one-use reference to it, never the value. A
+ * connection that authenticates with nothing gets `{}`; one with credentials whose endpoint sets no
+ * credential origin fails with a ToolError naming the fields to set.
+ *
+ * `onUnauthorized` runs the caller's `refresh` (the OAuth force refresh) at most once per operation,
+ * and only after a reference this operation issued came back with a 401 on the kernel's request
+ * path: connector code (an isolated child above all) cannot make the kernel refresh a credential at
+ * will, so the "one onUnauthorized retry" rule holds on both tiers. A call without such a 401 does
+ * nothing but log; a later one uses the credential as it stands.
  */
 export function connectorAuth(args: {
   references: Pick<ConnectorReferences, "issue" | "revoke">;
@@ -258,12 +276,20 @@ export function connectorAuth(args: {
   connector: Connector;
   endpoint: unknown;
   injection: () => Promise<AuthInjection>;
+  /** The caller's refresh after a 401 (drops its cached injection, force-refreshes OAuth). */
+  refresh: () => Promise<void>;
+  log?: Pick<Logger, "warn">;
   /** The operation: its references die with it. */
   signal: AbortSignal;
   /** The operation's deadline from now (capped at {@link CONNECTOR_REFERENCE_MAX_TTL_MS}). */
   ttlMs: number;
 }): ConnectorReferenceAuth {
   const issued = new Set<string>();
+  let unauthorized = false;
+  let refreshed = false;
+  const observe = (status: number) => {
+    if (status === 401) unauthorized = true;
+  };
   const auth = async (): Promise<ConnectorCredential> => {
     const injection = await args.injection();
     if (
@@ -281,11 +307,25 @@ export function connectorAuth(args: {
       origins,
       signal: args.signal,
       ttlMs: args.ttlMs,
+      observe,
     });
     issued.add(secretRef);
     return { secretRef };
   };
+  const onUnauthorized = async (): Promise<void> => {
+    if (refreshed) return;
+    if (!unauthorized) {
+      args.log?.warn("connector onUnauthorized without a 401 for its credential", {
+        plugin: args.plugin,
+        orgId: args.orgId,
+      });
+      return;
+    }
+    refreshed = true;
+    await args.refresh();
+  };
   return Object.assign(auth, {
+    onUnauthorized,
     end: () => {
       for (const ref of issued) args.references.revoke(ref);
       issued.clear();
@@ -294,7 +334,11 @@ export function connectorAuth(args: {
 }
 
 /**
- * {@link connectorAuth}'s `auth`, and `end()`: the operation is over, so the references it issued
- * and nobody claimed die now, not at their deadline (the operation's signal may never abort).
+ * {@link connectorAuth}'s `auth`; its `onUnauthorized` (the gated refresh); and `end()`: the
+ * operation is over, so the references it issued and nobody claimed die now, not at their deadline
+ * (the operation's signal may never abort).
  */
-export type ConnectorReferenceAuth = (() => Promise<ConnectorCredential>) & { end(): void };
+export type ConnectorReferenceAuth = (() => Promise<ConnectorCredential>) & {
+  onUnauthorized(): Promise<void>;
+  end(): void;
+};
