@@ -245,6 +245,8 @@ class DeviceConnection {
   private eventsInFlight = 0;
   /** A host service event beyond the cap was dropped and logged (once per connection). */
   private serviceEventDropWarned = false;
+  /** The consent writes running ({@link whileHolding}); the lease is released after them. */
+  private consentWrites: Promise<void> = Promise.resolve();
   /** Why the connection closed, for the provider's `onClose` (offline unless set). */
   private closeReason: CloseReason = "offline";
 
@@ -551,7 +553,9 @@ class DeviceConnection {
   ): Promise<void> {
     if (!(await this.claim())) return;
     try {
-      await this.gw.machines.recordConnect(this.identity.machineId, hello.program, consent);
+      await this.whileHolding(() =>
+        this.gw.machines.recordConnect(this.identity.machineId, hello.program, consent),
+      );
     } catch (e) {
       this.gw.log.warn("could not record a device connection", {
         deviceId: this.deviceId,
@@ -639,14 +643,28 @@ class DeviceConnection {
   }
 
   /**
+   * Runs a write of the machine's consent while this connection holds the device's lease: one that
+   * no longer holds it (closed, replaced, taken over) writes nothing. {@link shutdown} waits for a
+   * running one before it releases the lease, so a newer connection of the device (which claims
+   * the lease only after) records its hello's consent after it: an old socket's late report never
+   * lands over the new connection's.
+   */
+  private whileHolding(write: () => Promise<unknown>): Promise<void> {
+    if (this.state !== "holding") return Promise.resolve();
+    const running = write().then(() => {});
+    this.consentWrites = this.consentWrites.then(() => running.catch(() => {}));
+    return running;
+  }
+
+  /**
    * Hands one event body to the provider that accepted the hello (dropped otherwise). A consent
    * report is recorded first ({@link MachineConsents.record}), then forwarded; one the kernel
    * could not record closes the connection (1011) and is not forwarded.
    */
   private async dispatchEvent(body: unknown, consent: MachineConsent | undefined): Promise<void> {
-    if (consent !== undefined && this.state !== "closed") {
+    if (consent !== undefined && this.state === "holding") {
       try {
-        await this.gw.consents.record(this.identity.machineId, consent);
+        await this.whileHolding(() => this.gw.consents.record(this.identity.machineId, consent));
       } catch (e) {
         this.gw.log.warn("could not record a device's consent report", {
           deviceId: this.deviceId,
@@ -991,6 +1009,8 @@ class DeviceConnection {
     clearTimeout(this.pingTimer);
     const lease = this.lease;
     this.released = (async () => {
+      // a consent write already running ends before a newer connection can claim the lease
+      await this.consentWrites;
       try {
         await this.gw.redis.del(deviceTransportKey(this.deviceId, this.token));
         if (lease) {

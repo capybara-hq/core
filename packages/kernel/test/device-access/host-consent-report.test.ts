@@ -240,7 +240,7 @@ async function machineWith(
     person: issuePersonHandle(orgId, me.accountId),
     deviceId,
   };
-  return { me, deviceId, machine, requests, at };
+  return { me, deviceId, credential, machine, requests, at };
 }
 
 /** Starts the host service on the machine (its consent set on the fake machine). */
@@ -521,6 +521,68 @@ describe("machine consent reports", () => {
   });
 });
 
+describe("consent reports across connections", () => {
+  it("an old connection's consent write ends before a newer connection takes the lease", async () => {
+    const m = await machineWith(consentOf());
+    await waitFor(async () => (await stored(m.deviceId)).consent_revision === 1, 10_000, "stored");
+    const oldToken = await redis.get(deviceLeaseKey(m.deviceId));
+    // a device writer holds the device's authority lock: the old socket's consent write waits
+    let commit: () => void = () => {};
+    const committing = new Promise<void>((r) => {
+      commit = r;
+    });
+    let locked: () => void = () => {};
+    const holding = new Promise<void>((r) => {
+      locked = r;
+    });
+    const writer = withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app.get(PermissionCeilingWrites).lock({ orgId, deviceId: m.deviceId }, "device");
+        locked();
+        await committing;
+      }),
+    );
+    let newer: Promise<unknown> | undefined;
+    try {
+      await holding;
+      await m.machine.send({ type: "consent", consent: consentOf({ revision: 2 }) });
+      await waitFor(
+        async () =>
+          Number(
+            (
+              await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`.execute(raw)
+            ).rows[0]?.n ?? 0,
+          ) > 0,
+        30_000,
+        "the old socket's consent write waits",
+      );
+      // the same machine connects again (a takeover) with a new consent file
+      newer = connectMachine(
+        m.deviceId,
+        m.credential,
+        consentOf({ epoch: "epoch-2", revision: 0 }),
+      ).catch((e: unknown) => e);
+      expect((await m.machine.closed).code).toBe(4002);
+      // the old connection still holds the lease while its consent write runs
+      expect(await redis.get(deviceLeaseKey(m.deviceId))).toBe(oldToken);
+      commit();
+      await writer;
+      await newer;
+      await waitFor(
+        async () => (await stored(m.deviceId)).consent_revision === 0,
+        10_000,
+        "the new connection's consent recorded",
+      );
+      expect((await stored(m.deviceId)).consent).toMatchObject({ epoch: "epoch-2", revision: 0 });
+    } finally {
+      commit();
+      await writer.catch(() => {});
+      await newer;
+    }
+  });
+});
+
 describe("host service stops on grant revocation", () => {
   const purposes = [
     { key: "permissions.kv", zh: "缓存", en: "Caches" },
@@ -767,6 +829,154 @@ describe("host service stops on grant revocation", () => {
       await install(before);
       const next = await granted([{ key: "permissions.kv", zh: "缓存", en: "Caches" }]);
       await asPlatform("promote", () => k.app.get(ExtensionRevisionGrants).promote(next));
+      await stoppedOn(m.deviceId);
+    });
+
+    /** The caller of an instance running `revision` (config-declared: its grant is keyed by it). */
+    const runningAs = (revision: RevisionIdentity): DeviceAccessCaller => ({
+      ...CALLER,
+      revision: { version: revision.version, sha512: revision.sha512 },
+    });
+
+    /** Runs `write` in a transaction held open until the returned `commit` is called. */
+    async function heldOpen(write: () => Promise<unknown>) {
+      let commit: () => void = () => {};
+      const committing = new Promise<void>((r) => {
+        commit = r;
+      });
+      let written: () => void = () => {};
+      const ready = new Promise<void>((r) => {
+        written = r;
+      });
+      const done = asPlatform("a write held open", () =>
+        k.app.get(TransactionHost).run(async () => {
+          await write();
+          written();
+          await committing;
+        }),
+      );
+      // a write that fails rejects here instead of leaving the test waiting
+      await Promise.race([ready, done.then(() => Promise.reject(new Error("committed early")))]);
+      return { commit, done };
+    }
+
+    /** A start that waits for a row lock another transaction holds, until that one commits. */
+    async function startBlocked(caller: DeviceAccessCaller, at: DevicePersonScope) {
+      const start = access.ensureHostService(caller, at, echoHostServiceSpec()).then(
+        (st) => ({ ok: true as const, st }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+      let settled = false;
+      void start.then(() => {
+        settled = true;
+      });
+      await waitFor(
+        async () =>
+          settled ||
+          Number(
+            (
+              await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`.execute(
+                raw,
+              )
+            ).rows[0]?.n ?? 0,
+          ) > 0,
+        30_000,
+        "the start waits for the open write",
+      );
+      expect(settled).toBe(false);
+      // wrapped: an async function returning the promise itself would wait for it
+      return { start };
+    }
+
+    it("a promotion held open across an old revision's start refuses it", async () => {
+      const before = await granted();
+      await install(before);
+      const next = await granted([{ key: "permissions.kv", zh: "缓存", en: "Caches" }]);
+      const m = await machineWith(consentOf());
+      setFakeHostConsent(m.deviceId, KEY, true);
+      // the promotion to a revision without the host service holds the install row, then stays open
+      const promotion = await heldOpen(() => k.app.get(ExtensionRevisionGrants).promote(next));
+      try {
+        // a draining instance of the old revision starts the service meanwhile
+        const { start } = await startBlocked(runningAs(before), m.at);
+        promotion.commit();
+        await promotion.done;
+        const outcome = await start;
+        expect(outcome.ok).toBe(false);
+        expect((outcome as { e: DeviceAccessError }).e).toMatchObject({
+          code: "capability_missing",
+        });
+        expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(false);
+        expect(await placements(m.deviceId)).toEqual([]);
+      } finally {
+        promotion.commit();
+        await promotion.done.catch(() => {});
+      }
+    });
+
+    it("a scope replacement held open across a start lets it through on the new generation", async () => {
+      // no install record (a config-declared revision): the start waits on the grant row itself
+      const revision = await granted();
+      const m = await machineWith(consentOf());
+      setFakeHostConsent(m.deviceId, KEY, true);
+      const grants = k.app.get(ExtensionRevisionGrants);
+      // the replacement retires the live generation and records the next one, then stays open
+      const replacement = await heldOpen(async () => {
+        const live = await grants.live(revision);
+        if (live === undefined) throw new Error("no live grant");
+        await grants.replaceApprovalScope(
+          {
+            revision,
+            purposes,
+            realms: {},
+            reviewHash: `${revision.version}-optional`,
+            approvalScope: { mode: "optional" },
+            source: "review",
+            publisher: { evidence: "none" },
+            approvedBy: ownerId,
+          },
+          live,
+        );
+      });
+      try {
+        const { start } = await startBlocked(runningAs(revision), m.at);
+        replacement.commit();
+        await replacement.done;
+        // the wait ended on the retired generation; the read again sees its live successor
+        expect(await start).toMatchObject({ ok: true, st: { state: "running" } });
+      } finally {
+        replacement.commit();
+        await replacement.done.catch(() => {});
+      }
+    });
+
+    it("a refused start of other files owes the stop of the service running on the old ones", async () => {
+      const installed = await granted();
+      await install(installed);
+      // an instance of a revision that is not the installed one, still serving
+      const draining = await granted();
+      const caller = runningAs(draining);
+      const m = await machineWith(consentOf());
+      setFakeHostConsent(m.deviceId, KEY, true);
+      expect(await access.ensureHostService(caller, m.at, echoHostServiceSpec())).toMatchObject({
+        state: "running",
+      });
+      // its grant is revoked: not the installed revision, so the revocation owes nothing itself
+      await asPlatform("revoke the draining revision", () =>
+        k.app.get(ExtensionRevocations).revoke(draining, { accountId: null }),
+      );
+      expect(await placements(m.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: null }),
+      ]);
+      // a start of other files by that instance is refused, and the old process's stop is owed
+      const v2 = {
+        ...echoHostServiceSpec(),
+        files: { "echo.mjs": new TextEncoder().encode("// v2\n") },
+      };
+      expect((await refusal(access.ensureHostService(caller, m.at, v2))).code).toBe(
+        "capability_missing",
+      );
       await stoppedOn(m.deviceId);
     });
   });

@@ -165,38 +165,49 @@ export function grantHostServices(
 }
 
 /**
- * Whether the live grant of the revision an instance runs still serves `key`, read with the grant
- * row locked `FOR SHARE` in the caller's transaction (it waits for a revocation holding the row,
- * `ExtensionRevocations.lockLive` / `requireLive`, and then reads its outcome). The revision is the
- * instance's package (`sha256`) or its config-declared revision; neither (an extension with no
- * revision record): undefined, no grant governs it. A known revision without a live grant: false.
+ * The revision an instance runs: its config-declared revision, or the revision of its package
+ * (`sha256`); undefined when it has neither (no revision record: no grant governs it), null when
+ * its package is not recorded.
  */
-export async function liveGrantServesLocked(
+export async function instanceRevision(
   db: KernelSchemaDb,
   plugin: string,
   instance: { sha256?: string | null; revision?: { version: string; sha512: string } },
-  key: string,
-): Promise<boolean | undefined> {
-  let revision: RevisionIdentity | undefined;
-  if (instance.revision !== undefined) revision = { plugin, ...instance.revision };
-  else if (instance.sha256 != null) {
-    const pkg = await db
-      .selectFrom("extension_packages")
-      .select(["version", "sha512"])
-      .where("sha256", "=", instance.sha256)
-      .where("name", "=", plugin)
-      .executeTakeFirst();
-    if (pkg === undefined || pkg.sha512 === null) return false;
-    revision = { plugin, version: pkg.version, sha512: pkg.sha512 };
-  }
-  if (revision === undefined) return undefined;
-  const row = await db
-    .selectFrom("extension_revision_grants")
-    .select(["state", "keys", "disabled_keys", "retired_keys"])
-    .where(revisionIs(revision))
-    .where("state", "in", LIVE_STATES)
-    .forShare()
+): Promise<RevisionIdentity | null | undefined> {
+  if (instance.revision !== undefined) return { plugin, ...instance.revision };
+  if (instance.sha256 == null) return undefined;
+  const pkg = await db
+    .selectFrom("extension_packages")
+    .select(["version", "sha512"])
+    .where("sha256", "=", instance.sha256)
+    .where("name", "=", plugin)
     .executeTakeFirst();
+  return pkg === undefined || pkg.sha512 === null
+    ? null
+    : { plugin, version: pkg.version, sha512: pkg.sha512 };
+}
+
+/**
+ * Whether the live grant of `revision` serves `key`, read with the grant row locked `FOR SHARE` in
+ * the caller's transaction: it waits for a writer holding the row (a revocation, `lockLive` /
+ * `requireLive`; a scope replacement) and then reads its outcome. A wait that ends on a generation
+ * retired meanwhile reads once more with a fresh snapshot, as `requireLive` does, so a scope
+ * replacement's live successor is seen. False without a live grant.
+ */
+export async function grantServesLocked(
+  db: KernelSchemaDb,
+  revision: RevisionIdentity,
+  key: string,
+): Promise<boolean> {
+  const read = () =>
+    db
+      .selectFrom("extension_revision_grants")
+      .select(["state", "keys", "disabled_keys", "retired_keys"])
+      .where(revisionIs(revision))
+      .where("state", "in", LIVE_STATES)
+      .forShare()
+      .executeTakeFirst();
+  const row = (await read()) ?? (await read());
   if (row === undefined) return false;
   return effectiveKeys({
     keys: row.keys as string[],
@@ -1035,7 +1046,14 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async promote(revision: RevisionIdentity): Promise<void> {
     const row = await this.requireLive(revision);
-    const previous = await this.installRevisions(revision.plugin).catch(() => undefined);
+    // the approved revision this promotion replaces, with the install row locked: a concurrent
+    // promotion waits and compares against this one's outcome
+    const previous = await this.db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "approved_sha512"])
+      .where("name", "=", revision.plugin)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
     const isThis = sql<boolean>`candidate_version = ${revision.version}
       AND candidate_sha512 = ${revision.sha512}`;
     const result = await this.db
@@ -1058,7 +1076,14 @@ export class ExtensionRevisionGrants {
     }
     // the plugin now runs this revision: the host services the previous approved revision's grant
     // covered and this one does not are owed a stop
-    const old = previous?.approved;
+    const old =
+      previous?.approved_version != null && previous.approved_sha512 != null
+        ? {
+            plugin: revision.plugin,
+            version: previous.approved_version,
+            sha512: previous.approved_sha512,
+          }
+        : undefined;
     if (old !== undefined && (old.version !== revision.version || old.sha512 !== revision.sha512)) {
       const before = await this.get(old);
       if (before !== undefined)
