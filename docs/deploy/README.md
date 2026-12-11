@@ -1104,6 +1104,43 @@ other plugins) go through the catalog:
 
 ### Supervised third-party extensions
 
+#### Deployment checklist
+
+The points below are easy to get wrong when isolation is turned on. Each one links to its
+details; the same list applies on [Kubernetes](#isolated-extensions-on-kubernetes).
+
+- **Extension login connection limit.** Set `db.extensionConnectionLimit` (each extension login's
+  `CONNECTION LIMIT`) to at least `replicas × extensionHost.capacity.backendsPerLogin +
+  db.extensionPoolMax + 3`. The 3 are the migration, the relay and a credential rotation's probe.
+  Count every kernel replica that serves isolated extensions (`api`, `worker`, `gateway`). A replica
+  warns at its first isolated start when its own share alone does not fit; nothing warns when the
+  replicas together exceed the limit, so recompute it when you scale out. See
+  [Sizing the extension logins](#configure-the-engine-and-runtime).
+- **The guard's node budget.** One Engine guard serves every kernel replica on its node and sizes
+  itself from the Engine's `MemTotal` and `NCPU`: by default half of the host's memory goes to
+  sandboxes (`EXTENSION_ENGINE_SANDBOX_BUDGET`). That is right only when the Engine runs nothing
+  else. When other workloads share the node, set the budget explicitly (a size such as `8GiB`, or
+  a percentage), and set `EXTENSION_ENGINE_MAX_SANDBOXES` and
+  `EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES` if the derived values don't fit. See
+  [Engine guard capacity](#engine-guard-capacity).
+- **Client addresses.** Extension routes count public callers by the kernel's client address, so
+  `http.trustProxy` must name exactly the hops in front of `api`: `1` when only `web` reaches it,
+  a list of the proxies' addresses when anything else does (for example an ingress serving extension
+  routes). A wrong value gives all clients one shared quota or lets a client pick its own address.
+  See [Roles and scaling](#roles-and-scaling).
+- **Two origins.** Browsers sign in to `web`'s origin (`CAPYBARA_PUBLIC_URL`); extension routes
+  (`/plugins/<name>/…`) live on the kernel and are never served on that origin. Embed pages and
+  `embed` routes (paths under `/ui/`) go through `web`'s sandboxed `/plugin-ui` proxy. To expose
+  the other extension routes (`public` webhooks and pages, `member` and `admin` routes called with
+  a personal API token), give the kernel's `/plugins/` its own origin, for example
+  `https://ext.capybara.example.com`, route only `/plugins/` there (pass `Upgrade` for WebSocket
+  routes), and list that proxy in `http.trustProxy`. See
+  [HTTPS, the public URL and cookies](#https-the-public-url-and-cookies).
+- **Shared paths.** `extensionHost.isolation.socketDir` is the guard's `stage` directory at the
+  same absolute path in the kernel and the guard, and `extensionHost.isolation.postgresSocket` is
+  a PostgreSQL Unix socket the kernel process can open. See
+  [Configure the Engine and runtime](#configure-the-engine-and-runtime).
+
 #### Host preflight
 
 Before enabling isolation, verify the host prerequisites.
@@ -2009,3 +2046,41 @@ this:
 - **Secrets:** pass `CAPYBARA_MASTER_KEY`, the database URL and extension credentials from Kubernetes
   Secrets as environment variables
   (`CAPYBARA_EXTENSION_CONFIG__<PLUGIN_UPPER_SNAKE>__<FIELD>` for extension deployment config).
+- **Extension routes on their own origin:** an Ingress for `web`'s host only, and, if you expose
+  extension routes beyond embeds, a second host routing only `/plugins/` to `capybara-api` (with
+  WebSocket upgrades allowed). Then set `CAPYBARA_HTTP__TRUST_PROXY` on `api` to the ingress
+  controller's pod CIDR together with the web pods', never a hop count (see the
+  [deployment checklist](#deployment-checklist)).
+
+### Isolated extensions on Kubernetes
+
+There is no chart for the isolation profile either. The compose overlay
+(`docker/compose.extension-isolation.yaml`) is the reference; every requirement of
+[Supervised third-party extensions](#supervised-third-party-extensions) holds. It maps like this:
+
+- **Nodes for isolation.** Label the nodes that run kernel pods serving isolated extensions, and
+  give each one a dedicated Docker Engine (not the kubelet's container runtime), its socket owned
+  by a non-zero group, on a host that passes `setup.sh precheck` (cgroup v2, the swap rule,
+  seccomp).
+- **One guard per node:** a DaemonSet on those nodes running the guard and its HAProxy, the only
+  pod that mounts the Engine socket (`hostPath`). Expose the HAProxy through a Service with
+  `internalTrafficPolicy: Local`, so each kernel pod reaches the guard of its own node, and set
+  `extensionHost.isolation.engineUrl` to that Service. A NetworkPolicy admits only the kernel pods;
+  the guard trusts every caller that reaches it.
+- **The node budget from allocatable memory.** The guard reads `MemTotal` from the Engine, which
+  is the whole host, not what Kubernetes leaves for the sandboxes. Set
+  `EXTENSION_ENGINE_SANDBOX_BUDGET` to the node's allocatable memory
+  (`kubectl get node <node> -o jsonpath='{.status.allocatable.memory}'`) minus the requests of the
+  pods scheduled there (the kernel pods, the guard, daemon sets), and keep that much out of the
+  scheduler's reach (a taint, or reservations through `--system-reserved`). The sandboxes run in
+  the dedicated Engine, outside the kubelet's accounting, so Kubernetes does not see their memory.
+- **The shared state directory.** Mount the guard's state directory into the guard and its `stage`
+  subdirectory into the kernel pods as `hostPath` volumes at the same absolute path on both, with
+  the ownership and modes the compose section gives (guard UID and GID 10002, `stage` group
+  10001, mode 0770). Kernel pods need supplemental group 10001 (`securityContext.supplementalGroups`).
+- **PostgreSQL by a Unix socket.** `extensionHost.isolation.postgresSocket` is a Unix socket path in
+  the kernel pod. With PostgreSQL elsewhere, provide that socket on the node (for example a
+  PostgreSQL instance or a socket-to-TCP forwarder that keeps SCRAM-SHA-256 end to end) and mount
+  it into the kernel pods; the multiplexer refuses any other authentication method.
+- **Connection limit.** Count every kernel pod the HPAs may reach, not today's replicas, when you
+  compute `db.extensionConnectionLimit` (see the [deployment checklist](#deployment-checklist)).

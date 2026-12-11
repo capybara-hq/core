@@ -64,7 +64,9 @@ x-kernel-env: &kernel-env
   CAPYBARA_MASTER_KEY: ${CAPYBARA_MASTER_KEY:?set CAPYBARA_MASTER_KEY in .env (openssl rand -base64 32)}
   # api is reachable only from web (the "frontend" network holds just web and api), so the client
   # address is exactly one proxy hop away. worker serves only health checks. gateway overrides
-  # this below: a service reachable any other way must never trust a hop count.
+  # this below: a service reachable any other way must never trust a hop count. Extension routes
+  # count public callers by this address too: if you expose api's /plugins/ on its own origin,
+  # list that proxy's addresses instead (docs/deploy/README.md, "Deployment checklist").
   CAPYBARA_HTTP__TRUST_PROXY: "1"
   CAPYBARA_HTTP__PUBLIC_URL: ${CAPYBARA_PUBLIC_URL:-http://localhost:${CAPYBARA_WEB_PORT:-3000}}
   CAPYBARA_AUTH__COOKIE_SECURE: ${CAPYBARA_COOKIE_SECURE:-true}
