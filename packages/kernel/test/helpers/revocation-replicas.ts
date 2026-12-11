@@ -623,6 +623,22 @@ export async function startRevocationReplicas(
       siblingCtx,
       /** The first replica's host (where revocations commit). */
       primary: first.get(ExtensionHost),
+      /**
+       * Resolves once both replicas' permission leases have confirmed the fixture's silent tool
+       * `name`: the confirmed state its `defaultPolicy: "allow"` reads (a lease confirms after the
+       * load, asynchronously). Throws when either replica refuses it.
+       */
+      async confirmSilentOnBoth(name: string): Promise<void> {
+        const instances = [first.get(ExtensionHost), sibling].map((host) =>
+          host.current(REVOCATION_FIXTURE),
+        );
+        const confirmed = await Promise.all(
+          instances.map((instance) => instance?.confirmSilentTool(name) ?? false),
+        );
+        if (!confirmed.every(Boolean)) {
+          throw new Error(`A replica did not confirm the silent tool ${name}`);
+        }
+      },
       /** The ctx of the instance the sibling serves now (a reload replaces it). */
       siblingCurrentCtx: (): ExtensionContext => {
         const current = sibling.current(REVOCATION_FIXTURE) as unknown as

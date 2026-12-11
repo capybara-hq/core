@@ -27,6 +27,7 @@ import { ExtensionAdmin } from "../../src/extensions/admin-view.js";
 import { approvedInstallForDiagnostic } from "../../src/extensions/approved-permissions.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { GrantEpoch } from "../../src/extensions/grant-epoch.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
@@ -421,6 +422,23 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
     tool: spec,
     toolHandler,
   });
+  // As on a loaded runner: each replica's grant epoch poll falls behind after the start, so a
+  // policy read finds no fresh epoch on that replica and falls back to the fail-closed "ask"
+  // until that replica reads the epoch afresh
+  const caughtUp = new WeakSet<GrantEpoch>();
+  const fresh = GrantEpoch.prototype.fresh;
+  const ensureFresh = GrantEpoch.prototype.ensureFresh;
+  const stale = vi.spyOn(GrantEpoch.prototype, "fresh").mockImplementation(function (
+    this: GrantEpoch,
+  ) {
+    return caughtUp.has(this) ? fresh.call(this) : undefined;
+  });
+  const read = vi.spyOn(GrantEpoch.prototype, "ensureFresh").mockImplementation(function (
+    this: GrantEpoch,
+  ) {
+    caughtUp.add(this);
+    return ensureFresh.call(this);
+  });
   try {
     const [primary, sibling] = r.apps;
     const siblingHost = r.hosts[1];
@@ -436,6 +454,13 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
       });
     const primaryRegistry = primary.get(ToolRegistry);
     const siblingRegistry = sibling.get(ToolRegistry);
+    // both replicas' leases confirm the silent tool before its policy is read
+    const confirmed = await Promise.all(
+      r.hosts.map((host) => host.current(name)?.confirmSilentTool("read") ?? false),
+    );
+    expect(confirmed).toEqual([true, true]);
+    stale.mockRestore();
+    read.mockRestore();
     expect(await resolved(siblingRegistry)).toMatchObject({
       defaultPolicy: "allow",
       untrustedSchema: true,
@@ -496,6 +521,8 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
     });
     expect(toolHandler).toHaveBeenCalledTimes(1);
   } finally {
+    stale.mockRestore();
+    read.mockRestore();
     release();
     await r.close();
   }
