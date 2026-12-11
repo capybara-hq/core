@@ -4,7 +4,7 @@ import {
   type ExtensionDbPoolControl,
   recoverExtensionCredential,
 } from "../../db/extension-db-pool.js";
-import type { GateCredentialSource, GateRefusal, GateSecret } from "./postgres-gate.js";
+import type { GateCredentialSource, GateRefusal, GateSecret } from "./pg-upstream.js";
 
 /** At most one recovery per revision credential in this window (plus up to {@link JITTER_MS}). */
 export const RECOVERY_WINDOW_MS = 30_000;
