@@ -120,7 +120,13 @@ describe("sandbox-runtime allowResolved patch", () => {
   it("is in the network schema, and the dropped options are gone", async () => {
     const { NetworkConfigSchema, FilesystemConfigSchema } = await load("sandbox-config.js");
     const shape = NetworkConfigSchema.shape as Record<string, unknown>;
-    for (const key of ["allowResolved", "resolvedAddressStrict", "fakeIpDoh", "allowMachRegister"])
+    for (const key of [
+      "allowResolved",
+      "resolvedAddressStrict",
+      "fakeIpDoh",
+      "allowMachRegister",
+      "linuxNsenterPath",
+    ])
       expect(shape, key).toHaveProperty(key);
     expect(shape).not.toHaveProperty("allowedLoopbackPorts");
     const fs = FilesystemConfigSchema.shape as Record<string, unknown>;

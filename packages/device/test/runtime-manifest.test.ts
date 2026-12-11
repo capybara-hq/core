@@ -465,7 +465,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
           "  reset: async () => {},",
           "};",
           // the network patch's schema fields, which the worker checks for before it starts
-          "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {} } };",
+          "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {}, linuxNsenterPath: {} } };",
           "export const FilesystemConfigSchema = { safeParse: (v) => ({ success: true, data: v }) };",
           "",
         ].join("\n"),
@@ -565,7 +565,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
             "  initialize: async () => { throw new Error('must not initialize'); },",
             "  reset: async () => {},",
             "};",
-            "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {} } };",
+            "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {}, linuxNsenterPath: {} } };",
             filesystem,
             "",
           ].join("\n"),
