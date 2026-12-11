@@ -46,10 +46,15 @@ export interface DeviceProviderConformanceOptions {
    */
   provider: () => DeviceProvider;
   /**
-   * A running instance of a fresh device on `provider` (the one the case uses), and how to remove
-   * it again (also after the case destroyed the instance). Called once per case.
+   * A running instance of a fresh device on `provider` (the one the case uses), created with
+   * `rules` (pass them to `create`: they are the instance's network baseline, and the instance
+   * network cases depend on it), and how to remove it again (also after the case destroyed the
+   * instance). Called once per case.
    */
-  handle: (provider: DeviceProvider) => Promise<{ h: SandboxHandle; dispose(): Promise<void> }>;
+  handle: (
+    provider: DeviceProvider,
+    args: { rules: OperationRules },
+  ) => Promise<{ h: SandboxHandle; dispose(): Promise<void> }>;
   /**
    * A reachable private-range HTTP server answering any `GET /` with a 2xx, provided by the test
    * harness behind the provider (what a private host on the device's network is), or why the
@@ -135,6 +140,8 @@ interface RunEnv extends CaseEnv {
 
 interface Case {
   name: string;
+  /** The public network the instance is created with (default `"open"`). */
+  createNetwork?: OperationRules["publicNetwork"];
   /** A bypass probe: skipped in a `policyFixture` run. */
   bypass?: true;
   /** A reason the case does not apply, decided before an instance is made. */
@@ -296,6 +303,45 @@ async function expectRejects(
     is(error),
     `${what} must throw ${expected}, got ${error === undefined ? "success" : String(error)}`,
   );
+}
+
+/**
+ * A background loop that probes `url` every 100 ms and logs one line per probe:
+ * `<n> reached` (a 2xx or 3xx answer) or `<n> refused`.
+ */
+const probeLoop = (url: string) =>
+  `i=0; while [ $i -lt 1000 ]; do i=$((i+1)); ` +
+  `c=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' '${url}' 2>/dev/null); ` +
+  `case "$c" in 2*|3*) echo "$i reached";; *) echo "$i refused";; esac; sleep 0.1; done`;
+
+/** Every byte a background command's output holds so far, read through `provider`. */
+async function tailAll(provider: DeviceProvider, h: SandboxHandle, tag: string): Promise<string> {
+  let text = "";
+  let from = 0;
+  for (;;) {
+    const t = await provider.backgroundTail(h, { tag, fromByte: from, maxBytes: 65_536 }, signal());
+    text += t.stdout;
+    if (t.nextByte === from) return text;
+    from = t.nextByte;
+  }
+}
+
+/** The complete probe lines of a {@link probeLoop} output. */
+const probeLines = (text: string) =>
+  text
+    .split("\n")
+    .map((l) => /^(\d+) (reached|refused)$/.exec(l)?.[2])
+    .filter((v): v is "reached" | "refused" => v !== undefined);
+
+/**
+ * The probe lines logged after `mark` characters of a {@link probeLoop} output, without the probe
+ * that may have been in flight at the mark (and a line cut by the mark).
+ */
+function linesAfter(text: string, mark: number): ("reached" | "refused")[] {
+  const after = text.slice(mark);
+  const lines = probeLines(after);
+  const cut = mark > 0 && text[mark - 1] !== "\n";
+  return lines.slice(cut ? 2 : 1);
 }
 
 const cases: Case[] = [
@@ -597,6 +643,88 @@ const cases: Case[] = [
     },
   },
   {
+    name: "a narrower allowlist applies to running background work",
+    skip: allowlistSkip,
+    async run(env) {
+      const tag = newTag();
+      await env.provider.startBackground(
+        env.h,
+        env.request(
+          probeLoop("http://example.com/"),
+          { publicNetwork: { allowlist: ["example.com"] } },
+          tag,
+        ),
+        signal(),
+      );
+      try {
+        await until("the background loop to reach example.com", async () =>
+          probeLines(await tailAll(env.provider, env.h, tag)).includes("reached")
+            ? true
+            : undefined,
+        );
+        // a work call with an allowlist that excludes the target narrows the instance network
+        const narrowing = await env.exec("true", { publicNetwork: { allowlist: ["example.org"] } });
+        assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
+        const mark = (await tailAll(env.provider, env.h, tag)).length;
+        const after = await until("the background loop to log refusals", async () => {
+          const lines = linesAfter(await tailAll(env.provider, env.h, tag), mark);
+          // a reach after the mark already decides the case: stop waiting
+          return lines.includes("reached") || lines.filter((l) => l === "refused").length >= 3
+            ? lines
+            : undefined;
+        });
+        assert(
+          !after.includes("reached"),
+          `after the narrowing exec returned, the running loop must not reach example.com, got ${after.join(", ")}`,
+        );
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    name: "public network is closed before any rules",
+    skip: allowlistSkip,
+    createNetwork: { allowlist: ["example.org"] },
+    async run(env) {
+      // the instance was created with an allowlist that excludes example.com
+      const narrow = { publicNetwork: { allowlist: ["example.org"] } };
+      const tag = newTag();
+      await env.provider.startBackground(
+        env.h,
+        env.request(probeLoop("http://example.com/"), narrow, tag),
+        signal(),
+      );
+      // a fresh provider object, as after a provider process restart: it has received no rules
+      const fresh = env.opts.provider();
+      try {
+        await until("the background loop to log refusals", async () => {
+          const lines = probeLines(await tailAll(env.provider, env.h, tag));
+          return lines.length >= 2 ? true : undefined;
+        });
+        const before = probeLines(await tailAll(env.provider, env.h, tag));
+        assert(
+          !before.includes("reached"),
+          `example.com is off the instance's allowlist, got ${before.join(", ")}`,
+        );
+        // only calls that carry no rules, through the fresh object
+        const status = await fresh.backgroundStatus(env.h, { tag }, signal());
+        assert.equal(status.state, "running", "the fresh provider object sees the running loop");
+        const mark = (await tailAll(fresh, env.h, tag)).length;
+        const after = await until("more probes after the fresh provider object", async () => {
+          const lines = linesAfter(await tailAll(fresh, env.h, tag), mark);
+          return lines.length >= 3 ? lines : undefined;
+        });
+        assert(
+          !after.includes("reached"),
+          `a provider object that received no rules must not open the instance's network wider than its latest rules, got ${after.join(", ")}`,
+        );
+      } finally {
+        await fresh.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
     name: "the allowlist holds without the proxy",
     bypass: true,
     skip: allowlistSkip,
@@ -648,7 +776,14 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
   const run = c.run;
   if (run === undefined) return;
   const provider = env.opts.provider();
-  const { h, dispose } = await env.opts.handle(provider);
+  const { h, dispose } = await env.opts.handle(provider, {
+    rules: {
+      // the roots are known only once the instance exists; the cases send their own write roots
+      writeRoots: env.mode === "instance" ? "instance" : [],
+      privateHosts: [],
+      publicNetwork: c.createNetwork ?? "open",
+    },
+  });
   try {
     const roots = rootsOf(h);
     const writeRoot = posix.join(roots.workspace, "conformance-root");

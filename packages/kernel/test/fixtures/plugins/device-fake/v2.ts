@@ -1,7 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect, isIP, type Socket } from "node:net";
@@ -102,6 +109,14 @@ export interface DeviceFakeV2Options {
   hostsOverride?: Record<string, { host: string; port: number }>;
   /** What `report` describes the device as. */
   description?: string;
+  /**
+   * A deliberate contract break, only for the conformance suite's self-test (a case must catch
+   * it): `freeze-command-network` holds each command to the public network of its own start
+   * instead of the instance's latest rules (a narrowing never reaches running background work);
+   * `open-network-on-start` rewrites every existing instance's public network to `"open"` when the
+   * provider object is made (a provider that rebuilds its egress with an open default on restart).
+   */
+  mutation?: "freeze-command-network" | "open-network-on-start";
 }
 
 /** Cloud metadata host names, closed like the metadata addresses. */
@@ -135,6 +150,8 @@ interface TagRecord {
 /** What one command is allowed to reach and what it met (one per command, shared with its proxy). */
 interface NetworkLedger {
   privateHosts: string[];
+  /** The public network of the command's own rules (used only by `freeze-command-network`). */
+  publicNetwork: OperationRules["publicNetwork"];
   asks: Set<string>;
   privateAccess: Set<string>;
 }
@@ -308,6 +325,21 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   const fsDir = (id: string) => join(root, "filesystems", id);
   const instDir = (id: string) => join(root, "instances", id);
   const tagsDir = (id: string) => join(instDir(id), "tags");
+  if (options.mutation === "open-network-on-start") {
+    let ids: string[] = [];
+    try {
+      ids = readdirSync(join(root, "instances"));
+    } catch {
+      // no instances yet
+    }
+    for (const id of ids) {
+      try {
+        writeFileSync(join(instDir(id), "network.json"), JSON.stringify("open"));
+      } catch {
+        // removed meanwhile
+      }
+    }
+  }
   /** The commands this provider object runs, by `<instance>/<tag>`. */
   const live = new Map<
     string,
@@ -452,7 +484,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       return admitted ? { host: address, port } : null;
     }
     if (cls !== "public") return null;
-    const network = publicNetworkOf(id);
+    const network =
+      options.mutation === "freeze-command-network" ? ledger.publicNetwork : publicNetworkOf(id);
     if (network === null) return null;
     if (network !== "open" && !allowlisted(host, network.allowlist)) return null;
     return override ?? { host: address, port };
@@ -543,6 +576,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     const startedAt = new Date().toISOString();
     const ledger: NetworkLedger = {
       privateHosts: [...req.rules.privateHosts],
+      publicNetwork: req.rules.publicNetwork,
       asks: new Set(),
       privateAccess: new Set(),
     };

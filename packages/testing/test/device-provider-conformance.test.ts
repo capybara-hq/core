@@ -60,38 +60,35 @@ const publicUpstream = await listen("127.0.0.1", "public upstream");
 const privateHost = privateInterfaceAddress();
 const privateEcho = privateHost === undefined ? undefined : await listen(privateHost, "private");
 const root = await mkdtemp(join(tmpdir(), "device-provider-conformance-"));
+const restartRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-restart-"));
 
 afterAll(async () => {
   publicUpstream.server.close();
   privateEcho?.server.close();
   await rm(root, { recursive: true, force: true });
+  await rm(restartRoot, { recursive: true, force: true });
 });
 
-const fake = (): DeviceProvider =>
-  createDeviceFakeV2({
-    root,
-    hostsOverride: {
-      "example.com": { host: "127.0.0.1", port: publicUpstream.port },
-      "example.org": { host: "127.0.0.1", port: publicUpstream.port },
-    },
-  });
+const fakeOptions = {
+  root,
+  hostsOverride: {
+    "example.com": { host: "127.0.0.1", port: publicUpstream.port },
+    "example.org": { host: "127.0.0.1", port: publicUpstream.port },
+  },
+};
+const fake = (): DeviceProvider => createDeviceFakeV2(fakeOptions);
 
 const limits: SandboxLimits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 60 };
-const baseline: OperationRules = {
-  writeRoots: "instance",
-  privateHosts: [],
-  publicNetwork: "open",
-};
 
 /** A fresh file system and instance on `provider`, removed again by `dispose`. */
-async function freshInstance(provider: DeviceProvider) {
+async function freshInstance(provider: DeviceProvider, { rules }: { rules: OperationRules }) {
   const signal = () => AbortSignal.timeout(30_000);
   const name = `cap-device-${randomUUID().slice(0, 8)}`;
   const fileSystem = await provider.createFileSystem({ name, limits, signal: signal() });
   const h = await provider.create({
     name,
     limits,
-    rules: baseline,
+    rules,
     fileSystem,
     signal: signal(),
     fence: { token: 1 },
@@ -149,6 +146,8 @@ const NON_BYPASS = [
   "abort kills",
   "gone",
   "the allowlist holds",
+  "a narrower allowlist applies to running background work",
+  "public network is closed before any rules",
 ];
 const PRIVATE_CASE = "a private host is refused, then admitted";
 const hasPrivateTarget = "host" in privateTarget;
@@ -204,7 +203,12 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
     {
       label: "opens the public network",
       provider: () => withRules(fake(), (r) => ({ ...r, publicNetwork: "open" })),
-      fails: ["the allowlist holds"],
+      // it ignores every allowlist, so every case that sends one catches it
+      fails: [
+        "the allowlist holds",
+        "a narrower allowlist applies to running background work",
+        "public network is closed before any rules",
+      ],
     },
     {
       label: "admits every private host",
@@ -241,6 +245,22 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
         };
       },
       fails: ["gone"],
+    },
+    {
+      label: "keeps each command's network from its start",
+      provider: () => createDeviceFakeV2({ ...fakeOptions, mutation: "freeze-command-network" }),
+      fails: ["a narrower allowlist applies to running background work"],
+    },
+    {
+      label: "opens the network of existing instances when made",
+      // its own root: making it rewrites every instance under the root
+      provider: () =>
+        createDeviceFakeV2({
+          ...fakeOptions,
+          root: restartRoot,
+          mutation: "open-network-on-start",
+        }),
+      fails: ["public network is closed before any rules"],
     },
     {
       label: "declares owner but gets no signing option",
