@@ -1,6 +1,6 @@
 # Device model simplification, phase 3: `device-provider@2` Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task, wave-planned (`wave-planned-subagent-development`). Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task, wave-planned (`ai-native-delivery`). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace `device-provider@1` with the small `device-provider@2` contract. That means
 declarations, exec / files / services under `OperationRules`, and one conformance suite. Move
