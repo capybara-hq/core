@@ -54,6 +54,26 @@ function markedAnywhere(schema: z.ZodTypeAny, seen = new Set<unknown>()): boolea
 }
 
 /**
+ * The level of config field `path` (`a.b.c`): its top-level key's level, undefined when `levels`
+ * has no such key.
+ */
+export function pathLevel(
+  levels: ReadonlyMap<string, FieldLevel>,
+  path: string,
+): FieldLevel | undefined {
+  return levels.get(path.split(".")[0] ?? "");
+}
+
+/**
+ * Whether config field paths of `schema` are platform only: their top-level key is marked anywhere
+ * under it, or the root is (a `platformOnly` root makes every key platform only).
+ */
+export function platformField(schema: z.ZodTypeAny | undefined): (path: string) => boolean {
+  const levels = fieldLevels(schema);
+  return (path) => pathLevel(levels, path) === "platform";
+}
+
+/**
  * The top-level keys of a `ZodObject` deployment schema (or the input object of a pipe or
  * transform root, {@link deploymentObject}) with their level; empty otherwise.
  */

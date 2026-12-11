@@ -12,8 +12,9 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { createLocalJWKSet, errors, jwtVerify } from "jose";
 import { z } from "zod";
-import { configFields, getPath } from "../../../config/fields.js";
+import { type ConfigField, configFields, getPath } from "../../../config/fields.js";
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
+import { platformField } from "../../org-levels.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { type CodecInvocation, codecValue, type ExtensionCodec } from "./index.js";
 
@@ -68,8 +69,12 @@ export function identityConfig(
 ) {
   const fields = schema === undefined ? [] : configFields(schema);
   const local = new Map(fields.map((field) => [field.path, field]));
+  // Platform only by its top-level key's level, as org levels read it: a mark anywhere under the
+  // key, or a `platformOnly` root (the SDK's documented form for a deployment config).
+  const isPlatform = platformField(schema as z.ZodTypeAny | undefined);
+  const platformOnly = (field: ConfigField) => isPlatform(field.path);
   const secret = local.get(policy.clientSecretField);
-  if (!secret?.meta?.secret || !secret.meta.platformOnly) return refuse();
+  if (!secret?.meta?.secret || !platformOnly(secret)) return refuse();
   const projection: Record<string, unknown> = Object.create(null);
   const scalar = z.union([z.string().max(2048), z.number(), z.boolean(), z.null()]);
   const publicValue = z.union([scalar, z.array(scalar).max(MAX_PUBLIC_LIST)]);
@@ -80,7 +85,7 @@ export function identityConfig(
   ]);
   for (const path of new Set([...requiredFields, ...policy.publicFields])) {
     const field = local.get(path);
-    if (!field || field.meta?.secret || !field.meta?.platformOnly) return refuse();
+    if (!field || field.meta?.secret || !platformOnly(field)) return refuse();
     const value = getPath(config, path);
     if (value === undefined && !requiredFields.has(path)) continue;
     projection[path] = codecValue(publicValue, value);
