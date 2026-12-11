@@ -33,6 +33,7 @@ import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -555,6 +556,42 @@ describe("a device provider switched off", () => {
         scope.setDisabled(admin, item, { disabled: false }),
       );
       await enableExtensions(raw, orgId, PROVIDER);
+      await enableExtensions(raw, otherOrgId, PROVIDER);
+    }
+  });
+
+  it("un-sharing the provider's plugin owes the stops in the orgs it leaves, in its transaction", async () => {
+    const item = await providerItem();
+    const before = await db
+      .selectFrom("catalog_items")
+      .select(["owner_org_id", "shareable", "scope"])
+      .where("id", "=", item)
+      .executeTakeFirstOrThrow();
+    // the plugin as the first org's own, shared with every org; the other org follows it (its own
+    // extension switch on, no switch of the item), so the narrowing on un-share leaves it out
+    await sql`UPDATE capybara.catalog_items SET owner_org_id = ${orgId}, shareable = true,
+      scope = 'all' WHERE id = ${item}`.execute(raw);
+    await sql`DELETE FROM capybara.catalog_item_org_switches
+      WHERE item_id = ${item} AND org_id = ${otherOrgId}`.execute(raw);
+    try {
+      const other = await placed(otherOrgId);
+      const mine = await placed();
+      const on = () => withOrgScope(otherOrgId, () => isExtensionEnabled(db, otherOrgId, PROVIDER));
+      expect(await on()).toBe(true);
+      await asPlatform("un-share the plugin", () =>
+        k.app.get(CatalogScopeService).setShareable(item, false, ownerId),
+      );
+      expect(await on()).toBe(false);
+      expect(await owed(other.deviceId)).toBe(true);
+      expect((await other.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+      // the owner org keeps it
+      expect(await placements(mine.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: null }),
+      ]);
+    } finally {
+      await sql`UPDATE capybara.catalog_items SET owner_org_id = ${before.owner_org_id},
+        shareable = ${before.shareable}, scope = ${before.scope} WHERE id = ${item}`.execute(raw);
+      await sql`DELETE FROM capybara.catalog_item_scope_orgs WHERE item_id = ${item}`.execute(raw);
       await enableExtensions(raw, otherOrgId, PROVIDER);
     }
   });
