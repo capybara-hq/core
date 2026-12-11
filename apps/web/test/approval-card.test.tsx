@@ -977,3 +977,144 @@ describe("ApprovalCard: a site access ask", () => {
     expect(container.textContent).not.toContain("LOG_INPUT");
   });
 });
+
+describe("ApprovalCard: devices with an owner (device model simplification §6.8)", () => {
+  /** A directory crossing on a device with an owner: approved, it lasts for the conversation. */
+  const DIRECTORY = { writeDirectories: ["~/code/app"], hosts: [] };
+  const directoryItem = () =>
+    item({
+      toolKey: "Write",
+      command: eventCommand({
+        kind: "write",
+        command: "Write",
+        path: "~/code/app/src/main.ts",
+        rule: null,
+        permissionScope: DIRECTORY,
+        targetPath: "~/code/app/src/main.ts",
+        lifetime: "conversation",
+      }),
+    });
+
+  it('directory card reads "Allow writing in ~/code/app for this conversation?"', async () => {
+    stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => new Promise<Response>(() => {}) });
+    const { container } = renderPage(<ApprovalCard orgId="o1" item={directoryItem()} />, {
+      locale: "en",
+    });
+    expect(container.querySelector('[data-part="command-reason"]')?.textContent).toBe(
+      "Allow writing in ~/code/app for this conversation?",
+    );
+    expect(screen.getByRole("button", { name: "Allow for this conversation" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    // never "only this call": the hint names the conversation
+    expect(container.querySelector('[data-part="scope-hint"]')?.textContent).toBe(
+      en.approval.directoryConversation.hint,
+    );
+  });
+
+  it("the directory card speaks Chinese from the approval read and posts once", async () => {
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: APPROVAL_COMMAND({
+            scopes: ["once"],
+            command: {
+              ...DETAIL,
+              kind: "write",
+              command: "Write",
+              path: "~/code/app/src/main.ts",
+              rule: null,
+              permissionScope: DIRECTORY,
+              lifetime: "conversation",
+            },
+          }),
+        }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+        json(200, { approval: { ...APPROVAL_COMMAND(), status: "approved", scope: "once" } }),
+    });
+    const { container } = renderPage(<ApprovalCard orgId="o1" item={directoryItem()} />, {
+      locale: "zh",
+    });
+    const allow = await screen.findByRole("button", { name: "在本次会话中允许" });
+    expect(container.querySelector('[data-part="command-reason"]')?.textContent).toBe(
+      "允许智能体在本次会话中写入 ~/code/app？",
+    );
+    await vi.waitFor(() => expect(allow.hasAttribute("disabled")).toBe(false));
+    await userEvent.setup().click(allow);
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+      decision: "approve",
+      scope: "once",
+    });
+  });
+
+  /** A private address a device with an owner refused (kernel `CommandNetworkAskDetail`). */
+  const PRIVATE = {
+    kind: "command" as const,
+    class: "private" as const,
+    deviceId: "d1",
+    hosts: [{ host: "db.internal:5432", port: 5432 }],
+    command: "psql -h db.internal",
+    description: null,
+    appliesAt: "next-command" as const,
+  };
+  const APPROVAL_PRIVATE = (over: Partial<Approval> = {}): Approval => ({
+    ...APPROVAL_COMMAND(),
+    kind: "network",
+    command: null,
+    detail: PRIVATE,
+    scopes: ["always"],
+    ...over,
+  });
+  const privateItem = (over: Partial<ApprovalItem> = {}) =>
+    item({
+      command: undefined as unknown as CommandAsk,
+      input: { command: "psql -h db.internal" },
+      network: { hosts: ["db.internal:5432"], private: true },
+      ...over,
+    });
+
+  it("private card offers Allow on this device and Deny only", async () => {
+    const calls = stubApi({
+      // even a view listing a run grant gets no "Allow this time"
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, { approval: APPROVAL_PRIVATE({ scopes: ["once", "always"] }) }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+        json(200, {
+          approval: {
+            ...APPROVAL_PRIVATE(),
+            status: "approved",
+            scope: "always",
+            decidedBy: "a1",
+            decidedAt: EXPIRES,
+          },
+        }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "en" });
+    const card = await screen.findByRole("group", {
+      name: "Allow reaching the private address db.internal:5432 on this device?",
+    });
+    const allow = screen.getByRole("button", { name: /^Allow on this device/ });
+    await vi.waitFor(() => expect(allow.hasAttribute("disabled")).toBe(false));
+    expect(
+      [...card.querySelectorAll("button")].map((b) => b.textContent?.replace(/Applies.*$/, "")),
+    ).toEqual(["Allow on this device", "Deny"]);
+    expect(card.querySelectorAll('input[type="checkbox"]').length).toBe(0);
+    await userEvent.setup().click(allow);
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+      decision: "approve",
+      scope: "always",
+      hosts: ["db.internal:5432"],
+    });
+    expect(await screen.findByText(/Allowed on this device/)).toBeTruthy();
+  });
+
+  it("the private card is the private one from the log before the read, in Chinese", async () => {
+    stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => new Promise<Response>(() => {}) });
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "zh" });
+    const card = await screen.findByRole("group", {
+      name: "允许在这台设备上访问内网地址 db.internal:5432？",
+    });
+    expect(
+      [...card.querySelectorAll("button")].map((b) => b.textContent?.replace(/从下一条.*$/, "")),
+    ).toEqual(["在这台设备上允许", "拒绝"]);
+  });
+});

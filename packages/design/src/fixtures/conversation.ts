@@ -848,7 +848,10 @@ export const HITL_FIXTURE: {
   /** A confirm question (buttons from `choices`): a short title, the reason as body, an action. */
   questionConfirm: { title: string; body: string; yes: string; no: string; action: string };
   connect: { service: string; reason: string; note: string };
-  /** A network ask (network ask spec §6.5): one host, several hosts, and the org / address facts. */
+  /**
+   * A network ask (network ask spec §6.5): one host, several hosts, and the org / address facts;
+   * a private address a device with an owner asks about (device model simplification §5.2).
+   */
   network: {
     host: string;
     hosts: string[];
@@ -856,6 +859,8 @@ export const HITL_FIXTURE: {
     description: string;
     orgHost: string;
     addressHost: string;
+    privateHost: string;
+    privateCommand: string;
   };
   /**
    * Command asks with their in-card details (design spec §6.16.11, "Details inside the card"): a
@@ -875,6 +880,17 @@ export const HITL_FIXTURE: {
     scopeHint: string;
     decidedNote: string;
     at: string;
+    /**
+     * A directory crossing on a device with an owner: approved, the directory is writable for the
+     * conversation (the lead names it, the allow button and its hint say so).
+     */
+    directory: {
+      path: string;
+      file: string;
+      lead: string;
+      allow: string;
+      hint: string;
+    };
   };
   decided: {
     who: string;
@@ -940,6 +956,8 @@ export const HITL_FIXTURE: {
     description: "下载 Slack 导出的对账文件",
     orgHost: "api.foo.com",
     addressHost: "10.0.0.5",
+    privateHost: "db.internal:5432",
+    privateCommand: "psql -h db.internal -p 5432 -U ledger -c 'select count(*) from entries'",
   },
   command: {
     command: "docker compose -f docker/compose.dev.yaml up -d postgres",
@@ -958,6 +976,13 @@ export const HITL_FIXTURE: {
     scopeHint: "仅这一次调用；每个目录包含其中的全部内容",
     decidedNote: "在沙箱外运行",
     at: "23:56",
+    directory: {
+      path: "/Users/grant/Projects/acme-ledger-reports",
+      file: "/Users/grant/Projects/acme-ledger-reports/2026-11/summary.md",
+      lead: "允许智能体在本次会话中写入 /Users/grant/Projects/acme-ledger-reports？",
+      allow: "在本次会话中允许",
+      hint: "本次会话内可写入，最长 24 小时；目录包括其中的所有内容",
+    },
   },
   decided: {
     who: "grant",

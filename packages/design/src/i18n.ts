@@ -520,6 +520,12 @@ const zh = {
   "hitl.network.skipped": "已跳过",
   "hitl.network.org": "`{host}` 不在组织的网络白名单里，只有组织管理员能添加。",
   "hitl.network.address": "`{host}`：这个地址指向内网或本机，智能体的命令不能访问。",
+  "hitl.network.privateTitleOne": "允许在这台设备上访问内网地址 `{host}`？",
+  "hitl.network.privateTitleMany": "允许在这台设备上访问 {count} 个内网地址？",
+  "hitl.network.privateBody": "这条命令要访问内网地址，需要你允许：{description}",
+  "hitl.network.privateBodyPlain": "这条命令要访问内网地址，需要你允许。",
+  "hitl.network.allowOnDevice": "在这台设备上允许",
+  "hitl.network.allowedOnDevice": "已在这台设备上允许",
   "hitl.command.title": "智能体想运行这条命令，允许吗？",
   "hitl.command.titleWrite": "智能体想写入这个文件，允许吗？",
   "hitl.command.titleRead": "智能体想读取这个文件，允许吗？",
@@ -1303,6 +1309,14 @@ const en: Record<DesignKey, string> = {
     "`{host}` is not in the organization's network allowlist; only an org admin can add it.",
   "hitl.network.address":
     "`{host}`: This address points to a private network or this machine; agent commands cannot reach it.",
+  "hitl.network.privateTitleOne": "Allow reaching the private address `{host}` on this device?",
+  "hitl.network.privateTitleMany": "Allow reaching {count} private addresses on this device?",
+  "hitl.network.privateBody":
+    "This command reached a private network address, which needs your approval: {description}",
+  "hitl.network.privateBodyPlain":
+    "This command reached a private network address, which needs your approval.",
+  "hitl.network.allowOnDevice": "Allow on this device",
+  "hitl.network.allowedOnDevice": "Allowed on this device",
   "hitl.command.title": "The agent wants to run this command. Allow?",
   "hitl.command.titleWrite": "The agent wants to write this file. Allow?",
   "hitl.command.titleRead": "The agent wants to read this file. Allow?",

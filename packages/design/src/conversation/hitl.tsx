@@ -103,6 +103,14 @@ export type NetworkAsk = {
   title?: string;
   /** A body line in place of the default "this command was blocked" line (plain text); "": none. */
   body?: string;
+  /**
+   * `private`: private network addresses a device with an owner reaches only once allowed (device
+   * model simplification design §5.2). The card asks to allow them on this device, offers only
+   * "Allow on this device" (`always`, remembered on the device) and "Deny", lists the addresses as
+   * they were requested (no registrable domain, no checkboxes: the decision covers them all) and
+   * reads "Allowed on this device" once allowed there.
+   */
+  variant?: "private";
 };
 
 /** How much of a network ask's command the card shows. */
@@ -808,6 +816,7 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
   const inputId = useId();
   const s = p.state;
 
+  const priv = p.network.variant === "private";
   if (s.kind === "decided") {
     const shown = s.hosts && s.hosts.length > 0 ? s.hosts : hosts;
     const d = s.decision;
@@ -816,7 +825,9 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
       d === "approved"
         ? t(
             s.scope === "always"
-              ? "hitl.network.allowedDevice"
+              ? priv
+                ? "hitl.network.allowedOnDevice"
+                : "hitl.network.allowedDevice"
               : s.scope === "session"
                 ? "hitl.network.allowedSession"
                 : "hitl.network.allowedOnce",
@@ -850,13 +861,23 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
 
   const busy = s.busy === true;
   const one = hosts.length === 1;
-  const titleTpl = one ? t("hitl.network.titleOne") : t("hitl.network.titleMany");
+  const titleTpl = priv
+    ? one
+      ? t("hitl.network.privateTitleOne")
+      : t("hitl.network.privateTitleMany")
+    : one
+      ? t("hitl.network.titleOne")
+      : t("hitl.network.titleMany");
   const vars = { host: hosts[0] ?? "", count: hosts.length };
   const description = p.network.description?.trim();
-  const picked = one ? hosts : hosts.filter((h) => checked.includes(h));
+  // a private ask covers every address it lists (no checkboxes)
+  const picked = one || priv ? hosts : hosts.filter((h) => checked.includes(h));
   const none = picked.length === 0;
-  // a network ask offers this run only (once) and adding the host to the device's list (always)
-  const scopes = NETWORK_SCOPES.filter((scope) => p.scopes.includes(scope));
+  // a network ask offers this run only (once) and adding the host to the device's list (always);
+  // a private ask only allowing it on this device (always), whatever else the page lists
+  const scopes: ApprovalScope[] = priv
+    ? ["always"]
+    : NETWORK_SCOPES.filter((scope) => p.scopes.includes(scope));
   const appliesAt = p.network.appliesAt;
   const label = (scope: ApprovalScope) =>
     p.scopeLabels?.[scope] ??
@@ -864,7 +885,9 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
       scope === "once"
         ? "hitl.network.once"
         : scope === "always"
-          ? "hitl.network.addToDevice"
+          ? priv
+            ? "hitl.network.allowOnDevice"
+            : "hitl.network.addToDevice"
           : SCOPE_LABEL[scope],
     );
   const hint = (scope: ApprovalScope): ReactNode =>
@@ -943,6 +966,7 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
       data-part="approval-block"
       data-pending="true"
       data-network="true"
+      {...(priv ? { "data-variant": "private" } : {})}
       role="group"
       aria-label={p.network.title ?? plainCopy(titleTpl, vars)}
     >
@@ -956,8 +980,10 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
         <div data-part="network-body">
           {p.network.body ??
             (description
-              ? fillCopy(t("hitl.network.body"), { description })
-              : t("hitl.network.bodyPlain"))}
+              ? fillCopy(t(priv ? "hitl.network.privateBody" : "hitl.network.body"), {
+                  description,
+                })
+              : t(priv ? "hitl.network.privateBodyPlain" : "hitl.network.bodyPlain"))}
         </div>
       )}
       {p.network.command !== "" ? (
@@ -965,7 +991,19 @@ function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk }): JSX.E
           {clipCommand(p.network.command)}
         </pre>
       ) : null}
-      {one ? (
+      {priv ? (
+        // an address as the command requested it: an IP or an internal name has no registrable
+        // domain worth setting apart
+        <div className="cb-net-hosts">
+          {hosts.map((h) => (
+            <span key={h} className="cb-net-host" data-part="network-host">
+              <code className="cb-md-code" data-part="inline-code">
+                {h}
+              </code>
+            </span>
+          ))}
+        </div>
+      ) : one ? (
         <div className="cb-net-hosts">
           <HostName host={hosts[0] ?? ""} />
         </div>

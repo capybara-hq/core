@@ -160,6 +160,11 @@ export interface CommandAsk {
   workingRoot?: string;
   /** The file the call targets, informational only: the scope names its directory. */
   targetPath?: string;
+  /**
+   * A directory crossing on a device with an owner: an approval makes the directory writable for
+   * the conversation, not for this one call.
+   */
+  lifetime?: "conversation";
   candidateHash?: string;
   kind: "command" | "write" | "read";
   /** The profile the call was reviewed under (a permission ask): the card's wording follows it. */

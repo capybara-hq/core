@@ -31,10 +31,7 @@ export type PermissionAvailability =
   | {
       state: "unsupported";
       reason: string;
-      cause:
-        | { kind: "provider-outdated"; plugin: string; version: string }
-        | { kind: "device-update"; projectReach: DeviceProjectReach }
-        | { kind: "runtime" };
+      cause: { kind: "provider-outdated"; plugin: string; version: string } | { kind: "runtime" };
     }
   | { state: "unprobed"; reason: string };
 
@@ -61,6 +58,11 @@ export interface PermissionPreview {
   scopeRevision: string;
   availability: PermissionAvailability;
   outsideSandboxCeiling: boolean;
+  /**
+   * A device with an owner (device model simplification §5.2): its owner's rules apply, never the
+   * platform or org ceilings, and `consentReach` is read from those rules.
+   */
+  owner?: boolean;
   consentReach: ConsentReach;
 }
 
@@ -75,6 +77,8 @@ export interface ConversationPermissions {
   scopeRevision: string | null;
   availability: PermissionAvailability;
   outsideSandboxCeiling: boolean;
+  /** A device with an owner (its owner's rules apply); false when no device was read. */
+  owner?: boolean;
   /** Null when the device's scope was not read (no device, or not usable by this account). */
   consentReach: ConsentReach | null;
   startingWorkNotice: string;

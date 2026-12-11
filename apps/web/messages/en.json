@@ -2075,7 +2075,6 @@
       },
       "notice": {
         "providerOutdated": "This device's sandbox plugin ({plugin} {version}) needs an update before device tools can run; a super admin updates it in Plugins.",
-        "deviceUpdate": "This device's program is too old to enforce the device project reach limit that applies in this organization. Update capybara-device on the device's computer and reconnect it to use device tools.",
         "runtime": "This device's runtime can't enforce its sandbox, so device tools can't run for now."
       },
       "configureReview": "Set up the review model",
@@ -2089,6 +2088,8 @@
         "body": "Commands still run in the sandbox; the agent's requests to go beyond it{outside} are approved automatically and recorded. Platform and connector actions also run without asking, and are recorded.",
         "bodyNoDevice": "Platform and connector actions run without asking, and are recorded.",
         "outside": " (including running commands outside the sandbox)",
+        "bodyOwner": "Commands still run in the sandbox on this device. The agent's requests to go beyond it (writing in another directory, reaching a private address) are approved automatically and recorded.{outside} Platform and connector actions also run without asking, and are recorded.",
+        "outsideOwner": " Each command that needs to run outside the sandbox is approved per call, and recorded.",
         "limits": "Protected paths and platform and organization denials still apply. Credential reads outside the sandbox and sub-agents' requests to run outside it still go to the review model. Approvals that need someone else, and secrets only you can enter, still come to you.",
         "confirm": "Use Auto",
         "cancel": "Cancel"
@@ -2685,16 +2686,22 @@
         "read": "This file is outside what the agent can read now. If you allow it, only this call may read the directory listed below.",
         "write": "This file is outside what the agent can write now. If you allow it, only this call may write in the directory listed below.",
         "directory": "This command needs a directory outside what the agent can reach now. If you allow it, only this call gets the access listed below.",
+        "directoryConversation": "Allow writing in {path} for this conversation?",
         "host": "This command needs a host the sandbox network doesn't allow. If you allow it, only this call may reach the hosts listed below.",
         "escalation": "The agent wants to run this command once outside the sandbox: it would run as you on this device.",
         "readUnsure": "The review model couldn't decide this for you. This file is outside what the agent can read now; if you allow it, only this call may read the directory listed below.",
         "writeUnsure": "The review model couldn't decide this for you. This file is outside what the agent can write now; if you allow it, only this call may write in the directory listed below.",
         "directoryUnsure": "The review model couldn't decide this for you. This command needs a directory outside what the agent can reach now; if you allow it, only this call gets the access listed below.",
+        "directoryConversationUnsure": "The review model couldn't decide this for you. Allow writing in {path} for this conversation?",
         "hostUnsure": "The review model couldn't decide this for you. This command needs a host the sandbox network doesn't allow; if you allow it, only this call may reach the hosts listed below.",
         "escalationUnsure": "The review model couldn't decide this for you. The agent wants to run this command once outside the sandbox: it would run as you on this device.",
         "rule": "The review rule {rule} asks you to confirm this call.",
         "reviewModel": "The review model isn't sure about this call and asks you to confirm."
       }
+    },
+    "directoryConversation": {
+      "allow": "Allow for this conversation",
+      "hint": "Writable for this conversation, up to 24 hours; the directory includes everything inside it"
     },
     "policy": {
       "agent": "The agent's settings ask for approval",
