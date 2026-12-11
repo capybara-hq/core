@@ -1,5 +1,27 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.192
+
+### Patch Changes
+
+- 08b960d: Revoking `push-provider@1` now also refuses an in-process revision's brokered callbacks (`brokered.apps`, `template`, `classify`), including when `brokered` is a class instance.
+- 89ab23d: An in-process push provider with a brokered implementation and reviewed push endpoints delivers
+  through the kernel's push broker, as an isolated one does: the plugin builds the template and
+  classifies the response, and the device token and credential stay with the kernel.
+- 37e049f: Update the official marketplace and bootstrap pins to the brokered-only push providers (push-apns,
+  push-fcm and push-jpush deliver through the kernel's push broker and no longer read their
+  credentials) and device-docker / device-e2b 0.1.0-rc.40. Regenerate the Compose bootstrap review
+  preseeds for both isolation profiles.
+- Updated dependencies [2996a5c]
+- Updated dependencies [08b960d]
+- Updated dependencies [3803ea3]
+- Updated dependencies [2075648]
+- Updated dependencies [89ab23d]
+- Updated dependencies [b823e05]
+- Updated dependencies [26ffdc0]
+- Updated dependencies [fcc2d55]
+  - @capybara-hq/kernel@0.1.0-rc.164
+
 ## 0.1.0-rc.191
 
 ### Patch Changes

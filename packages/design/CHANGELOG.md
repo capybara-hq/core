@@ -1,5 +1,21 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.71
+
+### Patch Changes
+
+- 4ed185b: A table on the page ground stands in one card with its pager (the card-and-table form). The org marketplace drops its Imported tab, and the org Plugins and Extensions pages show cards; a plugin card offers Enable or Fix to org admins (#1766).
+- d8f2c11: Capability pages draw their providers as one provider list (`ProviderList`): one line per provider with its facts, a state word only when the switch cannot say it, the actions and the switch in their own columns. The admin model services fold into one list, the admin web tools get a default provider select, and the org file preview page is organised by file format with the order only where formats overlap (#1771).
+- b2f287a: The question tool's row ("Asked <header>") no longer repeats the question card as raw input JSON: while it waits for the answer it does not expand, and once answered or skipped its detail reads each question and its answer in plain text (the chosen options, the Other text, or Skipped / Not answered) (#1787).
+- c0cb1aa: Settings no longer draw full-width buttons that only navigate: a way to another page inside a
+  card or a dialog body is a text link (Security's device and network settings, the automation
+  event sources, a directory's extension, the admin console's isolation preflight and erasure
+  evidence), and a button in a form card keeps its own width. Appearance drops its file
+  previews section, which only linked to the file previews page.
+- a60ec9d: The sticky section sub-nav no longer moves up by 4 px before it sticks.
+- d831965: Keep the section sub-nav of SettingsPage and ListPage `sectionNav` in view while the content scrolls from the medium size class up: beside the content it is sticky at the top of the body's scroller and scrolls on its own when taller than it; stacked above the content it is a sticky row of its items that scrolls sideways.
+- fa3b4dd: A list page's notice stands under the tab row, at the top of the tab's content, so the tab row keeps its place when switching tabs; only a notice about the whole page stays above the tabs. The admin Plugins list drops its "extensions need attention" notice, which repeated the Status column (#1769).
+
 ## 0.2.0-rc.70
 
 ### Patch Changes

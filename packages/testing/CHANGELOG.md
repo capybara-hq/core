@@ -1,5 +1,24 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.70
+
+### Patch Changes
+
+- f7fdbaa: The test PostgreSQL and Valkey containers run the same pinned images as the compose files
+  (`pgvector/pgvector:1.0.0-pg17` and `valkey/valkey:8.1.13`, each by digest) instead of the floating
+  `pg17` and `8` tags. `TEST_VALKEY_IMAGE` is exported beside `TEST_PG_IMAGE`.
+- Updated dependencies [2996a5c]
+- Updated dependencies [08b960d]
+- Updated dependencies [3803ea3]
+- Updated dependencies [2075648]
+- Updated dependencies [89ab23d]
+- Updated dependencies [b823e05]
+- Updated dependencies [26ffdc0]
+- Updated dependencies [fcc2d55]
+  - @capybara-hq/kernel@0.1.0-rc.164
+  - @capybara-hq/plugin-sdk@0.1.0-rc.115
+  - @capybara-hq/plugin-tools@0.1.0-rc.43
+
 ## 0.1.0-rc.69
 
 ### Patch Changes
