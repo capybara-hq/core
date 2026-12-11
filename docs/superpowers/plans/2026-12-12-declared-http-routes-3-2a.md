@@ -1,6 +1,6 @@
 # 3.2a Declared HTTP routes: table and auth — implementation note
 
-Approval draft for task 3.2a of [Wave 3.2](2026-12-04-extension-permission-model.md). Implementation
+Approved 2026-12-12 with corrections (marked "Correction" below); this was the approval draft for task 3.2a of [Wave 3.2](2026-12-04-extension-permission-model.md). Implementation
 starts after maintainer approval. Basis: the [permission model spec](../specs/2026-12-04-extension-permission-model-design.md),
 "Kernel-owned resources and declared HTTP", and the existing route contract,
 [writing-extensions](../../../.agents/skills/writing-extensions/SKILL.md#extension-route-matching-semantics-ctxhttproute)
@@ -165,23 +165,43 @@ At request time the dispatcher refuses, with 400 `validation_failed` and before 
   handlers at all. Today kernel cookies and tokens are stripped and the rest passes.
 - An embed token reaches the handler only as the verified `caller`.
 
-**Headers out.** The kernel post-processes every response, in both tiers:
-- **Cookies:** `Set-Cookie` is removed. No official plugin sets one, and handlers may not mint
-  cookies on the app origin.
-- **Hop-by-hop headers** are removed.
-- **Credentialed redirects:** `Location` is refused when it points at the kernel API with
-  credentials in the URL.
-- **CSP and framing:** the kernel adds its own `Content-Security-Policy` and replaces
-  `X-Frame-Options`:
+**Headers out (Correction: an allowlist, not only a cookie strip).** The kernel post-processes
+every response in both tiers. Only these response headers pass:
+- `content-type`, `content-length`, `content-encoding`, `content-language`, `content-disposition`;
+- `cache-control`, `etag`, `last-modified`, `expires`, `vary`;
+- `content-security-policy` (the handler's own, kept next to the kernel's);
+- `location`, only when relative or under the plugin's own `/plugins/<name>/` prefix. Any other
+  location is dropped and the response becomes a 502.
 
-  | Routes | Kernel policy |
-  | --- | --- |
-  | non-`/ui/` routes | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
-  | `/ui/` routes | `frame-ancestors 'self'` (the `/plugin-ui` proxy frames them), same as the plugins' own today |
+Everything else is removed. That includes:
+- `set-cookie`;
+- every `access-control-*` header: no CORS, so another origin cannot read a `member` or `admin`
+  response with credentials;
+- hop-by-hop headers;
+- origin-wide headers: `strict-transport-security`, `clear-site-data`, `permissions-policy`,
+  `cross-origin-*`, `referrer-policy`, `public-key-pins`;
+- `x-frame-options`, which the kernel then sets itself.
 
-  A handler's own CSP header stays. Browsers enforce every CSP header, so a handler can only
-  tighten the policy.
-- **`X-Content-Type-Options: nosniff`** is always set.
+Kernel-added headers:
+
+| Routes | Headers |
+| --- | --- |
+| non-`/ui/` routes | `content-security-policy: frame-ancestors 'none'`, `x-frame-options: DENY` |
+| `/ui/` routes | `content-security-policy: frame-ancestors 'self'` (the `/plugin-ui` proxy frames them) |
+| all routes | `x-content-type-options: nosniff` |
+
+A handler's own CSP stays. Browsers enforce every CSP header, so a handler can only tighten the
+policy.
+
+**CSRF (Correction: stated).** No extension route accepts the web session cookie.
+- `member` and `admin` take only `Authorization: Bearer cap_pat_…`. The kernel strips the `cap_at`
+  and `cap_rt` cookies, and session cookies never authenticate a route, as today.
+- A cross-site form or `fetch` cannot attach that header without a CORS preflight. The kernel
+  answers no preflight, since `access-control-*` is stripped and OPTIONS is not routable.
+- So a cross-site request cannot act as a member. `embed` tokens are bearer values from the
+  bridge, not cookies, so the same holds.
+- A future change that lets a route accept the session cookie must add a CSRF token check on
+  unsafe methods. Until then the dispatcher refuses any route resolution that relies on a cookie.
 
 ## 6. Schema validation in the kernel
 
@@ -206,8 +226,13 @@ both tiers. Only the final call differs.
 **In-process:** the kernel calls the bound handler directly with `(Request, caller, validated)`.
 `response: "stream"` keeps streaming, as today.
 
-**Isolated:** the route becomes isolatable, so `permissions.http` moves to the `isolated` realm
-for unary routes.
+**Isolated (Correction: the path, not the realm).** 3.2a implements and tests the isolated
+path, but `permissions.http` **stays in the `server` realm** and the catalog version is
+unchanged. Marking HTTP isolatable is 3.3a: it waits for the P3.2 plugin evidence and 3.2b's
+declared rate limits, since isolated `public` routes put unauthenticated traffic on the
+deployment lane. In 3.2a the isolated path is reached only through the `testIsolatedPoints`
+style test seam.
+
 - The kernel sends one `http.handle` invocation over the lane's RPC:
 
   | Field | Contents |
@@ -218,17 +243,14 @@ for unary routes.
   | `body` | bytes ≤ `requestBytes`, or the parsed JSON |
   | `caller` | the verified caller |
 
-- It runs on the org lane of `caller.orgId`, or the deployment lane for `public`. Effective
-  config is per call, like every org invocation. The deadline is the route's, at most the 60 s
-  unary ceiling.
+- It runs on the org lane of `caller.orgId`, or the deployment lane for `public`. Effective config
+  is per call, and the deadline is at most the 60 s unary ceiling.
 - The child rebuilds a Web `Request` (canonical origin, no host), calls the same registered
   handler, and returns `{ status, headers, body ≤ responseBytes }`. The kernel applies §5's
   response policy.
-- A child-supplied org or token has no effect: the invocation is fenced like any other.
-- Admission keeps a revision with a `response: "stream"` route out of the isolated tier until
-  3.2b. The catalog marks HTTP isolatable for unary routes. That is a new
-  `PERMISSION_CATALOG_VERSION`, recorded per key.
-- Withdrawal and revocation are unchanged: a withdrawn route's in-flight requests answer 503.
+- A child-supplied org or token has no effect.
+- `response: "stream"` routes are not served on the isolated path until 3.2b.
+- Withdrawal and revocation are unchanged.
 
 ## 8. Boundary with 3.2b, 3.2c and 3.1c
 
@@ -240,13 +262,15 @@ for unary routes.
 
 ## 9. Migration and train
 
+- **Plugins PRs:** I open them as part of this line (Correction).
 - **Train:** SDK rc (types, `registerRouter`, validator, catalog version) → plugins (example-counter,
   example-board, browser, file-preview: router keys, purposes kept, `schema` and `body`
   where they take input) → core (table, auth, response policy, isolated `http.handle`).
 - **Re-approval.** The new fields and catalog version change the review hash, so the four plugins
   and bootstrap pins need re-approval. Their keys are unchanged.
-- **Behaviour changes callers can see:**
-  - no `Set-Cookie`;
+- **Behaviour changes callers can see** (each in the changeset, per the approval):
+  - response headers reduced to the allowlist: no `Set-Cookie`, CORS or origin-wide headers, and
+    `Location` within the plugin only;
   - no undeclared request headers (no official plugin reads any);
   - kernel CSP and framing headers added;
   - encoded path escapes refused;
@@ -262,7 +286,8 @@ for unary routes.
   - table: matching preserved — every case of today's matching tests run against the new table
     (static before param, HEAD, trailing slash, `/orgs/` refusal);
   - header filters both ways;
-  - response policy (cookie strip, CSP, framing, nosniff);
+  - response policy: allowlist, `set-cookie`, `access-control-*`, HSTS, `clear-site-data` and
+    hop-by-hop headers stripped, `location` relative or in-plugin only, CSP, framing, nosniff;
   - schema validation and limits.
 - **Integration:** the four access levels end to end, unchanged answers:
   - 401, 403, 404 `org.not_found`, 409 `needs_config`, 503 `unavailable`;
@@ -304,5 +329,6 @@ for unary routes.
    `Set-Cookie` is removed, and the kernel adds CSP, framing and nosniff.
 4. `schema` is optional. When present the kernel validates it with the isolated tool subset; a
    body without a schema is `raw`.
-5. HTTP becomes isolatable for unary routes in 3.2a. A `stream` route keeps a revision
-   in-process until 3.2b.
+5. 3.2a builds and tests the isolated path for unary routes behind a test seam (Correction). The
+   realm and the catalog version are unchanged; marking HTTP isolatable is 3.3a, after the
+   P3.2 plugin evidence and 3.2b's rate limits.
