@@ -177,8 +177,14 @@ it.runIf(process.platform === "darwin")(
     };
     let escaped: number | undefined;
     try {
-      // the shell, its sleep, and the perl that left the group
-      await expect.poll(async () => (await tree()).length).toBe(3);
+      // the shell, its sleep, and the perl that left the group: forked perl shows up in the
+      // shell's group until its setsid() runs, so wait for the departure as well
+      await expect
+        .poll(async () => {
+          const rows = await tree();
+          return rows.length === 3 && rows.some((r) => r.pgid !== pid);
+        })
+        .toBe(true);
       escaped = (await tree()).find((r) => r.pgid !== pid)?.pid;
       expect(escaped).toBeDefined();
       // recorded an hour before the process started: a reused pid, settled with no signal
