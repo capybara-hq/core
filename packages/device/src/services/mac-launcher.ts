@@ -8,6 +8,7 @@ import {
   type SandboxOperationScope,
   SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
+import type { ConnectionNetns } from "../exec/linux-netns.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "../exec/operation-worker.js";
 import { shellQuote } from "../exec/shared.js";
 import type { FixedRules } from "../rules/fixed.js";
@@ -33,12 +34,17 @@ export interface MacServiceLauncherOptions {
    * service directories (the service writes its own state there, `service.writeRoots`).
    */
   fixed: () => FixedRules;
+  /**
+   * Linux: the connection's network namespace, which a service joins like every sandboxed command
+   * (one loopback for the connection's commands and services). Absent on macOS.
+   */
+  netns?: ConnectionNetns;
   startWorker: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
 }
 
 /**
- * The macOS service launcher (browser use spec §5): a service is one sandboxed exec of the
- * operation worker, from the sealed runtime the binding attested, so it runs under exactly the
+ * The service launcher of the sandboxed device services (browser use spec §5; macOS and
+ * Linux): a service is one sandboxed exec of the operation worker, from the sealed runtime the binding attested, so it runs under exactly the
  * sandbox operations run under and gets the same proxy environment. Its rules are fixed here,
  * never by a kernel scope: writes only in its own directories (`service.writeRoots`: its state
  * directory and `<workspace>/downloads`), reads of the whole machine but the deny list, the unix
@@ -75,6 +81,11 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         publicNetwork: open ? "open" : { allowlist: [...hosts] },
       };
       const operationId = `service-${req.name}-${randomUUID()}`;
+      let linuxNetnsPid: number | undefined;
+      if (o.netns) {
+        await o.netns.start();
+        linuxNetnsPid = o.netns.pid;
+      }
       // a service belongs to no conversation: the worker reads only the device id of this scope
       // (its temporary directory parent is not used, the service has its own)
       const scope: SandboxOperationScope = {
@@ -98,6 +109,7 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         stateDir: o.stateDir,
         runtimeHash,
         service: { tmpDir: req.tmpDir, unixSockets: req.unixSockets, writeRoots: req.writeRoots },
+        ...(linuxNetnsPid !== undefined && { linuxNetnsPid }),
         beforeLaunch: async () => signal.throwIfAborted(),
         onLaunch: async () => {},
         onOutput: (bytes) => {

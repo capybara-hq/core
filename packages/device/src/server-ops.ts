@@ -58,6 +58,15 @@ export function rulesDetail(rules: OperationRules | undefined): string {
   );
 }
 
+/** What an exec's result says about its writes (Linux: the overlay merge). */
+interface WriteOutcome {
+  dropped?: readonly string[];
+  droppedCount?: number;
+  conflicts?: readonly string[];
+  conflictCount?: number;
+  mergeError?: string;
+}
+
 /** The command-log line of an exec or a background start: isolation, actor, rules; no command. */
 function operationEntry(
   op: string,
@@ -67,11 +76,21 @@ function operationEntry(
     rules?: OperationRules;
   },
   exitCode: number | null,
-  outcome: { failure?: string; dropped?: readonly string[]; droppedCount?: number } = {},
+  outcome: WriteOutcome & { failure?: string } = {},
 ): Omit<CommandLogEntry, "time"> {
   const outside = scope.rules?.outsideSandbox === true;
   const dropped = outcome.dropped ?? [];
-  const more = (outcome.droppedCount ?? dropped.length) - dropped.length;
+  const conflicts = outcome.conflicts ?? [];
+  const parts = [rulesDetail(scope.rules)];
+  if (outcome.failure !== undefined) parts.unshift(`failed (${outcome.failure})`);
+  if (dropped.length > 0)
+    parts.push(`dropped ${Math.max(outcome.droppedCount ?? 0, dropped.length)} path(s)`);
+  if (conflicts.length > 0)
+    parts.push(
+      `kept ${Math.max(outcome.conflictCount ?? 0, conflicts.length)} path(s) changed on the machine meanwhile`,
+    );
+  if (outcome.mergeError !== undefined)
+    parts.push(`nothing merged: ${clean(outcome.mergeError, 1000)}`);
   return {
     op,
     tag: clean(scope.tag, 200),
@@ -82,13 +101,9 @@ function operationEntry(
     exitCode,
     isolation: outside ? "full" : "restricted",
     ...(outside && { grantSource: "call approval" as const }),
-    detail:
-      outcome.failure !== undefined
-        ? `failed (${outcome.failure}); ${rulesDetail(scope.rules)}`
-        : dropped.length > 0
-          ? `${rulesDetail(scope.rules)}; dropped ${dropped.length + Math.max(0, more)} path(s)`
-          : rulesDetail(scope.rules),
+    detail: parts.join("; "),
     ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
+    ...(conflicts.length > 0 && { conflicts: conflicts.map((p) => clean(p, 4096)) }),
   };
 }
 
@@ -207,6 +222,9 @@ export async function serveOperationV3(
           operationEntry(parsed.op, scope, exec?.exitCode ?? null, {
             ...(exec?.dropped && { dropped: exec.dropped }),
             ...(exec?.droppedCount !== undefined && { droppedCount: exec.droppedCount }),
+            ...(exec?.conflicts && { conflicts: exec.conflicts }),
+            ...(exec?.conflictCount !== undefined && { conflictCount: exec.conflictCount }),
+            ...(exec?.mergeError !== undefined && { mergeError: exec.mergeError }),
           }),
         );
       } else {

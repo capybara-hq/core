@@ -38,6 +38,7 @@ import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import type { Dialog } from "../src/consent/dialog.js";
 import { MACHINE_DIALOGS } from "../src/consent/dialog-budget.js";
+import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
@@ -181,6 +182,10 @@ function staged(
     outside?: "on" | "off" | "never";
     /** The machine's dialog (default: the owner answers Not now). */
     dialog?: Dialog;
+    /** Linux seams: the sandbox check, the connection's network namespace and the log. */
+    sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
+    netns?: ConnectionNetns;
+    log?: (line: string) => void;
   } = {},
 ) {
   const w = workers({ ...(o.cancelRejects && { cancelRejects: o.cancelRejects }) });
@@ -199,6 +204,9 @@ function staged(
     home: root,
     tempBase: o.tempBase ?? join(root, "tmp"),
     backendDependencies: { now: () => 1, watch: () => () => {} },
+    sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
+    ...(o.netns && { netns: o.netns }),
+    ...(o.log && { log: o.log }),
     platform: o.platform ?? "darwin",
     startWorker: w.startWorker,
     // host services start with this environment, never the login shell's
@@ -402,12 +410,123 @@ describe("staged device parts (W3-M)", () => {
     ).rejects.toThrow(/does not hold here/);
   });
 
-  it("Linux binds with sandboxed commands unavailable until its backend lands; no self-check", async () => {
-    const s = staged({ platform: "linux" });
+  /** A fake connection namespace: records its lifecycle, never starts a process. */
+  const fakeNetns = () => {
+    const calls: string[] = [];
+    const netns = {
+      calls,
+      pid: 4242,
+      start: async () => {
+        calls.push("start");
+      },
+      checkEgressInvariant: async () => {
+        calls.push("egress");
+      },
+      stop: async () => {
+        calls.push("stop");
+      },
+    };
+    return netns as typeof netns & ConnectionNetns;
+  };
+  const sandboxedScope = (operationId: string): SandboxOperationScope => ({
+    operationId,
+    admitBeforeMs: Date.now() + 30_000,
+    deviceId: "d",
+    rootConversationId: "r",
+    profileRevision: 1,
+    ceilingRevision: "c",
+    profile: "request-approval",
+    actor: { accountId: "a", conversationId: "r" },
+    tag: operationId,
+    rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
+  });
+
+  it("Linux runs sandboxed commands in the connection's namespace with its overlay directory", async () => {
+    const netns = fakeNetns();
+    const s = staged({ platform: "linux", netns });
+    const support = (await s.device.binder.bind(request(G1, B1, null), signal())).permissionSupport;
+    expect(support.restricted).not.toBeNull();
+    // no macOS self-check runs on Linux
+    expect(s.checks).toEqual([]);
+    const bound = s.device.binder.current();
+    if (!bound) throw new Error("unbound");
+    const op = await bound.backend.operation(bound.handle, sandboxedScope("linux-1"), signal());
+    const running = op.exec({
+      command: "true",
+      timeoutMs: 1000,
+      maxOutputBytes: 4,
+      signal: signal(),
+    });
+    await vi.waitFor(() => expect(s.launched).toHaveLength(1));
+    const launched = s.launched[0];
+    expect(launched?.linuxNetnsPid).toBe(4242);
+    expect(launched?.overlayDir).toBe(join(state, "overlay"));
+    expect(launched?.caseFolding).toBeInstanceOf(Map);
+    expect(launched?.background).toBeUndefined();
+    expect(netns.calls).toEqual(["start", "egress"]);
+    for (const f of s.finishers) f();
+    await running;
+    // a background command's overlay is merged while it runs too
+    const bg = await bound.backend.background.start(bound.handle, sandboxedScope("linux-bg"), {
+      command: "sleep 1",
+      timeoutMs: 1000,
+      maxOutputBytes: 4,
+      taskId: "linux-bg",
+      outputPath: join(workspace, "linux-bg.out"),
+      retainUntilMs: Date.now() + 60_000,
+      signal: signal(),
+    });
+    expect(bg.operationId).toBe("linux-bg");
+    expect(s.launched[1]).toMatchObject({ background: true, linuxNetnsPid: 4242 });
+    // the same case-folding answers are reused by the connection's next command
+    expect(s.launched[1]?.caseFolding).toBe(launched?.caseFolding);
+    // every terminal end stops the namespace
+    await s.device.dispose();
+    expect(netns.calls.at(-1)).toBe("stop");
+  });
+
+  it("Linux reports sandboxed commands unavailable with the sandbox check's reason", async () => {
+    const s = staged({
+      platform: "linux",
+      netns: fakeNetns(),
+      sandboxCheck: () => ({ ok: false, reason: "Linux 5.11 or later is needed for overlays" }),
+    });
     const support = (await s.device.binder.bind(request(G1, B1, null), signal())).permissionSupport;
     expect(support.restricted).toBeNull();
-    expect(support.unavailableReason).toMatch(/bubblewrap/);
-    expect(s.checks).toEqual([]);
+    expect(support.unavailableReason).toContain("Linux 5.11");
+  });
+
+  it("Linux removes the overlays a previous run left, and says so once", async () => {
+    const overlay = join(state, "overlay");
+    mkdirSync(join(overlay, "abc123", "0", "upper"), { recursive: true });
+    mkdirSync(join(overlay, "def456"), { recursive: true });
+    const logs: string[] = [];
+    staged({ platform: "linux", netns: fakeNetns(), log: (l) => logs.push(l) });
+    expect(readdirSync(overlay)).toEqual([]);
+    expect(logs.filter((l) => l.includes("overlay"))).toEqual([
+      expect.stringContaining("Removed 2 overlay(s)"),
+    ]);
+    staged({ platform: "linux", netns: fakeNetns(), log: (l) => logs.push(l) });
+    expect(logs.filter((l) => l.includes("overlay"))).toHaveLength(1);
+  });
+
+  it("a Linux device service joins the connection's namespace", async () => {
+    const netns = fakeNetns();
+    const s = staged({ platform: "linux", netns });
+    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.create(signal());
+    await s.device.services.ensure(
+      {
+        name: "tx.echo",
+        entry: "main.js",
+        args: [],
+        files: { "main.js": new Uint8Array(Buffer.from("// echo")) },
+      },
+      { kind: "allowlist", hosts: [] },
+      signal(),
+    );
+    expect(s.launched.find((r) => r.service)?.linuxNetnsPid).toBe(4242);
+    await s.device.services.stopAll({ includeHost: true, signal: signal() });
   });
 
   it("hello carries consent and no owner ceiling", async () => {

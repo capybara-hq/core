@@ -205,7 +205,7 @@ describe("the command log", () => {
     expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("echo hi");
   });
 
-  it("carries the dropped paths to the deployment and logs them", async () => {
+  it("carries dropped and conflicting paths and a merge error to the deployment and logs them", async () => {
     dir = mkdtempSync(join(tmpdir(), "device-dropped-log-"));
     const log = new CommandLog(dir);
     const result = {
@@ -216,7 +216,9 @@ describe("the command log", () => {
       timedOut: false,
       dropped: ["/work/.git", "/work/sub/.envrc"],
       droppedCount: 3,
-      quarantineIncomplete: true,
+      conflicts: ["/work/a.txt"],
+      conflictCount: 1,
+      mergeError: "the overlay is over its size limit; kept in its overlay directory",
     };
     const backend = {
       operation: async () => ({ exec: async () => result }),
@@ -234,12 +236,15 @@ describe("the command log", () => {
       result: {
         dropped: ["/work/.git", "/work/sub/.envrc"],
         droppedCount: 3,
-        quarantineIncomplete: true,
+        conflicts: ["/work/a.txt"],
+        conflictCount: 1,
+        mergeError: expect.stringContaining("size limit"),
       },
     });
     expect(entries()[0]).toMatchObject({
       dropped: ["/work/.git", "/work/sub/.envrc"],
-      detail: expect.stringContaining("dropped 3 path(s)"),
+      conflicts: ["/work/a.txt"],
+      detail: expect.stringMatching(/dropped 3 path\(s\).*kept 1 path\(s\).*nothing merged/),
     });
   });
 });

@@ -398,6 +398,11 @@ export interface CommandOverlayOptions {
   pythonPath?: string;
   onDiagnostic?: (text: string) => void;
   seams?: OverlaySeams;
+  /**
+   * The connection's answers of {@link ignoresCase} per root: probed once per root and kept, so a
+   * command does not create a probe file in the project on every run. Absent: probed each time.
+   */
+  caseFolding?: Map<string, boolean>;
 }
 
 /**
@@ -454,7 +459,9 @@ export class CommandOverlay {
         const upper = join(base, "upper");
         const work = join(base, "work");
         for (const d of [base, upper, work]) await mkdir(d, { mode: 0o700 });
-        const anyCase = ignoresCase(root);
+        const cached = options.caseFolding?.get(root);
+        const anyCase = cached ?? ignoresCase(root);
+        if (cached === undefined) options.caseFolding?.set(root, anyCase);
         states.push({
           root,
           upper,

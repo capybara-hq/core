@@ -5,6 +5,7 @@ import { CommandLog } from "../command-log.js";
 import { DEVICE_ID_PATTERN } from "../connections.js";
 import type { LiveStatus } from "../control/protocol.js";
 import { startControlServer } from "../control/server.js";
+import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { KeepAwake } from "../keep-awake.js";
 import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.js";
 import { hasLoginService } from "../service/installed.js";
@@ -41,6 +42,8 @@ export interface StartDeps {
    */
   createStaged?: (cred: Credential) => Promise<StagedDevice> | StagedDevice;
   connectStaged?: typeof connectStaged;
+  /** Whether the OS sandbox can run here (default: the runtime's check, `sandboxAvailability`). */
+  sandboxAvailable?: () => { ok: true } | { ok: false; reason: string };
   /** Test seams for keep-awake: the holder's spawn, the wake detector and the check period. */
   keepAwakeSpawn?: typeof spawn;
   wake?: WakeDetector;
@@ -74,6 +77,16 @@ export async function start(deps: StartDeps): Promise<number> {
   if (deps.createStaged === undefined) {
     err("capybara-device start: no execution backend is available in this build");
     return 1;
+  }
+  // the program still serves without the OS sandbox (host services, approved calls outside it):
+  // it reports sandboxed commands unavailable, and says here what to install
+  try {
+    const available =
+      deps.sandboxAvailable?.() ?? (await import("../exec/sandbox-check.js")).sandboxAvailability();
+    if (!available.ok)
+      err(`Sandboxed commands cannot run here yet (${available.reason}): ${SANDBOX_INSTALL_HINT}.`);
+  } catch (e) {
+    err(`The OS sandbox check failed: ${(e as Error).message}`);
   }
   const where = deps.service ?? { home: homedir(), platform: process.platform };
   if (

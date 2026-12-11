@@ -24,6 +24,8 @@ export interface CommandLogEntry {
   detail?: string;
   /** The paths the device kept from the machine (`ExecResult.dropped`), when any. */
   dropped?: string[];
+  /** The paths the merge left as they were, changed on the machine meanwhile (`conflicts`). */
+  conflicts?: string[];
 }
 
 /** One JSON line per operation in `<stateDir>/commands.log`; rotated to `commands.log.1` at 10 MiB. */
