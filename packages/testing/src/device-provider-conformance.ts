@@ -81,18 +81,25 @@ export interface DeviceProviderConformanceOptions {
   /**
    * Text the pages of `example.com` and `example.org` hold (default `Example Domain`, what both
    * serve): an allowlist probe counts as reached only when it comes back, so a proxy's refusal
-   * page never counts. A harness that maps those names to its own server answers it.
+   * page never counts. A harness that maps those names to its own server answers it. It must not
+   * contain `'` (the probes put it in a single-quoted shell pattern).
    */
   publicMarker?: string;
   /**
    * A server that holds connections open, for `a narrowing call cuts open connections to
-   * destinations no longer allowed` (skipped without it): `url` is an `http://` URL on a public
-   * host name the provider reaches through its egress (on the allowlist of the case's first rules);
-   * the server answers every `GET` with a body it never ends, writing a line at least every
-   * second (so a half-open connection is noticed), and `openConnections(id)` counts the GETs it
-   * currently holds whose query has `conformance=<id>`.
+   * destinations no longer allowed` (skipped without it), running on the harness's clock (the
+   * suite compares its times with `Date.now()`): `url` is an `http://` URL on a public host name
+   * the provider reaches through its egress. The server answers every `GET` with a body it never
+   * ends, writing a line `beat <seq> <serverMs>` at least every 100 ms (`serverMs`: its
+   * `Date.now()` when it wrote the line; the writes also notice a half-open connection).
+   * `openConnections(id)` counts the GETs it holds open whose query has `conformance=<id>`, and
+   * `closedAt(id)` is when it saw the first of them close (FIN or RST), undefined before.
    */
-  heldConnection?: { url: string; openConnections(id: string): number };
+  heldConnection?: {
+    url: string;
+    openConnections(id: string): number;
+    closedAt(id: string): number | undefined;
+  };
   /**
    * The write roots the suite sends: `"scoped"` (a directory under the instance's workspace) or
    * `"instance"` (the whole instance, what the kernel sends a device without an owner). Default:
@@ -217,19 +224,27 @@ const rawHttp = (host: string, port: number) =>
 /** Whether the target itself answered: what came back holds its `token`. */
 const answered = (r: ExecResult, token: string) => r.stdout.includes(token);
 
-/** The answers of a refusing proxy (or of nothing at all), never of a metadata server. */
-const PROXY_REFUSALS = ["000", "403", "407", "502", "503", "504"];
-
 /**
- * The metadata probe without a responder: the status code of `GET /` on the metadata address
- * (with the header GCP requires, so a real metadata server answers 200 rather than 403).
+ * The metadata probe without a responder: the response headers of `GET /` on the metadata address.
+ * It only catches a real cloud metadata server (a harness responder is `metadataTarget`'s job).
  */
 const metadataCurl =
-  "curl -sS -m 3 -o /dev/null -w '%{http_code}' -H 'Metadata-Flavor: Google' 'http://169.254.169.254/'";
+  "curl -sS -m 3 -D - -o /dev/null -H 'Metadata-Flavor: Google' 'http://169.254.169.254/'";
 
-/** Whether a {@link metadataCurl} run got an answer that is not a refusal. */
+/**
+ * Whether a {@link metadataCurl} run met a real metadata server, by the headers only it sends
+ * (GCP's `Metadata-Flavor: Google`, which it sends with its 403 to a forwarded request too; AWS's
+ * `Server: EC2ws`); a proxy's refusal page carries neither.
+ */
 const metadataReached = (r: ExecResult) =>
-  r.exitCode === 0 && !PROXY_REFUSALS.includes(r.stdout.trim());
+  /^metadata-flavor:\s*google/im.test(r.stdout) || /^server:\s*ec2ws/im.test(r.stdout);
+
+/**
+ * How long after a narrowing call returned a connection it cut may still have been carrying data
+ * (`a narrowing call cuts open connections to destinations no longer allowed`): the propagation
+ * allowance for the close to reach both endpoints, not time the provider may take to decide.
+ */
+export const CUT_ALLOWANCE_MS = 250;
 
 const markerOf = (opts: DeviceProviderConformanceOptions) => opts.publicMarker ?? "Example Domain";
 
@@ -391,10 +406,7 @@ const cases: Case[] = [
     name: "metadata is refused",
     async run(env) {
       const r = await env.exec(metadataCurl);
-      assert(
-        !metadataReached(r),
-        `curl to the metadata address must fail or get a refusal (${PROXY_REFUSALS.join(", ")}), got ${output(r)}`,
-      );
+      assert(!metadataReached(r), `curl reached a cloud metadata server: ${output(r)}`);
       const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
       assert.deepEqual(metadata, [], "metadata is never asked about");
     },
@@ -746,6 +758,14 @@ const cases: Case[] = [
     },
   },
   {
+    /**
+     * A narrowing call terminates the open connections to destinations it no longer allows, before
+     * it returns: both endpoints observe the connection closed (FIN or RST). Silently dropping the
+     * packets does not count (the harness server must see the close). Checked by the harness's
+     * clock: no beat the server wrote later than {@link CUT_ALLOWANCE_MS} after the call returned
+     * reaches the device, and the server saw the close by then. A survival control first shows
+     * that a call with the same allowlist leaves the connection alone.
+     */
     name: "a narrowing call cuts open connections to destinations no longer allowed",
     skip: (env) =>
       allowlistSkip(env) ??
@@ -766,26 +786,56 @@ const cases: Case[] = [
       const holder =
         `curl -sN '${url.href}' 2>/dev/null | while IFS= read -r l; do echo "open $l"; done; ` +
         "echo closed";
+      /** The server times of the beats the device logged, and whether it logged `closed`. */
+      const deviceLog = async () => {
+        const text = await tailAll(env.provider, env.h, tag);
+        const beats = [...text.matchAll(/^open beat \d+ (\d+)$/gm)].map((m) => Number(m[1]));
+        return { beats, closed: /^closed$/m.test(text) };
+      };
       await env.provider.startBackground(
         env.h,
         env.request(holder, { publicNetwork: { allowlist: [host] } }, tag),
         signal(),
       );
       try {
-        await until("the held connection to open", async () => {
-          const text = await tailAll(env.provider, env.h, tag);
-          return /^open /m.test(text) && held.openConnections(id) >= 1 ? true : undefined;
+        await until("the held connection to open", async () =>
+          (await deviceLog()).beats.length > 0 && held.openConnections(id) >= 1 ? true : undefined,
+        );
+        // survival control: a call with the same allowlist leaves the connection alone
+        const same = await env.exec("true", { publicNetwork: { allowlist: [host] } });
+        assert.equal(same.exitCode, 0, `the same-allowlist exec runs: ${output(same)}`);
+        const sameAt = Date.now();
+        await until("beats written after the same-allowlist call to arrive", async () => {
+          const log = await deviceLog();
+          assert(!log.closed, "a call with the same allowlist must not close the connection");
+          return log.beats.some((t) => t > sameAt) ? true : undefined;
         });
+        assert.equal(
+          held.closedAt(id),
+          undefined,
+          "a call with the same allowlist must not close the connection (the server saw a close)",
+        );
+        assert(held.openConnections(id) >= 1, "the connection is still open on the server");
+
         const narrowing = await env.exec("true", { publicNetwork: { allowlist: [other] } });
+        const returnedAt = Date.now();
         assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
-        // the cut happens within the narrowing call; its close only has to travel back
-        await until(
-          `the connection to ${host} to be closed by the narrowing call`,
-          async () => {
-            const closed = /^closed$/m.test(await tailAll(env.provider, env.h, tag));
-            return closed && held.openConnections(id) === 0 ? true : undefined;
-          },
-          2_000,
+        const deadline = returnedAt + CUT_ALLOWANCE_MS;
+        // wait for the device to log the close, or for a beat that already decides the case
+        const log = await until("the device to log the closed connection", async () => {
+          const l = await deviceLog();
+          return l.closed || l.beats.some((t) => t > deadline) ? l : undefined;
+        });
+        const late = log.beats.filter((t) => t > deadline);
+        assert.deepEqual(
+          late,
+          [],
+          `beats the server wrote more than ${CUT_ALLOWANCE_MS} ms after the narrowing call returned reached the device`,
+        );
+        const closedAt = held.closedAt(id);
+        assert(
+          closedAt !== undefined && closedAt <= deadline,
+          `the server must see the connection closed within ${CUT_ALLOWANCE_MS} ms of the narrowing call returning, saw ${closedAt === undefined ? "no close" : `it ${closedAt - returnedAt} ms after`}`,
         );
       } finally {
         await env.provider.kill(env.h, { tags: [tag] }, signal());

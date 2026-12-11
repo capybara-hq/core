@@ -127,7 +127,8 @@ export interface DeviceFakeV2Options {
    * `reapply-create-network-on-start` copies back the network each instance was created with (a
    * provider that rebuilds its egress from the creation parameters on restart);
    * `keep-open-tunnels` leaves open connections alone when a narrowing removes their destination
-   * (only new connections are refused).
+   * (only new connections are refused); `cut-all-on-every-call` cuts every open connection on
+   * every call that carries rules, allowed or not.
    *
    * Never expose it in the kernel extension's config schema (Task 3 wraps this factory in
    * `defineExtension`): it exists only for direct calls from the conformance self-test.
@@ -136,7 +137,8 @@ export interface DeviceFakeV2Options {
     | "freeze-command-network"
     | "open-network-on-start"
     | "reapply-create-network-on-start"
-    | "keep-open-tunnels";
+    | "keep-open-tunnels"
+    | "cut-all-on-every-call";
 }
 
 /** Cloud metadata host names, closed like the metadata addresses. */
@@ -407,6 +409,10 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     // a narrowing cuts the open connections to public hosts it no longer allows, before the call
     // that brought it returns
     const network = rules.publicNetwork;
+    if (options.mutation === "cut-all-on-every-call") {
+      for (const c of OPEN_PUBLIC.get(`${root}/${id}`) ?? []) c.cut();
+      return;
+    }
     if (network === "open" || options.mutation === "keep-open-tunnels") return;
     for (const c of OPEN_PUBLIC.get(`${root}/${id}`) ?? []) {
       if (!allowlisted(c.host, network.allowlist)) c.cut();

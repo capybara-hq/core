@@ -64,18 +64,26 @@ function privateInterfaceAddress(): string | undefined {
 // needs no internet (the fake checks the requested name, then dials the override)
 /** The GETs of `/hold` the public upstream holds open, by their `conformance` query. */
 const held = new Map<string, number>();
-/** `/hold`: a body that never ends, a line every 200 ms (the held connection case). */
+/** When the upstream first saw a `/hold` GET close, by its `conformance` query. */
+const heldClosedAt = new Map<string, number>();
+/** `/hold`: a body that never ends, `beat <seq> <serverMs>` every 50 ms (the cut case). */
 function hold(req: IncomingMessage, res: ServerResponse): boolean {
   const url = new URL(req.url ?? "/", "http://upstream");
   if (url.pathname !== "/hold") return false;
   const id = url.searchParams.get("conformance") ?? "";
   held.set(id, (held.get(id) ?? 0) + 1);
   res.writeHead(200, { "content-type": "text/plain" });
-  const beat = setInterval(() => res.write("beat\n"), 200);
-  res.write("beat\n");
+  let seq = 0;
+  const write = () => {
+    seq += 1;
+    res.write(`beat ${seq} ${Date.now()}\n`);
+  };
+  const beat = setInterval(write, 50);
+  write();
   res.once("close", () => {
     clearInterval(beat);
     held.set(id, (held.get(id) ?? 1) - 1);
+    if (!heldClosedAt.has(id)) heldClosedAt.set(id, Date.now());
   });
   return true;
 }
@@ -163,6 +171,7 @@ const options: DeviceProviderConformanceOptions = {
   heldConnection: {
     url: "http://example.com/hold",
     openConnections: (id) => held.get(id) ?? 0,
+    closedAt: (id) => heldClosedAt.get(id),
   },
   // device-fake enforces by policy: its bypass probes are skipped here and checked below
   policyFixture: true,
@@ -322,6 +331,11 @@ const broken: { label: string; provider: () => DeviceProvider; fails: string[]; 
       label: "refuses plain HTTP with a 403 page",
       provider: () => createDeviceFakeV2({ ...fakeOptions, refuseWith: "403" }),
       fails: [],
+    },
+    {
+      label: "cuts every open connection on every call",
+      provider: () => createDeviceFakeV2({ ...fakeOptions, mutation: "cut-all-on-every-call" }),
+      fails: ["a narrowing call cuts open connections to destinations no longer allowed"],
     },
     {
       label: "declares owner but gets no signing option",

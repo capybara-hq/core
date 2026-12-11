@@ -32,6 +32,7 @@ export {
 } from "./containers.js";
 export {
   type ConformanceOutcome,
+  CUT_ALLOWANCE_MS,
   collectFailures,
   type DeviceProviderConformanceOptions,
   runDeviceProviderConformance,
