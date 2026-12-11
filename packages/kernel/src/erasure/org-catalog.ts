@@ -47,6 +47,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0259 adds devices.keep_awake: a device setting, no account or org reference.
 // 0260 adds device_private_hosts.kill_tags and kill_acked_at: the owed kill of a revoked host, no
 // account or org reference; the row's own rules erase them with it.
+// 0262 adds devices.logged_out_at: a device state, no account or org reference.
+// 0263 adds device_machines.program_run_id: a program fact, no account or org reference.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -77,5 +79,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "c9ec24189edcd4e4c5320d8287293afe" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "2aa93b2e81e3415e093364a4de929fd3" ? undefined : "schema-drift";
 }

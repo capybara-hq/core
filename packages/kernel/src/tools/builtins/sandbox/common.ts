@@ -10,6 +10,7 @@ import {
   isSandboxScopeValidationError,
   isSandboxWorkUnsettledError,
   type Logger,
+  outsideSandboxConsentOf,
   type SandboxHandle,
   type SandboxPreparation,
   type SandboxPreparationScope,
@@ -53,6 +54,7 @@ import {
   ManagedDeviceContextUnavailable,
 } from "../../../sandbox/managed-device-context.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
+import { outsideSandboxConsentText } from "../../../sandbox/outside-consent-text.js";
 import {
   PermissionAdmissionUnavailable,
   type PermissionAvailabilityCause,
@@ -506,6 +508,8 @@ export const OUTSIDE_SANDBOX_CEILING_TOOL_TEXT =
  */
 export const SCOPE_DENIED_TOOL_TEXT =
   "This operation reaches outside the scope this conversation has on the device (a path outside the directories it may read or write, or a host it may not reach), so it did not run. Keep the call inside the working directory and the directories already granted, or ask the user to grant the directory, then retry.";
+export { outsideSandboxConsentText };
+
 /** An approved sandbox escalation whose grant no longer matches at admission (nothing ran). */
 export const ESCALATION_GRANT_MISSING_TEXT =
   'This Bash call was approved to run outside the sandbox, but the approval no longer matches: the device, its outside-sandbox setting or this conversation\'s permission scope changed since it was approved, so it did not run. Call Bash again with sandbox: "escalated" and a justification to ask again, or call it without sandbox to run it inside the sandbox.';
@@ -614,6 +618,13 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
       err: e,
     });
     return new ToolError(SCOPE_INVALID_TOOL_TEXT);
+  }
+  // the machine's owner has not allowed an approved outside-sandbox call (yet): a scope denial
+  // whose message head names the reason, before the generic scope text
+  const consent = outsideSandboxConsentOf(e);
+  if (consent) {
+    log?.warn("outside-sandbox call refused for the machine owner's consent", { err: e });
+    return new ToolError(outsideSandboxConsentText(consent));
   }
   if (isSandboxScopeDeniedError(e)) {
     log?.warn("sandbox operation outside its scope", { err: e });

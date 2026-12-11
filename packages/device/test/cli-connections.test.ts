@@ -56,6 +56,8 @@ const run = (argv: string[], over: Parameters<typeof runCli>[1] = {}) =>
     stdinIsTTY: false,
     out: (l) => out.push(l),
     err: (l) => err.push(l),
+    // a logout gives its credential up at the deployment: answered here, never on the network
+    fetch: async () => new Response(null, { status: 204 }),
     ...over,
   });
 

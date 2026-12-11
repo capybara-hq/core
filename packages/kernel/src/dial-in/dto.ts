@@ -18,6 +18,9 @@ export const DeviceAuthorizeBody = z
 /** `POST /api/v1/device/token`: the secret device code from `authorize`. */
 export const DeviceTokenBody = z.object({ deviceCode: z.string().min(1).max(200) }).strict();
 
+/** `capybara-device logout`: the machine credential it is giving up. */
+export const DeviceLogoutBody = z.object({ credential: z.string().min(1).max(200) }).strict();
+
 /** A user code as typed (`XXXX-XXXX`; case, spaces and the dash are forgiven). */
 const UserCode = z.string().min(1).max(32);
 
@@ -55,6 +58,7 @@ export class DeviceAuthorizeBodyDto extends createZodDto(
   "DeviceAuthorizeBody",
 ) {}
 export class DeviceTokenBodyDto extends createZodDto(DeviceTokenBody, "DeviceTokenBody") {}
+export class DeviceLogoutBodyDto extends createZodDto(DeviceLogoutBody, "DeviceLogoutBody") {}
 export class DeviceUserCodeParamsDto extends createZodDto(
   DeviceUserCodeParams,
   "DeviceUserCodeParams",

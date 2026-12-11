@@ -11,7 +11,7 @@ import { sha256Hex } from "../identity/hash.js";
 import type { UserPrincipal } from "../identity/principal.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { withOrgScope } from "../infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
@@ -204,7 +204,10 @@ export class DialInAuthService {
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
     @Inject(DialInMachines)
-    private readonly machines: Pick<DialInMachines, "issue" | "revokeMachine">,
+    private readonly machines: Pick<
+      DialInMachines,
+      "issue" | "revokeMachine" | "machineOf" | "logOut"
+    >,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
 
@@ -456,6 +459,20 @@ export class DialInAuthService {
       target: grant.deviceId,
       detail: { machineId, reason: "sign_in_incomplete" },
     });
+  }
+
+  /**
+   * `capybara-device logout` (#1556 e4): the machine the credential names is revoked and its
+   * device recorded as logged out ({@link DialInMachines.logOut}), in the machine's org. An
+   * unknown or already revoked credential ends nothing and is no error.
+   */
+  async logout(credential: string): Promise<void> {
+    // org-filter: deployment-wide lookup of a machine credential before its org is known
+    const machine = await asPlatform("dial-in credential lookup for a logout", () =>
+      this.machines.machineOf(credential),
+    );
+    if (machine === null) return;
+    await withOrgScope(machine.orgId, () => this.machines.logOut(machine));
   }
 
   /** The person refuses a user code: the program's next poll gets `device_sign_in.denied`. */

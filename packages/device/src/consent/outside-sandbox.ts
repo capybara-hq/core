@@ -1,24 +1,24 @@
-import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import {
+  type OutsideSandboxConsentReason,
+  outsideSandboxConsentMessage,
+  SandboxScopeDeniedError,
+} from "@capybara-hq/plugin-sdk";
 import type { ConsentStore } from "./consent-store.js";
 import type { Dialog, DialogResult } from "./dialog.js";
 import type { DialogBudget } from "./dialog-budget.js";
 import type { PromptsQueue } from "./prompts-queue.js";
 
 /** Why an approved outside-sandbox call was refused on the machine. */
-export type OutsideSandboxReason =
-  | "never"
-  | "not-now"
-  | "timeout"
-  | "rate_limited"
-  | "unreadable"
-  | "allowed-late";
+export type OutsideSandboxReason = OutsideSandboxConsentReason;
 
 /**
  * An approved call to run outside the sandbox that this machine's owner has not allowed (yet). It
- * crosses the wire as a scope denial whose message starts with its code: `outside_sandbox_refused`
- * when the owner chose never (or the consent file cannot be trusted), `consent_needed` while the
- * question is open (not now, no answer in time, the dialog budget spent, or an Allow that came
- * after the call's admission deadline: the switch is on, the call is to be retried).
+ * crosses the wire as a scope denial (it keeps that error's name, so the protocol's `denied` kind
+ * carries it) whose message starts with the SDK's machine-readable head
+ * (`outsideSandboxConsentMessage`): `outside_sandbox_refused` when the owner chose never (or the
+ * consent file cannot be trusted), `consent_needed` while the question is open (not now, no answer
+ * in time, the dialog budget spent, or an Allow that came after the call's admission deadline: the
+ * switch is on, the call is to be retried). The kernel reads only the head and writes its own text.
  */
 export class OutsideSandboxRefusedError extends SandboxScopeDeniedError {
   readonly code: "outside_sandbox_refused" | "consent_needed";
@@ -26,25 +26,28 @@ export class OutsideSandboxRefusedError extends SandboxScopeDeniedError {
     readonly reason: OutsideSandboxReason,
     readonly prompt?: string,
   ) {
-    const code =
+    super(
+      outsideSandboxConsentMessage(
+        { reason, ...(prompt !== undefined && { prompt }) },
+        outsideMessage(reason, prompt),
+      ),
+    );
+    this.code =
       reason === "never" || reason === "unreadable" ? "outside_sandbox_refused" : "consent_needed";
-    super(`${code}: ${outsideMessage(reason, prompt)}`);
-    this.code = code;
-    this.name = "OutsideSandboxRefusedError";
   }
 }
 
 function outsideMessage(reason: OutsideSandboxReason, prompt: string | undefined): string {
   if (reason === "allowed-late")
-    return "The owner allowed running outside the sandbox; retry the call.";
+    return "The owner allowed running outside the sandbox after the call's deadline; retry the call.";
   const head = "This machine's owner has not allowed running commands outside the sandbox";
   if (reason === "never") return `${head}: they chose not to be asked again on this machine`;
   if (prompt !== undefined)
-    return `${head}: nobody answered the question on the machine, so it waits there as prompt ${prompt}; the owner answers it on the machine (in a terminal or over ssh) with capybara-device prompts allow ${prompt}, then retry the call`;
+    return `${head}: nobody answered the question on the machine, so it waits there as prompt ${prompt} (capybara-device prompts allow ${prompt})`;
   if (reason === "rate_limited")
-    return `${head}: the machine showed as many consent dialogs as it may for now; try again in a few minutes`;
+    return `${head}: the machine showed as many consent dialogs as it may for now`;
   if (reason === "timeout")
-    return `${head}: nobody answered the dialog on the machine before the call's deadline; retry the call after answering it (its owner sees the questions waiting there with capybara-device prompts list)`;
+    return `${head}: nobody answered the dialog on the machine before the call's deadline`;
   if (reason === "unreadable") return `${head}: its consent file cannot be read`;
   return `${head}: they answered Not now in the dialog on the machine`;
 }

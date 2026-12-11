@@ -1427,6 +1427,8 @@ export interface DevicesTable {
     "off" | "while-busy" | "connected" | null | undefined,
     "off" | "while-busy" | "connected" | null
   >;
+  /** 0262: when its machine logged out (`capybara-device logout`); null: logged in, or never out. */
+  logged_out_at: TsNullable;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1510,6 +1512,8 @@ export interface DeviceMachinesTable {
   consent: ColumnType<unknown | null, string | null | undefined, string | null>;
   /** 0258: the revision of that consent report. */
   consent_revision: ColumnType<number | null, number | null | undefined, number | null>;
+  /** 0263: the program run its last hello named (`programRunId`); null: none recorded yet. */
+  program_run_id: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 /**

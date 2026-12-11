@@ -51,6 +51,11 @@ describe("devices model", () => {
     expect(devicePickable(dev({ filesLost: true, online: true }))).toBe(false);
     expect(devicePickable(dev({ online: false }))).toBe(false);
     expect(devicePickable(dev({ online: true }))).toBe(true);
+    // a logged-out machine is its own state, never "offline", and blocks use
+    expect(deviceState(dev({ online: false, loggedOut: true }))).toBe("loggedOut");
+    expect(devicePickable(dev({ online: false, loggedOut: true }))).toBe(false);
+    // logged out wins over lost files, as in the kernel's devices.list
+    expect(deviceState(dev({ filesLost: true, loggedOut: true }))).toBe("loggedOut");
   });
   it("providerLabel uses the display name in the UI language, the plugin name without one", () => {
     const name = { zh: "E2B 云端", en: "E2B cloud" };

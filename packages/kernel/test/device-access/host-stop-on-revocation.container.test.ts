@@ -129,14 +129,19 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-/** Connects a fake machine for the device to replica B (the gateway). */
+/**
+ * Connects a fake machine for the device to replica B (the gateway); `programRunId` names the run
+ * of its program (a fresh one unless given).
+ */
 async function connectToB(
   device: { deviceId: string; credential: string },
   consent?: MachineConsent,
+  programRunId?: string,
 ): Promise<FakeDialInMachine> {
   const machine = await FakeDialInMachine.connect({
     url: `ws://127.0.0.1:${b.port}/device/connect`,
     credential: device.credential,
+    ...(programRunId !== undefined && { programRunId }),
     hello: { revision: "r1", outsideSandbox: true, ...(consent !== undefined && { consent }) },
   });
   open.push(machine);
@@ -153,7 +158,9 @@ async function connectToB(
  * A new member's device with its machine connected to B, and the host service started through
  * `via` (B unless named).
  */
-async function placed(opts: { via?: TestKernel; consent?: MachineConsent } = {}) {
+async function placed(
+  opts: { via?: TestKernel; consent?: MachineConsent; programRunId?: string } = {},
+) {
   const login = `m-${randomUUID().slice(0, 8)}`;
   const accountId = (await accountsFor(db).createLocal({ login, password: PW, displayName: "Dev" }))
     .id;
@@ -175,7 +182,7 @@ async function placed(opts: { via?: TestKernel; consent?: MachineConsent } = {})
       return { deviceId, credential: issued.credential };
     }),
   );
-  const machine = await connectToB(device, opts.consent);
+  const machine = await connectToB(device, opts.consent, opts.programRunId);
   setFakeHostConsent(device.deviceId, KEY, true);
   const at = { person: issuePersonHandle(orgId, accountId), deviceId: device.deviceId };
   const ensure = (via: TestKernel) =>
@@ -368,5 +375,67 @@ describe("host service stops across replicas", () => {
         .slice(before)
         .filter((r) => String((r as { op?: unknown }).op).startsWith("service.")),
     ).toEqual([]);
+  });
+});
+
+/**
+ * A machine's program restarted while it was away (acceptance #1556 e5): `capybara-device stop`
+ * ends the program, which stops its host services, and a new run connects again. Its hello names
+ * another program run, so the kernel forgets the device's placements no stop is owed for (it never
+ * takes a service of the old run for running), and the next ensure, through replica A, starts the
+ * service again on the machine. A reconnect of the same run (a network loss) keeps them.
+ */
+describe("host services across a program restart", () => {
+  const started = (deviceId: string) =>
+    db
+      .selectFrom("device_host_services")
+      .select(["started_at", "stop_owed_at"])
+      .where("device_id", "=", deviceId)
+      .execute();
+  /** The machine goes away; `stopped`: its program ended and stopped its host services. */
+  async function away(m: { deviceId: string; machine: FakeDialInMachine }, stopped: boolean) {
+    if (stopped) await fakeHostServiceHandler(m.deviceId, EXT)({ op: "service.stop", name: KEY });
+    await m.machine.close();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,
+      15_000,
+      "machine released",
+    );
+  }
+
+  it("a new program run forgets the old run's placement; the next ensure through A starts it again", async () => {
+    const m = await placed({ via: a, programRunId: "run-1" });
+    expect(await started(m.deviceId)).toEqual([
+      { started_at: expect.any(Date), stop_owed_at: null },
+    ]);
+    await away(m, true);
+    // nothing proved otherwise while the machine is away
+    expect(await started(m.deviceId)).toHaveLength(1);
+    // the kernel sends its ready only after it recorded the hello
+    const again = await connectToB(m, undefined, "run-2");
+    expect(await started(m.deviceId)).toEqual([]);
+    expect(await m.ensure(a)).toMatchObject({ state: "running" });
+    expect(
+      again.requests.some(
+        (r) =>
+          (r as { op?: unknown }).op === "service.ensure" &&
+          (r as { host?: unknown }).host === true,
+      ),
+    ).toBe(true);
+    expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+    expect(await started(m.deviceId)).toEqual([
+      { started_at: expect.any(Date), stop_owed_at: null },
+    ]);
+  });
+
+  it("a reconnect of the same program run keeps the placement", async () => {
+    const m = await placed({ programRunId: "run-1" });
+    // a network loss: the service keeps running on the machine
+    await away(m, false);
+    await connectToB(m, undefined, "run-1");
+    expect(await started(m.deviceId)).toEqual([
+      { started_at: expect.any(Date), stop_owed_at: null },
+    ]);
+    expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
   });
 });

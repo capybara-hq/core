@@ -143,9 +143,9 @@ export const CONSENT_TEXT: Record<ConsentLanguage, string> = {
  */
 export const OUTSIDE_SANDBOX_TEXT: Record<ConsentLanguage, string> = {
   en: [
-    "Turning this on lets a command approved in a conversation to run outside the sandbox run " +
-      "on this computer as you, with everything you can read, write and reach, without the " +
-      "dialog on this computer.",
+    "Once this is on, a command you approve in a conversation to run outside the sandbox runs " +
+      "on this computer as you, with everything you can read, write and reach, and this computer " +
+      "no longer asks in a dialog first.",
     "Each such command still needs its approval in the conversation, and runs outside the " +
       "sandbox for that call only.",
     "What stays open: this computer trusts the deployment's record of that approval, so someone " +
@@ -154,8 +154,8 @@ export const OUTSIDE_SANDBOX_TEXT: Record<ConsentLanguage, string> = {
       "outside-sandbox never` refuses without asking.",
   ].join("\n"),
   zh: [
-    "开启后，在会话中获批在沙箱外运行的命令会以你的身份在这台电脑上运行，可以读写和访问你能访问的一切，" +
-      "不再在这台电脑上弹出对话框。",
+    "开启后，你在会话中批准在沙箱外运行的命令会以你的身份在这台电脑上运行，可以读写和访问你能访问的一切，" +
+      "这台电脑也不再先弹出对话框询问。",
     "每条这样的命令仍需要你在会话中批准，并且只有那一次调用在沙箱外运行。",
     "仍然存在的风险：这台电脑信任部署记录的批准，控制了部署的人可以以你的身份在这里运行命令。",
     "`capybara-device outside-sandbox off` 恢复为弹出对话框询问；`capybara-device outside-sandbox never` " +

@@ -86,6 +86,9 @@ beforeEach(async () => {
       } else if (req.url === "/api/v1/device/token") {
         const a = tokenAnswers.shift() ?? pending;
         send(a.status, a.body);
+      } else if (req.url === "/api/v1/device/logout") {
+        res.writeHead(204);
+        res.end();
       } else send(404, {});
     });
   });
@@ -871,6 +874,26 @@ describe("status and logout", () => {
     expect(JSON.stringify(shown)).not.toContain("cap_dev_secret");
     expect(await run(["logout"])).toBe(0);
     expect(existsSync(join(connDir, "credential.json"))).toBe(false);
+    // the credential was given up at the deployment (#1556 e4)
+    expect(seen).toContainEqual({
+      path: "/api/v1/device/logout",
+      csrf: "1",
+      body: { credential: "cap_dev_secret" },
+    });
+  });
+
+  it("logout still forgets the credential when the deployment cannot be reached", async () => {
+    const connDir = loggedIn();
+    await new Promise((r) => server.close(r));
+    // the server is restarted by beforeEach for the next test; this one finds nothing listening
+    server = createServer();
+    out.length = 0;
+    expect(await run(["logout"])).toBe(0);
+    expect(existsSync(join(connDir, "credential.json"))).toBe(false);
+    const said = out.join("\n");
+    expect(said).toContain("The deployment could not be told about this logout");
+    expect(said).toContain(`it stays valid at ${base} until the device is removed there`);
+    expect(said).toContain("choose this device and delete it");
   });
 
   it("logout stops the running program before forgetting the credential", async () => {

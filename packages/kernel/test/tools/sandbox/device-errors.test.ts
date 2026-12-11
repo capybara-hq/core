@@ -2,6 +2,9 @@ import {
   DeviceOfflineError,
   DialInAnswerTimeoutError,
   FileSystemGoneError,
+  type OutsideSandboxConsentReason,
+  outsideSandboxConsentMessage,
+  outsideSandboxConsentOf,
   SandboxOperationOutcomeUnknownError,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
@@ -28,6 +31,7 @@ import {
   ORG_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
   OUTCOME_UNKNOWN_TOOL_TEXT,
   OUTSIDE_SANDBOX_CEILING_TOOL_TEXT,
+  outsideSandboxConsentText,
   PERMISSION_UNSUPPORTED_TOOL_TEXT,
   PermissionAdmissionUnavailable,
   PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
@@ -261,5 +265,70 @@ describe("sandbox tool errors", () => {
     );
     expect(message(mapped)).not.toContain("permission profile");
     expect(message(mapped)).toBe(PERMISSION_UNSUPPORTED_TOOL_TEXT);
+  });
+
+  // a machine's outside-sandbox consent refusal (#1556 e2): kernel words per reason, never the
+  // device's message, never the generic scope text
+  const outside = (reason: OutsideSandboxConsentReason, prompt?: string) =>
+    new SandboxScopeDeniedError(
+      outsideSandboxConsentMessage(
+        { reason, ...(prompt !== undefined && { prompt }) },
+        "device secret text (check the path or command and retry)",
+      ),
+    );
+  it.each([
+    ["never", undefined, /chose never.*capybara-device outside-sandbox on.*Do not call it outside/],
+    ["not-now", undefined, /Not now.*Ask the user.*Do not retry it in a loop/],
+    [
+      "timeout",
+      "0a1b2c3d",
+      /prompt 0a1b2c3d: the owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh.*only after they say/,
+    ],
+    ["timeout", undefined, /before this call's deadline.*capybara-device prompts list/],
+    ["rate_limited", undefined, /as many consent dialogs.*Do not retry it in a loop/],
+    ["unreadable", undefined, /cannot read its consent file/],
+    ["allowed-late", undefined, /after this call's deadline.*Retry the same call once now/],
+  ] as const)(
+    "an outside-sandbox consent refusal (%s, prompt %s) says what to do",
+    (reason, prompt, re) => {
+      const mapped = mapSandboxError(outside(reason, prompt), undefined);
+      expect(mapped).toBeInstanceOf(ToolError);
+      expect(message(mapped)).toMatch(re);
+      expect(message(mapped)).toBe(
+        outsideSandboxConsentText({ reason, ...(prompt !== undefined && { prompt }) }),
+      );
+      expect(message(mapped)).not.toContain("device secret text");
+      expect(message(mapped)).not.toContain("check the path");
+    },
+  );
+
+  it("reads the consent head only from a scope denial with a known reason", () => {
+    expect(outsideSandboxConsentOf(new Error("consent_needed[never]: x"))).toBeUndefined();
+    expect(
+      outsideSandboxConsentOf(new SandboxScopeDeniedError("consent_needed[bogus]: x")),
+    ).toBeUndefined();
+    expect(
+      outsideSandboxConsentOf(
+        new SandboxScopeDeniedError("consent_needed[timeout prompt=0a1b2c3d]: x"),
+      ),
+    ).toEqual({ reason: "timeout", prompt: "0a1b2c3d" });
+    // the code must be its reason's family's
+    for (const head of [
+      "outside_sandbox_refused[timeout]: x",
+      "outside_sandbox_refused[not-now]: x",
+      "consent_needed[never]: x",
+      "consent_needed[unreadable]: x",
+    ])
+      expect(outsideSandboxConsentOf(new SandboxScopeDeniedError(head))).toBeUndefined();
+    expect(
+      outsideSandboxConsentOf(new SandboxScopeDeniedError("outside_sandbox_refused[never]: x")),
+    ).toEqual({ reason: "never" });
+    // a prompt id of another shape is never written into the head
+    expect(outsideSandboxConsentMessage({ reason: "timeout", prompt: "x; rm" }, "t")).toBe(
+      "consent_needed[timeout]: t",
+    );
+    expect(
+      mapSandboxError(new SandboxScopeDeniedError("consent_needed[bogus]: x"), undefined),
+    ).toEqual(new ToolError(SCOPE_DENIED_TOOL_TEXT));
   });
 });

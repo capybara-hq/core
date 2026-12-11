@@ -70,9 +70,12 @@ export const HOST_NOT_OWNER_TEXT =
 export const HOST_CONSENT_NEVER_TEXT =
   "The owner of this computer has not allowed trusted plugins to run programs on it.";
 
+/** Never retry a consent refusal in a loop: the same line ends each reason's text. */
+const HOST_CONSENT_NO_LOOP =
+  "Do not retry it in a loop: tell the user what is needed, or continue without the service meanwhile.";
+
 /** What the machine's consent refusal says when its reason is missing or unknown. */
-export const HOST_CONSENT_GENERIC_TEXT =
-  "The owner of this computer has not allowed this host service on it yet. They decide on the computer: in the dialog it shows, or with capybara-device prompts list.";
+export const HOST_CONSENT_GENERIC_TEXT = `The owner of this computer has not allowed this host service on it yet, so it did not start. They decide on the computer: in the dialog it shows, or with capybara-device prompts list. ${HOST_CONSENT_NO_LOOP}`;
 
 /** A prompt id the kernel repeats in its text: what `capybara-device` queues (8 hex digits). */
 const PROMPT_ID_RE = /^[0-9a-f]{8}$/;
@@ -116,24 +119,24 @@ export function hostConsentText(
 ): string {
   if (details === undefined) return HOST_CONSENT_GENERIC_TEXT;
   if (details.prompt !== undefined)
-    return `The question is waiting on the computer: its owner can answer it with capybara-device prompts allow ${details.prompt}, on the computer or over ssh.`;
+    return `Nobody answered the question to allow ${serviceId} on the computer in time, so it did not start. It waits there as prompt ${details.prompt}: the owner can answer it with capybara-device prompts allow ${details.prompt}, on the computer or over ssh. Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
   switch (details.reason) {
     case "never":
-      return HOST_CONSENT_NEVER_TEXT;
+      return `${HOST_CONSENT_NEVER_TEXT} They chose never to be asked, so ${serviceId} did not start; only they can change that, on the computer, with capybara-device services enable. Do not try again; tell the user, or continue without the service.`;
     case "timeout":
-      return `Waiting for the owner to allow ${serviceId} on the computer.`;
+      return `Nobody answered the question to allow ${serviceId} on the computer in time, so it did not start. The owner can answer it on the computer (capybara-device prompts list shows the questions waiting there). Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
     case "not-now":
-      return `The owner of this computer chose Not now for ${serviceId}. Ask them before you try again.`;
+      return `The owner of this computer answered Not now to ${serviceId}, so it did not start. Ask the user whether they want to allow it (the next start asks again on the computer). ${HOST_CONSENT_NO_LOOP}`;
     case "declined":
-      return `The owner of this computer refused ${serviceId} a moment ago. Ask them before you try again.`;
+      return `The owner of this computer refused ${serviceId} a moment ago, so it did not start and no dialog was shown; the computer asks again in a few minutes. Ask the user first. ${HOST_CONSENT_NO_LOOP}`;
     case "changed":
-      return `The owner's approval of ${serviceId} on this computer covers other files: the service's files changed, so the owner must allow it again on the computer.`;
+      return `The owner's approval of ${serviceId} on this computer covers other files: the service's files changed, so it did not start. The next start asks the owner on the computer to allow the new files; tell the user to expect it. ${HOST_CONSENT_NO_LOOP}`;
     case "revoked":
-      return `The owner of this computer withdrew the permission for ${serviceId}. Starting it again asks them on the computer.`;
+      return `The owner of this computer withdrew the permission for ${serviceId}, so it did not start. The next start asks them on the computer again; ask the user first. ${HOST_CONSENT_NO_LOOP}`;
     case "full":
-      return `This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.`;
+      return `This computer already allows as many host services as it can, so ${serviceId} did not start. The owner can remove one on the computer with capybara-device services revoke <extension>.<service>. ${HOST_CONSENT_NO_LOOP}`;
     case "rate_limited":
-      return "This computer is not showing dialogs for now. Try again later, or the owner runs capybara-device prompts list on the computer.";
+      return `This computer is not showing consent dialogs for now, so ${serviceId} did not start. The owner can see the questions waiting with capybara-device prompts list on the computer, or answer the next dialog in a few minutes. ${HOST_CONSENT_NO_LOOP}`;
   }
 }
 

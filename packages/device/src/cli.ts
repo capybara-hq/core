@@ -206,6 +206,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         err,
         home,
         platform,
+        ...(io.fetch && { fetch: io.fetch }),
         ...(io.env && { env: io.env }),
         ...(io.runSystem && { run: io.runSystem }),
         ...(io.sleep && { sleep: io.sleep }),

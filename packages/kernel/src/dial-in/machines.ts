@@ -8,7 +8,9 @@ import {
   owedMarkMicros,
   oweHostServicesDelivery,
   oweHostServicesStopOnDevice,
+  oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
+import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -241,21 +243,35 @@ export class DialInMachines {
    * one changes nothing). A device with host service stops still owed (its extension was switched
    * off while the machine was away, or the consent withdrew them) owes their delivery now:
    * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
-   * up.
+   * up. A hello naming another program run (`runId`, the envelope's `programRunId`) than the
+   * machine's last one means the program ended in between, and capybara-device stops every host
+   * service it runs when it ends (SIGTERM, `stop`, a terminal close): the device's placements no
+   * stop is owed for are deleted then (#1556 e5), so nothing takes a service of the old run for
+   * running, and the next start asks the machine afresh. An owed stop stays owed and is delivered
+   * as before. A start in flight meanwhile writes its placement again when the machine confirms it.
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async recordConnect(
     machineId: string,
-    program: { version: string; os: string; arch: string; bootId?: string },
+    program: { version: string; os: string; arch: string; bootId?: string; runId?: string },
     consent?: MachineConsent,
   ): Promise<void> {
     // the consent first: it takes the device's authority lock, which comes before the machine's
     // row lock (revokeActive and the sign-out take them in that order)
     if (consent !== undefined) await this.consents.record(machineId, consent);
+    // the run the machine's last hello named, read under the row lock the update below keeps
+    const before = await this.db
+      .selectFrom("device_machines")
+      .select("program_run_id")
+      .where("id", "=", machineId)
+      .where("revoked_at", "is", null)
+      .forUpdate()
+      .executeTakeFirst();
     const machine = await this.db
       .updateTable("device_machines")
       .set({
+        ...(program.runId !== undefined && { program_run_id: program.runId }),
         program_version: program.version,
         os: program.os,
         arch: program.arch,
@@ -268,6 +284,27 @@ export class DialInMachines {
       .returning(["org_id", "device_id"])
       .executeTakeFirst();
     if (machine === undefined) return;
+    // a machine connected with its credential ends the device's logged-out state (a sign-in
+    // confirmed on the web whose credential never reached a program leaves it)
+    await this.db
+      .updateTable("devices")
+      .set({ logged_out_at: null })
+      .where("id", "=", machine.device_id)
+      .where("org_id", "=", machine.org_id)
+      .where("logged_out_at", "is not", null)
+      .execute();
+    if (
+      program.runId !== undefined &&
+      before?.program_run_id != null &&
+      before.program_run_id !== program.runId
+    )
+      // the old run stopped its host services as it ended: forget what no stop is owed for
+      await this.db
+        .deleteFrom("device_host_services")
+        .where("org_id", "=", machine.org_id)
+        .where("device_id", "=", machine.device_id)
+        .where("stop_owed_at", "is", null)
+        .execute();
     const owed = await this.db
       .selectFrom("device_host_services")
       .select(owedMarkMicros.as("mark"))
@@ -361,6 +398,72 @@ export class DialInMachines {
       .executeTakeFirst();
     if (!row) return false;
     const deviceId = row.device_id;
+    afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
+    return true;
+  }
+
+  /**
+   * The active machine a credential names, whatever its device, org or person (a logout ends a
+   * credential even when it no longer authenticates), or null for an unknown or revoked one.
+   */
+  // org-filter: the machine credential names the row before its org is known; the caller runs
+  // it under asPlatform, as for authenticate
+  async machineOf(
+    credential: string,
+  ): Promise<{ machineId: string; orgId: string; deviceId: string; accountId: string } | null> {
+    if (!CREDENTIAL_RE.test(credential)) return null;
+    const row = await this.db
+      .selectFrom("device_machines")
+      .select(["id", "org_id", "device_id", "account_id"])
+      .where("credential_hash", "=", sha256Hex(credential))
+      .where("revoked_at", "is", null)
+      .executeTakeFirst();
+    return row
+      ? { machineId: row.id, orgId: row.org_id, deviceId: row.device_id, accountId: row.account_id }
+      : null;
+  }
+
+  /**
+   * `capybara-device logout` (#1556 e4): revokes the machine (its program has stopped, so no stop
+   * frame), records the device as logged out (`devices.logged_out_at`: shown as logged out, not
+   * offline, until a machine signed in to the same device connects, {@link recordConnect}), owes the stop of its host services (the machine
+   * stops them as its program exits; a later machine of the device confirms), and audits
+   * `device.machine_revoked` with reason `logged_out`. Runs in the machine's org scope. False
+   * when the machine was no longer active.
+   */
+  @Transactional()
+  async logOut(machine: {
+    machineId: string;
+    orgId: string;
+    deviceId: string;
+    accountId: string;
+  }): Promise<boolean> {
+    const { orgId, deviceId, machineId } = machine;
+    await this.ceilings.lock({ orgId, deviceId }, "device");
+    await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
+    const row = await this.db
+      .updateTable("device_machines")
+      .set({ revoked_at: sql<Date>`now()` })
+      .where("id", "=", machineId)
+      .where("org_id", "=", orgId)
+      .where("revoked_at", "is", null)
+      .returning("id")
+      .executeTakeFirst();
+    if (!row) return false;
+    await this.db
+      .updateTable("devices")
+      .set({ logged_out_at: sql<Date>`now()` })
+      .where("id", "=", deviceId)
+      .where("org_id", "=", orgId)
+      .execute();
+    await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
+    await audit(this.db.db, {
+      actorAccountId: machine.accountId,
+      orgId,
+      action: "device.machine_revoked",
+      target: deviceId,
+      detail: { machineId, reason: "logged_out" },
+    });
     afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
     return true;
   }

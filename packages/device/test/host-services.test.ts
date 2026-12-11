@@ -30,12 +30,14 @@ import { effectiveWriteRoots } from "../src/rules/write-roots.js";
 import { HOST_CONSENT_REASONS, HostConsent } from "../src/services/host-consent.js";
 import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
+  HOST_SWEEP_PENDING_MESSAGE,
   hostServiceLauncher,
   parseEnvZero,
   REAPER_SOURCE,
   readProcessTable,
   recordHostProcess,
   sweepHostLeftovers,
+  sweptHostLauncher,
 } from "../src/services/host-launcher.js";
 import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
@@ -1380,7 +1382,7 @@ it("the sweep drops records from before the last boot", async () => {
   expect(readdirSync(dir)).toEqual([]);
 });
 
-it("a ps failure does not block start", async () => {
+it("a ps failure does not block start, but keeps host services off", async () => {
   const dir = await recordsOf(TOKEN_A);
   const warnings: string[] = [];
   const sent: number[] = [];
@@ -1393,11 +1395,40 @@ it("a ps failure does not block start", async () => {
       kill: recordingKill(sent),
       warn: (l) => warnings.push(l),
     }),
-  ).toEqual([]);
+  ).toBeNull();
   expect(sent).toEqual([]);
   expect(warnings.join("\n")).toMatch(/Cannot read the process table.*operation not permitted/);
   // kept for the next start
   expect(readdirSync(dir)).toEqual([`${KEY}.json`]);
+});
+
+// #1556 e5: the kernel forgets the old run's placements on a new run, so no host service may
+// start beside a leftover the sweep could not see
+it("a host launch waits for a successful sweep and tries it again on each launch", async () => {
+  const launched: string[] = [];
+  const inner = {
+    launch: async (req: { name: string }) => {
+      launched.push(req.name);
+      return {} as never;
+    },
+  } as unknown as Parameters<typeof sweptHostLauncher>[0];
+  let ps = false;
+  let sweeps = 0;
+  const launcher = sweptHostLauncher(inner, () => {
+    sweeps++;
+    return ps;
+  });
+  const req = { name: KEY } as unknown as Parameters<typeof inner.launch>[0];
+  await expect(launcher.launch(req, new AbortController().signal)).rejects.toThrow(
+    HOST_SWEEP_PENDING_MESSAGE,
+  );
+  expect(launched).toEqual([]);
+  ps = true;
+  await launcher.launch(req, new AbortController().signal);
+  await launcher.launch(req, new AbortController().signal);
+  expect(launched).toEqual([KEY, KEY]);
+  // once swept, never again
+  expect(sweeps).toBe(2);
 });
 
 it("the lifeline reaper kills only the members it saw, as they were", async () => {

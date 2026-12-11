@@ -395,6 +395,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "The capybara-device program polls for its machine credential",
   },
   {
+    route: "POST /api/v1/device/logout",
+    category: "transport",
+    reason: "The capybara-device program gives up its own machine credential on logout",
+  },
+  {
     route: "GET /api/v1/device/pending/:userCode",
     category: "human-only",
     reason: "Shows the machine behind a code the person read off their own machine",

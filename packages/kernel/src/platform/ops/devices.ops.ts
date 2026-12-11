@@ -38,6 +38,14 @@ function stateOf(e: DeviceView): { state: string; reason?: string; next?: string
       next: "Ask an org admin to switch its provider back on; use another device meanwhile.",
     };
   }
+  if (e.loggedOut) {
+    return {
+      state: "logged_out",
+      reason:
+        "Its computer logged out (capybara-device logout); nothing runs on it until the person logs in to this device again.",
+      next: "Ask the person to log in on that computer again, or to remove the device (devices.delete) if they no longer use it; use another device meanwhile.",
+    };
+  }
   if (e.filesLost) {
     return {
       state: "files_lost",

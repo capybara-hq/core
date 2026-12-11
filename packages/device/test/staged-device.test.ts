@@ -676,7 +676,9 @@ describe("staged device parts (W3-M)", () => {
     const ask = vi.fn(async () => ({ answer: "allow" as const }));
     const s = staged({ outside: "never", dialog: { ask } });
     await s.device.binder.bind(request(G1, B1, null), signal());
-    await expect(s.startExec("outside-never")).rejects.toThrow(/^outside_sandbox_refused:/);
+    await expect(s.startExec("outside-never")).rejects.toThrow(
+      /^outside_sandbox_refused\[never\]: /,
+    );
     expect(ask).not.toHaveBeenCalled();
     expect(s.launched).toHaveLength(0);
   });
@@ -687,7 +689,7 @@ describe("staged device parts (W3-M)", () => {
       const s = staged({ outside: "off", dialog: { ask: async () => ({ answer }) } });
       await s.device.binder.bind(request(G1, B1, null), signal());
       // never refuses; not now and no answer leave the question open (consent_needed)
-      const code = answer === "never" ? /^outside_sandbox_refused:/ : /^consent_needed:/;
+      const code = answer === "never" ? /^outside_sandbox_refused\[never\]: / : /^consent_needed\[/;
       await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(code);
       await expect(s.startTask(`task-${answer}`)).rejects.toThrow(code);
       expect(s.launched).toHaveLength(0);

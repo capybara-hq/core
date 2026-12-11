@@ -83,6 +83,81 @@ export function isSandboxScopeDeniedError(e: unknown): e is SandboxScopeDeniedEr
 }
 
 /**
+ * Why a device with an owner refused an approved call to run outside the sandbox for its owner's
+ * consent on the machine: `never` (the owner chose not to be asked), `not-now` (the owner answered
+ * Not now), `timeout` (nobody answered before the call's deadline; with a queued question's id when
+ * it waits in `capybara-device prompts`), `rate_limited` (the machine shows no more dialogs for
+ * now), `unreadable` (the machine cannot read its consent file) and `allowed-late` (the owner
+ * allowed it after the call's deadline: the switch is on, the call is to be retried).
+ */
+export type OutsideSandboxConsentReason =
+  | "never"
+  | "not-now"
+  | "timeout"
+  | "rate_limited"
+  | "unreadable"
+  | "allowed-late";
+
+/** A machine's outside-sandbox consent refusal: its reason and, when queued, the prompt id. */
+export interface OutsideSandboxConsentRefusal {
+  reason: OutsideSandboxConsentReason;
+  /** The queued question's id (8 lowercase hex digits): `capybara-device prompts allow <id>`. */
+  prompt?: string;
+}
+
+const OUTSIDE_CONSENT_REASONS: readonly string[] = [
+  "never",
+  "not-now",
+  "timeout",
+  "rate_limited",
+  "unreadable",
+  "allowed-late",
+];
+const OUTSIDE_CONSENT_RE =
+  /^(consent_needed|outside_sandbox_refused)\[([a-z_-]+)(?: prompt=([0-9a-f]{8}))?\]: /;
+
+/** The code of a refusal's reason: refused for good (`never`, `unreadable`), else still open. */
+const outsideConsentCode = (reason: OutsideSandboxConsentReason) =>
+  reason === "never" || reason === "unreadable" ? "outside_sandbox_refused" : "consent_needed";
+
+/**
+ * The message of a {@link SandboxScopeDeniedError} for an outside-sandbox consent refusal: a
+ * machine-readable head (`outside_sandbox_refused[never]: ` or
+ * `consent_needed[timeout prompt=0a1b2c3d]: `) before the device's own `text`. A device sends it
+ * as an ordinary scope denial (any provider relays the message unchanged); the kernel reads only
+ * the head ({@link outsideSandboxConsentOf}) and writes its own text for the model.
+ */
+export function outsideSandboxConsentMessage(
+  refusal: OutsideSandboxConsentRefusal,
+  text: string,
+): string {
+  const code = outsideConsentCode(refusal.reason);
+  const prompt =
+    refusal.prompt !== undefined && /^[0-9a-f]{8}$/.test(refusal.prompt)
+      ? ` prompt=${refusal.prompt}`
+      : "";
+  return `${code}[${refusal.reason}${prompt}]: ${text}`;
+}
+
+/**
+ * The outside-sandbox consent refusal a scope denial carries in its message's head
+ * ({@link outsideSandboxConsentMessage}), or undefined for any other error. Only the head is read:
+ * a known reason under the code of its family (`outside_sandbox_refused[timeout]` is no refusal
+ * head) and a prompt id of the queued shape.
+ */
+export function outsideSandboxConsentOf(e: unknown): OutsideSandboxConsentRefusal | undefined {
+  if (!isSandboxScopeDeniedError(e)) return undefined;
+  const m = OUTSIDE_CONSENT_RE.exec(e.message);
+  const reason = m?.[2];
+  if (reason === undefined || !OUTSIDE_CONSENT_REASONS.includes(reason)) return undefined;
+  if (m?.[1] !== outsideConsentCode(reason as OutsideSandboxConsentReason)) return undefined;
+  return {
+    reason: reason as OutsideSandboxConsentReason,
+    ...(m[3] !== undefined && { prompt: m[3] }),
+  };
+}
+
+/**
  * A request refused because the machine's connection changed before it was sent: the request
  * never reached the machine, so it ran nothing. A scope refusal (it keeps that error's name, so
  * every scope check treats it as the definite pre-effect failure it is) that the operation path

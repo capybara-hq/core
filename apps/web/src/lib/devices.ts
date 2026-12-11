@@ -106,6 +106,11 @@ export interface Device {
   /** A dial-in device: its machine is connected now; null for any other. */
   online: boolean | null;
   /**
+   * A dial-in device whose machine logged out (`capybara-device logout`) and none signed in to it
+   * since: shown as logged out, not offline. False for any other.
+   */
+  loggedOut: boolean;
+  /**
    * A dial-in device's signed-in machine (its unrevoked one, whatever its connection); null for any
    * other, or when none is signed in.
    */
@@ -174,8 +179,9 @@ export interface DeviceList {
 }
 
 /**
- * What a device is doing, in the order the page decides: a missing provider wins, then lost files,
- * then a dial-in device is online or offline according to its machine's connection.
+ * What a device is doing, in the order the page decides (and the kernel's `devices.list` states): a
+ * missing provider wins, then a dial-in device whose machine logged out, then lost files, then a
+ * dial-in device is online or offline according to its machine's connection.
  */
 export type DeviceState =
   | "unavailable"
@@ -184,10 +190,12 @@ export type DeviceState =
   | "suspended"
   | "notStarted"
   | "online"
-  | "offline";
+  | "offline"
+  | "loggedOut";
 
 export function deviceState(e: Device): DeviceState {
   if (!e.available) return "unavailable";
+  if (e.loggedOut) return "loggedOut";
   if (e.filesLost) return "filesLost";
   if (e.online !== null) return e.online ? "online" : "offline";
   return e.instance?.status ?? "notStarted";
@@ -252,7 +260,7 @@ export const devicePickable = (e: Device): boolean => !deviceStateBlocksUse(devi
 
 /** The states in which nothing can run on a device now (shown with a warning tone). */
 export const deviceStateBlocksUse = (state: DeviceState): boolean =>
-  state === "unavailable" || state === "filesLost" || state === "offline";
+  state === "unavailable" || state === "filesLost" || state === "offline" || state === "loggedOut";
 
 /**
  * Whether the person may create a device: a device provider is on in the org (creating needs the

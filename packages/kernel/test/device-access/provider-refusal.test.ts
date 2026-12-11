@@ -78,11 +78,24 @@ describe("consentDetailsOf", () => {
 describe("hostConsentText", () => {
   it("never repeats the provider's message and names a valid prompt", () => {
     expect(hostConsentText(undefined, "x.y")).toBe(HOST_CONSENT_GENERIC_TEXT);
-    expect(hostConsentText({ reason: "declined", prompt: "deadbeef" }, "x.y")).toBe(
-      "The question is waiting on the computer: its owner can answer it with capybara-device prompts allow deadbeef, on the computer or over ssh.",
-    );
-    expect(hostConsentText({ reason: "timeout" }, "x.y")).toBe(
-      "Waiting for the owner to allow x.y on the computer.",
-    );
+    const queued = hostConsentText({ reason: "declined", prompt: "deadbeef" }, "x.y");
+    expect(queued).toContain("capybara-device prompts allow deadbeef, on the computer or over ssh");
+    expect(queued).toContain("Do not retry it in a loop");
+  });
+
+  // each reason says what happened, what the owner can do, and what the model does next
+  it.each([
+    ["never", /chose never.*capybara-device services enable.*Do not try again/],
+    ["timeout", /Nobody answered.*capybara-device prompts list.*only after they say/],
+    ["not-now", /answered Not now to x\.y.*Ask the user/],
+    ["declined", /refused x\.y a moment ago.*Ask the user first/],
+    ["changed", /files changed.*asks the owner on the computer/],
+    ["revoked", /withdrew the permission.*asks them on the computer again/],
+    ["full", /as many host services as it can.*capybara-device services revoke/],
+    ["rate_limited", /not showing consent dialogs.*capybara-device prompts list/],
+  ] as const)("says what to do for %s", (reason, re) => {
+    const text = hostConsentText({ reason }, "x.y");
+    expect(text).toMatch(re);
+    expect(text).not.toMatch(/check the path/);
   });
 });

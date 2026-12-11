@@ -98,3 +98,15 @@ export function token(
 ): Promise<TokenResponse> {
   return post(fetchFn, `${baseUrl}/api/v1/device/token`, { deviceCode });
 }
+
+/**
+ * `logout`: gives the machine credential up at the deployment, which revokes it and shows the
+ * device as logged out (204, also for a credential already revoked).
+ */
+export async function logoutAtDeployment(
+  fetchFn: FetchFn,
+  baseUrl: string,
+  credential: string,
+): Promise<void> {
+  await post<undefined>(fetchFn, `${baseUrl}/api/v1/device/logout`, { credential });
+}

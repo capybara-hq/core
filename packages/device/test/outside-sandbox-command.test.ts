@@ -89,3 +89,11 @@ it("status, off and never; on and never answer a queued outside-sandbox prompt",
   expect(await run("status")).toBe(0);
   expect(lines.at(-1)).toMatch(/^Outside the sandbox: on/);
 });
+
+it("says what turning it on does in plain words (#1556 e3)", () => {
+  expect(OUTSIDE_SANDBOX_TEXT.en).toContain(
+    "Once this is on, a command you approve in a conversation to run outside the sandbox runs on this computer as you",
+  );
+  expect(OUTSIDE_SANDBOX_TEXT.en).not.toMatch(/to run outside the sandbox run /);
+  expect(OUTSIDE_SANDBOX_TEXT.zh).toContain("你在会话中批准在沙箱外运行的命令");
+});

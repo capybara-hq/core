@@ -2210,7 +2210,8 @@
       "filesLost": "文件已丢失",
       "unavailable": "不可用",
       "online": "在线",
-      "offline": "离线"
+      "offline": "离线",
+      "loggedOut": "已登出"
     },
     "empty": "你还没有设备。",
     "noProviders": {
@@ -2231,6 +2232,7 @@
       "noGuide": "这个设备类型没有提供连接指南，请联系组织管理员。"
     },
     "detail": {
+      "loggedOutNote": "这台电脑已从设备登出，设备上不会运行任何东西。在电脑上运行 capybara-device login 即可再次使用；不再使用时可以删除设备，相关会话的记录会保留。",
       "providerOffNote": "这台设备的设备类型（{provider}）在这个组织里没有启用，文件保留着。",
       "filesLostNote": "该设备的文件已在提供方丢失。重建文件后才能再次使用。",
       "rename": "重命名",

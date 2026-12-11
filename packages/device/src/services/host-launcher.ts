@@ -221,8 +221,10 @@ function processRow(pid: number): ProcessRow | undefined {
  * never killed: a reused pid or process group of an unrelated process cannot carry a 128-bit
  * random token. A record from before the last boot is dropped without killing anything (no
  * process of that run can still exist). If `ps` fails, the sweep logs, kills nothing and keeps the
- * records for the next start. Called when the program starts, before any service is launched; the
- * lifeline guard is the first defense, this the backstop. Returns the pids it killed.
+ * records for the next start and returns null: host services must not start until a sweep
+ * succeeds ({@link sweptHostLauncher}), or a new run's services could stand beside the old run's
+ * while the kernel takes them for gone. Called when the program starts, before any service is
+ * launched; the lifeline guard is the first defense, this the backstop. Returns the pids it killed.
  */
 export function sweepHostLeftovers(
   dir: string,
@@ -232,7 +234,7 @@ export function sweepHostLeftovers(
     kill?: typeof process.kill;
     warn?: (line: string) => void;
   } = {},
-): number[] {
+): number[] | null {
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -272,9 +274,9 @@ export function sweepHostLeftovers(
   } catch (error) {
     // nothing is killed on a guess; the records stay for the next start
     o.warn?.(
-      `Cannot read the process table to stop host services left by a previous run: ${(error as Error).message}`,
+      `Cannot read the process table to stop host services left by a previous run: ${(error as Error).message}; host services stay off until it can be read`,
     );
-    return [];
+    return null;
   }
   const kill = o.kill ?? process.kill;
   const killed: number[] = [];
@@ -290,6 +292,35 @@ export function sweepHostLeftovers(
   }
   for (const file of files) rmSync(file, { force: true });
   return killed;
+}
+
+/** Why a host start is refused while the leftovers of a previous run are not swept. */
+export const HOST_SWEEP_PENDING_MESSAGE =
+  "Host services are off on this machine for now: capybara-device cannot read the process table to stop the host services a previous run may have left. Let it run ps (check the machine's security settings), then start the service again";
+
+/**
+ * `launcher` that launches only once the leftovers of a previous run are swept: `sweep` (a
+ * {@link sweepHostLeftovers} pass, true when it could read the process table) runs before each
+ * launch until it succeeds once; while it fails, a launch is refused with
+ * {@link HOST_SWEEP_PENDING_MESSAGE} (#1556 e5: the kernel forgets the old run's placements on a
+ * new run, so none of them may still be running).
+ */
+export function sweptHostLauncher(
+  launcher: ServiceLauncher,
+  sweep: () => boolean,
+): ServiceLauncher {
+  let swept = false;
+  const ready = (): boolean => {
+    if (!swept) swept = sweep();
+    return swept;
+  };
+  return {
+    ...launcher,
+    launch: async (req, signal) => {
+      if (!ready()) throw new Error(HOST_SWEEP_PENDING_MESSAGE);
+      return launcher.launch(req, signal);
+    },
+  };
 }
 
 /**

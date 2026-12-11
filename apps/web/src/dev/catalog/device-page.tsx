@@ -41,6 +41,7 @@ const DEVICE: Device = {
     reset: false,
   },
   online: true,
+  loggedOut: false,
   machine: {
     id: "m1",
     name: "grant-mbp",

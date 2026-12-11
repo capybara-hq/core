@@ -36,6 +36,7 @@ import {
   hostServiceLauncher,
   loginEnvironment,
   sweepHostLeftovers,
+  sweptHostLauncher,
 } from "./services/host-launcher.js";
 import {
   defaultInstallCacheRoot,
@@ -138,6 +139,8 @@ export interface StagedDeviceOptions {
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
   /** The owner's login environment host services start with (default: {@link loginEnvironment}). */
   hostLoginEnv?: () => Promise<Record<string, string>>;
+  /** The sweep of a previous run's host services (default: {@link sweepHostLeftovers}). */
+  sweepHostLeftovers?: typeof sweepHostLeftovers;
   /** The consent dialog of this machine (default: {@link pickDialog} for it). */
   consentDialog?: Dialog;
   /** Test seams of every generation's backend: its clock and housekeeping tick. */
@@ -475,16 +478,25 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
   // what a previous run of this program left running (it died without stopping them) is killed
   // now, before anything starts; the sweep reads macOS's process table
-  if (hostServices && platform === "darwin") {
+  // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
+  // services stay off: the next launch tries the sweep again first
+  const sweep = (): boolean => {
+    if (!(hostServices && platform === "darwin")) return true;
     const log = o.log ?? ((line: string) => console.error(line));
-    const killed = sweepHostLeftovers(hostRecordDir, { warn: log });
+    const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, { warn: log });
+    if (killed === null) return false;
     if (killed.length > 0)
       log(`Stopped ${killed.length} host service process(es) left by a previous run`);
-  }
-  const hostLauncher = hostServiceLauncher({
-    loginEnv: o.hostLoginEnv ?? loginEnvironment(),
-    recordDir: hostRecordDir,
-  });
+    return true;
+  };
+  const sweptAtStart = sweep();
+  const hostLauncher = sweptHostLauncher(
+    hostServiceLauncher({
+      loginEnv: o.hostLoginEnv ?? loginEnvironment(),
+      recordDir: hostRecordDir,
+    }),
+    () => sweptAtStart || sweep(),
+  );
   const services = new ServiceSupervisor({
     deviceDir,
     workspace: roots.workspace,

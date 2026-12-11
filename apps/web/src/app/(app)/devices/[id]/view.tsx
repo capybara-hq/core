@@ -210,6 +210,9 @@ function Detail({
         }
       >
         {!e.available && <Callout tone="warn">{t("detail.providerOffNote", { provider })}</Callout>}
+        {e.available && state === "loggedOut" && (
+          <Callout tone="info">{t("detail.loggedOutNote")}</Callout>
+        )}
         {e.available && e.filesLost && (
           <Callout tone="warn">
             {t(e.report?.reset === true ? "detail.filesLostNote" : "detail.filesLostNoReset")}

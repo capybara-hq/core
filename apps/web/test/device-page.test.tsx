@@ -268,6 +268,21 @@ describe("one device page for every provider", () => {
     expect(plate().textContent).toContain(Z.state.unavailable);
   });
 
+  // #1556 e4: a logged-out machine is not an offline one, and the device can still be deleted
+  it("a device whose computer logged out says so, distinct from offline, and keeps delete", async () => {
+    await renderDevice(
+      dev({ provider: "device-local", online: false, machine: null, loggedOut: true }),
+      { locale: "zh" },
+    );
+    expect(await screen.findByText(Z.detail.loggedOutNote)).toBeTruthy();
+    expect(plate().textContent).toContain(Z.state.loggedOut);
+    expect(plate().textContent).not.toContain(Z.state.offline);
+    expect(Z.state.loggedOut).toBe("已登出");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: Z.detail.delete }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
   it("概览 is sections in columns: about, network, files, then the danger zone", async () => {
     await renderDevice(dev({ report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });

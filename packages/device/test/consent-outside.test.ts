@@ -1,7 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SandboxOperationScope } from "@capybara-hq/plugin-sdk";
+import {
+  isSandboxScopeDeniedError,
+  outsideSandboxConsentOf,
+  type SandboxOperationScope,
+} from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { promptsCommand } from "../src/commands/prompts.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
@@ -53,7 +57,7 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
     const error = await call.catch((e: unknown) => e);
     expect(error).toBeInstanceOf(OutsideSandboxRefusedError);
     expect((error as Error).message).toBe(
-      "consent_needed: The owner allowed running outside the sandbox; retry the call.",
+      "consent_needed[allowed-late]: The owner allowed running outside the sandbox after the call's deadline; retry the call.",
     );
     expect(consent.readFile().outsideSandbox).toBe("on");
     // the retry runs without a dialog
@@ -77,7 +81,9 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
       expect(outcome.status).toBe("rejected");
       const error = outcome.status === "rejected" ? outcome.reason : undefined;
       expect((error as OutsideSandboxRefusedError).reason).toBe("timeout");
-      expect((error as Error).message).toMatch(/^consent_needed: .*before the call's deadline/);
+      expect((error as Error).message).toMatch(
+        /^consent_needed\[timeout\]: .*before the call's deadline/,
+      );
     }
     expect(held.ask).toHaveBeenCalledTimes(1);
     expect(consent.readFile().outsideSandbox).toBe("off");
@@ -105,7 +111,10 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
     expect(prompt).toMatch(/^[0-9a-f]{8}$/);
     expect(error).toMatchObject({ reason: "timeout", prompt, code: "consent_needed" });
     expect((error as Error).message).toContain(`capybara-device prompts allow ${prompt}`);
-    expect((error as Error).message).toContain("over ssh");
+    expect((error as Error).message).toContain(`consent_needed[timeout prompt=${prompt}]: `);
+    // it crosses the wire as a scope denial (the protocol's `denied` kind), its reason readable
+    expect(isSandboxScopeDeniedError(error)).toBe(true);
+    expect(outsideSandboxConsentOf(error)).toEqual({ reason: "timeout", prompt });
     expect(consent.readFile().outsideSandbox).toBe("off");
   });
 
@@ -165,7 +174,7 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
       now: () => 10_000,
     });
     await expect(gate({ admitBeforeMs: 10_000 + OUTSIDE_DIALOG_MARGIN_MS })).rejects.toThrow(
-      /^consent_needed:/,
+      /^consent_needed\[/,
     );
     expect(ask).not.toHaveBeenCalled();
   });
@@ -213,7 +222,7 @@ describe("the runtime backend", () => {
         { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
         new AbortController().signal,
       ),
-    ).rejects.toThrow(/^outside_sandbox_refused:/);
+    ).rejects.toThrow(/^outside_sandbox_refused\[never\]: /);
     expect(startWorker).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  outsideSandboxConsentOf,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
   parseSandboxOperationScope,
@@ -35,6 +36,7 @@ import {
   OPERATION_REVOKE,
   type ResumeStopProof,
 } from "./operation-revoke.js";
+import { outsideSandboxConsentText } from "./outside-consent-text.js";
 import {
   authorityVectorFor,
   PermissionAuthorityEpochStore,
@@ -130,7 +132,16 @@ export interface OperationFailure {
  * kernel text by the failure's kind only, never the provider's own message, which stays in the
  * operation's recorded result and the dispatcher's log.
  */
-export function launchRefusedText(kind: OperationFailureKind | undefined): string {
+export function launchRefusedText(
+  kind: OperationFailureKind | undefined,
+  message?: string,
+): string {
+  // the machine owner's consent refusal: its reason's text, read from the head only (#1556 e2)
+  const consent =
+    kind === "denied" && message !== undefined
+      ? outsideSandboxConsentOf(new SandboxScopeDeniedError(message))
+      : undefined;
+  if (consent) return outsideSandboxConsentText(consent);
   switch (kind) {
     case "not_sent":
       return "the device's machine reconnected before the start was sent; retry the call";
@@ -1168,7 +1179,7 @@ export class SandboxOperationIntents {
         status: "failed",
         launch_state: "terminal",
         finished_at: new Date(),
-        lost_reason: `launch refused: ${launchRefusedText(failure.kind)}`,
+        lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message)}`,
         stopping_at: null,
       })
       .where("operation_id", "=", r.operation_id)
@@ -1362,7 +1373,7 @@ export class SandboxOperationIntents {
           status: "failed",
           launch_state: "terminal",
           finished_at: new Date(),
-          lost_reason: `launch refused: ${launchRefusedText(failure.kind)}`,
+          lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message)}`,
           stopping_at: null,
         })
         .where("operation_id", "=", id)
