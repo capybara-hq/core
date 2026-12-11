@@ -32,7 +32,15 @@ export interface FakeModelServer {
 /** 本地假模型服务：供插件用原生协议编写夹具。 */
 export async function startFakeModelServer(
   routes: (req: FakeRequest) => FakeResponse,
+  opts: {
+    /**
+     * The address to listen on (default `127.0.0.1`), e.g. a host address an isolated extension's
+     * requests may reach (loopback never is for them).
+     */
+    host?: string;
+  } = {},
 ): Promise<FakeModelServer> {
+  const host = opts.host ?? "127.0.0.1";
   const requests: FakeRequest[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -101,10 +109,10 @@ export async function startFakeModelServer(
       }
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(0, host, resolve));
   const { port } = server.address() as AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: `http://${urlHost(host)}:${port}`,
     requests,
     stop: () =>
       new Promise<void>((resolve) => {
@@ -112,4 +120,9 @@ export async function startFakeModelServer(
         server.closeAllConnections();
       }),
   };
+}
+
+/** A listening address as a URL host (an IPv6 literal in brackets). */
+function urlHost(host: string): string {
+  return host.includes(":") ? `[${host}]` : host;
 }

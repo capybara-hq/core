@@ -4,6 +4,7 @@ import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import { takeConfigFallbacks } from "./capacity-presets.js";
 import { envOverrides } from "./env.js";
 import { fileSource } from "./file-source.js";
+import { insecureLoopbackRefusal } from "./insecure-loopback.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
 import { type KernelConfig, KernelConfigSchema } from "./schema.js";
 import { type ConfigSourceKind, configSourceKind, extensionConfigSources } from "./sources.js";
@@ -164,6 +165,16 @@ export function resolveConfig(
       throw new ConfigError(
         `invalid configuration:\n  - extensionPermissions.autoApprove: ${refused}`,
       );
+    }
+  }
+  // the same rule: local development and tests only
+  if (result.data.net.allowInsecureLoopback) {
+    const refused = insecureLoopbackRefusal({
+      nodeEnv: env.NODE_ENV ?? process.env.NODE_ENV,
+      officialImage: isOfficialImage(),
+    });
+    if (refused !== undefined) {
+      throw new ConfigError(`invalid configuration:\n  - net.allowInsecureLoopback: ${refused}`);
     }
   }
   return result.data;

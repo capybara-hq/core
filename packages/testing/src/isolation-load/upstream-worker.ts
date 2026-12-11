@@ -4,29 +4,33 @@ import { startFakeModelServer } from "../fake-model-server.js";
 
 import type { UpstreamObservations } from "./process-protocol.js";
 
-export async function startUpstreams(diagnostics = false) {
+/** `host`: the address the fake servers listen on (default loopback). */
+export async function startUpstreams(diagnostics = false, host?: string) {
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
     for (const close of stops.reverse()) await close().catch(() => {});
   };
   try {
-    const model = await startFakeModelServer((req) => {
-      const body = req.body as { deltas?: unknown; intervalMs?: unknown } | undefined;
-      if (req.path !== "/stream" || typeof body?.deltas !== "number") {
-        return { status: 404, json: { error: "unknown route" } };
-      }
-      return {
-        status: 200,
-        sse: Array.from({ length: body.deltas }, (_, index) => ({
-          data: JSON.stringify({ index, delta: "token" }),
-        })),
-        intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : 0,
-      };
-    });
+    const model = await startFakeModelServer(
+      (req) => {
+        const body = req.body as { deltas?: unknown; intervalMs?: unknown } | undefined;
+        if (req.path !== "/stream" || typeof body?.deltas !== "number") {
+          return { status: 404, json: { error: "unknown route" } };
+        }
+        return {
+          status: 200,
+          sse: Array.from({ length: body.deltas }, (_, index) => ({
+            data: JSON.stringify({ index, delta: "token" }),
+          })),
+          intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : 0,
+        };
+      },
+      host === undefined ? {} : { host },
+    );
     stops.push(() => model.stop());
-    const channel = await startFakeChannelServer();
+    const channel = await startFakeChannelServer(host === undefined ? {} : { host });
     stops.push(() => channel.stop());
-    const mcp = await startMcpUpstream(diagnostics);
+    const mcp = await startMcpUpstream(diagnostics, host);
     stops.push(mcp.stop);
     // A load run does not need the fake servers' assertion history.
     const trim = setInterval(() => {
@@ -47,9 +51,10 @@ export async function startUpstreams(diagnostics = false) {
   }
 }
 
-export async function startMcpUpstream(diagnostics = false) {
+export async function startMcpUpstream(diagnostics = false, host?: string) {
   let observations: UpstreamObservations = { visits: [], dropped: 0 };
   const mcp = await startFakeMcpServer({
+    ...(host !== undefined && { host }),
     ...(diagnostics && {
       onRequestComplete(observation) {
         const id = observation.headers["x-capybara-load-call"];

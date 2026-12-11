@@ -104,6 +104,12 @@ export interface FakeMcpRequest {
 
 export interface FakeMcpServerOptions {
   tools: FakeMcpTool[];
+  /**
+   * The address to listen on (default `127.0.0.1`), e.g. a host address an isolated extension's
+   * requests may reach (loopback never is for them).
+   */
+  host?: string;
+
   /** 给出时声明 resources 能力（空数组也算支持）。 */
   resources?: FakeMcpResource[];
   /** 给出时声明 prompts 能力（空数组也算支持）。 */
@@ -478,9 +484,10 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
       else res.end();
     });
   });
-  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const host = opts.host ?? "127.0.0.1";
+  await new Promise<void>((resolve) => http.listen(0, host, resolve));
   const { port } = http.address() as AddressInfo;
-  base = `http://127.0.0.1:${port}`;
+  base = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   return {
     url: `${base}/mcp`,
     calls,

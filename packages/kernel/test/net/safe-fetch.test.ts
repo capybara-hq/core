@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createExtensionNet, fenceExtensionNet } from "../../src/ctx/net.js";
+import { createExtensionNet, createPushEgress, fenceExtensionNet } from "../../src/ctx/net.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
@@ -994,4 +994,50 @@ it("serving ctx.net follows ctx.signal only while a request runs and still cuts 
     finish();
     life.abort();
   }
+});
+
+describe("net.allowInsecureLoopback by lane", () => {
+  const services = (allowInsecureLoopback: boolean) => ({
+    config: {
+      get: () => ({ net: { allowInsecureLoopback, noProxy: [] } }),
+    } as unknown as Pick<KernelConfigService, "get">,
+    allowances: { policyFor: async () => LOOPBACK },
+  });
+  const net = (allowInsecureLoopback: boolean, isolated?: boolean) =>
+    createExtensionNet({
+      ...services(allowInsecureLoopback),
+      log: { warn: () => {} },
+      plugin: "loopback-test",
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      signal: new AbortController().signal,
+      ...(isolated !== undefined && { isolated }),
+    });
+  const url = () => `http://127.0.0.1:${port}/loop`;
+
+  it("an in-process extension reaches plain http loopback only when the setting is on", async () => {
+    expect(await (await net(true).fetch(url())).text()).toBe("ok");
+    await expect(net(false).fetch(url())).rejects.toMatchObject({ name: "NetDeniedError" });
+  });
+
+  it("an isolated extension never reaches plain http loopback, the setting on or not", async () => {
+    await expect(net(true, true).fetch(url())).rejects.toMatchObject({ name: "NetDeniedError" });
+    await expect(net(false, true).fetch(url())).rejects.toMatchObject({ name: "NetDeniedError" });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("isolated push egress refuses loopback; in-process push egress follows the setting", async () => {
+    const life = new AbortController();
+    try {
+      const read = (egress: ReturnType<typeof createPushEgress>) =>
+        egress.fetch(url(), { signal: AbortSignal.timeout(5_000) }, (r) => r.text());
+      await expect(
+        read(createPushEgress(services(true), life.signal, { isolated: true })),
+      ).rejects.toMatchObject({ name: "NetDeniedError" });
+      expect(seen).toHaveLength(0);
+      expect(await read(createPushEgress(services(true), life.signal))).toBe("ok");
+    } finally {
+      life.abort();
+    }
+  });
 });

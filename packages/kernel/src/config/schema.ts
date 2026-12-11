@@ -35,6 +35,7 @@ import {
   DEFAULT_CAPACITY_PRESET,
   noteConfigFallback,
 } from "./capacity-presets.js";
+import { insecureLoopbackRefusal } from "./insecure-loopback.js";
 
 /** 配置字段的元信息：是否可热更新、是否敏感、说明。 */
 export interface FieldMeta {
@@ -998,7 +999,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Testing only: lift every loopback and unspecified-address refusal for extensions' ctx.net.fetch (127.0.0.0/8, ::1, 0.0.0.0/8, ::), including plain http to them (fake servers in test stacks). Link-local and cloud metadata addresses stay refused. It also lifts the loopback refusal for the extension isolation Engine API's port, so never set it where the Engine listens on loopback. Never set it in production",
+              "Local development and tests only: lift every loopback and unspecified-address refusal for in-process extensions' ctx.net.fetch (127.0.0.0/8, ::1, 0.0.0.0/8, ::), including plain http to them (fake servers in test stacks). It never applies to an isolated extension. Link-local and cloud metadata addresses stay refused. It also lifts the loopback refusal for the extension isolation Engine API's port, so never set it where the Engine listens on loopback. Refused (the configuration does not load) in the official images and with NODE_ENV=production",
           }),
         ),
       allowPrivateHosts: z
@@ -1096,6 +1097,17 @@ export const KernelConfigSchema = z.strictObject({
               'Named private destinations that extensions\' ctx.net.fetch requests made outside an organization may reach, e.g. {"llm-gateway":{"origin":"https://llm.corp.internal:8443","pathPrefix":"/v1","methods":["GET","POST"],"plugins":["anthropic","openai"]}} for a model provider pointed at an internal gateway. A request is admitted when it comes from a listed plugin (its extension name), carries no organization, and goes to exactly the origin (scheme, host and port; http allowed when the origin says http) under pathPrefix (default /; under a narrower prefix, encoded slashes or percent signs, ; parameters and encoded dot segments are refused) with one of methods (unset: any; when set, method-override headers and a _method query parameter are refused). Its host is still resolved and checked and the connection pinned to the checked addresses; link-local and cloud metadata addresses stay refused, loopback unless allowLoopback, and no alias may use the port of the extension isolation Engine API (extensionHost.isolation.engineUrl) on any host. Alias requests never use net.httpsProxy, so no net.noProxy entry is needed. Redirects are not followed. An organization\'s own URLs use its allowed internal endpoints, never an alias. Loopback, link-local, metadata and the Engine are judged on the resolved addresses at request time',
           }),
         ),
+    })
+    // Local development and tests only, also for a config built without resolveConfig
+    // (config/insecure-loopback.ts)
+    .superRefine((v, ctx) => {
+      if (!v.allowInsecureLoopback) return;
+      const refused = insecureLoopbackRefusal({
+        nodeEnv: process.env.NODE_ENV,
+        officialImage: isOfficialImage(),
+      });
+      if (refused !== undefined)
+        ctx.addIssue({ code: "custom", path: ["allowInsecureLoopback"], message: refused });
     })
     .prefault({} as never),
   extensionPermissions: z

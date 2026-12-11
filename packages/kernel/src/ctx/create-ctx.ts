@@ -1991,7 +1991,7 @@ export function createExtensionContext(
     ...(identity.inProcess === false &&
       deps.net !== undefined &&
       perms.pushDelivery?.length && {
-        pushEgress: createPushEgress(deps.net, lifecycle.signal),
+        pushEgress: createPushEgress(deps.net, lifecycle.signal, { isolated: true }),
         checkPushPermission: pushPermission,
       }),
     ...(identity.inProcess === false &&
@@ -2035,6 +2035,7 @@ export function createExtensionContext(
           signal: lifecycle.signal,
           privateEndpointDeclared,
           reuseConnections: true,
+          ...(identity.inProcess === false && { isolated: true }),
           privateEndpointDenied: (alias, reason) =>
             auditDenial(`${reason} ${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`),
           privateEndpointGranted: async (alias) => {

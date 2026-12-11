@@ -45,10 +45,11 @@ export interface Arm {
 
 /**
  * An isolated fixture's `ctx.net` request is approved by a domain in its manifest or by one of the
- * org's internal endpoint allowances. The fake servers listen on loopback, which neither the
- * manifest nor the super admin route accepts, so their exact origins are seeded as allowances
- * directly (test setup; the kernel only reads these rows). Requests to them then go through the
- * same broker check as any approved origin. `net.allowInsecureLoopback` lets them connect.
+ * org's internal endpoint allowances. With isolation the fake servers listen on a private host
+ * address (the Engine's bridge gateway, `infra.ts`), since an isolated extension never reaches
+ * loopback; their exact origins are seeded as allowances directly (test setup; the kernel only
+ * reads these rows), and requests to them go through the same broker check as any approved
+ * internal origin. Without isolation they stay on loopback (in-process `net.allowInsecureLoopback`).
  */
 async function allowFakeOrigins(adminUrl: string, orgId: string, urls: string[]): Promise<void> {
   const client = new pg.Client({ connectionString: adminUrl });

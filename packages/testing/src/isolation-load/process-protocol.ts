@@ -43,8 +43,8 @@ export interface RemoteError {
 }
 
 export type WorkerStart =
-  | { role: "upstream"; diagnostics?: true }
-  | { role: "heavy-upstream"; diagnostics?: true }
+  | { role: "upstream"; diagnostics?: true; host?: string }
+  | { role: "heavy-upstream"; diagnostics?: true; host?: string }
   | {
       role: "replica";
       kind: "control" | "isolated";

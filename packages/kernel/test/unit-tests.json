@@ -255,6 +255,7 @@
   "catalog/publisher-evidence.test.ts",
   "config/capacity-presets.test.ts",
   "config/auto-approve.test.ts",
+  "config/insecure-loopback.test.ts",
   "extensions/bootstrap-review-hash.test.ts",
   "extensions/revision-review.test.ts",
   "linked-signal.test.ts"

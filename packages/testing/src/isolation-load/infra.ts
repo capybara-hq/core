@@ -1,6 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
-import { createConnection } from "node:net";
+import { request } from "node:http";
+import { createConnection, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TestContainers } from "testcontainers";
@@ -153,14 +155,21 @@ export async function startInfra(opts: {
     if (pg.status === "rejected") throw pg.reason;
     if (redis.status === "rejected") throw redis.reason;
     const diagnosticOptions = opts.diagnostics ? { diagnostics: true as const } : {};
+    // An isolated extension's ctx.net never reaches loopback (net.allowInsecureLoopback does not
+    // apply to it), so with isolation the fakes listen on a private host address that the org's
+    // allowances admit, as a real internal endpoint is reached
+    const host = opts.isolation ? await upstreamHost(opts.isolation.engineSocket) : undefined;
+    const hostOption = host === undefined ? {} : { host };
     const upstream = await processes.start("upstream", opts.workDir, {
       role: "upstream",
       ...diagnosticOptions,
+      ...hostOption,
     });
     const heavyUpstream = opts.splitHeavyUpstream
       ? await processes.start("heavy-upstream", opts.workDir, {
           role: "heavy-upstream",
           ...diagnosticOptions,
+          ...hostOption,
         })
       : undefined;
     const { model, channel, mcp } = upstream.ready;
@@ -186,6 +195,54 @@ export async function startInfra(opts: {
     await stop();
     throw error;
   }
+}
+
+/** The Engine API's `bridge` network gateway (IPv4), or undefined when it has none. */
+async function bridgeGateway(socketPath: string): Promise<string | undefined> {
+  const body = await new Promise<string>((resolve, reject) => {
+    const req = request({ socketPath, path: "/networks/bridge", method: "GET" }, (res) => {
+      let data = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        data += chunk;
+      });
+      res.on("end", () => resolve(res.statusCode === 200 ? data : ""));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  if (body === "") return undefined;
+  const configs = (JSON.parse(body) as { IPAM?: { Config?: { Gateway?: unknown }[] } }).IPAM
+    ?.Config;
+  return configs
+    ?.map((c) => c.Gateway)
+    .find((g): g is string => typeof g === "string" && isIP(g) === 4);
+}
+
+/**
+ * The host address the fake upstreams listen on with isolation: the bridge gateway of the
+ * isolation Engine, else of the default Docker Engine (both a host interface the kernel reaches,
+ * like the address of an internal endpoint), checked to be an address of this host. Throws when
+ * there is none: never loopback, which an isolated extension's ctx.net must not reach.
+ */
+async function upstreamHost(engineSocket: string): Promise<string> {
+  const local = new Set(
+    Object.values(networkInterfaces())
+      .flat()
+      .map((a) => a?.address),
+  );
+  const candidates = [
+    engineSocket,
+    process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ?? "/var/run/docker.sock",
+  ];
+  for (const socket of candidates) {
+    const gateway = await bridgeGateway(socket).catch(() => undefined);
+    if (gateway !== undefined && local.has(gateway)) return gateway;
+  }
+  throw new Error(
+    "No host address for the fake upstreams: neither the isolation Engine nor the default Docker Engine has a bridge network whose gateway is an address of this host. Isolated extensions never reach loopback, so the fakes cannot listen there",
+  );
 }
 
 async function startIsolation(
