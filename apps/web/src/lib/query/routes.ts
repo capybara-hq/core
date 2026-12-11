@@ -29,7 +29,7 @@ import {
 import { type ConnectorSummary, canManageConnectors, personalConnectors } from "../connectors";
 import type { Conversation } from "../conversations";
 import { codeParam, defaultDeviceOrg } from "../device-sign-in";
-import { chosenDeviceId, type DeviceList } from "../devices";
+import { chosenDeviceId, type Device, type DeviceList, deviceHasOwner } from "../devices";
 import { EVAL_RUNS_PREFIX, type EvalSetDetail } from "../evals";
 import { pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
@@ -162,7 +162,7 @@ import {
   queueQuery,
 } from "./conversation";
 import { deviceProvidersQuery, pendingDeviceQuery } from "./device-sign-in";
-import { deviceProjectsQuery, deviceQuery, devicesQuery } from "./devices";
+import { devicePrivateHostsQuery, deviceProjectsQuery, deviceQuery, devicesQuery } from "./devices";
 import { directoryStateQuery, platformDirectoryOrgsQuery } from "./directory";
 import {
   type EvalRunState,
@@ -1254,6 +1254,14 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
         : // the projects are read from the database only; their suggestions ask the device and
           // wait for the add form
           [q(deviceQuery(orgId, params.id)), q(deviceProjectsQuery(orgId, params.id))],
+    // a device with an owner shows its remembered private hosts on the overview
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's dependent prefetch step
+    then: async ({ orgId, params }, qc) => {
+      if (orgId === null || params.id === undefined) return;
+      const read = qc.getQueryData<{ device: Device }>(deviceQuery(orgId, params.id).queryKey);
+      if (read === undefined || !deviceHasOwner(read.device)) return;
+      await qc.prefetchQuery({ ...q(devicePrivateHostsQuery(orgId, params.id)), retry: false });
+    },
   },
   {
     pattern: "/connectors/install",

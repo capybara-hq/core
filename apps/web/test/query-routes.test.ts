@@ -327,12 +327,25 @@ describe("the route table", () => {
     expect(matchRoute("/devices")?.entry.pattern).toBe("/devices");
   });
 
-  it("the device page has no extra prefetch step", () => {
-    const m = matchRoute("/devices/d1");
-    expect(m?.entry.pattern).toBe("/devices/[id]");
-    // the removed org-settings read is gone: the entry only prefetches the device itself
-    expect(m?.entry.then).toBeUndefined();
-  });
+  it.each([
+    [false, 0],
+    [true, 1],
+  ])(
+    "the device page reads the private hosts only for a device with an owner (%s)",
+    async (owner, reads) => {
+      const D = "/api/v1/orgs/o1/devices/d1";
+      const calls = stubApi({
+        [`GET ${D}`]: () => json(200, { device: { id: "d1", dialIn: owner } }),
+        [`GET ${D}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
+        [`GET ${D}/private-hosts`]: () => json(200, { items: [] }),
+      });
+      const qc = makeQueryClient();
+      await expect(prefetchRoute(qc, "/devices/d1", { me: ME, orgId: "o1" })).resolves.toBe("ok");
+      // no org-settings read either: the removed one stays gone
+      expect(calls.filter((c) => c.url.endsWith("/private-hosts"))).toHaveLength(reads);
+      expect(calls.map((c) => c.url).filter((u) => !u.startsWith(D))).toEqual([]);
+    },
+  );
 });
 
 describe("prefetchRoute's then", () => {

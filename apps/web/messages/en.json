@@ -670,7 +670,6 @@
       "project_name_invalid": "This project name is not allowed: use 1-64 characters, not . or .., without / or control characters, and without spaces at either end.",
       "project_name_taken": "This device already has a project with this name. Choose another name.",
       "project_limit_reached": "This device has reached its limit of 100 projects. Remove one to add another.",
-      "project_outside_mode": "This directory is outside this device's project reach. With the workspace reach only the workspace can hold a project; the computer's owner widens the reach on the computer.",
       "project_path_missing": "This directory does not exist on the device. Check the path.",
       "project_path_too_broad": "This directory holds your home directory (or other people's files), which is too broad. Pick the project's own directory, your home or a directory below it.",
       "project_refused": "The device refused this directory.",
@@ -691,7 +690,8 @@
       "provider_unavailable": "This device's provider is off in this organization, paused by the platform, missing, or unable to accept machines. Ask a super admin to resume a paused provider or an org admin to check the organization settings.",
       "provider_required": "Choose a device provider. If none is offered, ask an org admin to switch one on or a super admin to resume a provider paused by the platform.",
       "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device.",
-      "setting_not_allowed": "Keep awake is a setting of a computer connected with capybara-device; this device has no owner machine."
+      "setting_not_allowed": "Keep awake is a setting of a computer connected with capybara-device; this device has no owner machine.",
+      "private_host_not_found": "This private host is no longer remembered on the device. Reload the page."
     },
     "app_auth": {
       "code_invalid": "This sign-in link is invalid or has expired. Start signing in again from the {product} app.",
@@ -2279,14 +2279,12 @@
       "limited": {
         "platform": "Limited to the allowlist by the platform (super admin)",
         "org": "Limited to the allowlist by the organization (organization admin)",
-        "provider": "Limited to the allowlist by the device's provider",
-        "owner": "Limited to the allowlist by the owner of the machine it runs on"
+        "provider": "Limited to the allowlist by the device's provider"
       },
       "closed": {
         "platform": "Closed by the platform (super admin)",
         "org": "Closed by the organization (organization admin)",
-        "provider": "Closed by the device's provider",
-        "owner": "Closed by the owner of the machine it runs on"
+        "provider": "Closed by the device's provider"
       },
       "hosts": "This device's hosts",
       "hostsHelp": "Its own list only narrows the organization's: a host outside the organization's list is refused. With none of its own, the organization's hosts apply.",
@@ -2301,10 +2299,65 @@
       "pendingNextUse": "Takes effect at the next use; files are kept.",
       "pendingFilesReset": "Takes effect after the files are rebuilt."
     },
+    "approvals": {
+      "title": "Approvals",
+      "description": "Private network hosts approved in conversations stay allowed on this device until you revoke them. Every approval and access is audited.",
+      "label": "Remembered private hosts",
+      "empty": "No private host has been approved on this device.",
+      "approvedAt": "Approved {at}",
+      "revoke": "Revoke",
+      "revokeLabel": "Revoke {host}",
+      "revokeTitle": "Revoke access to {host}?",
+      "revokeHint": "Agents on this device can no longer reach {host}, and the commands running on it now are stopped. The next access asks again in the conversation.",
+      "revoked": "Access to {host} is revoked.",
+      "loadFailed": "The approvals could not be loaded.",
+      "retry": "Retry"
+    },
+    "keepAwake": {
+      "title": "Keep awake",
+      "description": "Whether the computer stops itself from sleeping for this device.",
+      "label": "Keep the computer awake",
+      "options": {
+        "off": "Off",
+        "while-busy": "While an agent is working",
+        "connected": "Whenever it is connected"
+      },
+      "saved": "Keep awake is saved."
+    },
     "overview": {
       "about": "About",
       "noReport": "The device's provider did not answer.",
-      "notStarted": "This device hasn't started yet. Its provider's description appears after first use."
+      "notStarted": "This device hasn't started yet. Its provider's description appears after first use.",
+      "rules": {
+        "title": "What this device may do",
+        "groupFiles": "Files",
+        "groupNetwork": "Network",
+        "groupPrograms": "Programs",
+        "line": "{rule}: {value}",
+        "consent": "Its owner agreed to these rules on the computer when connecting it.",
+        "read": "Read files",
+        "readValue": "The whole computer except the deny list (secrets, credentials and the device program's own state)",
+        "writeProject": "Write files, with a project",
+        "writeProjectValue": "The project directory, the workspace and temp",
+        "writeFree": "Write files, without a project",
+        "writeFreeValue": "{dir}, the workspace and temp",
+        "extraDir": "Another directory",
+        "extraDirValue": "Asked in the conversation, valid for that conversation only",
+        "protected": "Protected paths",
+        "protectedValue": "Shell startup files, ~/.ssh, git hooks and config: never writable in the sandbox",
+        "internet": "Public internet",
+        "internetValue": "Open",
+        "localhost": "Localhost",
+        "localhostValue": "Open; dev servers get HOST=127.0.0.1",
+        "private": "Private networks",
+        "privateValue": "The first access to a host asks in the conversation; an approval is remembered for this device",
+        "metadata": "Metadata addresses",
+        "metadataValue": "Always closed",
+        "outside": "Run outside the sandbox",
+        "outsideValue": "Asked per call in the conversation",
+        "services": "Host services",
+        "servicesValue": "Off unless the owner allows them on the computer"
+      }
     },
     "files": {
       "title": "Files"
