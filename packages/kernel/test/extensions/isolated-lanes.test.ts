@@ -14,7 +14,14 @@ import {
   childConfigPrepareSchema,
   childInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
-import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  CODEC_RPC_CEILING_MS,
+  CodecInvocation,
+} from "../../src/extensions/isolated/codecs/index.js";
+import {
+  IsolatedLaneColdStart,
+  LANE_COLD_START_BUDGET_MS,
+} from "../../src/extensions/isolated/cold-start.js";
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
@@ -2634,4 +2641,155 @@ it("records a masked RPC error code while preserving the caller's deadline error
     lanes.invoke("run", ["late"], { ...org("budget"), deadline: performance.now() + 50 }),
   ).rejects.toMatchObject({ code: "deadline" });
   expect(onMaskedInvokeError).toHaveBeenCalledExactlyOnceWith("refused");
+});
+
+describe("a cold lane start does not spend the codec's method limit (#1519)", () => {
+  const METHOD_MS = 2_000;
+  let sequence = 0;
+
+  /** As revision.ts: the codec starts its limit before admission and follows the caller. */
+  function codecCall(
+    lanes: IsolatedLanes,
+    orgId: string,
+    args: unknown[],
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const codec = new CodecInvocation(
+      {
+        invocation: `cold-${++sequence}`,
+        mode: "org",
+        orgId,
+        role: "api",
+        revision: "revision-a",
+      },
+      {
+        parentDeadline: performance.now() + CODEC_RPC_CEILING_MS,
+        maxTimeoutMs: METHOD_MS,
+        maxReferences: 0,
+        ...(signal && { signal }),
+      },
+    );
+    return codec
+      .run(() => lanes.invoke("run", args, { ...org(orgId, "api", signal), codec }))
+      .then((value) => {
+        codec.complete();
+        return value;
+      })
+      .finally(() => codec.close());
+  }
+
+  /** Holds the lane of `orgId` in initialize until released. */
+  function slowStart(orgId: string) {
+    const starting = gate();
+    const ready = gate();
+    beforeInitialize = (initOrg) => {
+      if (initOrg !== orgId) return;
+      starting.resolve();
+      return ready.promise;
+    };
+    return { starting: starting.promise, release: ready.resolve };
+  }
+
+  // The lane's own initialize timeout (maxQueueWaitMs) stays above the cold start budget here.
+  const patientQuota = () =>
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, maxQueueWaitMs: 30_000 }));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  });
+
+  it("completes a call whose lane takes longer than its method limit to start", async () => {
+    const lanes = supervisor();
+    await lanes.register();
+    const lane = slowStart("cold");
+    const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+    const pending = codecCall(lanes, "cold", ["answer"]);
+    await lane.starting;
+    await vi.advanceTimersByTimeAsync(3_000);
+    lane.release();
+    await expect(pending).resolves.toBe("answer");
+    // The extension still gets only its method limit, counted from the ready lane.
+    const timeoutMs = calls.mock.calls.find(([method]) => method === "invoke")?.[2]?.timeoutMs;
+    expect(timeoutMs).toBe(METHOD_MS);
+  });
+
+  it("still ends a handler slower than its method limit once the lane is ready", async () => {
+    const lanes = supervisor();
+    await lanes.register();
+    const lane = slowStart("cold");
+    const entered = gate();
+    handleInvocation = (_method, _payload, signal) =>
+      new Promise((_resolve, reject) => {
+        entered.resolve();
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    const pending = codecCall(lanes, "cold", ["slow"]).catch((error: unknown) => error);
+    await lane.starting;
+    await vi.advanceTimersByTimeAsync(3_000);
+    lane.release();
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(METHOD_MS);
+    const error = await pending;
+    expect(error).toMatchObject({ code: "deadline" });
+    expect(error).not.toBeInstanceOf(IsolatedLaneColdStart);
+  });
+
+  it("fails with a cold start error once the lane start exceeds its budget", async () => {
+    const lanes = supervisor(patientQuota());
+    await lanes.register();
+    const lane = slowStart("cold");
+    const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+    const pending = codecCall(lanes, "cold", ["never sent"]).catch((error: unknown) => error);
+    await lane.starting;
+    await vi.advanceTimersByTimeAsync(LANE_COLD_START_BUDGET_MS - 1);
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await pending;
+    expect(error).toBeInstanceOf(IsolatedLaneColdStart);
+    expect(error).toMatchObject({ code: "deadline", reason: "lane_cold_start" });
+    lane.release();
+    expect(calls.mock.calls.some(([method]) => method === "invoke")).toBe(false);
+  });
+
+  it("rejects at once when the caller aborts during the cold wait", async () => {
+    const lanes = supervisor();
+    await lanes.register();
+    const lane = slowStart("cold");
+    const caller = new AbortController();
+    let settled = false;
+    const pending = codecCall(lanes, "cold", ["never sent"], caller.signal)
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    await lane.starting;
+    // Past the method limit, well before the cold start budget.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(settled).toBe(false);
+    caller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect(await pending).toMatchObject({ code: "cancelled" });
+    lane.release();
+  });
+
+  it("shares one lane start among concurrent cold calls of the same org", async () => {
+    const lanes = supervisor();
+    await lanes.register();
+    const lane = slowStart("cold");
+    const pending = Promise.all(
+      Array.from({ length: 5 }, (_, index) => codecCall(lanes, "cold", [index])),
+    );
+    await lane.starting;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(created.filter(({ org }) => org === "cold")).toHaveLength(1);
+    lane.release();
+    await expect(pending).resolves.toEqual([0, 1, 2, 3, 4]);
+    expect(created.filter(({ org }) => org === "cold")).toHaveLength(1);
+  });
 });

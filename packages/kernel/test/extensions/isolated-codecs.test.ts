@@ -238,6 +238,46 @@ describe("isolated codec invocation", () => {
     owned.complete();
   });
 
+  it("leaves a cold lane start out of the method limit and re-bases it, capped by the parent", async () => {
+    const { lane, ...beforeAdmission } = scope;
+    const owned = invocation({ parentDeadline: performance.now() + 1_000, maxTimeoutMs: 100 });
+    const unbound = invocation(
+      { parentDeadline: performance.now() + 1_000, maxTimeoutMs: 100 },
+      beforeAdmission,
+    );
+    expect(() => owned.suspendForColdStart()).toThrow(IsolatedRpcError);
+    owned.close();
+    unbound.suspendForColdStart();
+    expect(unbound.deadline).toBe(performance.now() + 1_000);
+    expect(() => unbound.suspendForColdStart()).toThrow(IsolatedRpcError);
+    // The lane takes longer than the method limit to start: the invocation stays live.
+    await vi.advanceTimersByTimeAsync(300);
+    expect(unbound.signal.aborted).toBe(false);
+    unbound.laneReady();
+    expect(unbound.remainingMs()).toBe(100);
+    unbound.bindLane({ ...beforeAdmission, lane });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(unbound.signal.reason).toMatchObject({ code: "deadline" });
+
+    const late = invocation(
+      { parentDeadline: performance.now() + 500, maxTimeoutMs: 100 },
+      beforeAdmission,
+    );
+    late.suspendForColdStart();
+    await vi.advanceTimersByTimeAsync(450);
+    late.laneReady();
+    // Re-based on the ready lane, but never past the parent deadline.
+    expect(late.remainingMs()).toBe(50);
+    late.close();
+
+    const failed = invocation({ parentDeadline: performance.now() + 500 }, beforeAdmission);
+    failed.suspendForColdStart();
+    const reason = new IsolatedRpcError("deadline");
+    failed.failColdStart(reason);
+    expect(failed.signal.reason).toBe(reason);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("expires and releases references under the invocation and reference deadlines", async () => {
     const owned = invocation({ maxReferences: 2 });
     const short = owned.issueHandle("short", performance.now() + 10);

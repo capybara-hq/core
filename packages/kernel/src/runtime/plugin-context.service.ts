@@ -9,12 +9,15 @@ import { Inject, Injectable } from "@nestjs/common";
 import { EventLog } from "../conversations/event-log.js";
 import type { ConversationEvent } from "../conversations/events.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
+import { IsolatedLaneColdStart, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { ExtensionPointDefaults, type PointProvider } from "../extensions/point-defaults.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { untilAborted } from "../until-aborted.js";
@@ -56,7 +59,8 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 /**
  * Run start's plugin context (memory plugin spec §6.1): asks every `context@1` provider enabled in
  * the org (valid config and policy at both scopes) for its text, in parallel and outside any transaction, each under the
- * run's signal and {@link CONTEXT_LIMITS}.timeoutMs; then appends a `plugin_context` event for each
+ * run's signal and {@link CONTEXT_LIMITS}.timeoutMs (plus the lane start budget for an isolated
+ * provider, `isolatedCallBudget`); then appends a `plugin_context` event for each
  * plugin whose text differs from the latest one it recorded in the conversation. Fail open: a
  * provider that throws, times out or returns too much is skipped for this run (its earlier text
  * stays in effect) and logged. A provider loaded here that recorded text but no longer serves the
@@ -151,8 +155,11 @@ export class PluginContextService {
     input: PluginContextInput,
     tools: string[],
   ): Promise<Answer> {
-    // abort-any(short): roots are the run's signals and a 2 s timeout
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(CONTEXT_LIMITS.timeoutMs)]);
+    // An isolated provider may first wait for its lane to start: that wait has its own budget, and
+    // the isolated call still limits the provider's work to CONTEXT_LIMITS.timeoutMs.
+    const bounded = linkSignals([input.signal]);
+    bounded.deadline(isolatedCallBudget(p.impl, CONTEXT_LIMITS.timeoutMs));
+    const { signal } = bounded;
     let result: ContextResult;
     try {
       result = await untilAborted(
@@ -179,7 +186,15 @@ export class PluginContextService {
       if (signal.aborted) {
         return { ok: false, reason: input.signal.aborted ? "run aborted" : "timed out" };
       }
+      // The provider's lane did not start in time: not the provider's own timeout or failure.
+      if (err instanceof IsolatedLaneColdStart) return { ok: false, reason: err.reason };
+      // An isolated provider ran past its own limit once its lane was ready.
+      if (err instanceof IsolatedRpcError && err.code === "deadline") {
+        return { ok: false, reason: "timed out" };
+      }
       return { ok: false, reason: `threw: ${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      bounded.dispose();
     }
     if (result === null) return { ok: true, text: "" };
     const text = (result as { text?: unknown } | undefined)?.text;

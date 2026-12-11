@@ -99,13 +99,16 @@ type Reference<Handle, Callback> = { expiresAt: number } & (
 export class CodecInvocation<Handle, Callback> {
   readonly scope: CodecAdmissionScope;
   private boundScope: CodecScope | undefined;
-  readonly deadline: number;
+  private current: number;
+  private readonly parentDeadline: number;
+  private readonly maxTimeoutMs: number;
+  private coldStarting = false;
   private readonly now: () => number;
   private readonly parent: AbortSignal | undefined;
   private readonly maxReferences: number;
   private readonly controller = new AbortController();
   private readonly references = new Map<string, Reference<Handle, Callback>>();
-  private readonly timer?: ReturnType<typeof setTimeout>;
+  private timer?: ReturnType<typeof setTimeout>;
 
   constructor(
     scope: CodecAdmissionScope,
@@ -123,22 +126,55 @@ export class CodecInvocation<Handle, Callback> {
     if (scope.lane !== undefined) this.boundScope = Object.freeze({ ...scope, lane: scope.lane });
     this.now = now ?? (() => performance.now());
     const started = this.now();
-    this.deadline = Math.min(parentDeadline, started + maxTimeoutMs);
+    this.parentDeadline = parentDeadline;
+    this.maxTimeoutMs = maxTimeoutMs;
+    this.current = Math.min(parentDeadline, started + maxTimeoutMs);
     this.maxReferences = maxReferences;
     this.parent = signal;
     if (signal?.aborted) {
       this.close();
-    } else if (this.deadline <= started) {
-      this.end("deadline");
     } else {
       signal?.addEventListener("abort", this.cancel, { once: true });
-      this.timer = setTimeout(() => this.end("deadline"), Math.ceil(this.deadline - started));
-      this.timer.unref();
+      this.arm(this.current, started);
     }
+  }
+
+  /**
+   * The absolute deadline on the clock of `now`: the method limit from construction, capped by the
+   * parent deadline; during a cold lane start only the parent deadline; after it, the method limit
+   * from the moment the lane was ready ({@link laneReady}).
+   */
+  get deadline(): number {
+    return this.current;
   }
 
   get signal(): AbortSignal {
     return this.controller.signal;
+  }
+
+  /**
+   * The call must first wait for its lane to start (lanes.ts): that wait does not count against the
+   * method limit. Until {@link laneReady}, only the parent deadline ends the invocation; the lane
+   * wait enforces its own cold start budget and ends it with {@link failColdStart}.
+   */
+  suspendForColdStart(): void {
+    this.remainingMs();
+    if (this.boundScope !== undefined || this.coldStarting) throw new IsolatedRpcError("refused");
+    this.coldStarting = true;
+    this.arm(this.parentDeadline, this.now());
+  }
+
+  /** The lane is ready: the method limit starts again from `readyAt`, capped by the parent. */
+  laneReady(readyAt = this.now()): void {
+    if (!this.coldStarting) return;
+    this.coldStarting = false;
+    this.arm(Math.min(this.parentDeadline, readyAt + this.maxTimeoutMs), this.now());
+    this.remainingMs();
+  }
+
+  /** Ends the invocation with the lane wait's failure (a host-only error, never a child's). */
+  failColdStart(error: IsolatedRpcError): void {
+    this.end(error);
   }
 
   get referenceCount(): number {
@@ -230,12 +266,25 @@ export class CodecInvocation<Handle, Callback> {
 
   private readonly cancel = () => this.close();
 
-  private end(code: "deadline" | "cancelled" | "closed"): void {
+  private end(reason: "deadline" | "cancelled" | "closed" | IsolatedRpcError): void {
     if (this.signal.aborted) return;
     clearTimeout(this.timer);
     this.parent?.removeEventListener("abort", this.cancel);
     this.references.clear();
-    this.controller.abort(new IsolatedRpcError(code));
+    this.controller.abort(typeof reason === "string" ? new IsolatedRpcError(reason) : reason);
+  }
+
+  /** Moves the deadline and its timer; a deadline already reached ends the invocation. */
+  private arm(deadline: number, now: number): void {
+    if (this.signal.aborted) return;
+    clearTimeout(this.timer);
+    this.current = deadline;
+    if (deadline <= now) {
+      this.end("deadline");
+      return;
+    }
+    this.timer = setTimeout(() => this.end("deadline"), Math.ceil(deadline - now));
+    this.timer.unref();
   }
 
   private issue(entry: Reference<Handle, Callback>): string {
@@ -254,12 +303,12 @@ export class CodecInvocation<Handle, Callback> {
     }
     const id = randomBytes(16).toString("hex");
     if (this.references.has(id)) throw new IsolatedRpcError("failed");
-    this.references.set(id, { ...entry, expiresAt: Math.min(entry.expiresAt, this.deadline) });
+    this.references.set(id, { ...entry, expiresAt: Math.min(entry.expiresAt, this.current) });
     return id;
   }
 
   private checkActive(now: number): void {
-    if (now >= this.deadline) this.end("deadline");
+    if (now >= this.current) this.end("deadline");
   }
 
   private matchesInvocation(requester: CodecScope): boolean {
