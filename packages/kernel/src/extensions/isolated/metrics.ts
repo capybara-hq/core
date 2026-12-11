@@ -111,6 +111,7 @@ interface Instruments {
   startSeconds: Histogram;
   laneExits: Counter;
   startFailures: Counter;
+  launchRetries: Counter;
   coldWait: Counter;
   rejections: Counter;
   searchLogsSuppressed: Counter;
@@ -178,6 +179,11 @@ function create(meter: Meter): Instruments {
     startFailures: meter.createCounter("capybara.isolation.lane_start_failures", {
       unit: "{lane}",
       description: "Isolated lane starts that failed before initialize returned, by reason",
+    }),
+    launchRetries: meter.createCounter("capybara.isolation.launch_retries", {
+      unit: "{attempt}",
+      description:
+        "Serving lane launches retried after the guard's launch limit refused them, by outcome (retried per attempt; started or gave_up once per lane that retried)",
     }),
     coldWait: meter.createCounter("capybara.isolation.cold_wait", {
       unit: "{call}",
@@ -496,6 +502,10 @@ export class IsolationObserver {
 
   laneStartFailed(call: CallLabels, reason: LaneStartFailure): void {
     instruments().startFailures.add(1, { ...this.labels(call), reason });
+  }
+
+  launchRetry(call: CallLabels, outcome: "retried" | "started" | "gave_up"): void {
+    instruments().launchRetries.add(1, { ...this.labels(call), outcome });
   }
 
   cutoverColdFallback(): void {

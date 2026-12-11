@@ -34,7 +34,9 @@ import {
   IsolatedExtensionQuota,
   type IsolatedLaneOptions,
   IsolatedLanes,
+  LAUNCH_RETRY_MS,
   launchPriority,
+  launchRetryPauseMs,
   type ServingRole,
   warningWindow,
 } from "../../src/extensions/isolated/lanes.js";
@@ -1757,10 +1759,12 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     const onCrash = vi.fn();
     const lanes = supervisor(undefined, "revision-d", onCrash, undefined, observer);
     await lanes.register();
+    // A limit that frees only when sandboxes end fails the call at once (a launch-limit refusal
+    // starts the lane again instead: "the guard's launch limit" below).
     vi.mocked(startExtensionSandbox).mockRejectedValueOnce(
       new ExtensionSandboxCapacityError(
-        "The extension Engine guard is at its launch limit",
-        "launches",
+        "The extension Engine guard is at its sandbox limit",
+        "sandboxes",
       ),
     );
     await expect(lanes.invoke("run", ["a"], org("big"))).rejects.toBeInstanceOf(
@@ -1788,6 +1792,129 @@ describe("capacity limits and metrics (task 1.2c)", () => {
         reason: "error",
       }),
     ).toBe(1);
+  });
+
+  describe("the guard's launch limit (2.7c(b), with 3.1b)", () => {
+    const refusal = () =>
+      new ExtensionSandboxCapacityError(
+        "The extension Engine guard is at its limit of 2 concurrent launches",
+        "launches",
+      );
+    /** Serving lane starts so far (registration's control lane excluded). */
+    const servingStarts = () =>
+      vi.mocked(startExtensionSandbox).mock.calls.length - registrationStarts;
+    let registrationStarts = 0;
+    const registered = async (lanes: IsolatedLanes) => {
+      await lanes.register();
+      registrationStarts = vi.mocked(startExtensionSandbox).mock.calls.length;
+      return lanes;
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    });
+
+    it("draws each pause from 50% to 150% of the mean", () => {
+      expect(launchRetryPauseMs(() => 0)).toBe(LAUNCH_RETRY_MS * 0.5);
+      expect(launchRetryPauseMs(() => 0.5)).toBe(LAUNCH_RETRY_MS);
+      expect(launchRetryPauseMs(() => 0.999)).toBeLessThan(LAUNCH_RETRY_MS * 1.5);
+    });
+
+    it("starts one lane again after refusals and serves every call waiting on it", async () => {
+      const { observer } = observed("launch-a");
+      const lanes = await registered(
+        supervisor(undefined, "revision-launch-a", undefined, undefined, observer),
+      );
+      vi.mocked(startExtensionSandbox)
+        .mockRejectedValueOnce(refusal())
+        .mockRejectedValueOnce(refusal());
+      // Two calls of one org wait on the same starting lane.
+      const first = lanes.invoke("run", ["a"], org("burst"));
+      const second = lanes.invoke("run", ["b"], org("burst"));
+      await vi.advanceTimersByTimeAsync(2 * LAUNCH_RETRY_MS * 1.5);
+      await expect(first).resolves.toBe("a");
+      await expect(second).resolves.toBe("b");
+      // One retry in flight for the lane, not one per waiting call: three launches in all.
+      expect(servingStarts()).toBe(3);
+      expect(created.filter((lane) => lane.org === "burst")).toHaveLength(1);
+      const retries = (outcome: string) =>
+        total("capybara.isolation.launch_retries", { plugin: "launch-a", outcome });
+      expect(await retries("retried")).toBe(2);
+      expect(await retries("started")).toBe(1);
+      expect(await retries("gave_up")).toBe(0);
+      expect(
+        await total("capybara.isolation.lane_start_failures", {
+          plugin: "launch-a",
+          reason: "engine_capacity",
+        }),
+      ).toBe(2);
+    });
+
+    it.each(["sandboxes", "budget"] as const)(
+      "fails at once, without a retry, on the %s limit (it frees only when sandboxes end)",
+      async (kind) => {
+        const { observer } = observed(`launch-b-${kind}`);
+        const lanes = await registered(
+          supervisor(undefined, `revision-launch-b-${kind}`, undefined, undefined, observer),
+        );
+        vi.mocked(startExtensionSandbox).mockRejectedValueOnce(
+          new ExtensionSandboxCapacityError(
+            `The extension Engine guard is at its ${kind} limit`,
+            kind,
+          ),
+        );
+        await expect(lanes.invoke("run", ["v"], org(`limit-${kind}`))).rejects.toMatchObject({
+          name: "ExtensionSandboxCapacityError",
+          kind,
+        });
+        expect(servingStarts()).toBe(1);
+        expect(
+          await total("capybara.isolation.launch_retries", {
+            plugin: `launch-b-${kind}`,
+            outcome: "retried",
+          }),
+        ).toBe(0);
+      },
+    );
+
+    it("ends a call with its deadline, and stops retrying once no call waits", async () => {
+      const { observer } = observed("launch-c");
+      const lanes = await registered(
+        supervisor(undefined, "revision-launch-c", undefined, undefined, observer),
+      );
+      vi.mocked(startExtensionSandbox).mockRejectedValue(refusal());
+      const pending = lanes
+        .invoke("run", ["late"], { ...org("full"), deadline: performance.now() + 1_000 })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await pending;
+      expect(error).toMatchObject({ code: "deadline" });
+      expect(error).not.toBeInstanceOf(ExtensionSandboxCapacityError);
+      // The next refused attempt finds no call waiting and gives up: no launches after that.
+      await vi.advanceTimersByTimeAsync(LAUNCH_RETRY_MS * 1.5);
+      const settled = servingStarts();
+      await vi.advanceTimersByTimeAsync(10 * LAUNCH_RETRY_MS);
+      expect(servingStarts()).toBe(settled);
+      expect(
+        await total("capybara.isolation.launch_retries", {
+          plugin: "launch-c",
+          outcome: "gave_up",
+        }),
+      ).toBe(1);
+    });
+
+    it("ends a waiting call at once when its caller aborts", async () => {
+      const lanes = await registered(supervisor());
+      vi.mocked(startExtensionSandbox).mockRejectedValue(refusal());
+      const caller = new AbortController();
+      const pending = lanes
+        .invoke("run", ["gone"], org("abort", "api", caller.signal))
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(LAUNCH_RETRY_MS);
+      caller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await pending).toMatchObject({ code: "cancelled" });
+    });
   });
 });
 
@@ -2803,6 +2930,22 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
     const error = await pending;
     expect(error).toMatchObject({ code: "deadline" });
     expect(error).not.toBeInstanceOf(IsolatedLaneColdStart);
+  });
+
+  it("fails with a cold start error when the guard keeps refusing launches past the budget", async () => {
+    const lanes = supervisor(patientQuota());
+    await lanes.register();
+    vi.mocked(startExtensionSandbox).mockRejectedValue(
+      new ExtensionSandboxCapacityError(
+        "The extension Engine guard is at its limit of 2 concurrent launches",
+        "launches",
+      ),
+    );
+    const pending = codecCall(lanes, "starved", ["never sent"]).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(LANE_COLD_START_BUDGET_MS);
+    const error = await pending;
+    expect(error).toBeInstanceOf(IsolatedLaneColdStart);
+    expect(error).toMatchObject({ code: "deadline", reason: "lane_cold_start" });
   });
 
   it("fails with a cold start error once the lane start exceeds its budget", async () => {

@@ -229,6 +229,24 @@ const CONTROL_SERVICES_PER_LANE = 6;
 const CANCELLATION_GRACE_MS = 250;
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
+/**
+ * The mean pause before a lane starts again after the guard refused its launch at the launch
+ * limit; each pause is drawn from ±50% of it, so lanes refused together do not return together.
+ */
+export const LAUNCH_RETRY_MS = 250;
+
+/** A pause drawn uniformly from 50% to 150% of {@link LAUNCH_RETRY_MS}. */
+export function launchRetryPauseMs(random: () => number = Math.random): number {
+  return LAUNCH_RETRY_MS * (0.5 + random());
+}
+
+/**
+ * The guard refused a launch at its launch limit, which frees within seconds (a burst of lane
+ * starts across replicas). A limit on sandboxes or memory frees only when sandboxes end: not this.
+ */
+export function isLaunchLimitRefusal(error: unknown): boolean {
+  return error instanceof ExtensionSandboxCapacityError && error.kind === "launches";
+}
 const MAX_CLEANUP_RETRY_MS = 15_000;
 
 interface ProcessIngress {
@@ -1575,31 +1593,60 @@ export class IsolatedLanes {
     const reason: LaneStartReason =
       warmReason ?? (group.crashedAt === undefined ? "demand" : "crash");
     group.crashedAt = undefined;
-    const opening = this.start(
-      group.mode,
-      group.orgId,
-      {
-        reason,
-        role: "none",
-        onPressure: (sample, at) => {
-          if (!slot.ready || slot.closing) return;
-          lastPressure = { sample, at };
-          this.schedule();
+    const removeSlot = () => {
+      group.slots.delete(slot);
+      group.forgetSlot(slot);
+      this.forgetEmptyGroup(group);
+      this.schedule();
+    };
+    // While an attempt is pending, its removal waits for the retry decision below: a lane whose
+    // launch the guard refused at its launch limit keeps its slot, so new calls reserve it rather
+    // than start more lanes against the full guard.
+    let attemptPending = false;
+    let removalRequested = false;
+    const attempt = (attemptLease: ProcessLease) =>
+      this.start(
+        group.mode,
+        group.orgId,
+        {
+          reason,
+          role: "none",
+          onPressure: (sample, at) => {
+            if (!slot.ready || slot.closing) return;
+            lastPressure = { sample, at };
+            this.schedule();
+          },
+          onUnexpectedExit: () => {
+            group.crashedAt = performance.now();
+          },
         },
-        onUnexpectedExit: () => {
-          group.crashedAt = performance.now();
+        end,
+        end,
+        () => this.retire(slot),
+        () => {
+          if (attemptPending) removalRequested = true;
+          else removeSlot();
         },
-      },
-      end,
-      end,
-      () => this.retire(slot),
-      () => {
-        group.slots.delete(slot);
-        group.forgetSlot(slot);
-        this.forgetEmptyGroup(group);
-        this.schedule();
-      },
+        attemptLease,
+      );
+    const opening = this.openWithLaunchRetry(
+      group,
+      () => slot,
       lease,
+      end,
+      async (attemptLease) => {
+        attemptPending = true;
+        removalRequested = false;
+        try {
+          return await attempt(attemptLease);
+        } finally {
+          attemptPending = false;
+        }
+      },
+      (retrying) => {
+        if (removalRequested && !retrying) removeSlot();
+        removalRequested = false;
+      },
     );
     const slot: ServingLane = {
       orgId: group.orgId,
@@ -1625,6 +1672,80 @@ export class IsolatedLanes {
       () => {},
     );
     return slot;
+  }
+
+  /**
+   * Starts a serving lane, and starts it again while the guard refuses its launch at the launch
+   * limit (kind `launches`: freed within seconds). One retry per lane is in flight, after
+   * {@link LAUNCH_RETRY_MS} ± 50% jitter; the calls reserved on the lane keep waiting for the same
+   * opening, each within its own deadline and cold start budget (waitForColdLane). It gives up when
+   * no call is reserved on the lane any more, when the lane is stopped, after
+   * {@link LANE_COLD_START_BUDGET_MS}, or when no process lease is free; a capacity limit
+   * (`sandboxes`, `budget`) fails at once.
+   */
+  private async openWithLaunchRetry(
+    group: ServingGroup,
+    slot: () => ServingLane,
+    lease: ProcessLease,
+    end: AbortSignal,
+    attempt: (lease: ProcessLease) => Promise<Lane>,
+    settle: (retrying: boolean) => void,
+  ): Promise<Lane> {
+    const labels = this.servingLabels(group.mode, "none", group.orgId);
+    const observer = this.options.observer;
+    const giveUpAt = performance.now() + LANE_COLD_START_BUDGET_MS;
+    let attemptLease = lease;
+    let retried = false;
+    for (;;) {
+      try {
+        const lane = await attempt(attemptLease);
+        settle(false);
+        if (retried) observer?.launchRetry(labels, "started");
+        return lane;
+      } catch (error) {
+        const transient = isLaunchLimitRefusal(error);
+        const waiting = this.callsOn(slot()) > 0;
+        const pause = launchRetryPauseMs();
+        const inTime = performance.now() + pause < giveUpAt;
+        const next =
+          transient && waiting && !end.aborted && inTime
+            ? await this.pauseForLaunch(pause, end).then(() =>
+                end.aborted ? undefined : this.options.quota.process("serving", this.laneClass),
+              )
+            : undefined;
+        if (!next) {
+          settle(false);
+          if (retried) observer?.launchRetry(labels, "gave_up");
+          // Calls still waiting see a lane that could not start in time, as a deadline (a codec
+          // call: its cold start error), never the guard's transient refusal itself.
+          if (transient && waiting && !end.aborted) throw new IsolatedRpcError("deadline");
+          throw error;
+        }
+        settle(true);
+        observer?.launchRetry(labels, "retried");
+        retried = true;
+        attemptLease = next;
+      }
+    }
+  }
+
+  /** The lane's pause before its next launch; a stopped lane ends it at once. */
+  private pauseForLaunch(ms: number, end: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (end.aborted) {
+        resolve();
+        return;
+      }
+      const wait = linkSignals([end]);
+      const timer = setTimeout(done, ms);
+      timer.unref();
+      wait.signal.addEventListener("abort", done, { once: true });
+      function done() {
+        clearTimeout(timer);
+        wait.dispose();
+        resolve();
+      }
+    });
   }
 
   private reconcile(): void {
