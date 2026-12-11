@@ -2290,7 +2290,7 @@
     },
     "approvals": {
       "title": "批准",
-      "description": "在会话里批准的私有网络主机，会一直在这台设备上允许，直到你撤销。每次批准和访问都记入审计。",
+      "description": "在会话里批准的私有网络主机，会一直在这台设备上允许，直到你撤销；这里也列出电脑允许的主机服务。每次批准和访问都记入审计。",
       "label": "记住的私有主机",
       "empty": "这台设备上还没有批准过私有主机。",
       "approvedAt": "批准于 {at}",
@@ -2348,8 +2348,8 @@
         "outside": "在沙箱外运行",
         "outsideValue": "默认关闭，所有者在电脑的首次使用对话框里打开后，每次调用在会话里询问",
         "services": "主机服务",
-        "servicesOn": "所有者已在电脑上允许",
-        "servicesOff": "每个服务第一次启动时，在电脑上询问所有者",
+        "servicesOn": "所有者已允许；每个服务第一次启动时仍会询问",
+        "servicesOff": "插件第一次要求运行程序时，电脑会询问所有者",
         "servicesNever": "电脑上已拒绝，直到所有者运行 capybara-device services enable",
         "servicesUnknown": "电脑还没有报告"
       }

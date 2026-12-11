@@ -2302,7 +2302,7 @@
     },
     "approvals": {
       "title": "Approvals",
-      "description": "Private network hosts approved in conversations stay allowed on this device until you revoke them. Every approval and access is audited.",
+      "description": "Private network hosts approved in conversations stay allowed on this device until you revoke them; the host services the computer allows are listed too. Every approval and access is audited.",
       "label": "Remembered private hosts",
       "empty": "No private host has been approved on this device.",
       "approvedAt": "Approved {at}",
@@ -2360,8 +2360,8 @@
         "outside": "Run outside the sandbox",
         "outsideValue": "Off until the owner turns it on in the computer's first-use dialog; then asked per call in the conversation",
         "services": "Host services",
-        "servicesOn": "Allowed by the owner on the computer",
-        "servicesOff": "The computer asks its owner when each service first starts",
+        "servicesOn": "Allowed by the owner; each service still asks on its first start",
+        "servicesOff": "The computer asks its owner when a plugin first asks to run a program",
         "servicesNever": "Refused on the computer until its owner runs capybara-device services enable",
         "servicesUnknown": "Not reported by the computer yet"
       }
