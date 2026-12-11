@@ -1180,6 +1180,9 @@ export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 export const DEVICE_ACCESS_MAX_SERVICES = 4;
 
 // @public
+export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
+
+// @public
 export const DEVICE_DEFAULT_STATE_PATH = "~/.config/capybara-device";
 
 // @public

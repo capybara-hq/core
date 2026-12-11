@@ -52,6 +52,17 @@ export const DEVICE_PROTOCOL_VERSION = 7;
  */
 export const DEVICE_DIAL_IN_PROTOCOL = `capybara-device/${DEVICE_PROTOCOL_VERSION}` as const;
 
+/**
+ * The WebSocket close code the kernel sends a connected machine when the device's provider was
+ * switched off for the device's organization or for the whole deployment (or when the machine
+ * connects while it is off). Terminal, not a network drop: the program stops every host service
+ * it runs (the kernel has marked their stops owed). It may connect again later; once the provider
+ * is on again, the kernel delivers the owed stops on that connection and the machine confirms
+ * them. Unused by every other close: the kernel sends 4001, 4002, 4003, 4400 and 4409, the
+ * machine 4400 and 4401.
+ */
+export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
+
 /** The operations the kernel asks a device to run. */
 export type DeviceOp =
   | "create"
