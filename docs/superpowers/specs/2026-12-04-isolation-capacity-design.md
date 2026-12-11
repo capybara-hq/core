@@ -344,23 +344,27 @@ about 500 frames/s and 1.6 MiB/s each, against about 102 frames/s and 838 KB/s a
 
 ### Lanes and memory
 
-Per-lane resident memory is planned at 120 MiB for `standard` lanes (Node runtime plus a
-typical connector SDK) and 300 MiB for `stream` lanes at 200 streams. A `stream` lane serves 200
+Per-lane resident memory is 80 MiB for `standard` lanes (Node runtime plus a typical connector
+SDK) and planned at 300 MiB for `stream` lanes at 200 streams. The `standard` figure is the 2.7a
+measurement (2026-12-11): 73–80 MiB per sandbox, peak sandbox memory over peak sandbox count, on a
+4 vCPU / 15 GiB host with Docker 26.1.3 and Linux 4.18 (userns, cgroup v2); the plan of 120 MiB
+was replaced by it. `stream` lanes were not measured: the model and channel fixtures are
+tool-shaped until 4.2a. A `stream` lane serves 200
 concurrent model streams at about 0.5 CPU (about 4,000 coalesced frames/s, vendor SSE parsing
 included). A `standard` lane serves about 40 unary invocations/s at about 0.4 CPU.
 
 | Org size | Model lanes (`stream`) | Channel lanes (`stream`) | Connector and tool lanes (`standard`) | Other plugins (`standard`, warm floor) | Total lanes | Sandbox memory | Sandbox CPU at peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1k (2 replicas) | 2 | 2 | 2 | 6 | 12 | 2.1 GiB | 0.5 |
-| 10k (4 replicas) | 4 | 2 | 4 | 12 | 22 | 3.6 GiB | 2 |
-| 100k (8 workers, 3 API, 2 gateway) | 16 | 2 | 15 | 26 | 59 | 10.1 GiB | 15 |
+| 1k (2 replicas) | 2 | 2 | 2 | 6 | 12 | 1.8 GiB | 0.5 |
+| 10k (4 replicas) | 4 | 2 | 4 | 12 | 22 | 3.0 GiB | 2 |
+| 100k (8 workers, 3 API, 2 gateway) | 16 | 2 | 15 | 26 | 59 | 8.5 GiB | 15 |
 
 Assumptions: model lanes = `ceil(3,000 streams / 200)`, spread as whole lanes per worker
 replica (2 each on 8 workers). CPU is demand at peak (0.5 per full `stream` lane, 0.4 per full
 `standard` lane, 0.05 per idle warm lane), not the sum of limits. Connector lanes = `ceil(600 invocations/s / 40)`. The warm floor is one lane per
 replica for each of the about five other active plugins on the replicas that serve them, and
 zero otherwise. For the reference large deployment (100k plus four 5k orgs) under `auto`, the
-small orgs add about 12 dedicated lanes. A pure pool would need about 10 fewer lanes: about 1.2 GiB,
+small orgs add about 12 dedicated lanes. A pure pool would need about 10 fewer lanes: about 0.8 GiB,
 roughly 10% of the sandbox total. That saving does not justify sharing process memory by
 default.
 

@@ -302,7 +302,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
     versions and limits, and the checkout and image;
   - per mix, the steps with their misses and run times;
   - the sustainable row: concurrent calls and streams, invocations/s, callbacks/s, lanes, memory
-    per lane against §4's 120–300 MiB, node memory, kernel CPU, PostgreSQL backends, and the
+    per lane against §4's 80–300 MiB, node memory, kernel CPU, PostgreSQL backends, and the
     member rating;
   - the fairness phase and the observations.
 
