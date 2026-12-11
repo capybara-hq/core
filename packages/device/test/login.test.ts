@@ -110,6 +110,13 @@ beforeEach(() => {
   sandbox = { ok: true };
 });
 
+/**
+ * What `/proc/sys` answers login (Linux): nothing restricted, whatever the machine running the
+ * tests says (GitHub's Ubuntu runners set kernel.apparmor_restrict_unprivileged_userns=1, which
+ * login refuses on); only the AppArmor test sets it.
+ */
+const unrestricted = (_path: string): string | undefined => undefined;
+
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
 const ourPs = () => ({ command: "node /x/bin/capybara-device.mjs start", started: new Date(0) });
 
@@ -124,6 +131,7 @@ const run = (
     ...(kill && { kill }),
     ps: ourPs,
     sandboxAvailable: () => sandbox,
+    sysctl: unrestricted,
     env: runEnv,
     home,
     platform,
@@ -422,6 +430,7 @@ describe("login", () => {
     const code = await runCli(["login", "--url", base, "--json"], {
       ps: ourPs,
       sandboxAvailable: () => sandbox,
+      sysctl: unrestricted,
       env: runEnv,
       home: longHome,
       platform: "linux",
@@ -447,6 +456,7 @@ describe("login", () => {
     const code = await runCli(["login", "--url", base, "--json"], {
       ps: ourPs,
       sandboxAvailable: () => sandbox,
+      sysctl: unrestricted,
       filesystemProblem: (dir) => `${dir} is on overlayfs; mount a volume at ~/.capybara`,
       env: runEnv,
       home,
