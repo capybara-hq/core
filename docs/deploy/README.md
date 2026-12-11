@@ -1220,7 +1220,9 @@ transaction, not a boundary between the tenants of one extension: its login owns
 **Sizing the extension logins.** Each replica opens at most
 `extensionHost.capacity.backendsPerLogin` backends per isolated extension login (presets: dev 2,
 standard 4, large 8; an idle backend closes after `backendIdleMs`), however many lanes and orgs it
-serves. Set `db.extensionConnectionLimit` (each login's `CONNECTION LIMIT`) to at least
+serves. During an upgrade the draining revision and its successor share that number: the successor
+is served first (the old revision's idle backends close to make room), so an upgrade needs no
+headroom beyond it. Set `db.extensionConnectionLimit` (each login's `CONNECTION LIMIT`) to at least
 `replicas × backendsPerLogin + db.extensionPoolMax + 2` (the in-process pool, the migration and the
 relay); a replica warns at its first isolated start when its own share alone does not fit. Size
 PostgreSQL's `max_connections` as the kernel pools (`db.poolMax` per replica and the role pools)

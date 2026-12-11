@@ -47,7 +47,7 @@ import type {
   PgLease,
   PgMultiplexerOptions,
 } from "../../src/extensions/isolated/pg-multiplexer.js";
-import type { GateCredentialSource } from "../../src/extensions/isolated/pg-upstream.js";
+import type { PgUpstreamCredentialSource } from "../../src/extensions/isolated/pg-upstream.js";
 import {
   IsolatedRpcError,
   IsolatedRpcPeer,
@@ -98,7 +98,7 @@ const dbLanes: { closed: boolean; leases: PgLease[] }[] = [];
 const muxOptions: PgMultiplexerOptions[] = [];
 /** Held by the host for the gate's upstream login: never sent to the child. */
 const GATE_PASSWORD = "gate-only-dedicated-password";
-const gateCredential: GateCredentialSource = {
+const gateCredential: PgUpstreamCredentialSource = {
   current: () => ({ revision: 1, password: GATE_PASSWORD }),
   recover: async () => undefined,
 };

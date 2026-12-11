@@ -11,15 +11,15 @@ import {
   authentication,
   CANCEL_MS,
   cancelBackend,
-  GateAuthError,
-  type GateCredentialSource,
-  type GateRefusal,
-  type GateSecret,
   INVALID_PASSWORD,
   isStartup,
   loginUpstream,
   MessageReader,
   message,
+  PgUpstreamAuthError,
+  type PgUpstreamCredentialSource,
+  type PgUpstreamRefusal,
+  type PgUpstreamSecret,
   SOCKET_NAME,
   type UpstreamLogin,
 } from "./pg-upstream.js";
@@ -49,7 +49,13 @@ import {
  *   transaction beyond its idle timeout, is cancelled from the kernel (the child's own signal plays
  *   no part); a backend that does not come back idle within a second is destroyed.
  * - **Cancel.** The child gets a fake backend key; a cancel request on its lane socket cancels only
- *   the backend its connection holds. The real key never leaves the kernel.
+ *   the backend its connection holds. The real key never leaves the kernel. A cancelled backend
+ *   goes to no one else until PostgreSQL took the cancel; an unconfirmed cancel destroys it.
+ * - **Bounds.** A client's unhandled messages pause its socket past {@link PENDING_BYTES} or
+ *   {@link PENDING_FRAMES}; an extended-protocol batch has a size cap and must reach its Sync or
+ *   Flush within the idle-in-transaction timeout; borrows queue per org in turn, capped.
+ * - **One budget per login.** The multiplexers of one login in the process (a draining revision's
+ *   and its successor's) share `backendsPerLogin`, the newest first ({@link PgLoginBudgets}).
  *
  * The org scope is the authoritative default of every transaction, not a security boundary within
  * one extension: its login owns its schema and can change its own policies (spec, "PostgreSQL").
@@ -74,13 +80,20 @@ export interface PgMultiplexerOptions {
   database: string;
   /** The extension's own schema: first on every borrow's search path. */
   schema: string;
-  credential: GateCredentialSource;
+  credential: PgUpstreamCredentialSource;
   /** `db.rls` as the org scope's `capybara.rls` carries it. */
   rls: "off" | "scoped" | "enforce";
   /** Read at each borrow and backend start. */
   limits: () => PgMultiplexerLimits;
   /** A refused upstream login, for the host's warning log (the reason only, never the secret). */
-  onRefusal?: (reason: GateRefusal) => void;
+  onRefusal?: (reason: PgUpstreamRefusal) => void;
+  /**
+   * The logins' shared backend budgets: every multiplexer of one login in this process (a
+   * revision's and the one of the revision it replaces) opens at most `backendsPerLogin` backends
+   * together. Defaults to the process's; tests that play several replicas in one process pass
+   * their own per replica.
+   */
+  budgets?: PgLoginBudgets;
   signal?: AbortSignal;
 }
 
@@ -108,6 +121,8 @@ export interface PgMultiplexerStats {
   borrowed: number;
   waiting: number;
   clients: number;
+  /** Client bytes held in the kernel: partial messages, unhandled messages and open batches. */
+  bufferedBytes: number;
 }
 
 export interface PgMultiplexer {
@@ -115,6 +130,13 @@ export interface PgMultiplexer {
   /** Tests and diagnostics. */
   stats(): PgMultiplexerStats;
   close(): Promise<void>;
+}
+
+/** Refused at a borrow: as many borrows wait for this pool, or for this org, as may. */
+export class PgPoolBusyError extends Error {
+  constructor() {
+    super("The isolated PostgreSQL pool has too many transactions waiting for a backend");
+  }
 }
 
 /** Refused at the lane: it holds the most unused tokens it may. */
@@ -138,6 +160,18 @@ const MAX_LANE_CLIENTS = 64;
 /** A backend's borrow preparation (DISCARD ALL and the scope) must answer within this. */
 const PRELUDE_MS = 2_000;
 const CANCEL_REQUEST = 80877102;
+/**
+ * Messages a client sent and the multiplexer has not handled yet (they wait for a backend, or for
+ * the backend to take earlier ones): past either, its socket pauses until half of it is handled.
+ */
+const PENDING_BYTES = 1024 * 1024;
+const PENDING_FRAMES = 256;
+/** One extended-protocol batch, up to its Sync or Flush: past either, the connection closes. */
+const MAX_BATCH_MESSAGES = 1024;
+const MAX_BATCH_BYTES = 16 * 1024 * 1024;
+/** Borrows waiting for a backend of one pool, in all and for one org. */
+const MAX_WAITERS = 128;
+const MAX_ORG_WAITERS = 32;
 
 const Z = 90; // ReadyForQuery
 const E = 69; // ErrorResponse
@@ -216,6 +250,16 @@ class Backend {
   /** Sync and simple queries forwarded and not yet answered by ReadyForQuery. */
   outstanding = 0;
   status: "I" | "T" | "E" = "I";
+  /**
+   * Extended-protocol messages forwarded after the last Sync (a Flush batch): no ReadyForQuery
+   * ends them, so the session cannot be rolled back to a clean point.
+   */
+  unsynced = false;
+  /**
+   * A cancel request on its way: the backend goes to no one else until PostgreSQL took it, or it
+   * could cancel the next borrower's statement.
+   */
+  cancelling: Promise<void> | undefined;
   client: ClientConnection | undefined;
   idleTimer: NodeJS.Timeout | undefined;
   /** Receives backend messages in the prelude and abandoned modes. */
@@ -280,21 +324,170 @@ class Backend {
 }
 
 interface Waiter {
-  resolve(backend: Backend): void;
+  orgId: string;
+  /** Hands it a backend; false when the borrow already ended (the backend stays the caller's). */
+  resolve(backend: Backend): boolean;
   reject(error: Error): void;
 }
 
-/** The backends of one login on this replica. */
+/** Borrows waiting for a backend, served one org at a time in turn. */
+class WaiterQueue {
+  /** In serving order: an org that got a backend moves to the end. */
+  private readonly byOrg = new Map<string, Waiter[]>();
+  size = 0;
+
+  count(orgId: string): number {
+    return this.byOrg.get(orgId)?.length ?? 0;
+  }
+
+  push(waiter: Waiter): void {
+    const list = this.byOrg.get(waiter.orgId);
+    if (list) list.push(waiter);
+    else this.byOrg.set(waiter.orgId, [waiter]);
+    this.size++;
+  }
+
+  remove(waiter: Waiter): void {
+    const list = this.byOrg.get(waiter.orgId);
+    const at = list?.indexOf(waiter) ?? -1;
+    if (!list || at < 0) return;
+    list.splice(at, 1);
+    if (list.length === 0) this.byOrg.delete(waiter.orgId);
+    this.size--;
+  }
+
+  shift(): Waiter | undefined {
+    const first = this.byOrg.entries().next();
+    if (first.done) return undefined;
+    const [orgId, list] = first.value;
+    const waiter = list.shift();
+    this.byOrg.delete(orgId);
+    if (list.length > 0) this.byOrg.set(orgId, list);
+    this.size--;
+    return waiter;
+  }
+
+  drain(): Waiter[] {
+    const all = [...this.byOrg.values()].flat();
+    this.byOrg.clear();
+    this.size = 0;
+    return all;
+  }
+}
+
+/**
+ * The backend slots of one login in this process, shared by its pools: a draining revision's
+ * multiplexer and its successor's open at most `backendsPerLogin` backends together, so the
+ * login's connection limit stays `replicas × backendsPerLogin + 2` through an upgrade. The newest
+ * pool comes first: a borrow it cannot place closes an older pool's idle backend, and an older
+ * pool's backend is closed, not kept, when the newest pool waits. A slot is free once its session
+ * ended (the socket closed), not when the close was asked.
+ */
+class LoginBudget {
+  /** In start order: the last is the newest. */
+  readonly pools: BackendPool[] = [];
+
+  private limit(): number {
+    return this.pools.at(-1)?.limit() ?? 0;
+  }
+
+  private used(): number {
+    let used = 0;
+    for (const pool of this.pools) used += pool.held();
+    return used;
+  }
+
+  /** Whether `pool` may open one more backend now. */
+  acquire(pool: BackendPool): boolean {
+    if (this.used() < this.limit()) return true;
+    if (pool !== this.pools.at(-1)) return false;
+    // the newest pool's borrow frees a slot: it is served when that session has ended
+    for (const older of this.pools) if (older !== pool && older.closeIdle()) break;
+    return false;
+  }
+
+  /** Whether a pool newer than `pool` waits for a backend. */
+  newerWaiting(pool: BackendPool): boolean {
+    for (let at = this.pools.length - 1; at >= 0; at--) {
+      const other = this.pools[at] as BackendPool;
+      if (other === pool) return false;
+      if (other.waiting() > 0) return true;
+    }
+    return false;
+  }
+
+  /** Free slots go to the waiting borrows, the newest pool's first. */
+  freed(): void {
+    for (;;) {
+      if (this.used() >= this.limit()) return;
+      const pool = this.pools.findLast((candidate) => candidate.waiting() > 0);
+      if (!pool) return;
+      pool.serveWaiter();
+    }
+  }
+}
+
+/** The login budgets of one process (one replica); a test may hold several. */
+export class PgLoginBudgets {
+  private readonly logins = new Map<string, LoginBudget>();
+
+  /** @internal */
+  join(key: string, pool: BackendPool): LoginBudget {
+    let budget = this.logins.get(key);
+    if (!budget) {
+      budget = new LoginBudget();
+      this.logins.set(key, budget);
+    }
+    budget.pools.push(pool);
+    return budget;
+  }
+
+  /** @internal */
+  leave(key: string, pool: BackendPool): void {
+    const budget = this.logins.get(key);
+    if (!budget) return;
+    const at = budget.pools.indexOf(pool);
+    if (at >= 0) budget.pools.splice(at, 1);
+    if (budget.pools.length === 0) this.logins.delete(key);
+    else budget.freed();
+  }
+}
+
+const PROCESS_BUDGETS = new PgLoginBudgets();
+
+/** The backends of one login for one multiplexer on this replica. */
 class BackendPool {
   readonly backends = new Set<Backend>();
   private readonly idle: Backend[] = [];
-  private readonly waiters: Waiter[] = [];
+  private readonly waiters = new WaiterQueue();
   private creating = 0;
+  /** Backends asked to close whose sessions have not ended yet: they still hold their slots. */
+  private closing = 0;
   private closed = false;
+  private readonly budgets: PgLoginBudgets;
+  private readonly key: string;
+  private readonly budget: LoginBudget;
   /** ParameterStatus messages of the first backend login: every client gets them at startup. */
   private parameters: Buffer | undefined;
 
-  constructor(private readonly options: PgMultiplexerOptions) {}
+  constructor(private readonly options: PgMultiplexerOptions) {
+    this.budgets = options.budgets ?? PROCESS_BUDGETS;
+    this.key = JSON.stringify([options.upstreamSocket, options.database, options.login]);
+    this.budget = this.budgets.join(this.key, this);
+  }
+
+  limit(): number {
+    return this.options.limits().backendsPerLogin;
+  }
+
+  /** The slots this pool holds in the login's budget. */
+  held(): number {
+    return this.backends.size + this.creating + this.closing;
+  }
+
+  waiting(): number {
+    return this.waiters.size;
+  }
 
   stats() {
     let borrowed = 0;
@@ -303,14 +496,14 @@ class BackendPool {
       backends: this.backends.size,
       idle: this.idle.length,
       borrowed,
-      waiting: this.waiters.length,
+      waiting: this.waiters.size,
     };
   }
 
   /** The server parameters a client gets at startup (from a backend login, made if needed). */
   async serverParameters(signal: AbortSignal): Promise<Buffer> {
     if (this.parameters) return this.parameters;
-    const backend = await this.borrowRaw(signal);
+    const backend = await this.borrowRaw("", signal);
     this.release(backend);
     return this.parameters ?? Buffer.alloc(0);
   }
@@ -321,7 +514,7 @@ class BackendPool {
    */
   async borrow(orgId: string, signal: AbortSignal): Promise<Backend> {
     for (let attempt = 0; ; attempt++) {
-      const backend = await this.borrowRaw(signal);
+      const backend = await this.borrowRaw(orgId, signal);
       try {
         await this.prelude(backend, orgId, signal);
         return backend;
@@ -332,7 +525,7 @@ class BackendPool {
     }
   }
 
-  private borrowRaw(signal: AbortSignal): Promise<Backend> {
+  private borrowRaw(orgId: string, signal: AbortSignal): Promise<Backend> {
     if (this.closed) return Promise.reject(new Error("The isolated PostgreSQL pool is closed"));
     signal.throwIfAborted();
     const ready = this.idle.pop();
@@ -341,31 +534,70 @@ class BackendPool {
       ready.mode = "prelude";
       return Promise.resolve(ready);
     }
-    if (this.backends.size + this.creating < this.options.limits().backendsPerLogin) {
+    if (this.budget.acquire(this)) {
       this.creating++;
       return this.create(signal).finally(() => {
         this.creating--;
+        this.slotFreed();
       });
     }
+    if (this.waiters.size >= MAX_WAITERS || this.waiters.count(orgId) >= MAX_ORG_WAITERS) {
+      return Promise.reject(new PgPoolBusyError());
+    }
     return new Promise<Backend>((resolve, reject) => {
+      let done = false;
       const waiter: Waiter = {
+        orgId,
         resolve: (backend) => {
+          if (done) return false;
+          done = true;
           signal.removeEventListener("abort", abort);
           resolve(backend);
+          return true;
         },
         reject: (error) => {
+          if (done) return;
+          done = true;
           signal.removeEventListener("abort", abort);
           reject(error);
         },
       };
       const abort = () => {
-        const at = this.waiters.indexOf(waiter);
-        if (at >= 0) this.waiters.splice(at, 1);
-        reject(signal.reason instanceof Error ? signal.reason : new Error("Borrow cancelled"));
+        this.waiters.remove(waiter);
+        waiter.reject(
+          signal.reason instanceof Error ? signal.reason : new Error("Borrow cancelled"),
+        );
       };
       signal.addEventListener("abort", abort, { once: true });
       this.waiters.push(waiter);
     });
+  }
+
+  /** The next waiting borrow gets a new backend in a slot the budget freed. */
+  serveWaiter(): void {
+    const waiter = this.waiters.shift();
+    if (!waiter) return;
+    this.creating++;
+    this.create(new AbortController().signal)
+      .then(
+        (backend) => {
+          if (!waiter.resolve(backend)) this.release(backend);
+        },
+        (error: unknown) =>
+          waiter.reject(error instanceof Error ? error : new Error("Backend login failed")),
+      )
+      .finally(() => {
+        this.creating--;
+        this.slotFreed();
+      });
+  }
+
+  /** Closes one idle backend for a newer pool of the login; false when none is idle. */
+  closeIdle(): boolean {
+    const backend = this.idle.shift();
+    if (!backend) return false;
+    this.destroy(backend, true);
+    return true;
   }
 
   private async create(signal: AbortSignal): Promise<Backend> {
@@ -398,7 +630,7 @@ class BackendPool {
   /** The upstream login with the credential's recovery, as the per-lane gate did. */
   private async login(signal: AbortSignal): Promise<UpstreamLogin & { kind: "ready" }> {
     const { options } = this;
-    const attempt = async (secret: GateSecret, probe?: AbortSignal) => {
+    const attempt = async (secret: PgUpstreamSecret, probe?: AbortSignal) => {
       try {
         return await loginUpstream(
           options.upstreamSocket,
@@ -408,7 +640,7 @@ class BackendPool {
           probe ?? signal,
         );
       } catch (error) {
-        if (!(error instanceof GateAuthError)) throw error;
+        if (!(error instanceof PgUpstreamAuthError)) throw error;
         options.onRefusal?.(error.reason);
         return { kind: "gate" as const, error };
       }
@@ -496,15 +728,30 @@ class BackendPool {
   release(backend: Backend): void {
     backend.client = undefined;
     backend.onMessage = undefined;
-    if (this.closed || backend.mode === "closed" || backend.status !== "I") {
+    if (
+      this.closed ||
+      backend.mode === "closed" ||
+      backend.status !== "I" ||
+      backend.unsynced ||
+      backend.outstanding > 0
+    ) {
       this.destroy(backend);
       return;
     }
-    const waiter = this.waiters.shift();
-    if (waiter) {
-      backend.mode = "prelude";
-      waiter.resolve(backend);
+    if (backend.cancelling) {
+      // handed over only once PostgreSQL took the cancel (or destroyed when it did not confirm)
+      backend.mode = "abandoned";
+      void backend.cancelling.then(() => this.release(backend));
       return;
+    }
+    if (this.budget.newerWaiting(this)) {
+      // a newer revision's multiplexer of the login waits: the slot goes to it
+      this.destroy(backend, true);
+      return;
+    }
+    for (let waiter = this.waiters.shift(); waiter; waiter = this.waiters.shift()) {
+      backend.mode = "prelude";
+      if (waiter.resolve(backend)) return;
     }
     backend.mode = "idle";
     this.idle.push(backend);
@@ -517,17 +764,36 @@ class BackendPool {
 
   /**
    * A backend whose borrower left mid-transaction or mid-query: cancel what runs, roll back, and
-   * return it once it is idle; destroyed if that takes longer than {@link CANCEL_MS}.
+   * return it once it is idle; destroyed if that takes longer than {@link CANCEL_MS}, if its
+   * cancel is not confirmed, or if it holds an extended-protocol pipeline no Sync closed.
    */
   abandon(backend: Backend): void {
     if (backend.mode === "closed") return;
     backend.mode = "abandoned";
     backend.client = undefined;
+    if (backend.unsynced) {
+      this.destroy(backend);
+      return;
+    }
     const deadline = setTimeout(() => this.destroy(backend), CANCEL_MS);
     deadline.unref();
     let rolledBack = false;
+    let awaitingCancel = false;
     const settle = () => {
-      if (backend.outstanding > 0) return;
+      if (backend.mode === "closed") {
+        clearTimeout(deadline);
+        return;
+      }
+      if (backend.outstanding > 0 || awaitingCancel) return;
+      if (backend.cancelling) {
+        // the ROLLBACK and the next borrower are sent only after the cancel landed
+        awaitingCancel = true;
+        void backend.cancelling.then(() => {
+          awaitingCancel = false;
+          settle();
+        });
+        return;
+      }
       if (backend.status !== "I" && !rolledBack) {
         rolledBack = true;
         backend.outstanding = 1;
@@ -543,17 +809,26 @@ class BackendPool {
       backend.outstanding = Math.max(0, backend.outstanding - 1);
       settle();
     };
-    if (backend.outstanding > 0 && backend.key) {
-      void cancelBackend(this.options.upstreamSocket, backend.key);
-    }
+    if (backend.outstanding > 0) void this.cancel(backend);
     settle();
   }
 
-  /** Cancels what the backend runs now (a child's cancel request, a watchdog). */
-  cancel(backend: Backend): void {
-    if (backend.key && backend.outstanding > 0) {
-      void cancelBackend(this.options.upstreamSocket, backend.key);
+  /**
+   * Cancels what the backend runs now (a child's cancel request, a watchdog). Settles when
+   * PostgreSQL took the request; a cancel it did not confirm in time destroys the backend.
+   */
+  cancel(backend: Backend): Promise<void> {
+    if (backend.cancelling) return backend.cancelling;
+    if (!backend.key || backend.outstanding === 0 || backend.mode === "closed") {
+      return Promise.resolve();
     }
+    const cancelling = cancelBackend(this.options.upstreamSocket, backend.key).then((confirmed) => {
+      backend.cancelling = undefined;
+      // a cancel still in flight could land on a later borrower's statement
+      if (!confirmed) this.destroy(backend);
+    });
+    backend.cancelling = cancelling;
+    return cancelling;
   }
 
   destroy(backend: Backend, graceful = false): void {
@@ -566,28 +841,42 @@ class BackendPool {
     this.backends.delete(backend);
     const at = this.idle.indexOf(backend);
     if (at >= 0) this.idle.splice(at, 1);
-    if (graceful) backend.socket.end(message("X", Buffer.alloc(0)));
-    else backend.socket.destroy();
-    client?.backendLost();
-    // a slot is free: the first waiter gets a fresh backend
-    const waiter = this.waiters.shift();
-    if (waiter && !this.closed) {
-      this.creating++;
-      const create = new AbortController();
-      this.create(create.signal)
-        .then(waiter.resolve, waiter.reject)
-        .finally(() => {
-          this.creating--;
-        });
+    // the slot stays held until the session ended, so the login's limit holds on the server
+    this.closing++;
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(force);
+      this.closing--;
+      this.slotFreed();
+    };
+    let force: NodeJS.Timeout | undefined;
+    backend.socket.once("close", end);
+    if (graceful && !backend.socket.destroyed) {
+      backend.socket.end(message("X", Buffer.alloc(0)));
+      force = setTimeout(() => backend.socket.destroy(), CANCEL_MS);
+      force.unref();
+    } else {
+      backend.socket.destroy();
     }
+    if (backend.socket.closed) end();
+    client?.backendLost();
   }
 
   close(): void {
     this.closed = true;
-    for (const waiter of this.waiters.splice(0)) {
+    for (const waiter of this.waiters.drain()) {
       waiter.reject(new Error("The isolated PostgreSQL pool is closed"));
     }
     for (const backend of [...this.backends]) this.destroy(backend, true);
+    this.slotFreed();
+  }
+
+  /** A slot this pool held is free: to a waiting borrow, or the budget's once this pool is gone. */
+  private slotFreed(): void {
+    if (this.closed && this.held() === 0) this.budgets.leave(this.key, this);
+    else this.budget.freed();
   }
 }
 
@@ -670,8 +959,16 @@ class ClientConnection {
   private readonly reader = new MessageReader(MAX_MESSAGE);
   /** Extended-protocol messages held until Sync or Flush. */
   private batch: Frame[] = [];
+  private batchBytes = 0;
   private batchRefusal: PgRefusal | undefined;
+  /** From a batch's first message to its Sync or Flush. */
+  private batchTimer: NodeJS.Timeout | undefined;
   private processing: Promise<void> = Promise.resolve();
+  /** Received messages not handled yet: {@link PENDING_BYTES}, {@link PENDING_FRAMES}. */
+  private pendingBytes = 0;
+  private pendingFrames = 0;
+  /** Why the socket is paused: it resumes when no reason is left. */
+  private readonly pauses = new Set<"pending" | "backend">();
   private closed = false;
   private readonly abort = new AbortController();
   private transactionTimer: NodeJS.Timeout | undefined;
@@ -770,16 +1067,61 @@ class ClientConnection {
     this.socket.resume();
   }
 
+  /** Client bytes this connection holds in the kernel. */
+  buffered(): number {
+    return this.reader.buffered + this.pendingBytes + this.batchBytes;
+  }
+
   private receive(bytes: Buffer): void {
     try {
       this.reader.push(bytes);
       for (let next = this.reader.next(); next; next = this.reader.next()) {
         const frame = next;
-        this.processing = this.processing.then(() => this.handle(frame));
+        this.pendingBytes += frame.raw.length;
+        this.pendingFrames++;
+        this.processing = this.processing.then(async () => {
+          try {
+            await this.handle(frame);
+          } catch {
+            this.close();
+          } finally {
+            this.handled(frame);
+          }
+        });
       }
     } catch {
-      this.close();
+      this.fatal(
+        clientError(
+          "08P01",
+          "The PostgreSQL message is malformed or larger than the isolated tier's 32 MiB limit",
+          "Keep each statement and its parameters under 32 MiB.",
+          "FATAL",
+        ),
+      );
+      return;
     }
+    // backpressure: a client that writes faster than its messages are handled waits for them
+    if (this.pendingBytes > PENDING_BYTES || this.pendingFrames > PENDING_FRAMES) {
+      this.pause("pending");
+    }
+  }
+
+  private handled(frame: Frame): void {
+    this.pendingBytes -= frame.raw.length;
+    this.pendingFrames--;
+    if (this.pendingBytes <= PENDING_BYTES / 2 && this.pendingFrames <= PENDING_FRAMES / 2) {
+      this.resume("pending");
+    }
+  }
+
+  private pause(reason: "pending" | "backend"): void {
+    this.pauses.add(reason);
+    this.socket.pause();
+  }
+
+  private resume(reason: "pending" | "backend"): void {
+    if (!this.pauses.delete(reason) || this.pauses.size > 0 || this.closed) return;
+    this.socket.resume();
   }
 
   private async handle(frame: Frame): Promise<void> {
@@ -800,23 +1142,63 @@ class ClientConnection {
     if (t === "Q") {
       if (refusal) return this.refuse(refusal);
       if (!(await this.ensureBackend())) return;
-      this.forward(raw, true);
+      this.forward(raw, "query");
       return;
     }
+    if (this.batch.length === 0) this.startBatchTimer();
     this.batch.push(frame);
+    this.batchBytes += raw.length;
     this.batchRefusal ??= refusal;
+    if (this.batch.length > MAX_BATCH_MESSAGES || this.batchBytes > MAX_BATCH_BYTES) {
+      return this.fatal(
+        clientError(
+          "54000",
+          `The extended-protocol messages before a Sync exceed the isolated tier's limit of ${MAX_BATCH_MESSAGES} messages or ${MAX_BATCH_BYTES / 1024 / 1024} MiB`,
+          "Send Sync after each statement's messages (drivers do this unless pipelining).",
+          "FATAL",
+        ),
+      );
+    }
     if (t !== "S" && t !== "H") return;
     const batch = this.batch;
     const batchRefusal = this.batchRefusal;
-    this.batch = [];
-    this.batchRefusal = undefined;
+    this.endBatch();
     if (batchRefusal) {
       // a refused pipeline is dropped up to its Sync, as the backend drops a failed one
       if (t === "S" || this.backend) return this.refuse(batchRefusal);
       return;
     }
     if (!(await this.ensureBackend())) return;
-    this.forward(Buffer.concat(batch.map((f) => f.raw)), t === "S");
+    this.forward(Buffer.concat(batch.map((f) => f.raw)), t === "S" ? "sync" : "flush");
+  }
+
+  /**
+   * A batch must reach its Sync or Flush within the idle-in-transaction timeout, borrowed or not:
+   * messages without one would otherwise stay in the kernel for the invocation's life.
+   */
+  private startBatchTimer(): void {
+    clearTimeout(this.batchTimer);
+    this.batchTimer = setTimeout(
+      () =>
+        this.fatal(
+          clientError(
+            "08P01",
+            "The extended-protocol messages were not followed by Sync or Flush in time",
+            "Send Sync after each statement's messages; the kernel closes connections that hold an unfinished batch.",
+            "FATAL",
+          ),
+        ),
+      this.options.limits().idleInTransactionMs,
+    );
+    this.batchTimer.unref();
+  }
+
+  private endBatch(): void {
+    clearTimeout(this.batchTimer);
+    this.batchTimer = undefined;
+    this.batch = [];
+    this.batchBytes = 0;
+    this.batchRefusal = undefined;
   }
 
   /**
@@ -848,16 +1230,22 @@ class ClientConnection {
       this.transactionTimer = setTimeout(() => this.timedOut("statement"), statementTimeoutMs);
       this.transactionTimer.unref();
       return true;
-    } catch {
+    } catch (error) {
       if (this.closed) return false;
       // the batch that needed it is dropped; the client may retry
       this.socket.write(
         Buffer.concat([
-          clientError(
-            "53300",
-            "The isolated PostgreSQL pool has no backend available",
-            "Retry the statement.",
-          ),
+          error instanceof PgPoolBusyError
+            ? clientError(
+                "53300",
+                "Too many transactions of this extension wait for a PostgreSQL backend",
+                "Retry with backoff and keep transactions short, or raise extensionHost.capacity.backendsPerLogin with the login's connection limit.",
+              )
+            : clientError(
+                "53300",
+                "The isolated PostgreSQL pool has no backend available",
+                "Retry the statement.",
+              ),
           readyForQuery("I"),
         ]),
       );
@@ -865,13 +1253,16 @@ class ClientConnection {
     }
   }
 
-  private forward(bytes: Buffer, answered: boolean): void {
+  /** A simple query, or an extended-protocol batch ending in Sync or Flush, to the backend. */
+  private forward(bytes: Buffer, kind: "query" | "sync" | "flush"): void {
     const backend = this.backend;
     if (!backend) return;
-    if (answered) backend.outstanding++;
+    if (kind !== "flush") backend.outstanding++;
+    if (kind === "sync") backend.unsynced = false;
+    else if (kind === "flush") backend.unsynced = true;
     if (!backend.write(bytes)) {
-      this.socket.pause();
-      backend.socket.once("drain", () => this.socket.resume());
+      this.pause("backend");
+      backend.socket.once("drain", () => this.resume("backend"));
     }
   }
 
@@ -922,7 +1313,7 @@ class ClientConnection {
 
   /** The child's cancel request: only the backend this connection holds. */
   cancelBackend(): void {
-    if (this.backend) this.pool.cancel(this.backend);
+    if (this.backend) void this.pool.cancel(this.backend);
   }
 
   /** The backend died under this client. */
@@ -951,6 +1342,7 @@ class ClientConnection {
     this.abort.abort();
     const backend = this.backend;
     this.endBorrow();
+    this.endBatch();
     this.record?.clients.delete(this);
     this.lane.clients.delete(this);
     this.socket.end();
@@ -1076,8 +1468,12 @@ export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise
     openLane,
     stats: () => {
       let clients = 0;
-      for (const lane of lanes) clients += lane.clients.size;
-      return { ...pool.stats(), clients };
+      let bufferedBytes = 0;
+      for (const lane of lanes) {
+        clients += lane.clients.size;
+        for (const client of lane.clients) bufferedBytes += client.buffered();
+      }
+      return { ...pool.stats(), clients, bufferedBytes };
     },
     close,
   };

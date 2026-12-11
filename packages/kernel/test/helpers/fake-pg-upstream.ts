@@ -31,8 +31,15 @@ export interface FakePgUpstream {
   /** The backend keys of cancel requests received. */
   cancelled: Buffer[];
   logins: { ok: number; refused: number };
-  /** The answer to one simple query: by default an empty result and ReadyForQuery idle. */
-  answer: (sql: string) => Buffer;
+  /**
+   * The answer to one simple query: by default an empty result and ReadyForQuery idle; undefined
+   * holds it in `held` until the test replies.
+   */
+  answer: (sql: string) => Buffer | undefined;
+  held: { sql: string; reply: (bytes: Buffer) => void }[];
+  /** Keeps cancel connections open (the cancel unconfirmed) until {@link releaseCancels}. */
+  holdCancels: boolean;
+  releaseCancels(): void;
   sockets: Set<Socket>;
   close(): Promise<void>;
 }
@@ -70,6 +77,7 @@ const ready = () =>
   ]);
 
 export async function startFakePgUpstream(path: string, login: string): Promise<FakePgUpstream> {
+  const heldCancels: Socket[] = [];
   const fake: FakePgUpstream = {
     server: undefined as unknown as Server,
     mode: "scram",
@@ -81,6 +89,11 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
     cancelled: [],
     logins: { ok: 0, refused: 0 },
     answer: () => ok(),
+    held: [],
+    holdCancels: false,
+    releaseCancels: () => {
+      for (const socket of heldCancels.splice(0)) socket.end();
+    },
     sockets: new Set(),
     close: async () => {
       for (const socket of fake.sockets) socket.destroy();
@@ -104,7 +117,8 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
           buffer = buffer.subarray(packet.length);
           if (packet.readUInt32BE(4) === 80877102) {
             fake.cancelled.push(Buffer.from(packet.subarray(8)));
-            socket.end();
+            if (fake.holdCancels) heldCancels.push(socket);
+            else socket.end();
             return;
           }
           fake.startups.push(packet.subarray(8).toString());
@@ -144,7 +158,9 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
           if (type === "Q") {
             const sql = body.subarray(0, body.length - 1).toString();
             fake.queries.push(sql);
-            socket.write(fake.answer(sql));
+            const answer = fake.answer(sql);
+            if (answer) socket.write(answer);
+            else fake.held.push({ sql, reply: (bytes) => socket.write(bytes) });
           } else if (type === "S") {
             socket.write(frame("Z", "I"));
           }
@@ -191,7 +207,8 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
       }
     });
   };
-  fake.server = createServer(serve);
+  // half-open allowed: a held cancel connection stays open after the kernel's end, unconfirmed
+  fake.server = createServer({ allowHalfOpen: true }, serve);
   fake.server.listen(path);
   await once(fake.server, "listening");
   return fake;

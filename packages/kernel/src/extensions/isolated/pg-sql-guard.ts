@@ -60,7 +60,8 @@ export const PG_REFUSALS: Readonly<
   },
   session_state: {
     code: "0A000",
-    message: "Session state (DISCARD, PREPARE, DEALLOCATE) is not supported on the isolated tier",
+    message:
+      "Session state (DISCARD, PREPARE, DEALLOCATE, LOAD) is not supported on the isolated tier",
     hint: "Use unnamed statements inside a transaction.",
   },
   held_cursor: {
@@ -264,7 +265,13 @@ function statementRefusal(tokens: Token[]): PgRefusal | undefined {
   const [first, second] = tokens;
   if (isWord(first, "listen") || isWord(first, "unlisten")) return "listen";
   if (isWord(first, "copy")) return "copy";
-  if (isWord(first, "discard") || isWord(first, "prepare") || isWord(first, "deallocate"))
+  if (
+    isWord(first, "discard") ||
+    isWord(first, "prepare") ||
+    isWord(first, "deallocate") ||
+    // a loaded library stays for the session, past DISCARD ALL
+    isWord(first, "load")
+  )
     return "session_state";
   if (isWord(first, "reset")) return "session_set";
   if (isWord(first, "set")) {

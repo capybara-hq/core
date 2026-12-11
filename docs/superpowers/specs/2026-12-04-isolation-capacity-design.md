@@ -442,9 +442,22 @@ revision's first org lane), a transaction-mode pool in the style of PgBouncer:
   a guard against mistakes and not a boundary (see the caveat below). That keeps transaction pooling
   sound.
 - The pool size per login per replica is `backendsPerLogin` (presets dev 2, standard 4, large 8),
-  with idle close after `backendIdleMs` (10 s). A transaction held beyond the login's statement
-  timeout or idle in transaction beyond its idle timeout is cancelled by the multiplexer, which
-  keeps the watchdog outside the child as the isolation design requires.
+  with idle close after `backendIdleMs` (10 s). The multiplexers of one login on a replica (a
+  draining revision's and its successor's) share that one budget, the successor first: a borrow it
+  cannot place closes an old idle backend, and an old backend returning while the successor waits
+  is closed, not pooled. A slot counts as free once its session ended. A transaction held beyond
+  the login's statement timeout or idle in transaction beyond its idle timeout is cancelled by the
+  multiplexer, which keeps the watchdog outside the child as the isolation design requires.
+- What one child connection holds in the kernel is bounded: past 1 MiB or 256 unhandled messages
+  its socket pauses (backpressure) until half is handled; an extended-protocol batch past 1024
+  messages or 16 MiB before its Sync, a batch not completed by Sync or Flush within the
+  idle-in-transaction timeout, or a message over 32 MiB closes the connection with a FATAL error.
+  Borrows waiting for a backend are served one org at a time in turn, at most 128 per pool and 32
+  per org; past that a borrow is refused (`53300`) with an actionable message.
+- A cancelled backend goes to no other borrower until PostgreSQL closed the cancel connection
+  (the cancel landed); one whose cancel is not confirmed within a second is destroyed. A backend
+  left with extended-protocol messages after its last Sync (a Flush pipeline) is destroyed, never
+  rolled back and pooled.
 
 Connection budget for the reference large deployment, assuming 8 plugins with database access:
 13 replicas × 8 logins × 8 = 832 backends at the ceiling. Most logins idle to 0 to 2 backends,

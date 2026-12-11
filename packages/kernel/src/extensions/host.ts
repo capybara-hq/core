@@ -2191,7 +2191,9 @@ export class ExtensionHost {
    * Warns once per replica when an extension login's connection limit cannot hold what this
    * replica alone opens for it: the multiplexer's backends, the in-process pool and the migration
    * and relay sessions (isolation capacity spec, "PostgreSQL"). The limit has to hold every
-   * replica's share: `replicas × backendsPerLogin` plus the rest.
+   * replica's share: `replicas × backendsPerLogin` plus the rest. A revision draining during an
+   * upgrade shares its login's backends with its successor (one budget per login and replica),
+   * so an upgrade needs no more than that.
    */
   private warnConnectionBudget(): void {
     if (this.connectionBudgetWarned) return;
@@ -4330,7 +4332,7 @@ export class ExtensionHost {
               }),
             );
           },
-          onGateRefusal: (reason, suppressed) => {
+          onPgUpstreamRefusal: (reason, suppressed) => {
             this.log.warn("Isolated PostgreSQL multiplexer refused an upstream login", {
               plugin: name,
               reason,

@@ -11,7 +11,10 @@ lease token for one invocation and serves only that invocation. Before each tran
 runs `DISCARD ALL` and sets the org scope and the plugin's search path. Transaction pooling refuses,
 with an SQLSTATE and a hint, what would outlive a transaction: named prepared statements and portals,
 the function call protocol, `COPY`, `LISTEN`, session `SET` / `RESET`, `DISCARD`, SQL `PREPARE`,
-cursors `WITH HOLD` and session advisory locks; use `SET LOCAL`, `ctx.lock` or
+`LOAD`, cursors `WITH HOLD` and session advisory locks; use `SET LOCAL`, `ctx.lock` or
 `pg_advisory_xact_lock`. The kernel cancels transactions past the login's statement or
-idle-in-transaction timeout. Size each login's `db.extensionConnectionLimit` to
-`replicas × backendsPerLogin + db.extensionPoolMax + 2` (docs/deploy/README.md).
+idle-in-transaction timeout, and closes a connection that holds too much unfinished input (a batch
+past 1024 messages or 16 MiB before Sync, or not completed in time). Borrows queue per org in turn,
+at most 32 per org and 128 per pool, then are refused with `53300`. Size each login's
+`db.extensionConnectionLimit` to `replicas × backendsPerLogin + db.extensionPoolMax + 2`
+(docs/deploy/README.md); a draining revision shares that budget with its successor.

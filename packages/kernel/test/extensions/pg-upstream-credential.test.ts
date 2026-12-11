@@ -10,7 +10,7 @@ import {
   RECOVERY_WINDOW_MS,
   refusalWarnings,
   TRANSIENT_BACKOFF_MS,
-} from "../../src/extensions/isolated/gate-credential.js";
+} from "../../src/extensions/isolated/pg-credential.js";
 import {
   type PgLaneSocket,
   PgLeaseLimitError,
@@ -18,8 +18,8 @@ import {
   startPgMultiplexer,
 } from "../../src/extensions/isolated/pg-multiplexer.js";
 import {
-  type GateSecret,
   MAX_SCRAM_ITERATIONS,
+  type PgUpstreamSecret,
   scramDerivation,
 } from "../../src/extensions/isolated/pg-upstream.js";
 import {
@@ -475,7 +475,7 @@ it("backs off briefly, not for the full window, when the probes only erred", asy
   );
   candidates = [connection(SECOND, 2), connection(THIRD, 3)];
   const tried: (number | undefined)[] = [];
-  const erring = async (secret: GateSecret) => {
+  const erring = async (secret: PgUpstreamSecret) => {
     tried.push(secret.revision);
     throw new Error("too many connections");
   };

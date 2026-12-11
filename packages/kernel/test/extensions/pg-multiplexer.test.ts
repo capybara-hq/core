@@ -10,18 +10,20 @@ import {
   TEST_MASTER_KEY,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { pluginSchemaName } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import {
   databaseOf,
+  type ExtensionDbConnection,
   type ExtensionDbIdentity,
   extensionDbIdentity,
   extensionDbLoginReader,
 } from "../../src/db/extension-db.js";
 import { createDb } from "../../src/db/pool.js";
-import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
   type PgLaneSocket,
   type PgLease,
@@ -45,6 +47,8 @@ let admin: ReturnType<typeof createDb>;
 let identity: ExtensionDbIdentity;
 let database: string;
 let login: string;
+let connection: ExtensionDbConnection;
+let upstreamSocket: string;
 let root: string;
 let relay: Server;
 const relayed = new Set<Socket>();
@@ -78,6 +82,13 @@ async function startRelay(upstreamSocket: string, url: string): Promise<Server> 
   server.listen(upstreamSocket);
   await once(server, "listening");
   return server;
+}
+
+/** The login's live sessions on the server (the multiplexers' backends). */
+async function sessions(): Promise<number> {
+  const { rows } = await sql<{ n: string }>`select count(*)::text as n from pg_stat_activity
+    where usename = ${login} and backend_type = 'client backend'`.execute(admin);
+  return Number(rows[0]?.n ?? 0);
 }
 
 /** A live lease for `orgId`; ended with its controller. */
@@ -136,7 +147,7 @@ beforeAll(async () => {
     { url: db.url, mode: "split" },
     { rows: extensionDbLoginReader(admin), keyring },
   );
-  const connection = await identity.resolve(NAME);
+  connection = await identity.resolve(NAME);
   login = connection.login;
   // the plugin's own table, with an org policy its owner is subject to
   const { hostname, port } = new URL(postgres.url);
@@ -161,7 +172,7 @@ beforeAll(async () => {
   await owner.end();
 
   root = await mkdtemp("/tmp/cap-pg-mux-");
-  const upstreamSocket = join(root, ".s.PGSQL.5432");
+  upstreamSocket = join(root, ".s.PGSQL.5432");
   relay = await startRelay(upstreamSocket, postgres.url);
   mux = await startPgMultiplexer({
     directory: root,
@@ -360,4 +371,65 @@ it("queues a borrower at the pool's cap until a backend comes back", async () =>
   await a.query("commit");
   expect((await waiting).rows).toEqual([{ org: ORG_B }]);
   expect(mux.stats().backends).toBe(1);
+});
+
+it("keeps a draining revision and its successor within one backendsPerLogin, the successor first", async () => {
+  limits.backendsPerLogin = 2;
+  // the old revision holds both slots: one transaction still running, one backend idle
+  const warm = [await child(lease(ORG_A)), await child(lease(ORG_B))];
+  await Promise.all(warm.map((client) => client.query("begin")));
+  await Promise.all(warm.map((client) => client.query("commit")));
+  const draining = await child(lease(ORG_A));
+  await draining.query("begin");
+  expect(mux.stats()).toMatchObject({ backends: 2, borrowed: 1 });
+  let peak = 0;
+  let sampling = true;
+  const sampler = (async () => {
+    while (sampling) {
+      peak = Math.max(peak, await sessions());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+  // the new revision's multiplexer of the same login starts while the old one drains
+  const successor = await startPgMultiplexer({
+    directory: root,
+    upstreamSocket,
+    login,
+    database,
+    schema: pluginSchemaName(NAME),
+    credential: new IsolatedDbCredential(login, connection, {
+      candidates: () => identity.candidates(NAME),
+    }),
+    rls: "enforce",
+    limits: () => limits,
+  });
+  try {
+    const newLane = await successor.openLane(randomUUID());
+    const newDir = join(root, `successor-${randomUUID()}`);
+    await mkdir(newDir);
+    await symlink(newLane.socket, join(newDir, ".s.PGSQL.5432"));
+    // served while the old transaction is still open: the old idle backend made room
+    const first = await child(lease(ORG_B), newLane, newDir);
+    expect(
+      (await first.query("select pg_catalog.current_setting('capybara.org_id') as org")).rows,
+    ).toEqual([{ org: ORG_B }]);
+    expect(mux.stats().backends).toBe(1);
+    const work = [ORG_A, ORG_B, ORG_A, ORG_B].map(async (orgId) => {
+      const client = await child(lease(orgId), newLane, newDir);
+      await client.query("begin");
+      await client.query("select pg_sleep(0.02)");
+      await client.query("commit");
+    });
+    // the old transaction ends: its backend goes to the waiting successor, not back to idle
+    await draining.query("commit");
+    await Promise.all(work);
+    await expect.poll(() => mux.stats().backends).toBe(0);
+    expect(successor.stats().backends).toBe(2);
+  } finally {
+    sampling = false;
+    await sampler;
+    await successor.close();
+  }
+  expect(peak).toBeGreaterThan(0);
+  expect(peak).toBeLessThanOrEqual(2);
 });

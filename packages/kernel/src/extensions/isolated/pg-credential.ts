@@ -4,7 +4,11 @@ import {
   type ExtensionDbPoolControl,
   recoverExtensionCredential,
 } from "../../db/extension-db-pool.js";
-import type { GateCredentialSource, GateRefusal, GateSecret } from "./pg-upstream.js";
+import type {
+  PgUpstreamCredentialSource,
+  PgUpstreamRefusal,
+  PgUpstreamSecret,
+} from "./pg-upstream.js";
 
 /** At most one recovery per revision credential in this window (plus up to {@link JITTER_MS}). */
 export const RECOVERY_WINDOW_MS = 30_000;
@@ -23,10 +27,10 @@ const RECOVERY_DEADLINE_MS = 10_000;
  * {@link RECOVERY_WINDOW_MS}; the next line carries how many were suppressed since the last one.
  */
 export function refusalWarnings(
-  warn: (reason: GateRefusal, suppressed: number) => void,
+  warn: (reason: PgUpstreamRefusal, suppressed: number) => void,
   now: () => number = () => performance.now(),
-): (reason: GateRefusal) => void {
-  const windows = new Map<GateRefusal, { until: number; suppressed: number }>();
+): (reason: PgUpstreamRefusal) => void {
+  const windows = new Map<PgUpstreamRefusal, { until: number; suppressed: number }>();
   return (reason) => {
     const at = now();
     const window = windows.get(reason);
@@ -39,7 +43,7 @@ export function refusalWarnings(
   };
 }
 
-function secretOf(login: string, connection: ExtensionDbConnection): GateSecret {
+function secretOf(login: string, connection: ExtensionDbConnection): PgUpstreamSecret {
   const url = URL.canParse(connection.url) ? new URL(connection.url) : undefined;
   if (!url?.password || connection.login !== login || !connection.dedicated) {
     throw new Error("The isolated extension credential is not its dedicated password login");
@@ -60,9 +64,9 @@ function secretOf(login: string, connection: ExtensionDbConnection): GateSecret 
  * window: a recovery whose probes merely erred (connection, timeout, another server error) or
  * whose row read failed arms the short {@link TRANSIENT_BACKOFF_MS} instead.
  */
-export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPoolControl {
-  private secret: GateSecret | undefined;
-  private recovering: Promise<GateSecret | undefined> | undefined;
+export class IsolatedDbCredential implements PgUpstreamCredentialSource, ExtensionDbPoolControl {
+  private secret: PgUpstreamSecret | undefined;
+  private recovering: Promise<PgUpstreamSecret | undefined> | undefined;
   private nextRecovery = Number.NEGATIVE_INFINITY;
   private untrack: (() => void) | undefined;
   private closed = false;
@@ -86,7 +90,7 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     return this.secret?.revision;
   }
 
-  current(): GateSecret {
+  current(): PgUpstreamSecret {
     if (!this.secret) throw new Error("The isolated extension credential is closed");
     return this.secret;
   }
@@ -115,9 +119,9 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
 
   /** One shared, bounded recovery at a time; a password already replaced is not retried. */
   recover(
-    failed: GateSecret,
-    authenticates: (secret: GateSecret, signal: AbortSignal) => Promise<boolean>,
-  ): Promise<GateSecret | undefined> {
+    failed: PgUpstreamSecret,
+    authenticates: (secret: PgUpstreamSecret, signal: AbortSignal) => Promise<boolean>,
+  ): Promise<PgUpstreamSecret | undefined> {
     const credentials = this.credentials;
     if (!credentials || this.closed) return Promise.resolve(undefined);
     if (this.secret !== failed) return Promise.resolve(this.secret);
@@ -133,7 +137,7 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
       this.closing.signal,
     ]);
     // the probed secret objects: the one that authenticated keeps its derived keys
-    const probed = new Map<ExtensionDbConnection, GateSecret>();
+    const probed = new Map<ExtensionDbConnection, PgUpstreamSecret>();
     const recovering = recoverExtensionCredential(
       credentials,
       (candidate) => {

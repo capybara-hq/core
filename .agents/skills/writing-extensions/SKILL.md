@@ -101,7 +101,7 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   issued for one invocation (`db.lease`; the connection serves only that invocation), pools
   transactions (`DISCARD ALL` and the org scope set by the kernel before each one, session state
   refused by `pg-sql-guard.ts`) and logs in upstream by SCRAM-SHA-256 with the password the host
-  keeps (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
+  keeps (`isolated/pg-credential.ts`, which follows rotations like a `ctx.db` pool).
   [Extension isolation design](../../../docs/superpowers/specs/2026-12-03-extension-isolation-design.md)
 - **Isolation is the boundary; full access is a reviewed exception.** In the isolated tier the
   sandbox enforces what the manifest declares. A revision that runs in process (or in the page, or

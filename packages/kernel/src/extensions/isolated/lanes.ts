@@ -81,7 +81,7 @@ import {
   type PgMultiplexer,
   startPgMultiplexer,
 } from "./pg-multiplexer.js";
-import type { GateCredentialSource, GateRefusal } from "./pg-upstream.js";
+import type { PgUpstreamCredentialSource, PgUpstreamRefusal } from "./pg-upstream.js";
 import { PreflightSlots } from "./preflight-slots.js";
 import { AdaptivePrincipalCap } from "./principal-cap.js";
 import {
@@ -167,7 +167,7 @@ export interface IsolatedLaneOptions {
     url: string;
     database: string;
     schema: string;
-    source: GateCredentialSource;
+    source: PgUpstreamCredentialSource;
   };
   /** The login's statement and idle-in-transaction timeouts, the multiplexer's watchdogs. */
   databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
@@ -207,7 +207,7 @@ export interface IsolatedLaneOptions {
       }) => void)
     | undefined;
   /** The multiplexer refused an upstream login (host warning log; the reason only). */
-  onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
+  onPgUpstreamRefusal?: ((reason: PgUpstreamRefusal) => void) | undefined;
   /** Metrics and usage counters of this revision; absent in tests that do not measure. */
   observer?: IsolationObserver | undefined;
   /**
@@ -853,7 +853,7 @@ export class IsolatedLanes {
         statementTimeoutMs: databaseTimeouts.statementMs,
         idleInTransactionMs: databaseTimeouts.idleInTransactionMs,
       }),
-      ...(this.options.onGateRefusal && { onRefusal: this.options.onGateRefusal }),
+      ...(this.options.onPgUpstreamRefusal && { onRefusal: this.options.onPgUpstreamRefusal }),
       signal: this.lifetime,
     });
     this.multiplexer = started;

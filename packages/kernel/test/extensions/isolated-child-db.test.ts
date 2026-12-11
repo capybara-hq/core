@@ -28,8 +28,8 @@ import {
 import { createDb } from "../../src/db/pool.js";
 import { ISOLATED_DB_LEASE } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
-import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
 import { PG_ACQUIRE_METRIC } from "../../src/extensions/isolated/pg-acquire-metrics.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
   type PgLaneSocket,
   type PgMultiplexer,

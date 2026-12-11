@@ -39,7 +39,7 @@ export const INVALID_PASSWORD = "28P01";
 const SCRAM = "SCRAM-SHA-256";
 
 /** The password of the extension's login as the host hands it to the gate: never to the child. */
-export interface GateSecret {
+export interface PgUpstreamSecret {
   revision: number | undefined;
   password: string;
 }
@@ -49,7 +49,7 @@ export interface GateSecret {
  * `verifier_changed` concern the login's verifier (an extension can replace its own), the others
  * the server.
  */
-export type GateRefusal =
+export type PgUpstreamRefusal =
   | "unsupported_method"
   | "invalid_challenge"
   | "scram_extension"
@@ -60,8 +60,8 @@ export type GateRefusal =
   | "upstream_failed";
 
 /** An upstream login the gate refused itself; its message names the reason, never the secret. */
-export class GateAuthError extends Error {
-  constructor(readonly reason: GateRefusal) {
+export class PgUpstreamAuthError extends Error {
+  constructor(readonly reason: PgUpstreamRefusal) {
     super(`The isolated PostgreSQL gate refused the upstream login: ${reason}`);
   }
 
@@ -87,7 +87,7 @@ interface ScramKeys {
 
 /** Derived keys per secret object: a stable verifier costs one derivation per password. */
 const derivedKeys = new WeakMap<
-  GateSecret,
+  PgUpstreamSecret,
   { salt: Buffer; iterations: number; keys: Promise<ScramKeys> }
 >();
 
@@ -95,12 +95,12 @@ const derivedKeys = new WeakMap<
  * The keys of `secret` for this salt and iteration count. A different salt or count for a secret
  * already derived means the verifier was replaced without a rotation: refused without deriving.
  */
-function scramKeys(secret: GateSecret, salt: Buffer, iterations: number): Promise<ScramKeys> {
-  if (iterations > MAX_SCRAM_ITERATIONS) throw new GateAuthError("iterations");
+function scramKeys(secret: PgUpstreamSecret, salt: Buffer, iterations: number): Promise<ScramKeys> {
+  if (iterations > MAX_SCRAM_ITERATIONS) throw new PgUpstreamAuthError("iterations");
   const known = derivedKeys.get(secret);
   if (known) {
     if (known.iterations !== iterations || !known.salt.equals(salt)) {
-      throw new GateAuthError("verifier_changed");
+      throw new PgUpstreamAuthError("verifier_changed");
     }
     return known.keys;
   }
@@ -118,17 +118,17 @@ function scramKeys(secret: GateSecret, salt: Buffer, iterations: number): Promis
  * Where a gate reads the login's password. The host owns it (the isolated revision's credential)
  * and pushes rotations into it; the gate only reads it for each new upstream connection.
  */
-export interface GateCredentialSource {
-  current(): GateSecret;
+export interface PgUpstreamCredentialSource {
+  current(): PgUpstreamSecret;
   /**
    * PostgreSQL refused `failed` (`28P01`), or its verifier is not the expected one: re-read the
    * candidates once, the current password and then the pending one, and return the first that
    * `authenticates` (probes bound by the recovery's own `signal`); `undefined` when none does.
    */
   recover(
-    failed: GateSecret,
-    authenticates: (secret: GateSecret, signal: AbortSignal) => Promise<boolean>,
-  ): Promise<GateSecret | undefined>;
+    failed: PgUpstreamSecret,
+    authenticates: (secret: PgUpstreamSecret, signal: AbortSignal) => Promise<boolean>,
+  ): Promise<PgUpstreamSecret | undefined>;
 }
 
 export function isStartup(packet: Buffer, login: string, database: string): boolean {
@@ -217,28 +217,80 @@ export function sqlState(body: Buffer): string | undefined {
 
 /** Splits a byte stream into complete messages without trusting their lengths beyond a bound. */
 export class MessageReader {
-  private buffer: Buffer = Buffer.alloc(0);
+  /** Received bytes not yet framed, in arrival order; each byte is copied at most once. */
+  private chunks: Buffer[] = [];
+  private size = 0;
 
   constructor(private readonly limit: number) {}
 
+  /** Bytes held: complete messages not yet taken and the partial message being received. */
+  get buffered(): number {
+    return this.size;
+  }
+
   push(bytes: Buffer): void {
-    this.buffer = this.buffer.length === 0 ? bytes : Buffer.concat([this.buffer, bytes]);
+    if (bytes.length === 0) return;
+    this.chunks.push(bytes);
+    this.size += bytes.length;
   }
 
   next(): { type: number; body: Buffer; raw: Buffer } | undefined {
-    if (this.buffer.length < 5) return undefined;
-    const length = this.buffer.readUInt32BE(1);
+    if (this.size < 5) return undefined;
+    const head = this.peek(5);
+    const length = head.readUInt32BE(1);
     if (length < 4 || length > this.limit) throw new Error("PostgreSQL message out of bounds");
-    if (this.buffer.length < length + 1) return undefined;
-    const raw = this.buffer.subarray(0, length + 1);
-    this.buffer = this.buffer.subarray(length + 1);
+    if (this.size < length + 1) return undefined;
+    const raw = this.take(length + 1);
     return { type: raw[0] as number, body: raw.subarray(5), raw };
   }
 
   rest(): Buffer {
-    const rest = this.buffer;
-    this.buffer = Buffer.alloc(0);
+    const rest =
+      this.chunks.length === 1 ? (this.chunks[0] as Buffer) : Buffer.concat(this.chunks, this.size);
+    this.chunks = [];
+    this.size = 0;
     return rest;
+  }
+
+  /** The first `n` bytes (n ≤ size), copying only when they span chunks. */
+  private peek(n: number): Buffer {
+    const first = this.chunks[0] as Buffer;
+    if (first.length >= n) return first.subarray(0, n);
+    const out = Buffer.allocUnsafe(n);
+    let at = 0;
+    for (const chunk of this.chunks) {
+      const used = chunk.copy(out, at, 0, Math.min(chunk.length, n - at));
+      at += used;
+      if (at === n) break;
+    }
+    return out;
+  }
+
+  /** Removes and returns the first `n` bytes (n ≤ size): one copy at most. */
+  private take(n: number): Buffer {
+    this.size -= n;
+    const first = this.chunks[0] as Buffer;
+    if (first.length >= n) {
+      if (first.length === n) this.chunks.shift();
+      else this.chunks[0] = first.subarray(n);
+      return first.subarray(0, n);
+    }
+    const out = Buffer.allocUnsafe(n);
+    let at = 0;
+    while (at < n) {
+      const chunk = this.chunks[0] as Buffer;
+      const want = n - at;
+      if (chunk.length <= want) {
+        chunk.copy(out, at);
+        at += chunk.length;
+        this.chunks.shift();
+      } else {
+        chunk.copy(out, at, 0, want);
+        this.chunks[0] = chunk.subarray(want);
+        at += want;
+      }
+    }
+    return out;
   }
 }
 
@@ -252,7 +304,7 @@ class ScramClient {
   private readonly firstBare = `n=*,r=${this.nonce}`;
   private serverSignature: Buffer | undefined;
 
-  constructor(private readonly secret: GateSecret) {}
+  constructor(private readonly secret: PgUpstreamSecret) {}
 
   initial(): Buffer {
     const first = Buffer.from(`n,,${this.firstBare}`);
@@ -263,7 +315,7 @@ class ScramClient {
 
   async continue(serverFirst: string): Promise<Buffer> {
     // RFC 5802: a mandatory extension the client does not know fails the exchange.
-    if (serverFirst.startsWith("m=")) throw new GateAuthError("scram_extension");
+    if (serverFirst.startsWith("m=")) throw new PgUpstreamAuthError("scram_extension");
     const attributes = new Map<string, string>();
     for (const part of serverFirst.split(",")) {
       const at = part.indexOf("=");
@@ -280,7 +332,7 @@ class ScramClient {
       !Number.isInteger(iterations) ||
       iterations < 1
     ) {
-      throw new GateAuthError("invalid_challenge");
+      throw new PgUpstreamAuthError("invalid_challenge");
     }
     const { clientKey, serverKey } = await scramKeys(this.secret, salt, iterations);
     const storedKey = createHash("sha256").update(clientKey).digest();
@@ -301,7 +353,7 @@ class ScramClient {
     const match = /^v=([A-Za-z0-9+/]+={0,2})$/.exec(serverFinal);
     const received = match ? Buffer.from(match[1] as string, "base64") : Buffer.alloc(0);
     if (!expected || received.length !== expected.length || !timingSafeEqual(received, expected)) {
-      throw new GateAuthError("server_signature");
+      throw new PgUpstreamAuthError("server_signature");
     }
   }
 }
@@ -321,13 +373,13 @@ export type UpstreamLogin =
 /**
  * Opens an upstream connection and logs in as `login` with `secret` by SCRAM-SHA-256. The upstream
  * is a Unix socket, where PostgreSQL negotiates no TLS (libpq ignores `sslmode` there too). The
- * gate's own refusals reject with a {@link GateAuthError}.
+ * gate's own refusals reject with a {@link PgUpstreamAuthError}.
  */
 export function loginUpstream(
   upstreamSocket: string,
   login: string,
   database: string,
-  secret: GateSecret,
+  secret: PgUpstreamSecret,
   signal: AbortSignal,
 ): Promise<UpstreamLogin> {
   return new Promise<UpstreamLogin>((resolve, reject) => {
@@ -376,7 +428,7 @@ export function loginUpstream(
           const code = body.readUInt32BE(0);
           if (code === AUTH_SASL && state === "start") {
             const mechanisms = body.toString("utf8", 4).split("\0");
-            if (!mechanisms.includes(SCRAM)) throw new GateAuthError("unsupported_method");
+            if (!mechanisms.includes(SCRAM)) throw new PgUpstreamAuthError("unsupported_method");
             state = "sasl";
             socket.write(scram.initial());
           } else if (code === AUTH_SASL_CONTINUE && state === "sasl") {
@@ -396,7 +448,7 @@ export function loginUpstream(
           } else {
             // Trust (AuthenticationOk without a verified SCRAM exchange), cleartext, MD5, GSS or
             // SSPI: refused, never answered.
-            throw new GateAuthError("unsupported_method");
+            throw new PgUpstreamAuthError("unsupported_method");
           }
           continue;
         }
@@ -438,22 +490,32 @@ export function loginUpstream(
   });
 }
 
-export async function cancelBackend(upstreamSocket: string, key: Buffer): Promise<void> {
+/**
+ * Sends a cancel request for the backend with `key`. Resolves true once PostgreSQL closed the
+ * cancel connection (it signals the backend before closing it), false when that took longer than
+ * {@link CANCEL_MS} or failed: then the signal may still arrive later.
+ */
+export async function cancelBackend(upstreamSocket: string, key: Buffer): Promise<boolean> {
   const request = Buffer.allocUnsafe(16);
   request.writeUInt32BE(request.length);
   request.writeUInt32BE(80877102, 4);
   key.copy(request, 8);
-  await new Promise<void>((resolve) => {
+  return new Promise<boolean>((resolve) => {
     const cancel = createConnection(upstreamSocket);
-    const deadline = setTimeout(() => cancel.destroy(), CANCEL_MS);
+    let confirmed = true;
+    const deadline = setTimeout(() => {
+      confirmed = false;
+      cancel.destroy();
+    }, CANCEL_MS);
     deadline.unref();
-    cancel.on("error", () => cancel.destroy());
+    cancel.on("error", () => {
+      confirmed = false;
+      cancel.destroy();
+    });
     cancel.once("connect", () => cancel.end(request));
     cancel.once("close", () => {
       clearTimeout(deadline);
-      resolve();
+      resolve(confirmed);
     });
   });
 }
-
-/** Unused tokens of one gate, by SHA-256 digest; each is accepted once. */

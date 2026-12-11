@@ -26,9 +26,10 @@ import {
   extensionDbLoginReader,
 } from "../../src/db/extension-db.js";
 import { createDb } from "../../src/db/pool.js";
-import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {
   type PgLaneSocket,
+  PgLoginBudgets,
   type PgMultiplexer,
   startPgMultiplexer,
 } from "../../src/extensions/isolated/pg-multiplexer.js";
@@ -156,6 +157,8 @@ beforeAll(async () => {
       schema: pluginSchemaName(NAME),
       credential,
       rls: "enforce",
+      // each replica's process has its own login budgets
+      budgets: new PgLoginBudgets(),
       limits: () => ({
         backendsPerLogin: BACKENDS,
         backendIdleMs: 60_000,

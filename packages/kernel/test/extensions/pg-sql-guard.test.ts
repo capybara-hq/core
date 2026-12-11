@@ -45,6 +45,7 @@ describe("sqlRefusal", () => {
       ["discard all", "session_state"],
       ["prepare q as select 1", "session_state"],
       ["deallocate all", "session_state"],
+      ["LOAD 'auto_explain'", "session_state"],
       ["declare c cursor with hold for select 1", "held_cursor"],
       ["select pg_advisory_lock(1)", "advisory_lock"],
       ["select pg_catalog.pg_try_advisory_lock_shared(1, 2)", "advisory_lock"],

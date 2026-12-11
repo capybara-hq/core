@@ -44,7 +44,7 @@ export async function readExtensionDbLoginStates(
 }
 
 /** What the start gate writes for an extension it keeps off. */
-export interface DbLoginGateRefusal {
+export interface DbLoginPgUpstreamRefusal {
   state: "pending" | "failed";
   reason: typeof DB_LOGIN_STATUS_REASON;
   /** `<state>` or `<state>: <error_code>` (the admin page shows the cause). */
@@ -58,7 +58,7 @@ export interface DbLoginGateRefusal {
  */
 export function dbLoginGate(
   row: ExtensionDbLoginState | undefined,
-): DbLoginGateRefusal | undefined {
+): DbLoginPgUpstreamRefusal | undefined {
   if (row?.desired === "active" && row.state === "ready") return undefined;
   if (!row) return { state: "pending", reason: DB_LOGIN_STATUS_REASON, detail: "pending" };
   const state = row.desired !== "active" && row.state === "ready" ? row.desired : row.state;
@@ -74,7 +74,7 @@ export function dbLoginGate(
  * through the same state as the start gate: `failed: isolated_auth`. Matched by its code only,
  * so the refusal can go away without touching this mapping.
  */
-export function dbLoginFailureOf(error: unknown): DbLoginGateRefusal | undefined {
+export function dbLoginFailureOf(error: unknown): DbLoginPgUpstreamRefusal | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   if ((error as { code?: unknown }).code !== "isolated_auth") return undefined;
   return { state: "failed", reason: DB_LOGIN_STATUS_REASON, detail: "failed: isolated_auth" };
