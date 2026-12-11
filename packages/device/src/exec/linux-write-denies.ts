@@ -1,45 +1,33 @@
 /**
- * The git protections of `runtimeConfig` (`gitWriteRules` on macOS) as bubblewrap can hold them.
- * bubblewrap binds paths and takes no patterns: sandbox-runtime drops the `**` write-deny globs on
- * Linux and `writeRegexRules` are Seatbelt only. So before each command the write roots are
- * walked and what exists is named literally:
+ * The git and protected-name protections of `runtimeConfig` (`gitWriteRules` and the deny globs on
+ * macOS) as bubblewrap can hold them. bubblewrap binds paths and takes no patterns:
+ * sandbox-runtime drops the `**` write-deny globs on Linux and `writeRegexRules` are Seatbelt
+ * only. So what the index (`linux-quarantine.ts`) holds under a command's write roots, at any
+ * depth, is named literally:
  *
  * - every `.git` directory, and every gitdir under its `modules/` and `worktrees/`, is bound onto
  *   itself writable (an `allowWrite` entry inside a write root): a mount point cannot be renamed
  *   or removed, so a repository's `.git` is never moved away (to plant a hook and move it back),
- *   while git still writes beneath it; its existing internals that run or redirect code
- *   (`SANDBOX_GIT_DENIED_INTERNALS`) are denied;
+ *   while git still writes beneath it;
  * - every existing directory under those that holds git's `HEAD` files (`logs`, `refs`,
  *   `refs/remotes/<remote>`, `sequencer`, `modules`, `worktrees` and the gitdirs under them) is
  *   bound onto itself the same way: never moved out of `.git` by rename(2);
- * - a `.git` file (a linked worktree's or submodule's `gitdir:` pointer) is denied: never
- *   rewritten or moved;
- * - an existing bare repository (or lookalike) in the walk, a directory with `HEAD`, `objects/`
- *   and `refs/`, gets its `HEAD` and existing internals denied.
+ * - everything else the index holds is denied: a `.git` file (a gitdir pointer), a `HEAD`
+ *   outside git's places (a bare lookalike's), a `commondir`, a gitdir's code-running internals,
+ *   and every protected name (`.envrc`, `.npmrc`, `.vscode`, … at any depth outside dependency
+ *   trees).
  *
- * What is created during the command where nothing existed at its start (a new `.git`, a `HEAD`
- * outside git's places, a `commondir`, an absent internal, a protected name) is not refused but
- * moved aside by the quarantine (`linux-quarantine.ts`). No placeholder is made inside a write
- * root ({@link linuxDenyWrite}).
+ * What is created during the command where nothing existed at its start is not refused but moved
+ * aside by the quarantine. No placeholder is made inside a write root ({@link linuxDenyWrite}).
  */
 
 import { type Dirent, lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { SANDBOX_GIT_DENIED_INTERNALS } from "@capybara-hq/plugin-sdk";
 
-/** How deep below a write root `.git` entries are looked for. */
-export const GIT_WALK_DEPTH = 6;
-/** The most directories one walk reads; past it the rest is unprotected and reported. */
-export const GIT_WALK_MAX_DIRS = 20_000;
-
-/** Directories never walked into: dependency trees hold no repository the person works in. */
-const SKIP = new Set(["node_modules", ".pnpm-store", ".cache"]);
-
 export interface LinuxGitRules {
   allowWrite: string[];
   denyWrite: string[];
-  /** Set when the walk stopped at its directory bound. */
-  truncated?: string;
 }
 
 const list = (dir: string): Dirent[] => {
@@ -107,47 +95,30 @@ function bindIfDir(gitdir: string, rel: string, allow: Set<string>): boolean {
   return true;
 }
 
-/** The literal rules for `roots` (absolute, existing write roots). */
-export function linuxGitRules(
-  roots: readonly string[],
-  depth = GIT_WALK_DEPTH,
-  maxDirs = GIT_WALK_MAX_DIRS,
-): LinuxGitRules {
+/**
+ * The literal rules for what the index (`linux-quarantine.ts`) holds under a command's roots,
+ * each path existing: a `.git` directory is bound onto itself with its gitdirs and `HEAD` carriers
+ * ({@link protectGitdir}); everything else (a `.git` file, a `HEAD` outside git's places, a
+ * `commondir`, a gitdir internal, a protected name at any depth) is denied, so it is never written,
+ * moved or removed.
+ */
+export function linuxIndexRules(matches: readonly string[], folded: boolean): LinuxGitRules {
   const allowWrite = new Set<string>();
   const denyWrite = new Set<string>();
-  let dirs = 0;
-  let truncated: string | undefined;
-  for (const root of roots) {
-    const queue: { dir: string; level: number }[] = [{ dir: root, level: 0 }];
-    while (queue.length > 0) {
-      const { dir, level } = queue.shift() as { dir: string; level: number };
-      if (++dirs > maxDirs) {
-        truncated ??= dir;
-        break;
-      }
-      const entries = list(dir);
-      const names = new Set(entries.map((e) => e.name));
-      if (names.has("HEAD") && names.has("objects") && names.has("refs")) {
-        denyWrite.add(join(dir, "HEAD"));
-        denyInternals(dir, denyWrite);
-      }
-      for (const e of entries) {
-        const path = join(dir, e.name);
-        if (e.name === ".git") {
-          if (e.isDirectory()) protectGitdir(path, allowWrite, denyWrite, 0);
-          else denyWrite.add(path);
-          continue;
-        }
-        if (e.isDirectory() && !SKIP.has(e.name) && level < depth)
-          queue.push({ dir: path, level: level + 1 });
-      }
+  for (const path of matches) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    let dir = false;
+    try {
+      const info = lstatSync(path);
+      dir = info.isDirectory();
+    } catch {
+      continue;
     }
+    if ((folded ? name.toLowerCase() : name) === ".git" && dir)
+      protectGitdir(path, allowWrite, denyWrite, 0);
+    else denyWrite.add(path);
   }
-  return {
-    allowWrite: [...allowWrite],
-    denyWrite: [...denyWrite],
-    ...(truncated ? { truncated } : {}),
-  };
+  return { allowWrite: [...allowWrite], denyWrite: [...denyWrite] };
 }
 
 /**

@@ -2061,6 +2061,7 @@ export interface ExecResult {
         blocked: NetworkBlockedHost[];
     };
     quarantined?: string[];
+    quarantineIncomplete?: boolean;
     stderr: string;
     stdout: string;
     timedOut: boolean;

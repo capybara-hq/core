@@ -50,6 +50,8 @@ export interface RuntimeBackendOptions {
    * for sandboxed commands on Linux.
    */
   netns?: ConnectionNetns;
+  /** Linux: the index budget (default `PROTECT_BUDGET_MS`); a test seam. */
+  protectBudgetMs?: number;
   /** Linux: a path the quarantine moved aside, and where it is now (for `commands.log`). */
   onQuarantine?: (path: string, moved: string) => void;
   /** The worker (default: the operation worker on macOS and Linux); a test seam. */
@@ -108,6 +110,8 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
             "Sandboxed commands on Linux need the connection's network namespace",
           );
         await options.netns.start();
+        // the namespace must still have no way out but the proxy
+        await options.netns.checkEgressInvariant();
         signal.throwIfAborted();
         linuxNetnsPid = options.netns.pid;
       }
@@ -125,6 +129,9 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
           ...(options.toolHome ? { toolHome: options.toolHome } : {}),
           ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
           ...(options.onQuarantine ? { onQuarantine: options.onQuarantine } : {}),
+          ...(options.protectBudgetMs !== undefined
+            ? { protectBudgetMs: options.protectBudgetMs }
+            : {}),
           ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
           beforeLaunch: async () => signal.throwIfAborted(),
           onLaunch: async () => {},

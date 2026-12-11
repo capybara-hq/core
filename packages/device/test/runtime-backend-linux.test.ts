@@ -2,7 +2,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, get, type Server } from "node:http";
-import { createConnection, createServer as createNetServer } from "node:net";
+import {
+  createConnection,
+  createServer as createNetServer,
+  type Server as NetServer,
+} from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +19,8 @@ import type {
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionNetns } from "../src/exec/linux-netns.js";
-import { QUARANTINE_MARK } from "../src/exec/linux-quarantine.js";
+import { QUARANTINE_MARK, quarantinable, watchCap } from "../src/exec/linux-quarantine.js";
+import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { createRuntimeBackend, type RuntimeBackend } from "../src/exec/runtime-backend.js";
 import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
@@ -190,6 +195,37 @@ describe("Linux dependency check", () => {
       /pasta does not accept the flags it needs .*: pasta: unrecognized option '--no-map-gw'; install a newer passt/,
     );
     expect(problems.join("\n")).toMatch(/apparmor_restrict_unprivileged_userns=0/);
+  });
+});
+
+describe("Linux protection helpers", () => {
+  it("caps inotify watches at a quarter of the per-user limit", () => {
+    expect(watchCap("65536")).toBe(16384);
+    expect(watchCap("8192")).toBe(2048);
+    expect(watchCap(undefined)).toBe(2048);
+  });
+  it("enumerates pathname sockets from /proc/net/unix", () => {
+    const text = [
+      "Num       RefCount Protocol Flags    Type St Inode Path",
+      "0000000000000000: 00000002 00000000 00010000 0001 01 1234 /run/user/1000/bus",
+      "0000000000000000: 00000002 00000000 00010000 0001 01 1235 @/tmp/.X11-unix/X0",
+      "0000000000000000: 00000003 00000000 00000000 0001 03 1236",
+      "0000000000000000: 00000002 00000000 00010000 0001 01 1237 /var/run/docker.sock",
+    ].join("\n");
+    expect(boundSocketPaths(text)).toEqual(["/run/user/1000/bus", "/var/run/docker.sock"]);
+  });
+  it("folds git names on a root that ignores case", () => {
+    const r = "/r";
+    expect(quarantinable(r, "/r/sub/.GIT", true)).toBe(true);
+    expect(quarantinable(r, "/r/sub/.GIT", false)).toBe(false);
+    expect(quarantinable(r, "/r/bare/Head", true)).toBe(true);
+    expect(quarantinable(r, "/r/bare/Head", false)).toBe(false);
+    expect(quarantinable(r, "/r/x/.Git/HEAD", true)).toBe(false);
+    expect(quarantinable(r, "/r/x/CommonDir", true)).toBe(true);
+    // protected names are matched in any case everywhere, but not inside dependency trees
+    expect(quarantinable(r, "/r/pkg/.ENVRC", false)).toBe(true);
+    expect(quarantinable(r, "/r/node_modules/x/.envrc", false)).toBe(false);
+    expect(quarantinable(r, "/r/node_modules/a/b/c/d/e/f/g/.git", false)).toBe(true);
   });
 });
 
@@ -775,13 +811,23 @@ setInterval(() => {}, 1000);`,
     // directory and the runtime directory
     const agentDir = join(root, "agent");
     const runtimeDir = join(root, "xdg-runtime");
-    for (const d of [agentDir, runtimeDir]) await mkdir(d, { mode: 0o700 });
-    const hostSockets = [join(agentDir, "agent.sock"), join(runtimeDir, "bus")];
-    const hosts = hostSockets.map((path) => {
-      const s = createNetServer((c) => c.end("host"));
-      s.listen(path);
-      return s;
-    });
+    // and one in no known place: found by the enumeration of the host's bound sockets
+    const elsewhere = join(root, "elsewhere");
+    for (const d of [agentDir, runtimeDir, elsewhere]) await mkdir(d, { mode: 0o700 });
+    const hostSockets = [
+      join(agentDir, "agent.sock"),
+      join(runtimeDir, "bus"),
+      join(elsewhere, "app.sock"),
+    ];
+    const hosts = await Promise.all(
+      hostSockets.map(
+        (path) =>
+          new Promise<NetServer>((resolve) => {
+            const srv = createNetServer((c) => c.end("host"));
+            srv.listen(path, () => resolve(srv));
+          }),
+      ),
+    );
     const saved = { ssh: process.env.SSH_AUTH_SOCK, xdg: process.env.XDG_RUNTIME_DIR };
     process.env.SSH_AUTH_SOCK = hostSockets[0];
     process.env.XDG_RUNTIME_DIR = runtimeDir;
@@ -818,11 +864,11 @@ setInterval(() => {}, 1000);`,
       const out = (await handle.completion).stdout;
       expect(out).toContain("listened own");
       expect(out).not.toContain("reached host");
-      expect(out.match(/refused/g)).toHaveLength(2);
+      expect(out.match(/refused/g)).toHaveLength(3);
       // an agent's command keeps unix sockets closed altogether
       const cmd = await run(js(hostSockets.map(tryConnect).join(";")));
       expect(cmd.stdout).not.toContain("reached host");
-      expect(cmd.stdout.match(/refused/g)).toHaveLength(2);
+      expect(cmd.stdout.match(/refused/g)).toHaveLength(3);
     } finally {
       process.env.SSH_AUTH_SOCK = saved.ssh;
       process.env.XDG_RUNTIME_DIR = saved.xdg;
@@ -832,12 +878,168 @@ setInterval(() => {}, 1000);`,
     }
   });
 
+  it("existing protected names below the top level are held in place", async () => {
+    await mkdir(join(project, "pkg/.vscode"), { recursive: true });
+    for (const rel of ["pkg/.envrc", "pkg/.npmrc", "pkg/.vscode/tasks.json"])
+      await writeFile(join(project, rel), "original");
+    const r = await run(
+      outcome({
+        envrc: "printf x >> pkg/.envrc",
+        npmrc: "printf x > pkg/.npmrc",
+        tasks: "printf x > pkg/.vscode/tasks.json",
+        rmEnvrc: "rm -f pkg/.envrc && test ! -e pkg/.envrc",
+        moveVscode: ren("pkg/.vscode", "pkg/v"),
+      }),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "envrc:refused",
+      "npmrc:refused",
+      "tasks:refused",
+      "rmEnvrc:refused",
+      "moveVscode:refused",
+    ]);
+    for (const rel of ["pkg/.envrc", "pkg/.npmrc", "pkg/.vscode/tasks.json"])
+      expect(readFileSync(join(project, rel), "utf8"), rel).toBe("original");
+  });
+
+  it("a repository at any depth, inside node_modules too, is held", async () => {
+    const deep = join(project, "node_modules/a/b/c/d/e/f/g/dep");
+    await mkdir(deep, { recursive: true });
+    git("init", "-q", "-b", "main", deep);
+    const rel = "node_modules/a/b/c/d/e/f/g/dep/.git";
+    const r = await run(
+      outcome({
+        hook: `printf x > ${rel}/hooks/pre-commit`,
+        config: `printf x >> ${rel}/config`,
+        move: ren(rel, `${rel}-moved`),
+      }),
+    );
+    expect(r.stdout.trim().split("\n"), r.stderr).toEqual([
+      "hook:refused",
+      "config:refused",
+      "move:refused",
+    ]);
+    expect(existsSync(join(deep, ".git/hooks/pre-commit"))).toBe(false);
+  });
+
+  it("a root whose index does not finish in time refuses the command, then runs later", async () => {
+    const big = join(root, "big");
+    await mkdir(big);
+    for (let i = 0; i < 40; i++)
+      for (let j = 0; j < 40; j++) await mkdir(join(big, `d${i}`, `e${j}`), { recursive: true });
+    const hurried = createRuntimeBackend({
+      fixed,
+      stateDir: state,
+      runtimeHash: seal.runtimeHash,
+      netns,
+      protectBudgetMs: 1,
+    });
+    const runIn = (b: RuntimeBackend) =>
+      b.exec(
+        {
+          scope: scope(),
+          args: { command: "true", cwd: big, timeoutMs: 20_000, maxOutputBytes: 1 << 16 },
+        },
+        rulesWith({ writeRoots: [big] }),
+        AbortSignal.timeout(30_000),
+      );
+    await expect(runIn(hurried)).rejects.toThrow(
+      /This project is too large for the Linux sandbox to protect/,
+    );
+    // the listing went on: with the default budget the next command runs
+    expect((await runIn(backend)).exitCode).toBe(0);
+  });
+
+  it("an unfinished post-command check is reported in the exec result", async () => {
+    const grow = join(root, "grow");
+    await mkdir(grow);
+    const hurried = createRuntimeBackend({
+      fixed,
+      stateDir: state,
+      runtimeHash: seal.runtimeHash,
+      netns,
+      protectBudgetMs: 150,
+    });
+    const r = await hurried.exec(
+      {
+        scope: scope(),
+        args: {
+          command: "mkdir -p d{1..40}/e{1..40}/f{1..12}",
+          cwd: grow,
+          timeoutMs: 30_000,
+          maxOutputBytes: 1 << 16,
+        },
+      },
+      rulesWith({ writeRoots: [grow] }),
+      AbortSignal.timeout(40_000),
+    );
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.quarantineIncomplete).toBe(true);
+  });
+
   it("deny list unreadable", async () => {
     const r = await run(
       `cat ${JSON.stringify(join(denied, "secret"))} 2>/dev/null || echo refused`,
     );
     expect(r.stdout).not.toContain("top-secret");
     expect(r.stdout).toContain("refused");
+  });
+
+  it("refuses to run when the namespace gains a way out, or pasta ends", async () => {
+    const runWith = (n: ConnectionNetns) =>
+      createRuntimeBackend({
+        fixed,
+        stateDir: state,
+        runtimeHash: seal.runtimeHash,
+        netns: n,
+      }).exec(
+        {
+          scope: scope(),
+          args: { command: "true", cwd: project, timeoutMs: 20_000, maxOutputBytes: 1 << 16 },
+        },
+        rulesWith(),
+        AbortSignal.timeout(30_000),
+      );
+    // an address on pasta's tap (made by the namespace's owner, which no sandboxed command is)
+    const routed = new ConnectionNetns({ runDir: join(state, "netns-routed") });
+    const ended = new ConnectionNetns({ runDir: join(state, "netns-ended") });
+    try {
+      await routed.start();
+      expect((await runWith(routed)).exitCode).toBe(0);
+      // the owner keeps its capabilities in the namespace; a sandboxed command joins without them
+      execFileSync("nsenter", [
+        "--preserve-credentials",
+        "--keep-caps",
+        "--user",
+        "--net",
+        "-t",
+        String(routed.pid),
+        "ip",
+        "addr",
+        "add",
+        "10.77.0.2/24",
+        "dev",
+        "lo",
+      ]);
+      await expect(runWith(routed)).rejects.toThrow(/would bypass the proxy/);
+      // pasta killed: the namespace reports it and refuses further commands
+      await ended.start();
+      const pasta = execFileSync("pgrep", ["-f", `pasta.*${ended.pid}$`])
+        .toString()
+        .trim();
+      process.kill(Number(pasta.split("\n")[0]), "SIGKILL");
+      await until(
+        async () =>
+          await runWith(ended).then(
+            () => undefined,
+            (e: Error) => e.message,
+          ),
+      );
+      await expect(runWith(ended)).rejects.toThrow(/pasta|not running/);
+    } finally {
+      await routed.stop();
+      await ended.stop();
+    }
   });
 
   it("reported no forwarder or namespace failure, and forwards no host port back", async () => {
