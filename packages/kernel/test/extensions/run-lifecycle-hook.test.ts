@@ -14,7 +14,10 @@ import { TriggerEventSweepJob } from "../../src/automations/events/sweep.job.js"
 import { AUTOMATION_SCAN_JOB, TRIGGER_EVENT_SWEEP_JOB } from "../../src/automations/job-ids.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { LifecycleHooks } from "../../src/extensions/lifecycle-hooks.js";
+import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import {
@@ -27,6 +30,7 @@ import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
 } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunFinish } from "../../src/runtime/run-finish.js";
 import { memState } from "../fixtures/plugins/mem-connector/index.js";
@@ -100,6 +104,15 @@ const sourceProbe = (): SourceProbe => {
 
 let holdLifecycleOutbox = false;
 
+/**
+ * The kernel's warnings, kept for a failure message (diagnosis of #1519: an enabled trigger source
+ * once was not a directed source for the first acceptance rule of this file on CI; the services
+ * that leave a provider out say why only at warn level). A rolling window across tests, since the
+ * cause may be logged during the test before.
+ */
+const warnings: string[] = [];
+const WARNINGS_KEPT = 50;
+
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   k = await startKernel(
@@ -117,6 +130,14 @@ beforeAll(async () => {
       },
     ),
     {
+      logger: createLogger("warn", {
+        write: (line) => {
+          const { level } = JSON.parse(line) as { level?: string };
+          if (level !== "warn" && level !== "error" && level !== "fatal") return;
+          warnings.push(line);
+          if (warnings.length > WARNINGS_KEPT) warnings.shift();
+        },
+      }),
       // directed events are dispatched by the tests; their automation runs are not needed
       overrides: [
         {
@@ -421,13 +442,50 @@ describe("run.lifecycle: offer_declined", () => {
     return { eventId: r.eventId, dedupeKey };
   }
 
+  /**
+   * What decides whether the source is a directed source of the org, read right after a refused
+   * rule (diagnosis of #1519): the loaded providers, the org's enabled extensions, the providers
+   * the org gets, and the kernel's recent warnings.
+   */
+  const sourceState = async (): Promise<string> => {
+    const loaded = k.app
+      .get(ExtensionHost)
+      .list("trigger-source")
+      .map((e) => e.plugin);
+    const enabled = await withOrgScope(orgId, async () =>
+      (
+        await db
+          .selectFrom(enabledExtensionsQuery(db, orgId).as("en"))
+          .select("en.plugin")
+          .execute()
+      ).map((r) => r.plugin),
+    );
+    const serving = await withOrgScope(orgId, () =>
+      k.app.get(ExtensionPointDefaults).providersFor(orgId, "trigger-source"),
+    );
+    return JSON.stringify(
+      {
+        loaded,
+        enabled,
+        providers: serving.providers.map((p) => p.extension),
+        failed: [...serving.failed],
+        warnings: warnings.map((w) => JSON.parse(w) as unknown),
+      },
+      null,
+      2,
+    );
+  };
+
   const setRule = async (mode: "auto" | "confirm" | "off") => {
     const res = await owner({
       method: "PUT",
       url: `/api/v1/orgs/${orgId}/automations/acceptance`,
       payload: { rules: [{ source: SOURCE, mode }] },
     });
-    expect(res.statusCode, res.body).toBe(200);
+    expect(
+      res.statusCode,
+      res.statusCode === 200 ? res.body : `${res.body}\n${await sourceState()}`,
+    ).toBe(200);
   };
 
   const told = () =>
