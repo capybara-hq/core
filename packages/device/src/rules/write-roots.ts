@@ -17,12 +17,32 @@ import { coveredBy, type FixedRules, resolveMachinePath } from "./fixed.js";
  * list (this program's state, a connection's directories, a link target of a secret path) and
  * `protected` for a root inside a protected write path.
  */
-export function writeRootRefusal(root: string, f: FixedRules): null | MachineWriteRootRefusal {
-  const shared = machineWriteRootRefusal(root, f.home);
+export function writeRootRefusal(
+  root: string,
+  f: FixedRules,
+  ownRoots: readonly string[] = [],
+): null | MachineWriteRootRefusal {
+  const shared = machineRefusal(root, f, ownRoots);
   if (shared !== null) return shared;
   if (coveredBy(root, f.denyRead)) return "denied";
   if (coveredBy(root, f.protectedWrite)) return "protected";
   return null;
+}
+
+/**
+ * The SDK's fixed refusal of `path` (resolved) on this machine: under `~/.capybara` only this
+ * connection's own workspace ({@link FixedRules.ownFreeRoot}) is writable, and `ownRoots` (this
+ * program's trusted preparation roots, never the kernel's write roots).
+ */
+export function machineRefusal(
+  path: string,
+  f: FixedRules,
+  ownRoots: readonly string[] = [],
+): null | MachineWriteRootRefusal {
+  const own = [...ownRoots, ...(f.ownFreeRoot !== undefined ? [f.ownFreeRoot] : [])].find(
+    (r) => path === r || path.startsWith(`${r}/`),
+  );
+  return machineWriteRootRefusal(path, f.home, own !== undefined ? { ownFreeRoot: own } : {});
 }
 
 /**

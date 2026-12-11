@@ -1,10 +1,8 @@
 [
   "background-output.test.ts",
-  "exec-docker.test.ts",
   "file-ops.test.ts",
   "mac-abort-escape.test.ts",
   "mac-open-network.test.ts",
-  "mac-operation-backend.test.ts",
   "mac-orphans.test.ts",
   "mac-self-check.test.ts",
   "mac-service-install.test.ts",
@@ -12,11 +10,9 @@
   "mac-tool-homes.test.ts",
   "operation-supervisor.test.ts",
   "output-spool.test.ts",
-  "permission-native-contract.test.ts",
   "rules-fixed.test.ts",
   "runtime-backend-linux.test.ts",
   "runtime-backend-mac.test.ts",
   "runtime-manifest-pack.test.ts",
-  "runtime-manifest.test.ts",
-  "transfer-timing.test.ts"
+  "runtime-manifest.test.ts"
 ]

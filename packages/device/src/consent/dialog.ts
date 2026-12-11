@@ -204,7 +204,8 @@ export const kdialogProgram: DialogProgram = {
   command: "kdialog",
   args: (message, b) => [
     `--title=${DIALOG_TITLE}`,
-    `--default=${b.notNow}`,
+    // the default names the item's tag, not its label
+    `--default=${KDIALOG_NOT_NOW}`,
     "--menu",
     qtText(message),
     KDIALOG_NOT_NOW,

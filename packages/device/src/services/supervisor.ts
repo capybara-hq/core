@@ -27,7 +27,6 @@ import {
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
   encodeServiceMessage,
-  type ProjectReachAuthority,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
@@ -119,7 +118,7 @@ export const serviceInstallRoot = (deviceDir: string) => join(deviceDir, "svc-in
  * listens on, a file `s` inside the state directory.
  *
  * Short socket path strategy: a unix socket path must fit {@link MAX_SERVICE_SOCKET_PATH_BYTES},
- * and the device directory is the owner's choice (its default `~/capybara-device/<device id>`
+ * and the device directory is the owner's choice (its default `~/.capybara/devices/<device id>`
  * leaves room for a 32-character name, a deep one does not). When `<state dir>/s` is too long, the
  * service is given `<alias root>/<16 hex>/s` instead, where `<16 hex>` is a symbolic link to the
  * state directory (a hash of its path) made by this program in its private alias root
@@ -199,22 +198,10 @@ export interface ServiceLaunch {
    * launcher with the owner's ceiling; absent, the service gets no network (fail closed).
    */
   network?: DeviceServiceNetwork;
-  reach?: ServiceReach;
-}
-
-interface ServiceReach {
-  authority: ProjectReachAuthority;
-  checkGeneration(): void;
 }
 
 /** A running service process. */
 export interface ServiceProcess {
-  /**
-   * The owner ceiling revision the launch's grant was built under, when the launcher reads one
-   * ({@link ServiceLauncher.ceilingRevision}): a later revision stops the service at the next
-   * {@link ServiceSupervisor.reconcile}.
-   */
-  readonly ceilingRevision?: string;
   /** Resolves when the process is gone (exit code, or null when killed). */
   readonly exited: Promise<{ code: number | null }>;
   /** Ends the process: a polite signal, then a kill after `graceMs`. Resolves once it is gone. */
@@ -231,8 +218,6 @@ export interface ServiceLauncher {
    * ceiling): a running service whose key differs is restarted. Absent: {@link networkKey}.
    */
   networkKey?(network: DeviceServiceNetwork | undefined): Promise<string>;
-  /** The owner ceiling revision a launch would be built under now (absent: never changes). */
-  ceilingRevision?(): Promise<string>;
   /**
    * What this launcher tells a service that may change what it installs (the macOS launcher's
    * Mach allowances decide which Chromium build the browser installs): part of the install
@@ -273,7 +258,6 @@ interface Running {
   network: string;
   /** The device's network as the launch was asked for (before the owner's ceiling). */
   launchNetwork: DeviceServiceNetwork | undefined;
-  reach?: ServiceReach;
   /** The spec it was launched with, its files left out: a restart runs exactly this again. */
   spec: Omit<LocalServiceSpec, "files">;
   /**
@@ -585,7 +569,7 @@ export class ServiceSupervisor {
     spec: LocalServiceSpec,
     network: DeviceServiceNetwork | undefined,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean; filesDigest?: string; reach?: ServiceReach } = {},
+    opts: { ifRunning?: boolean; filesDigest?: string } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
@@ -593,11 +577,7 @@ export class ServiceSupervisor {
     if (opts.ifRunning) checkName(spec.name);
     else checkSpec(spec);
     const name = spec.name;
-    if (opts.reach && opts.reach.authority.ceiling !== "machine" && network?.loopbackPorts) {
-      network = { ...network, loopbackPorts: [] };
-    }
     const run = this.serialize(name, async () => {
-      opts.reach?.checkGeneration();
       // a process that removed its socket is on its way out: it is not running for this ensure
       await this.settleExiting(name);
       const current = this.running.get(name);
@@ -609,25 +589,13 @@ export class ServiceSupervisor {
       // written, and checked again on the files themselves right before the launch
       const hostDigest =
         host && !opts.ifRunning ? await this.admitHost(spec, opts.filesDigest) : undefined;
-      // a project reach is a sandbox grant bound to the device's instance generation: a host
-      // service runs outside the sandbox and outlives instances, so it keeps none (the request's
-      // generation is still checked before and after)
-      const reach = host ? undefined : opts.reach;
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
       const wanted = opts.ifRunning
         ? undefined
         : (hostDigest ??
           opts.filesDigest ??
           (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
-      const revision = reach && current ? await this.o.launcher()?.ceilingRevision?.() : undefined;
-      opts.reach?.checkGeneration();
-      if (
-        current?.network === key &&
-        current.reach?.authority.instanceGeneration === reach?.authority.instanceGeneration &&
-        current.reach?.authority.ceiling === reach?.authority.ceiling &&
-        (!reach || revision === current.proc.ceilingRevision) &&
-        (wanted === undefined || wanted === current.filesDigest)
-      )
+      if (current?.network === key && (wanted === undefined || wanted === current.filesDigest))
         return this.status(name);
       if (!current && opts.ifRunning) return this.status(name);
       // under ifRunning a running service is restarted with the new network from the spec it was
@@ -638,7 +606,6 @@ export class ServiceSupervisor {
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
-      opts.reach?.checkGeneration();
       if (current) {
         current.stopping = true;
         await current.proc.stop(SERVICE_STOP_GRACE_MS);
@@ -647,7 +614,6 @@ export class ServiceSupervisor {
       const filesDigest = hostDigest ?? opts.filesDigest;
       return this.controlledStart(name, host, (startSignal) =>
         this.start(launch, network, key, startSignal, {
-          ...(reach && { reach }),
           ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
           ...(filesDigest !== undefined && { filesDigest }),
         }),
@@ -823,7 +789,6 @@ export class ServiceSupervisor {
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
         storedCode: true,
         runningDigest: was.filesDigest,
-        ...(was.reach && { reach: was.reach }),
       }),
     );
     const started = this.running.get(name);
@@ -844,11 +809,8 @@ export class ServiceSupervisor {
 
   /**
    * Stops (never restarts) every running service whose grant no longer holds: its effective
-   * network ({@link ServiceLauncher.networkKey} of the network it was launched with) or the owner
-   * ceiling revision changed since its launch, or either cannot be read now (fail closed). Called
-   * with every owner reconcile (the connection's periodic policy check): a sandbox grant is fixed
-   * when the worker starts, so a narrowed ceiling must end the process, and the next `ensure`
-   * starts it again under the new one. A host service has no grant: it is stopped once the
+   * network ({@link ServiceLauncher.networkKey} of the network it was launched with) changed since
+   * its launch, or cannot be read now (fail closed); the next `ensure` starts it again. A host service has no grant: it is stopped once the
    * owner's consent no longer holds for the files it runs: host services no longer on, or the
    * service no longer approved with them ({@link hostHolds}; the consent watch runs the same check through
    * {@link stopRevokedHostServices} whether or not the device is connected). Wait for in-flight
@@ -876,14 +838,10 @@ export class ServiceSupervisor {
           }
           const launcher = this.o.launcher();
           try {
-            r.reach?.checkGeneration();
             const key = launcher?.networkKey
               ? await launcher.networkKey(r.launchNetwork)
               : networkKey(r.launchNetwork);
-            const revision = launcher?.ceilingRevision
-              ? await launcher.ceilingRevision()
-              : undefined;
-            holds = key === r.network && revision === r.proc.ceilingRevision;
+            holds = key === r.network;
           } catch {
             holds = false;
           }
@@ -1092,14 +1050,6 @@ export class ServiceSupervisor {
   /** Opens a connection to the socket of `r`, tracked until it closes. */
   private async dial(r: Running, signal: AbortSignal): Promise<Socket> {
     signal.throwIfAborted();
-    if (r.reach) {
-      const revision = await this.o.launcher()?.ceilingRevision?.();
-      if (revision !== r.proc.ceilingRevision)
-        throw new SandboxScopeDeniedError(
-          "The owner ceiling changed; refresh the service before connecting",
-        );
-      r.reach.checkGeneration();
-    }
     const conn = await new Promise<Socket>((resolve, reject) => {
       const c = createConnection(r.socket);
       const onAbort = () => {
@@ -1109,13 +1059,7 @@ export class ServiceSupervisor {
       signal.addEventListener("abort", onAbort, { once: true });
       c.once("connect", () => {
         signal.removeEventListener("abort", onAbort);
-        try {
-          r.reach?.checkGeneration();
-          resolve(c);
-        } catch (error) {
-          c.destroy();
-          reject(error);
-        }
+        resolve(c);
       });
       c.once("error", (error) => {
         signal.removeEventListener("abort", onAbort);
@@ -1138,13 +1082,11 @@ export class ServiceSupervisor {
      * against a digest or written.
      */
     o: {
-      reach?: ServiceReach;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
     },
   ): Promise<DeviceServiceStatus> {
-    o.reach?.checkGeneration();
     const filesDigest = o.filesDigest;
     const host = spec.host === true;
     const launcher = this.launcherOf(host);
@@ -1271,7 +1213,6 @@ export class ServiceSupervisor {
     key: string,
     signal: AbortSignal,
     o: {
-      reach?: ServiceReach;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
@@ -1322,7 +1263,6 @@ export class ServiceSupervisor {
     const realDownloads = await resolvedInside(downloads, this.o.workspace);
     const realCode = await resolvedInside(codeDir, serviceCodeRoot(this.o.deviceDir));
     const realInstall = await resolvedInside(install.dir, o.installRoot);
-    o.reach?.checkGeneration();
     const events =
       eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
     let proc: ServiceProcess;
@@ -1347,7 +1287,6 @@ export class ServiceSupervisor {
           ],
           unixSockets: [realState, ...(paths.alias ? [paths.alias] : [])],
           tmpDir,
-          ...(o.reach && { reach: o.reach }),
           ...(network && { network }),
         },
         signal,
@@ -1361,7 +1300,6 @@ export class ServiceSupervisor {
       proc,
       network: key,
       launchNetwork: network,
-      ...(o.reach && { reach: o.reach }),
       spec: launched,
       filesDigest:
         o.hostDigest ??
@@ -1396,7 +1334,6 @@ export class ServiceSupervisor {
         signal,
         exited: () => exited,
       });
-      o.reach?.checkGeneration();
     } catch (error) {
       await proc.stop(0).catch(() => {});
       await record.gone;
@@ -1486,11 +1423,14 @@ export class ServiceSupervisor {
 
   /**
    * Refuses (`invalid`) unless `entry` is a regular file in the service's code directory, reached
-   * without following a link and without creating anything.
+   * without following a link and without creating anything, and not the digest marker.
    */
   private async checkStoredEntry(name: string, entry: string): Promise<void> {
     let path = join(serviceCodeRoot(this.o.deviceDir), name);
     const parts = entry.split("/");
+    // the digest marker is this program's file, never one of the service's
+    if (parts.length === 1 && parts[0] === DIGEST_NAME)
+      throw new ServiceSpecError(`The service entry ${entry} is not one of its stored files`);
     for (const [i, part] of parts.entries()) {
       path = join(path, part);
       let st: Awaited<ReturnType<typeof lstat>>;

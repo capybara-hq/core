@@ -1,5 +1,4 @@
 import { appendFileSync, chmodSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 
 export const COMMAND_LOG_MAX_BYTES = 10 * 1024 * 1024;
@@ -11,20 +10,20 @@ export interface CommandLogEntry {
   /** Who asked: the account, and for an operation the conversation it ran for. */
   actor: { accountId: string; conversationId?: string } | null;
   exitCode: number | null;
-  /** How an operation ran: restricted (the permission sandbox) or full (Full access). */
+  /** How an operation ran: in the sandbox, or outside it (an approved outside-sandbox call). */
   isolation?: "restricted" | "full";
   /**
-   * Why a full operation ran without the sandbox when its conversation's profile is restricted:
-   * a per-call sandbox escalation the person or the review model approved for that one call.
-   * Absent for Full access and restricted operations.
+   * Why an operation ran outside the sandbox: a per-call approval the conversation gave (the
+   * person, the review model or Full access) with the owner's consent on this machine.
    */
   grantSource?: "call approval";
   /**
-   * An audit line: a policy change from the deployment (`policy add a.com by <name> (<id>) via
-   * web, approval <id>`) or the machine (`policy add allowedDomains a.com by <user> via cli`), the
-   * grants an exec was given (`grants run <id> by <id>: a.com`) or a failure's kind.
+   * The source of the operation's rules as the deployment sent them (`rules: write <roots>;
+   * private <hosts>`), the paths the device dropped, or a failure's kind.
    */
   detail?: string;
+  /** The paths the device kept from the machine (`ExecResult.dropped`), when any. */
+  dropped?: string[];
 }
 
 /** One JSON line per operation in `<stateDir>/commands.log`; rotated to `commands.log.1` at 10 MiB. */
@@ -58,31 +57,5 @@ export class CommandLog {
     } catch {
       // The local log never fails an operation.
     }
-  }
-}
-
-/** The local user who ran a CLI command, for the audit line (empty when unknown). */
-function localUser(): string {
-  try {
-    return userInfo().username;
-  } catch {
-    return "";
-  }
-}
-
-/** Records a policy change made on the machine with the CLI: best effort, never fails it. */
-export function noteCliPolicyChange(stateDir: string, what: string): void {
-  const user = localUser();
-  try {
-    new CommandLog(stateDir).append({
-      time: new Date().toISOString(),
-      op: "policy",
-      tag: null,
-      actor: null,
-      exitCode: null,
-      detail: `${what}${user === "" ? "" : ` by ${user}`} via cli`,
-    });
-  } catch {
-    // the local log never fails a change
   }
 }

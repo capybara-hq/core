@@ -173,8 +173,6 @@ const HELPER_MODULES = [
   "linux-netns",
   "linux-overlay",
   "linux-write-denies",
-  "docker-operations",
-  "docker-image",
   "helper-launcher",
   "operation-supervisor",
   "operation-worker",

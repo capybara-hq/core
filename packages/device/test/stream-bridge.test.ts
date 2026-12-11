@@ -257,7 +257,6 @@ it("the staged session serves service bodies and stream frames on its socket", a
   });
   const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
   const body: DeviceHello = {
-    mode: "os",
     roots,
     sessionIsolation: false,
     permissionSupport: {
@@ -268,15 +267,7 @@ it("the staged session serves service bodies and stream frames on its socket", a
       outsideSandbox: false,
       background: false,
     },
-    ownerCeiling: {
-      version: 3,
-      sequence: 0,
-      projectReach: "workspace",
-      revision: "r",
-      outsideSandbox: false,
-      network: "allowlist",
-      allowedDomains: [],
-    },
+    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
     instanceGeneration: "g",
   };
   serveStagedSession(
@@ -389,7 +380,6 @@ it("the staged session offers binary stream data and uses it once the ready agre
   serveStagedSession(
     client,
     stagedHello({
-      mode: "os",
       roots: { workspace: "/w", skills: "/s", tmp: "/t" },
       sessionIsolation: false,
       permissionSupport: {
@@ -400,14 +390,12 @@ it("the staged session offers binary stream data and uses it once the ready agre
         outsideSandbox: false,
         background: false,
       },
-      ownerCeiling: {
-        version: 3,
-        sequence: 0,
-        projectReach: "workspace",
-        revision: "r",
-        outsideSandbox: false,
-        network: "allowlist",
-        allowedDomains: [],
+      consent: {
+        epoch: "e1",
+        revision: 1,
+        outsideSandbox: "off",
+        hostServices: "off",
+        services: [],
       },
       instanceGeneration: "g",
     }),

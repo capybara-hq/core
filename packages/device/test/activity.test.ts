@@ -7,8 +7,7 @@ import { type RunningOperation, RunningOperations } from "../src/activity.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
-import { PolicyStore } from "../src/policy-store.js";
-import { type StagedOwnerPolicy, serveOperationV3 } from "../src/server-ops.js";
+import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
 
 // What the control socket's `running` op lists: the operations executing now, with who asked
 // and how they run, never the command, its arguments or its environment.
@@ -68,41 +67,29 @@ const scope = (profile: "approve-for-me" | "full-access") => ({
   profile,
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag: "t1",
-  filesystem:
-    profile === "full-access"
-      ? { kind: "device" }
-      : { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
-  network: profile === "full-access" ? { kind: "environment" } : { kind: "none" },
+  rules: {
+    writeRoots: ["/work"],
+    privateHosts: [],
+    publicNetwork: "open",
+    ...(profile === "full-access" && { outsideSandbox: true }),
+  },
 });
 const never = new AbortController().signal;
-const limits = {
-  cpu: 1,
-  memoryMb: 512,
-  diskMb: 1024,
-  network: { kind: "allowlist", hosts: [] },
-};
 const request = (args: unknown) =>
   ({ type: "req", id: "q", op: "exec", args, deadlineMs: 1000 }) as KernelRequest;
 
 describe("running operations from the operation dispatch", () => {
   const run = async (profile: "approve-for-me" | "full-access", fail = false) => {
     const running = new RunningOperations();
-    const owner: StagedOwnerPolicy = {
-      store: new PolicyStore(dir),
-      report: () => ({}) as never,
-      reconcile: async () => {},
-      running,
-    };
+    const owner: StagedOwner = { running };
     let during: RunningOperation[] = [];
     const backend = {
-      forExecution: () => ({
-        operation: async () => ({
-          exec: async () => {
-            during = running.list();
-            if (fail) throw new Error("boom");
-            return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
-          },
-        }),
+      operation: async () => ({
+        exec: async () => {
+          during = running.list();
+          if (fail) throw new Error("boom");
+          return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
+        },
       }),
     } as unknown as MacOperationBackend;
     const res = await serveOperationV3(
@@ -114,7 +101,6 @@ describe("running operations from the operation dispatch", () => {
         env: { TOKEN: "s3cr3t-value" },
         timeoutMs: 100,
         maxOutputBytes: 100,
-        limits,
       }),
       new AbortController().signal,
       undefined,
@@ -193,17 +179,15 @@ describe("background tasks in the running operations", () => {
     managedOutput: { artifactRoot: dir, outputPath: join(dir, `${operationId}.out`) },
     kind: "exec" as const,
     scope: { ...scope("full-access"), operationId, tag: operationId, admitBeforeMs: 1000 },
-    grant: {
-      full: true,
-      readRoots: ["/"],
-      writeRoots: ["/"],
-      hosts: [],
-      deniedReadRoots: [],
-      revision: "v",
+    rules: {
+      writeRoots: [],
+      privateHosts: [],
+      publicNetwork: "open" as const,
+      outsideSandbox: true as const,
     },
+    fixed: { denyRead: [], protectedWrite: [], home: dir, stateDir: dir },
     args: { command: "sleep 1000", timeoutMs: 1000, maxOutputBytes: 1000 },
     stateDir: dir,
-    pythonPath: "/usr/bin/python3",
     runtimeHash: "runtime",
     beforeLaunch: async () => {},
     onLaunch: async () => {},
@@ -235,16 +219,10 @@ describe("background tasks in the running operations", () => {
   it("the dispatch keeps a started background task only while its status says running", async () => {
     for (const state of ["running", "exited"] as const) {
       const running = new RunningOperations();
-      const owner: StagedOwnerPolicy = {
-        store: new PolicyStore(dir),
-        report: () => ({}) as never,
-        reconcile: async () => {},
-        running,
-      };
+      const owner: StagedOwner = { running };
       const ref = { id: "bg_1", operationId: "op_1", deviceId: "d", instanceGeneration: "g" };
       const backend = {
-        forExecution: () => ({ background: { start: async () => ref } }),
-        background: { status: async () => ({ state }) },
+        background: { start: async () => ref, status: async () => ({ state }) },
       } as unknown as MacOperationBackend;
       await serveOperationV3(
         backend,
@@ -258,7 +236,6 @@ describe("background tasks in the running operations", () => {
             command: "sleep 1000",
             timeoutMs: 100,
             maxOutputBytes: 100,
-            limits,
             taskId: "task_1",
             outputPath: "/work/out.txt",
             retainUntilMs: Date.now() + 60_000,

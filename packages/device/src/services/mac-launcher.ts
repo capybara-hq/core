@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import {
   DEVICE_SERVICE_MACH_CHROMIUM,
   DEVICE_SERVICE_MACH_ENV,
@@ -8,12 +7,10 @@ import {
   type OperationRules,
   type SandboxOperationScope,
   SandboxPermissionUnsupportedError,
-  SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
-import { checkRoots, type DeviceOwnerCeiling } from "../exec/operation-types.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "../exec/operation-worker.js";
 import { shellQuote } from "../exec/shared.js";
-import { effectiveEgress, type SandboxEgress } from "../policy.js";
+import type { FixedRules } from "../rules/fixed.js";
 import type { ServiceLaunch, ServiceLauncher, ServiceProcess } from "./supervisor.js";
 
 /**
@@ -31,52 +28,33 @@ export interface MacServiceLauncherOptions {
   stateDir: string;
   /** The bound generation's attested runtime hash; undefined while unbound. */
   runtimeHash: () => string | undefined;
-  readOwnerCeiling: () => Promise<DeviceOwnerCeiling>;
+  /**
+   * The machine's fixed rules a service runs under: the deny list without this device's own
+   * service directories (the service writes its own state there, `service.writeRoots`).
+   */
+  fixed: () => FixedRules;
   startWorker: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
 }
 
 /**
- * The macOS service launcher (browser use spec §5): a service is one restricted exec of the
+ * The macOS service launcher (browser use spec §5): a service is one sandboxed exec of the
  * operation worker, from the sealed runtime the binding attested, so it runs under exactly the
- * sandbox operations run under and gets the same proxy environment. Its grant is fixed here, never
- * by a kernel scope: writes only in its state directory and `<workspace>/downloads`; reads of
- * those, its read-only code directory, the workspace and the Node runtime's directory (all
- * checked against the owner's denies); the owner's denied read roots kept denied; the unix socket
- * in its state directory; and the device's network (the provider's limits) intersected with the
- * owner's ceiling as for an operation, no public network when the provider sent none; loopback
- * is open, as for every sandboxed command. It has no time
- * limit of its own beyond {@link SERVICE_TIME_LIMIT_MS} and is stopped by cancelling the worker,
- * which also ends it when this program ends (the worker stops on disconnect). The launch records
- * the ceiling revision its grant was built under, so an owner reconcile stops it once the
- * ceiling changes (`ServiceSupervisor.reconcile`).
+ * sandbox operations run under and gets the same proxy environment. Its rules are fixed here,
+ * never by a kernel scope: writes only in its own directories (`service.writeRoots`: its state
+ * directory and `<workspace>/downloads`), reads of the whole machine but the deny list, the unix
+ * socket in its state directory, and the device's network (the provider's limits; no public
+ * network when the provider sent none; no private host). Loopback is open, as for every sandboxed
+ * command. It has no time limit of its own beyond {@link SERVICE_TIME_LIMIT_MS} and is stopped by
+ * cancelling the worker, which also ends it when this program ends.
  */
 export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLauncher {
-  /** The device's network intersected with the owner's ceiling now; undefined = none. */
-  const egressOf = (
-    ceiling: DeviceOwnerCeiling,
-    network: DeviceServiceNetwork | undefined,
-  ): SandboxEgress | undefined =>
-    network
-      ? effectiveEgress(
-          {
-            ownerCeiling: { network: ceiling.network },
-            allowedDomains: [...ceiling.allowedDomains],
-          },
-          network,
-        )
-      : undefined;
   return {
-    // the key of the effective egress, so a narrowed (or widened) owner ceiling restarts the
-    // service at the next ensure, as a changed device network does
-    async networkKey(network) {
-      const ceiling = await o.readOwnerCeiling();
-      const egress = egressOf(ceiling, network);
-      if (!egress) return "none";
-      if (egress.kind === "open-public") return "open-public";
-      return `allowlist:${[...new Set(egress.hosts.map((h) => h.toLowerCase()))].sort().join(",")}`;
-    },
-    async ceilingRevision() {
-      return (await o.readOwnerCeiling()).revision;
+    // the network a launch gets, as a comparable key: a changed device network restarts the
+    // service at the next ensure
+    async networkKey(network: DeviceServiceNetwork | undefined) {
+      if (!network) return "none";
+      if (network.kind === "open-public") return "open-public";
+      return `allowlist:${[...new Set(network.hosts.map((h) => h.toLowerCase()))].sort().join(",")}`;
     },
     // the Mach allowances every launch sets below: the browser installs the full build under them
     installVariant: () => `${DEVICE_SERVICE_MACH_ENV}=${DEVICE_SERVICE_MACH_CHROMIUM}`,
@@ -87,16 +65,8 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         throw new SandboxPermissionUnsupportedError(
           "The instance is not bound yet; the deployment binds it before starting services",
         );
-      const ceiling = await o.readOwnerCeiling();
-      req.reach?.checkGeneration();
-      // the service's roots are the device's own (its state directory, the workspace downloads,
-      // the Node runtime's directory), outside any project reach by design, so they are held to
-      // the owner's denies as preparation roots are: none may be or pass through a link into a
-      // denied path or another connection, or sit in a system socket directory
-      checkRoots(req.readRoots, req.writeRoots, ceiling, true);
-      const egress = egressOf(ceiling, req.network);
-      const open = egress?.kind === "open-public";
-      const hosts = egress?.kind === "allowlist" ? egress.hosts : [];
+      const open = req.network?.kind === "open-public";
+      const hosts = req.network?.kind === "allowlist" ? req.network.hosts : [];
       // the service's own roots are writable through `service.writeRoots` (trusted), so the rules
       // carry none; no private host is ever approved for a service
       const rules: OperationRules = {
@@ -104,7 +74,6 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         privateHosts: [],
         publicNetwork: open ? "open" : { allowlist: [...hosts] },
       };
-      const denied = [...ceiling.restrictedDeniedReadRoots];
       const operationId = `service-${req.name}-${randomUUID()}`;
       // a service belongs to no conversation: the worker reads only the device id of this scope
       // (its temporary directory parent is not used, the service has its own)
@@ -114,7 +83,7 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         deviceId: o.deviceId,
         rootConversationId: "device-service",
         profileRevision: 0,
-        ceilingRevision: ceiling.revision,
+        ceilingRevision: "device-service",
         profile: "request-approval",
         actor: { accountId: "device-service", conversationId: "device-service" },
         tag: operationId,
@@ -125,20 +94,11 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         kind: "exec",
         scope,
         rules,
-        fixed: { denyRead: denied, protectedWrite: denied, home: homedir(), stateDir: o.stateDir },
+        fixed: o.fixed(),
         stateDir: o.stateDir,
         runtimeHash,
         service: { tmpDir: req.tmpDir, unixSockets: req.unixSockets, writeRoots: req.writeRoots },
-        beforeLaunch: async () => {
-          if (req.reach) {
-            if ((await o.readOwnerCeiling()).revision !== ceiling.revision)
-              throw new SandboxScopeDeniedError(
-                "The owner ceiling changed; refresh the service before launching",
-              );
-            req.reach.checkGeneration();
-          }
-          signal.throwIfAborted();
-        },
+        beforeLaunch: async () => signal.throwIfAborted(),
         onLaunch: async () => {},
         onOutput: (bytes) => {
           tail = (tail + bytes.toString("utf8")).slice(-OUTPUT_TAIL);
@@ -164,7 +124,6 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
           () => ({ code: null }),
         );
         return {
-          ceilingRevision: ceiling.revision,
           exited,
           async stop(graceMs) {
             await worker.cancel("Device service stopped", graceMs).catch(() => ctl.abort());

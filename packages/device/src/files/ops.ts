@@ -52,6 +52,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
+import { isMainThread } from "node:worker_threads";
 import {
   DEVICE_SCAN_SKIPPED_BASE_DIRS,
   DEVICE_SCAN_SKIPPED_DIRS,
@@ -59,12 +60,11 @@ import {
   MAX_DEVICE_SCAN_DEPTH,
   MAX_DEVICE_SCAN_DIRS,
   MAX_DEVICE_SCAN_RESULTS,
-  machineWriteRootRefusal,
   SandboxScopeDeniedError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
-import { writeRootRefusal } from "../rules/write-roots.js";
+import { machineRefusal, writeRootRefusal } from "../rules/write-roots.js";
 
 /** The prefix of the temporary file a write renames into place. */
 export const MACHINE_WRITE_TEMP_PREFIX = ".capybara-tmp-";
@@ -74,6 +74,11 @@ const MAX_TRANSFER_BYTES = 16 * 1024 * 1024;
 
 /** Test seams of {@link MachineFiles}. Never set in production. */
 export interface MachineFilesOptions {
+  /**
+   * This program's own roots under `~/.capybara` writes may use besides the workspace (the
+   * preparation roots: the device's skills); trusted construction only, never the kernel's.
+   */
+  ownRoots?: readonly string[];
   /** Runs after the path checks, right before the checked directory is pinned. */
   beforePin?: (step: { dir: string }) => void;
   /**
@@ -156,6 +161,17 @@ export function pinned<T>(
 const split = (p: string) =>
   p === "/" ? { dir: "/", name: "." } : { dir: dirname(p), name: basename(p) };
 
+/**
+ * Refuses to build file operations off the main thread: they pin directories with
+ * `process.chdir`, which a worker thread cannot call (it would throw mid-operation).
+ */
+export function assertMainThread(main: boolean = isMainThread): void {
+  if (!main)
+    throw new Error(
+      "Device file operations run only on the main thread (they change the working directory)",
+    );
+}
+
 /** The fixed rules and write roots of one operation, applied to its file operations. */
 export class MachineFiles {
   private readonly roots: readonly string[];
@@ -169,16 +185,27 @@ export class MachineFiles {
     roots: string[],
     private readonly options: MachineFilesOptions = {},
   ) {
+    assertMainThread();
     const kept: string[] = [];
     for (const root of roots) {
       try {
         const resolved = resolveMachinePath(root);
-        if (writeRootRefusal(resolved, f) === null) kept.push(resolved);
+        if (writeRootRefusal(resolved, f, this.ownRoots()) === null) kept.push(resolved);
       } catch {
         // an invalid or unresolvable root is no root
       }
     }
     this.roots = kept;
+  }
+
+  private ownRoots(): string[] {
+    return (this.options.ownRoots ?? []).flatMap((r) => {
+      try {
+        return [resolveMachinePath(r)];
+      } catch {
+        return [];
+      }
+    });
   }
 
   private pin<T>(dir: string, changed: () => Error, fn: () => T): T {
@@ -211,7 +238,7 @@ export class MachineFiles {
       throw denied("write", path, "the path is outside the operation's write roots");
     let reason: string | null;
     try {
-      reason = machineWriteRootRefusal(resolved, this.f.home);
+      reason = machineRefusal(resolved, this.f, this.ownRoots());
     } catch {
       reason = "invalid";
     }

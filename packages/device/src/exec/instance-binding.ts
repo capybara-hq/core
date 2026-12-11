@@ -12,7 +12,6 @@ import {
 import type {
   BindInstanceRequest,
   BindInstanceResult,
-  DeviceOwnerCeiling,
   DeviceRuntimeIdentity,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { MacOperationBackend } from "./mac-operation-backend.js";
@@ -57,8 +56,6 @@ export interface InstanceBinderOptions {
    * runtime closure in the private state directory); throws when not.
    */
   verify(): Promise<VerifiedRuntime>;
-  /** The strict current owner report (B2 supplies its sequence sidecar). */
-  ownerReport(): Promise<DeviceOwnerCeiling>;
   /** Bound of one drop of older background tasks (default {@link DROP_TIMEOUT_MS}). */
   dropTimeoutMs?: number;
 }
@@ -259,7 +256,6 @@ export class InstanceBinder {
         bindingId: next.bindingId,
         runtimeIdentity: next.runtimeIdentity,
         permissionSupport: await live.backend.permissionSupport(live.handle, signal),
-        ownerCeiling: await this.options.ownerReport(),
       };
     });
   }

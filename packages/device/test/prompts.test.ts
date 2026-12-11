@@ -69,7 +69,7 @@ it("a prompt showing control or format characters is refused", async () => {
   writeFileSync(file, JSON.stringify(raw), { mode: 0o600 });
   expect(() => queue.list()).toThrow(/malformed/);
   expect(await run({ action: "allow", id })).toBe(1);
-  expect(new ConsentStore(dir).read().revision).toBe(0);
+  expect(new ConsentStore(dir).readFile().revision).toBe(0);
 });
 
 it("prompts list shows each question with its id", async () => {
@@ -117,5 +117,5 @@ it("prompts deny drops the question and changes nothing", async () => {
   const id = queue.enqueue({ kind: "host-services", service: service() });
   expect(await run({ action: "deny", id })).toBe(0);
   expect(queue.list()).toEqual([]);
-  expect(new ConsentStore(dir).read()).toMatchObject({ revision: 0, hostServices: "off" });
+  expect(new ConsentStore(dir).readFile()).toMatchObject({ revision: 0, hostServices: "off" });
 });

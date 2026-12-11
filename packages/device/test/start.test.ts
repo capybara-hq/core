@@ -56,7 +56,7 @@ const cred = {
   orgId: "o",
   deviceId: "e1",
   dir: "/w",
-  mode: "os" as const,
+  protocol: 7,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 16 * 1024 * 1024,
 };
@@ -605,7 +605,7 @@ describe("start: the control socket", () => {
       deviceId: "e1",
       orgId: "o",
       url: "http://x.test",
-      mode: "os",
+      protocol: 7,
       connection: "starting",
     });
     onState?.({ connection: "offline", reason: "Cannot reach x.test." });

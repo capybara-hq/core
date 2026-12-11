@@ -49,11 +49,8 @@ const spec = {
 };
 
 describe("serviceEnv", () => {
-  it("passes PATH and an absolute XDG_CONFIG_HOME, and drops a relative one", () => {
-    expect(serviceEnv({ PATH: "/bin", XDG_CONFIG_HOME: "/x" })).toEqual({
-      PATH: "/bin",
-      XDG_CONFIG_HOME: "/x",
-    });
+  it("passes PATH only: the state directory never moves", () => {
+    expect(serviceEnv({ PATH: "/bin", XDG_CONFIG_HOME: "/x" })).toEqual({ PATH: "/bin" });
     // the service runs in another cwd: a relative value would name another directory there
     expect(serviceEnv({ PATH: "/bin", XDG_CONFIG_HOME: "cfg" })).toEqual({ PATH: "/bin" });
     expect(serviceEnv({ XDG_CONFIG_HOME: "" })).toEqual({ PATH: "/usr/local/bin:/usr/bin:/bin" });
@@ -663,15 +660,15 @@ describe("service command", () => {
 
   it("is wired into the CLI", async () => {
     const out: string[] = [];
-    const env = { PATH: "/bin", XDG_CONFIG_HOME: join(home, "xdg") };
-    writeCredential(connectionDir(join(home, "xdg", "capybara-device"), id), {
+    const env = { PATH: "/bin" };
+    writeCredential(connectionDir(join(home, ".capybara", "device"), id), {
       url: "http://x.test",
       connectUrl: "ws://x.test/device/connect",
       credential: "cap_dev_a",
       orgId: "o",
       deviceId: id,
       dir: "/w",
-      mode: "os",
+      protocol: 7,
       reconnectGraceSeconds: 120,
       maxFrameBytes: 16 * 1024 * 1024,
     });

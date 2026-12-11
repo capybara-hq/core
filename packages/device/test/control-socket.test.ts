@@ -47,7 +47,6 @@ const STATUS: LiveStatus = {
   url: "http://x.test",
   orgId: "o",
   deviceId: "e1",
-  mode: "os",
   connection: "online",
   since: "2026-11-19T00:00:00.000Z",
   keepAwake: { mode: "while-busy", held: false },

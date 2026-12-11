@@ -4,10 +4,7 @@ import {
   type DeviceServiceNetwork,
   isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
-  type ProjectReachAuthority,
   parseLoopbackPorts,
-  parseProjectReachAuthority,
-  SandboxScopeDeniedError,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { ENV_NAME_RE } from "../exec/shared.js";
@@ -30,9 +27,8 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  * The service request bodies the device-local provider sends on the dial-in relay (browser use
  * plan Task 10/11), beside the device protocol's `{ op, args }` operations:
  *
- * - `{ op: "service.ensure", spec: { name, entry, args, files, env? }, network?, ifRunning?, projectReach? }`
- *   validates the optional reach against the bound generation and acknowledges it on success;
- *   a reach below machine closes all loopback ports. It answers the `DeviceServiceStatus`; `files` values are standard base64; `network` is the
+ * - `{ op: "service.ensure", spec: { name, entry, args, files, env? }, network?, ifRunning? }`
+ *   answers the `DeviceServiceStatus`; `files` values are standard base64; `network` is the
  *   device's network as the provider holds it (its limits), absent = no network, with
  *   `loopbackPorts` the whole set of loopback ports granted to the service (strict: integers
  *   1–65535, at most 32, no duplicates; absent or empty = none); a running service
@@ -64,7 +60,6 @@ export type ServiceOpBody =
   | {
       op: "service.ensure";
       spec: LocalServiceSpec;
-      projectReach?: ProjectReachAuthority;
       network?: DeviceServiceNetwork;
       ifRunning?: boolean;
       filesDigest?: string;
@@ -78,7 +73,7 @@ export type ServiceOpBody =
 
 /** The answer body of a service op (the `res` envelope's body). */
 export type ServiceOpAnswer =
-  | { ok: true; result: unknown; projectReach?: ProjectReachAuthority }
+  | { ok: true; result: unknown }
   | {
       ok: false;
       error: {
@@ -141,11 +136,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
   if (op === "service.ensure") {
-    keys(
-      o,
-      ["op", "spec", "network", "ifRunning", "filesDigest", "projectReach", "host"],
-      "service.ensure",
-    );
+    keys(o, ["op", "spec", "network", "ifRunning", "filesDigest", "host"], "service.ensure");
     if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
     if (
       o.filesDigest !== undefined &&
@@ -154,14 +145,6 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       invalid("service.ensure filesDigest must be 1 to 128 characters of A-Z a-z 0-9 : _ -");
     if (o.ifRunning !== undefined && typeof o.ifRunning !== "boolean")
       invalid("service.ensure ifRunning must be a boolean");
-    let projectReach: ProjectReachAuthority | undefined;
-    if (o.projectReach !== undefined) {
-      try {
-        projectReach = parseProjectReachAuthority(o.projectReach);
-      } catch (error) {
-        invalid((error as Error).message);
-      }
-    }
     const s = record(o.spec, "service.ensure spec");
     keys(s, ["name", "runtime", "entry", "args", "files", "env"], "service.ensure spec");
     if (s.runtime !== undefined && s.runtime !== "node")
@@ -219,7 +202,6 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         ...(o.host === true && { host: true as const }),
       },
       ...(network && { network }),
-      ...(projectReach && { projectReach }),
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
       ...(o.host === true && { host: true as const }),
@@ -278,24 +260,11 @@ export async function serveServiceOp(
       };
     switch (parsed.op) {
       case "service.ensure": {
-        const authority = parsed.projectReach;
-        const reach = authority && {
-          authority,
-          checkGeneration() {
-            if (authority.instanceGeneration !== opts.instanceGeneration?.())
-              throw new SandboxScopeDeniedError(
-                "Service reach belongs to another instance generation; refresh the device binding",
-              );
-          },
-        };
-        reach?.checkGeneration();
         const result = await services.ensure(parsed.spec, parsed.network, signal, {
-          ...(reach && { reach }),
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
         });
-        reach?.checkGeneration();
-        return { ok: true, result, ...(authority && { projectReach: authority }) };
+        return { ok: true, result };
       }
       case "service.stop":
         await services.stop(parsed.name, signal);

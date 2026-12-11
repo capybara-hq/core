@@ -27,8 +27,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
 import { type OrphanProcesses, reapOrphans } from "./mac-orphans.js";
-import type { NativeHelperResult } from "./native-helper-client.js";
-import { digest, type LocalExecAuthority, type LocalOperationGrant } from "./operation-types.js";
+import { digest } from "./operation-types.js";
 import {
   type MacWorkerHandle,
   type MacWorkerRequest,
@@ -51,12 +50,11 @@ interface Entry {
   state: "consumed" | "running" | "completed" | "unknown";
   revoked: boolean;
   identity?: TrustedLaunchIdentity;
-  result?: ExecResult | NativeHelperResult | OmittedReadResult;
+  result?: ExecResult | RetainedRead | OmittedReadResult;
   stop?: SandboxStopResult;
   request?: {
     scope: MacWorkerRequest["scope"];
-    grant: LocalOperationGrant;
-    authority?: LocalExecAuthority;
+    rules: MacWorkerRequest["rules"];
     kind: MacWorkerRequest["kind"];
   };
   tail?: string;
@@ -68,6 +66,11 @@ interface Entry {
     expired?: boolean;
     cleaned?: boolean;
   };
+}
+/** A completed read's bytes, kept for an in-process retry (journals written by earlier runs). */
+interface RetainedRead {
+  dataB64: string;
+  truncated: boolean;
 }
 /**
  * What the journal keeps of a completed native read: its outcome, never its bytes. The bytes stay
@@ -121,7 +124,7 @@ function prunable(entry: Entry, at: number): boolean {
 interface Live {
   worker?: MacWorkerHandle;
   controller: AbortController;
-  completion: Promise<ExecResult | NativeHelperResult>;
+  completion: Promise<ExecResult>;
   finished?: Promise<void>;
 }
 export interface SupervisorOptions {
@@ -706,12 +709,7 @@ export class MacOperationSupervisor {
         retainUntilMs: Math.max(deadline, retainUntilMs),
         state: "consumed",
         revoked: false,
-        request: {
-          scope: request.scope,
-          grant: request.grant,
-          kind: request.kind,
-          ...(request.authority ? { authority: request.authority } : {}),
-        },
+        request: { scope: request.scope, rules: request.rules, kind: request.kind },
       };
       this.entries.set(id, entry);
       this.persist();
@@ -728,9 +726,9 @@ export class MacOperationSupervisor {
     const abort = () => controller.abort(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
-    let resolve!: (v: ExecResult | NativeHelperResult) => void;
+    let resolve!: (v: ExecResult) => void;
     let reject!: (e: unknown) => void;
-    const completion = new Promise<ExecResult | NativeHelperResult>((a, b) => {
+    const completion = new Promise<ExecResult>((a, b) => {
       resolve = a;
       reject = b;
     });
@@ -904,11 +902,7 @@ export class MacOperationSupervisor {
     })();
     return promise;
   }
-  async execute(
-    request: MacWorkerRequest,
-    hash: string,
-    signal: AbortSignal,
-  ): Promise<ExecResult | NativeHelperResult> {
+  async execute(request: MacWorkerRequest, hash: string, signal: AbortSignal): Promise<ExecResult> {
     const { entry, fresh } = await this.admit(request, hash, this.now() + 60000, signal);
     if (!fresh) {
       if (
@@ -916,7 +910,7 @@ export class MacOperationSupervisor {
         Object.hasOwn(entry, "result") &&
         !isOmittedRead(entry.result)
       )
-        return entry.result ?? null;
+        return entry.result as ExecResult;
       throw new SandboxOperationOutcomeUnknownError("Consumed operation outcome is unknown");
     }
     const launching = this.launch(entry, request, signal, false);

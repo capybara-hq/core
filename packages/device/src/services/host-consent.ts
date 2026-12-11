@@ -1,6 +1,7 @@
 import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { ConsentFullError, type ConsentStore } from "../consent/consent-store.js";
 import type { Dialog } from "../consent/dialog.js";
+import { DialogBudget } from "../consent/dialog-budget.js";
 import type { PromptsQueue } from "../consent/prompts-queue.js";
 import type { DialogQuestion, DialogService } from "../consent/texts.js";
 
@@ -13,11 +14,11 @@ export { SERVICE_DIGEST_RE as HOST_DIGEST_RE } from "../consent/consent-store.js
  */
 export const HOST_CONSENT_DECLINED_MS = 5 * 60_000;
 
-/** At most this many dialogs per plugin per {@link HOST_CONSENT_PLUGIN_WINDOW_MS}. */
-export const HOST_CONSENT_PLUGIN_DIALOGS = 3;
-export const HOST_CONSENT_PLUGIN_WINDOW_MS = 10 * 60_000;
-
-/** Why a host start is refused for consent (`consent_needed`'s `reason`). */
+/**
+ * Why a host start is refused for consent (`consent_needed`'s `reason`): the owner chose never,
+ * answered Not now, did not answer, declined a moment ago, approved other files, revoked it, the
+ * approvals are full, or the machine showed as many dialogs as it may for now (`rate_limited`).
+ */
 export type HostConsentReason =
   | "never"
   | "not-now"
@@ -25,7 +26,20 @@ export type HostConsentReason =
   | "declined"
   | "changed"
   | "revoked"
-  | "full";
+  | "full"
+  | "rate_limited";
+
+/** Every {@link HostConsentReason}, in the order the protocol lists them. */
+export const HOST_CONSENT_REASONS: readonly HostConsentReason[] = Object.freeze([
+  "never",
+  "not-now",
+  "timeout",
+  "declined",
+  "changed",
+  "revoked",
+  "full",
+  "rate_limited",
+]);
 
 /**
  * A host service the owner has not allowed on this machine with these files (`consent_needed`):
@@ -53,6 +67,8 @@ function hostConsentMessage(
   const head = `The host service ${key} is not allowed on this machine with these files (${digest})`;
   if (reason === "never")
     return `${head}: its owner chose not to be asked again; on the machine run capybara-device services enable`;
+  if (reason === "rate_limited")
+    return `${head}: the machine showed as many consent dialogs as it may for now; try again in a few minutes`;
   if (reason === "full")
     return `${head}: the machine already approves as many host services as it can; its owner revokes one with capybara-device services revoke`;
   if (prompt !== undefined)
@@ -81,13 +97,12 @@ export class HostConsent {
   /** One dialog at a time: a second request waits, then reads what the first one's answer set. */
   private dialogs: Promise<unknown> = Promise.resolve();
   /**
-   * The refusals remembered per service id ({@link HOST_CONSENT_DECLINED_MS}), and the times of
-   * the dialogs shown per plugin ({@link HOST_CONSENT_PLUGIN_DIALOGS}): this program's own
+   * The refusals remembered per service id ({@link HOST_CONSENT_DECLINED_MS}): this program's own
    * memory, so a restart may ask once more.
    */
   private readonly declined = new Map<string, { until: number; prompt?: string }>();
-  private readonly shown = new Map<string, number[]>();
   private readonly now: () => number;
+  private readonly budget: DialogBudget;
 
   constructor(
     readonly store: ConsentStore,
@@ -95,9 +110,12 @@ export class HostConsent {
       dialog?: () => Dialog | undefined;
       queue?: PromptsQueue;
       now?: () => number;
+      /** The machine's dialog budget, shared with the outside-sandbox dialog. */
+      budget?: DialogBudget;
     } = {},
   ) {
     this.now = o.now ?? Date.now;
+    this.budget = o.budget ?? new DialogBudget(this.now);
   }
 
   /** Whether `id` may run `entry` from the files of `digest` now (false on any doubt). */
@@ -112,8 +130,7 @@ export class HostConsent {
    * other ones; a headless machine refuses naming the queued prompt. Allow writes the consent,
    * Don't ask again sets `hostServices` to never, Not now and no answer refuse, and the service is
    * then refused without a dialog for {@link HOST_CONSENT_DECLINED_MS}, whatever files or entry
-   * it names; a plugin gets at most {@link HOST_CONSENT_PLUGIN_DIALOGS} dialogs per
-   * {@link HOST_CONSENT_PLUGIN_WINDOW_MS}.
+   * it names; the machine's {@link DialogBudget} bounds the dialogs shown (`rate_limited`).
    * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
    * cannot trust.
    */
@@ -154,14 +171,9 @@ export class HostConsent {
           };
     const dialog = this.o.dialog?.();
     if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "not-now");
-    // a plugin gets a few dialogs at a time, whichever services it names
-    const now = this.now();
-    const recent = (this.shown.get(service.plugin) ?? []).filter(
-      (t) => t > now - HOST_CONSENT_PLUGIN_WINDOW_MS,
-    );
-    if (recent.length >= HOST_CONSENT_PLUGIN_DIALOGS)
-      throw new HostConsentNeededError(service.id, service.digest, "declined");
-    this.shown.set(service.plugin, [...recent, now]);
+    // a few dialogs at a time per plugin, and per machine whatever the plugins are called
+    if (!this.budget.take(service.plugin))
+      throw new HostConsentNeededError(service.id, service.digest, "rate_limited");
     const { answer, prompt } = await dialog.ask(q);
     if (answer === "allow") {
       // the approval first: past the limit it writes nothing and the switch stays as it was
@@ -202,12 +214,10 @@ export class HostConsent {
     }
   }
 
-  /** Drops expired refusals and dialog times, so the memory stays bounded by recent asks. */
+  /** Drops expired refusals, so the memory stays bounded by recent asks. */
   private pruneDeclined(): void {
     const now = this.now();
     for (const [key, v] of this.declined) if (v.until <= now) this.declined.delete(key);
-    for (const [plugin, times] of this.shown)
-      if (times.every((t) => t <= now - HOST_CONSENT_PLUGIN_WINDOW_MS)) this.shown.delete(plugin);
   }
 
   /**

@@ -1,18 +1,17 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { DeviceMode } from "./args.js";
 import { credentialPath, readCredential, stateDir, writePrivate } from "./state.js";
 
 /**
- * The machine directory (`$XDG_CONFIG_HOME/capybara-device`) holds one directory per connection to
+ * The machine directory (`~/.capybara/device`) holds one directory per connection to
  * a deployment, keyed by the device id the deployment gave it:
  *
  *   machine.json                 { "version": 1 }
  *   run/                         0700; the control socket of each running connection
  *     <sha256(deviceId)[:16]>.sock
- *   connections/<deviceId>/      0700; credential.json, policy.json, policy.json.lock, pid,
- *                                commands.log, service.log, owner-report.json, other private files
+ *   connections/<deviceId>/      0700; credential.json, consent.json, prompts.json, state.lock,
+ *                                pid, commands.log, service.log, other private files
  *
  * A device id comes from the deployment: it becomes a path segment only after
  * {@link DEVICE_ID_PATTERN} matches it.
@@ -35,9 +34,8 @@ export interface ConnectionInfo {
   orgName: string | null;
   /** connections/<deviceId> */
   stateDir: string;
-  /** the credential's working directory */
+  /** the device's own directory (`~/.capybara/devices/<deviceId>`) */
   workDir: string;
-  mode: DeviceMode;
 }
 
 function assertDeviceId(deviceId: string): void {
@@ -147,7 +145,6 @@ function readConnection(dir: string, deviceId: string): ConnectionInfo {
     orgName: cred.orgName ?? null,
     stateDir: dir,
     workDir: cred.dir,
-    mode: cred.mode,
   };
 }
 
