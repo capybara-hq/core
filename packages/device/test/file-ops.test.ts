@@ -1,4 +1,6 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -134,6 +136,101 @@ describe("MachineFiles", () => {
     );
     expect(readdirSync(evil)).toEqual([]);
     expect(existsSync(join(proj, "sub-moved", "file.txt"))).toBe(false);
+    expect(readdirSync(join(proj, "sub-moved"))).toEqual([]);
+  });
+
+  it("a directory swapped for a link right before the pin is refused (read)", async () => {
+    const a = join(proj, "a");
+    mkdirSync(a);
+    writeFileSync(join(a, "id_ed25519"), "benign");
+    const m = files([proj], { beforePin: swapOnce(a, join(home, ".ssh")) });
+    await expect(m.readFile(join(a, "id_ed25519"), { maxBytes: 100 })).rejects.toThrow(/changed/);
+  });
+
+  it.each([
+    ["a protected directory", () => join(home, ".ssh"), "authorized_keys"],
+    ["a directory outside the root", () => join(base, "outside"), join("new", "deeper", "file")],
+  ])("a parent swapped right before the pin is refused (write to %s)", async (_, target, rel) => {
+    const sub = join(proj, "sub");
+    mkdirSync(sub);
+    const outside = target();
+    const before = readdirSync(outside);
+    const m = files([proj], { beforePin: swapOnce(sub, outside) });
+    await expect(m.writeFile(join(sub, rel), bytes("attacker"))).rejects.toThrow(/changed/);
+    expect(readdirSync(outside)).toEqual(before);
+  });
+
+  it("reads race-free against a swapper flipping a directory and a link to a secret", async () => {
+    const a = join(proj, "a");
+    mkdirSync(join(proj, "a.dir"));
+    writeFileSync(join(proj, "a.dir", "id_ed25519"), "benign");
+    writeFileSync(join(home, ".ssh", "known_hosts"), "listed only through the link");
+    symlinkSync(join(home, ".ssh"), join(proj, "a.link"));
+    const swapper = await startSwapper(a, join(proj, "a.dir"), join(proj, "a.link"));
+    const m = files([proj]);
+    let leaks = 0;
+    let benign = 0;
+    try {
+      for (let i = 0; i < 3000; i++) {
+        try {
+          const r = await m.readFile(join(a, "id_ed25519"), { maxBytes: 100 });
+          const text = r?.data.toString();
+          if (text === "secret") leaks++;
+          if (text === "benign") benign++;
+        } catch {
+          // refused or swapped away: never a leak
+        }
+        try {
+          const l = await m.list(a, { limit: 10 });
+          if (l?.entries.some((e) => e.name === "known_hosts")) leaks++;
+        } catch {
+          // refused
+        }
+        try {
+          if (await m.stat(join(a, "known_hosts"))) leaks++;
+        } catch {
+          // refused
+        }
+      }
+    } finally {
+      await stopSwapper(swapper);
+    }
+    expect(leaks).toBe(0);
+    expect(benign).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["a protected directory", () => join(home, ".ssh"), "authorized_keys"],
+    ["a directory outside the root", () => join(base, "outside"), join("new", "deeper", "file")],
+  ])("writes race-free against a swapper flipping a parent to %s", async (_, target, rel) => {
+    const sub = join(proj, "sub");
+    const outside = target();
+    const before = readdirSync(outside);
+    mkdirSync(join(proj, "sub.dir"));
+    symlinkSync(outside, join(proj, "sub.link"));
+    const swapper = await startSwapper(sub, join(proj, "sub.dir"), join(proj, "sub.link"));
+    const m = files([proj]);
+    let written = 0;
+    try {
+      for (let i = 0; i < 1000; i++)
+        try {
+          await m.writeFile(join(sub, rel), bytes("attacker"));
+          written++;
+        } catch {
+          // refused: fine
+        }
+    } finally {
+      await stopSwapper(swapper);
+    }
+    expect(readdirSync(outside)).toEqual(before);
+    expect(written).toBeGreaterThan(0);
+  });
+
+  it("drops write roots the fixed rules refuse", async () => {
+    const m = files(["/", home]);
+    await expect(m.writeFile(join(base, "outside", "x"), bytes("x"))).rejects.toThrow(/outside/);
+    await files([home]).writeFile(join(home, "ok.txt"), bytes("x"));
+    await expect(files(["/"]).writeFile(join(home, "x"), bytes("x"))).rejects.toThrow(/outside/);
   });
 
   it("reads anywhere except the deny list", async () => {
@@ -194,11 +291,48 @@ describe("MachineFiles", () => {
     await expect(m.scan(join(home, ".ssh"))).rejects.toThrow(/deny list/);
   });
 
-  it("keeps the mode of a replaced file", async () => {
+  it("keeps the mode of a replaced file, without setuid or setgid", async () => {
     const path = join(proj, "run.sh");
-    writeFileSync(path, "old", { mode: 0o755 });
+    writeFileSync(path, "old");
+    chmodSync(path, 0o4755);
     await files([proj]).writeFile(path, bytes("new"));
-    expect(statSync(path).mode & 0o777).toBe(0o755);
+    expect(statSync(path).mode & 0o7777).toBe(0o755);
     expect(readFileSync(path, "utf8")).toBe("new");
   });
 });
+
+/** A child process flipping `path` between the directory `dir` and the link `link` in a loop. */
+async function startSwapper(path: string, dir: string, link: string): Promise<ChildProcess> {
+  const script = `const fs = require("node:fs");
+const [a, d, l] = process.argv.slice(1);
+process.stdout.write("ready\\n");
+for (;;) for (const s of [d, l]) {
+  try { fs.renameSync(s, a); } catch {}
+  try { fs.renameSync(a, s); } catch {}
+}`;
+  const child = spawn(process.execPath, ["-e", script, path, dir, link], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.stdout?.once("data", () => resolve());
+  });
+  return child;
+}
+
+async function stopSwapper(child: ChildProcess): Promise<void> {
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.kill("SIGKILL");
+  await exited;
+}
+
+/** A `beforePin` seam that once swaps the directory `dir` for a link to `to`. */
+function swapOnce(dir: string, to: string): (step: { dir: string }) => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    renameSync(dir, `${dir}.moved`);
+    symlinkSync(to, dir);
+  };
+}
