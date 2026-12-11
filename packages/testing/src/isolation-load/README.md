@@ -275,6 +275,9 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   - cold-wait ratio;
   - no `overloaded` rejection.
 
+  Each window is judged on its own samples and host metrics. Lanes mostly start before the
+  window, so a window in which no lane started passes the lane-start budgets.
+
   An isolated arm without a single successful call counts as a miss (overload). A broken control
   arm ends the run.
 - **Stop.** The ramp stops at the first miss, measures once halfway between the last pass and the

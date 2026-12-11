@@ -57,24 +57,36 @@ function sourceRevision(): { checkout: string | null; mainBase: string | null } 
 export const COLD_P99_MIN_SAMPLES = 100;
 
 /**
- * A p99 of a few dozen samples says little: below `minimum` cold samples the cold-p99 budget is
- * no data, judged a miss (2.7a review L3).
+ * A ramp window's budgets, adjusted for what a window can lack:
+ * - a p99 of a few dozen samples says little: below `minimum` cold samples the cold-p99 budget is
+ *   no data, judged a miss (2.7a review L3);
+ * - lanes start when the load first needs them, mostly before the window: a window in which no
+ *   lane started has nothing to exceed the lane-start budgets, so they pass. Only a window with
+ *   lane starts and no latency figure stays a miss.
  */
-export function judgeColdSamples(
+export function judgeWindow(
   budgets: BudgetResult[],
-  cold: number,
-  minimum: number,
+  window: { cold: number; minimum: number; laneStarts: number | undefined },
 ): BudgetResult[] {
-  return budgets.map((budget) =>
-    budget.id === "cold-p99" && budget.status !== "SKIPPED" && cold < minimum
-      ? {
-          ...budget,
-          value: null,
-          status: "MISS" as const,
-          note: `no data: ${cold} cold samples, fewer than ${minimum}`,
-        }
-      : budget,
-  );
+  return budgets.map((budget) => {
+    if (budget.status === "SKIPPED") return budget;
+    if (budget.id === "cold-p99" && window.cold < window.minimum) {
+      return {
+        ...budget,
+        value: null,
+        status: "MISS" as const,
+        note: `no data: ${window.cold} cold samples, fewer than ${window.minimum}`,
+      };
+    }
+    if (
+      (budget.id === "lane-start-p95" || budget.id === "lane-start-p99") &&
+      budget.value === null &&
+      window.laneStarts === 0
+    ) {
+      return { ...budget, status: "PASS" as const, note: "no lane started in this window" };
+    }
+    return budget;
+  });
 }
 
 export interface RunOptions {
@@ -543,11 +555,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         revocation: { status: "skipped", reason: "not part of a ramp step" },
         skipReason: isolationReason,
       });
-      return judgeColdSamples(
-        budgets,
-        isolatedWindow?.workloads.connector.cold.count ?? 0,
-        options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
-      );
+      return judgeWindow(budgets, {
+        cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
+        minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
+        laneStarts: isolatedWindow?.host?.laneStarts.total,
+      });
     };
     const windows =
       windowArms.isolated && windowArms.control

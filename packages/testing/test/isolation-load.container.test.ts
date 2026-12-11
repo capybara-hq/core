@@ -1010,6 +1010,8 @@ describe.skipIf(isolationSkip !== null)(
       });
       expect(report.status).toBe("completed");
       const [mix] = report.mixes;
+      // Step 1 passes every budget in both windows (its misses, if any, show here).
+      expect(mix?.steps[0]?.misses).toEqual([]);
       expect(mix?.steps.map((step) => step.members)).toEqual([200, 400]);
       expect(mix?.sustainable).toMatchObject({ members: 200, rating: { rating: 200 } });
       // Each step judged both windows on both arms: the burst raised the offered load.

@@ -21,7 +21,7 @@ import { heavyInFlight } from "../src/isolation-load/observations.js";
 import { capacityProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict, stepMembers } from "../src/isolation-load/ramp.js";
 import type { BudgetResult, IsolationLoadReport } from "../src/isolation-load/report.js";
-import { judgeColdSamples, type RunOptions } from "../src/isolation-load/run.js";
+import { judgeWindow, type RunOptions } from "../src/isolation-load/run.js";
 
 const GIB = 1024 ** 3;
 
@@ -329,12 +329,36 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
   } as const;
 
   it("judges a cold p99 with too few samples as no data, a miss", () => {
-    expect(judgeColdSamples([cold], 40, 100)).toEqual([
+    const window = (count: number, laneStarts?: number) => ({
+      cold: count,
+      minimum: 100,
+      laneStarts,
+    });
+    expect(judgeWindow([cold], window(40))).toEqual([
       { ...cold, value: null, status: "MISS", note: "no data: 40 cold samples, fewer than 100" },
     ]);
-    expect(judgeColdSamples([cold], 100, 100)).toEqual([cold]);
+    expect(judgeWindow([cold], window(100))).toEqual([cold]);
     const skipped = { ...cold, status: "SKIPPED" as const, value: null };
-    expect(judgeColdSamples([skipped], 0, 100)).toEqual([skipped]);
+    expect(judgeWindow([skipped], window(0))).toEqual([skipped]);
+  });
+
+  it("passes the lane-start budgets in a window in which no lane started", () => {
+    const laneStart = {
+      id: "lane-start-p95",
+      label: "lane start",
+      target: "<= 1",
+      value: null,
+      unit: "ms",
+      status: "MISS",
+      note: "no data",
+    } as const;
+    const window = (laneStarts: number | undefined) => ({ cold: 100, minimum: 100, laneStarts });
+    expect(judgeWindow([laneStart], window(0))).toEqual([
+      { ...laneStart, status: "PASS", note: "no lane started in this window" },
+    ]);
+    // Lane starts without a latency figure, or no host metrics at all, stay a miss.
+    expect(judgeWindow([laneStart], window(3))).toEqual([laneStart]);
+    expect(judgeWindow([laneStart], window(undefined))).toEqual([laneStart]);
   });
 });
 
