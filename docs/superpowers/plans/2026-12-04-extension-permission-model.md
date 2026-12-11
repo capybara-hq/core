@@ -470,13 +470,19 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 | Wave | Task | Deliverable | Files | Risk | Executor |
 | --- | --- | --- | --- | --- | --- |
 | 5.1 | 5.1a | **Remote client rendering bridge: a separate plan.** It is written after phase 4, against #1373's bridge tables. This plan only reserves the slot. | — | — | — |
-| 5.1 | 5.1b | Full `device-provider@1` streams (exec, file, metadata, background, service, stream handles). Train per point. | `codecs/device-provider.ts`, `sandbox/**` adapter | high | Claude |
+| 5.1 | 5.1b | Full `device-provider@2` streams (exec, file, metadata, background, service, stream handles). Train per point. **Starts after #1556 phase 3**, which replaces `device-provider@1` with `@2` and removes `@1` (no codec for `@1`). | `codecs/device-provider.ts`, `sandbox/**` adapter | high | Claude |
 | 5.1 | 5.1c | `object-store@1` codec and startup ordering (start before consumers, presign instruction handles, async `uri`). | `codecs/object-store.ts`, `storage/**`, start-gate ordering | high | Claude |
 | 5.1 | 5.1d | `conversation-target@1` codec (scoped device handles, ordered delivery, async `streamExternalText`). | `codecs/conversation-target.ts`, `conversations/external/**` | high | Claude |
-| 5.1 | 5.1e | Device-access controls (`ensureService`, host services, loopback and site grants) as kernel actions and handles. | `codecs/device-access.ts`, `devices/access/**` | high | Claude |
+| 5.1 | 5.1e | Device-access controls (`ensureService`, host services and site grants) as kernel actions and handles, on the surface as it stands after #1556: no `grantLoopbackPort` (#1556 phase 4 removes loopback port grants), and the host service methods take the parameters of #1556 phase 2's new signatures. **Starts after #1556 phases 2 and 4.** | `codecs/device-access.ts`, `devices/access/**` | high | Claude |
 | 5.2 | P5.1 | Docker and E2B engine operations, conversation targets (Local Agents) and device access on their trains, with fixtures. | plugins repo | normal | Codex |
 | 5.2 | P5.2 | Object Store S3 startup and recovery proof on multiple replicas, then the required pin switch. | plugins repo, `bootstrap.json` | high | Claude (proof), Antigravity (pin) |
 | 5.3 | 5.3a | Mark device-provider, object-store, conversation-target and device access isolatable, per point. | — (gate: P5.1/P5.2 evidence) | high | Claude |
+
+**Dependencies on #1556 (device model simplification; coordinator decision 2026-12-11).** #1556 runs four phases before 5.1b and 5.1e: (1) host-gate reordering, (2) host service signatures, (3) `device-provider@1` → `@2`, deleting `@1`, and (4) removal of loopback port grants. Phase 5 builds on the surface those phases leave:
+
+- 5.1e follows #1556's surface after phases 2 and 4: no `grantLoopbackPort`, and the host service methods use phase 2's new parameters.
+- 5.1b targets `device-provider@2` and is scheduled after #1556 phase 3.
+- The gap where revoking a revision grant, or revoking the review keys `permissions.deviceaccess.host:*`, owes no host service stop belongs to #1556 phase 1. That phase writes `stop_owed_at` in the revocation transaction, as AGENTS.md requires: host services are stopped transactionally. Phase 5 does not duplicate it; 5.1e relies on it.
 
 ## Spec items explicitly placed
 
