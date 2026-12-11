@@ -323,7 +323,7 @@ describe("插件路由分发", () => {
     for (const [url, location] of [
       ["/plugins/p/rel", "next"],
       ["/plugins/p/own", "/plugins/p/next"],
-    ]) {
+    ] as const) {
       const r = await a.inject({ method: "GET", url });
       expect(r.statusCode, url).toBe(302);
       expect(r.headers.location).toBe(location);
