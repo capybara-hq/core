@@ -9,13 +9,26 @@ import { type DialogQuestion, type DialogService, isSafeText } from "./texts.js"
 /** The queue's file name in a connection's directory. */
 export const PROMPTS_FILE = "prompts.json";
 
-/** The most prompts kept; the oldest goes first. */
+/** The most prompts kept; past it a new question is refused ({@link PromptsFullError}). */
 export const PROMPTS_MAX = 64;
 
-/** A question a headless machine could not show, waiting for `capybara-device prompts`. */
+/**
+ * A question waiting for `capybara-device prompts`: one a headless machine could not show, or one
+ * a shown dialog asked and nobody answered in time.
+ */
 export type QueuedPrompt = { id: string; createdAt: string } & DialogQuestion;
 
 export const PROMPT_ID_RE = /^[0-9a-f]{8}$/;
+
+/** The queue holds {@link PROMPTS_MAX} prompts: a new one is refused, older ones are kept. */
+export class PromptsFullError extends Error {
+  constructor() {
+    super(
+      `At most ${PROMPTS_MAX} questions wait on this machine; answer some with capybara-device prompts list`,
+    );
+    this.name = "PromptsFullError";
+  }
+}
 
 /** The prompts file cannot be trusted or read. */
 export class PromptsFileError extends Error {
@@ -33,11 +46,20 @@ const sameQuestion = (a: DialogQuestion, b: DialogQuestion) =>
       a.service.digest === b.service.digest &&
       a.service.entry === b.service.entry));
 
+/** Whether `a` and `b` ask about the same thing: the outside-sandbox switch, or one service. */
+const sameSubject = (a: DialogQuestion, b: DialogQuestion) =>
+  a.kind === "outside-sandbox"
+    ? b.kind === "outside-sandbox"
+    : b.kind !== "outside-sandbox" && a.service.id === b.service.id;
+
 /**
- * The questions a headless machine (no display session to show a dialog in) queued for its owner
- * (`connections/<deviceId>/prompts.json`, 0600), answered with `capybara-device prompts allow|deny
- * <id>`. A prompt names exactly what it asks (for a service: its id and files digest), and allowing
- * it records exactly that. The same question asked again keeps its id.
+ * The questions queued for the machine's owner (`connections/<deviceId>/prompts.json`, 0600),
+ * answered with `capybara-device prompts allow|deny <id>`: a headless machine (no display session
+ * to show a dialog in) queues every question, a shown dialog nobody answered in time queues its
+ * own. A prompt names exactly what it asks (for a service: its id, entry and files digest), and
+ * allowing it records exactly that. One prompt waits per subject (the outside-sandbox switch, or
+ * one service): the same question asked again keeps its id, a newer question about the same
+ * service (other files, say) replaces the older one.
  */
 export class PromptsQueue {
   readonly file: string;
@@ -49,7 +71,11 @@ export class PromptsQueue {
     this.file = join(dir, PROMPTS_FILE);
   }
 
-  /** Queues `q` (or finds it queued) and returns its id; a question it could not show is refused. */
+  /**
+   * Queues `q` (or finds it queued) and returns its id, replacing an older question about the same
+   * subject; a question it could not show is refused, and so is a new one past
+   * {@link PROMPTS_MAX} ({@link PromptsFullError}: the waiting ones are never evicted).
+   */
   enqueue(q: DialogQuestion): string {
     if (q.kind !== "outside-sandbox" && !parseService(q.service))
       throw new Error("A prompt names a service it cannot show as plain text");
@@ -63,10 +89,41 @@ export class PromptsQueue {
       }
       do id = randomBytes(4).toString("hex");
       while (prompts.some((p) => p.id === id));
-      const next = [...prompts, { ...q, id, createdAt: this.now().toISOString() } as QueuedPrompt];
-      this.write(next.slice(-PROMPTS_MAX));
+      const kept = prompts.filter((p) => !sameSubject(p, q));
+      if (kept.length >= PROMPTS_MAX) throw new PromptsFullError();
+      this.write([...kept, { ...q, id, createdAt: this.now().toISOString() } as QueuedPrompt]);
     });
     return id;
+  }
+
+  /**
+   * Drops the queued prompts about the subject of `q` (it was answered elsewhere: in a dialog, or
+   * with a command that sets the switch) and returns how many went.
+   */
+  drop(q: DialogQuestion): number {
+    // the common case (nothing queued about it) takes no lock
+    if (!this.list().some((p) => sameSubject(p, q))) return 0;
+    let dropped = 0;
+    withStateLock(this.dir, () => {
+      const prompts = this.list();
+      const kept = prompts.filter((p) => !sameSubject(p, q));
+      dropped = prompts.length - kept.length;
+      if (dropped > 0) this.write(kept);
+    });
+    return dropped;
+  }
+
+  /** Drops every queued host-service prompt (host services were set to never) and returns how many. */
+  dropServices(): number {
+    if (!this.list().some((p) => p.kind !== "outside-sandbox")) return 0;
+    let dropped = 0;
+    withStateLock(this.dir, () => {
+      const prompts = this.list();
+      const kept = prompts.filter((p) => p.kind === "outside-sandbox");
+      dropped = prompts.length - kept.length;
+      if (dropped > 0) this.write(kept);
+    });
+    return dropped;
   }
 
   /** The queued prompts, oldest first; throws {@link PromptsFileError}. */

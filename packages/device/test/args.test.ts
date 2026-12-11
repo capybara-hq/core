@@ -73,6 +73,25 @@ describe("parseCommandLine", () => {
     expect(() => parseCommandLine(["services"])).toThrow(UsageError);
   });
 
+  it("parses outside-sandbox status, on, off and never", () => {
+    for (const action of ["status", "on", "off", "never"] as const)
+      expect(parseCommandLine(["outside-sandbox", action])).toEqual({
+        command: "outside-sandbox",
+        action,
+      });
+    expect(parseCommandLine(["outside-sandbox", "on", "--yes", "-c", "dev-a"])).toEqual({
+      command: "outside-sandbox",
+      action: "on",
+      yes: true,
+      connection: "dev-a",
+    });
+    // --yes confirms turning it on only
+    expect(() => parseCommandLine(["outside-sandbox", "off", "--yes"])).toThrow(/only for/);
+    expect(() => parseCommandLine(["outside-sandbox"])).toThrow(UsageError);
+    expect(() => parseCommandLine(["outside-sandbox", "allow"])).toThrow(UsageError);
+    expect(() => parseCommandLine(["outside-sandbox", "on", "now"])).toThrow(UsageError);
+  });
+
   it("parses prompts list, allow and deny", () => {
     expect(parseCommandLine(["prompts", "list"])).toEqual({ command: "prompts", action: "list" });
     expect(parseCommandLine(["prompts", "allow", "0a1b2c3d", "-c", "dev-a"])).toEqual({
@@ -86,6 +105,14 @@ describe("parseCommandLine", () => {
       action: "deny",
       id: "0a1b2c3d",
     });
+    expect(parseCommandLine(["prompts", "allow", "0a1b2c3d", "--yes"])).toEqual({
+      command: "prompts",
+      action: "allow",
+      id: "0a1b2c3d",
+      yes: true,
+    });
+    expect(() => parseCommandLine(["prompts", "deny", "0a1b2c3d", "--yes"])).toThrow(/only for/);
+    expect(() => parseCommandLine(["prompts", "list", "--yes"])).toThrow(UsageError);
     expect(() => parseCommandLine(["prompts", "allow"])).toThrow(UsageError);
     expect(() => parseCommandLine(["prompts", "allow", "../x"])).toThrow(/not a prompt id/);
     expect(() => parseCommandLine(["prompts"])).toThrow(UsageError);

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import { writePid } from "../src/pid.js";
 import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
 
@@ -86,6 +87,27 @@ describe("connection selection", () => {
     expect(JSON.parse(out[0] ?? "").deviceId).toBe("dev-a");
     expect(await run(["services", "list", "-c", "nope"])).toBe(1);
     expect(err.join("\n")).toContain("No connection matches");
+  });
+
+  it("on a Mac with a GUI session, prompts and outside-sandbox work from a terminal (ssh)", async () => {
+    const d = connect("dev-a", "x.test");
+    // a question a dialog nobody answered queued
+    const id = new PromptsQueue(d).enqueue({ kind: "outside-sandbox" });
+    const mac = { platform: "darwin" as const, env: { LANG: "en_US.UTF-8" } };
+    expect(await run(["prompts", "list"], mac)).toBe(0);
+    expect(out.join("\n")).toContain(id);
+    // no terminal to confirm on: nothing changes without --yes
+    expect(await run(["outside-sandbox", "on"], mac)).toBe(1);
+    expect(new ConsentStore(d).readFile().outsideSandbox).toBe("off");
+    // a terminal: the person confirms
+    expect(
+      await run(["outside-sandbox", "on"], { ...mac, stdinIsTTY: true, ask: async () => "yes" }),
+    ).toBe(0);
+    expect(new ConsentStore(d).readFile().outsideSandbox).toBe("on");
+    expect(new PromptsQueue(d).list()).toEqual([]);
+    out.length = 0;
+    expect(await run(["outside-sandbox", "status"], mac)).toBe(0);
+    expect(out.join("\n")).toMatch(/^Outside the sandbox: on/);
   });
 
   it("every command without any connection exits 1", async () => {

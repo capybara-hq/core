@@ -1,10 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Writable } from "node:stream";
+import { PassThrough, type Writable } from "node:stream";
 import {
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_INSTALL_ENV,
@@ -19,8 +20,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
 import { CONSENT_FILE, ConsentStore, validHostPath } from "../src/consent/consent-store.js";
-import type { Dialog, DialogAnswer } from "../src/consent/dialog.js";
-import { HeadlessDialog } from "../src/consent/dialog.js";
+import type { Dialog, DialogAnswer, DialogChild, DialogSpawn } from "../src/consent/dialog.js";
+import { HeadlessDialog, pickDialog } from "../src/consent/dialog.js";
 import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import type { DialogQuestion } from "../src/consent/texts.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
@@ -457,27 +458,29 @@ it("a digest-only start without stored files answers files_needed before asking"
   expect(asked).toEqual([]);
 });
 
-it("Not now is remembered per service for five minutes, whatever files or entry it names", async () => {
+it("Not now is remembered per service and files for five minutes", async () => {
   let now = 1_000_000;
   const { supervisor, asked } = await fixture({ now: () => now });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
     error: { kind: "consent_needed", reason: "not-now" },
   });
-  // the same service with one byte of other files, or another entry: no fresh dialog
-  expect(await serveServiceOp(supervisor, hostEnsure(files("// v2")), signal())).toMatchObject({
+  // the same service with the same files: no fresh dialog
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     error: { kind: "consent_needed", reason: "declined" },
   });
-  expect(
-    await serveServiceOp(supervisor, hostEnsure({ "other.js": "// x" }), signal()),
-  ).toMatchObject({ error: { reason: "declined" } });
   expect(asked).toHaveLength(1);
+  // other files are another question: asked (the plugin's dialog budget bounds how often)
+  expect(await serveServiceOp(supervisor, hostEnsure(files("// v2")), signal())).toMatchObject({
+    error: { reason: "not-now" },
+  });
+  expect(asked).toHaveLength(2);
   // five minutes later the owner is asked again
   now += 5 * 60_000;
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     error: { reason: "not-now" },
   });
-  expect(asked).toHaveLength(2);
+  expect(asked).toHaveLength(3);
 });
 
 it("a plugin gets at most three dialogs per ten minutes", async () => {
@@ -698,7 +701,7 @@ it("prompts allow admits exactly the queued digest", async () => {
   const { promptsCommand } = await import("../src/commands/prompts.js");
   expect(
     await promptsCommand(
-      { command: "prompts", action: "allow", id: prompt },
+      { command: "prompts", action: "allow", id: prompt, yes: true },
       { stateDir: connDir, out: (l) => lines.push(l), err: (l) => lines.push(l) },
     ),
   ).toBe(0);
@@ -722,6 +725,93 @@ it("prompts allow admits exactly the queued digest", async () => {
     { kind: "service", updated: true, service: { id: KEY, digest: digestOf(v2) } },
   ]);
   expect(host.calls).toHaveLength(1);
+});
+
+it("a macOS dialog nobody answered queues the question for prompts allow over ssh", async () => {
+  // osascript gave up: the dialog was shown, and nobody answered it
+  const shown: string[][] = [];
+  const gaveUp: DialogSpawn = (_command, args) => {
+    shown.push(args);
+    const child = new EventEmitter() as EventEmitter & DialogChild;
+    const stdout = new PassThrough();
+    Object.assign(child, { stdout, kill: () => true });
+    setImmediate(() => {
+      stdout.write("capybara:gave-up\n");
+      setImmediate(() => child.emit("exit", 0));
+    });
+    return child;
+  };
+  const { connDir, supervisor, host, queue } = await fixture({
+    dialog: (q) => pickDialog({ queue: q, platform: "darwin", lang: "en", spawn: gaveUp }),
+  });
+  const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
+  const prompt = (refused as { error: { prompt?: string } }).error.prompt as string;
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      kind: "consent_needed",
+      reason: "timeout",
+      prompt: expect.stringMatching(/^[0-9a-f]{8}$/),
+    },
+  });
+  expect(shown).toHaveLength(1);
+  expect(queue.list()).toMatchObject([{ id: prompt, kind: "host-services", service: { id: KEY } }]);
+  // while it waits, a start is refused naming it, without another dialog
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    error: { reason: "declined", prompt },
+  });
+  expect(shown).toHaveLength(1);
+  // the owner answers over ssh
+  const { promptsCommand } = await import("../src/commands/prompts.js");
+  expect(
+    await promptsCommand(
+      { command: "prompts", action: "allow", id: prompt, yes: true },
+      { stateDir: connDir, out: () => {}, err: () => {} },
+    ),
+  ).toBe(0);
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running" },
+  });
+  expect(host.calls).toHaveLength(1);
+  expect(shown).toHaveLength(1);
+});
+
+it("a refusal naming a prompt stands only for the files that prompt names", async () => {
+  const { supervisor, queue } = await fixture({ dialog: (q) => new HeadlessDialog(q) });
+  const v1 = await serveServiceOp(supervisor, hostEnsure(), signal());
+  const p1 = (v1 as { error: { prompt?: string } }).error.prompt as string;
+  expect(v1).toMatchObject({ error: { reason: "timeout", prompt: p1 } });
+  // other files: never refused naming the prompt for the first ones; asked, and queued instead
+  const v2files = files("// v2");
+  const v2 = await serveServiceOp(supervisor, hostEnsure(v2files), signal());
+  const p2 = (v2 as { error: { prompt?: string } }).error.prompt as string;
+  expect(v2).toMatchObject({ error: { reason: "timeout", digest: digestOf(v2files) } });
+  expect(p2).not.toBe(p1);
+  expect(queue.list()).toMatchObject([{ id: p2, service: { digest: digestOf(v2files) } }]);
+  // the same files again: refused naming their own prompt
+  expect(await serveServiceOp(supervisor, hostEnsure(v2files), signal())).toMatchObject({
+    error: { reason: "declined", prompt: p2, digest: digestOf(v2files) },
+  });
+});
+
+it("Don't ask again drops every queued host-service question", async () => {
+  const { supervisor, queue, consent } = await fixture({ answers: ["never"] });
+  const other = {
+    id: "ext.other",
+    plugin: "ext",
+    name: "other",
+    program: "/d/svc-files/ext.other/main.js",
+    entry: "main.js",
+    digest: `sha256:${"3".repeat(64)}`,
+  };
+  queue.enqueue({ kind: "host-services", service: other });
+  const outside = queue.enqueue({ kind: "outside-sandbox" });
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    error: { reason: "never" },
+  });
+  expect(consent.readFile().hostServices).toBe("never");
+  expect(queue.list().map((p) => p.id)).toEqual([outside]);
 });
 
 it("consent survives a supervisor restart", async () => {

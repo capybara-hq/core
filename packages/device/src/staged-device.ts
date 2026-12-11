@@ -368,6 +368,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     consent,
     dialog: () => dialog,
     budget,
+    queue: prompts,
     ...(o.backendDependencies?.now && { now: o.backendDependencies.now }),
   });
 

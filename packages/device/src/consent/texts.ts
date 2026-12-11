@@ -137,6 +137,44 @@ export const CONSENT_TEXT: Record<ConsentLanguage, string> = {
   ].join("\n"),
 };
 
+/**
+ * What `capybara-device outside-sandbox on` prints before it asks: what turning the switch on lets
+ * through, and what stays open (phase 1 trusts the deployment's record of each approval).
+ */
+export const OUTSIDE_SANDBOX_TEXT: Record<ConsentLanguage, string> = {
+  en: [
+    "Turning this on lets a command approved in a conversation to run outside the sandbox run " +
+      "on this computer as you, with everything you can read, write and reach, without the " +
+      "dialog on this computer.",
+    "Each such command still needs its approval in the conversation, and runs outside the " +
+      "sandbox for that call only.",
+    "What stays open: this computer trusts the deployment's record of that approval, so someone " +
+      "who controls the deployment could run commands here as you.",
+    "`capybara-device outside-sandbox off` asks in a dialog again; `capybara-device " +
+      "outside-sandbox never` refuses without asking.",
+  ].join("\n"),
+  zh: [
+    "开启后，在会话中获批在沙箱外运行的命令会以你的身份在这台电脑上运行，可以读写和访问你能访问的一切，" +
+      "不再在这台电脑上弹出对话框。",
+    "每条这样的命令仍需要你在会话中批准，并且只有那一次调用在沙箱外运行。",
+    "仍然存在的风险：这台电脑信任部署记录的批准，控制了部署的人可以以你的身份在这里运行命令。",
+    "`capybara-device outside-sandbox off` 恢复为弹出对话框询问；`capybara-device outside-sandbox never` " +
+      "不再询问，直接拒绝。",
+  ].join("\n"),
+};
+
+/** The question `outside-sandbox on` asks on the terminal (default No). */
+export const OUTSIDE_SANDBOX_QUESTION: Record<ConsentLanguage, string> = {
+  en: "Allow Capybara to run commands you approve in conversations outside the sandbox on this computer? [y/N]",
+  zh: "允许 Capybara 在这台电脑的沙箱外运行你在会话中批准的命令？[y/N]",
+};
+
+/** The question `prompts allow` asks on the terminal for a host service (default No). */
+export const SERVICE_ALLOW_QUESTION: Record<ConsentLanguage, string> = {
+  en: "Allow it with these files? [y/N]",
+  zh: "允许它以这些文件运行？[y/N]",
+};
+
 /** The digest of the consent text in both languages, stored as `textDigest`. */
 export const CONSENT_TEXT_DIGEST = `sha256:${createHash("sha256")
   .update(JSON.stringify({ en: CONSENT_TEXT.en, zh: CONSENT_TEXT.zh }))

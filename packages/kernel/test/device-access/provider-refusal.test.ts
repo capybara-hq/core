@@ -79,7 +79,7 @@ describe("hostConsentText", () => {
   it("never repeats the provider's message and names a valid prompt", () => {
     expect(hostConsentText(undefined, "x.y")).toBe(HOST_CONSENT_GENERIC_TEXT);
     expect(hostConsentText({ reason: "declined", prompt: "deadbeef" }, "x.y")).toBe(
-      "Run capybara-device prompts allow deadbeef on the computer.",
+      "The question is waiting on the computer: its owner can answer it with capybara-device prompts allow deadbeef, on the computer or over ssh.",
     );
     expect(hostConsentText({ reason: "timeout" }, "x.y")).toBe(
       "Waiting for the owner to allow x.y on the computer.",

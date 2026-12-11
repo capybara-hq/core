@@ -8,9 +8,10 @@ import type { DialogQuestion, DialogService } from "../consent/texts.js";
 export { SERVICE_DIGEST_RE as HOST_DIGEST_RE } from "../consent/consent-store.js";
 
 /**
- * How long a Not now or an unanswered dialog for one service is remembered: a start of that
- * service meanwhile is refused (`declined`) without another dialog, whatever files or entry it
- * names (the owner declined "plugin X wants to start Y"; the files are the deployment's to vary).
+ * How long a Not now or an unanswered dialog for one service and files digest is remembered: a
+ * start of that service with those files meanwhile is refused (`declined`) without another
+ * dialog, naming the prompt queued for it, if any. Other files ask afresh (a prompt never
+ * stands for files it does not name); the dialog budgets bound how often.
  */
 export const HOST_CONSENT_DECLINED_MS = 5 * 60_000;
 
@@ -43,8 +44,8 @@ export const HOST_CONSENT_REASONS: readonly HostConsentReason[] = Object.freeze(
 
 /**
  * A host service the owner has not allowed on this machine with these files (`consent_needed`):
- * `reason` says why, `prompt` names the question a headless machine queued for `capybara-device
- * prompts allow <id>`.
+ * `reason` says why, `prompt` names the question queued for `capybara-device prompts allow <id>`
+ * (a headless machine, or a dialog nobody answered in time).
  */
 export class HostConsentNeededError extends Error {
   constructor(
@@ -72,17 +73,20 @@ function hostConsentMessage(
   if (reason === "full")
     return `${head}: the machine already approves as many host services as it can; its owner revokes one with capybara-device services revoke`;
   if (prompt !== undefined)
-    return `${head}: the machine has no display, so the question waits there; run capybara-device prompts allow ${prompt}`;
+    return `${head}: nobody answered the question on the machine, so it waits there as prompt ${prompt}; its owner answers it on the machine (in a terminal or over ssh) with capybara-device prompts allow ${prompt}`;
   if (reason === "declined")
     return `${head}: its owner declined or did not answer a moment ago; try again in a few minutes`;
   if (reason === "timeout")
-    return `${head}: nobody answered the dialog on the machine in time; try again when its owner is there`;
+    return `${head}: nobody answered on the machine in time; try again when its owner is there (they see the questions waiting there with capybara-device prompts list)`;
   if (reason === "changed")
     return `${head}: the owner allowed other files of it; send the allowed files or start it again to ask`;
   if (reason === "revoked")
     return `${head}: its owner turned host services off or revoked it on the machine; start it again to ask`;
   return `${head}: its owner answered Not now in the dialog on the machine`;
 }
+
+/** The key of a remembered refusal: the service id and its files digest. */
+const declinedKey = (s: { id: string; digest: string }) => `${s.id}\u0000${s.digest}`;
 
 const sameApproval = (s: { id: string; digest: string; entry: string }, service: DialogService) =>
   s.id === service.id && s.digest === service.digest && s.entry === service.entry;
@@ -97,8 +101,8 @@ export class HostConsent {
   /** One dialog at a time: a second request waits, then reads what the first one's answer set. */
   private dialogs: Promise<unknown> = Promise.resolve();
   /**
-   * The refusals remembered per service id ({@link HOST_CONSENT_DECLINED_MS}): this program's own
-   * memory, so a restart may ask once more.
+   * The refusals remembered per service id and files digest ({@link HOST_CONSENT_DECLINED_MS}):
+   * this program's own memory, so a restart may ask once more.
    */
   private readonly declined = new Map<string, { until: number; prompt?: string }>();
   private readonly now: () => number;
@@ -127,10 +131,11 @@ export class HostConsent {
    * Admits a host start of `service` (its id, the digest of its files and its entry), in order:
    * `hostServices` never refuses without a dialog; off shows the combined dialog; then the
    * per-service approval of exactly this digest and entry, asked again (worded "updated") for
-   * other ones; a headless machine refuses naming the queued prompt. Allow writes the consent,
-   * Don't ask again sets `hostServices` to never, Not now and no answer refuse, and the service is
-   * then refused without a dialog for {@link HOST_CONSENT_DECLINED_MS}, whatever files or entry
-   * it names; the machine's {@link DialogBudget} bounds the dialogs shown (`rate_limited`).
+   * other ones; a question queued for `capybara-device prompts` (a headless machine, or a dialog
+   * nobody answered) refuses naming the prompt. Allow writes the consent, Don't ask again sets
+   * `hostServices` to never and drops every queued host-service prompt, Not now and no answer
+   * refuse, and the service with the same files is then refused without a dialog for
+   * {@link HOST_CONSENT_DECLINED_MS}; the machine's {@link DialogBudget} bounds the dialogs shown (`rate_limited`).
    * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
    * cannot trust.
    */
@@ -147,13 +152,13 @@ export class HostConsent {
     if (c.hostServices === "never")
       throw new HostConsentNeededError(service.id, service.digest, "never");
     if (c.hostServices === "on" && c.services.some((s) => sameApproval(s, service))) return true;
-    const refused = this.declined.get(service.id);
-    // a headless refusal stands only while its prompt waits (an answered one asks afresh)
-    if (refused?.prompt !== undefined && this.promptGone(refused.prompt))
-      this.declined.delete(service.id);
+    const key = declinedKey(service);
+    const refused = this.declined.get(key);
+    // a refusal with a queued prompt stands only while it waits (an answered one asks afresh)
+    if (refused?.prompt !== undefined && this.promptGone(refused.prompt)) this.declined.delete(key);
     else if (refused && refused.until > this.now())
       throw new HostConsentNeededError(service.id, service.digest, "declined", refused.prompt);
-    if (refused) this.declined.delete(service.id);
+    if (refused) this.declined.delete(key);
     return false;
   }
 
@@ -185,14 +190,20 @@ export class HostConsent {
         throw error;
       }
       if (q.kind === "host-services") this.store.set("hostServices", "on");
-      this.declined.delete(service.id);
+      this.declined.delete(declinedKey(service));
       return;
     }
     if (answer === "never") {
       this.store.set("hostServices", "never");
+      // never refuses without asking: no queued host-service question may turn it back on
+      try {
+        this.o.queue?.dropServices();
+      } catch {
+        // a queue it cannot read keeps them; prompts allow refuses while the switch is never
+      }
       throw new HostConsentNeededError(service.id, service.digest, "never");
     }
-    this.declined.set(service.id, {
+    this.declined.set(declinedKey(service), {
       until: this.now() + HOST_CONSENT_DECLINED_MS,
       ...(prompt !== undefined && { prompt }),
     });

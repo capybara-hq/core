@@ -414,8 +414,15 @@ They are replaced by three things:
 **Running outside the sandbox, phase 1 (decided).** The consent's `outsideSandbox` starts off.
 The first approved outside-sandbox call shows a system dialog on the machine: "Allow Capybara to run
 commands you approve in conversations outside the sandbox on this computer?" It offers Allow,
-Not now, and Don't ask again. After Allow, approved calls run. Phase 2 replaces the trust in the
-server's approval with a signature check; the switch stays as the owner's master control.
+Not now, and Don't ask again. After Allow, approved calls run. A dialog nobody answers in time
+refuses the call with `timeout` and queues the same question for `capybara-device prompts`, as on a
+headless machine (below); while it waits, for at most five minutes, the next calls are refused
+naming the same prompt without another dialog, as for host services. The owner can also answer ahead of time from a terminal on the machine:
+`capybara-device outside-sandbox on` prints what it lets through (and that phase 1 trusts the
+deployment's record of the approval) and asks to confirm (default No; without a terminal it needs
+`--yes`); `off` asks in a dialog again, `never` refuses without asking, `status` shows the switch
+**(amended 2026-12-12, #1556)**. Phase 2 replaces the trust in the server's approval with a signature
+check; the switch stays as the owner's master control.
 
 **Network.** Every sandboxed connection is decided on the resolved address:
 
@@ -478,7 +485,16 @@ plugin **(decided)**.
   - On macOS it is `osascript` in the user's GUI session. On Linux it is `zenity` or `kdialog` when
     a display session exists.
   - On a headless machine the request is queued, and `capybara-device prompts allow|deny <id>`
-    answers it.
+    answers it. A dialog that was shown but not answered in time is queued too: the request is
+    refused with `timeout` naming the prompt id, so an owner away from the screen answers it over
+    ssh **(amended 2026-12-12, #1556)**. One prompt waits per subject (the outside-sandbox switch, or
+    one service): a newer question about the same service replaces the older one, an answer in a
+    dialog drops it, and a full queue refuses a new question rather than evicting a waiting one.
+    `prompts allow` shows what it grants and asks to confirm like `outside-sandbox on` (`--yes`
+    without a terminal), records exactly what the prompt named (a digest that changed since is not
+    approved), and never turns on a switch set to never; Don't ask again drops every queued
+    host-service question. A refusal naming a prompt stands only for the files that prompt names. The dialog caps still bound the dialogs shown. Remote approval from the
+    web comes in phase 2 as a passkey-signed statement the machine verifies.
   - The approval is remembered per service and bound to the files digest. A changed digest asks
     again, worded "updated" **(designer's call)**.
 - **From phase 2,** each start also carries a signature or a delegation naming the service, and a
@@ -493,7 +509,8 @@ person who wants a clean, uniform environment uses a device whose provider suppl
 - `login`, `logout`, `status`, `start`, `stop`, `drain`;
 - `service install|uninstall|start|stop|restart|status`;
 - `services list|enable|revoke`;
-- `prompts list|allow|deny`, for headless machines;
+- `outside-sandbox status|on|off|never` **(amended 2026-12-12, #1556)**;
+- `prompts list|allow [--yes]|deny`, for headless machines and dialogs nobody answered in time;
 - from phase 2, `keys list|add|remove`.
 
 `status` shows the consent, the host-service approvals, the remembered private hosts and the
