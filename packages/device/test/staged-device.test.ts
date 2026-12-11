@@ -20,6 +20,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import {
   type BindInstanceResult,
+  DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_DIAL_IN_PROTOCOL,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -46,7 +47,6 @@ import { serveServiceOp } from "../src/services/ops.js";
 import {
   CREDENTIAL_CHANGED_MESSAGE,
   connectStaged,
-  DEVICE_CLOSE_PROVIDER_OFF,
   KERNEL_STOPPED_MESSAGE,
   PROVIDER_OFF_MESSAGE,
 } from "../src/staged-connect.js";

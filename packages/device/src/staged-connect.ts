@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import {
+  DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceSettings,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -31,13 +32,6 @@ export const CREDENTIAL_CHANGED_MESSAGE =
 /** Printed when the deployment stopped this program without naming a reason (no close code). */
 export const KERNEL_STOPPED_MESSAGE =
   "The deployment stopped this machine's connection. Start capybara-device again to reconnect.";
-
-/**
- * The close code the kernel ends a machine connection with while the provider serving it is off
- * (for the organization or the deployment), `DEVICE_CLOSE_PROVIDER_OFF` in the SDK.
- * TODO(1556 T12b): import `DEVICE_CLOSE_PROVIDER_OFF` from the SDK once Task 12b defines it.
- */
-export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
 
 /**
  * Said when the deployment turned off the provider serving this machine (close code 4004): on
