@@ -725,15 +725,24 @@ validates and records returned text before including it in the model's context a
 
 ### `counter@1`
 
-The point has no callable SDK interface or kernel consumer today. A typed counter can receive the same
-billing metadata as `usage.report`: provider, model, usage, purpose, opaque account and run identifiers
-where applicable, and occurrence time. The kernel remains the usage ledger and excludes prompts,
-outputs and credentials. The counter uses the existing durable `usage.report` delivery and retries.
-For a revision that registers both adapters, the kernel selects one delivery per usage event.
+The SDK's `CounterProvider` defines the point: at least one of `readUsageCounters` and `report`, and
+an optional `configured` (`COUNTER_PROVIDER_METHODS`). `readUsageCounters` feeds the admin overview's
+usage counters. `report` receives the same billing metadata as `usage.report`: provider, model,
+usage, purpose, opaque account and run identifiers where applicable, and occurrence time. The kernel
+remains the usage ledger and excludes prompts, outputs and credentials. `report` uses the existing
+durable `usage.report` delivery and retries; for a revision that registers both adapters, the
+kernel selects one delivery per usage event.
+
+An isolated counter may offer only these methods. A custom method (one another extension would call)
+is refused at registration with the closed code `contract_refused`, its name kept in the child. In
+process, custom methods keep working. The overview drops a source whose reply is invalid or whose
+call fails, with a warning; the report stands.
 
 | Method | Frame | Lane / role | Config and secrets | Deadline | Size cap |
 |---|---|---|---|---|---|
-| `report(UsageReportPayload)` (new) | Unary with `eventId` for idempotent consumption | Org / worker | Effective config and approved credential references | `hooks.timeoutMs` | Control, one usage event per delivery |
+| `readUsageCounters({ orgId, tz, days })` | Unary | Org / API | Effective config, bound by the host | The overview's per-source deadline (2.5 s) | Control, `USAGE_COUNTER_MAX_OBSERVATIONS` (128) validated observations |
+| `configured(config)` | Unary provider probe | Org / API or worker | Public fields only; secret fields as presence flags | 2 s | Control, a boolean |
+| `report(UsageReportPayload)` | Unary with `eventId` for idempotent consumption | Org / worker | Effective config and approved credential references | `hooks.timeoutMs` | Control, one usage event per delivery |
 
 ### `conversation-target@1`
 
