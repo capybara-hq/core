@@ -177,8 +177,8 @@ directory. A conversation without a project is in **free mode** (自由模式), 
   device is asked whether the directory exists and can be read before it is saved, so a typo fails
   at the form, and a directory its project reach does not allow is refused with the device's reason. The
   directory need not hold `.git` or `AGENTS.md` yet. A directory that holds the owner's home (`/`,
-  `/home`, `/Users` in any case, an ancestor of the home) is refused as too broad; the home itself is
-  allowed. Removing a project only drops it from the list: its files stay, and conversations bound to
+  `/home`, `/Users` in any case, an ancestor of the home) is refused as too broad, and so is the home
+  itself on a device with an owner: pick a directory below the home. Removing a project only drops it from the list: its files stay, and conversations bound to
   it continue in free mode.
 - **Suggestions**: the add dialog lists candidates from one scan on the device: the base and the
   directories up to two levels below it that hold `.git` or `AGENTS.md` (hidden directories,

@@ -52,7 +52,7 @@ export const outsideMode = (path: string): ApiError =>
 export const tooBroad = (name?: string): ApiError =>
   new ApiError(
     "device.project_path_too_broad",
-    `${name === undefined ? "This directory" : `The project "${clipped(name)}"`} holds the owner's home directory (or other people's): pick the project's own directory, the home or below it`,
+    `${name === undefined ? "This directory" : `The project "${clipped(name)}"`} holds the owner's home directory (or other people's): pick the project's own directory, a directory below the home`,
   );
 
 const MACHINE_REFUSAL_TEXT: Record<string, { en: string; zh: string }> = {
