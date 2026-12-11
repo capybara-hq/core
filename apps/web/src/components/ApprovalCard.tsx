@@ -421,7 +421,7 @@ export function ApprovalCard({
           ...(lead.detail ? { detail: asked.reason } : {}),
           // allowed, a directory for this conversation reads so, never "once"
           ...(lead.key.startsWith("directoryConversation")
-            ? { lifetime: "conversation" as const }
+            ? { directoryScope: "conversation" as const }
             : {}),
         };
   const scope = permissionScopeOf(item, view);
@@ -430,7 +430,7 @@ export function ApprovalCard({
   // decision 2026-11-21); decided or superseded, only its one line remains.
   const details = useCardDetails(scope, escalation, command?.path);
   // a directory for this conversation (a device with an owner): its button and hint say so
-  const forConversation = command?.lifetime === "conversation";
+  const forConversation = command?.directoryScope === "conversation";
   const siteDetail = siteApprovalOf(view);
   const site = siteDetail ?? item.site;
   const detail = view?.kind === "network" && view.detail?.kind !== "site" ? view.detail : undefined;

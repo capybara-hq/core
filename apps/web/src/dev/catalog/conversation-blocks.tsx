@@ -894,7 +894,7 @@ function commandApprovalBlocks(): ReactNode {
             path: X.directory.file,
             reason: X.directory.lead,
             lead: X.directory.lead,
-            lifetime: "conversation",
+            directoryScope: "conversation",
           }}
           state={{
             kind: "decided",

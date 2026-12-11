@@ -144,7 +144,7 @@ export type CommandAsk = {
    * `conversation`: an approval lasts for the conversation, not one call (a directory on a device
    * with an owner); allowed, the decided line says so.
    */
-  lifetime?: "conversation";
+  directoryScope?: "conversation";
 };
 
 /** One secret field of a secure input request; `path` identifies it, label and description come from the target's schema. */
@@ -1071,7 +1071,7 @@ function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk }): JSX.E
     const word =
       s.decision === "approved"
         ? t(
-            p.command.lifetime === "conversation"
+            p.command.directoryScope === "conversation"
               ? "hitl.command.allowedConversation"
               : s.scope === "session"
                 ? "hitl.command.allowedSession"
