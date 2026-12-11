@@ -43,9 +43,9 @@ export type { IsolationTestAdmission };
 export interface IsolationSeamsInput {
   /**
    * Per plugin name, the fixture admissions the isolated tier grants a config-declared archive:
-   * `identitySourceFixture` admits `identity-source@1` isolated before the catalog marks it
-   * isolatable (`pushProviderFixture` changes nothing since catalog 10, which marks
-   * `push-provider@1`); `browserFullAccess` lets a plugin's client
+   * `identitySourceFixture` and `pushProviderFixture` change nothing since the catalog marks
+   * `identity-source@1` (catalog 11) and `push-provider@1` (catalog 10) isolatable; they stay
+   * accepted until callers stop passing them. `browserFullAccess` lets a plugin's client
    * run in the page beside its isolated server. Nothing here widens the server realm.
    */
   admission?: Record<string, IsolationTestAdmission>;

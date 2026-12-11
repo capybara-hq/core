@@ -265,7 +265,7 @@ export interface IsolatedSectionGrant {
    * (plan task 1.3b; the one divergence the execution-realm parity test records).
    */
   browserFullAccess?: boolean;
-  /** Exercises the identity adapter without changing production placement before 2.5a. */
+  /** Exercised the identity adapter before catalog 11 marked identity-source@1 (2.5a): no-op. */
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;

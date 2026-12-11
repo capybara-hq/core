@@ -525,7 +525,8 @@ it("only admits reviewed identity and network permissions for an isolated identi
   const section = { manifest, entry: "./dist/index.js" };
   const grant = { identitySourceFixture: true } as const;
   expect(() => assertIsolatedSection(section, grant)).not.toThrow();
-  expect(() => assertIsolatedSection(section)).toThrow(/trusted execution/);
+  // catalog 11 marks identity-source@1 (2.5a): the fixture flag changes nothing any more
+  expect(() => assertIsolatedSection(section)).not.toThrow();
   // The reviewed outbound hosts and read-only setup checks fit the slice: the hosts are each a
   // sensitive review key, and a setup check receives only the policy projection (revision.ts).
   const withChecks = {
@@ -540,17 +541,14 @@ it("only admits reviewed identity and network permissions for an isolated identi
     },
   };
   expect(() => assertIsolatedSection(withChecks, grant)).not.toThrow();
-  expect(() => assertIsolatedSection(withChecks)).toThrow(/trusted execution/);
+  expect(() => assertIsolatedSection(withChecks)).not.toThrow();
   for (const extra of [{ storage: true }, { secrets: true }, { kv: true }, { queue: true }]) {
-    expect(() =>
-      assertIsolatedSection(
-        {
-          ...section,
-          manifest: { ...manifest, permissions: { ...manifest.permissions, ...extra } },
-        },
-        grant,
-      ),
-    ).toThrow(/only network permissions/);
+    const wider = {
+      ...section,
+      manifest: { ...manifest, permissions: { ...manifest.permissions, ...extra } },
+    };
+    expect(() => assertIsolatedSection(wider, grant)).toThrow(/only network permissions/);
+    expect(() => assertIsolatedSection(wider)).toThrow(/only network permissions/);
   }
 });
 

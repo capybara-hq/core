@@ -157,7 +157,7 @@ async function inputOf(
 }
 
 describe("#1371: an extra-manifest sign-in pin under the common review", () => {
-  it("needs explicit server full access, forced by the provider contract, from either manifest", async () => {
+  it("is reviewed for the isolated tier from either manifest (catalog 11 marks identity-source@1)", async () => {
     const tgz = await signInTgz();
     for (const origin of ["extra", "manifest"] as const) {
       const display = bootstrapRevisionDisplay(await inputOf(tgz, origin), {
@@ -165,13 +165,11 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
         authority: "operator",
         previous: undefined,
       });
-      expect(display.execution.server).toBe("full-access");
-      expect(display.execution.realms).toEqual({
-        server: ["execution.provider.unsupported:identity-source@1"],
-      });
-      expect(display.rows.map((r) => r.key)).toEqual(
-        expect.arrayContaining(["execution.full-access:server", "provides:identity-source@1"]),
-      );
+      expect(display.execution.server).toBe("isolated");
+      expect(display.execution.realms).toEqual({});
+      const keys = display.rows.map((r) => r.key);
+      expect(keys).toContain("provides:identity-source@1");
+      expect(keys).not.toContain("execution.full-access:server");
       expect(display.missingPurposes).toEqual([]);
       expect(display.publisher).toEqual({ evidence: "pin_only" });
     }
@@ -241,9 +239,18 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
         get: async () => new Uint8Array([1]),
       }),
     ).toBe("refused");
-    // full access forced only by a missing supervisor: trusted on such a host, but no longer
-    // once a supervisor is configured
+    // a grant approved before catalog 11 marked the point keeps the pin in process until 2.5b's
+    // ForcingKeyRetirement retires its provider key (#1458): then the realm is gone, and so is the
+    // in-process tier
     const forced = { server: ["execution.provider.unsupported:identity-source@1"] };
+    expect(
+      await tier(
+        grant(forced, {
+          retiredForcing: { server: ["execution.provider.unsupported:identity-source@1"] },
+          retiredKeys: ["execution.full-access:server"],
+        }),
+      ),
+    ).toBe("isolated");
     // only a grant a human made places it in process: never an automatic or continuity one
     expect(await tier(grant(forced, { source: "auto" }))).toBe("isolated");
     expect(await tier(grant(forced, { source: "continuity" }))).toBe("isolated");

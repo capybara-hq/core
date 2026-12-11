@@ -620,6 +620,10 @@ export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   // 2.5c: readUsageCounters, report and configured bridged, a custom method refused in isolation;
   // the isolation-counter fixture reads from the sandboxed child (isolation-points.container.test.ts)
   "counter@1": 11,
+  // 2.5a: sign-in isolated through the identity broker (identityConfig projection,
+  // probeIdentityPolicy; #1764 #1794 #1812 #1815); Google's 13 isolated SSO end-to-end checks pass
+  // (P2.2, #1519)
+  "identity-source@1": 11,
 });
 
 /**

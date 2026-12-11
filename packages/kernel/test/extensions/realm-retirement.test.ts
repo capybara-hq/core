@@ -446,6 +446,38 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(await retirement.catalogFloor()).toBe(PERMISSION_CATALOG_VERSION);
   });
 
+  it("retires identity-source@1's provider key once every live replica runs catalog 11 (2.5a, #1458)", async () => {
+    await clearReplicas();
+    const IDENTITY = "execution.provider.unsupported:identity-source@1";
+    const rev = revision("extra-pin-signin");
+    const granted = await record(rev, { server: [IDENTITY] });
+    // a replica from after #1817 runs catalog 10, which does not mark identity-source@1
+    await replica("new", { catalog: 11, status: true });
+    await replica("catalog-10", { catalog: 10, status: true });
+    expect(await retirement.retireIsolatedPoints()).toEqual([]);
+    expect((await grants.live(rev))?.retiredForcing).toEqual({});
+    // it is replaced by a catalog 11 replica: the key and the server full access retire
+    await sql`UPDATE capybara.extension_replica_isolation
+      SET catalog_version = 11, catalog_reported_at = now(), heartbeat_at = now()
+      WHERE replica_id = 'catalog-10'`.execute(raw);
+    const out = await retirement.retireIsolatedPoints();
+    expect(out.filter((r) => r.revision.plugin === rev.plugin)).toEqual([
+      {
+        revision: rev,
+        generation: granted.generation,
+        retired: [IDENTITY],
+        realmRetired: true,
+        remaining: [],
+      },
+    ]);
+    const after = await grants.live(rev);
+    // no live server realm: an extra-manifest pin's tier is isolated from now on (extraPinTier)
+    if (after) {
+      expect(leaseStateOf(after).realmsRevoked).toEqual(["server"]);
+      expect(realmAfterRevocation(after, "server")).toBe("isolated");
+    }
+  });
+
   it("retires nothing without a marked point", async () => {
     await clearReplicas();
     await replica("new", { catalog: 10, status: true });
