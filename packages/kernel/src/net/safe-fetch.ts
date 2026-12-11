@@ -190,10 +190,18 @@ export function testResolvedRoute(
 }
 
 const PORT_KEY = /^(.+):([0-9]{1,5})$/;
+/**
+ * A DNS hostname (the testing harness checks the same shape): no IP literal, bracketed IPv6
+ * (`[::1]`), port or other punctuation in a seam key's host part.
+ */
+const SEAM_HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const seamHostname = (host: string) => SEAM_HOSTNAME.test(host) && isIP(host) === 0;
 
 /**
  * The {@link TestResolution} of the isolation test seam's `net` (`KERNEL_ISOLATION_TEST_SEAMS`,
- * tests only): a `hostname` key takes a list of IP literals, a `hostname:port` key one
+ * tests only): a `hostname` key (a DNS name: no IP literal, no bracketed IPv6) takes a list of IP
+ * literals, a `hostname:port` key one
  * `{ address, port }` with an IP-literal address and ports 1-65535. Anything else throws, so a
  * malformed seam never starts a kernel.
  */
@@ -207,7 +215,7 @@ export function testResolutionOf(
   for (const [key, target] of Object.entries(entries)) {
     const byPort = PORT_KEY.exec(key);
     if (Array.isArray(target)) {
-      if (byPort !== null || isIP(key) !== 0) {
+      if (byPort !== null || !seamHostname(key)) {
         throw new Error(`Test resolution ${key}: a list of addresses needs a hostname key`);
       }
       if (target.length === 0 || target.some((a) => isIP(a) === 0)) {
@@ -219,7 +227,7 @@ export function testResolutionOf(
     const { address, port } = target as { address: string; port: number };
     const host = byPort?.[1];
     const keyPort = Number(byPort?.[2]);
-    if (host === undefined || isIP(host) !== 0 || !validPort(keyPort)) {
+    if (host === undefined || !seamHostname(host) || !validPort(keyPort)) {
       throw new Error(
         `Test resolution ${key}: an { address, port } target needs a hostname:port key`,
       );

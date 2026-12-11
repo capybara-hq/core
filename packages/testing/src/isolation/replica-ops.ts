@@ -60,6 +60,9 @@ export function isolatedReplicaConfig(
  */
 export function replicaOps(app: KernelApp) {
   const host = app.get(ExtensionHost);
+  // the fence is a test's explicit action, so it keeps working after dropHints replaces the
+  // host's hint handlers (which include this method)
+  const refreshOrgIntent = host.refreshIsolatedOrgIntent.bind(host);
   const stringArg = (args: unknown[], name: string): string => {
     const [value] = args;
     if (typeof value !== "string" || value === "") throw new Error(`${name} must be a string`);
@@ -68,8 +71,11 @@ export function replicaOps(app: KernelApp) {
   const ops = {
     tier: (plugin: string) => executionTierOf({ app }, plugin),
     expectIsolated: (plugin: string) => expectIsolated({ app }, plugin),
-    /** Refreshes this replica's isolated org intent now (what a sibling's hint would do). */
-    fence: (orgId: string) => host.refreshIsolatedOrgIntent(orgId),
+    /**
+     * Refreshes this replica's isolated org intent now (what a sibling's hint would do), also
+     * after `dropHints`: that drops what arrives from elsewhere, not a test's own fence.
+     */
+    fence: (orgId: string) => refreshOrgIntent(orgId),
     /**
      * Drops this replica's revocation hints and periodic revalidation, so only the grant epoch can
      * make it stop serving a revoked revision.

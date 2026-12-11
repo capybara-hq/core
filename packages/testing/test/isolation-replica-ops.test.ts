@@ -103,6 +103,9 @@ describe("replicaOps", () => {
     expect(host.revokeIsolatedInvocations()).toBeUndefined();
     await host.refreshIsolatedOrgIntent("org-2");
     expect(refreshed).toEqual(["org-1"]);
+    // the test's own fence still refreshes after the hints are dropped
+    await ops.run("fence", ["org-3"]);
+    expect(refreshed).toEqual(["org-1", "org-3"]);
   });
 
   it("refuses unknown operations and bad arguments", async () => {

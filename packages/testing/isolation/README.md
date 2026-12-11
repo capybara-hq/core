@@ -126,13 +126,19 @@ await harness.stop();
 on a random port; the URL, the Host header and TLS SNI keep the reviewed hostname, and another port
 of the same hostname is not redirected.
 
-`isolation-push` (in `fixtures/extensions`) is a brokered push provider with two reviewed bearer
-endpoints on port 443: `https://push.isolation.test` and `https://unmapped.isolation.test` (chosen
-when the message's title or body contains `unmapped`). Admitted with
+`isolation-push` (in `fixtures/extensions`) is a brokered push provider with one reviewed bearer
+endpoint, `https://push.isolation.test` on port 443. Admitted with
 `admission: { "isolation-push": { pushProviderFixture: true } }` and
 `net: { hosts: { "push.isolation.test:443": { address: "127.0.0.1", port } }, ca }`, its deliveries
 reach an HTTPS fake on that random port, with the device token and the bearer credential placed by
-the kernel's push broker; the unmapped origin gets no test resolution and reaches nothing.
+the kernel's push broker. For a message whose title or body contains `undeclared`, its template
+names `https://undeclared.isolation.test`, which no endpoint declares: the broker refuses that
+delivery even when the seam maps the origin to the fake (an attempt that fails as a thrown provider
+error, never reaching the fake).
+
+`revokeGrant` of `startIsolatedDualReplica` signs in as a super admin the harness creates on its
+first call, with a random password the harness never returns, exports or logs: the replicas
+listen on every interface while they run.
 
 `isolation-trigger-source`'s UI action (`POST /api/v1/orgs/:orgId/ui/actions/isolation-trigger-source/notify`,
 `{ actionId: "ping", payload: { nonce, title } }`) posts an inbox item to the caller, a real event

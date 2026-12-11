@@ -338,7 +338,7 @@ export async function createLocalAccount(
   db: KernelSchemaDb,
   login: string,
   displayName = login,
-  opts: { superAdmin?: boolean } = {},
+  opts: { superAdmin?: boolean; password?: string } = {},
 ): Promise<string> {
   // the accounts module over the caller's Kysely; closing the context leaves it open
   const app = await openKernelCliOverPool(db, {
@@ -349,7 +349,7 @@ export async function createLocalAccount(
     return (
       await app.get(AccountsService).createLocal({
         login,
-        password: TEST_PASSWORD,
+        password: opts.password ?? TEST_PASSWORD,
         displayName,
         ...(opts.superAdmin === true && { superAdmin: true }),
       })

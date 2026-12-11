@@ -45,7 +45,7 @@ import { selfSigned } from "../net/self-signed.js";
 // broker, like an isolated one: the plugin's template and classify never see the device token or
 // the credential (an API guarantee: code in the kernel's process is not isolated by it).
 
-const NAMES = ["push.example.com", "oauth.example.com"];
+const NAMES = ["push.example.com", "oauth.example.com", "undeclared.example.com"];
 const { cert, key } = selfSigned(NAMES, ["127.0.0.1"]);
 // a public answer, as a real vendor resolves; the dispatcher seam reaches the local server
 const lookup: LookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -213,6 +213,8 @@ function inProcess(o: {
   seams?: Record<string, unknown>;
   /** The origin the plugin's template names instead of the endpoint's. */
   templateOrigin?: string;
+  /** Extra `permissions.network` hosts. */
+  network?: string[];
 }) {
   const provides = `provides:${PUSH_PROVIDER_EXTENSION_POINT}`;
   const keys = [provides, pushDeliveryKey(o.endpoint)];
@@ -242,7 +244,7 @@ function inProcess(o: {
     sdk: "^0.1.0-rc.0",
     provides: [PUSH_PROVIDER_EXTENSION_POINT],
     permissions: {
-      network: ["push.example.com", "oauth.example.com"],
+      network: ["push.example.com", "oauth.example.com", ...(o.network ?? [])],
       ...(o.noPushDelivery !== true && { pushDelivery: [o.endpoint] }),
     } as never,
     config: { deployment: o.schema ?? Config },
@@ -596,7 +598,9 @@ describe("in-process brokered push", () => {
 
 describe("brokered push with the isolation test resolution (KERNEL_ISOLATION_TEST_SEAMS.net)", () => {
   // the reviewed origin is https://push.example.com (port 443); the fake listens on a random port
-  const resolution = (extra: Record<string, readonly string[]> = {}) => ({
+  const resolution = (
+    extra: Record<string, readonly string[] | { address: string; port: number }> = {},
+  ) => ({
     testResolution: testResolutionOf(
       { "push.example.com:443": { address: "127.0.0.1", port }, ...extra },
       cert,
@@ -617,13 +621,33 @@ describe("brokered push with the isolation test resolution (KERNEL_ISOLATION_TES
     }
   });
 
+  it("control: the undeclared origin's mapping reaches the fake once the manifest declares it", async () => {
+    const h = inProcess({
+      endpoint: { ...bearerEndpoint(), origin: "https://undeclared.example.com" },
+      credential: SECRET,
+      network: ["undeclared.example.com"],
+      seams: resolution({ "undeclared.example.com:443": { address: "127.0.0.1", port } }),
+    });
+    try {
+      const provider = await h.setup();
+      expect(await deliver(provider)).toEqual([{ registrationId: "reg-1", status: "delivered" }]);
+      expect(seen.map((r) => r.host)).toEqual(["undeclared.example.com"]);
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
   it("refuses a destination the manifest does not declare, even when the seam maps it to the fake", async () => {
     const h = inProcess({
       endpoint: bearerEndpoint(),
       credential: SECRET,
-      // the undeclared host resolves to the fake too: only the declared-destination check stops it
-      seams: resolution({ "undeclared.example.com": ["127.0.0.1"] }),
+      // the undeclared origin is mapped to the fake's port and covered by its certificate, so
+      // without the declared-destination check the delivery would reach the fake
+      seams: resolution({ "undeclared.example.com:443": { address: "127.0.0.1", port } }),
       templateOrigin: "https://undeclared.example.com",
+      // the network declaration allows the host: only the push endpoint declaration differs
+      // from the control above
+      network: ["undeclared.example.com"],
     });
     try {
       const provider = await h.setup();

@@ -22,6 +22,7 @@ import {
   createOrg,
   enableOrgExtension,
   login,
+  TEST_PASSWORD,
   waitFor,
 } from "../src/kernel-helpers.js";
 
@@ -31,8 +32,8 @@ import {
 // push provider admitted with `pushProviderFixture` whose reviewed origin (port 443) the net seam
 // maps to a local HTTPS fake on a random port with a test CA. The push comes from a real event made
 // through the public API (an inbox item posted by an isolated plugin's UI action): its delivery
-// reaches the fake with the kernel-placed credential, and an unmapped reviewed origin reaches
-// nothing.
+// reaches the fake with the kernel-placed credential, and a template naming an origin no endpoint
+// declares is refused although the seam maps that origin to the same fake.
 
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
@@ -62,6 +63,29 @@ async function sharedStack(): Promise<IsolationStack> {
   return stack;
 }
 
+/** Every string reachable from `value` through its own properties (functions skipped). */
+function stringsOf(value: unknown, seen = new Set<unknown>()): string[] {
+  if (typeof value === "string") return [value];
+  if (value === null || typeof value !== "object" || seen.has(value)) return [];
+  seen.add(value);
+  return Object.values(value).flatMap((v) => stringsOf(v, seen));
+}
+
+/** The status of a password login on `replica` (`POST /api/v1/auth/login`). */
+async function loginStatus(
+  replica: { request(path: string, init?: RequestInit): Promise<Response> },
+  login: string,
+  password: string,
+): Promise<number> {
+  const res = await replica.request("/api/v1/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-capybara-csrf": "1" },
+    body: JSON.stringify({ login, password }),
+  });
+  await res.body?.cancel();
+  return res.status;
+}
+
 async function workDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "isolation-replicas-"));
   dirs.push(dir);
@@ -84,9 +108,17 @@ describe.skipIf(skip !== null)(
         await a.expectIsolated(plugin);
         await b.expectIsolated(plugin);
         expect(await b.executionTier(plugin)).toBe("isolated");
+        // the super admin has no public password: before the first revocation it does not exist
+        expect(Object.keys(harness.admin)).toEqual(["login"]);
+        expect(await loginStatus(a, harness.admin.login, TEST_PASSWORD)).not.toBe(200);
         // only the grant epoch can reach replica 1 now
         await b.dropHints();
         await a.revokeGrant(plugin, { reason: "slice 2 revocation" });
+        // now it exists, and neither the public test password nor anything on the handle signs in
+        const candidates = new Set([TEST_PASSWORD, ...stringsOf(harness)]);
+        for (const password of candidates) {
+          expect(await loginStatus(a, harness.admin.login, password)).not.toBe(200);
+        }
         const sibling = await expectStopsServing(b, plugin, { withinMs: 15_000 });
         await expectStopsServing(a, plugin, { withinMs: 15_000 });
         console.info(`isolated sibling stopped serving ${plugin} after ${Math.round(sibling)} ms`);
@@ -99,9 +131,10 @@ describe.skipIf(skip !== null)(
       const push = "isolation-push";
       const notifier = "isolation-trigger-source";
       const host = "push.isolation.test";
+      const undeclared = "undeclared.isolation.test";
       const credential = "isolation-bearer-credential";
       const token = "device-token-0123456789abcdef";
-      const { cert, key } = selfSigned([host], ["127.0.0.1"]);
+      const { cert, key } = selfSigned([host, undeclared], ["127.0.0.1"]);
       const seen: { host: string | undefined; path: string; authorization: string | undefined }[] =
         [];
       const fake: Server = createServer({ cert, key }, (req, res) => {
@@ -113,7 +146,8 @@ describe.skipIf(skip !== null)(
         req.resume();
         req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
       });
-      // a random port: the seam maps the reviewed origin https://push.isolation.test (443) to it
+      // a random port: the seam maps the reviewed origin https://push.isolation.test (443) to it,
+      // and the undeclared origin too, so only the broker's declared-endpoint check can stop it
       await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
       const { port } = fake.address() as AddressInfo;
       const work = await workDir();
@@ -127,10 +161,16 @@ describe.skipIf(skip !== null)(
           stack: await sharedStack(),
           extensions: archives.map((a) => a.file),
           admission: { [push]: { pushProviderFixture: true } },
-          net: { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
+          net: {
+            hosts: {
+              [`${host}:443`]: { address: "127.0.0.1", port },
+              [`${undeclared}:443`]: { address: "127.0.0.1", port },
+            },
+            ca: cert,
+          },
           config: {
             roles: ["api", "worker"],
-            // the push origin, and inbox titles in the body (`unmapped` picks the other endpoint)
+            // the push origin, and inbox titles in the body (`undeclared` picks the other origin)
             http: { port: 0, publicUrl: "https://cap.example" },
             push: { previews: "titles" },
             extensionConfig: { [push]: { credential } },
@@ -175,9 +215,10 @@ describe.skipIf(skip !== null)(
           expect(seen).toEqual([
             { host, path: `/send/${token}`, authorization: `Bearer ${credential}` },
           ]);
-          // an unmapped reviewed origin gets no test resolution: its delivery attempt fails (the
-          // queue retries it) and never reaches the fake
-          await ping("2", "unmapped");
+          // a template naming an origin no endpoint declares: the broker refuses it (the kernel
+          // test asserts IsolatedRpcError "refused"), so the attempt fails as a thrown provider
+          // error, not an answer, and the fake that origin is mapped to sees nothing
+          await ping("2", "undeclared");
           const db = kernelDb(createDb(kernel.db.adminUrl, 1));
           const redis = new Redis(kernel.redisUrl);
           try {
@@ -187,24 +228,25 @@ describe.skipIf(skip !== null)(
                   await db
                     .selectFrom("inbox_items")
                     .select("id")
-                    .where("title", "=", "unmapped")
+                    .where("title", "=", "undeclared")
                     .executeTakeFirst()
                 )?.id,
               30_000,
-              "the unmapped inbox item",
+              "the undeclared inbox item",
             );
             // the delivery job (`push-inbox-<item>-<registration>` on `cap-push-deliver`) records
             // a failed attempt
             const job = `bull:cap-push-deliver:push-inbox-${itemId}-${registrationId}`;
             const failure = await waitFor(
               async () => {
-                const [atm, failedReason] = await redis.hmget(job, "atm", "failedReason");
-                return Number(atm ?? 0) >= 1 || failedReason ? (failedReason ?? "failed") : null;
+                const [failedReason] = await redis.hmget(job, "failedReason");
+                return failedReason || null;
               },
               60_000,
-              "a failed attempt of the unmapped delivery",
+              "a failed attempt of the undeclared delivery",
             );
-            expect(failure).not.toBe("");
+            // not "answered transient" (a response from somewhere) and not completed as "auth"
+            expect(failure).toBe(`push provider ${push} threw an error`);
           } finally {
             redis.disconnect();
             await db.destroy();

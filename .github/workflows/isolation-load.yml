@@ -41,9 +41,17 @@ on:
     - cron: '25 19 * * *'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Includes the kernel net files the isolation test seam's resolution goes through, the seam
+    # itself and push delivery (the brokered push end-to-end test).
     paths:
       - '.github/workflows/isolation-load.yml'
       - 'packages/kernel/src/extensions/isolated/**'
+      - 'packages/kernel/src/net/safe-fetch.ts'
+      - 'packages/kernel/src/net/pinned-client-pool.ts'
+      - 'packages/kernel/src/net/public-address.ts'
+      - 'packages/kernel/src/lifecycle/tokens.ts'
+      - 'packages/kernel/src/push/**'
+      - 'packages/testing/src/kernel-helpers.ts'
       - 'packages/testing/src/isolation-load/**'
       - 'packages/testing/src/isolation/**'
       - 'packages/testing/isolation/**'

@@ -11,13 +11,14 @@ import { z } from "zod";
 
 /**
  * Fixture of `@capybara-hq/testing/isolation`: the smallest brokered push provider
- * (`push-provider@1`, admitted isolated with the harness's `pushProviderFixture`). Two reviewed
- * endpoints on port 443, both `POST /send/<device token>` with the bearer credential from the
- * secret deployment field `credential`: `deliver` on `https://push.isolation.test` (a test maps
- * that origin to its HTTPS fake's random port with the net seam) and `unmapped` on
- * `https://unmapped.isolation.test` (never mapped), used for a message whose title or body contains
- * `unmapped`. A 200 answer is `delivered`, anything else a transient failure. The plugin never sees
- * the device token or the credential: the kernel's push broker places them.
+ * (`push-provider@1`, admitted isolated with the harness's `pushProviderFixture`). One reviewed
+ * endpoint, `deliver`: `POST https://push.isolation.test/send/<device token>` (port 443) with the
+ * bearer credential from the secret deployment field `credential`; a test maps that origin to its
+ * HTTPS fake's random port with the net seam. For a message whose title or body contains
+ * `undeclared`, the template names `https://undeclared.isolation.test` instead, an origin no
+ * endpoint declares: the kernel's push broker refuses it, even when a test maps it to the fake. A
+ * 200 answer is `delivered`, anything else a transient failure. The plugin never sees the device
+ * token or the credential: the kernel's push broker places them.
  */
 
 const endpoint = (id: string, host: string): PushDeliveryEndpoint => ({
@@ -33,11 +34,11 @@ const endpoint = (id: string, host: string): PushDeliveryEndpoint => ({
   },
 });
 
-// capybara:allow-module-state a read-only constant list
-const ENDPOINTS = [
-  endpoint("deliver", "push.isolation.test"),
-  endpoint("unmapped", "unmapped.isolation.test"),
-];
+// capybara:allow-module-state a read-only constant
+const DELIVER = endpoint("deliver", "push.isolation.test");
+
+/** The origin of a message containing `undeclared`: in no endpoint, so the broker refuses it. */
+const UNDECLARED_ORIGIN = "https://undeclared.isolation.test";
 
 const DeploymentConfig = platformOnly(
   z.object({
@@ -64,13 +65,12 @@ const DeploymentConfig = platformOnly(
 const brokered: BrokeredPushProvider = {
   apps: ({ publicConfig }) => (publicConfig.apps as string[] | undefined) ?? [],
   template: ({ message }) => {
-    const unmapped = message.title.includes("unmapped") || message.body.includes("unmapped");
-    const target = (unmapped ? ENDPOINTS[1] : ENDPOINTS[0]) as PushDeliveryEndpoint;
+    const undeclared = message.title.includes("undeclared") || message.body.includes("undeclared");
     return {
-      endpointId: target.id,
-      origin: target.origin,
+      endpointId: DELIVER.id,
+      origin: undeclared ? UNDECLARED_ORIGIN : DELIVER.origin,
       method: "POST",
-      path: target.path,
+      path: DELIVER.path,
       headers: [["content-type", "application/json"]],
       body: { title: message.title },
     };
@@ -99,7 +99,7 @@ export default defineExtension({
       },
     },
   ],
-  permissions: { pushDelivery: ENDPOINTS },
+  permissions: { pushDelivery: [DELIVER] },
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     ctx.provide(PUSH_PROVIDER_EXTENSION_POINT, {

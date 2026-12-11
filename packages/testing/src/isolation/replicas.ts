@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDb, kernelDb, readExtensionPackage } from "@capybara-hq/kernel";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { type Runner, requestReplica, startReplica } from "../dual-replica.js";
-import { createLocalAccount, TEST_PASSWORD } from "../kernel-helpers.js";
+import { createLocalAccount } from "../kernel-helpers.js";
 import {
   assertArchivePaths,
   type ExecutionTier,
@@ -37,7 +37,8 @@ export interface IsolatedReplica {
   expectIsolated(plugin: string): Promise<void>;
   /**
    * Refreshes this replica's isolated grant state for `orgId` now (the fence a revocation hint
-   * triggers; isolation-load's `fenceGrant`).
+   * triggers; isolation-load's `fenceGrant`). Works after `dropHints` too: that drops hints
+   * arriving from other replicas, not this explicit fence.
    */
   fenceGrant(orgId: string): Promise<void>;
   /**
@@ -48,7 +49,7 @@ export interface IsolatedReplica {
   /**
    * Revokes the live grant of `plugin`'s revision (or only `keys` of it) through this replica's
    * admin route (`POST /api/v1/admin/extension-permissions/:name/revoke`) as the harness's super
-   * admin; resolves with the route's answer.
+   * admin (created on the first call); resolves with the route's answer.
    */
   revokeGrant(plugin: string, opts?: { keys?: string[]; reason?: string }): Promise<unknown>;
   /** SIGKILLs the replica and waits for it to exit. */
@@ -65,7 +66,11 @@ export interface IsolatedDualReplica {
   /** The shared database: its admin URL (seeding and inspecting). */
   db: { adminUrl: string };
   redisUrl: string;
-  /** The super admin the harness created (password `TEST_PASSWORD`). */
+  /**
+   * The login of the super admin `revokeGrant` signs in as. The harness creates it on the first
+   * `revokeGrant`, with a random password it keeps to itself (never returned, exported or logged):
+   * the replicas listen on every interface while they run.
+   */
   admin: { login: string };
   /** Stops both replicas, drops the database and stops what the harness started; idempotent. */
   stop(): Promise<void>;
@@ -91,11 +96,11 @@ async function revisionOf(
 }
 
 /** A signed-in super admin's cookies on a replica (password login, as a browser would). */
-async function adminCookies(port: number, login: string): Promise<string> {
+async function adminCookies(port: number, login: string, password: string): Promise<string> {
   const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-capybara-csrf": "1" },
-    body: JSON.stringify({ login, password: TEST_PASSWORD }),
+    body: JSON.stringify({ login, password }),
   });
   if (res.status !== 200) {
     throw new Error(`super admin login answered HTTP ${res.status}: ${await res.text()}`);
@@ -139,7 +144,8 @@ export async function expectStopsServing(
  * and the isolation test seams from `admission` and `net`. Each child rebuilds the seams from
  * their JSON description sent in its start IPC message (never config, environment or argv) and
  * asserts `expectIsolated` for every archive before it reports ready; a start that fails on either
- * replica stops both and throws. A super admin (`admin.login`) is created for `revokeGrant`.
+ * replica stops both and throws. `revokeGrant` signs in as a super admin (`admin.login`) the harness
+ * creates on its first call, with a random password only the harness holds.
  */
 export async function startIsolatedDualReplica(
   input: IsolatedDualReplicaInput,
@@ -170,14 +176,25 @@ export async function startIsolatedDualReplica(
       const { name, version, sha512 } = await revisionOf(file);
       revisions[name] = { version, sha512 };
     }
-    const raw = createDb(prepared.db.url, 2);
-    try {
-      await createLocalAccount(kernelDb(raw), ADMIN_LOGIN, "Isolation admin", {
-        superAdmin: true,
-      });
-    } finally {
-      await raw.destroy();
-    }
+    // The super admin exists only once a test revokes, and its password only in this closure: a
+    // fixed one would let anyone who reaches a replica's port sign in as super admin.
+    let adminPassword: Promise<string> | undefined;
+    const superAdmin = () => {
+      adminPassword ??= (async () => {
+        const password = randomBytes(24).toString("base64url");
+        const raw = createDb(prepared.db.url, 2);
+        try {
+          await createLocalAccount(kernelDb(raw), ADMIN_LOGIN, "Isolation admin", {
+            superAdmin: true,
+            password,
+          });
+        } finally {
+          await raw.destroy();
+        }
+        return password;
+      })();
+      return adminPassword;
+    };
     const isolated: IsolatedReplicaStart = {
       config: prepared.configInput,
       seams: {
@@ -222,7 +239,7 @@ export async function startIsolatedDualReplica(
         async revokeGrant(plugin, opts = {}) {
           const revision = revisions[plugin];
           if (!revision) throw new Error(`${plugin} is not one of the harness's archives`);
-          cookies ??= adminCookies(port, ADMIN_LOGIN);
+          cookies ??= superAdmin().then((password) => adminCookies(port, ADMIN_LOGIN, password));
           const res = await fetch(
             `http://127.0.0.1:${port}/api/v1/admin/extension-permissions/${encodeURIComponent(plugin)}/revoke`,
             {

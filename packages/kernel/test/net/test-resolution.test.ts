@@ -233,5 +233,14 @@ describe("testResolutionOf", () => {
     expect(() => testResolutionOf({ "a.test:443": { address: "127.0.0.1", port: 0 } })).toThrow(
       "an IP literal and a port",
     );
+    // the host part is a DNS name, as the testing harness requires: no IP literal, no [IPv6]
+    for (const key of ["[::1]:443", "127.0.0.1:443", "::1:443", "a_b.test:443"]) {
+      expect(() => testResolutionOf({ [key]: { address: "127.0.0.1", port: 1 } })).toThrow(
+        "needs a hostname:port key",
+      );
+    }
+    for (const key of ["[::1]", "127.0.0.1", "::1", "a.test/x"]) {
+      expect(() => testResolutionOf({ [key]: ["127.0.0.1"] })).toThrow("needs a hostname key");
+    }
   });
 });
