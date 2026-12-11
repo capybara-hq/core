@@ -4,6 +4,7 @@ import {
   AdaptivePrincipalCap,
   CAP_FLOOR,
   RECENT_PRINCIPALS,
+  RECENT_WINDOWS,
 } from "../../src/extensions/isolated/principal-cap.js";
 
 /** A cap on a manual clock and utilization, with a 60% target. */
@@ -120,17 +121,17 @@ describe("saturation-adaptive principal cap", () => {
     expect(cap.limit("heavy", 8, 6, 6)).toBeLessThan(8);
   });
 
-  it("restores the full cap after two windows in which no other principal used the extension", () => {
+  it("restores the full cap once no other principal used the extension for 2 s", () => {
     const { cap, load, nextWindow } = harness();
     load(0.9);
     nextWindow();
     cap.limit("member", 8, 1, 3);
-    nextWindow();
-    expect(cap.limit("heavy", 8, 6, 6)).toBeLessThan(8);
-    // No other principal in this window or the one before it: no new dominance, but the
-    // debounce still holds the cap through this window.
-    nextWindow();
-    expect(cap.limit("heavy", 8, 6, 6)).toBeLessThan(8);
+    // The member's use counts for RECENT_WINDOWS windows, its own included; the debounce holds
+    // the cap through one more.
+    for (let window = 0; window < RECENT_WINDOWS; window++) {
+      nextWindow();
+      expect(cap.limit("heavy", 8, 6, 6)).toBeLessThan(8);
+    }
     nextWindow();
     expect(cap.limit("heavy", 8, 6, 6)).toBe(8);
   });

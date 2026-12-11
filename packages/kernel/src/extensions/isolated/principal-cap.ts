@@ -26,17 +26,22 @@ const MIN_FACTOR = 0.25;
 const RELEASE_FRACTION = 0.6;
 /** Principals remembered per window; beyond it, others count as using the extension. */
 export const RECENT_PRINCIPALS = 64;
+/**
+ * Windows over which another principal's use counts (8 × 250 ms = 2 s). It must be much longer
+ * than the gap between members' calls: at about 2 member calls/s, 2 s pass without one with
+ * probability e^-4 ≈ 2% (#1800 review L1, coordinator decision 2026-12-11).
+ */
+export const RECENT_WINDOWS = 8;
 
 export class AdaptivePrincipalCap {
   /** 1 while the loop is below its target: no principal is capped. */
   private factor = 1;
   /** The last window through which each principal counts as dominant. */
   private readonly dominantUntil = new Map<string, number>();
-  /** Principals admitted on the extension in the current and the previous window (bounded). */
-  private current = new Set<string>();
-  private previous = new Set<string>();
-  private currentOverflow = false;
-  private previousOverflow = false;
+  /** Principals admitted on the extension in each of the last {@link RECENT_WINDOWS} windows. */
+  private readonly recent: { principals: Set<string>; overflow: boolean }[] = [
+    { principals: new Set(), overflow: false },
+  ];
 
   constructor(private readonly saturation: LoopSaturation) {
     saturation.onWindow((utilization, target) => this.closeWindow(utilization, target));
@@ -57,10 +62,10 @@ export class AdaptivePrincipalCap {
     if (this.factor >= 1) return base;
     const window = this.saturation.window;
     // Dominant: at least half of the extension's reserved calls, while other principals used the
-    // extension in this or the previous window. Members' calls are short and sparse, so "others
-    // reserved right now" would rarely hold; a principal truly alone on the extension has no one
-    // here to protect, and saturation from elsewhere is left to each extension's own dominant
-    // principal (#1800 review L1).
+    // extension in the last 2 s. Members' calls are short and sparse, so "others reserved right
+    // now" would rarely hold; a principal truly alone on the extension has no one here to
+    // protect, and saturation from elsewhere is left to each extension's own dominant principal
+    // (#1800 review L1).
     if (reserved >= CAP_FLOOR && reserved * 2 >= totalReserved && this.othersRecently(principal)) {
       this.dominantUntil.set(principal, window + 1);
     }
@@ -70,22 +75,22 @@ export class AdaptivePrincipalCap {
   }
 
   private remember(principal: string): void {
-    if (this.current.has(principal)) return;
-    if (this.current.size >= RECENT_PRINCIPALS) this.currentOverflow = true;
-    else this.current.add(principal);
+    const window = this.recent[this.recent.length - 1] as (typeof this.recent)[number];
+    if (window.principals.has(principal)) return;
+    if (window.principals.size >= RECENT_PRINCIPALS) window.overflow = true;
+    else window.principals.add(principal);
   }
 
   private othersRecently(principal: string): boolean {
-    if (this.currentOverflow || this.previousOverflow) return true;
-    const others = (set: Set<string>) => set.size > (set.has(principal) ? 1 : 0);
-    return others(this.current) || others(this.previous);
+    return this.recent.some(
+      ({ principals, overflow }) =>
+        overflow || principals.size > (principals.has(principal) ? 1 : 0),
+    );
   }
 
   private closeWindow(utilization: number, target: number): void {
-    this.previous = this.current;
-    this.current = new Set();
-    this.previousOverflow = this.currentOverflow;
-    this.currentOverflow = false;
+    this.recent.push({ principals: new Set(), overflow: false });
+    if (this.recent.length > RECENT_WINDOWS) this.recent.shift();
     if (utilization > target) {
       this.factor = Math.max(MIN_FACTOR, this.factor * CAP_DECREASE);
     } else if (utilization < target * RELEASE_FRACTION) {
