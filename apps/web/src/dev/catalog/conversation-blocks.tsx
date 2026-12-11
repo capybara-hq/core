@@ -881,6 +881,30 @@ function commandApprovalBlocks(): ReactNode {
           onDeny={noop}
         />
       </Block>
+      {/* allowed: the directory is the conversation's, so the line never says "once" */}
+      <Block id="approval-block-directory-conversation-allowed">
+        <ApprovalBlock
+          tool="Write"
+          toolKey="Write"
+          input={{}}
+          scopes={["once"]}
+          command={{
+            kind: "write",
+            command: "Write",
+            path: X.directory.file,
+            reason: X.directory.lead,
+            lead: X.directory.lead,
+            lifetime: "conversation",
+          }}
+          state={{
+            kind: "decided",
+            decision: "approved",
+            scope: "once",
+            who: H.decided.who,
+            when: X.at,
+          }}
+        />
+      </Block>
       <Block id="approval-block-command-allowed">
         <ApprovalBlock
           tool="Bash"

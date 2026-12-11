@@ -140,6 +140,11 @@ export type CommandAsk = {
   lead?: string;
   /** Detail text under the lead (the review's own reason where it adds what the lead cannot). */
   detail?: string;
+  /**
+   * `conversation`: an approval lasts for the conversation, not one call (a directory on a device
+   * with an owner); allowed, the decided line says so.
+   */
+  lifetime?: "conversation";
 };
 
 /** One secret field of a secure input request; `path` identifies it, label and description come from the target's schema. */
@@ -1065,7 +1070,13 @@ function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk }): JSX.E
     const approved = s.decision === "approved";
     const word =
       s.decision === "approved"
-        ? t(s.scope === "session" ? "hitl.command.allowedSession" : "hitl.command.allowedOnce")
+        ? t(
+            p.command.lifetime === "conversation"
+              ? "hitl.command.allowedConversation"
+              : s.scope === "session"
+                ? "hitl.command.allowedSession"
+                : "hitl.command.allowedOnce",
+          )
         : t(COMMAND_DECIDED[s.decision]);
     // expiry and cancel name no one; a skip is drawn like a cancel (it never happens here)
     const who =
