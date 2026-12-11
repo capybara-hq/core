@@ -268,10 +268,10 @@ export interface ApprovalItem {
   /** Who may decide it (absent when the event names neither an account nor a role). */
   approver?: Waiter;
   /**
-   * A network ask (network ask spec §6.5): the device-layer hosts asked for; `private`: the call's
-   * `network_blocked` named private addresses a device with an owner asks about.
+   * A network ask (network ask spec §6.5): the device-layer hosts asked for; `class: "private"`:
+   * private addresses a device with an owner asks about (the ask's own class).
    */
-  network?: { hosts: string[]; private?: true };
+  network?: { hosts: string[]; class?: "private" };
   /** A loopback port ask (browser loopback port grants spec §5.2): the service, port and kind. */
   loopback?: { service: string; port: number; database: boolean };
   site?: SiteApprovalSummary;
@@ -1416,8 +1416,6 @@ export function buildEventTimeline(
   const groupCards = new Map<string, Extract<TimelineEntry, { kind: "card" }>[]>();
   /** Group key → the network facts of its calls. */
   const groupFacts = new Map<string, Extract<TimelineEntry, { kind: "network-facts" }>[]>();
-  /** The calls whose `network_blocked` named private addresses (their ask follows it). */
-  const privateAsks = new Set<string>();
   const groupDeviceCodes = new Map<string, Extract<TimelineEntry, { kind: "device-code" }>[]>();
   /** Group key → the handoffs and reveals of its calls, in log order. */
   const groupActions = new Map<string, Extract<TimelineEntry, { kind: "handoff" | "reveal" }>[]>();
@@ -2095,9 +2093,6 @@ export function buildEventTimeline(
         break;
       }
       case "network_blocked": {
-        // a private address of a device with an owner is asked about: its card is the private one
-        if (e.payload.hosts.some((h) => h.layer === "private"))
-          privateAsks.add(callKey(e.runId, e.payload.callId));
         // device-layer hosts are the ask's (an approval); unknown ones are explained by the output
         const hosts = e.payload.hosts.flatMap((h) =>
           h.layer === "org" || h.layer === "address" ? [{ host: h.host, layer: h.layer }] : [],
@@ -2370,9 +2365,7 @@ export function buildEventTimeline(
               ? {
                   network: {
                     hosts: [...e.payload.network.hosts],
-                    ...(privateAsks.has(callKey(e.runId, e.payload.callId))
-                      ? { private: true as const }
-                      : {}),
+                    ...(e.payload.network.class === "private" ? { class: "private" as const } : {}),
                   },
                 }
               : {}),

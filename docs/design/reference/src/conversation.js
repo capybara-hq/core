@@ -548,6 +548,14 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const actions = `<div class="r-card-actions" data-hints>${allow}${btn("拒绝", "default")}</div>`;
       return `<div class="r-card" data-pending data-variant="private" role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>${title}</strong></div><div>这条命令访问内网地址时被拦下了，需要你允许。</div><pre class="r-net-cmd">${esc(N.privateCommand)}</pre>${host}${actions}</div>`;
     }
+    // a private address decided: remembered on the device (the person), or this run only (the
+    // review model or Full access)
+    const privDecided = {
+      "network-private-allowed": ["已在这台设备上允许", W.who],
+      "network-private-once": ["已允许（这次）", "系统"],
+    }[o.state];
+    if (privDecided)
+      return `<div class="r-tline">${icon("check", 12)}<span class="r-tlabel">${esc(privDecided[0])} <span class="r-faint">${esc(N.privateHost)} · ${esc(privDecided[1])}</span><span class="r-faint"> · ${esc(W.approved.at)}</span></span></div>`;
     const decided = {
       "network-allowed": ["check", "已允许（这次）", W.who, "", W.approved.at],
       "network-added": ["check", "已加入此设备的列表", W.who, "", W.approved.at],

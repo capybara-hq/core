@@ -2661,6 +2661,41 @@ describe("network asks (network ask spec §6.5)", () => {
   });
 });
 
+describe("private network asks (device model simplification §6.2)", () => {
+  const ask = (network: unknown) => [
+    user(1, "go"),
+    calls(2, [{ id: "a", name: "Bash", input: { command: "psql -h db.corp" } }]),
+    ev(3, "network_blocked", {
+      step: 0,
+      callId: "a",
+      hosts: [{ host: "db.corp", port: 5432, layer: "private" }],
+    }),
+    ev(4, "approval_requested", {
+      step: 0,
+      callId: "a",
+      approvalId: "ap1",
+      toolKey: "Bash",
+      expiresAt: "x",
+      network,
+    }),
+  ];
+  const item = (network: unknown) => {
+    const ap = buildTimeline(ask(network), [], INFO, "en").find((e) => e.kind === "approval");
+    return ap?.kind === "approval" ? ap.item : undefined;
+  };
+
+  it("the ask's own class marks it private", () => {
+    expect(item({ hosts: ["db.corp:5432"], class: "private" })?.network).toEqual({
+      hosts: ["db.corp:5432"],
+      class: "private",
+    });
+  });
+
+  it("a private network_blocked never makes a public ask private", () => {
+    expect(item({ hosts: ["files.slack.com"] })?.network).toEqual({ hosts: ["files.slack.com"] });
+  });
+});
+
 describe("command review asks and denials", () => {
   it("the ask carries its detail and puts the reason on the row; the deny records it", () => {
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString();

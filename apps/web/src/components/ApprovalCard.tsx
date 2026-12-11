@@ -724,7 +724,11 @@ export function commandLeadOf(
   const reach = from.permissionScope;
   // a device with an owner: an approved directory is the conversation's (the proposed directory,
   // a file write's included)
-  if (reach !== undefined && from.lifetime === "conversation" && reach.writeDirectories.length > 0)
+  if (
+    reach !== undefined &&
+    from.directoryScope === "conversation" &&
+    reach.writeDirectories.length > 0
+  )
     return {
       key: unsure ? "directoryConversationUnsure" : "directoryConversation",
       values: { path: reach.writeDirectories.join(", ") },
@@ -776,7 +780,7 @@ export function networkAskOf(
     hosts: item.network.hosts,
     command: stringField(item.input, "command") ?? "",
     ...(description ? { description } : {}),
-    ...(item.network.private ? { variant: "private" as const } : {}),
+    ...(item.network.class === "private" ? { variant: "private" as const } : {}),
   };
 }
 

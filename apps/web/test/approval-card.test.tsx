@@ -991,7 +991,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
         rule: null,
         permissionScope: DIRECTORY,
         targetPath: "~/code/app/src/main.ts",
-        lifetime: "conversation",
+        directoryScope: "conversation",
       }),
     });
 
@@ -1024,7 +1024,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
               path: "~/code/app/src/main.ts",
               rule: null,
               permissionScope: DIRECTORY,
-              lifetime: "conversation",
+              directoryScope: "conversation",
             },
           }),
         }),
@@ -1059,7 +1059,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
         path: "~/code/app/src/main.ts",
         rule: null,
         permissionScope: DIRECTORY,
-        lifetime: "conversation" as const,
+        directoryScope: "conversation" as const,
       };
       stubApi({
         "GET /api/v1/orgs/o1/approvals/ap1": () =>
@@ -1107,7 +1107,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     item({
       command: undefined as unknown as CommandAsk,
       input: { command: "psql -h db.internal" },
-      network: { hosts: ["db.internal:5432"], private: true },
+      network: { hosts: ["db.internal:5432"], class: "private" },
       ...over,
     });
 
@@ -1144,6 +1144,58 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       hosts: ["db.internal:5432"],
     });
     expect(await screen.findByText(/Allowed on this device/)).toBeTruthy();
+  });
+
+  it.each([
+    ["en", "Allowed (this time)", "Allowed on this device"],
+    ["zh", "已允许（这次）", "已在这台设备上允许"],
+  ] as const)(
+    "an auto-decided private ask reads as this run's, not the device's (%s)",
+    async (locale, word, device) => {
+      stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, {
+            approval: APPROVAL_PRIVATE({
+              status: "approved",
+              scope: "once",
+              decidedBy: null,
+              decidedAt: EXPIRES,
+              detail: {
+                ...PRIVATE,
+                decisionSource: "review-model",
+                grantedHosts: ["db.internal:5432"],
+                outcome: "once",
+              },
+            }),
+          }),
+      });
+      const { container } = renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, {
+        locale,
+      });
+      await vi.waitFor(() =>
+        expect(container.querySelector('[data-part="tool-line"]')?.textContent).toContain(word),
+      );
+      expect(container.textContent).not.toContain(device);
+    },
+  );
+
+  it("a directory ask for one call keeps the single-call copy", async () => {
+    stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => new Promise<Response>(() => {}) });
+    const call = item({
+      toolKey: "Write",
+      command: eventCommand({
+        kind: "write",
+        command: "Write",
+        path: "~/code/app/src/main.ts",
+        rule: null,
+        permissionScope: DIRECTORY,
+        targetPath: "~/code/app/src/main.ts",
+        directoryScope: "call",
+      }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={call} />, { locale: "en" });
+    expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow for this conversation" })).toBeNull();
   });
 
   it("once the detail is read, its class wins over the log's private hint", async () => {
