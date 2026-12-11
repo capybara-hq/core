@@ -334,8 +334,10 @@ data, images or isolation Engine. `--reference-host` refuses to start unless:
 - the harness's isolation Engine holds no container, and the state directory's `stage` and `binds` are
   empty;
 - no test container publishes a port on anything but 127.0.0.1 or ::1;
-- both dockerds report containerd namespaces of their own (not `moby` / `plugins.moby`; Docker 27
-  or later reports them);
+- both dockerds run on containerd namespaces of their own (not `moby` / `plugins.moby`). Docker 27
+  or later reports them in `/info`; before that the harness reads them from the one dockerd process
+  serving the socket (its command line and `--config-file`), and refuses when it finds none,
+  several, or cannot read the configuration;
 - testcontainers talks to the `DOCKER_HOST` dockerd (same daemon ID), not one chosen by
   `~/.testcontainers.properties` or a Docker context.
 
@@ -345,37 +347,78 @@ isolation Engine's bridge gateway, which the sandboxes reach without NAT, and lo
 in-process control arm.
 
 The harness brings two dockerds of its own. Each has its own data root, exec root, pidfile, socket,
-bridge and containerd namespaces, as CI's dedicated dockerd does. Neither touches iptables (no
-`iptables`, `ip6tables` or `ip-masq`: several daemons managing the shared `DOCKER*` chains break each
-other). Neither uses the containerd image store, so images and build cache stay in its data root. So
-they leave the deployment's daemons, containerd and firewall alone. Run every step from a core
-checkout:
+bridge and containerd namespaces, as CI's dedicated dockerd does. Neither touches the firewall or
+forwarding: no `iptables`, `ip6tables`, `ip-masq` or `ip-forward`, because several daemons managing
+the shared `DOCKER*` chains break each other. Neither uses the containerd image store, so images and
+build cache stay in its data root. The Engine remaps to an account of its own, never the deployment's.
+The harness runs as a temporary user with its own Node, checkout and package store. So the run leaves
+the deployment's daemons, containerd, images, firewall and accounts alone.
+
+The steps below run as root on the host (`sudo -i`), except the harness itself. Paths:
+
+| What | Where |
+| --- | --- |
+| Harness user, its Node, checkout, package stores | `capybara-load`, home `/opt/capybara-load` |
+| Daemon configs | `/etc/capybara-load/` |
+| Data roots (images, build cache, containers) | `/mnt/data/capybara-load/{docker,engine}` (a disk with room) |
+| Guard state directory, report | `/mnt/data/capybara-load/state`, `/mnt/data/capybara-load/out` |
+| Bridges | `capyload0` 10.213.9.1/24 (test containers), `capyload1` 10.213.10.1/24 (sandboxes) |
+
+**1. Check and record.** Stop if a bridge subnet is already routed, or if a name is taken:
 
 ```sh
-# Record the firewall (rules only: comments and chain counters dropped) and the deployment's
-# containers before the run.
-rules() { sudo "$1" | grep -v '^#' | sed 's/ \[[0-9]*:[0-9]*\]$//'; }
-rules iptables-save >/tmp/capybara-load-iptables.before
-rules ip6tables-save >/tmp/capybara-load-ip6tables.before
-docker --host unix:///var/run/docker.sock ps -a --format '{{.ID}}' | sort >/tmp/capybara-load-prod.before
-sudo docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a --format '{{.ID}}' \
-  | sort >/tmp/capybara-load-engine.before
+ip route | grep -E '10\.213\.(9|10)\.' && echo 'subnet in use: pick other bridge addresses'
+getent passwd capybara-load capybara-load-remap; getent group capybara-load   # must print nothing
 
-sudo mkdir -p /etc/capybara-load /var/lib/capybara-load/docker /var/lib/capybara-load/engine \
+mkdir -p /root/capybara-load-snapshots && cd /root/capybara-load-snapshots
+snapshot() {   # $1: before or after
+  iptables-save | grep -v '^#' | sed 's/ \[[0-9]*:[0-9]*\]$//' >"iptables.$1"
+  ip6tables-save | grep -v '^#' | sed 's/ \[[0-9]*:[0-9]*\]$//' >"ip6tables.$1"
+  sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding >"forwarding.$1"
+  cp /etc/subuid "subuid.$1"; cp /etc/subgid "subgid.$1"
+  cp /etc/passwd "passwd.$1"; cp /etc/group "group.$1"
+  sha256sum /etc/shadow /etc/gshadow >"shadow.$1"
+  docker --host unix:///var/run/docker.sock ps -a --format '{{.ID}} {{.Names}}' | sort >"prod.$1"
+  docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a --format '{{.ID}}' \
+    | sort >"engine.$1"
+}
+snapshot before
+```
+
+(With `-H fd://` the deployment's dockerd still listens on `/var/run/docker.sock`; use the path its
+`docker.socket` unit names if it differs.)
+
+**2. Accounts.** The harness user is in its own group only, never the deployment's `docker` group;
+both harness sockets belong to that group. The Engine's remap account gets a subordinate range
+after every existing one, so it overlaps no other account's (the deployment's
+`capybara-isolate-remap` included):
+
+```sh
+useradd --system --user-group --create-home --home-dir /opt/capybara-load --shell /bin/bash capybara-load
+useradd --system --no-create-home --shell /sbin/nologin capybara-load-remap
+next=$(awk -F: '{ end = $2 + $3; if (end > max) max = end } END { print (max > 100000 ? max : 100000) }' \
+  /etc/subuid /etc/subgid)
+echo "capybara-load-remap:$next:65536" >>/etc/subuid
+echo "capybara-load-remap:$next:65536" >>/etc/subgid
+```
+
+**3. The two dockerds.** The test dockerd pulls its images itself, through the same proxy the
+deployment's dockerd uses (`systemctl show docker --property=Environment`), if any:
+
+```sh
+mkdir -p /etc/capybara-load /mnt/data/capybara-load/docker /mnt/data/capybara-load/engine \
   /run/capybara-load-docker /run/capybara-load-engine
-# The harness user joins the Engine socket's group and is not root (the guard runs as that user).
-sudo groupadd -f capybara-load && sudo usermod -aG capybara-load "$USER"   # then log in again
-sudo ip link add capyload0 type bridge && sudo ip addr add 10.213.9.1/24 dev capyload0
-sudo ip link add capyload1 type bridge && sudo ip addr add 10.213.10.1/24 dev capyload1
-sudo ip link set capyload0 up && sudo ip link set capyload1 up
+ip link add capyload0 type bridge && ip addr add 10.213.9.1/24 dev capyload0
+ip link add capyload1 type bridge && ip addr add 10.213.10.1/24 dev capyload1
+ip link set capyload0 up && ip link set capyload1 up
 
-# 1. Test containers (PostgreSQL, Valkey, HAProxy, the testcontainers reaper and port forwarder):
-#    a plain dockerd whose ports publish on loopback only (through docker-proxy, no iptables).
-sudo tee /etc/capybara-load/docker.json >/dev/null <<JSON
+# Test containers (PostgreSQL, Valkey, HAProxy, the testcontainers reaper and port forwarder):
+# ports publish on loopback only, through docker-proxy.
+cat >/etc/capybara-load/docker.json <<'JSON'
 {
   "hosts": ["unix:///run/capybara-load-docker/docker.sock"],
-  "group": "$(id -gn)",
-  "data-root": "/var/lib/capybara-load/docker",
+  "group": "capybara-load",
+  "data-root": "/mnt/data/capybara-load/docker",
   "exec-root": "/run/capybara-load-docker/exec",
   "pidfile": "/run/capybara-load-docker/docker.pid",
   "containerd-namespace": "capyload",
@@ -385,17 +428,18 @@ sudo tee /etc/capybara-load/docker.json >/dev/null <<JSON
   "iptables": false,
   "ip6tables": false,
   "ip-masq": false,
+  "ip-forward": false,
   "features": { "containerd-snapshotter": false }
 }
 JSON
-# 2. Isolated sandboxes: user namespace remapping on cgroup v2 with the built-in seccomp profile,
-#    as the deploy guide's "Supervised third-party extensions" describes.
-sudo tee /etc/capybara-load/engine.json >/dev/null <<'JSON'
+# Isolated sandboxes: user namespace remapping to the account above, cgroup v2, the built-in
+# seccomp profile, as the deploy guide's "Supervised third-party extensions" describes.
+cat >/etc/capybara-load/engine.json <<'JSON'
 {
-  "userns-remap": "default",
+  "userns-remap": "capybara-load-remap",
   "hosts": ["unix:///run/capybara-load-engine/engine.sock"],
   "group": "capybara-load",
-  "data-root": "/var/lib/capybara-load/engine",
+  "data-root": "/mnt/data/capybara-load/engine",
   "exec-root": "/run/capybara-load-engine/exec",
   "pidfile": "/run/capybara-load-engine/docker.pid",
   "containerd-namespace": "capyengine",
@@ -405,62 +449,107 @@ sudo tee /etc/capybara-load/engine.json >/dev/null <<'JSON'
   "iptables": false,
   "ip6tables": false,
   "ip-masq": false,
+  "ip-forward": false,
   "features": { "containerd-snapshotter": false }
 }
 JSON
-sudo sh -c 'dockerd --config-file /etc/capybara-load/docker.json >/run/capybara-load-docker/log 2>&1 &'
-sudo sh -c 'dockerd --config-file /etc/capybara-load/engine.json >/run/capybara-load-engine/log 2>&1 &'
-
-# From here on every docker command goes to the test dockerd unless it names another --host.
-TEST=unix:///run/capybara-load-docker/docker.sock
-ENGINE=unix:///run/capybara-load-engine/engine.sock
-export DOCKER_HOST=$TEST
-docker context show   # must print "default": no context overrides DOCKER_HOST
-
-# The runtime image, built on the test dockerd and loaded into the harness Engine.
-docker build --target extension-runtime -f docker/kernel.Dockerfile -t capybara-extension-runtime:load .
-docker save capybara-extension-runtime:load | docker --host "$ENGINE" load
-# A new guard state directory: stage and binds on one filesystem, owners as in the deploy guide.
-sudo mkdir -p /srv/capybara-load/state/stage /srv/capybara-load/state/binds
-
-CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/engine.sock \
-CAPYBARA_ISOLATION_LOAD_IMAGE="$(docker --host "$ENGINE" image inspect --format '{{.Id}}' \
-  capybara-extension-runtime:load)" \
-CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/srv/capybara-load/state \
-  pnpm --filter @capybara-hq/testing isolation-load --profile capacity --reference-host \
-  --prod-env /opt/capybara/.env --mixes reference --out /srv/capybara-load/out
+# Both files must name both namespaces before either daemon starts: a dockerd on the default
+# namespace cleans up the deployment's containers in a shared containerd at start-up.
+namespaces_set() {
+  for file in /etc/capybara-load/docker.json /etc/capybara-load/engine.json; do
+    grep -q '"containerd-namespace": "capy' "$file" &&
+      grep -q '"containerd-plugins-namespace": "capy' "$file" ||
+      { echo "$file lacks its containerd namespaces: stop"; return 1; }
+  done
+}
+PROXY='HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NO_PROXY=localhost,127.0.0.1'
+namespaces_set && {
+  sh -c "env $PROXY dockerd --config-file /etc/capybara-load/docker.json >/run/capybara-load-docker/log 2>&1 &"
+  sh -c 'dockerd --config-file /etc/capybara-load/engine.json >/run/capybara-load-engine/log 2>&1 &'
+}
 ```
 
-Afterwards, remove everything of the run and nothing else:
+**4. Node, the checkout and the runtime image**, as the harness user. Node and pnpm live in its
+home, and so do npm's cache, pnpm's store and Docker's client config (so no builder selected
+elsewhere applies):
 
 ```sh
-# Containers of the run, then the two dockerds (by their own pidfiles). Every command names its
-# daemon, so a lost DOCKER_HOST can never reach the deployment's.
+sudo -iu capybara-load bash <<'SH'
+set -euo pipefail
+export DOCKER_HOST=unix:///run/capybara-load-docker/docker.sock
+export npm_config_cache=$HOME/npm-cache npm_config_store_dir=$HOME/pnpm-store
+curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt -o SHASUMS256.txt
+tarball=$(grep -o 'node-v[0-9.]*-linux-x64.tar.xz' SHASUMS256.txt | head -1)
+curl -fsSLO "https://nodejs.org/dist/latest-v24.x/$tarball" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -
+mkdir -p node && tar -xJf "$tarball" -C node --strip-components 1 && rm "$tarball"
+export PATH=$HOME/node/bin:$PATH
+git clone https://github.com/capybara-hq/core.git core && cd core
+npm install -g "$(node -p 'require("./package.json").packageManager')"
+pnpm install --frozen-lockfile
+
+# Built on the test dockerd with its default builder, then loaded into the harness Engine.
+docker context show                     # must print "default"
+docker buildx ls                        # the selected (*) builder must be "default"
+docker build --builder default --target extension-runtime -f docker/kernel.Dockerfile \
+  -t capybara-extension-runtime:load .
+docker save capybara-extension-runtime:load \
+  | docker --host unix:///run/capybara-load-engine/engine.sock load
+SH
+```
+
+**5. The run**, as the harness user. The guard state directory is new, owned by that user, and
+not group or other writable:
+
+```sh
+install -d -o capybara-load -g capybara-load -m 755 /mnt/data/capybara-load/state \
+  /mnt/data/capybara-load/state/stage /mnt/data/capybara-load/state/binds /mnt/data/capybara-load/out
+sudo -iu capybara-load bash <<'SH'
+set -euo pipefail
+export PATH=$HOME/node/bin:$PATH npm_config_store_dir=$HOME/pnpm-store
+export DOCKER_HOST=unix:///run/capybara-load-docker/docker.sock
+export CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/engine.sock
+export CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/mnt/data/capybara-load/state
+export CAPYBARA_ISOLATION_LOAD_IMAGE=$(docker --host "unix://$CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET" \
+  image inspect --format '{{.Id}}' capybara-extension-runtime:load)
+cd core
+pnpm --filter @capybara-hq/testing isolation-load --profile capacity --reference-host \
+  --prod-env /opt/capybara/.env --mixes reference --out /mnt/data/capybara-load/out
+SH
+```
+
+`--prod-env` needs the deployment's env file readable by the harness user; otherwise copy only its
+two `CAPYBARA_EXTENSION_ENGINE_*` lines into a file that is.
+
+**6. Clean up**: everything of the run and nothing else. Copy the report out of
+`/mnt/data/capybara-load/out` first.
+
+```sh
+# Containers of the run, then the two dockerds by their own pidfiles. Every docker command names
+# its daemon, so nothing here can reach the deployment's.
 TEST=unix:///run/capybara-load-docker/docker.sock
 ENGINE=unix:///run/capybara-load-engine/engine.sock
 docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
 docker --host "$ENGINE" ps -aq | xargs -r docker --host "$ENGINE" rm -f
-sudo kill "$(cat /run/capybara-load-docker/docker.pid)" "$(cat /run/capybara-load-engine/docker.pid)"
-unset DOCKER_HOST
-# With a system containerd (/run/containerd/containerd.sock), the run's namespaces must hold
-# nothing; ctr refuses to remove a namespace that still does, and that is a leftover to look at.
+kill "$(cat /run/capybara-load-docker/docker.pid)" "$(cat /run/capybara-load-engine/docker.pid)"
+# With a system containerd, the run's namespaces must hold nothing; ctr refuses to remove a
+# namespace that still does, and that is a leftover to look at.
 for ns in capyload capyload-plugins capyengine capyengine-plugins; do
-  if sudo ctr namespaces ls -q | grep -qx "$ns"; then sudo ctr namespaces remove "$ns"; fi
+  if ctr namespaces ls -q | grep -qx "$ns"; then ctr namespaces remove "$ns"; fi
 done
-sudo ip link del capyload0; sudo ip link del capyload1
-sudo gpasswd -d "$USER" capybara-load && sudo groupdel capybara-load
+ip link del capyload0; ip link del capyload1
+userdel -r capybara-load            # its home: Node, checkout, caches, stores
+userdel capybara-load-remap
+sed -i '/^capybara-load-remap:/d' /etc/subuid /etc/subgid
+getent group capybara-load && groupdel capybara-load
 # Data roots hold the images, the build cache and the containers' layers.
-sudo rm -rf /etc/capybara-load /var/lib/capybara-load /run/capybara-load-docker \
-  /run/capybara-load-engine /srv/capybara-load/state
+rm -rf /etc/capybara-load /mnt/data/capybara-load /run/capybara-load-docker /run/capybara-load-engine
 
-# The firewall and the deployment's containers are as before.
-rules iptables-save | diff /tmp/capybara-load-iptables.before -
-rules ip6tables-save | diff /tmp/capybara-load-ip6tables.before -
-docker --host unix:///var/run/docker.sock ps -a --format '{{.ID}}' | sort \
-  | diff /tmp/capybara-load-prod.before -
-sudo docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a --format '{{.ID}}' \
-  | sort | diff /tmp/capybara-load-engine.before -
+cd /root/capybara-load-snapshots && snapshot after
+for item in iptables ip6tables forwarding subuid subgid passwd group shadow prod engine; do
+  diff "$item.before" "$item.after" >/dev/null || echo "DIFFERS: $item"
+done
 ```
 
-All four `diff`s print nothing (run them in the shell that defined `rules`). The deployment's lane
-containers may come and go, so compare its isolation Engine at a quiet moment. Keep `/srv/capybara-load/out` (the report) until it is archived.
+Nothing may print `DIFFERS`. `shadow` compares checksums only, never the file's content. The
+deployment's lane containers may come and go, so take the `engine` snapshots at quiet moments, or
+read a difference there against its own logs.

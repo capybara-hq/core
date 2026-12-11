@@ -8,8 +8,11 @@ import { parseCli } from "../src/isolation-load/cli.js";
 import type { Sample } from "../src/isolation-load/driver.js";
 import {
   containerdNamespaceProblem,
+  daemonNamespaceProblem,
+  namespacesFromProcesses,
   nonLoopbackBindings,
   PROD_ENGINE_SOCKET,
+  type ProcessSource,
   parseEnvFile,
   productionProblem,
   referenceDaemonsProblem,
@@ -315,6 +318,122 @@ describe("the daemons of a reference-host run (2.7a review N-M1, L2, L3)", () =>
       for (const server of servers) server.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("containerd namespaces from the dockerd process (Docker before 27)", () => {
+  const SOCKET = "/run/capybara-load-docker/docker.sock";
+  const enoent = () => Object.assign(new Error("missing"), { code: "ENOENT" });
+  /** Processes by argv, and config files by path (a missing path is ENOENT, `null` unreadable). */
+  const source = (
+    processes: string[][],
+    files: Record<string, string | null> = {},
+  ): ProcessSource => ({
+    processes: async () => processes.map((argv, index) => ({ pid: 100 + index, argv })),
+    readFile: async (path) => {
+      const text = files[path];
+      if (text === undefined) throw enoent();
+      if (text === null) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return text;
+    },
+  });
+  // prod's own daemons: socket activation, and setup.sh's Engine with its config file.
+  const prodDefault = [
+    "/usr/bin/dockerd",
+    "-H",
+    "fd://",
+    "--containerd=/run/containerd/containerd.sock",
+  ];
+  const prodEngine = ["/usr/bin/dockerd", "--config-file=/etc/capybara-isolation/daemon.json"];
+  const prodFiles = {
+    "/etc/docker/daemon.json": JSON.stringify({ "data-root": "/mnt/data/docker" }),
+    "/etc/capybara-isolation/daemon.json": JSON.stringify({
+      hosts: ["unix:///run/capybara-isolation-engine/engine.sock"],
+      "containerd-namespace": "capyiso",
+      "containerd-plugins-namespace": "capyiso-plugins",
+    }),
+  };
+  const ours = JSON.stringify({
+    hosts: [`unix://${SOCKET}`],
+    "containerd-namespace": "capyload",
+    "containerd-plugins-namespace": "capyload-plugins",
+  });
+
+  it("reads the namespaces of the one dockerd serving the socket, from its config file", async () => {
+    const found = await namespacesFromProcesses(
+      SOCKET,
+      source(
+        [
+          prodDefault,
+          prodEngine,
+          ["/usr/bin/dockerd", "--config-file", "/etc/capybara-load/docker.json"],
+        ],
+        { ...prodFiles, "/etc/capybara-load/docker.json": ours },
+      ),
+    );
+    expect(found).toEqual({ Containers: "capyload", Plugins: "capyload-plugins" });
+  });
+
+  it("lets command-line flags win over the config file", async () => {
+    const found = await namespacesFromProcesses(
+      SOCKET,
+      source([["dockerd", "-H", `unix://${SOCKET}`, "--containerd-namespace=flagged"]], {
+        "/etc/docker/daemon.json": JSON.stringify({ "containerd-plugins-namespace": "p" }),
+      }),
+    );
+    expect(found).toEqual({ Containers: "flagged", Plugins: "p" });
+  });
+
+  it("fails closed: no dockerd, several, or an unreadable configuration", async () => {
+    expect(
+      await namespacesFromProcesses(SOCKET, source([prodDefault, prodEngine], prodFiles)),
+    ).toMatch(/^no dockerd process\(es\) serve/);
+    const twice = ["dockerd", `--host=unix://${SOCKET}`];
+    expect(await namespacesFromProcesses(SOCKET, source([twice, twice]))).toMatch(
+      /^2 dockerd process\(es\) serve .*\(pids 100, 101\)/,
+    );
+    // Which socket an unreadable explicit config serves is unknown: refuse.
+    expect(
+      await namespacesFromProcesses(
+        SOCKET,
+        source([["dockerd", "--config-file", "/etc/x.json"]], { "/etc/x.json": null }),
+      ),
+    ).toMatch(/cannot read the configuration of dockerd pid 100 \(\/etc\/x\.json\)/);
+    // An unreadable default config, likewise.
+    expect(
+      await namespacesFromProcesses(
+        SOCKET,
+        source([["dockerd"]], { "/etc/docker/daemon.json": null }),
+      ),
+    ).toMatch(/cannot read the configuration/);
+    // The serving dockerd's own namespaces must be readable.
+    expect(
+      await namespacesFromProcesses(
+        SOCKET,
+        source([["dockerd", "-H", `unix://${SOCKET}`, "--config-file", "/etc/x.json"]], {
+          "/etc/x.json": "{ not json",
+        }),
+      ),
+    ).toMatch(/cannot read the configuration/);
+    const failing: ProcessSource = {
+      processes: async () => {
+        throw new Error("EPERM");
+      },
+      readFile: async () => "",
+    };
+    expect(await namespacesFromProcesses(SOCKET, failing)).toMatch(/cannot list the processes/);
+  });
+
+  it("refuses moby from the process and prefers /info when it reports namespaces", async () => {
+    const mobyDaemon = source([["dockerd", "-H", `unix://${SOCKET}`]]);
+    expect(await daemonNamespaceProblem("d", SOCKET, {}, mobyDaemon)).toMatch(
+      /default containerd namespace moby/,
+    );
+    expect(await daemonNamespaceProblem("d", SOCKET, {}, source([]))).toMatch(
+      /cannot be read from its process: no dockerd/,
+    );
+    const info = { Containerd: { Namespaces: { Containers: "capyload", Plugins: "capyload-p" } } };
+    expect(await daemonNamespaceProblem("d", SOCKET, info, mobyDaemon)).toBeUndefined();
   });
 });
 
