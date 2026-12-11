@@ -46,7 +46,7 @@ commands on the device.
 - One concept, **device** (设备), and one rule set for every device. What differs comes only from
   the provider's declarations (§5.1).
 - A person's own computer works for everyday development with no setting changed. It reads the
-  machine, writes in the conversation's project (or `~/Capybara` when there is no project),
+  machine, writes in the conversation's project (or `~/.capybara/workspace/<deviceId>` when there is no project),
   and reaches the internet and localhost.
 - Every widening a person may need is an approval in the conversation, audited.
 - A compromised deployment cannot widen what a person's computer does: widening approvals are
@@ -139,7 +139,7 @@ Rules marked *fixed* cannot be changed by the deployment at all.
 | Read files | The whole machine except the deny list | The whole instance | *Fixed* deny list |
 | Deny list (read and write) | Secrets and credentials (`DEVICE_DENIED_SECRET_PATHS`), capybara-device's own state, every other connection's state and working directory | The provider's own secrets, if any | *Fixed* on the machine |
 | Write files: a conversation with a project | The project directory, the workspace, temp | The whole instance **(decided)** | A directory approved in the conversation |
-| Write files: a conversation without a project (free mode) | `~/Capybara` (created by the machine), the workspace and temp **(decided 2026-12-11; was the whole home)** | The whole instance | A directory approved in the conversation |
+| Write files: a conversation without a project (free mode) | `~/.capybara/workspace/<deviceId>` (created by the machine), the workspace and temp **(decided 2026-12-11; was the whole home)** | The whole instance | A directory approved in the conversation |
 | Protected paths (never writable inside the sandbox) | Shell startup files (`~/.zshrc`, `~/.bashrc`, `~/.profile`, …), `~/.ssh`, git hooks and config, capybara-device's own state, the deny list, the rest of `sandbox-write-denies.ts` | — | *Fixed* |
 | Extra writable directory | Asked in the conversation. Valid for **that conversation only**, like Claude Code's `/add-dir`. Never becomes a project and is never remembered on the device **(decided)**. Signed (§5.4). | Not needed | — |
 | Public internet | Open, unrestricted, as in Claude Code **(decided)** | Open, or an allowlist: platform default, org may narrow **(decided)** | Allowlist hosts: the org admin |
@@ -365,7 +365,7 @@ They are replaced by three things:
   this program's state and other connections' directories), the protected paths, and the metadata
   block.
 - **The operation's rules**, sent by the kernel with every operation:
-  - `writeRoots`: the project or, in free mode, `~/Capybara`; plus the conversation's approved
+  - `writeRoots`: the project or, in free mode, `~/.capybara/workspace/<deviceId>`; plus the conversation's approved
     directories;
   - `privateHosts`: remembered plus run grants;
   - `outsideSandbox`: a flag for this call only;
@@ -482,7 +482,7 @@ replaced by `operationRules(conversation, device)`. The layers being replaced:
 `operationRules` returns:
 
 - `writeRoots`:
-  - with an owner: the project directory and the workspace, or in free mode `~/Capybara` and the workspace; plus the
+  - with an owner: the project directory and the workspace, or in free mode `~/.capybara/workspace/<deviceId>` and the workspace; plus the
     conversation's approved directories;
   - without an owner: the whole instance.
 - `privateHosts`: the device's remembered hosts plus the run's grants (empty when the provider does
@@ -819,7 +819,7 @@ to the service unchanged. The service enforces it. A local agents example:
 - **The statement records the rendered text** in `text`, so the audit and the service see what the
   person was shown.
 - **Scope variables.** A scope may use two variables that the kernel substitutes before signing:
-  `$project` (the conversation's project directory, or `~/Capybara` in free mode) and
+  `$project` (the conversation's project directory, or `~/.capybara/workspace/<deviceId>` in free mode) and
   `$conversationId`. A plugin that lists options before a conversation exists can therefore still
   bind the directory.
 
@@ -1034,7 +1034,7 @@ Today:
 
 Becomes:
 
-> writes stay in the conversation's project (or `~/Capybara` without one) and
+> writes stay in the conversation's project (or `~/.capybara/workspace/<deviceId>` without one) and
 > its approved directories; internet and localhost open (devices without an owner: org may narrow
 > to an allowlist); a private host asks, remembered per device; metadata always closed; the
 > machine's consent is the ceiling
@@ -1115,7 +1115,13 @@ plans can cite them:
   - the sandbox-runtime patch adds `linuxNetworkNamespacePid`, per-command relay ports, and a
     `NO_PROXY` without private ranges.
   - The phase 1 plan records the result table.
-- **Free mode writes `~/Capybara`, not the whole home (maintainer, 2026-12-11).** Review showed the
+- **`~/.capybara` is the home of Capybara's official tools (maintainer, 2026-12-11).**
+  capybara-device keeps its state in `~/.capybara/device` (was `~/.config/capybara-device`;
+  `$XDG_CONFIG_HOME` no longer moves it). Free mode writes `~/.capybara/workspace/<deviceId>`, one
+  directory per connection, so that two connections (two orgs) on one machine never share files;
+  the deny list covers every other connection's directory. Background task output stays in the
+  working root's `.capybara/tasks/`.
+- **Free mode writes `~/.capybara/workspace/<deviceId>`, not the whole home (maintainer, 2026-12-11).** Review showed the
   home holds an open-ended set of files that run code later (shell, editor, terminal, direnv, tool
   configs), and on Linux a whole-home write root cannot be protected (bubblewrap cannot deny by
   name pattern; the home is too large to index). Other home directories are approved per
