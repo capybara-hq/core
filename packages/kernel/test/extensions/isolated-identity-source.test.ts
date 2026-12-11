@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  configJsonSchema,
   identityExchangeKey,
   identityPolicySchema,
   permissionKeys,
@@ -11,7 +12,10 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
-import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
+import {
+  assertIsolatedSection,
+  isolatedDeploymentSchema,
+} from "../../src/extensions/isolated/admission.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   checkIdentityAuthorizeUrl,
@@ -103,6 +107,26 @@ it("reads a platformOnly root as marking every field, and refuses unmarked field
     ignored: z.string(),
   });
   expect(() => identityConfig(unmarked, config, policy)).toThrow();
+});
+
+it("reads the root mark of a packaged schema the kernel compiles from JSON (the isolated path)", () => {
+  // as an isolated revision's deployment schema: the package's JSON schema, compiled by the kernel
+  const packaged = (root: boolean) =>
+    isolatedDeploymentSchema(
+      configJsonSchema(
+        (root ? platformOnlyRoot : <T>(x: T) => x)(
+          z.object({
+            clientId: z.string(),
+            credential: root ? secret(z.string()) : platformOnlyRoot(secret(z.string())),
+            tenant: z.string(),
+            ignored: z.string(),
+          }),
+        ),
+      ),
+    );
+  expect(identityConfig(packaged(true), config, policy).projection).toEqual({ clientId: "client" });
+  // no root mark: the secret is marked, but the client ID is an unmarked top-level key
+  expect(() => identityConfig(packaged(false), config, policy)).toThrow();
 });
 
 it("binds the exact reviewed policy to a sensitive exchange key", () => {

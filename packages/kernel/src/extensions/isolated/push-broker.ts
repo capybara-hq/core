@@ -13,7 +13,7 @@ import { redactEscapedJson, sanitizePlacedCredential } from "../../ctx/credentia
 import { linkSignals } from "../../linked-signal.js";
 import { NetDeniedError } from "../../net/public-address.js";
 import { untilAborted } from "../../until-aborted.js";
-import { fieldLevels } from "../org-levels.js";
+import { platformField } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { type PushFetch, pushCredential } from "./push-credentials.js";
 import { PUSH_BODY_BYTES, PUSH_HEADER_BYTES, preparePushTemplate } from "./push-template.js";
@@ -126,11 +126,9 @@ export class PushBroker {
 
   constructor(private readonly options: Options) {
     const fields = new Map(configFields(options.schema).map(({ path, meta }) => [path, meta]));
-    const levels = fieldLevels(options.schema);
+    const isPlatform = platformField(options.schema);
     const valid = (field: string, secret: boolean) =>
-      fields.has(field) &&
-      levels.get(field.split(".")[0] ?? "") === "platform" &&
-      (!secret || fields.get(field)?.secret === true);
+      fields.has(field) && isPlatform(field) && (!secret || fields.get(field)?.secret === true);
     this.endpoints = new Map(
       options.endpoints.map((endpoint) => {
         if (

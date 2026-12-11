@@ -14,7 +14,7 @@ import { createLocalJWKSet, errors, jwtVerify } from "jose";
 import { z } from "zod";
 import { type ConfigField, configFields, getPath } from "../../../config/fields.js";
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
-import { fieldLevels } from "../../org-levels.js";
+import { platformField } from "../../org-levels.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { type CodecInvocation, codecValue, type ExtensionCodec } from "./index.js";
 
@@ -69,12 +69,10 @@ export function identityConfig(
 ) {
   const fields = schema === undefined ? [] : configFields(schema);
   const local = new Map(fields.map((field) => [field.path, field]));
-  // Platform only by its own mark, or by its top-level key's level: a `platformOnly` root (the
-  // SDK's documented form for a deployment config) makes every key platform only, as org levels
-  // read it.
-  const levels = fieldLevels(schema as z.ZodTypeAny | undefined);
-  const platformOnly = (field: ConfigField) =>
-    field.meta?.platformOnly === true || levels.get(field.path.split(".")[0] ?? "") === "platform";
+  // Platform only by its top-level key's level, as org levels read it: a mark anywhere under the
+  // key, or a `platformOnly` root (the SDK's documented form for a deployment config).
+  const isPlatform = platformField(schema as z.ZodTypeAny | undefined);
+  const platformOnly = (field: ConfigField) => isPlatform(field.path);
   const secret = local.get(policy.clientSecretField);
   if (!secret?.meta?.secret || !platformOnly(secret)) return refuse();
   const projection: Record<string, unknown> = Object.create(null);

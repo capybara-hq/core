@@ -9,7 +9,7 @@ import { bearerValue, jsonField } from "../../ctx/credential-placement.js";
 import type { KernelExtensionNet, KernelNetCredential } from "../../ctx/net.js";
 import { linkSignals } from "../../linked-signal.js";
 import { isolatedConfigFingerprint } from "../effective-config.js";
-import { fieldLevels } from "../org-levels.js";
+import { fieldLevels, pathLevel } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -147,7 +147,7 @@ export class ConfigCredentialBroker {
   }
 
   private level(field: string) {
-    const level = this.levels.get(field.split(".")[0] ?? "");
+    const level = pathLevel(this.levels, field);
     if (level === undefined || !this.fields.has(field)) return refuse();
     return level;
   }
