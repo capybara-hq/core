@@ -45,7 +45,8 @@ export function websocketHandshake(
     for (const [name, value] of init.headers) headers[name] = value;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(url, init.protocols, {
+      // a copy: ws rewrites an http(s) URL object it is given to ws(s) in place
+      ws = new WebSocket(new URL(url.href), init.protocols, {
         createConnection: () => socket,
         followRedirects: false,
         perMessageDeflate: false,

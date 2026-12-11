@@ -131,9 +131,6 @@ const KERNEL_HANDSHAKE_HEADERS = new Set([
   "x-forwarded-host",
 ]);
 
-/** Auth headers a cross-origin redirect hop drops (as curl and browsers do). */
-const ORIGIN_BOUND_HEADERS = ["authorization", "cookie", "cookie2", "proxy-authorization"];
-
 /** At most this many redirects of an upgrade handshake are followed. */
 export const UPGRADE_MAX_REDIRECTS = 3;
 
@@ -393,8 +390,10 @@ function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsC
  *   host and code (never the URL's path, query or headers);
  * - `websocket` / `upgrade` (plan task 3.1c) authorize each hop the same way (an alias must allow
  *   the operation), check it with `checkEgress` and dial only the checked addresses (`upgrade.ts`),
- *   follow handshake redirects only on request, and keep the open connection on this instance:
- *   `fenceExtensionNet` closes the ones a revocation covers (1008), `ctx.signal` all of them (1001).
+ *   follow same-origin handshake redirects only on request (a cross-origin one is refused), and keep
+ *   the in-flight handshake and the open connection on this instance:
+ *   `fenceExtensionNet` aborts the handshakes and closes (1008) the connections a revocation
+ *   covers, `ctx.signal` closes all of them (1001).
  *   The `net.upgrades` caps (`upgrade-limits.ts`) apply to these connections only, never to fetch;
  * - an in-process instance's egress is metered (`usage` per org, metrics always); an isolated
  *   instance's is metered by its broker.
@@ -944,7 +943,8 @@ export function createExtensionNet(
 
   /**
    * Authorizes, connects and completes an upgrade handshake, hop by hop. Each hop (the request
-   * and every followed redirect) is authorized for its own origin, checked (`checkEgress`: scheme,
+   * and every followed same-origin redirect; a cross-origin one is refused) is authorized again
+   * (a hop under another alias moves the limiter reservation to it), checked (`checkEgress`: scheme,
    * proxy, one DNS resolution, every address), dialed to the checked addresses only and given its
    * own handshake deadline. The concurrency caps are counted before the first byte leaves; the
    * returned handle registers the open connection for revocation and the instance's retirement,
@@ -1016,9 +1016,16 @@ export function createExtensionNet(
       if (left <= 0) perOrg.delete(orgKey);
       else perOrg.set(orgKey, left);
     };
-    let headers = req.headers;
+    const headers = req.headers;
     let alias: string | undefined;
     let resolved: Awaited<ReturnType<KernelNetCredential["resolve"]>> | undefined;
+    // In flight, a handshake is pending like a fetch: a revocation hint (fenceExtensionNet) for
+    // its orgs aborts it, so nothing opens after the fence.
+    const inFlight = new AbortController();
+    pending.set(inFlight, orgs);
+    let orgOverride: number | undefined;
+    /** The alias the limiter reservation counts (a same-origin hop may land under another). */
+    let reservedAlias: string | undefined;
     try {
       for (let hop = 0; ; hop++) {
         const target = httpForm(url);
@@ -1037,8 +1044,14 @@ export function createExtensionNet(
         );
         alias = auth.match?.alias;
         if (hop === 0) {
-          const orgOverride =
+          orgOverride =
             owner === undefined ? undefined : await deps.upgradeOverride?.(deps.plugin, owner);
+        }
+        if (hop === 0 || alias !== reservedAlias) {
+          // the first hop, or a same-origin hop under another alias: count against that alias
+          // (released first, so the move never counts the connection twice)
+          releaseLimiter?.();
+          releaseLimiter = undefined;
           try {
             releaseLimiter = limiter.reserve(
               {
@@ -1054,8 +1067,15 @@ export function createExtensionNet(
           } catch (e) {
             throw refusal(e, orgId, alias, kind);
           }
+          reservedAlias = alias;
         }
-        const link = linkSignals([deps.signal, req.signal, authoritySignal, auth.grantSignal]);
+        const link = linkSignals([
+          deps.signal,
+          req.signal,
+          authoritySignal,
+          auth.grantSignal,
+          inFlight.signal,
+        ]);
         link.deadline(cfg.handshakeTimeoutMs);
         try {
           let hopHeaders = headers;
@@ -1145,21 +1165,25 @@ export function createExtensionNet(
             );
           }
           next = upgradeUrl(next.href, kind, orgId);
-          if (httpForm(next).origin !== target.origin) {
-            // a credential never crosses to another origin; a mandatory one refuses the hop
-            if (credential !== undefined) {
-              throw new NetDeniedError(
-                "net.redirect",
-                host,
-                `${host} redirected the credentialed ${kind} handshake to another origin, which is refused.`,
-                outcome.status,
-              );
-            }
-            headers = new Headers(headers);
-            for (const name of ORIGIN_BOUND_HEADERS) headers.delete(name);
+          const nextOrigin = httpForm(next).origin;
+          if (nextOrigin !== target.origin) {
+            // RFC 6455 clients do not follow handshake redirects; a cross-origin hop would carry
+            // the extension's headers, subprotocols and credential to another server and leave
+            // the first origin's caps, so it is never followed
+            throw new NetDeniedError(
+              "net.redirect",
+              host,
+              `${host} redirected the ${kind} handshake to another origin (${nextOrigin}); cross-origin redirects of a WebSocket or upgrade handshake are not followed. Connect to ${nextOrigin} directly if it is the intended endpoint.`,
+              outcome.status,
+            );
           }
           url = next;
         } catch (e) {
+          if (inFlight.signal.aborted && !req.signal?.aborted && !deps.signal.aborted) {
+            throw new Error(
+              `The ${kind} handshake to ${host} was stopped: the extension's network permission was revoked`,
+            );
+          }
           if (
             link.signal.aborted &&
             (link.signal.reason as { name?: unknown } | undefined)?.name === "TimeoutError" &&
@@ -1193,6 +1217,8 @@ export function createExtensionNet(
         throw new Error("The credentialed request failed.");
       }
       throw e;
+    } finally {
+      pending.delete(inFlight);
     }
 
     function connection(

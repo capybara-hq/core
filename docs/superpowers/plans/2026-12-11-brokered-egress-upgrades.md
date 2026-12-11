@@ -92,12 +92,15 @@ One connector for fetch and upgrades (`net/upgrade.ts`, sharing `safeFetch`'s ch
 
 ### 2.3 Redirects of the handshake
 
-- A 3xx answer to the handshake is followed only when the caller passes `redirect: "follow"`, up
-  to 3 hops; each hop re-runs §2.2 steps 1-5 for its own origin (a new authorization, DNS check and
-  pin), so a redirect to a private or undeclared destination is refused at that hop.
-- A credential (secret ref or placement) is never sent to another origin: a cross-origin hop
-  drops it, or refuses when the credential is mandatory. Reflected auth headers are stripped as in
-  `fetch`.
+- The upgrade handshake follows same-origin redirects only (on request, ≤ 3, each hop authorized
+  and checked); a cross-origin redirect is refused (`net.redirect`, naming the target origin).
+  RFC 6455 clients do not follow handshake redirects, and a cross-origin hop would carry the
+  extension's headers, subprotocols and credential to another server and leave the first origin's
+  caps (review of #1840, M1/M2; coordinator ruling 2026-12-12).
+- A same-origin hop re-runs §2.2 steps 1-5 (a new authorization, DNS check and pin); when it lands
+  under another alias of the same origin (another `pathPrefix`), the concurrency reservation moves
+  to that alias (refused with `egress.upgrade_limit` when it is full). Reflected auth headers are
+  stripped as in `fetch`.
 - `fetch` keeps returning/refusing 3xx (unchanged); the spec's "validated redirects" are met by the
   upgrade handshake here and by `fetch`'s caller handling `redirect: "manual"` responses. Noted as
   a follow-up if a plugin needs followed fetch redirects.
@@ -185,8 +188,9 @@ outlives invocations (gateway-paired hosts, later wave); until then the child ge
   a test CA, as push/identity tests do) and a fake upgrade server: undeclared host refused before
   connect; private / link-local / metadata refused; DNS rebinding (resolver answers public, then
   private: the socket still dials the checked IP); proxy CONNECT path; handshake timeout; bad
-  `Sec-WebSocket-Accept`; redirect followed with per-hop recheck, cross-origin redirect drops the
-  credential, redirect to a private address refused, 4th hop refused; caps (message too big →
+  `Sec-WebSocket-Accept`; same-origin redirect followed with per-hop recheck, cross-origin redirect
+  refused before the other origin is contacted, a same-origin hop under another alias moves the
+  reservation, 4th hop refused; caps (message too big →
   1009; bytes per connection; idle with ping keeping a live connection; per-instance / extension /
   org concurrency → `egress.upgrade_limit`); backpressure (a slow consumer pauses reads); abort,
   `ctx.signal`, revocation (`fenceExtensionNet` closes with 1008), alias lease revocation closes.
@@ -229,7 +233,7 @@ outlives invocations (gateway-paired hosts, later wave); until then the child ge
    of plan row 4.2b (`channel@1` over RPC: channels such as Slack and Lark need the long
    connections), not a task of their own. §2.4's isolated paragraph is superseded.
 2. `fetch` keeps returning or refusing 3xx. "Validated redirects" are the upgrade handshake's
-   (§2.3); a plugin that follows a redirect itself makes a new `fetch`, which is authorized and
+   (§2.3; same-origin only since the 2026-12-12 ruling); a plugin that follows a redirect itself makes a new `fetch`, which is authorized and
    checked again. The spec wording says so.
 3. The defaults in §2.4 stand; the per-org cap lives in the capacity overrides (lower only, never
    above `net.upgrades.perOrg`). The 32 concurrent and the 64 MiB/min byte bucket apply to upgrade

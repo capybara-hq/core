@@ -65,11 +65,19 @@ async function until(check: () => boolean, label: string, timeoutMs = 10_000): P
   }
 }
 
-type Seen = { path: string; host: string | undefined; authorization: string | undefined };
+type Seen = {
+  path: string;
+  host: string | undefined;
+  authorization: string | undefined;
+  apiKey: string | undefined;
+  protocols: string | undefined;
+};
 const seen: Seen[] = [];
 /** Server sides of accepted WebSockets, newest last. */
 const peers: WebSocket[] = [];
 const peerCloses: number[] = [];
+/** Server sides of handshakes the fake holds without answering. */
+const held: Socket[] = [];
 let pingsSeen = 0;
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
@@ -88,7 +96,13 @@ for (const server of [wss, quiet]) {
 
 function onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer) {
   const path = req.url ?? "/";
-  seen.push({ path, host: req.headers.host, authorization: req.headers.authorization });
+  seen.push({
+    path,
+    host: req.headers.host,
+    authorization: req.headers.authorization,
+    apiKey: req.headers["x-api-key"] as string | undefined,
+    protocols: req.headers["sec-websocket-protocol"],
+  });
   socket.on("error", () => {});
   const raw = (lines: string[]) => socket.end(`${lines.join("\r\n")}\r\n\r\n`);
   const loop = /^\/loop\/(\d+)$/.exec(path);
@@ -120,7 +134,13 @@ function onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer) {
       "Sec-WebSocket-Accept: bm90LXRoZS1yaWdodC1kaWdlc3Q=",
     ]);
   }
-  if (path === "/hang") return; // never answers: the handshake deadline ends it
+  if (path === "/hang") {
+    // never answers: the handshake deadline (or a revocation) ends it
+    held.push(socket);
+    return;
+  }
+  if (path === "/a/redirect")
+    return raw(["HTTP/1.1 302 Found", "Location: /ws", "Content-Length: 0"]);
   if (path === "/tcp") {
     if (req.headers.upgrade !== "tcp") return raw(["HTTP/1.1 400 Bad Request"]);
     socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: tcp\r\nConnection: Upgrade\r\n\r\n");
@@ -291,6 +311,7 @@ beforeEach(() => {
     },
   };
   seen.length = 0;
+  held.length = 0;
   dialed.length = 0;
   lookups.length = 0;
   connects.length = 0;
@@ -401,19 +422,32 @@ describe("ctx.net.websocket: redirects of the handshake", () => {
     expect(ws.readyState).toBe(1);
   });
 
-  it("drops the authorization header on a cross-origin hop", async () => {
-    const ws = track(
-      await makeNet().websocket(wsUrl("/cross"), {
+  it("refuses a cross-origin redirect: the other origin never receives a request", async () => {
+    const e = await refused(
+      makeNet().websocket(wsUrl("/cross"), {
         redirect: "follow",
-        headers: { authorization: "Bearer caller-token", cookie: "a=b" },
+        protocols: ["token.abc"],
+        headers: { "x-api-key": "caller-key", authorization: "Bearer caller-token" },
       }),
     );
-    expect(seen.map((s) => [s.host, s.authorization])).toEqual([
-      [`ws.example:${tlsPort}`, "Bearer caller-token"],
-      [`ws2.example:${tlsPort}`, undefined],
+    expect(e).toMatchObject({ code: "net.redirect", status: 307 });
+    expect(e.message).toMatch(
+      new RegExp(
+        `another origin \\(https://ws2\\.example:${tlsPort}\\); cross-origin redirects of a WebSocket or upgrade handshake are not followed`,
+      ),
+    );
+    // only the first origin saw the request and its tokens; ws2.example was never dialed
+    expect(seen).toEqual([
+      {
+        path: "/cross",
+        host: `ws.example:${tlsPort}`,
+        authorization: "Bearer caller-token",
+        apiKey: "caller-key",
+        protocols: "token.abc",
+      },
     ]);
-    expect(dialed).toEqual([["93.184.216.34"], ["93.184.216.35"]]);
-    expect(ws.readyState).toBe(1);
+    expect(dialed).toEqual([["93.184.216.34"]]);
+    expect(lookups).toEqual(["ws.example"]);
   });
 
   it("refuses a cross-origin hop of a credentialed handshake", async () => {
@@ -429,10 +463,41 @@ describe("ctx.net.websocket: redirects of the handshake", () => {
     expect(seen.map((s) => s.authorization)).toEqual(["Bearer credential-value"]);
   });
 
-  it("refuses a redirect to a private address at that hop", async () => {
+  it("refuses a redirect to another (private) origin before resolving it", async () => {
     const e = await refused(makeNet().websocket(wsUrl("/to-private"), { redirect: "follow" }));
-    expect(e.code).toBe("net.private_address");
+    expect(e.code).toBe("net.redirect");
     expect(dialed).toHaveLength(1);
+    expect(lookups).toEqual(["ws.example"]);
+  });
+
+  it("moves the reservation when a same-origin hop lands under another alias", async () => {
+    cfg.net.privateEndpoints = {
+      entry: gwAlias({ pathPrefix: "/a", limits: { maxConnections: 5 } }),
+      feed: gwAlias({ pathPrefix: "/ws", limits: { maxConnections: 1 } }),
+    };
+    const limiter = new UpgradeLimiter();
+    const net = makeNet({ limiter });
+    const direct = await net.websocket(`ws://gw.internal:${httpPort}/ws`);
+    // the redirect lands under `feed`, already at its one connection
+    const e = await refused(
+      net.websocket(`ws://gw.internal:${httpPort}/a/redirect`, { redirect: "follow" }),
+    );
+    expect(e.code).toBe("egress.upgrade_limit");
+    expect(e.message).toMatch(/private endpoint feed admits 1 at a time/);
+    expect(limiter.openFor("slack")).toBe(1);
+    const closed = closeEvent(direct);
+    direct.close();
+    await closed;
+    const moved = track(
+      await net.websocket(`ws://gw.internal:${httpPort}/a/redirect`, { redirect: "follow" }),
+    );
+    expect(seen.map((s) => s.path)).toEqual(["/ws", "/a/redirect", "/a/redirect", "/ws"]);
+    // counted once, against `feed`: a second direct connection to it is refused
+    expect(limiter.openFor("slack")).toBe(1);
+    expect((await refused(net.websocket(`ws://gw.internal:${httpPort}/ws`))).message).toMatch(
+      /private endpoint feed/,
+    );
+    expect(moved.readyState).toBe(1);
   });
 
   it("refuses the fourth redirect", async () => {
@@ -629,6 +694,27 @@ describe("ctx.net.websocket: lifetime", () => {
     fenceExtensionNet(net);
     expect((await closedOther).code).toBe(1008);
     await until(() => peerCloses.filter((c) => c === 1008).length === 2, "the peer to see 1008");
+  });
+
+  it("aborts a handshake in flight when the org's network is revoked", async () => {
+    const limiter = new UpgradeLimiter();
+    const net = makeNet({ limiter });
+    const opening = net.websocket(wsUrl("/hang"), { orgId: "org-a" });
+    const outcome = opening.then(
+      () => "opened",
+      (e: Error) => e.message,
+    );
+    await until(() => held.length === 1, "the held handshake");
+    const server = held[0] as Socket;
+    const serverClosed = new Promise((resolve) => server.once("close", resolve));
+    fenceExtensionNet(net, "org-b");
+    expect(limiter.openFor("slack")).toBe(1);
+    fenceExtensionNet(net, "org-a");
+    expect(await outcome).toMatch(/was stopped: the extension's network permission was revoked/);
+    await serverClosed;
+    // nothing was registered: the counts are back to zero and the instance's org slot is free
+    expect(limiter.openFor("slack")).toBe(0);
+    held.length = 0;
   });
 
   it("ends the async iterator when the kernel closes the socket", async () => {

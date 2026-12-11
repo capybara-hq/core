@@ -128,9 +128,9 @@ export interface ExtensionWebSocketEventMap {
  *
  * It is already open when `ctx.net.websocket` resolves (no `open` event follows). Backpressure:
  * the kernel stops reading from the network while the extension does not consume (at most 1 MiB
- * read ahead); `send` queues at most 1 MiB not yet written to the network and throws past it,
- * so a producer awaits `drain()` (or watches `bufferedAmount`) before sending more. The kernel
- * closes the socket itself with a {@link KernelCloseCode}.
+ * read ahead); `send` queues at most 1 MiB not yet written to the network and throws past it (see
+ * {@link ExtensionWebSocket.send}: Capybara's bounded backpressure, not the WHATWG semantics). The
+ * kernel closes the socket itself with a {@link KernelCloseCode}.
  */
 export interface ExtensionWebSocket extends AsyncIterable<ExtensionWebSocketData> {
   readonly url: string;
@@ -152,7 +152,14 @@ export interface ExtensionWebSocket extends AsyncIterable<ExtensionWebSocketData
   onmessage: ((event: ExtensionWebSocketMessageEvent) => void) | null;
   onclose: ((event: ExtensionWebSocketCloseEvent) => void) | null;
   onerror: ((event: ExtensionWebSocketErrorEvent) => void) | null;
-  /** Sends one message; throws when closed or when more than 1 MiB is still unsent. */
+  /**
+   * Sends one message. Unlike the WHATWG `WebSocket.send`, which buffers without limit, it throws
+   * synchronously once more than 1 MiB is queued and not yet written to the network (Capybara's
+   * backpressure rule): a producer awaits {@link ExtensionWebSocket.drain} or watches
+   * `bufferedAmount` before sending more, rather than sending in a loop as browser code does. It
+   * also throws when the socket is not open, and closes it (1009) for a message over
+   * `net.upgrades.maxMessageBytes`.
+   */
   send(data: string | ArrayBuffer | ArrayBufferView | Blob): void;
   /** Resolves once everything sent so far is written to the network (or the socket closed). */
   drain(): Promise<void>;
@@ -183,14 +190,19 @@ export interface ExtensionWebSocketOptions {
   signal?: AbortSignal;
   /**
    * A 3xx answer to the handshake: `"error"` (default) refuses it with `net.redirect`; `"follow"`
-   * follows at most 3 hops, each authorized, resolved, checked and pinned again for its own
-   * origin. Authorization and cookie headers and a credential never cross to another origin (a
-   * credential the request requires refuses the hop instead).
+   * follows same-origin redirects only, at most 3 hops, each authorized, resolved, checked and
+   * pinned again. A redirect to another origin is always refused with `net.redirect` (as RFC 6455
+   * clients do not follow handshake redirects): headers, subprotocols and credentials never reach
+   * another origin. Connect to that origin directly if it is the intended endpoint.
    */
   redirect?: "follow" | "error";
 }
 
-/** The byte duplex of an HTTP/1.1 upgrade answered `101 Switching Protocols`. */
+/**
+ * The byte duplex of an HTTP/1.1 upgrade answered `101 Switching Protocols`. Writes do not queue in
+ * the kernel: each `write` resolves once the network accepted the bytes (after the byte bucket's
+ * wait), so a writer awaiting its writes is bounded.
+ */
 export interface ExtensionDuplex {
   /** Bytes from the server (the kernel reads at most 1 MiB ahead of the extension). */
   readonly readable: ReadableStream<Uint8Array>;
@@ -273,8 +285,8 @@ export interface ExtensionNet {
    * this plugin whose `operations` include `websocket`), resolved once and the socket pinned to the
    * checked addresses, link-local and metadata addresses always refused, the egress proxy honoured.
    * The handshake checks the `101` answer, `Sec-WebSocket-Accept` and the subprotocol; it times out
-   * after `net.upgrades.handshakeTimeoutMs`. Redirects: see
-   * {@link ExtensionWebSocketOptions.redirect}.
+   * after `net.upgrades.handshakeTimeoutMs`. Redirects: same-origin only, on request (see
+   * {@link ExtensionWebSocketOptions.redirect}).
    *
    * The socket belongs to this extension instance: it closes on `opts.signal`, `close()`,
    * `ctx.signal` (unload, reload, disable: `1001`), a revocation of the network permission or the

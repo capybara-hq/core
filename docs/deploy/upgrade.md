@@ -273,7 +273,12 @@ apply to upgraded connections only, never to plain `ctx.net.fetch`. A super admi
 extension's share for one organization with its capacity override `maxUpgrades` (never above
 `net.upgrades.perOrg`). A refused connection says `egress.upgrade_limit`. Isolated extensions
 cannot open upgraded connections yet (`egress.upgrade_isolated_unsupported`); run such a plugin in
-process.
+process. A handshake redirect is followed only on request and only within the same origin (at
+most 3 hops, each authorized and checked); a cross-origin redirect is refused.
+
+**In-process egress is metered.** From the same release, the bytes an in-process extension moves
+through `ctx.net` for an organization (`ctx.net.fetch` bodies and upgraded connections) are counted
+in `net_bytes_in` / `net_bytes_out` (`extension_usage`), not only an isolated extension's.
 
 `capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
 before they install anything. If its platform endpoint is private and has no alias, they log a
