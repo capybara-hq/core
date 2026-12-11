@@ -1,7 +1,7 @@
 # Device model simplification, phase 1: owner devices on the new rules
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development with
-> `wave-planned-subagent-development` (waves below). Steps use checkbox (`- [ ]`) syntax.
+> `ai-native-delivery` (waves below). Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** A person's own computer works for everyday development with no setting changed. It reads
 the machine, writes in the conversation's project (or the home in free mode), and reaches the

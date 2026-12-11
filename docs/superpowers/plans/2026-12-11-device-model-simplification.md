@@ -2,7 +2,7 @@
 
 > **For agentic workers:** this file is the index. Each phase has its own plan, and each phase plan
 > is executed with superpowers:subagent-driven-development, wave-planned
-> (`wave-planned-subagent-development`). Steps use checkbox (`- [ ]`) syntax.
+> (`ai-native-delivery`). Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** Implement core#1556. Every device works like Claude Code on your own machine: one device
 concept, one rule table, approvals in the conversation, signed widening approvals on a person's own

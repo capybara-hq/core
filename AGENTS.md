@@ -198,16 +198,15 @@ docker compose -f docker/compose.dev.yaml up -d   # local postgres + valkey
 
 ## How work is done
 
-- **Design before code for larger changes.** A new feature, a cross-package change, a new contract
-  or a behavior change starts with a design doc in `docs/superpowers/specs/`, reviewed by a
-  maintainer, with a section `## AGENTS.md rules touched` (`check:agent-docs`); then a plan in
-  `docs/superpowers/plans/`, also reviewed; then implementation. Small fixes skip this.
-- **Executing a plan with subagents:** plan the execution before the first dispatch (waves of tasks
-  with disjoint files in parallel, batched review and fixes per wave, trust-boundary / migration /
-  multi-replica / cross-tenant tasks reviewed alone on the most capable model): the
-  `wave-planned-subagent-development` skill, a layer on superpowers' subagent-driven-development.
-- Changes reach `main` only through pull requests; a maintainer merges. The workflow is in the
-  `contributing` skill and the [org guide](https://github.com/capybara-hq/.github/blob/main/CONTRIBUTING.md).
+- **AI-native delivery.** A maintainer hands over a goal; one coordinator session owns it to merge
+  and release, asking only about product direction, security-model trade-offs, irreversible or
+  outward actions and scope changes, and rules on the rest (recorded). Larger changes get a spec
+  in `docs/superpowers/specs/` with `## AGENTS.md rules touched` (`check:agent-docs`), then a plan;
+  task splitting, parallel waves, review by risk, integration, verification, merge and release:
+  the [ai-native-delivery](.agents/skills/ai-native-delivery/SKILL.md) skill.
+- Changes reach `main` only through pull requests, merged by a maintainer or by the line's
+  coordinator on green. Contributors: the `contributing` skill and the
+  [org guide](https://github.com/capybara-hq/.github/blob/main/CONTRIBUTING.md).
 
 ## Branches and worktrees
 

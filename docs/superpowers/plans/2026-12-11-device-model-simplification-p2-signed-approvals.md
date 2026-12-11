@@ -1,7 +1,7 @@
 # Device model simplification, phase 2: signed approvals
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development with
-> `wave-planned-subagent-development` (waves below). Steps use checkbox (`- [ ]`) syntax.
+> `ai-native-delivery` (waves below). Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** A compromised deployment cannot widen what a person's computer does. Every widening
 approval on a device with an owner is signed by the person's own key, and the machine checks the

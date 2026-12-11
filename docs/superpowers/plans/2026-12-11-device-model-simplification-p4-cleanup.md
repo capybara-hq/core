@@ -1,6 +1,6 @@
 # Device model simplification, phase 4: clean-up Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task, wave-planned (`wave-planned-subagent-development`). Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task, wave-planned (`ai-native-delivery`). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:**
 - **Delete** what is left of the old model: loopback port grants, the platform and org ceiling
