@@ -3,6 +3,7 @@ import type {
   DeviceProvider,
   DeviceServiceSpec,
   DeviceServiceStatus,
+  OperationRules,
   SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 
@@ -60,6 +61,11 @@ export interface DeviceServiceFixture {
   provider: Pick<DeviceProvider, "ensureService" | "stopService" | "serviceRequest">;
   /** A running instance with no service started yet. */
   handle: SandboxHandle;
+  /**
+   * The device's rules sent with every ensure (default: the whole instance writable, no private
+   * hosts, the public network open).
+   */
+  rules?: OperationRules;
   /** Removes fixture-owned resources (the instance, its files), also after a failure. */
   dispose(): Promise<void>;
 }
@@ -76,8 +82,15 @@ const nameOnly = (name: string): DeviceServiceSpec => ({
   files: {},
 });
 
+/** The rules an ensure carries unless the fixture names others. */
+const DEFAULT_RULES: OperationRules = {
+  writeRoots: "instance",
+  privateHosts: [],
+  publicNetwork: "open",
+};
+
 /**
- * The device service contract every `device-provider@1` with services must pass (browser use spec
+ * The device service contract every `device-provider@2` with services must pass (browser use spec
  * §5). The kernel's launch review relies on it: a launch is reviewed only after an `ifRunning`
  * ensure answered `stopped`, so a provider that started a service there would run it unreviewed.
  * Every `ifRunning` ensure here uses the name-only spec the kernel sends
@@ -113,7 +126,8 @@ export async function runDeviceServiceConformance(fixture: DeviceServiceFixture)
       timeoutMs: 5_000,
       signal: signal(),
     });
-  const ifRunning = () => ensure(handle, nameOnly(SERVICE), signal(), { ifRunning: true });
+  const rules = fixture.rules ?? DEFAULT_RULES;
+  const ifRunning = () => ensure(handle, nameOnly(SERVICE), { rules, ifRunning: true }, signal());
   const assertDirs = (s: DeviceServiceStatus, first: DeviceServiceStatus | null, when: string) => {
     assert(s.stateDir.startsWith("/"), `${when}: stateDir must be absolute, got ${s.stateDir}`);
     if (s.codeDir !== undefined)
@@ -140,11 +154,11 @@ export async function runDeviceServiceConformance(fixture: DeviceServiceFixture)
     const again = await ifRunning();
     await assertStopped(again, before, "a second ifRunning ensure");
 
-    const started = await ensure(handle, spec, signal());
+    const started = await ensure(handle, spec, { rules }, signal());
     assert.equal(started.state, "running", "a normal ensure starts the service");
     assert.equal(typeof started.startedAt, "string", "a running service has startedAt");
     assertDirs(started, before, "once started");
-    const found = await ensure(handle, spec, signal());
+    const found = await ensure(handle, spec, { rules }, signal());
     assert.deepEqual(found, started, "a second normal ensure keeps the running service");
     const kept = await ifRunning();
     assert.deepEqual(kept, started, "an ifRunning ensure keeps the running service");

@@ -31,6 +31,12 @@ export {
   type TestS3,
 } from "./containers.js";
 export {
+  type ConformanceOutcome,
+  collectFailures,
+  type DeviceProviderConformanceOptions,
+  runDeviceProviderConformance,
+} from "./device-provider-conformance.js";
+export {
   DEVICE_SERVICE_ARGV_PROBE,
   DEVICE_SERVICE_ECHO_SCRIPT,
   type DeviceServiceFixture,
@@ -269,18 +275,4 @@ export {
   testExtensionDbUrl,
   testMigrationUrl,
 } from "./rls-test-db.js";
-export {
-  type NativeFixtureEntry,
-  runSandboxNativeConformance,
-  type SandboxNativeFixture,
-} from "./sandbox-native-conformance.js";
-export {
-  runSandboxPermissionConformance,
-  type SandboxPermissionConformancePart,
-  type SandboxPermissionEndpoint,
-  type SandboxPermissionFixture,
-  type SandboxPermissionGrant,
-  type SandboxPermissionOpenNetwork,
-  type SandboxPermissionTarget,
-} from "./sandbox-permission-conformance.js";
 export { openSse, type SseClient, type SseMessage } from "./sse.js";

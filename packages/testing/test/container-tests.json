@@ -1,9 +1,6 @@
 [
   "extension-engine-proxy.container.test.ts",
   "device-linux-backend.test.ts",
-  "device-mac-backend.test.ts",
-  "sandbox-linux-runtime.test.ts",
-  "sandbox-native-helper.test.ts",
   "isolation-load.container.test.ts",
   "isolation-sandbox-entry.container.test.ts",
   "isolation.container.test.ts",

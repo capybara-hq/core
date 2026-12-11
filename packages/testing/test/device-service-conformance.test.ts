@@ -39,8 +39,8 @@ function memoryProvider(flaw?: Flaw): Services {
     };
   };
   return {
-    async ensureService(_h, spec, _signal, opts) {
-      if (opts?.ifRunning !== true || flaw === "starts-if-running") {
+    async ensureService(_h, spec, opts) {
+      if (opts.ifRunning !== true || flaw === "starts-if-running") {
         if (flaw === "refuses-name-only" && spec.entry === "") throw new Error("invalid entry");
         if (!running.has(spec.name)) {
           running.set(spec.name, new Date().toISOString());

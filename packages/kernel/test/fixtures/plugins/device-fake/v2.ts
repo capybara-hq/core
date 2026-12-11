@@ -1,0 +1,969 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
+import { connect, isIP, type Socket } from "node:net";
+import { join, posix } from "node:path";
+import {
+  classifyAddress,
+  type DeviceProvider,
+  type DeviceProviderDeclarations,
+  EXEC_NETWORK_REPORT_MAX,
+  type ExecNetworkReport,
+  type ExecRequest,
+  type ExecResult,
+  type ExecStatus,
+  FileSystemGoneError,
+  type FileSystemHandle,
+  type OperationRules,
+  parseExecRequest,
+  parseOperationRules,
+  SANDBOX_TAG_RE,
+  SandboxGoneError,
+  type SandboxHandle,
+  SandboxScopeDeniedError,
+  StaleFenceError,
+  validatePrivateHost,
+  validateSandboxPathShape,
+} from "@capybara-hq/plugin-sdk";
+
+/**
+ * Test `device-provider@2` (for tests only, never for production: it has **no isolation**; the
+ * commands tests write run on the host with `/bin/sh -c`). It enforces the rules **by policy**,
+ * which stands in for a real provider's confinement in tests and is easy to bypass on purpose:
+ *
+ * - **Paths.** The instance's `/workspace`, `/skills` and `/tmp` live on the host (below), and
+ *   only they are served. In a command, the three roots are replaced by their host directories,
+ *   and mapped back in the output.
+ * - **Writes.** `writeFile` outside `rules.writeRoots` throws `SandboxScopeDeniedError` (checked
+ *   on the requested path and on the path its existing parent resolves to). A command with
+ *   string write roots is read before it runs by a small shell reader: every redirection target
+ *   (`>`, `>>`, `>|`, `&>`, `N>`) and the targets of the writing utilities (`touch`, `mkdir`, `rm`,
+ *   `rmdir`, `tee`, `truncate`, `mv`: every argument; `cp`, `ln`, `install`: the last; `dd`:
+ *   `of=`) must lie under a write root, resolved against the command's `cwd`; `/dev/null`,
+ *   `/dev/stdout`, `/dev/stderr`, `/dev/tty` and `/dev/fd/N` are always writable. A target the
+ *   reader cannot resolve (it holds `$`, a backquote, a glob or `~`) is refused too (fail closed).
+ *   A refused command does not run: it exits 1 with the refusal on stderr and `writeRefused`. A
+ *   program that writes by itself (`node -e`, `python -c`) is not seen: this is the documented
+ *   residual of a policy fake.
+ * - **Network.** Every command runs with the proxy variables (`http_proxy`, `https_proxy`, both
+ *   cases) pointing at a proxy the fake starts for it, and `no_proxy` naming the instance's
+ *   loopback, which stays open (a listener one command starts is reached from the next). The
+ *   proxy closes cloud metadata (the metadata classes and host names) without reporting it, admits
+ *   a private address (`private`, `cgnat`, `ula`; by IP literal or a name resolving to one) only
+ *   when the command's `rules.privateHosts` names its host (or `host:port`), and reports the
+ *   private hosts it refused (`network.asks`) and reached (`network.privateAccess`); the public
+ *   network follows the latest rules the instance received (`create`, `resume` and every work
+ *   call), an allowlist matching the requested name (`*.` for subdomains). Before any rules
+ *   nothing public is reachable. A refused plain HTTP request is answered by closing the
+ *   connection, a refused `CONNECT` with 403. `hostsOverride` dials a public name at a local
+ *   address instead of resolving it (after the allowlist check), so tests need no internet. A
+ *   command that ignores the proxy variables is not confined: the documented residual.
+ * - **Time limits** are the provider-side timer only (no in-sandbox limit).
+ *
+ * The "provider side" lives under `root` (kernel replicas sharing one root share the devices):
+ * - `root/filesystems/<fsId>/{workspace,skills,meta.json}`: a device's files (`meta.json`:
+ *   `{ name }`), kept until `destroyFileSystem`; `create` on a missing one throws
+ *   `FileSystemGoneError`;
+ * - `root/instances/<id>/{meta.json,state,tmp,network.json,tags}`: an instance (`meta.json`:
+ *   `{ name, fileSystem, fence }`; `state`: `running` / `suspended`; `network.json`: the latest
+ *   public network). A suspended instance is started by the work calls (auto-start); a missing one
+ *   makes them throw `SandboxGoneError`. `create` seeds the fence token, `destroy` /
+ *   `destroyByName` refuse a lower one with `StaleFenceError`;
+ * - `root/instances/<id>/tags/<tag>.json`: the record of every command the instance ran,
+ *   foreground or background (`{ state, exitCode, startedAt, pgid, network, truncated }`), kept
+ *   while the instance exists, and `<tag>.out`, a background command's retained output (frames:
+ *   one stream byte, 1 stdout / 2 stderr, a 4-byte big-endian length, the bytes). A record left
+ *   `running` by a provider that is gone answers `exited` once its process group is gone.
+ */
+export const DEVICE_FAKE_V2_DECLARATIONS: DeviceProviderDeclarations = Object.freeze({
+  owner: false,
+  outsideSandbox: false,
+  privateHosts: true,
+  egressAllowlist: true,
+  hostServices: false,
+});
+
+/** What `createDeviceFakeV2` takes. */
+export interface DeviceFakeV2Options {
+  /** The provider side (see the file header). */
+  root: string;
+  /**
+   * Public host names the proxy dials at another address (after its allowlist check), so a test
+   * reaches `example.com` without the internet.
+   */
+  hostsOverride?: Record<string, { host: string; port: number }>;
+  /** What `report` describes the device as. */
+  description?: string;
+}
+
+/** Cloud metadata host names, closed like the metadata addresses. */
+const METADATA_NAMES = new Set([
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data",
+  "instance-data.ec2.internal",
+]);
+
+const ROOT_RE = /(^|[\s'"=:(<>|;&])(\/workspace|\/skills|\/tmp)(?=$|[/\s'"):;<>|&])/g;
+const DEVICE_ROOTS = ["/workspace", "/skills", "/tmp"] as const;
+const ALWAYS_WRITABLE = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"]);
+
+interface InstanceMeta {
+  name: string;
+  fileSystem: string;
+  fence: number;
+}
+
+interface TagRecord {
+  state: "running" | "exited";
+  exitCode: number | null;
+  startedAt: string;
+  pgid: number | null;
+  network: ExecNetworkReport;
+  truncated: boolean;
+}
+
+/** What one command is allowed to reach and what it met (one per command, shared with its proxy). */
+interface NetworkLedger {
+  privateHosts: string[];
+  asks: Set<string>;
+  privateAccess: Set<string>;
+}
+
+const isUnder = (p: string, root: string) => p === root || p.startsWith(`${root}/`);
+
+const abortError = (signal: AbortSignal): Error =>
+  signal.reason instanceof Error ? signal.reason : new Error("aborted");
+
+/** A write target outside `writeRoots`, or null (`"instance"`: never). */
+function outsideRoots(path: string, writeRoots: OperationRules["writeRoots"]): boolean {
+  if (writeRoots === "instance") return false;
+  const p = posix.normalize(path);
+  if (ALWAYS_WRITABLE.has(p) || /^\/dev\/fd\/\d+$/.test(p)) return false;
+  return !writeRoots.some((r) => isUnder(p, r));
+}
+
+type Token = { kind: "word"; text: string; plain: boolean } | { kind: "op"; text: string };
+
+/**
+ * Splits a shell command into words and operators: quotes and backslashes are honoured, nothing
+ * is expanded (a word that holds `$`, a backquote, a glob or a leading `~` outside single quotes
+ * is not `plain`).
+ */
+function lex(command: string): Token[] {
+  const out: Token[] = [];
+  let word = "";
+  let inWord = false;
+  let plain = true;
+  const flush = () => {
+    if (inWord) out.push({ kind: "word", text: word, plain });
+    word = "";
+    inWord = false;
+    plain = true;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i] as string;
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1);
+      word += command.slice(i + 1, end < 0 ? command.length : end);
+      inWord = true;
+      i = end < 0 ? command.length : end;
+    } else if (c === '"') {
+      let j = i + 1;
+      for (; j < command.length && command[j] !== '"'; j++) {
+        if (command[j] === "\\" && j + 1 < command.length) j++;
+        const d = command[j] as string;
+        if (d === "$" || d === "`") plain = false;
+        word += d;
+      }
+      inWord = true;
+      i = j;
+    } else if (c === "\\") {
+      word += command[i + 1] ?? "";
+      inWord = true;
+      i++;
+    } else if (/\s/.test(c)) {
+      if (c === "\n") {
+        flush();
+        out.push({ kind: "op", text: ";" });
+      } else flush();
+    } else if (c === ">" || (c === "&" && command[i + 1] === ">")) {
+      // a word of digits right before `>` is the file descriptor, not a word
+      if (inWord && /^\d+$/.test(word) && plain) {
+        word = "";
+        inWord = false;
+      } else flush();
+      let op = c;
+      let j = i + 1;
+      if (c === "&") {
+        op = "&>";
+        j = i + 2;
+      }
+      if (command[j] === ">" || command[j] === "|") {
+        op += command[j];
+        j++;
+      }
+      // `>&2`, `>&-`: duplicating a descriptor writes no file
+      if (op === ">" && command[j] === "&") {
+        const m = /^&(\d+|-)/.exec(command.slice(j));
+        if (m) {
+          i = j + m[0].length - 1;
+          continue;
+        }
+      }
+      out.push({ kind: "op", text: op.startsWith("&") ? "&>" : ">" });
+      i = j - 1;
+    } else if (c === "<") {
+      flush();
+      out.push({ kind: "op", text: "<" });
+    } else if (";|&()".includes(c)) {
+      flush();
+      out.push({ kind: "op", text: ";" });
+    } else {
+      if (c === "$" || c === "`" || c === "*" || c === "?" || c === "[") plain = false;
+      if (c === "~" && !inWord) plain = false;
+      word += c;
+      inWord = true;
+    }
+  }
+  flush();
+  return out;
+}
+
+const WRITES_ALL = new Set(["touch", "mkdir", "rm", "rmdir", "tee", "truncate", "mv"]);
+const WRITES_LAST = new Set(["cp", "ln", "install"]);
+
+/** The write targets of a command as the fake reads them (see the file header), unresolved. */
+function writeTargets(command: string): { text: string; plain: boolean }[] {
+  const targets: { text: string; plain: boolean }[] = [];
+  let words: { text: string; plain: boolean }[] = [];
+  const endCommand = () => {
+    const args = [...words];
+    while (args.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0]?.text ?? "")) args.shift();
+    const name = posix.basename(args[0]?.text ?? "");
+    const operands = args.slice(1).filter((a) => !a.text.startsWith("-"));
+    if (WRITES_ALL.has(name)) targets.push(...operands);
+    else if (WRITES_LAST.has(name)) {
+      const last = operands.at(-1);
+      if (last !== undefined) targets.push(last);
+    } else if (name === "dd")
+      for (const a of args)
+        if (a.text.startsWith("of=")) targets.push({ text: a.text.slice(3), plain: a.plain });
+    words = [];
+  };
+  const tokens = lex(command);
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i] as Token;
+    if (t.kind === "word") words.push({ text: t.text, plain: t.plain });
+    else if (t.text === ";") endCommand();
+    else {
+      const next = tokens[i + 1];
+      if (next?.kind === "word") {
+        if (t.text !== "<") targets.push({ text: next.text, plain: next.plain });
+        i++;
+      }
+    }
+  }
+  endCommand();
+  return targets;
+}
+
+/** The first write target of `command` outside `rules.writeRoots`, resolved against `cwd`. */
+function refusedWrite(command: string, cwd: string, rules: OperationRules): string | null {
+  if (rules.writeRoots === "instance") return null;
+  for (const t of writeTargets(command)) {
+    // an unresolvable target is refused; a relative one is reported as the directory it is in
+    if (!t.plain) return t.text.startsWith("/") ? posix.normalize(t.text) : cwd;
+    const path = posix.resolve(cwd, t.text);
+    if (outsideRoots(path, rules.writeRoots)) return path;
+  }
+  return null;
+}
+
+/** Whether `host` (lowercase, unbracketed) is on `allowlist` (exact, or `*.domain` below it). */
+function allowlisted(host: string, allowlist: string[]): boolean {
+  return allowlist.some((a) =>
+    a.startsWith("*.") ? host.endsWith(a.slice(1)) && host !== a.slice(2) : host === a,
+  );
+}
+
+function addCapped(set: Set<string>, host: string) {
+  if (set.size < EXEC_NETWORK_REPORT_MAX && validatePrivateHost(host).length === 0) set.add(host);
+}
+
+/** Creates a device-fake `@2` provider whose provider side lives under `options.root`. */
+export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider {
+  mkdirSync(options.root, { recursive: true });
+  // the real path (macOS temp directories are behind a link), so output maps back to device paths
+  const root = realpathSync(options.root);
+  const fsDir = (id: string) => join(root, "filesystems", id);
+  const instDir = (id: string) => join(root, "instances", id);
+  const tagsDir = (id: string) => join(instDir(id), "tags");
+  /** The latest public network of each instance this provider object applied. */
+  const publicNetworks = new Map<string, OperationRules["publicNetwork"]>();
+  /** The commands this provider object runs, by `<instance>/<tag>`. */
+  const live = new Map<
+    string,
+    { child: ChildProcess; ledger: NetworkLedger; killed: boolean; done: Promise<void> }
+  >();
+
+  const readMeta = async (id: string): Promise<InstanceMeta | null> => {
+    const raw = await readFile(join(instDir(id), "meta.json"), "utf8").catch(() => null);
+    return raw === null ? null : (JSON.parse(raw) as InstanceMeta);
+  };
+  const writeAtomic = async (file: string, data: string) => {
+    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+    await writeFile(tmp, data);
+    await rename(tmp, file);
+  };
+  /** The instance's meta, or SandboxGoneError when it is gone. */
+  const requireExists = async (h: SandboxHandle): Promise<InstanceMeta> => {
+    const meta = await readMeta(h.id);
+    if (meta === null) throw new SandboxGoneError(`device-fake instance ${h.id} is gone`);
+    return meta;
+  };
+  /** Like requireExists, and starts a suspended instance (the contract's auto-start). */
+  const requireRunning = async (h: SandboxHandle): Promise<InstanceMeta> => {
+    const meta = await requireExists(h);
+    const state = await readFile(join(instDir(h.id), "state"), "utf8").catch(() => "running");
+    if (state !== "running") await writeFile(join(instDir(h.id), "state"), "running");
+    return meta;
+  };
+  const applyRules = async (id: string, rules: OperationRules) => {
+    publicNetworks.set(id, rules.publicNetwork);
+    await writeAtomic(join(instDir(id), "network.json"), JSON.stringify(rules.publicNetwork));
+  };
+  /** The latest public network of an instance; null (nothing public) before any rules. */
+  const publicNetworkOf = (id: string): OperationRules["publicNetwork"] | null => {
+    const known = publicNetworks.get(id);
+    if (known !== undefined) return known;
+    try {
+      return JSON.parse(readFileSync(join(instDir(id), "network.json"), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const mounts = (id: string, meta: InstanceMeta): Record<string, string> => ({
+    "/workspace": join(fsDir(meta.fileSystem), "workspace"),
+    "/skills": join(fsDir(meta.fileSystem), "skills"),
+    "/tmp": join(instDir(id), "tmp"),
+  });
+  /** The host path of a device path; a path outside the three roots is refused. */
+  const hostPath = (m: Record<string, string>, p: string): string => {
+    const errors = validateSandboxPathShape(p);
+    if (errors.length > 0) throw new SandboxScopeDeniedError(errors.join("; "));
+    const r = DEVICE_ROOTS.find((k) => isUnder(p, k));
+    if (r === undefined)
+      throw new SandboxScopeDeniedError(
+        `device-fake serves only /workspace, /skills and /tmp, not ${p}`,
+      );
+    return join(m[r] as string, p.slice(r.length));
+  };
+  /** The device path of a host path inside the mounts, or null. */
+  const devicePath = (m: Record<string, string>, p: string): string | null => {
+    for (const [r, dir] of Object.entries(m)) if (isUnder(p, dir)) return r + p.slice(dir.length);
+    return null;
+  };
+  const back = (m: Record<string, string>, s: string) => {
+    let out = s;
+    for (const [r, dir] of Object.entries(m)) out = out.split(dir).join(r);
+    return out;
+  };
+  const readRecord = async (id: string, tag: string): Promise<TagRecord | null> => {
+    const raw = await readFile(join(tagsDir(id), `${tag}.json`), "utf8").catch(() => null);
+    return raw === null ? null : (JSON.parse(raw) as TagRecord);
+  };
+  const writeRecordSync = (id: string, tag: string, r: TagRecord) => {
+    mkdirSync(tagsDir(id), { recursive: true });
+    writeFileSync(join(tagsDir(id), `${tag}.json`), JSON.stringify(r));
+  };
+  const killGroup = (pgid: number | null | undefined): boolean => {
+    if (pgid === null || pgid === undefined) return false;
+    try {
+      process.kill(-pgid, "SIGKILL");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const groupAlive = (pgid: number | null): boolean => {
+    if (pgid === null) return false;
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  /** Kills every command of the instance this provider knows of (live or recorded). */
+  const killEverything = async (id: string) => {
+    for (const [key, run] of live) {
+      if (!key.startsWith(`${id}/`)) continue;
+      run.killed = true;
+      killGroup(run.child.pid);
+    }
+    for (const f of await readdir(tagsDir(id)).catch(() => [] as string[])) {
+      if (!f.endsWith(".json")) continue;
+      const r = await readRecord(id, f.slice(0, -5));
+      if (r?.state === "running") killGroup(r.pgid);
+    }
+  };
+
+  /** Decides one proxied connection: where to dial, or null when refused. */
+  const decide = async (
+    id: string,
+    ledger: NetworkLedger,
+    rawHost: string,
+    port: number,
+  ): Promise<{ host: string; port: number } | null> => {
+    const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
+    if (METADATA_NAMES.has(host)) return null;
+    const override = options.hostsOverride?.[host];
+    let address: string;
+    if (override !== undefined) address = "public-override";
+    else if (host === "localhost") address = "127.0.0.1";
+    else if (isIP(host) !== 0) address = host;
+    else {
+      const found = await lookup(host).catch(() => null);
+      if (found === null) return null;
+      address = found.address;
+    }
+    let cls: string;
+    try {
+      cls = override !== undefined ? "public" : classifyAddress(address);
+    } catch {
+      return null;
+    }
+    if (cls === "loopback") return { host: address, port };
+    if (cls === "private" || cls === "cgnat" || cls === "ula") {
+      const shown = host.includes(":") ? `[${host}]` : host;
+      const admitted = ledger.privateHosts.some(
+        (e) => e === host || e === shown || e === `${shown}:${port}`,
+      );
+      addCapped(admitted ? ledger.privateAccess : ledger.asks, host);
+      return admitted ? { host: address, port } : null;
+    }
+    if (cls !== "public") return null;
+    const network = publicNetworkOf(id);
+    if (network === null) return null;
+    if (network !== "open" && !allowlisted(host, network.allowlist)) return null;
+    return override ?? { host: address, port };
+  };
+
+  /** Starts the proxy of one command. */
+  const startProxy = async (id: string, ledger: NetworkLedger): Promise<Server> => {
+    const sockets = new Set<Socket>();
+    const server = createServer((req: IncomingMessage, res) => {
+      void (async () => {
+        let url: URL;
+        try {
+          url = new URL(req.url ?? "");
+        } catch {
+          req.socket.destroy();
+          return;
+        }
+        const port = Number(url.port || 80);
+        const target = await decide(id, ledger, url.hostname, port);
+        if (target === null) {
+          req.socket.destroy();
+          return;
+        }
+        const upstream = httpRequest(
+          {
+            host: target.host,
+            port: target.port,
+            method: req.method,
+            path: `${url.pathname}${url.search}`,
+            headers: req.headers,
+          },
+          (up) => {
+            res.writeHead(up.statusCode ?? 502, up.headers);
+            up.pipe(res);
+          },
+        );
+        upstream.on("error", () => req.socket.destroy());
+        req.pipe(upstream);
+      })();
+    });
+    server.on("connection", (s: Socket) => {
+      sockets.add(s);
+      s.on("close", () => sockets.delete(s));
+    });
+    server.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
+      void (async () => {
+        const m = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(req.url ?? "");
+        const target = m ? await decide(id, ledger, m[1] as string, Number(m[2])) : null;
+        if (target === null) {
+          client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+          return;
+        }
+        const up = connect(target.port, target.host, () => {
+          client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          up.write(head);
+          up.pipe(client);
+          client.pipe(up);
+        });
+        up.on("error", () => client.destroy());
+        client.on("error", () => up.destroy());
+      })();
+    });
+    const close = server.close.bind(server);
+    server.close = (cb) => {
+      for (const s of sockets) s.destroy();
+      return close(cb);
+    };
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return server;
+  };
+
+  /**
+   * Runs one command (refused writes never start); resolves when it ends. `out` receives its
+   * output: the foreground buffers it, the background frames it into `<tag>.out`.
+   */
+  const launch = async (
+    h: SandboxHandle,
+    req: ExecRequest,
+    meta: InstanceMeta,
+    out: (stream: 1 | 2, chunk: Buffer) => void,
+    signal: AbortSignal | null,
+  ): Promise<{
+    finished: Promise<{ exitCode: number | null; timedOut: boolean; network: ExecNetworkReport }>;
+    refused: string | null;
+  }> => {
+    const m = mounts(h.id, meta);
+    const cwdDevice = req.cwd ?? "/workspace";
+    const startedAt = new Date().toISOString();
+    const ledger: NetworkLedger = {
+      privateHosts: [...req.rules.privateHosts],
+      asks: new Set(),
+      privateAccess: new Set(),
+    };
+    const report = (): ExecNetworkReport => ({
+      asks: [...ledger.asks],
+      privateAccess: [...ledger.privateAccess],
+    });
+    const refused = refusedWrite(req.command, cwdDevice, req.rules);
+    if (refused !== null) {
+      out(2, Buffer.from(`device-fake: write outside the write roots refused: ${refused}\n`));
+      writeRecordSync(h.id, req.tag, {
+        state: "exited",
+        exitCode: 1,
+        startedAt,
+        pgid: null,
+        network: report(),
+        truncated: false,
+      });
+      return {
+        refused,
+        finished: Promise.resolve({ exitCode: 1, timedOut: false, network: report() }),
+      };
+    }
+    const cwd = hostPath(m, cwdDevice);
+    await mkdir(cwd, { recursive: true });
+    const command = req.command.replace(
+      ROOT_RE,
+      (_m, pre: string, r: string) => `${pre}${m[r] as string}`,
+    );
+    const proxy = await startProxy(h.id, ledger);
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+    const noProxy = "localhost,127.0.0.1,::1";
+    const child = spawn("/bin/sh", ["-c", command], {
+      cwd,
+      env: {
+        HOME: m["/workspace"],
+        TMPDIR: m["/tmp"],
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...req.env,
+        http_proxy: proxyUrl,
+        HTTP_PROXY: proxyUrl,
+        https_proxy: proxyUrl,
+        HTTPS_PROXY: proxyUrl,
+        no_proxy: noProxy,
+        NO_PROXY: noProxy,
+      },
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const key = `${h.id}/${req.tag}`;
+    const pgid = child.pid ?? null;
+    writeRecordSync(h.id, req.tag, {
+      state: "running",
+      exitCode: null,
+      startedAt,
+      pgid,
+      network: report(),
+      truncated: false,
+    });
+    let timedOut = false;
+    let resolveDone: () => void = () => {};
+    const run = {
+      child,
+      ledger,
+      killed: false,
+      done: new Promise<void>((r) => {
+        resolveDone = r;
+      }),
+    };
+    live.set(key, run);
+    child.stdout.on("data", (c: Buffer) => out(1, c));
+    child.stderr.on("data", (c: Buffer) => out(2, c));
+    const kill = () => {
+      run.killed = true;
+      killGroup(pgid);
+    };
+    // a group kill that lands while the shell forks can miss the new child (macOS): once the
+    // killed shell exited, kill the group again
+    child.once("exit", (_code, sig) => {
+      if (run.killed || sig === "SIGKILL") killGroup(pgid);
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill();
+    }, req.timeoutMs);
+    const onAbort = () => kill();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) kill();
+    const finished = new Promise<{
+      exitCode: number | null;
+      timedOut: boolean;
+      network: ExecNetworkReport;
+    }>((resolve) => {
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        proxy.close();
+        const exitCode = run.killed ? null : code;
+        const network = report();
+        try {
+          writeRecordSync(h.id, req.tag, {
+            state: "exited",
+            exitCode,
+            startedAt,
+            pgid,
+            network,
+            truncated: false,
+          });
+        } catch {
+          // the instance was destroyed meanwhile
+        }
+        live.delete(key);
+        resolveDone();
+        resolve({ exitCode, timedOut, network });
+      });
+    });
+    return { refused: null, finished };
+  };
+
+  const checkFence = (id: string, op: string, meta: InstanceMeta, token: number | undefined) => {
+    if (token === undefined || token >= meta.fence) return;
+    throw new StaleFenceError(
+      `device-fake instance ${id} applied fence ${meta.fence}; ${op} carries ${token}`,
+      {
+        current: meta.fence,
+      },
+    );
+  };
+  const removeInstance = async (id: string) => {
+    await killEverything(id);
+    publicNetworks.delete(id);
+    await rm(instDir(id), { recursive: true, force: true });
+  };
+  const fsIdByName = async (name: string): Promise<string | null> => {
+    for (const id of await readdir(join(root, "filesystems")).catch(() => [] as string[])) {
+      const raw = await readFile(join(fsDir(id), "meta.json"), "utf8").catch(() => null);
+      if (raw !== null && (JSON.parse(raw) as { name: string }).name === name) return id;
+    }
+    return null;
+  };
+  /** Checks a file call's path against its rules and returns the host path. */
+  const writablePath = async (h: SandboxHandle, path: string, rules: OperationRules) => {
+    const meta = await requireRunning(h);
+    const m = mounts(h.id, meta);
+    const p = hostPath(m, path);
+    const refuse = () =>
+      new SandboxScopeDeniedError(
+        `device-fake: ${path} is outside the write roots ${JSON.stringify(rules.writeRoots)}`,
+      );
+    if (outsideRoots(path, rules.writeRoots)) throw refuse();
+    // with the deepest existing ancestor's links resolved, the path must stay under a write root
+    let probe = posix.dirname(p);
+    for (;;) {
+      const real = await realpath(probe).catch(() => null);
+      if (real !== null) {
+        const dev = devicePath(m, real);
+        if (dev === null || outsideRoots(dev + p.slice(probe.length), rules.writeRoots))
+          throw refuse();
+        break;
+      }
+      probe = posix.dirname(probe);
+    }
+    return p;
+  };
+
+  const provider: DeviceProvider = {
+    declarations: DEVICE_FAKE_V2_DECLARATIONS,
+
+    async report(device) {
+      const meta = device.handle === null ? null : await readMeta(device.handle.id);
+      return {
+        revision: meta?.fileSystem ?? "none",
+        description: { en: options.description ?? "Test device (policy rules, no isolation)" },
+        home: null,
+        limits: [],
+        reset: true,
+      };
+    },
+
+    async createFileSystem({ name, signal }): Promise<FileSystemHandle> {
+      signal.throwIfAborted();
+      const existing = await fsIdByName(name);
+      if (existing !== null) return { id: existing };
+      const id = `fs-${randomUUID().slice(0, 8)}`;
+      for (const r of ["workspace", "skills"]) await mkdir(join(fsDir(id), r), { recursive: true });
+      await writeFile(join(fsDir(id), "meta.json"), JSON.stringify({ name }));
+      return { id };
+    },
+
+    async destroyFileSystem(fs, signal) {
+      signal.throwIfAborted();
+      await rm(fsDir(fs.id), { recursive: true, force: true });
+    },
+
+    async destroyFileSystemByName(name, signal) {
+      signal.throwIfAborted();
+      const id = await fsIdByName(name);
+      if (id !== null) await rm(fsDir(id), { recursive: true, force: true });
+    },
+
+    async create({ name, rules, fileSystem, signal, fence }) {
+      signal.throwIfAborted();
+      const parsed = parseOperationRules(rules);
+      if (!(await stat(fsDir(fileSystem.id)).catch(() => null)))
+        throw new FileSystemGoneError(`device-fake file system ${fileSystem.id} is gone`);
+      const id = `fake-${randomUUID().slice(0, 8)}`;
+      await mkdir(join(instDir(id), "tmp"), { recursive: true });
+      const meta: InstanceMeta = { name, fileSystem: fileSystem.id, fence: fence.token };
+      await writeAtomic(join(instDir(id), "meta.json"), JSON.stringify(meta));
+      await writeFile(join(instDir(id), "state"), "running");
+      await applyRules(id, parsed);
+      return { id };
+    },
+
+    async resume(h, { rules }, signal) {
+      signal.throwIfAborted();
+      if ((await readMeta(h.id)) === null) return "gone";
+      await applyRules(h.id, parseOperationRules(rules));
+      await writeFile(join(instDir(h.id), "state"), "running");
+      return "resumed";
+    },
+
+    async suspend(h, signal) {
+      signal.throwIfAborted();
+      if ((await readMeta(h.id)) === null) return;
+      await killEverything(h.id);
+      await writeFile(join(instDir(h.id), "state"), "suspended");
+    },
+
+    async destroy(h, signal, fence) {
+      signal.throwIfAborted();
+      const meta = await readMeta(h.id);
+      if (meta === null) return;
+      checkFence(h.id, "destroy", meta, fence?.token);
+      await removeInstance(h.id);
+    },
+
+    async destroyByName(name, signal, fence) {
+      signal.throwIfAborted();
+      const ids = await readdir(join(root, "instances")).catch(() => [] as string[]);
+      const matching: string[] = [];
+      for (const id of ids) {
+        const meta = await readMeta(id);
+        if (meta?.name !== name) continue;
+        checkFence(id, "destroy-by-name", meta, fence?.token);
+        matching.push(id);
+      }
+      for (const id of matching) await removeInstance(id);
+    },
+
+    async exec(h, rawReq, signal): Promise<ExecResult> {
+      signal.throwIfAborted();
+      const req = parseExecRequest(rawReq);
+      const meta = await requireRunning(h);
+      await applyRules(h.id, req.rules);
+      const m = mounts(h.id, meta);
+      let stdout = Buffer.alloc(0);
+      let stderr = Buffer.alloc(0);
+      let truncated = false;
+      const out = (stream: 1 | 2, chunk: Buffer) => {
+        const room = req.maxOutputBytes - stdout.byteLength - stderr.byteLength;
+        if (chunk.byteLength > room) truncated = true;
+        if (room <= 0) return;
+        const part = chunk.subarray(0, room);
+        if (stream === 1) stdout = Buffer.concat([stdout, part]);
+        else stderr = Buffer.concat([stderr, part]);
+      };
+      const { refused, finished } = await launch(h, req, meta, out, signal);
+      const r = await finished;
+      return {
+        exitCode: r.exitCode,
+        timedOut: r.timedOut,
+        stdout: back(m, stdout.toString("utf8")),
+        stderr: back(m, stderr.toString("utf8")),
+        truncated,
+        ...(r.network.asks.length + r.network.privateAccess.length > 0 && { network: r.network }),
+        ...(refused !== null && { writeRefused: { path: refused } }),
+      };
+    },
+
+    async startBackground(h, rawReq, signal) {
+      signal.throwIfAborted();
+      const req = parseExecRequest(rawReq);
+      const meta = await requireRunning(h);
+      const existing = await readRecord(h.id, req.tag);
+      if (existing !== null) return { startedAt: existing.startedAt };
+      await applyRules(h.id, req.rules);
+      await mkdir(tagsDir(h.id), { recursive: true });
+      const file = join(tagsDir(h.id), `${req.tag}.out`);
+      writeFileSync(file, "");
+      let kept = 0;
+      let truncated = false;
+      const out = (stream: 1 | 2, chunk: Buffer) => {
+        const room = req.maxOutputBytes - kept;
+        if (chunk.byteLength > room) truncated = true;
+        if (room <= 0) return;
+        const part = chunk.subarray(0, room);
+        kept += part.byteLength;
+        const header = Buffer.alloc(5);
+        header.writeUInt8(stream, 0);
+        header.writeUInt32BE(part.byteLength, 1);
+        try {
+          appendFileSync(file, Buffer.concat([header, part]));
+        } catch {
+          // the instance was destroyed meanwhile
+        }
+      };
+      const { finished } = await launch(h, req, meta, out, null);
+      void finished.then(async () => {
+        const r = await readRecord(h.id, req.tag);
+        if (r !== null && truncated) writeRecordSync(h.id, req.tag, { ...r, truncated });
+      });
+      const r = await readRecord(h.id, req.tag);
+      return { startedAt: r?.startedAt ?? new Date().toISOString() };
+    },
+
+    async backgroundStatus(h, { tag }, signal): Promise<ExecStatus> {
+      signal.throwIfAborted();
+      await requireExists(h);
+      const run = live.get(`${h.id}/${tag}`);
+      if (run !== undefined)
+        return {
+          state: "running",
+          network: { asks: [...run.ledger.asks], privateAccess: [...run.ledger.privateAccess] },
+        };
+      const r = await readRecord(h.id, tag);
+      if (r === null) return { state: "unknown" };
+      if (r.state === "running" && groupAlive(r.pgid))
+        return { state: "running", network: r.network };
+      return {
+        state: "exited",
+        exitCode: r.state === "running" ? null : r.exitCode,
+        network: r.network,
+      };
+    },
+
+    async backgroundTail(h, { tag, fromByte, maxBytes }, signal) {
+      signal.throwIfAborted();
+      const meta = await requireExists(h);
+      const empty = { stdout: "", stderr: "", nextByte: fromByte, truncated: false };
+      const raw = await readFile(join(tagsDir(h.id), `${tag}.out`)).catch(() => null);
+      if (raw === null) return empty;
+      const frames: { stream: number; data: Buffer }[] = [];
+      for (let i = 0; i + 5 <= raw.byteLength; ) {
+        const len = raw.readUInt32BE(i + 1);
+        frames.push({ stream: raw.readUInt8(i), data: raw.subarray(i + 5, i + 5 + len) });
+        i += 5 + len;
+      }
+      const all = Buffer.concat(frames.map((f) => f.data));
+      const record = await readRecord(h.id, tag);
+      if (fromByte >= all.byteLength) return { ...empty, truncated: record?.truncated ?? false };
+      let end = Math.min(all.byteLength, fromByte + maxBytes);
+      // never split a UTF-8 character: end before a continuation byte
+      while (end > fromByte && end < all.byteLength && ((all[end] as number) & 0xc0) === 0x80)
+        end--;
+      const parts: Record<number, Buffer[]> = { 1: [], 2: [] };
+      let offset = 0;
+      for (const f of frames) {
+        const s = Math.max(fromByte, offset);
+        const e = Math.min(end, offset + f.data.byteLength);
+        if (s < e) parts[f.stream]?.push(f.data.subarray(s - offset, e - offset));
+        offset += f.data.byteLength;
+      }
+      const m = mounts(h.id, meta);
+      return {
+        stdout: back(m, Buffer.concat(parts[1] ?? []).toString("utf8")),
+        stderr: back(m, Buffer.concat(parts[2] ?? []).toString("utf8")),
+        nextByte: end,
+        truncated: record?.truncated ?? false,
+      };
+    },
+
+    async kill(h, { tags }, signal) {
+      signal.throwIfAborted();
+      for (const t of tags) if (!SANDBOX_TAG_RE.test(t)) throw new Error("invalid sandbox tag");
+      await requireExists(h);
+      const killed: string[] = [];
+      const waits: Promise<void>[] = [];
+      for (const tag of tags) {
+        const run = live.get(`${h.id}/${tag}`);
+        if (run !== undefined) {
+          run.killed = true;
+          if (killGroup(run.child.pid)) killed.push(tag);
+          waits.push(run.done);
+          continue;
+        }
+        const r = await readRecord(h.id, tag);
+        if (r?.state === "running" && groupAlive(r.pgid) && killGroup(r.pgid)) killed.push(tag);
+      }
+      await Promise.race([
+        Promise.all(waits),
+        new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => reject(abortError(signal)), { once: true }),
+        ),
+      ]);
+      return { killed };
+    },
+
+    async readFile(h, { path, maxBytes }, signal) {
+      signal.throwIfAborted();
+      const meta = await requireRunning(h);
+      const data = await readFile(hostPath(mounts(h.id, meta), path)).catch(() => null);
+      if (data === null) return null;
+      const truncated = data.byteLength > maxBytes;
+      return {
+        data: new Uint8Array(truncated ? data.subarray(0, maxBytes) : data),
+        truncated,
+      };
+    },
+
+    async writeFile(h, { path, bytes, rules }, signal) {
+      signal.throwIfAborted();
+      const parsed = parseOperationRules(rules);
+      const p = await writablePath(h, path, parsed);
+      await applyRules(h.id, parsed);
+      await mkdir(posix.dirname(p), { recursive: true });
+      await writeFile(p, bytes);
+    },
+
+    async stat(h, { path }, signal) {
+      signal.throwIfAborted();
+      const meta = await requireRunning(h);
+      const s = await stat(hostPath(mounts(h.id, meta), path)).catch(() => null);
+      return s === null ? null : { size: s.size, isDir: s.isDirectory() };
+    },
+  };
+  return provider;
+}
