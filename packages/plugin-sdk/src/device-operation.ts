@@ -1,5 +1,3 @@
-import { INSTANCE_GENERATION_RE } from "./device-generation.js";
-import type { DeviceProjectReach } from "./device-protocol.js";
 import {
   type DeviceProvider,
   type ExecResult,
@@ -9,6 +7,7 @@ import {
   validateAllowHost,
   validateSandboxPathShape,
 } from "./device-provider.js";
+import { type OperationRules, parseOperationRules } from "./device-rules.js";
 
 /** The permission profile selected for a conversation. */
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
@@ -170,59 +169,6 @@ export type SandboxNetworkScope =
   /** Only with `filesystem: { kind: "device" }` (and the reverse): the escalated (outside) call. */
   | { readonly kind: "environment" };
 
-/** The maximum project reach granted over authenticated transport for one bound generation. */
-export interface ProjectReachAuthority {
-  readonly ceiling: DeviceProjectReach;
-  readonly instanceGeneration: string;
-}
-
-/** Whether a parsed success reply proves application of the exact negotiated authority. */
-export function matchesProjectReachAck(
-  expected: ProjectReachAuthority,
-  echoed: ProjectReachAuthority | undefined,
-): boolean {
-  return (
-    echoed?.instanceGeneration === expected.instanceGeneration &&
-    echoed.ceiling === expected.ceiling
-  );
-}
-
-const projectReachOrder = { workspace: 0, paths: 1, machine: 2 } as const;
-
-/** Intersects two project reach ceilings. */
-export function narrowerProjectReach(
-  left: DeviceProjectReach,
-  right: DeviceProjectReach,
-): DeviceProjectReach {
-  return projectReachOrder[left] <= projectReachOrder[right] ? left : right;
-}
-
-/**
- * The project reach facts of a dial-in device's current connection
- * ({@link SandboxPermissionSupport.projectReach}): the reach the machine's owner chose there, and
- * whether the connected program negotiated enforcing a narrower platform or org ceiling (the
- * `projectReach` hello feature). The provider derives both from the live connection, never from
- * the machine's own permission report, and reports them again when a reconnect changes them.
- */
-export interface SandboxProjectReachSupport {
-  readonly owner: DeviceProjectReach;
-  readonly enforces: boolean;
-}
-
-/**
- * Whether a device must update its program before it can work under `ceiling`: the ceiling is
- * narrower than the owner's own reach and the connected program cannot enforce it. The default
- * `machine` ceiling, a program that enforces ceilings, and an owner already as narrow need none.
- * `negotiateDeviceProjectReach` and the kernel's availability apply this one rule.
- */
-export function projectReachNeedsUpdate(
-  support: SandboxProjectReachSupport,
-  ceiling: DeviceProjectReach,
-): boolean {
-  if (ceiling === "machine" || support.enforces) return false;
-  return narrowerProjectReach(support.owner, ceiling) !== support.owner;
-}
-
 /** An operation locator for idempotent admission and revocation, never a credential. */
 export interface SandboxOperationRef {
   readonly operationId: string;
@@ -230,23 +176,33 @@ export interface SandboxOperationRef {
   readonly admitBeforeMs: number;
 }
 
-/**
- * A fresh grant for one method invocation. Providers must copy and freeze the input before use.
- * Full access normally uses device/environment; explicit bounded grants may expand other profiles.
- * Validation does not resolve authority or infer a grant from the profile name.
- */
-export interface SandboxOperationScope extends SandboxOperationRef {
+/** What every {@link SandboxOperationScope} names, whichever form its grant takes. */
+export interface SandboxOperationScopeBase extends SandboxOperationRef {
   readonly deviceId: string;
-  readonly projectReach?: ProjectReachAuthority;
   readonly rootConversationId: string;
   readonly profileRevision: number;
   readonly ceilingRevision: string;
   readonly profile: PermissionProfile;
   readonly actor: Readonly<SandboxActor>;
   readonly tag: string;
-  readonly filesystem: SandboxFileScope;
-  readonly network: SandboxNetworkScope;
 }
+
+/**
+ * A fresh grant for one method invocation. Providers must copy and freeze the input before use.
+ * A device with an owner gets the operation's `rules` ({@link OperationRules}); a device without
+ * an owner gets `filesystem` and `network` instead (full access normally uses device/environment;
+ * explicit bounded grants may expand other profiles). Exactly one form is present. Validation
+ * does not resolve authority or infer a grant from the profile name.
+ */
+export type SandboxOperationScope = SandboxOperationScopeBase &
+  (
+    | { readonly rules: OperationRules; readonly filesystem?: never; readonly network?: never }
+    | {
+        readonly rules?: never;
+        readonly filesystem: SandboxFileScope;
+        readonly network: SandboxNetworkScope;
+      }
+  );
 
 /**
  * Where a provider's sandbox boundary lies: around each operation (the OS sandbox of a local device,
@@ -258,8 +214,7 @@ export type SandboxBoundary = "operation" | "instance";
  * Runtime support, version 2 (approval-only profiles design, "SDK and protocol"). `boundary:
  * "instance"` with `restricted: null` is a supported device whose scope is the whole instance.
  * `outsideSandbox` says whether a call can run outside the sandbox (an escalated call). Runtime
- * support, not consent. `limitedBy` names who keeps a crossing closed when it is not the provider
- * itself ({@link SandboxSupportLimitedBy}); absent, a closed crossing is the provider's own limit.
+ * support, not consent.
  */
 export interface SandboxPermissionSupport {
   readonly version: 2;
@@ -284,29 +239,6 @@ export interface SandboxPermissionSupport {
   readonly outsideSandbox: boolean;
   readonly background: boolean;
   readonly unavailableReason?: string;
-  readonly limitedBy?: SandboxSupportLimitedBy;
-  /**
-   * The current connection's project reach facts, from a dial-in provider
-   * ({@link SandboxProjectReachSupport}). Absent: unknown (a provider built on an earlier SDK, or
-   * a device with no connection); the provider's own admission still refuses work it cannot
-   * confine.
-   */
-  readonly projectReach?: SandboxProjectReachSupport;
-}
-
-/**
- * Who keeps a closed crossing of a {@link SandboxPermissionSupport} closed, when it is not the
- * provider itself: `owner` is the owner of the machine the device runs on (for example a local
- * connection's owner ceiling, set on that machine); `device-update` means the program on that
- * machine is too old to offer it (an update would). Only a closed crossing may name one:
- * `outsideSandbox` with `outsideSandbox: false`, `openPublic` with `network.openPublic: false`,
- * `loopbackPorts` with `network.loopbackPorts` false or absent.
- * Display only: the kernel names that layer in its refusals and never enforces from it.
- */
-export interface SandboxSupportLimitedBy {
-  readonly outsideSandbox?: "owner";
-  readonly openPublic?: "owner";
-  readonly loopbackPorts?: "device-update";
 }
 
 /**
@@ -351,7 +283,6 @@ export interface SandboxOperation {
 export interface SandboxPreparationScope {
   readonly operationId: string;
   readonly deviceId: string;
-  readonly projectReach?: ProjectReachAuthority;
   readonly purpose: "skills" | "attachments";
   readonly writeRoots: readonly string[];
   readonly tag: string;
@@ -363,7 +294,6 @@ export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile"
 /** Owner-authenticated browsing, independent of a conversation or its profile/consent. */
 export interface SandboxBrowseScope extends SandboxOperationRef {
   readonly deviceId: string;
-  readonly projectReach?: ProjectReachAuthority;
   readonly accountId: string;
   readonly ceilingRevision: string;
   readonly readRoots: readonly string[];
@@ -595,17 +525,6 @@ function operationRef(v: Record<string, unknown>): SandboxOperationRef {
   };
 }
 
-/** Validates the ceiling and generation and returns an immutable copy. */
-export function parseProjectReachAuthority(value: unknown): ProjectReachAuthority {
-  const v = record(value, ["ceiling", "instanceGeneration"], "project reach authority");
-  const { ceiling, instanceGeneration } = v;
-  if (ceiling !== "workspace" && ceiling !== "paths" && ceiling !== "machine")
-    return invalid("projectReach.ceiling", "expected workspace, paths or machine");
-  if (typeof instanceGeneration !== "string" || !INSTANCE_GENERATION_RE.test(instanceGeneration))
-    return invalid("projectReach.instanceGeneration", "expected an instance generation");
-  return Object.freeze({ ceiling, instanceGeneration });
-}
-
 /** Pure structural validation and a frozen copy; no clock lookup or authority resolution. */
 export function parseSandboxOperationRef(value: unknown): SandboxOperationRef {
   return Object.freeze(
@@ -618,7 +537,8 @@ export function parseSandboxOperationRef(value: unknown): SandboxOperationRef {
  * IDs and ceiling revisions are bounded to 128 characters; roots to 64 paths of at most 4096 characters;
  * hosts to 100 entries passing validateAllowHost. Empty grants stay empty, including deny-all.
  * Performs no I/O, authority lookup or deadline refresh. Unknown fields are rejected at every level.
- * The `environment` network and the `device` filesystem are accepted only together.
+ * A scope carries either `rules` ({@link parseOperationRules}) or `filesystem` and `network`, never
+ * both. The `environment` network and the `device` filesystem are accepted only together.
  */
 export function parseSandboxOperationScope(value: unknown): SandboxOperationScope {
   const v = record(
@@ -627,13 +547,13 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
       "operationId",
       "admitBeforeMs",
       "deviceId",
-      "projectReach",
       "rootConversationId",
       "profileRevision",
       "ceilingRevision",
       "profile",
       "actor",
       "tag",
+      "rules",
       "filesystem",
       "network",
     ],
@@ -641,6 +561,21 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
   );
   if (!isPermissionProfile(v.profile))
     return invalid("profile", "expected request-approval, approve-for-me or full-access");
+  const base = {
+    ...operationRef(v),
+    deviceId: id(v.deviceId, "deviceId"),
+    rootConversationId: id(v.rootConversationId, "rootConversationId"),
+    profileRevision: integer(v.profileRevision, 0, "profileRevision"),
+    ceilingRevision: id(v.ceilingRevision, "ceilingRevision"),
+    profile: v.profile,
+    actor: actor(v.actor),
+    tag: tag(v.tag),
+  };
+  if (Object.hasOwn(v, "rules")) {
+    if (Object.hasOwn(v, "filesystem") || Object.hasOwn(v, "network"))
+      return invalid("rules", "a scope with rules carries no filesystem or network");
+    return Object.freeze({ ...base, rules: operationRules(v.rules) });
+  }
   const filesystem = fileScope(v.filesystem);
   const network = networkScope(v.network);
   // The device filesystem and the environment network are the two halves of the escalated call:
@@ -655,21 +590,17 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
       "filesystem.kind: device requires the environment network",
       "the device filesystem is only the escalated call's",
     );
-  return Object.freeze({
-    ...operationRef(v),
-    deviceId: id(v.deviceId, "deviceId"),
-    ...(Object.hasOwn(v, "projectReach") && {
-      projectReach: parseProjectReachAuthority(v.projectReach),
-    }),
-    rootConversationId: id(v.rootConversationId, "rootConversationId"),
-    profileRevision: integer(v.profileRevision, 0, "profileRevision"),
-    ceilingRevision: id(v.ceilingRevision, "ceilingRevision"),
-    profile: v.profile,
-    actor: actor(v.actor),
-    tag: tag(v.tag),
-    filesystem,
-    network,
-  });
+  return Object.freeze({ ...base, filesystem, network });
+}
+
+/** The scope's rules, a rules `TypeError` turned into the scope's validation error. */
+function operationRules(value: unknown): OperationRules {
+  try {
+    return parseOperationRules(value);
+  } catch (e) {
+    if (e instanceof TypeError) return invalid("rules", e.message);
+    throw e;
+  }
 }
 
 /** Validates an owner browsing grant and returns a deeply frozen copy; no conversation is required. */
@@ -680,7 +611,6 @@ export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope {
       "operationId",
       "admitBeforeMs",
       "deviceId",
-      "projectReach",
       "accountId",
       "ceilingRevision",
       "readRoots",
@@ -691,9 +621,6 @@ export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope {
   return Object.freeze({
     ...operationRef(v),
     deviceId: id(v.deviceId, "deviceId"),
-    ...(Object.hasOwn(v, "projectReach") && {
-      projectReach: parseProjectReachAuthority(v.projectReach),
-    }),
     accountId: id(v.accountId, "accountId"),
     ceilingRevision: id(v.ceilingRevision, "ceilingRevision"),
     readRoots: roots(v.readRoots, "readRoots"),
@@ -705,7 +632,7 @@ export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope {
 export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope {
   const v = record(
     value,
-    ["operationId", "deviceId", "projectReach", "purpose", "writeRoots", "tag"],
+    ["operationId", "deviceId", "purpose", "writeRoots", "tag"],
     "preparation scope",
   );
   if (v.purpose !== "skills" && v.purpose !== "attachments")
@@ -713,9 +640,6 @@ export function parseSandboxPreparationScope(value: unknown): SandboxPreparation
   return Object.freeze({
     operationId: id(v.operationId, "operationId"),
     deviceId: id(v.deviceId, "deviceId"),
-    ...(Object.hasOwn(v, "projectReach") && {
-      projectReach: parseProjectReachAuthority(v.projectReach),
-    }),
     purpose: v.purpose,
     writeRoots: roots(v.writeRoots, "writeRoots"),
     tag: tag(v.tag),

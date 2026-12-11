@@ -337,3 +337,40 @@ export const SANDBOX_FAKE_IP_DNS: {
   cacheTtlCapSeconds: 300,
   cacheMaxNames: 256,
 });
+
+/**
+ * The CIDRs of every table range of `classes`, as the table lists them, each IPv4 range followed by
+ * its embedded IPv6 forms (v4-mapped, SIIT, v4-compatible, 6to4). A more specific range of another
+ * class inside a listed one stays covered by it (`100.100.100.200/32` inside `100.64.0.0/10`).
+ */
+function rangeCidrs(classes: readonly AddressClass[]): readonly string[] {
+  const out: string[] = [];
+  for (const r of compiled) {
+    const e = r.entry;
+    if (!("class" in e) || !classes.includes(e.class)) continue;
+    out.push(e.cidr);
+    if (r.bits !== 32) continue;
+    for (const m of compiled) {
+      if ("class" in m.entry) continue;
+      const at = m.entry.embeddedIpv4At;
+      const network = m.network | (r.network << BigInt(128 - 32 - at));
+      out.push(`${formatAddress(128, network)}/${at + r.prefix}`);
+    }
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * The addresses a device with an owner never lets a sandboxed command reach, whatever its rules:
+ * the `metadata` and `link-local` ranges of {@link ADDRESS_CLASS_RANGES} with their embedded IPv6
+ * forms. Never reported as a host a person could approve.
+ */
+export const DEVICE_METADATA_CIDRS: readonly string[] = rangeCidrs(["metadata", "link-local"]);
+
+/**
+ * The private ranges of a device with an owner: the `private`, `cgnat` and `ula` ranges of
+ * {@link ADDRESS_CLASS_RANGES} with their embedded IPv6 forms. A sandboxed command reaches an
+ * address here only through the proxy and only for a host in the operation's `privateHosts`; the
+ * metadata addresses inside these ranges stay closed ({@link DEVICE_METADATA_CIDRS} wins).
+ */
+export const DEVICE_PRIVATE_CIDRS: readonly string[] = rangeCidrs(["private", "cgnat", "ula"]);

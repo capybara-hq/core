@@ -11,7 +11,6 @@
 
 import { createHash } from "node:crypto";
 import type {
-  ProjectReachAuthority,
   SandboxBackground,
   SandboxBrowse,
   SandboxBrowseScope,
@@ -22,6 +21,7 @@ import type {
   SandboxPreparation,
   SandboxPreparationScope,
 } from "./device-operation.js";
+import type { ExecNetworkReport } from "./device-rules.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
 
@@ -165,7 +165,10 @@ export function sandboxProxyRefusalLayer(reason: string): NetworkBlockLayer {
   return "unknown";
 }
 
-/** A host a command was refused, as the provider reports it. */
+/**
+ * A host a command was refused, as a provider of a device without an owner reports it (a device
+ * with an owner reports an {@link ExecNetworkReport} instead).
+ */
 export interface NetworkBlockedHost {
   /** The host as the proxy saw it (IPv6 literals bracketed). */
   host: string;
@@ -182,11 +185,13 @@ export interface ExecResult {
   truncated: boolean;
   timedOut: boolean;
   /**
-   * Network refusals during the command (optional for every provider): at most
-   * `MAX_NETWORK_BLOCKED_HOSTS` hosts, deduped by host. The kernel recomputes the `org` layer
-   * itself and never trusts a provider's word that the org allows a host.
+   * What the command met on the network (optional for every provider). A device with an owner
+   * reports the private hosts it was refused and reached ({@link ExecNetworkReport}). A device
+   * without an owner reports its refusals: at most `MAX_NETWORK_BLOCKED_HOSTS` hosts, deduped by
+   * host; the kernel recomputes the `org` layer itself and never trusts a provider's word that the
+   * org allows a host.
    */
-  network?: { blocked: NetworkBlockedHost[] };
+  network?: ExecNetworkReport | { blocked: NetworkBlockedHost[] };
 }
 
 /**
@@ -960,8 +965,6 @@ export interface DeviceProvider {
    * ceilings allow running outside the sandbox; on a known refusal the key is absent. A provider forwards it only to a machine that
    * announced the feature. A changed set applies like changed network limits (the running service
    * is restarted on it), and an absent or empty set closes every loopback port again.
-   * `opts.projectReach` carries the current maximum reach for a generation that negotiated it.
-   * A ceiling narrower than machine closes loopback access, including during a running refresh.
    */
   ensureService?(
     h: SandboxHandle,
@@ -970,7 +973,6 @@ export interface DeviceProvider {
     opts?: {
       ifRunning?: boolean;
       loopbackPorts?: readonly number[];
-      projectReach?: ProjectReachAuthority;
     },
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */

@@ -8,16 +8,13 @@
 
 import { INSTANCE_GENERATION_RE } from "./device-generation.js";
 import {
-  type ProjectReachAuthority,
-  parseProjectReachAuthority,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
   parseSandboxOperationRef,
   parseSandboxOperationScope,
   parseSandboxPreparationScope,
-  projectReachNeedsUpdate,
+  type SandboxOperationScope,
   type SandboxPermissionSupport,
-  type SandboxProjectReachSupport,
 } from "./device-operation.js";
 import {
   type ExecResult,
@@ -26,17 +23,25 @@ import {
   MAX_DEVICE_PROJECT_NAME_LENGTH,
   MAX_DEVICE_SCAN_DEPTH,
   MAX_DEVICE_SCAN_RESULTS,
-  type NetworkBlockedHost,
-  type NetworkBlockLayer,
   type SandboxActor,
   type SandboxLimits,
   type SandboxRoots,
   validateAllowHost,
   validateSandboxPathShape,
 } from "./device-provider.js";
+import {
+  type ExecNetworkReport,
+  type MachineConsent,
+  parseExecNetworkReport,
+  parseMachineConsent,
+} from "./device-rules.js";
 
-/** The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. */
-export const DEVICE_PROTOCOL_VERSION = 6;
+/**
+ * The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. Protocol 7 carries the operation's rules
+ * in every operation scope and the machine's consent in the hello; no reader of an older major
+ * is kept, so a machine of an older protocol signs in again.
+ */
+export const DEVICE_PROTOCOL_VERSION = 7;
 
 /**
  * The dial-in protocol `capybara-device` speaks (`<name>/<major>`, see `DIAL_IN_PROTOCOL_RE`): the
@@ -62,47 +67,13 @@ export type DeviceOp =
 
 /**
  * Optional capabilities a device announces in its hello: `networkReport` means exec results may
- * carry `network`; `projects` means the device serves `list` and `scan` (the provider never sends
- * `list` or `scan` to a device that did not announce `projects`); `loopbackPorts` means the device
- * accepts `service.ensure` `network.loopbackPorts` (the provider never sends that key to a device
- * that did not announce it); `projectReach` means the program enforces a generation-bound
- * project reach grant and acknowledges it in a successful reply; `hostServices` means the device
- * runs host services (`service.ensure` with `host`) outside its sandbox.
+ * carry `network` ({@link ExecNetworkReport}); `projects` means the device serves `list` and `scan`
+ * (the provider never sends `list` or `scan` to a device that did not announce `projects`);
+ * `hostServices` means the device runs host services (`service.ensure` with `host`) outside its
+ * sandbox.
  */
-export type DeviceFeature =
-  | "networkReport"
-  | "projects"
-  | "loopbackPorts"
-  | "projectReach"
-  | "hostServices";
-const DEVICE_FEATURES: readonly DeviceFeature[] = [
-  "networkReport",
-  "projects",
-  "loopbackPorts",
-  "projectReach",
-  "hostServices",
-];
-
-/**
- * What a device knows of its local policy and reports (in the hello or a `policy` event). The owner
- * ceiling travels separately, in the owner report ({@link DeviceOwnerCeiling}).
- */
-export interface DeviceLocalPolicySummary {
-  /** The device's sandbox allowlist (the owner's `allowedDomains`). */
-  allowedDomains: string[];
-  /**
-   * This connection's project directories that another connection on the same machine also uses,
-   * only those the owner listed explicitly for this connection (its `projectPaths`): a directory
-   * the deployment picked itself is never reported, shared or not (absolute paths,
-   * {@link validateSandboxPathShape}; at most {@link MAX_DEVICE_SHARED_PROJECT_ROOTS}). Never names
-   * the other connection. Absent from an older device; a malformed value is dropped by the parser
-   * (the rest of the summary is kept).
-   */
-  sharedProjectRoots?: string[];
-}
-
-/** The most project directories a policy summary's `sharedProjectRoots` lists. */
-export const MAX_DEVICE_SHARED_PROJECT_ROOTS = 256;
+export type DeviceFeature = "networkReport" | "projects" | "hostServices";
+const DEVICE_FEATURES: readonly DeviceFeature[] = ["networkReport", "projects", "hostServices"];
 
 /**
  * A directory a `scan` found that looks like a project (it holds `.git` or `AGENTS.md`): a
@@ -114,11 +85,11 @@ export interface DeviceProjectCandidate {
   suggestedName: string;
 }
 
-/** The most blocked hosts an exec result reports; the parser cuts longer lists. */
+/**
+ * The most blocked hosts an exec result of a device without an owner reports
+ * (`ExecResult.network.blocked`).
+ */
 export const MAX_NETWORK_BLOCKED_HOSTS = 20;
-
-/** The most hosts an exec's `grants` may carry. */
-const MAX_POLICY_HOSTS = 100;
 
 /**
  * The identity of a host's OS boot or of a program run: 1 to 128 characters of letters, digits,
@@ -142,21 +113,12 @@ export interface DeviceExecArgs {
   maxOutputBytes: number;
   tag: string;
   actor: SandboxActor;
-  limits: SandboxLimits;
-  /**
-   * Hosts the kernel allows for this command beyond the local policy (a run's "Allow this time" or
-   * a
-   * scheduled task's grants). A device applies them only in sandbox mode, within `limits`; a
-   * device without the feature ignores the field.
-   */
-  grants?: DeviceExecGrants;
 }
-/** Extra hosts for one exec and where they come from (logged by the device with the command). */
-export interface DeviceExecGrants {
-  hosts: string[];
-  source: { kind: "run" | "task"; id: string; accountId: string };
-}
-export type DeviceExecResult = ExecResult;
+/**
+ * An exec result of a device with an owner: its `network` is the private-network report
+ * ({@link ExecNetworkReport}), present only on a device that announced `networkReport`.
+ */
+export type DeviceExecResult = Omit<ExecResult, "network"> & { network?: ExecNetworkReport };
 export interface DeviceReadFileArgs {
   path: string;
   maxBytes: number;
@@ -335,14 +297,6 @@ function parseRoots(v: unknown): SandboxRoots {
   return roots as unknown as SandboxRoots;
 }
 
-function hostArray(o: Record<string, unknown>, k: string): string[] {
-  const v = strArray(o, k);
-  if (v.length > MAX_POLICY_HOSTS) {
-    throw new DeviceProtocolError(`field "${k}" must have at most ${MAX_POLICY_HOSTS} entries`);
-  }
-  return v;
-}
-
 /** A bounded array field of a result or summary, refused when it is longer than `max`. */
 function boundedArray(v: unknown, label: string, max: number, what: string): unknown[] {
   if (!Array.isArray(v)) {
@@ -411,72 +365,16 @@ function parseScanResult(v: unknown): DeviceScanResult {
   });
 }
 
-function parsePolicySummary(v: unknown): DeviceLocalPolicySummary {
-  const o = obj(v, 'field "policy"');
-  const shared = sharedProjectRoots(o.sharedProjectRoots);
-  return {
-    allowedDomains: strArray(o, "allowedDomains"),
-    ...(shared !== undefined && { sharedProjectRoots: shared }),
-  };
-}
-
-/**
- * A summary's `sharedProjectRoots`: at most {@link MAX_DEVICE_SHARED_PROJECT_ROOTS} absolute paths.
- * Undefined when absent or malformed (an optional field: only it is dropped).
- */
-function sharedProjectRoots(v: unknown): string[] | undefined {
-  if (!Array.isArray(v) || v.length > MAX_DEVICE_SHARED_PROJECT_ROOTS) return undefined;
-  if (!v.every((p) => typeof p === "string" && validateSandboxPathShape(p).length === 0))
-    return undefined;
-  return [...(v as string[])];
-}
-
-/** Optional hello fields: malformed values are ignored so old and new peers interoperate. */
-function optionalHelloFields(
-  o: Record<string, unknown>,
-): Pick<DeviceHello, "features" | "policy" | "home"> {
-  const out: Pick<DeviceHello, "features" | "policy" | "home"> = {};
+/** Optional hello fields: malformed values are dropped, unknown features ignored. */
+function optionalHelloFields(o: Record<string, unknown>): Pick<DeviceHello, "features" | "home"> {
+  const out: Pick<DeviceHello, "features" | "home"> = {};
   if (Array.isArray(o.features)) {
     out.features = DEVICE_FEATURES.filter((f) => (o.features as unknown[]).includes(f));
   }
   if (typeof o.home === "string" && validateSandboxPathShape(o.home).length === 0) {
     out.home = o.home;
   }
-  return { ...out, ...optionalPolicy(o.policy) };
-}
-
-/** A summary field that is dropped when absent or unreadable. */
-function optionalPolicy(v: unknown): Pick<DeviceHello, "policy"> {
-  if (v === undefined) return {};
-  try {
-    return { policy: parsePolicySummary(v) };
-  } catch {
-    // an unreadable summary is the same as none: the kernel learns the policy later
-    return {};
-  }
-}
-
-const BLOCK_LAYERS: readonly NetworkBlockLayer[] = ["device", "org", "address", "unknown"];
-
-/**
- * The valid entries of an exec result's `network.blocked`: a host that fails
- * {@link validateAllowHost} is kept only with layer `address`; anything malformed is dropped;
- * at most {@link MAX_NETWORK_BLOCKED_HOSTS}. Undefined when the field is not a report at all.
- */
-function parseNetworkReport(v: unknown): { blocked: NetworkBlockedHost[] } | undefined {
-  if (!isRecord(v) || !Array.isArray(v.blocked)) return undefined;
-  const blocked: NetworkBlockedHost[] = [];
-  for (const e of v.blocked) {
-    if (blocked.length >= MAX_NETWORK_BLOCKED_HOSTS) break;
-    if (!isRecord(e)) continue;
-    const { host, port, layer } = e;
-    if (typeof host !== "string" || host === "" || host.length > 255) continue;
-    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) continue;
-    if (!BLOCK_LAYERS.includes(layer as NetworkBlockLayer)) continue;
-    if (layer !== "address" && validateAllowHost(host).length > 0) continue;
-    blocked.push({ host, port, layer: layer as NetworkBlockLayer });
-  }
-  return { blocked };
+  return out;
 }
 
 function validateArgs(op: DeviceOp, a: Record<string, unknown>): void {
@@ -490,18 +388,6 @@ function validateArgs(op: DeviceOp, a: Record<string, unknown>): void {
       str(actor, "accountId");
       str(actor, "conversationId");
       if (actor.runId !== undefined) str(actor, "runId");
-      parseLimits(a.limits);
-      if (a.grants !== undefined) {
-        const g = obj(a.grants, 'field "grants"');
-        hostArray(g, "hosts");
-        const src = obj(g.source, 'field "grants.source"');
-        const kind = str(src, "kind");
-        if (kind !== "run" && kind !== "task") {
-          throw new DeviceProtocolError(`unknown grant source kind "${kind}"`);
-        }
-        nonEmptyStr(src, "id");
-        nonEmptyStr(src, "accountId");
-      }
       if (a.cwd !== undefined) str(a, "cwd");
       if (a.env !== undefined) {
         const env = obj(a.env, 'field "env"');
@@ -577,7 +463,7 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
       if (exitCode !== null && (typeof exitCode !== "number" || !Number.isFinite(exitCode))) {
         throw new DeviceProtocolError('field "exitCode" must be a number or null');
       }
-      const out: ExecResult = {
+      const out: DeviceExecResult = {
         exitCode: exitCode as number | null,
         stdout: str(r, "stdout"),
         stderr: str(r, "stderr"),
@@ -585,8 +471,13 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
         timedOut: bool(r, "timedOut"),
       };
       // an optional report: a malformed one is dropped, never failing the command's result
-      const network = parseNetworkReport(r.network);
-      if (network) out.network = network;
+      if (r.network !== undefined) {
+        try {
+          out.network = parseExecNetworkReport(r.network);
+        } catch {
+          // dropped
+        }
+      }
       return out;
     }
     case "readFile": {
@@ -611,13 +502,12 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
   }
 }
 
-// ---- Protocol 6: scope-bearing operations ----
+// ---- Protocol 7: scope-bearing operations ----
 
 /**
- * The operations the kernel asks a protocol 6 device to run: every user operation carries its
- * admitted scope; there is no broad kill (`killTagged` / `killAll`) and no deployment-side change
- * of the machine's policy: the owner changes it on the machine and the device reports the change
- * ({@link DevicePolicyChanged}).
+ * The operations the kernel asks a protocol 7 device to run: every user operation carries its
+ * admitted scope, with the operation's rules; there is no broad kill (`killTagged` / `killAll`).
+ * The owner's consent changes only on the machine, which reports it ({@link DeviceConsentChanged}).
  */
 export type DeviceOperation =
   | Exclude<DeviceOp, "killTagged" | "killAll">
@@ -634,94 +524,36 @@ export type DeviceOperation =
   | "backgroundStop"
   | "revokeOperation"
   | "bindInstance";
-/**
- * How far a connection's project paths reach: `machine` (any path the deny list leaves), `paths`
- * (the listed project paths) or `workspace` (the connection's working directory only).
- */
-export type DeviceProjectReach = "machine" | "paths" | "workspace";
 /** Why a device refused a project path: the `refusal` of a `project_refused` outcome. */
 export type DeviceProjectRefusal = "other-connection" | "outside-reach" | "denied";
-/** The sandbox network of a device: the open public internet or an allowlist. */
-export type DeviceNetworkMode = "open" | "allowlist";
 /**
- * The owner ceiling of protocol 6 (approval-only profiles design, "Settings model"): the device
- * sandbox for every profile. `outsideSandbox` is whether a call may be granted escalation outside
- * the sandbox; `network` and `allowedDomains` are the sandbox network.
+ * An event body (the envelope's `event`): the machine's owner changed the consent while connected.
  */
-export interface DeviceOwnerCeiling {
-  readonly version: 3;
-  readonly sequence: number;
-  readonly revision: string;
-  readonly outsideSandbox: boolean;
-  readonly network: DeviceNetworkMode;
-  readonly allowedDomains: readonly string[];
-  readonly projectReach: DeviceProjectReach;
-}
-/**
- * An event body (the envelope's `event`): the owner changed the machine's policy or owner ceiling
- * while connected. `policy` is absent when the summary was unreadable.
- */
-export interface DevicePolicyChanged {
-  type: "policy";
-  policy?: DeviceLocalPolicySummary;
-  ownerCeiling: DeviceOwnerCeiling;
+export interface DeviceConsentChanged {
+  type: "consent";
+  consent: MachineConsent;
 }
 /**
  * The hello body (the envelope's `hello` carries the program facts: protocol, program version,
- * os, arch, boot and run identities, frame capacity). `policy` and `ownerCeiling` are the
- * machine's own narrowing, read by the provider serving the device.
+ * os, arch, boot and run identities, frame capacity). `consent` is the machine owner's consent for
+ * this connection, read by the provider serving the device.
  */
 export interface DeviceHello {
-  mode: "os" | "docker";
   roots: SandboxRoots;
   sessionIsolation: boolean;
   /** Optional capabilities (unknown entries are dropped by the parser). */
   features?: DeviceFeature[];
-  /** The device's local policy summary (dropped by the parser when unreadable). */
-  policy?: DeviceLocalPolicySummary;
   /**
    * The owner's home directory, an absolute path (a local device; the base of an auto-mode
    * project's relative path). A malformed value is dropped by the parser.
    */
   home?: string;
   permissionSupport: SandboxPermissionSupport;
-  ownerCeiling: DeviceOwnerCeiling;
+  consent: MachineConsent;
   instanceGeneration: string | null;
   /** Absent until the program can attest actual installed runtime/helper/environment bytes. */
   runtimeIdentity?: DeviceRuntimeIdentity;
 }
-/**
- * Negotiates additional authority for a bound device using its latest owner report. The default
- * machine ceiling and an already confined older program need no grant. A capable program gets
- * the ceiling even when its owner currently chooses a narrower one, so the device can intersect
- * it with later owner changes before acting.
- */
-export function negotiateDeviceProjectReach(
-  device: {
-    features?: readonly DeviceFeature[];
-    ownerCeiling: Pick<DeviceOwnerCeiling, "projectReach">;
-  },
-  ceiling: DeviceProjectReach,
-  instanceGeneration: string,
-):
-  | { readonly kind: "owner" }
-  | { readonly kind: "enforce"; readonly authority: ProjectReachAuthority }
-  | { readonly kind: "unavailable"; readonly reason: "Upgrade the device program." } {
-  if (ceiling === "machine") return { kind: "owner" };
-  if (device.features?.includes("projectReach")) {
-    return {
-      kind: "enforce",
-      authority: parseProjectReachAuthority({ ceiling, instanceGeneration }),
-    };
-  }
-  return projectReachNeedsUpdate(
-    { owner: device.ownerCeiling.projectReach, enforces: false },
-    ceiling,
-  )
-    ? { kind: "unavailable", reason: "Upgrade the device program." }
-    : { kind: "owner" };
-}
-
 /** A verified installed runtime/helper/environment identity bound to one instance generation. */
 export interface DeviceRuntimeIdentity {
   runtimeHash: string;
@@ -745,7 +577,6 @@ export interface BindInstanceResult {
   bindingId: string;
   runtimeIdentity: DeviceRuntimeIdentity;
   permissionSupport: SandboxPermissionSupport;
-  ownerCeiling: DeviceOwnerCeiling;
 }
 export interface BackgroundReadOutputRequest {
   offset: number;
@@ -768,7 +599,7 @@ export interface KernelRequest extends DeviceRequestBody {
 }
 /** A response body (the envelope's `res`): the result, or the typed failure. */
 export type DeviceResponseBody =
-  | { ok: true; result: unknown; projectReach?: ProjectReachAuthority }
+  | { ok: true; result: unknown }
   | {
       ok: false;
       error: {
@@ -796,12 +627,12 @@ export type DeviceResponseBody =
     };
 /** A response as the device produces it: its body with the envelope's `id`. */
 export type DeviceResponse = { type: "res"; id: string } & DeviceResponseBody;
-/** The bodies of protocol 6, by the envelope frame that carries them. */
+/** The bodies of protocol 7, by the envelope frame that carries them. */
 export interface DeviceBodies {
   hello: DeviceHello;
   req: DeviceRequestBody;
   res: DeviceResponseBody;
-  event: DevicePolicyChanged;
+  event: DeviceConsentChanged;
 }
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -855,22 +686,6 @@ function strictRecord(value: unknown, allowed: readonly string[], what: string) 
   }
   return out;
 }
-function strictHosts(value: unknown, what: string): string[] {
-  if (!Array.isArray(value))
-    throw new DeviceProtocolError(`Invalid ${what}: expected at most 100 hosts`);
-  // one read of the length: a proxy or a getter cannot grow the list between check and copy
-  const length: number = value.length;
-  if (length > 100) throw new DeviceProtocolError(`Invalid ${what}: expected at most 100 hosts`);
-  const hosts: string[] = [];
-  for (let i = 0; i < length; i++) {
-    const d = Object.getOwnPropertyDescriptor(value, i);
-    const h: unknown = d && "value" in d ? d.value : undefined;
-    if (typeof h !== "string" || validateAllowHost(h).length)
-      throw new DeviceProtocolError(`Invalid ${what}: expected hostnames or *.domain patterns`);
-    hosts.push(h);
-  }
-  return hosts;
-}
 function strictBoolean(o: Record<string, unknown>, key: string, what: string): boolean {
   const v = o[key];
   if (typeof v !== "boolean")
@@ -898,8 +713,6 @@ export function parseSandboxPermissionSupport(value: unknown): SandboxPermission
       "outsideSandbox",
       "background",
       "unavailableReason",
-      "limitedBy",
-      "projectReach",
     ],
     what,
   );
@@ -956,53 +769,6 @@ export function parseSandboxPermissionSupport(value: unknown): SandboxPermission
       `Invalid ${what}: loopbackPorts needs outsideSandbox on an operation boundary`,
     );
   if (o.unavailableReason !== undefined) string(o.unavailableReason, 4096);
-  let limitedBy:
-    | { outsideSandbox?: "owner"; openPublic?: "owner"; loopbackPorts?: "device-update" }
-    | undefined;
-  if (o.limitedBy !== undefined) {
-    const l = strictRecord(
-      o.limitedBy,
-      ["outsideSandbox", "openPublic", "loopbackPorts"],
-      `${what} limitedBy`,
-    );
-    limitedBy = {};
-    for (const [key, open] of [
-      ["outsideSandbox", outsideSandbox],
-      ["openPublic", network.openPublic],
-    ] as const) {
-      if (l[key] === undefined) continue;
-      if (l[key] !== "owner")
-        throw new DeviceProtocolError(`Invalid ${what}: limitedBy.${key} must be owner`);
-      if (open)
-        throw new DeviceProtocolError(
-          `Invalid ${what}: limitedBy.${key} names who keeps a closed crossing closed, but it is open`,
-        );
-      limitedBy[key] = "owner";
-    }
-    if (l.loopbackPorts !== undefined) {
-      if (l.loopbackPorts !== "device-update")
-        throw new DeviceProtocolError(
-          `Invalid ${what}: limitedBy.loopbackPorts must be device-update`,
-        );
-      if (network.loopbackPorts === true)
-        throw new DeviceProtocolError(
-          `Invalid ${what}: limitedBy.loopbackPorts names who keeps a closed crossing closed, but it is open`,
-        );
-      limitedBy.loopbackPorts = "device-update";
-    }
-  }
-  let projectReach: SandboxProjectReachSupport | undefined;
-  if (o.projectReach !== undefined) {
-    const p = strictRecord(o.projectReach, ["owner", "enforces"], `${what} projectReach`);
-    if (p.owner !== "machine" && p.owner !== "paths" && p.owner !== "workspace")
-      throw new DeviceProtocolError(
-        `Invalid ${what}: projectReach.owner must be machine, paths or workspace`,
-      );
-    projectReach = {
-      owner: p.owner,
-      enforces: strictBoolean(p, "enforces", `${what} projectReach`),
-    };
-  }
   return freeze({
     version: 2,
     boundary: o.boundary,
@@ -1013,46 +779,6 @@ export function parseSandboxPermissionSupport(value: unknown): SandboxPermission
     ...(o.unavailableReason !== undefined
       ? { unavailableReason: o.unavailableReason as string }
       : {}),
-    ...(limitedBy !== undefined && Object.keys(limitedBy).length > 0 ? { limitedBy } : {}),
-    ...(projectReach !== undefined && { projectReach }),
-  });
-}
-
-/**
- * Strictly parses one authenticated owner-ceiling report of protocol 6 and returns a frozen copy;
- * throws {@link DeviceProtocolError}. Unknown fields (the protocol 3 `fullAccess` and
- * `restrictedAllowedDomains` among them) are refused.
- */
-export function parseOwnerCeilingReport(value: unknown): DeviceOwnerCeiling {
-  const what = "owner ceiling report";
-  const o = strictRecord(
-    value,
-    [
-      "version",
-      "sequence",
-      "revision",
-      "outsideSandbox",
-      "network",
-      "allowedDomains",
-      "projectReach",
-    ],
-    what,
-  );
-  if (o.version !== 3) throw new DeviceProtocolError(`Invalid ${what}: expected version 3`);
-  if (o.network !== "open" && o.network !== "allowlist")
-    throw new DeviceProtocolError(`Invalid ${what}: network must be open or allowlist`);
-  if (o.projectReach !== "machine" && o.projectReach !== "paths" && o.projectReach !== "workspace")
-    throw new DeviceProtocolError(
-      `Invalid ${what}: project reach must be machine, paths or workspace`,
-    );
-  return freeze({
-    version: 3,
-    sequence: integer(o.sequence),
-    revision: string(o.revision, 512),
-    outsideSandbox: strictBoolean(o, "outsideSandbox", what),
-    network: o.network,
-    allowedDomains: strictHosts(o.allowedDomains, `${what} allowedDomains`),
-    projectReach: o.projectReach,
   });
 }
 
@@ -1129,10 +855,10 @@ function requestBody(value: unknown): DeviceRequestBody {
       ? parseSandboxPreparationScope(a.scope)
       : browsing
         ? parseSandboxBrowseScope(a.scope)
-        : parseSandboxOperationScope(a.scope);
+        : withRules(parseSandboxOperationScope(a.scope));
     const fields =
       native === "exec"
-        ? ["command", "cwd", "env", "timeoutMs", "maxOutputBytes", "limits", "grants"]
+        ? ["command", "cwd", "env", "timeoutMs", "maxOutputBytes"]
         : native === "readFile"
           ? ["path", "maxBytes"]
           : native === "writeFile"
@@ -1147,7 +873,7 @@ function requestBody(value: unknown): DeviceRequestBody {
     const validated = { ...a };
     delete validated.scope;
     if (native === "exec") {
-      const scope = parseSandboxOperationScope(a.scope);
+      const scope = a.scope as SandboxOperationScope;
       validated.tag = scope.tag;
       validated.actor = scope.actor;
       if (background) {
@@ -1165,6 +891,12 @@ function requestBody(value: unknown): DeviceRequestBody {
       throw new DeviceProtocolError("Invalid base64 payload");
   }
   return freeze({ op: op as DeviceOperation, args: a });
+}
+/** A device with an owner works only under the operation's rules: a scope without them is refused. */
+function withRules(scope: SandboxOperationScope): SandboxOperationScope {
+  if (scope.rules === undefined)
+    throw new DeviceProtocolError("An operation scope must carry the operation's rules");
+  return scope;
 }
 /**
  * Padded standard base64: whole quartets of `A-Z a-z 0-9 + /`, the last one possibly ending in
@@ -1205,19 +937,15 @@ const PROJECT_REFUSALS: readonly string[] = ["other-connection", "outside-reach"
 function helloBody(value: unknown): DeviceHello {
   const o = object(value);
   keys(o, [
-    "mode",
     "roots",
     "sessionIsolation",
     "features",
-    "policy",
     "home",
     "permissionSupport",
-    "ownerCeiling",
+    "consent",
     "instanceGeneration",
     "runtimeIdentity",
   ]);
-  const mode = o.mode;
-  if (mode !== "os" && mode !== "docker") throw new DeviceProtocolError("Unsupported mode");
   if (typeof o.sessionIsolation !== "boolean")
     throw new DeviceProtocolError('field "sessionIsolation" must be a boolean');
   const permissionSupport = parseSandboxPermissionSupport(o.permissionSupport);
@@ -1239,16 +967,14 @@ function helloBody(value: unknown): DeviceHello {
     if (runtimeIdentity.instanceGeneration !== string(o.instanceGeneration))
       throw new DeviceProtocolError("Runtime identity generation mismatch");
   }
-  const optional = optionalHelloFields({ features: o.features, policy: o.policy, home: o.home });
+  const optional = optionalHelloFields({ features: o.features, home: o.home });
   return freeze({
-    mode,
     roots: parseRoots(o.roots),
     sessionIsolation: o.sessionIsolation,
     ...(optional.features && { features: optional.features }),
-    ...(optional.policy && { policy: optional.policy }),
     ...(optional.home !== undefined && { home: optional.home }),
     permissionSupport,
-    ownerCeiling: parseOwnerCeilingReport(o.ownerCeiling),
+    consent: consent(o.consent),
     instanceGeneration: o.instanceGeneration === null ? null : string(o.instanceGeneration),
     ...(runtimeIdentity && { runtimeIdentity }),
   });
@@ -1256,14 +982,8 @@ function helloBody(value: unknown): DeviceHello {
 function responseBody(value: unknown): DeviceResponseBody {
   const o = object(value);
   if (o.ok === true) {
-    keys(o, ["ok", "result", "projectReach"]);
-    return freeze({
-      ok: true,
-      result: o.result,
-      ...(Object.hasOwn(o, "projectReach") && {
-        projectReach: parseProjectReachAuthority(o.projectReach),
-      }),
-    });
+    keys(o, ["ok", "result"]);
+    return freeze({ ok: true, result: o.result });
   }
   if (o.ok !== false) throw new DeviceProtocolError('field "ok" must be a boolean');
   keys(o, ["ok", "error"]);
@@ -1286,19 +1006,24 @@ function responseBody(value: unknown): DeviceResponseBody {
     },
   });
 }
-function eventBody(value: unknown): DevicePolicyChanged {
+function eventBody(value: unknown): DeviceConsentChanged {
   const o = object(value);
-  if (o.type !== "policy") throw new DeviceProtocolError("Unknown event type");
-  keys(o, ["type", "policy", "ownerCeiling"]);
-  return freeze({
-    type: "policy",
-    ...optionalPolicy(o.policy),
-    ownerCeiling: parseOwnerCeilingReport(o.ownerCeiling),
-  });
+  if (o.type !== "consent") throw new DeviceProtocolError("Unknown event type");
+  keys(o, ["type", "consent"]);
+  return freeze({ type: "consent", consent: consent(o.consent) });
+}
+/** The machine's consent, a consent `TypeError` turned into a protocol error. */
+function consent(value: unknown): MachineConsent {
+  try {
+    return parseMachineConsent(value);
+  } catch (e) {
+    if (e instanceof TypeError) throw new DeviceProtocolError(`Invalid consent: ${e.message}`);
+    throw e;
+  }
 }
 
 /**
- * Strictly parses one protocol 6 body, as carried by the dial-in envelope frame of type `kind`
+ * Strictly parses one protocol 7 body, as carried by the dial-in envelope frame of type `kind`
  * (`hello`, `event` and `res` from the device, `req` from the kernel), and returns a frozen copy;
  * throws {@link DeviceProtocolError}. The envelope (its ids, deadline and size bound) is checked
  * before: `parseDialInMachineFrame` on the kernel, `parseDialInKernelFrame` on the machine.
@@ -1347,7 +1072,6 @@ export function parseOperationResult(
       "bindingId",
       "runtimeIdentity",
       "permissionSupport",
-      "ownerCeiling",
     ]);
     const runtimeIdentity = identity(o.runtimeIdentity);
     if (
@@ -1363,7 +1087,6 @@ export function parseOperationResult(
       bindingId: request.bindingId,
       runtimeIdentity,
       permissionSupport: parseSandboxPermissionSupport(o.permissionSupport),
-      ownerCeiling: parseOwnerCeilingReport(o.ownerCeiling),
     } satisfies BindInstanceResult);
   }
   if (op === "backgroundReadOutput") {
