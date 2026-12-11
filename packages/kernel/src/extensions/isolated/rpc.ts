@@ -250,15 +250,18 @@ export class IsolatedRpcPeer {
       // Renew every half term until the hard limit: each renewal resets both peers' deadline to
       // the next term (the last one ends exactly at the hard limit), so the call expires there.
       const renew = (current: number) => {
-        renewal = setTimeout(() => {
-          if (!this.outgoing.has(id) || hardAt === undefined) return;
-          const next = Math.min(term, hardAt - Date.now());
-          if (next < 1) return;
-          clearTimeout(timer);
-          timer = setTimeout(expire, next);
-          this.writeOrClose({ v: VERSION, t: "renew", id, timeoutMs: next });
-          if (next === term) renew(next);
-        }, Math.max(1, Math.floor(current / 2)));
+        renewal = setTimeout(
+          () => {
+            if (!this.outgoing.has(id) || hardAt === undefined) return;
+            const next = Math.min(term, hardAt - Date.now());
+            if (next < 1) return;
+            clearTimeout(timer);
+            timer = setTimeout(expire, next);
+            this.writeOrClose({ v: VERSION, t: "renew", id, timeoutMs: next });
+            if (next === term) renew(next);
+          },
+          Math.max(1, Math.floor(current / 2)),
+        );
       };
       const pending: Pending = {
         resolve,

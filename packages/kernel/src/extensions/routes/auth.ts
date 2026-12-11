@@ -90,6 +90,24 @@ export class PluginRouteAccess implements RouteAccessResolver {
     return caller;
   }
 
+  streamLimits(
+    route: Route,
+    caller: RouteCaller,
+    ip: string,
+  ): { key: string; concurrent: number; streamSeconds: number } {
+    const identity = rateIdentity(caller, ip);
+    const limits = effectiveRouteLimits(
+      route.declaration,
+      this.kernelConfig.get().extensionHost.routes,
+      identity,
+    );
+    return {
+      key: routeRateKey(route.plugin, routeKey(route.declaration), identity),
+      concurrent: limits.concurrent,
+      streamSeconds: limits.streamSeconds,
+    };
+  }
+
   /** Counts the request against its route limit (429 with `retry-after` over it). */
   private async limit(
     route: Route,

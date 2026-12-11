@@ -5,6 +5,7 @@ import { type Logger, type RouteCaller, type RouteInput, routeKey } from "@capyb
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
+import { RouteSlots } from "../extensions/routes/rate-limits.js";
 import { forwardedRequestHeaders, pathEscapes, routeInput } from "../extensions/routes/request.js";
 import {
   type PolicedResponse,
@@ -32,6 +33,15 @@ export const PLUGIN_PREFIX = "/plugins/";
  * `reply` only takes headers (a 429's `retry-after`).
  */
 export interface RouteAccessResolver {
+  /**
+   * The limits of a streamed response or socket for a verified caller (plan task 3.2b): its slot
+   * key and concurrency (per replica), and its longest life. Absent: streams are unbounded (tests).
+   */
+  streamLimits?(
+    route: Route,
+    caller: RouteCaller,
+    ip: string,
+  ): { key: string; concurrent: number; streamSeconds: number };
   resolve(
     route: Route,
     req: FastifyRequest,
@@ -140,6 +150,8 @@ export async function registerPluginDispatch(
    * routes no longer served when an extension's routes change).
    */
   const inFlight = new Map<AbortController, Flight>();
+  /** Open streamed responses per route and caller on this replica (plan task 3.2b). */
+  const slots = new RouteSlots();
   let stopping = false;
   // the route table, cached per route source revision (rebuilt when an extension is revoked / replaced)
   let cached:
@@ -248,6 +260,35 @@ export async function registerPluginDispatch(
             `Route ${req.method} ${path} is declared but not served by the extension`,
           ),
         );
+    }
+    // A streamed response holds a slot of its route and caller on this replica while it is open,
+    // and ends at its longest life (or an embed token's expiry), whatever the handler does
+    if (route.declaration.response === "stream") {
+      const limits = access.streamLimits?.(route, caller, req.ip);
+      if (limits) {
+        const release = slots.acquire(limits.key, limits.concurrent);
+        if (!release) {
+          return reply
+            .code(429)
+            .send(
+              errorBody("rate_limited", "Too many open streams on this route; try again later"),
+            );
+        }
+        const expiry =
+          "exp" in caller && typeof caller.exp === "number" ? caller.exp * 1000 : Infinity;
+        const lifeMs = Math.max(0, Math.min(limits.streamSeconds * 1000, expiry - Date.now()));
+        // (an unbounded life sets no timer: setTimeout treats Infinity as almost at once)
+        const deadline = Number.isFinite(lifeMs)
+          ? setTimeout(() => {
+              ac.abort();
+              reply.raw.destroy();
+            }, lifeMs)
+          : undefined;
+        reply.raw.once("close", () => {
+          clearTimeout(deadline);
+          release();
+        });
+      }
     }
     const key = routeKey(route.declaration);
     const body = Buffer.isBuffer(req.body) ? req.body : undefined;

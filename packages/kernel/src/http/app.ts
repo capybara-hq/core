@@ -270,14 +270,23 @@ export async function createHttpApp(
     (_req, body, done) => done(null, body),
   );
 
+  /** A resolver without stream limits (tests): streams are not slotted or timed. */
+  const unboundedStreams = {
+    key: "",
+    concurrent: Number.POSITIVE_INFINITY,
+    streamSeconds: Number.POSITIVE_INFINITY,
+  };
   let table: PluginRouteTable | undefined;
   let unwatch: (() => void) | undefined;
   let routeAccess: RouteAccessResolver | undefined = opts.routeAccess;
+  const resolver = (): RouteAccessResolver => {
+    if (routeAccess === undefined) routeAccess = app.get(PluginRouteAccess, { strict: false });
+    return routeAccess as RouteAccessResolver;
+  };
   const lazyRouteAccess: RouteAccessResolver = {
-    resolve: (...args) => {
-      if (routeAccess === undefined) routeAccess = app.get(PluginRouteAccess, { strict: false });
-      return (routeAccess as RouteAccessResolver).resolve(...args);
-    },
+    resolve: (...args) => resolver().resolve(...args),
+    // every method of the resolver is forwarded (a dropped one would silently lift its limits)
+    streamLimits: (...args) => resolver().streamLimits?.(...args) ?? unboundedStreams,
   };
   const dispatch = opts.servePlugins
     ? await registerPluginDispatch(fastify, () => table, opts.log, lazyRouteAccess)

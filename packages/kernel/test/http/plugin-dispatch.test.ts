@@ -956,3 +956,86 @@ describe("refresh after an extension's routes change (plan task 1.5c)", () => {
     },
   );
 });
+
+describe("streamed responses: slots and deadlines (plan task 3.2b)", () => {
+  /** A stream that never ends on its own; `aborted` resolves when the handler's signal aborts. */
+  function endless() {
+    let resolveAborted!: () => void;
+    const aborted = new Promise<void>((r) => {
+      resolveAborted = r;
+    });
+    const handler: Route["handler"] = async (req) => {
+      req.signal.addEventListener("abort", () => resolveAborted(), { once: true });
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode("data: hi\n\n"));
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    };
+    return { handler, aborted };
+  }
+
+  const limited = (
+    caller: RouteCaller,
+    limits: { concurrent: number; streamSeconds: number },
+  ): RouteAccessResolver => ({
+    async resolve() {
+      return caller;
+    },
+    streamLimits: () => ({ key: "p:GET /s:ip", ...limits }),
+  });
+
+  it("ends a stream at an embed token's expiry and aborts its handler", async () => {
+    const stream = endless();
+    const caller = {
+      access: "embed",
+      scope: "platform",
+      accountId: "a1",
+      role: "superAdmin",
+      contribution: "c",
+      exp: Math.floor(Date.now() / 1000) + 1,
+    } as RouteCaller;
+    const a = await app(undefined, limited(caller, { concurrent: 4, streamSeconds: 3600 }));
+    a.mountPlugins([route("GET", "/plugins/p/ui/s", stream.handler, "embed")]);
+    const port = await a.listen(0);
+    const res = await fetch(`http://127.0.0.1:${port}/plugins/p/ui/s`);
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    await reader.read();
+    // the kernel ends it at the token's expiry, whatever the handler does
+    await stream.aborted;
+    await expect(
+      (async () => {
+        for (;;) if ((await reader.read()).done) return;
+      })(),
+    ).rejects.toBeDefined();
+  });
+
+  it("holds one slot per open stream of a route and caller, released when it closes", async () => {
+    const first = endless();
+    const a = await app(
+      undefined,
+      limited({ access: "public" }, { concurrent: 1, streamSeconds: 3600 }),
+    );
+    a.mountPlugins([route("GET", "/plugins/p/s", first.handler)]);
+    const port = await a.listen(0);
+    const ac = new AbortController();
+    const open = await fetch(`http://127.0.0.1:${port}/plugins/p/s`, { signal: ac.signal });
+    await (open.body as ReadableStream<Uint8Array>).getReader().read();
+    const second = await fetch(`http://127.0.0.1:${port}/plugins/p/s`);
+    expect(second.status).toBe(429);
+    expect((await second.json()).error.code).toBe("rate_limited");
+    ac.abort();
+    await first.aborted;
+    // the slot is free again once the first stream closed
+    let status = 429;
+    for (let i = 0; i < 50 && status === 429; i++) {
+      const again = await fetch(`http://127.0.0.1:${port}/plugins/p/s`, {
+        signal: AbortSignal.timeout(2_000),
+      });
+      status = again.status;
+      await again.body?.cancel();
+    }
+    expect(status).toBe(200);
+  });
+});
