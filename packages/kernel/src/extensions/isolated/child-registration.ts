@@ -6,6 +6,7 @@ import {
   type ExtensionContext,
   type FilePreviewArgs,
   type FilePreviewProvider,
+  isIdentitySourceRefused,
   type PushDeliveryResponse,
   type PushDeliveryTemplate,
   type PushProvider,
@@ -23,6 +24,7 @@ import { directoryReply, directoryRequest } from "./codecs/directory.js";
 import { previewMetadata, previewReply, previewRequest } from "./codecs/file-preview.js";
 import { checkControlReply } from "./codecs/framing.js";
 import {
+  IDENTITY_REFUSED_REPLY,
   identityAuthorizeRequest,
   identityCallbackReply,
   identityCallbackRequest,
@@ -275,16 +277,22 @@ export class ChildRegistrationLedger {
                 "identity-source.callback",
                 async ([value], signal) => {
                   const data = identityCallbackRequest(value);
-                  return identityCallbackReply(
-                    await provider.callback({
+                  let reply: unknown;
+                  try {
+                    reply = await provider.callback({
                       config: data.config,
                       exchange: data.exchange as IdentityExchangeReference,
                       redirectUri: data.redirectUri,
                       nonce: data.nonce,
                       query: {},
                       signal,
-                    }),
-                  );
+                    });
+                  } catch (error) {
+                    // a deliberate refusal crosses as the one closed code, never its message
+                    if (isIdentitySourceRefused(error)) return IDENTITY_REFUSED_REPLY;
+                    throw error;
+                  }
+                  return identityCallbackReply(reply);
                 },
               ],
             ],
