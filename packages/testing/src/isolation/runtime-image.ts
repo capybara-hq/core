@@ -10,4 +10,4 @@
  * that wants a digest pin passes `image: "<this>@sha256:<digest>"` to `startIsolationStack`.
  */
 export const ISOLATION_RUNTIME_IMAGE =
-  "ghcr.io/capybara-hq/capybara-extension-runtime:0.1.0-rc.193";
+  "ghcr.io/capybara-hq/capybara-extension-runtime:0.1.0-rc.194";

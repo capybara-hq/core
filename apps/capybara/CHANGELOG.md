@@ -1,5 +1,24 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.194
+
+### Patch Changes
+
+- fb2fc49: `marketplaces.allowInsecureLoopback` and `tools.oauthAllowInsecureLoopback` are refused in the
+  official images and with NODE_ENV=production, like `net.allowInsecureLoopback`. The private
+  endpoint diagnosis counts `net.allowInsecureLoopback` only for an extension known to run
+  in-process, so it never reports ok what an isolated extension is refused.
+- 0c96950: `net.allowInsecureLoopback` is refused (the configuration does not load) in the official images and
+  with NODE_ENV=production, like `extensionPermissions.autoApprove`: it is for local development and
+  tests only. Wherever it loads it never applies to an isolated extension: an isolated extension's
+  `ctx.net` and push egress never reach loopback addresses over plain http.
+- Updated dependencies [a6be841]
+- Updated dependencies [fb2fc49]
+- Updated dependencies [0c96950]
+- Updated dependencies [d91493f]
+- Updated dependencies [d91493f]
+  - @capybara-hq/kernel@0.1.0-rc.166
+
 ## 0.1.0-rc.193
 
 ### Patch Changes
