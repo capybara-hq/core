@@ -16,7 +16,12 @@ import {
 
 const RECENT_VAULT_MS = 2 * EXTENSION_ENGINE_REQUEST_TIMEOUT_MS;
 const STAGED_ARCHIVE_MAX_AGE_MS = 60 * 60 * 1000;
-/** A file in each vault naming the sandbox class it was staged for (read back at a restart). */
+/**
+ * A file in each vault naming the sandbox class it was staged for (read back at a restart). The
+ * sandbox never sees it: its mounts are the vault's package directory and its sockets, not the
+ * vault itself. The bind checks verify fixed paths, not a vault's entries, and a sweep removes the
+ * vault whole.
+ */
 export const VAULT_CLASS_FILE = "class";
 
 /** The class a vault records, or undefined when it records none (or not a valid one). */

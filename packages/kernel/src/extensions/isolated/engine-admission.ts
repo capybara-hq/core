@@ -205,10 +205,12 @@ export class SandboxAdmission {
   /** Reserves `path` for `owner` (a launch), or says why not. A held path is `held`. */
   reserve(path: string, owner: string, cls: SandboxClass): "held" | SandboxRefusal | "reserved" {
     if (this.held.has(path)) return "held";
-    this.launched(owner);
     const refusal = this.refusal(owner, this.capacity.classes[cls].memoryBytes);
     if (refusal) return refusal;
     this.held.set(path, { owner, bytes: this.capacity.classes[cls].memoryBytes });
+    // Only an admitted launch makes its owner live: a refused one does not take a floor share
+    // (#1838 review L1).
+    this.launched(owner);
     return "reserved";
   }
 
