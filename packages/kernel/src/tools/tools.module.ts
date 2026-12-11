@@ -40,6 +40,7 @@ import { BuiltinTools } from "./builtins/builtin-tools.js";
 import { WebPages } from "./builtins/web/page-cache.js";
 import { ConnectorAccountPolicies } from "./connector-account-policies.js";
 import { ConnectorContent } from "./connector-content.js";
+import { ConnectorReferencesModule } from "./connector-references.js";
 import { ConnectorToolsQueueModule } from "./connector-tools-jobs.js";
 import { ConnectorsService } from "./connectors.service.js";
 import { CredentialsModule } from "./credentials.module.js";
@@ -120,6 +121,8 @@ import { WatchedWaitsLock } from "./watched-waits-lock.js";
     AutomationStoreModule,
     // connector credentials (also the git gateway's, without importing this module)
     CredentialsModule,
+    // the one-use references connector code gets instead of credentials (claimed by ctx.net)
+    ConnectorReferencesModule,
     // the agent the mentionable connectors are listed for, as the viewer may see it
     AgentLookupModule,
   ],

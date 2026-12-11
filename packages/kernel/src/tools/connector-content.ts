@@ -1,10 +1,4 @@
-import type {
-  AuthInjection,
-  ConnectorSession,
-  Logger,
-  PromptInfo,
-  ToolResult,
-} from "@capybara-hq/plugin-sdk";
+import type { ConnectorSession, Logger, PromptInfo, ToolResult } from "@capybara-hq/plugin-sdk";
 import { ToolError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { ApiError } from "../errors.js";
@@ -12,7 +6,17 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { Breaker } from "./breaker.js";
-import { type ConnectorAuth, CredentialMissing, Credentials } from "./credentials.js";
+import {
+  CONNECTOR_REFERENCE_MAX_TTL_MS,
+  ConnectorReferences,
+  connectorAuth,
+} from "./connector-references.js";
+import {
+  type AuthInjection,
+  type ConnectorAuth,
+  CredentialMissing,
+  Credentials,
+} from "./credentials.js";
 import { renderResult } from "./outputs.js";
 import { redactDeep, redactorFor } from "./redact.js";
 import { ToolRegistry } from "./registry.js";
@@ -146,6 +150,9 @@ export class ConnectorContent {
     @Inject(Breaker) private readonly breaker: Pick<Breaker, "check">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
+    /** Issues the one-use references a connector session gets instead of credentials. */
+    @Inject(ConnectorReferences)
+    private readonly references: Pick<ConnectorReferences, "issue">,
   ) {}
 
   private async activeConnectors(orgId: string): Promise<ConnectorRow[]> {
@@ -203,8 +210,8 @@ export class ConnectorContent {
     work: (s: ConnectorSession) => Promise<T>,
     operation: "resource" | "prompt" = "resource",
   ): Promise<T> {
-    const connector = await this.registry.findEnabledConnector(orgId, app.connector);
-    if (!connector) {
+    const found = await this.registry.findEnabledConnector(orgId, app.connector);
+    if (!found) {
       throw new ApiError(
         "connector.connect_failed",
         `The connector ${app.connector} is unavailable in this organization`,
@@ -217,6 +224,7 @@ export class ConnectorContent {
         `The connector is temporarily unavailable; retry in ${breaker.retryAfterSeconds}s`,
       );
     }
+    const { connector } = found;
     const auth = app.auth as ConnectorAuth;
     const use = { operation, connector, endpoint: app.endpoint };
     const injected: AuthInjection[] = [];
@@ -231,16 +239,27 @@ export class ConnectorContent {
     const redact = () => redactorFor(injected);
     let session: ConnectorSession | undefined;
     try {
-      await getAuth(); // 缺凭据（CredentialMissing）在打开会话之前就确定
+      await getAuth(); // a missing credential (CredentialMissing) is settled before a session opens
+      const signal = AbortSignal.timeout(timeoutMs);
       session = await connector.open({
         endpoint: app.endpoint,
-        auth: getAuth,
+        // a one-use reference per request; the credential stays in the kernel
+        auth: connectorAuth({
+          references: this.references,
+          plugin: found.plugin,
+          orgId,
+          connector,
+          endpoint: app.endpoint,
+          injection: getAuth,
+          signal,
+          ttlMs: Math.min(timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
+        }),
         onUnauthorized: async () => {
           const stale = injected.at(-1);
           cached = undefined;
           await this.credentials.onUnauthorized(orgId, app.id, auth, accountId, stale, use);
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
         orgId,
       });
       return redactDeep(await work(session), redact()) as T;

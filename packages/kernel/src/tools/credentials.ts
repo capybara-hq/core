@@ -1,4 +1,3 @@
-import type { AuthInjection } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { type Expression, type SqlBool, sql } from "kysely";
@@ -35,6 +34,16 @@ import {
   OAuthTokens,
 } from "./oauth/tokens.js";
 import { injectionSecrets } from "./redact.js";
+
+/**
+ * The credential of one connector request as the kernel holds it: the headers and query parameters
+ * it attaches. It never reaches connector code: connectors get a one-use reference
+ * (`connector-references.ts`) that `ctx.net` resolves on the kernel side.
+ */
+export interface AuthInjection {
+  headers: Record<string, string>;
+  query?: Record<string, string>;
+}
 
 export type Ownership = "org" | "personal";
 

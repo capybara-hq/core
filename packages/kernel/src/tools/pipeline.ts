@@ -1,5 +1,4 @@
 import {
-  type AuthInjection,
   CARD_BADGE_MAX,
   CARD_TEXT_MAX,
   type ConnectorSession,
@@ -173,7 +172,17 @@ import {
 } from "./call-scope.js";
 import { canonicalJson } from "./canonical-json.js";
 import { ConnectorDisabled } from "./connector-disabled.js";
-import { type ConnectorAuth, CredentialMissing, Credentials } from "./credentials.js";
+import {
+  CONNECTOR_REFERENCE_MAX_TTL_MS,
+  ConnectorReferences,
+  connectorAuth,
+} from "./connector-references.js";
+import {
+  type AuthInjection,
+  type ConnectorAuth,
+  CredentialMissing,
+  Credentials,
+} from "./credentials.js";
 import { ToolDrift } from "./drift.js";
 import { ElicitationSession } from "./elicitation.js";
 import {
@@ -607,6 +616,11 @@ interface PipelineDeps {
   > &
     Partial<Pick<ToolRegistry, "silentRefusal">>;
   readonly credentials: Pick<Credentials, "injection" | "onUnauthorized">;
+  /**
+   * Issues the one-use references connector code gets instead of credentials; absent (hand-built
+   * pipelines that pass none): a connection with credentials fails closed.
+   */
+  readonly connectorReferences: Pick<ConnectorReferences, "issue"> | undefined;
   readonly breaker: Pick<Breaker, "check" | "failure" | "success">;
   readonly outputs: Pick<ToolOutputs, "save" | "load">;
   /** 策略为 `ask` 时建审批；续跑时读该调用的审批结果。 A refused network host: a network ask. */
@@ -653,10 +667,10 @@ interface PipelineDeps {
    */
   panels(plugin: string): ReadonlySet<string>;
   /**
-   * 连接器在调用途中报告工具清单变了（MCP `notifications/tools/list_changed`）：内核安排一次该连接器的漂移检查。
-   * 不等待、不抛错（实现自己吞掉错误）。
+   * A connector reported mid-call that its tool list changed (MCP `notifications/tools/list_changed`):
+   * the kernel schedules one drift check of that connector. A failure is logged by the caller.
    */
-  onToolsChanged(orgId: string, connectorId: string): void;
+  onToolsChanged(orgId: string, connectorId: string): Promise<void>;
   /**
    * Dispatches the sub-agent of an `Agent` call (sub-agents spec §7.1; `dispatchSubagent`). Without
    * it, `Agent` calls reach the builtin's guard, which refuses them.
@@ -1615,6 +1629,10 @@ export class ToolPipeline {
     @Optional()
     @Inject(ReplicaStatusStore)
     private readonly replicas?: Pick<ReplicaStatusStore, "isolationRefusesKey">,
+    /** Connector credential references; absent (hand-built pipelines): credentials fail closed. */
+    @Optional()
+    @Inject(ConnectorReferences)
+    connectorReferences?: Pick<ConnectorReferences, "issue">,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -1627,6 +1645,7 @@ export class ToolPipeline {
       eventLog,
       registry,
       credentials,
+      connectorReferences,
       breaker,
       outputs,
       approvals,
@@ -1650,8 +1669,8 @@ export class ToolPipeline {
             .filter((r) => r.slot.id === "conversation.panel")
             .map((r) => r.contribution.id),
         ),
-      onToolsChanged: (orgId, connectorId) => {
-        void drift?.onToolsChanged(orgId, connectorId);
+      onToolsChanged: async (orgId, connectorId) => {
+        await drift?.onToolsChanged(orgId, connectorId);
       },
       get subagents() {
         return subagents ? { dispatch: (a: DispatchArgs) => subagents.dispatch(a) } : undefined;
@@ -5470,13 +5489,14 @@ export class ToolPipeline {
     if (app?.status !== "active") {
       return { kind: "error", message: `The app providing ${tool.key} is no longer available.` };
     }
-    const connector = await registry.findEnabledConnector(orgId, app.connector);
-    if (!connector) {
+    const found = await registry.findEnabledConnector(orgId, app.connector);
+    if (!found) {
       return {
         kind: "error",
         message: `The connector for ${tool.key} is unavailable in this organization.`,
       };
     }
+    const { connector } = found;
     const state = await breaker.check(orgId, connectorId);
     if (state.open) {
       return {
@@ -5492,7 +5512,7 @@ export class ToolPipeline {
       endpoint: app.endpoint,
     } as const;
     let injection: Promise<AuthInjection> | undefined;
-    /** 本次调用实际注入过的凭据（含 401 后重新读取的），结果打码用。 */
+    /** The credentials this call injected (including those read again after a 401), for redaction. */
     const injected: AuthInjection[] = [];
     // The kernel's credential layer saw the connector disabled during this call. Recorded here,
     // where the kernel reads credentials, so the outcome does not depend on the error a connector
@@ -5585,9 +5605,12 @@ export class ToolPipeline {
         async (signal) => {
           opened = connector.open({
             endpoint: app.endpoint,
-            auth: getAuth,
-            // OAuth：在刷新锁内强制刷新（别的副本已刷新则直接用新 token）；之后丢弃本次调用缓存的注入，
-            // 连接器重试时重新读取。refresh 被拒 → CredentialMissing，经连接器原样抛出，下面转成「需要连接」。
+            // a one-use reference per request; the credential stays in the kernel
+            auth: this.connectorAuth(found.plugin, orgId, connector, app.endpoint, getAuth, signal),
+            // OAuth: force a refresh under the refresh lock (a refresh another replica made is used
+            // as is), then drop this call's cached injection so the retry reads it again. A refused
+            // refresh is CredentialMissing, rethrown by the connector and turned into "connection
+            // required" below.
             onUnauthorized: async () => {
               const stale = injected.at(-1);
               injection = undefined;
@@ -5598,9 +5621,9 @@ export class ToolPipeline {
             signal,
             orgId,
             onElicit: elicit.handle,
-            onToolsChanged: () => {
+            onToolsChanged: async () => {
               try {
-                this.deps.onToolsChanged(orgId, connectorId);
+                await this.deps.onToolsChanged(orgId, connectorId);
               } catch (err) {
                 this.deps.log.warn("tools changed notification failed", {
                   orgId,
@@ -5730,6 +5753,35 @@ export class ToolPipeline {
       raced?.dispose();
       call.dispose();
     }
+  }
+
+  /**
+   * `ConnectorOpenArgs.auth` of one connector call: references bound to the connector's plugin,
+   * the org and the call (`signal`), claimable until the call's deadline (at most a minute).
+   */
+  private connectorAuth(
+    plugin: string,
+    orgId: string,
+    connector: Parameters<typeof connectorAuth>[0]["connector"],
+    endpoint: unknown,
+    injection: () => Promise<AuthInjection>,
+    signal: AbortSignal,
+  ) {
+    const references = this.deps.connectorReferences;
+    return connectorAuth({
+      references: references ?? {
+        issue: () => {
+          throw new ToolError("Connector credentials are unavailable on this server.");
+        },
+      },
+      plugin,
+      orgId,
+      connector,
+      endpoint,
+      injection,
+      signal,
+      ttlMs: Math.min(this.config.get().tools.timeoutMs, CONNECTOR_REFERENCE_MAX_TTL_MS),
+    });
   }
 
   /** 关闭会话（打开仍在进行时等它完成后关闭），最多等 {@link CLOSE_WAIT_MS}；失败只记日志。 */

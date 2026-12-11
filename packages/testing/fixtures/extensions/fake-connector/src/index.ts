@@ -5,6 +5,7 @@ import {
   type ConnectorInspection,
   type ConnectorOpenArgs,
   type ConnectorSession,
+  credentialOrigin,
   defineExtension,
   type ElicitationRequest,
   type ExtensionNet,
@@ -39,7 +40,9 @@ import { z } from "zod";
  *   what is reachable: test kernels set `net.allowInsecureLoopback`); credential headers are
  *   rejected;
  * - every request goes through `ctx.net.fetch` with the session's `orgId`;
- * - `auth()` before every request, one `onUnauthorized()` + retry on 401, redirects not followed;
+ * - `auth()` before every request: its one-use `secretRef` goes to `ctx.net.fetch`, which attaches
+ *   the credential for the endpoint's `url` origin (the field marked `credentialOrigin()`; `apiUrl`
+ *   is not); one `onUnauthorized()` + retry on 401, redirects not followed;
  *   a 5xx answer's body is logged as the warning `fake-connector request failed` (the kernel
  *   redacts credentials in extension logs);
  * - `listTools` puts `{ tool: <route> }` into `connectorData`, where the route is the tool's
@@ -123,9 +126,12 @@ const isCredentialHeader = (name: string): boolean =>
 export function fakeEndpointSchema() {
   return z
     .object({
-      url: z.url().refine(urlAllowed, {
-        message: "URL must use http or https",
-      }),
+      // the one field whose origin receives the connection's credentials
+      url: credentialOrigin(
+        z.url().refine(urlAllowed, {
+          message: "URL must use http or https",
+        }),
+      ),
       /** Free-form text the connector ignores (large-endpoint tests). */
       notesText: z.string().optional().meta({ title: "Connector notes" }),
       /**
@@ -202,7 +208,10 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A fetch that injects `auth()` before every request and retries once after `onUnauthorized()`. */
+/**
+ * A fetch that passes a fresh `auth()` reference with every request (the kernel attaches the
+ * credential) and retries once after `onUnauthorized()`.
+ */
 function authedFetch(
   net: ExtensionNet,
   orgId: string,
@@ -215,17 +224,14 @@ function authedFetch(
   return async (input: string | URL, init?: RequestInit): Promise<Response> => {
     const method = (init?.method ?? "GET").toUpperCase();
     const send = async (): Promise<Response> => {
-      const inj = auth ? await auth() : { headers: {} };
-      const url = new URL(input);
-      for (const [k, v] of Object.entries(inj.query ?? {})) url.searchParams.set(k, v);
+      const { secretRef } = auth ? await auth() : {};
       const headers = new Headers(init?.headers);
       for (const [k, v] of Object.entries(endpoint.headers)) if (!headers.has(k)) headers.set(k, v);
-      for (const [k, v] of Object.entries(inj.headers)) headers.set(k, v);
       const s = init?.signal ? AbortSignal.any([init.signal, signal]) : signal;
       return net.fetch(
-        url.toString(),
+        new URL(input).toString(),
         { ...init, headers, signal: s, redirect: "manual" },
-        { orgId },
+        { orgId, ...(secretRef !== undefined && { secretRef }) },
       );
     };
     const noRedirect = async (r: Response) => {
@@ -292,11 +298,8 @@ async function connect(
   const onToolsChanged = args.onToolsChanged;
   if (onToolsChanged) {
     client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
-      try {
-        onToolsChanged();
-      } catch {
-        // the callback must not fail the call
-      }
+      // not awaited: a rejection only means no check was scheduled, never a failed call
+      onToolsChanged().catch(() => {});
     });
   }
   try {

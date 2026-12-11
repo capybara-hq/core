@@ -12,6 +12,7 @@ export * from "./config-ui.js";
 export * from "./config-url-fetch.js";
 export * from "./connector.js";
 export * from "./connector-auth.js";
+export * from "./connector-credential-origin.js";
 export * from "./context.js";
 export * from "./conversation-target.js";
 export {

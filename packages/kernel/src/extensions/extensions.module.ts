@@ -13,6 +13,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { DeviceReportsModule } from "../sandbox/device-reports.module.js";
 import { ShareLivenessModule } from "../shares/liveness.js";
 import { StorageModule } from "../storage/storage.module.js";
+import { ConnectorReferencesModule } from "../tools/connector-references.js";
 import { EmbedTicketsModule } from "../ui/embed-tickets.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin } from "./admin-view.js";
@@ -71,6 +72,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     UsageSubscribersModule,
     // ctx.net reads each org's allowed internal endpoints per call
     OrgNetworkAllowancesModule,
+    // ctx.net and the isolated broker claim connector credential references
+    ConnectorReferencesModule,
     // ctx.dialIn: the dial-in relay (global infrastructure only: no cycle)
     DialInRelayModule,
     // ctx.devices: the stored device reports and the authority epoch (registry and ceiling writes)

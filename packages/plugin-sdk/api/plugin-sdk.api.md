@@ -179,12 +179,6 @@ export type AuthHint = {
 });
 
 // @public
-export interface AuthInjection {
-    headers: Record<string, string>;
-    query?: Record<string, string>;
-}
-
-// @public
 export type AvailableHook = (typeof HOOKS_AVAILABLE)[number];
 
 // @public
@@ -822,6 +816,16 @@ export const ConnectorAuthSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
 }, z.core.$strict>], "type">;
 
 // @public
+export interface ConnectorCredential {
+    secretRef?: SecretReference;
+}
+
+// Warning: (ae-forgotten-export) The symbol "JsonSchema_2" needs to be exported by the entry point index.d.ts
+//
+// @public
+export function connectorEndpointJsonSchema(schema: z.ZodTypeAny): JsonSchema_2;
+
+// @public
 export interface ConnectorInspection {
     authHints: AuthHint[];
     operations?: ConnectorOperation[];
@@ -829,10 +833,10 @@ export interface ConnectorInspection {
 
 // @public
 export interface ConnectorOpenArgs {
-    auth: () => Promise<AuthInjection>;
+    auth: () => Promise<ConnectorCredential>;
     endpoint: unknown;
     onElicit?: (request: ElicitationRequest) => Promise<ElicitationResponse>;
-    onToolsChanged?: () => void;
+    onToolsChanged?: () => Promise<void>;
     onUnauthorized: () => Promise<void>;
     orgId: string;
     signal: AbortSignal;
@@ -1108,6 +1112,9 @@ export interface CounterProvider extends Partial<UsageCounterProvider>, Partial<
 }
 
 // @public
+export const CREDENTIAL_ORIGIN_KEYWORD = "x-capybara-credential-origin";
+
+// @public
 export const CREDENTIAL_PLACEMENT_KEY_PREFIXES: readonly ["permissions.net.bearer:", "permissions.net.credential-exchange:"];
 
 // @public
@@ -1118,6 +1125,15 @@ export type CredentialDestination = {
     kind: "config-url";
     field: string;
 };
+
+// @public
+export function credentialOrigin<T extends z.ZodTypeAny>(schema: T): T;
+
+// @public
+export function credentialOriginFields(schema: JsonSchema_2): string[];
+
+// @public
+export function credentialOrigins(schema: JsonSchema_2, endpoint: unknown): string[];
 
 // @public
 export type CredentialPlacement = {

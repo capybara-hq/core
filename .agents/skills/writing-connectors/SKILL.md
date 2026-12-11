@@ -41,10 +41,10 @@ interface Connector {
 interface ConnectorOpenArgs {
   endpoint: unknown;                        // already validated against endpointSchema
   orgId: string;                            // the org the session serves (pass to ctx.net.fetch)
-  auth(): Promise<AuthInjection>;           // { headers, query? }
+  auth(): Promise<ConnectorCredential>;     // { secretRef? }: a one-use reference, never the value
   onUnauthorized(): Promise<void>;
   signal: AbortSignal;
-  onToolsChanged?(): void;                  // optional
+  onToolsChanged?(): Promise<void>;         // optional
   onElicit?(req: ElicitationRequest): Promise<ElicitationResponse>;   // optional
 }
 interface ConnectorSession {
@@ -71,9 +71,11 @@ For every `listTools` (install / refresh / drift check), every tool call, and ev
 
 ## Rules for outbound requests
 
-- **Call `auth()` before every request** and merge the returned `headers` / `query` into the request; do not fetch it once at session start and reuse it (credentials may refresh). The kernel decrypts credentials and they appear only at this moment; the connector does not store, log or echo them.
+- **Call `auth()` before every request** and pass its `secretRef` to `ctx.net.fetch(url, init, { orgId, secretRef })`; do not fetch it once at session start and reuse it (a reference is spent by one request, and credentials may refresh). `{}` (no `secretRef`) means the connection authenticates with nothing. The token or key never reaches connector code, on either tier: the kernel keeps the injection (`AuthInjection`, `tools/credentials.ts`) and `ConnectorReferences` (`tools/connector-references.ts`, process-local, tied to the operation on this replica) issues a reference (`ccr_` + 32 random bytes) bound to the connector's plugin, the org, the operation's signal and the credential origins, valid until the operation's deadline and at most 60 s. The shared adapter `connectorAuth` builds `auth` for every kernel caller (the pipeline, drift / listing, connector content) over each caller's own cached injection, so the `injected` list for result redaction and the 401 `stale` logic are unchanged.
+- **Credential origins.** Only endpoint fields the connector marks with `credentialOrigin()` (zod meta `{ credentialOrigin: true }`; MCP's `url`, OpenAPI's `baseUrl`, never `specUrl`) receive credentials; the kernel reads the mark only through the SDK (`connectorEndpointJsonSchema`, `credentialOrigins`, `credentialOriginFields`) and takes the exact `URL.origin` of each marked http(s) value. A claim matches scheme, host and port exactly (no suffix or subdomain match). A connection with credentials whose endpoint sets no such value gets a ToolError naming the fields to set (`This connection has credentials but its endpoint sets no credential origin: set baseUrl.`).
+- **What `ctx.net` does with a reference** (`ctx/net.ts`, in process; the isolated broker claims the same references for its revision's extension and the invocation's org and hands `ctx.net` the injection): claims it (spent whatever follows), requires an org, the exact origin, no URL user info and none of the plugin's own `authorization` / cookie / `host` / `forwarded` / `x-forwarded-host` headers; https, or plain http only where `safeFetch` allows it for the org (an `http://host:port` origin allowance, or loopback under `net.allowInsecureLoopback` for in-process instances); sets the injection's headers (overwriting same-named ones) and query parameters; refuses redirects; strips every injected value (header values, the token after `Bearer` / `Basic`, query values and their encodings) from the response headers and body; transport errors are generic.
 - **On 401, call `onUnauthorized()` once and retry once with a fresh `auth()`**; if it is still 401, throw `ToolError("Authentication failed for this app; ask the user to reconnect it.")`. Do not loop; do not retry other errors inside the extension either: retry and the circuit breaker belong to the kernel.
-- **Do not follow redirects** (`fetch(…, { redirect: "manual" })`, any 3xx is an error): following would carry the request body and the injected credential headers to another origin. Fetching a remote description document (OpenAPI's `specUrl`) also carries no credentials and follows no redirects.
+- **Do not follow redirects** (`fetch(…, { redirect: "manual" })`, any 3xx is an error): following would carry the request body to another origin (a credentialed request refuses every redirect in `ctx.net` anyway). Fetching a remote description document (OpenAPI's `specUrl`) also carries no credentials and follows no redirects.
 - Reject any outbound address that is not https (loopback excepted), including server addresses declared in documents.
 - Remote content is untrusted: the kernel sanitizes the `inputSchema` in a remote description before validation (removes `pattern` / `patternProperties` / `format`; when these constraints appear under `not` / `oneOf` / `if` / `then` / `else`, or the schema uses `unevaluatedProperties` / `unevaluatedItems`, removing them is not necessarily a relaxation and the whole schema is not validated; schemas over 64 KB or nested deeper than 32 levels are not validated; each schema gets its own Ajv instance); the connector also limits response body size and read time itself (openapi: document 2 MB / 30 seconds, response body 5 MB).
 
@@ -102,7 +104,7 @@ The wizard's first step reads `GET /api/v1/orgs/:orgId/connectors/kinds` (`conne
 
 ## `onToolsChanged`
 
-When the remote reports that the tool list changed (MCP `notifications/tools/list_changed`), call `args.onToolsChanged?.()`: do not wait, an error only logs a warn, it does not affect the current call, and it may be called multiple times. The kernel uses it to enqueue one drift check for that connector (maintenance queue, deduplicated by jobId `drift-<connectorId>-<minute bucket>`). The connector must not re-fetch the list itself.
+When the remote reports that the tool list changed (MCP `notifications/tools/list_changed`), call `args.onToolsChanged?.()`: it returns a promise the connector need not await (catch its rejection), an error only logs a warn, it does not affect the current call, and it may be called multiple times. The kernel uses it to enqueue one drift check for that connector (maintenance queue, deduplicated by jobId `drift-<connectorId>-<minute bucket>`). The connector must not re-fetch the list itself.
 
 Unattended drift checks skip personal-credential connectors because they have no acting account.
 Explicit refresh and first connection can list tools with the acting account's credential.

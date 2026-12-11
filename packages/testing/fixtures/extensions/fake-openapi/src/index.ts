@@ -5,6 +5,7 @@ import {
   type ConnectorInspection,
   type ConnectorOpenArgs,
   type ConnectorSession,
+  credentialOrigin,
   defineExtension,
   type ExtensionNet,
   ToolError,
@@ -36,8 +37,10 @@ import { z } from "zod";
  *   operations (`id` = name);
  * - a session lists one tool per operation (all, or the endpoint's `operations`), named by the
  *   operation, with input `{ body? }` and `connectorData` `{ method, path }`; a call sends the
- *   method to `baseUrl` (endpoint, else document, else the spec URL's origin) + path with `auth()`
- *   injected (one `onUnauthorized()` + retry on 401), the JSON `body`, and no redirects. A 4xx is a
+ *   method to `baseUrl` (endpoint, else document, else the spec URL's origin) + path with a fresh
+ *   `auth()` reference passed to `ctx.net.fetch` (one `onUnauthorized()` + retry on 401), the JSON
+ *   `body`, and no redirects. Only the endpoint's `baseUrl` is a credential origin
+ *   (`credentialOrigin()`; never `specUrl`), so a connection with credentials sets it. A 4xx is a
  *   tool error result (`HTTP <status>: <body>`); a 5xx or an unreachable server is a ToolError of
  *   kind `unavailable`.
  */
@@ -60,7 +63,8 @@ export function fakeOpenApiEndpointSchema() {
   return z
     .object({
       specUrl: url,
-      baseUrl: url.optional(),
+      // the one field whose origin receives the connection's credentials
+      baseUrl: credentialOrigin(url).optional(),
       operations: z.array(z.string().min(1)).optional(),
     })
     .strict();
@@ -177,10 +181,9 @@ async function openSession(
       }
       const body = isObj(input) && isObj(input.body) ? JSON.stringify(input.body) : undefined;
       const send = async (): Promise<Response> => {
-        const inj = await args.auth();
+        const { secretRef } = await args.auth();
         const url = new URL(path.replace(/^\//, ""), base.endsWith("/") ? base : `${base}/`);
-        for (const [k, v] of Object.entries(inj.query ?? {})) url.searchParams.set(k, v);
-        const headers = new Headers(inj.headers);
+        const headers = new Headers();
         if (body !== undefined) headers.set("content-type", "application/json");
         try {
           return await net.fetch(
@@ -192,7 +195,7 @@ async function openSession(
               signal: AbortSignal.any([signal, args.signal]),
               redirect: "manual",
             },
-            { orgId: args.orgId },
+            { orgId: args.orgId, ...(secretRef !== undefined && { secretRef }) },
           );
         } catch (e) {
           if (signal.aborted || args.signal.aborted) throw e;

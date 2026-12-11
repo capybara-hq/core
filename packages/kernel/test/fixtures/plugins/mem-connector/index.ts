@@ -1,7 +1,8 @@
 import {
-  type AuthInjection,
   CONNECTOR_EXTENSION_POINT,
   type Connector,
+  type ConnectorOpenArgs,
+  credentialOrigin,
   defineExtension,
   type ExtensionContext,
   type InputForm,
@@ -9,6 +10,53 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
+
+/** The credential the in-memory server received: what the kernel attached for the reference. */
+export interface MemAuth {
+  headers: Record<string, string>;
+  query?: Record<string, string>;
+}
+
+/**
+ * The default credential origin of a mem endpoint (its `url`): the kernel binds the connection's
+ * references to it. Nothing listens there; the in-memory server resolves its references itself.
+ */
+export const MEM_URL = "https://mem-connector.test/";
+
+/**
+ * Test only: the connector reference registries of the test kernels in this process
+ * (`helpers/runs.ts` registers each one it starts). The in-memory server resolves a reference the
+ * way `ctx.net` would, for this plugin, the session's org and the endpoint's URL: one use, exact
+ * origin.
+ */
+type ReferenceClaim = (args: { plugin: string; orgId: string; ref: string; url: string }) => {
+  injection: MemAuth;
+};
+
+class UnauthorizedError extends Error {
+  override name = "UnauthorizedError";
+}
+
+function claimers(): Set<{ claim: ReferenceClaim }> {
+  const g = globalThis as { __testConnectorReferences?: Set<{ claim: ReferenceClaim }> };
+  g.__testConnectorReferences ??= new Set();
+  return g.__testConnectorReferences;
+}
+
+/** The credential behind `auth()`'s reference, as the in-memory server receives it. */
+async function received(args: ConnectorOpenArgs, url: string): Promise<MemAuth> {
+  const { secretRef } = await args.auth();
+  if (secretRef === undefined) return { headers: {} };
+  for (const registry of claimers()) {
+    try {
+      return registry.claim({ plugin: "mem-connector", orgId: args.orgId, ref: secretRef, url })
+        .injection;
+    } catch {
+      // another kernel's registry, or refused: try the next
+    }
+  }
+  throw new UnauthorizedError("unauthorized: the credential reference was refused");
+}
 
 /** 一个内存「服务端」：测试往 `memServers()` 里放工具清单、故障与要求的令牌。 */
 export interface MemServer {
@@ -23,8 +71,8 @@ export interface MemState {
   servers: Record<string, MemServer>;
   opened: number;
   closed: number;
-  /** 每次会话拿到的鉴权注入（测试断言用）。 */
-  auths: AuthInjection[];
+  /** The credential the server received on each listing (for assertions). */
+  auths: MemAuth[];
   /** callTool 调用记录（工具执行管线测试用）。 */
   calls: { server: string; name: string; input: unknown }[];
   /** The Authorization header each callTool got (whose credential a call used). */
@@ -51,29 +99,26 @@ export function memState(): MemState {
   return g.__memConnector;
 }
 
-class UnauthorizedError extends Error {
-  override name = "UnauthorizedError";
-}
-
 const connector: Connector = {
   kind: "mem",
-  // url / headers 只为测试内核对端点的通用处理（凭据样式的头 / query 拒绝、对非管理员隐藏），连接时不用
+  // `url` is the credential origin (default MEM_URL); `url` and `headers` also test the kernel's
+  // generic endpoint handling (credential-like headers and query refused, hidden from non-admins)
   endpointSchema: z
     .object({
       server: z.string().min(1),
-      url: z.string().optional(),
+      url: credentialOrigin(z.string().default(MEM_URL)),
       headers: z.record(z.string(), z.string()).optional(),
     })
     .strict(),
   async open(args) {
     const st = memState();
-    const { server } = args.endpoint as { server: string };
+    const { server, url = MEM_URL } = args.endpoint as { server: string; url?: string };
     st.opened++;
     return {
       async listTools() {
         const s = st.servers[server];
         if (!s) throw new Error(`no such server ${server}`);
-        const auth = await args.auth();
+        const auth = await received(args, url);
         st.auths.push(auth);
         if (s.requireAuth !== undefined && auth.headers.Authorization !== s.requireAuth) {
           throw new UnauthorizedError("unauthorized");
@@ -84,7 +129,7 @@ const connector: Connector = {
       async callTool(name, input) {
         st.calls.push({ server, name, input });
         // record whose credential the call carries; a connector without one still runs
-        const auth = await args.auth().catch(() => null);
+        const auth = await received(args, url).catch(() => null);
         st.callAuths.push({ server, name, authorization: auth?.headers.Authorization });
         return { content: [{ type: "text", text: `called ${name}` }] };
       },

@@ -20,6 +20,7 @@ import type { NetworkRunState } from "../../src/sandbox/network-grants.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { Breaker } from "../../src/tools/breaker.js";
+import { ConnectorReferences } from "../../src/tools/connector-references.js";
 import { Credentials } from "../../src/tools/credentials.js";
 import type { OrgToolSwitches } from "../../src/tools/org-tool-switches.js";
 import { ToolOutputs } from "../../src/tools/outputs.js";
@@ -336,5 +337,7 @@ export function pipelineFor(d: PipelineTestDeps): ToolPipeline {
     undefined,
     undefined,
     d.replicas,
+    // connector calls get one-use credential references, as in the kernel
+    new ConnectorReferences(),
   );
 }
