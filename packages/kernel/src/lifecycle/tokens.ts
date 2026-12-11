@@ -10,7 +10,12 @@ export const KERNEL_FIXTURE_TRUST = Symbol("KERNEL_FIXTURE_TRUST");
  * keyed by plugin name ({@link KERNEL_ISOLATION_TEST_SEAMS}).
  */
 export interface IsolationTestAdmission {
-  /** Its client entry, client permission and UI components run in the page beside it. */
+  /**
+   * Its client entry, client permission and UI components run in the page beside it. Unlike the
+   * other flags, this widens the browser realm's admission: it is an explicit grant of browser full
+   * access inside a test kernel, used only to exercise plugins with a client (an in-page theme), and
+   * stands for no review outcome.
+   */
   browserFullAccess?: true;
   /** `identity-source@1` runs isolated before the catalog marks it isolatable (2.5a). */
   identitySourceFixture?: true;
@@ -41,6 +46,15 @@ export type KernelIsolationTestSeams = {
     };
   };
 };
+
+/** Refuses {@link KERNEL_FIXTURE_TRUST} and {@link KERNEL_ISOLATION_TEST_SEAMS} together. */
+export function assertTestSwitchesExclusive(
+  options: KernelFixtureTrust & KernelIsolationTestSeams,
+): void {
+  if (options[KERNEL_FIXTURE_TRUST] !== undefined && options[KERNEL_ISOLATION_TEST_SEAMS]) {
+    throw new Error("Fixture trust and the isolation test seams cannot be combined");
+  }
+}
 
 export type KernelFixtureTrust = {
   readonly [KERNEL_FIXTURE_TRUST]?:

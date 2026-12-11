@@ -20,8 +20,7 @@ import { setupSwagger } from "./infra/swagger/swagger.js";
 import { KernelModule } from "./kernel.module.js";
 import { KernelLifecycle } from "./lifecycle/kernel-lifecycle.js";
 import {
-  KERNEL_FIXTURE_TRUST,
-  KERNEL_ISOLATION_TEST_SEAMS,
+  assertTestSwitchesExclusive,
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
 } from "./lifecycle/tokens.js";
@@ -90,9 +89,7 @@ export async function buildKernelApp(
   options: KernelAppOptions = {},
 ): Promise<NestFastifyApplication> {
   validatePermissionConfigActivation(options.permissionConfigActivation);
-  if (options[KERNEL_FIXTURE_TRUST] !== undefined && options[KERNEL_ISOLATION_TEST_SEAMS]) {
-    throw new Error("Fixture trust and the isolation test seams cannot be combined");
-  }
+  assertTestSwitchesExclusive(options);
   const provisioner = provisionerUrlProblem(config);
   if (provisioner !== undefined) throw new Error(provisioner);
   const logger = options.logger ?? createConfiguredLogger(config);

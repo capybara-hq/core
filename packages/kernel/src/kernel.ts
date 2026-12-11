@@ -18,6 +18,7 @@ import type { PendingExtension } from "./extensions/admission.js";
 import { ExtensionHost } from "./extensions/host.js";
 import { runMigrationBackfill } from "./infra/database/kernel-db.js";
 import {
+  assertTestSwitchesExclusive,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
   type KernelFixtureTrust,
@@ -102,6 +103,7 @@ export async function migrateAll(
       onLoginPending?: (plugins: string[]) => void;
     } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
+  assertTestSwitchesExclusive(opts);
   const connectTimeoutMs = config.db.connectTimeoutMs;
   if (config.db.extensionProvisioningUrl !== undefined && config.db.mode !== "split")
     throw new Error("db.extensionProvisioningUrl requires db.mode split");

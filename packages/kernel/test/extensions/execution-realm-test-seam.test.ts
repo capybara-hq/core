@@ -221,3 +221,18 @@ describe("testIsolatedPointsFor", () => {
     expect(testIsolatedPointsFor(seams({}), "constructor")).toBeUndefined();
   });
 });
+
+describe("the isolation test seams and fixture trust", () => {
+  it("migrateAll refuses them together before touching the database", async () => {
+    const { migrateAll } = await import("../../src/kernel.js");
+    const { KERNEL_FIXTURE_TRUST } = await import("../../src/lifecycle/tokens.js");
+    // a config with no reachable database: the refusal comes first
+    const config = { db: { url: "postgresql://unreachable.invalid/db", connectTimeoutMs: 1 } };
+    await expect(
+      migrateAll(config as never, {
+        [KERNEL_FIXTURE_TRUST]: true,
+        [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { fixture: { pushProviderFixture: true } } },
+      }),
+    ).rejects.toThrow("Fixture trust and the isolation test seams cannot be combined");
+  });
+});
