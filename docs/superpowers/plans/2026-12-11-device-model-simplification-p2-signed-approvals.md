@@ -67,6 +67,20 @@ Phase 1 must be merged.
 - **Project directories are signed (maintainer, 2026-12-11).** From phase 2, adding a project on
   a device with an owner signs a `directory` statement with `lifetime: device`. The statement is
   revoked when the project is removed. Task 5 step 3b is in scope.
+- **Machine consent can be answered remotely by a signed statement (maintainer, 2026-12-12).** See
+  spec §5.4, "Machine consent from a signed statement". The tasks it touches:
+  - **Task 1:** the kind `machine-consent` and its subject shapes.
+  - **Task 3:** the kernel builds it from a refused operation's `details.prompt` and sends it as an
+    owed operation. Audit `device.machine_consent_signed`.
+  - **Task 4:** the machine verifies and records it with the key's name and fingerprint, drops the
+    queued prompt, and never overrides `never`. Tests:
+    - `signed machine consent turns the switch on`;
+    - `signed machine consent does not override never`;
+    - `machine consent for an old digest does not approve the new one`.
+  - **Task 7:** the "Allow on this computer" card, offered only with enrolled keys, with the
+    machine dialog's text.
+  - **Task 13:** a live acceptance step: away from the Mac, answer a first start from the phone or
+    the browser.
 
 ## Review Focus
 

@@ -235,7 +235,7 @@ and the machine verifies it before pinning K. The person can also re-enroll on t
 
 ```
 { v: 1, origin, orgId, deviceId, kind: "outside-sandbox" | "private-host" | "directory" |
-  "host-service" | "host-call" | "delegation" | "key-add" | "key-remove",
+  "host-service" | "host-call" | "machine-consent" | "delegation" | "key-add" | "key-remove",
   subject,                 // the command and cwd digest | host | absolute path |
                            // files digest | scope digest | delegation body | key
   lifetime: "call" | "conversation" | "device",
@@ -295,6 +295,36 @@ the operation with `approval_signature_invalid`, logs it in `commands.log`, and 
 - **What the dialog says.** It states this plainly ("while this is on, Capybara can run commands
   outside the sandbox on this computer without asking you, until 18:00"). It offers narrower
   delegations without `outside-sandbox` first.
+
+**Machine consent from a signed statement (amendment 2026-12-12, phase 2).** The on-machine consent
+questions of §6.1 are: the outside-sandbox switch, the host-services switch, and a service's first
+start or "updated" digest. In phase 1 they can be answered only on the computer, by a dialog or by
+`capybara-device prompts` in a terminal there. A person away from the computer could not answer
+them. The maintainer decided that an enrolled key may answer them remotely:
+
+- **The statement.** It is a new kind, `machine-consent`, with `lifetime: device`. Its subject is
+  one of:
+  - `{ switch: "outside-sandbox" }`;
+  - `{ switch: "host-services" }`;
+  - `{ service: "<extension>.<service>", digest }`.
+- **Where it is offered.** When an operation is refused because one of these questions is
+  unanswered (`not-now`, `timeout`, or a queued prompt), the conversation card offers "Allow on
+  this computer". It is offered only on a device with enrolled keys, in the web or the app. The
+  dialog shows the same text as the machine's dialog, residuals included.
+- **How it reaches the machine.** The kernel sends the signed statement as an owed operation, like
+  a revocation.
+- **What the machine checks.** It verifies the statement as in the checks above. It records the
+  answer in the consent file with the key's name and fingerprint, writes it to `commands.log`, and
+  the kernel audits it as `device.machine_consent_signed`. A queued prompt for the same question is
+  dropped.
+- **`never` stays local.** A signed statement never overrides an answer of `never` given on the
+  machine; only the machine can change it. A device without enrolled keys keeps the phase 1
+  behavior.
+- **Revoking.** A signed `machine-consent` can be revoked by a signed removal or on the machine
+  (`services revoke`, and the outside-sandbox command). Revoking owes the same stops as in §6.2.
+
+This keeps the baseline of §5.5. The person's own key answers, and the deployment cannot forge it.
+Losing all keys still needs the machine.
 
 **Where approvals cannot be signed.** An IM card (Lark, Slack, …) cannot sign. On a device with an
 owner, a widening ask from an IM thread links to the web or the app to sign. Asks that do not widen
