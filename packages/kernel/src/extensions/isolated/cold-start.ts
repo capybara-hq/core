@@ -22,6 +22,19 @@ export function markIsolatedPoint<T extends object>(impl: T): T {
   return impl;
 }
 
+/** Whether `impl` is an isolated extension point implementation (or a kernel wrapper of one). */
+export function isIsolatedPoint(impl: unknown): boolean {
+  return typeof impl === "object" && impl !== null && isolatedPoints.has(impl);
+}
+
+/**
+ * Records `wrapper` as isolated when `impl` is: the kernel hands callers wrappers of point
+ * implementations (the in-flight tracker's Proxy), which are other objects than the one marked.
+ */
+export function inheritIsolatedPoint(impl: object, wrapper: object): void {
+  if (isolatedPoints.has(impl)) isolatedPoints.add(wrapper);
+}
+
 /**
  * A caller's time limit for one call to `impl`: `timeoutMs` (the SDK contract) for an in-process
  * implementation; for an isolated one, `timeoutMs` plus {@link LANE_COLD_START_BUDGET_MS}, the
@@ -29,8 +42,7 @@ export function markIsolatedPoint<T extends object>(impl: T): T {
  * the method's `maxTimeoutMs` once its lane is ready.
  */
 export function isolatedCallBudget(impl: unknown, timeoutMs: number): number {
-  const isolated = typeof impl === "object" && impl !== null && isolatedPoints.has(impl);
-  return isolated ? timeoutMs + LANE_COLD_START_BUDGET_MS : timeoutMs;
+  return isIsolatedPoint(impl) ? timeoutMs + LANE_COLD_START_BUDGET_MS : timeoutMs;
 }
 
 /**

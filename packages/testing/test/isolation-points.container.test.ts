@@ -15,6 +15,10 @@ import { afterAll, describe, expect, it } from "vitest";
 // the kernel's render entry point attaches the file's read source to the args it passes; the
 // harness's kernel runs from source, so this is the module instance its isolated adapter reads
 import { previewSources } from "../../kernel/src/extensions/isolated/codecs/file-preview.js";
+import {
+  isolatedCallBudget,
+  LANE_COLD_START_BUDGET_MS,
+} from "../../kernel/src/extensions/isolated/cold-start.js";
 import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
 import {
   executionTierOf,
@@ -129,6 +133,15 @@ describe.skipIf(skip !== null)(
     it("context@1: the sandboxed provider adds its context", async () => {
       await withIsolatedPoint("isolation-context", async (kernel, orgId) => {
         const context = provided<ContextProvider>(kernel, "isolation-context", "context@1");
+        // what kernel callers get: the registry's entry (the in-flight tracker's Proxy) keeps the
+        // lane start budget of the isolated point
+        const listed = kernel.app
+          .get(ExtensionRegistry)
+          .list("context")
+          .find((entry) => entry.plugin === "isolation-context")?.impl;
+        expect(listed).toBeDefined();
+        expect(listed).not.toBe(context);
+        expect(isolatedCallBudget(listed, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
         const runId = randomUUID();
         const result = await context.provide({
           orgId,
