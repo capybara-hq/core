@@ -1,4 +1,5 @@
 import {
+  machineWriteRootRefusal,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
   type OperationRules,
@@ -52,6 +53,19 @@ const plainRoot = (path: string): boolean =>
   !path.split("/").includes(".");
 
 /**
+ * Why the machine refuses `path` as a write root whatever the kernel sends
+ * ({@link machineWriteRootRefusal}: `/`, a system directory, an ancestor of the home, the deny
+ * list, a protected path), or null. A path the check cannot read counts as refused.
+ */
+export function ownerRootRefusal(path: string, home: string): string | null {
+  try {
+    return machineWriteRootRefusal(path, home);
+  } catch {
+    return "invalid";
+  }
+}
+
+/**
  * The directories an operation on a device with an owner may write (device model simplification
  * design, §5.2), sorted and deduplicated:
  * - a conversation with a project: its working root (the project directory, or the workspace while
@@ -59,9 +73,11 @@ const plainRoot = (path: string): boolean =>
  * - a conversation without a project (free mode): the owner's home and the workspace;
  * - in both, the conversation's approved directories until they expire.
  *
- * Temporary files are the machine's own rule. What the machine always refuses (system directories,
- * secrets, protected paths) it refuses whatever this names. The base roots come first when the
- * list is capped at {@link OPERATION_RULES_MAX_WRITE_ROOTS}.
+ * Temporary files are the machine's own rule. A root the machine always refuses (system
+ * directories, secrets, protected paths, `/`, an ancestor of the home: {@link ownerRootRefusal})
+ * is never named when the home is known, except the workspace: the connection's own working
+ * directory, which the machine reported and serves (it lies in its state directory). The base roots come first when the list is capped at
+ * {@link OPERATION_RULES_MAX_WRITE_ROOTS}.
  */
 export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
   const base =
@@ -72,10 +88,14 @@ export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
     .filter((d) => d.expiresAt.getTime() > f.now.getTime())
     .map((d) => d.path)
     .sort(permissionCodePointCompare);
+  const home = f.place.home;
   const roots: string[] = [];
   for (const root of [...base, ...approved]) {
     if (roots.length >= OPERATION_RULES_MAX_WRITE_ROOTS) break;
-    if (plainRoot(root) && !roots.includes(root)) roots.push(root);
+    if (!plainRoot(root) || roots.includes(root)) continue;
+    if (root !== f.place.workspace && home !== null && ownerRootRefusal(root, home) !== null)
+      continue;
+    roots.push(root);
   }
   return roots.sort(permissionCodePointCompare);
 }
@@ -176,6 +196,7 @@ export class OperationRulesService {
     const { orgId, rootConversationId, deviceId } = input;
     assertAuthorityHeld("device", deviceId);
     assertAuthorityHeld("root", rootConversationId);
+    const now = new Date();
     const [directories, remembered, grant] = await Promise.all([
       this.db
         .selectFrom("conversation_device_directories")
@@ -184,7 +205,7 @@ export class OperationRulesService {
         .where("root_conversation_id", "=", rootConversationId)
         .where("device_id", "=", deviceId)
         .where("revoked_at", "is", null)
-        .where("expires_at", ">", new Date())
+        .where("expires_at", ">", now)
         .execute(),
       this.db
         .selectFrom("device_private_hosts")
@@ -199,7 +220,7 @@ export class OperationRulesService {
       bound: input.bound,
       place: input.place,
       directories: directories.map((d) => ({ path: d.path, expiresAt: d.expires_at })),
-      now: new Date(),
+      now,
       remembered: remembered.map((r) => r.host),
       runGrants: grant?.hosts ?? [],
     });

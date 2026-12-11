@@ -456,6 +456,25 @@ describe("device projects", () => {
     }
   });
 
+  it("add-project refuses a directory the machine never writes, without asking the device", async () => {
+    // a project on a device with an owner is a write root: the kernel never proposes one the
+    // machine refuses (machineWriteRootRefusal), and says why, in both languages
+    const d = await owned();
+    const machine = await connect(d);
+    for (const path of ["../../etc", ".ssh", ".config/fish", "../../opt/homebrew/lib"]) {
+      const res = await add(d.req, d.deviceId, { path, name: "nope" });
+      expect(res.statusCode, `${path}: ${res.body}`).toBe(422);
+      expect(res.json()).toMatchObject({
+        error: {
+          code: "device.project_refused",
+          details: [{ reason: { en: expect.any(String), zh: expect.any(String) } }],
+        },
+      });
+    }
+    expect(reqsOf(machine, "list")).toEqual([]);
+    expect(await storedOf(d.deviceId)).toEqual([]);
+  });
+
   it("refuses a root above the owner's home, without using the device; the home itself is fine", async () => {
     const d = await owned();
     const machine = await connect(d);

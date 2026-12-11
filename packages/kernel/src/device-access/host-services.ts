@@ -28,8 +28,9 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
+import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
-import { DeviceProviders, servesDialIn } from "../sandbox/providers.js";
+import { DeviceProviders } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
@@ -747,7 +748,7 @@ export class HostServiceAccess {
       .executeTakeFirst();
     if (row === undefined) throw notPersonal();
     const provider = this.providers.forDevice(row.provider);
-    if (provider !== undefined && !servesDialIn(provider))
+    if (provider !== undefined && !deviceHasOwner(provider))
       throw new DeviceAccessError(
         "not_personal_device",
         "Host services run only on a device connected from the person's own machine (capybara-device); this device is not one.",

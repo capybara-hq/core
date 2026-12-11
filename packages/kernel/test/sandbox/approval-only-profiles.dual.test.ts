@@ -382,6 +382,30 @@ async function setProfile(s: Scene, conv: string, profile: Profile): Promise<Per
 }
 
 /** Writes the org's settings through replica B (an org admin in a web session). */
+/** The super admin's session on replica B, created on first use. */
+let platformAdmin: Awaited<ReturnType<typeof session>> | undefined;
+/** The platform's device network ceiling and default, set by a super admin through replica B. */
+async function platformNetwork(network: {
+  ceiling: "open" | "allowlist";
+  default: "open" | "allowlist";
+}): Promise<void> {
+  if (platformAdmin === undefined) {
+    await accountsFor(db).createLocal({
+      login: "platform-admin",
+      password: PW,
+      displayName: "P",
+      superAdmin: true,
+    });
+    platformAdmin = await session(kB, "platform-admin");
+  }
+  const res = await platformAdmin({
+    method: "PUT",
+    url: "/api/v1/admin/settings",
+    payload: { devicesNetwork: network },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
 async function orgSettings(s: Scene, patch: Record<string, unknown>): Promise<void> {
   const res = await ownerB({
     method: "PATCH",
@@ -791,6 +815,35 @@ describe("org ceilings leave a device with an owner alone", () => {
     expect(
       (exec.args as { scope: { rules: { publicNetwork: unknown } } }).scope.rules,
     ).toMatchObject({ publicNetwork: "open" });
+    // widening the org again (a reset of Full consent for devices without an owner) and the
+    // platform's network ceiling and default moving both ways leave its Full access as it is
+    const changes = async () =>
+      (await eventsOf(db, conv)).filter((e) => e.type === "permission_profile_changed").length;
+    const before = await changes();
+    await orgSettings(s, { outsideSandbox: "allowed", deviceNetwork: { ceiling: "open" } });
+    await platformNetwork({ ceiling: "allowlist", default: "allowlist" });
+    await platformNetwork({ ceiling: "open", default: "open" });
+    expect((await permissions(s, conv)).profile).toBe("full-access");
+    expect(await changes()).toBe(before);
+  });
+
+  it("a platform and org narrowing and widening leave an owner device's pending grant valid", async () => {
+    const s = await scene();
+    const d = await localDevice(s, { network: "open" });
+    const conv = await conversation(s, d.deviceId);
+    await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
+    await setProfile(s, conv, "request-approval");
+    const { key, input } = CROSSINGS("pending").directory;
+    await postMessage(ownerA, s.orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
+    const ask = await pendingAsk(conv);
+    // every ceiling writer bumps its platform or org epoch while the ask waits
+    await orgSettings(s, { outsideSandbox: "off", deviceNetwork: { ceiling: "allowlist" } });
+    await orgSettings(s, { outsideSandbox: "allowed", deviceNetwork: { ceiling: "open" } });
+    await platformNetwork({ ceiling: "allowlist", default: "allowlist" });
+    await platformNetwork({ ceiling: "open", default: "open" });
+    const r = await approveThrough(s, conv, ask.id, 2);
+    expect(r.payload.isError, r.payload.content).toBe(false);
+    expectRanOnce(d, "directory", "pending");
   });
 });
 

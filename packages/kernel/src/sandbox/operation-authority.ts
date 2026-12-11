@@ -54,7 +54,10 @@ import {
   parseStartingExecutionGrants,
 } from "./operation-authority-types.js";
 import { OperationRulesService } from "./operation-rules.js";
-import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "./permission-authority-epochs.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import {
   PermissionAdmissionUnavailable,
@@ -185,6 +188,9 @@ export function sandboxNetworkOf(
   if (box.networkMode === "open" && outer?.kind !== "allowlist") return "open-public";
   return "allowlist";
 }
+/** Why a device with an owner works nowhere: its working root is one the machine refuses. */
+const OWNER_ROOT_REFUSED =
+  "The conversation's project directory is one this computer never lets the agent write (a system, secret or protected directory); choose another project";
 /** The write roots of owner rules as a list (an owner device's rules never name `instance`). */
 const writableOf = (rules: OperationRules): string[] =>
   rules.writeRoots === "instance" ? [] : [...rules.writeRoots];
@@ -224,8 +230,8 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
   // write roots and private hosts for every method; outside the sandbox for this one call only
   if (f.owner === true) {
     const rules: OperationRules = {
-      writeRoots: [...new Set(f.writeRoots)].sort(),
-      privateHosts: [...new Set(f.privateHosts ?? [])].sort(),
+      writeRoots: [...new Set(f.writeRoots)].sort(permissionCodePointCompare),
+      privateHosts: [...new Set(f.privateHosts ?? [])].sort(permissionCodePointCompare),
       publicNetwork: "open",
       ...(escalated && { outsideSandbox: true as const }),
     };
@@ -301,7 +307,10 @@ export class SandboxOperationAuthority {
     if (readRoots.length === 0 || readRoots.some((root) => !plainAbsolute(root)))
       throw new ApiError("forbidden", "Browse roots are absolute, normalized paths");
     const operationId = randomUUID();
-    const vector = await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId });
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
+      scope.owner === true,
+    );
     return parseSandboxBrowseScope({
       operationId,
       deviceId: ctx.deviceId,
@@ -806,12 +815,17 @@ export class SandboxOperationAuthority {
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the
     // instance and records its evidence before the first operation is admitted
-    const withheld = withheldScope({
-      availability: view.availability,
-      workingRoot,
-      projectPath: projectRoot,
-      applied,
-    });
+    const withheld: WithheldScope | null =
+      withheldScope({
+        availability: view.availability,
+        workingRoot,
+        projectPath: projectRoot,
+        applied,
+      }) ??
+      // the recorded context's verdict for an owner working root its machine refuses
+      (base.rules && !writableOf(base.rules).includes(workingRoot)
+        ? { state: "unsupported", reason: OWNER_ROOT_REFUSED, cause: RUNTIME_CAUSE }
+        : null);
     // whether this call could run outside the sandbox (per-call escalation): the device's
     // outside-sandbox ceiling, which already holds the provider's support for it now
     const escalationRefusal = unattended
@@ -826,7 +840,7 @@ export class SandboxOperationAuthority {
               changeHint: base.changeHint,
             })
           : null;
-    const vector = await this.epochs.readLocked(subject);
+    const vector = authorityVectorFor(await this.epochs.readLocked(subject), view.owner);
     signal.throwIfAborted();
     if (!view.scopeRevision)
       throw new ApiError("forbidden", "Device permission scope is unavailable");
@@ -1108,11 +1122,10 @@ export class SandboxOperationAuthority {
             .scopeRevision
         : view.scopeRevision;
     if (!scopeRevision) throw new Error("Device permission scope revision is missing");
-    const vector = await this.epochs.readLocked({
-      orgId: input.orgId,
-      deviceId,
-      rootConversationId: root.id,
-    });
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId: input.orgId, deviceId, rootConversationId: root.id }),
+      view.owner,
+    );
     const effectiveProfile: PermissionProfile = scheduled ? "request-approval" : view.profile;
     const known = {
       ...header,
@@ -1169,6 +1182,10 @@ export class SandboxOperationAuthority {
     });
     if (withheld) return without(withheld.state, withheld.reason);
     if (applied === null) throw new Error("A supported context needs its applied environment");
+    // a device with an owner never writes a working root its machine refuses (a project stored
+    // at a system directory, say): no scope is recorded, admission refuses the same way
+    if (base.rules && !writableOf(base.rules).includes(base.workingRoot))
+      return without("unsupported", OWNER_ROOT_REFUSED);
     if (effectiveProfile === "full-access" && view.consentScope?.deviceId !== deviceId)
       throw new Error("Full access lost its consent inside one authority read");
     const box = base.sandbox;

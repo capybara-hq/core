@@ -10,6 +10,7 @@ import {
   type OwnerWriteFacts,
   ownerOperationRules,
   ownerPrivateHosts,
+  ownerRootRefusal,
   ownerWriteRoots,
 } from "../../src/sandbox/operation-rules.js";
 
@@ -173,6 +174,28 @@ describe("owner operation rules", () => {
       escalated: true,
     });
     expect(escalated.rules).toMatchObject({ outsideSandbox: true, writeRoots: [HOME, WORKSPACE] });
+  });
+
+  it("never names a root the machine refuses: a project at /etc", () => {
+    expect(ownerRootRefusal("/etc", HOME)).toBe("system");
+    // the project is dropped (admission and the context then refuse its working root); the
+    // workspace, the connection's own directory, stays
+    expect(ownerWriteRoots(project("/etc"))).toEqual([WORKSPACE]);
+    // an approved directory the machine refuses is dropped too
+    const directories = [
+      { path: `${HOME}/.ssh`, expiresAt: new Date(NOW.getTime() + 60_000) },
+      { path: "/opt/homebrew", expiresAt: new Date(NOW.getTime() + 60_000) },
+      { path: `${HOME}/code/lib`, expiresAt: new Date(NOW.getTime() + 60_000) },
+    ];
+    expect(ownerWriteRoots(free({ directories }))).toEqual([HOME, WORKSPACE, `${HOME}/code/lib`]);
+  });
+
+  it("never names a root the machine refuses: a free-mode home of /", () => {
+    const rootHome = free({
+      place: { workingRoot: "/work", projectRoot: null, workspace: "/work", home: "/" },
+    });
+    expect(ownerRootRefusal("/", "/")).toBe("root");
+    expect(ownerWriteRoots(rootHome)).toEqual(["/work"]);
   });
 
   it("private hosts: remembered plus run grants, single private hosts only", () => {

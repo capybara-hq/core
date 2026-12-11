@@ -18,7 +18,10 @@ import {
   parseStartingExecutionGrants,
 } from "./operation-authority-types.js";
 import { describeOperationPayload } from "./operation-payloads.js";
-import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "./permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import type {
   PermissionCallBinding,
@@ -90,11 +93,14 @@ export class PermissionCallGrants {
       .where("id", "=", binding.deviceId)
       .where("org_id", "=", binding.orgId)
       .executeTakeFirst();
-    const vector = await this.epochs.readLocked({
-      orgId: binding.orgId,
-      deviceId: binding.deviceId,
-      rootConversationId: binding.rootConversationId,
-    });
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({
+        orgId: binding.orgId,
+        deviceId: binding.deviceId,
+        rootConversationId: binding.rootConversationId,
+      }),
+      view.owner,
+    );
     if (
       root.id !== binding.rootConversationId ||
       root.device_id !== binding.deviceId ||

@@ -23,6 +23,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { ownerRootRefusal } from "../sandbox/operation-rules.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
@@ -33,6 +34,7 @@ import {
   baseOf,
   clipped,
   type DeviceProjectScope,
+  machineRefusal,
   nameInvalid,
   nameTaken,
   outsideMode,
@@ -270,6 +272,7 @@ export class DeviceProjectsService {
       posix.normalize(posix.join(early, input.path === "" ? "." : input.path)),
     );
     if (aboveHome(path, scope.home)) throw tooBroad(input.name);
+    refuseMachineRoot(scope, path);
     const resolved = await this.onDevice(
       orgId,
       accountId,
@@ -545,7 +548,20 @@ function resolve(scope: Scope, workspace: string, relative: string, name?: strin
   const path = trimSlash(posix.normalize(posix.join(base, relative === "" ? "." : relative)));
   if (validateSandboxPathShape(path).length > 0) throw outsideMode(path);
   if (aboveHome(path, scope.home)) throw tooBroad(name);
+  refuseMachineRoot(scope, path);
   return path;
+}
+
+/**
+ * On a device with an owner a project is a write root: a directory its machine never writes
+ * (`machineWriteRootRefusal` against the reported home: a system directory, the deny list, a
+ * protected path, `/`) is refused as the machine would (`device.project_refused`, with its
+ * reason), never stored. Without a reported home the machine alone decides.
+ */
+function refuseMachineRoot(scope: Scope, path: string): void {
+  if (scope.owner !== true || scope.home === null) return;
+  const refusal = ownerRootRefusal(path, scope.home);
+  if (refusal !== null) throw machineRefusal(path, refusal);
 }
 
 /**
