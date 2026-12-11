@@ -82,6 +82,7 @@ import {
   runtimeWriteRootRefusal,
   withinDirectory,
 } from "./review/permission-candidate.js";
+import { ruleCapRefusal } from "./rule-caps.js";
 import type { SandboxUseContext } from "./use-context.js";
 export type SandboxAuthorityOperation =
   | "exec"
@@ -229,6 +230,10 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
   // a device with an owner: its rules (device model simplification design, §6.2), the same
   // write roots and private hosts for every method; outside the sandbox for this one call only
   if (f.owner === true) {
+    // a per-call grant past what one operation's rules carry: refused with what to do, never a
+    // rules parse failure
+    const full = ruleCapRefusal({ writeRoots: f.writeRoots, privateHosts: f.privateHosts ?? [] });
+    if (full !== null) throw new ApiError("forbidden", full);
     const rules: OperationRules = {
       writeRoots: [...new Set(f.writeRoots)].sort(permissionCodePointCompare),
       privateHosts: [...new Set(f.privateHosts ?? [])].sort(permissionCodePointCompare),

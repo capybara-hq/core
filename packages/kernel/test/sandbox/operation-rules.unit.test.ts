@@ -1,4 +1,8 @@
-import type { SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
+import {
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
+  OPERATION_RULES_MAX_WRITE_ROOTS,
+  type SandboxPermissionSupport,
+} from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   effectiveDeviceSandbox,
@@ -13,6 +17,7 @@ import {
   ownerRootRefusal,
   ownerWriteRoots,
 } from "../../src/sandbox/operation-rules.js";
+import { PRIVATE_HOSTS_FULL_TEXT, WRITE_ROOTS_FULL_TEXT } from "../../src/sandbox/rule-caps.js";
 
 /**
  * The one rule function of a device with an owner (device model simplification design, §5.2 and
@@ -177,6 +182,50 @@ describe("owner operation rules", () => {
       outsideSandbox: true,
       writeRoots: [WORKSPACE],
     });
+  });
+
+  it("a per-call grant past what one operation's rules carry is a clear refusal, never a parse failure", () => {
+    const facts = {
+      operationId: "op-3",
+      admitBeforeMs: NOW.getTime() + 30_000,
+      deviceId: "device-1",
+      rootConversationId: "root-1",
+      profileRevision: 1,
+      ceilingRevision: "rev",
+      profile: "approve-for-me" as const,
+      actor: { accountId: "a", conversationId: "root-1" },
+      tag: "op-3",
+      workingRoot: WORKSPACE,
+      projectRoot: null,
+      allowedHosts: [],
+      network: "open-public" as const,
+      boundary: "operation" as const,
+      outsideSandboxCeiling: true,
+      owner: true as const,
+    };
+    const roots = Array.from(
+      { length: OPERATION_RULES_MAX_WRITE_ROOTS + 1 },
+      (_, i) => `${HOME}/d${i}`,
+    );
+    expect(() =>
+      intersectPermissionScope({ ...facts, writeRoots: roots, privateHosts: [] }),
+    ).toThrow(expect.objectContaining({ code: "forbidden", message: WRITE_ROOTS_FULL_TEXT }));
+    const hosts = Array.from(
+      { length: OPERATION_RULES_MAX_PRIVATE_HOSTS + 1 },
+      (_, i) => `10.2.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+    );
+    expect(() =>
+      intersectPermissionScope({ ...facts, writeRoots: [WORKSPACE], privateHosts: hosts }),
+    ).toThrow(expect.objectContaining({ code: "forbidden", message: PRIVATE_HOSTS_FULL_TEXT }));
+    expect(PRIVATE_HOSTS_FULL_TEXT).toContain("revoke some on the device page");
+    // at the caps exactly the rules are built
+    expect(
+      intersectPermissionScope({
+        ...facts,
+        writeRoots: roots.slice(1),
+        privateHosts: hosts.slice(1),
+      }).rules?.writeRoots,
+    ).toHaveLength(OPERATION_RULES_MAX_WRITE_ROOTS);
   });
 
   it("never names a root the machine refuses: a project at /etc", () => {

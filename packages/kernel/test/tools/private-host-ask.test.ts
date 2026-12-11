@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { OPERATION_RULES_MAX_PRIVATE_HOSTS } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -25,6 +26,7 @@ import { NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js
 import {
   deniedNote,
   expiredNote,
+  privateHostsFullNote,
   privateRememberedNote,
   privateRunGrantNote,
   skippedNote,
@@ -617,6 +619,30 @@ describe("not asked", () => {
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await asks()).toEqual([]);
     expect(ofType(await eventsOf(db, s.conversationId), "network_blocked")).toEqual([]);
+  });
+
+  it("a device whose remembered private addresses fill the rules is not asked: revoke some", async () => {
+    s = await setup();
+    // 256 remembered hosts: another approval would be cut from the command's rules, and the
+    // command stopped and asked about again without end
+    await db
+      .insertInto("device_private_hosts")
+      .values(
+        Array.from({ length: OPERATION_RULES_MAX_PRIVATE_HOSTS }, (_, i) => ({
+          id: randomUUID(),
+          org_id: orgId,
+          device_id: s.deviceId,
+          host: `10.1.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+          granted_by: s.accountId,
+        })),
+      )
+      .execute();
+    await post([curl([DB])]);
+    await waitForTerminal(db, s.conversationId, 1, 20_000);
+    expect(await asks()).toEqual([]);
+    const content = (await results()).at(-1)?.content ?? "";
+    expect(content).toContain(privateHostsFullNote([DB]));
+    expect(content).toContain("revoke some on the device page");
   });
 
   it("at most 5 asks per run; then the too-many note", async () => {

@@ -1,7 +1,9 @@
+import { OPERATION_RULES_MAX_WRITE_ROOTS } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { gitRootCandidates, kernelReadCovering } from "../../../src/sandbox/kernel-read.js";
 import type { PermissionReviewSnapshot } from "../../../src/sandbox/permission-call-types.js";
 import { buildPermissionCandidate } from "../../../src/sandbox/review/permission-candidate.js";
+import { WRITE_ROOTS_FULL_TEXT } from "../../../src/sandbox/rule-caps.js";
 
 /**
  * The directory a write outside the write roots proposes on a device with an owner (device model
@@ -176,6 +178,31 @@ describe("fail closed", () => {
     });
     expect(r).toMatchObject({ kind: "unsupported", code: "protected-path" });
     if (r.kind === "unsupported") expect(r.message).toContain("the home directory itself");
+  });
+
+  it("a conversation whose rules already carry the most write roots is refused, never asked", () => {
+    const full = Array.from(
+      { length: OPERATION_RULES_MAX_WRITE_ROOTS },
+      (_, i) => `${HOME}/approved/d${String(i).padStart(2, "0")}`,
+    );
+    const r = buildPermissionCandidate(
+      write(`${HOME}/notes/today.md`),
+      facts({ baseWriteDirectories: full }),
+      [HOME],
+      { gitRoots: new Map() },
+    );
+    expect(r).toEqual({ kind: "unsupported", code: "rules-full", message: WRITE_ROOTS_FULL_TEXT });
+    // one root below the cap still proposes the directory
+    expect(
+      proposed(
+        buildPermissionCandidate(
+          write(`${HOME}/notes/today.md`),
+          facts({ baseWriteDirectories: full.slice(1) }),
+          [HOME],
+          { gitRoots: new Map() },
+        ),
+      ),
+    ).toEqual([`${HOME}/notes`]);
   });
 
   it("an owner device with no known home proposes nothing: the write is refused", () => {

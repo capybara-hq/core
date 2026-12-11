@@ -10,6 +10,7 @@ import {
   type InputRequired,
   type Logger,
   type NetworkBlockedHost,
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
   parseToolKey,
   type ServiceBlockedHost,
   type SiteAccessApproval,
@@ -17,6 +18,7 @@ import {
   type ToolDisplay,
   ToolError,
   validateInputForm,
+  validatePrivateHost,
   validateToolDisplay,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
@@ -3973,6 +3975,9 @@ export class ToolPipeline {
     });
     const plan = planNetworkAsk(hosts, run, {
       unattended: ctx.unattended,
+      ...(hosts.some((h) => h.layer === "private") && {
+        privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId, run),
+      }),
       outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
       ...(sandbox !== undefined &&
         (service !== undefined
@@ -4103,6 +4108,32 @@ export class ToolPipeline {
     if (offer === PRIVATE_ASK_OFFER && ctx.unattended == null)
       await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
+  }
+
+  /**
+   * Whether the device's remembered private addresses and the run's private grants already fill
+   * what one command carries (`ownerPrivateHosts` keeps at most `OPERATION_RULES_MAX_PRIVATE_HOSTS`):
+   * another approval would be cut from the command's rules, so the command would be stopped and
+   * asked about again without end.
+   */
+  private async privateHostsFull(
+    orgId: string,
+    deviceId: string,
+    run: NetworkRunState | null,
+  ): Promise<boolean> {
+    const remembered = await this.deps.db
+      .selectFrom("device_private_hosts")
+      .select("host")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .execute();
+    const all = new Set(
+      [...remembered.map((r) => r.host), ...(run?.granted ?? [])]
+        .map((h) => h.toLowerCase())
+        .filter((h) => validatePrivateHost(h).length === 0),
+    );
+    return all.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS;
   }
 
   /**

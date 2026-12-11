@@ -90,8 +90,11 @@ export type PermissionCandidateResult =
   | { kind: "proposal"; candidate: PermissionCandidate }
   | {
       kind: "unsupported";
-      /** `protected-path`: its text already names the outside-sandbox escalation (no retry hint). */
-      code: "unbounded-scope" | "escalation-unavailable" | "protected-path";
+      /**
+       * `protected-path`: its text already names the outside-sandbox escalation (no retry hint).
+       * `rules-full`: a device with an owner whose rules already carry the most write roots.
+       */
+      code: "unbounded-scope" | "escalation-unavailable" | "protected-path" | "rules-full";
       message: string;
     };
 export type PermissionReviewSnapshot = Readonly<

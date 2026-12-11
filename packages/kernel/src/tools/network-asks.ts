@@ -1,4 +1,8 @@
-import { validateAllowHost, validatePrivateHost } from "@capybara-hq/plugin-sdk";
+import {
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
+  validateAllowHost,
+  validatePrivateHost,
+} from "@capybara-hq/plugin-sdk";
 import {
   networkGrantKey,
   type UnattendedRun,
@@ -262,6 +266,14 @@ export const otherAskPendingNote = (hosts: readonly string[]) =>
 export const tooManyNote = (hosts: readonly string[]) =>
   `${blockedLead(hosts)} Too many network requests in this task; ask the user to allow the domains on the device page.`;
 
+/**
+ * A private address of a device with an owner whose remembered private addresses (with the run's
+ * grants) already fill what one command carries (`OPERATION_RULES_MAX_PRIVATE_HOSTS`): another
+ * approval could not reach the command, so nothing is asked.
+ */
+export const privateHostsFullNote = (hosts: readonly string[]) =>
+  `[network] ${list(hosts)} ${one(hosts) ? "is a private address" : "are private addresses"} this device cannot allow now: it already remembers the most private addresses a command can carry (${OPERATION_RULES_MAX_PRIVATE_HOSTS}). Ask the user to revoke some on the device page, then run the command again.`;
+
 /** The org layer (spec §6.6): only an org admin can lift it. */
 export const orgLayerNote = (hosts: readonly string[]) =>
   one(hosts)
@@ -376,6 +388,11 @@ export interface NetworkPlanContext {
    * a private-address block names who could allow it.
    */
   escalationRefusal?: string;
+  /**
+   * A device with an owner whose remembered private addresses and the run's grants already fill
+   * what one command carries: a private address is not asked about ({@link privateHostsFullNote}).
+   */
+  privateHostsFull?: boolean;
 }
 
 /** What to do with a command's refused hosts. */
@@ -532,7 +549,8 @@ export function planNetworkAsk(
   let offer: NetworkAskOffer | null = null;
   if (privates.length > 0) {
     const names = privates.map((c) => c.host);
-    if (run?.pending === true) notes.push(otherAskPendingNote(names));
+    if (ctx.privateHostsFull === true) notes.push(privateHostsFullNote(names));
+    else if (run?.pending === true) notes.push(otherAskPendingNote(names));
     else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
     else {
       ask = privates.slice(0, NETWORK_ASK_MAX_HOSTS);

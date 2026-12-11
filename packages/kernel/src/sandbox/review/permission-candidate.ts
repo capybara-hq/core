@@ -24,6 +24,7 @@ import type {
   PermissionExpansion,
   PermissionReviewSnapshot,
 } from "../permission-call-types.js";
+import { ruleCapRefusal, WRITE_ROOTS_FULL_TEXT } from "../rule-caps.js";
 
 export type { PermissionCrossingKind };
 
@@ -557,8 +558,9 @@ export function buildPermissionCandidate(
           refuseOwner(target);
           proposeWriteDirectory(path.posix.dirname(target));
         } else if (owner && ownerWriteRefusal(target, homeRoots, opts.workspace) === "protected")
-          // inside a write root too (free mode writes the home): the machine never writes a
-          // protected path, so the call is refused with that reason instead of failing there
+          // inside a write root too (an approved directory holding `.zshrc`): the machine never
+          // writes a protected path, so the call is refused with that reason instead of failing
+          // there
           throw new ProtectedPathError(protectedWriteText(target, facts.escalationRefusal));
       }
       // what the person approves: every path the call writes
@@ -602,6 +604,16 @@ export function buildPermissionCandidate(
     const reachable = hostsWithinOuter(hosts, facts.outerNetwork ?? undefined);
     hosts.splice(0, hosts.length, ...reachable);
     if (!writes.length && !hosts.length) return { kind: "in-scope" };
+    // a device with an owner whose rules already carry the most write roots: an approved
+    // directory past the cap would be cut from the rules and asked about again without end
+    if (
+      owner &&
+      ruleCapRefusal({
+        writeRoots: [...facts.baseWriteDirectories, ...writes],
+        privateHosts: [],
+      }) !== null
+    )
+      return { kind: "unsupported", code: "rules-full", message: WRITE_ROOTS_FULL_TEXT };
     const permissionScope = normalizePermissionExpansion(
       { writeDirectories: writes, hosts },
       facts,
