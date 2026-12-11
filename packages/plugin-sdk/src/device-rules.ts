@@ -69,17 +69,26 @@ export type ConsentState = "on" | "off" | "never";
 
 /**
  * The consent of a machine's owner for one connection, as the machine reports it (in the hello and
- * in a `consent` event). `revision` grows with every change. `outsideSandbox`: whether approved
- * calls may run outside the sandbox. `hostServices`: whether trusted platform plugins may run
- * programs on the machine. `services`: the host services the owner approved, each bound to the
- * digest of its files (`deviceServiceFilesDigest`).
+ * in a `consent` event). `epoch` names one consent file: random, made when the file is created
+ * (a deleted file comes back with a new epoch). `revision` grows with every change within an
+ * epoch, at most {@link MACHINE_CONSENT_MAX_REVISION}. `outsideSandbox`: whether approved calls
+ * may run outside the sandbox. `hostServices`: whether trusted platform plugins may run programs
+ * on the machine. `services`: the host services the owner approved, each bound to the digest of
+ * its files (`deviceServiceFilesDigest`).
  */
 export interface MachineConsent {
+  epoch: string;
   revision: number;
   outsideSandbox: ConsentState;
   hostServices: ConsentState;
   services: { id: string; digest: string }[];
 }
+
+/** The largest {@link MachineConsent.revision}: the kernel stores it as a 32-bit integer. */
+export const MACHINE_CONSENT_MAX_REVISION = 2 ** 31 - 1;
+
+/** The shape of a {@link MachineConsent.epoch}: 1 to 64 characters of `A-Z a-z 0-9 _ -`. */
+export const MACHINE_CONSENT_EPOCH_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The most approved services one {@link MachineConsent} lists. */
 export const MACHINE_CONSENT_MAX_SERVICES = 256;
@@ -339,15 +348,24 @@ function consentState(v: unknown, what: string): ConsentState {
 
 /**
  * Strictly parses a {@link MachineConsent} and returns a frozen copy; throws a `TypeError` naming
- * the field. `revision` is a non-negative safe integer; `services` at most
+ * the field. `epoch` matches {@link MACHINE_CONSENT_EPOCH_RE}; `revision` is an integer from 0 to
+ * {@link MACHINE_CONSENT_MAX_REVISION}; `services` at most
  * {@link MACHINE_CONSENT_MAX_SERVICES} entries with distinct service ids (`DEVICE_SERVICE_ID_RE`)
  * and `sha256:<hex>` digests. Unknown fields are refused.
  */
 export function parseMachineConsent(x: unknown): MachineConsent {
-  const o = strictRecord(x, ["revision", "outsideSandbox", "hostServices", "services"], "consent");
+  const o = strictRecord(
+    x,
+    ["epoch", "revision", "outsideSandbox", "hostServices", "services"],
+    "consent",
+  );
+  if (typeof o.epoch !== "string" || !MACHINE_CONSENT_EPOCH_RE.test(o.epoch))
+    throw new TypeError("consent.epoch must be 1 to 64 characters of A-Z a-z 0-9 _ -");
   const revision = o.revision;
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0)
     throw new TypeError("consent.revision must be a non-negative safe integer");
+  if (revision > MACHINE_CONSENT_MAX_REVISION)
+    throw new TypeError(`consent.revision must be at most ${MACHINE_CONSENT_MAX_REVISION}`);
   const seen = new Set<string>();
   const services = boundedArray(o.services, MACHINE_CONSENT_MAX_SERVICES, "consent.services").map(
     (s, i) => {
@@ -363,6 +381,7 @@ export function parseMachineConsent(x: unknown): MachineConsent {
     },
   );
   return Object.freeze({
+    epoch: o.epoch,
     revision,
     outsideSandbox: consentState(o.outsideSandbox, "consent.outsideSandbox"),
     hostServices: consentState(o.hostServices, "consent.hostServices"),

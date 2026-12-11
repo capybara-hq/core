@@ -22,7 +22,13 @@ import {
  */
 
 const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
-const consent = { revision: 4, outsideSandbox: "off", hostServices: "never", services: [] };
+const consent = {
+  epoch: "e1",
+  revision: 4,
+  outsideSandbox: "off",
+  hostServices: "never",
+  services: [],
+};
 /** A protocol 7 hello body of a bound instance. */
 const hello = {
   roots,
