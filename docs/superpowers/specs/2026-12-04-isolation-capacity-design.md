@@ -133,12 +133,51 @@ plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 in
 | Added warm p95 / p99, unary, cached grant | **≤ 5 ms / ≤ 10 ms** | The ruled p95 is kept. p99 is new. Both are measured at the per-replica target load below, not only at 32 concurrency. |
 | Added cold-grant p95 / p99 | **≤ 20 ms / ≤ 40 ms** | The ruled p95 is kept. Includes the grant read and config resolution, as ruled. |
 | Model stream | ≤ 10 ms added p95 time to first delta, ≤ 5% throughput loss | Unchanged from the isolation design. Measured at target stream count. |
-| Lane cold start (no warm process) | p95 ≤ 1.5 s, p99 ≤ 3 s from admission to `initialize` returning | New. Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. |
+| Lane cold start (no warm process) | p95 ≤ 1.5 s, p99 ≤ 3 s from admission to `initialize` returning | New. Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. Restated below as an increment over the host's own container start. |
 | Calls that wait on a lane cold start | ≤ 0.1% of invocations of a hot extension over 10 min at steady load | New. This is what keeps lane starts out of the p99. |
 | Rejections (`overloaded`) at target load | 0 | Backpressure queues within the deadline. Rejection is for overload beyond the configured capacity. |
 | Per-replica throughput, planning estimate (4 vCPU / 8 GiB kernel container, sandboxes on the same node) | 500 concurrent isolated streams, 25,000 delta frames/s, 300 unary invocations/s, 900 broker callbacks/s | Kernel-side isolation cost ≤ 1 vCPU at that load. An estimate for §4 only: the measured single-node capacity of §8 replaces it in sizing. |
 | Horizontal scale | Sustainable capacity of N replicas on N reference hosts ≥ 0.8 × N × the single-node capacity, for N = 2 and 3 | No cross-replica coordination on the call path (§5). Measured by the §8 `scale` profile. |
 | Revocation | ≤ 5 s after commit on every replica | The #1373 bound, unchanged. |
+
+### Form of the latency budgets
+
+Ruled 2026-12-12 by the coordinator (plan task 2.7c(c), from the 2.7a baseline on prod and the
+2.7c breakdown on #1519). The added-latency budgets above (warm, cold-grant, model stream) and
+lane start take this form:
+
+- **An increment over the in-process control, on the same host and in the same run.** The control
+  arm removes what isolation does not add: the upstream, the handler's own work and the host's
+  general speed. This is how every isolation-load run already judges "added" latency. Not a ratio
+  (isolated over control): the control's latency is mostly upstream and handler time, so a ratio
+  would judge the extension, not isolation.
+- **Split into a fixed part per call and a part per brokered callback.** An extension's isolation
+  cost grows with the broker callbacks it makes (§1 load model: 3 per invocation; isolation-load's
+  connector fixture makes 5). The fixed part covers preflight, admission, and the request and
+  response transport; the per-callback part covers the child-to-kernel round trip and the broker.
+  A call's budget is the fixed part plus the per-callback part times its callbacks.
+- **Lane start as an increment over the host's own container start:** the time from admission to
+  `initialize` returning, minus the time a plain container takes to start on the same Engine.
+  Container start depends on the host (user namespaces, kernel, Docker version: 3.1 s on average
+  on prod with Docker 26.1.3 and Linux 4.18), and the budget judges what the platform adds.
+- **Host classes apply to capacity sizing only** (§8: how many members a host carries), not to
+  latency budgets.
+
+The values are decided in 4.3 on data from several hosts. Until then the per-call values in the
+table above stay the advisory figures the harness reports. For reference only, on a single host
+(prod: 4 vCPU / 15 GiB, Docker 26.1.3, Linux 4.18; `ci` profile with diagnostics, steady phase,
+member warm connector calls), pending 4.3's multi-host data:
+
+| Part | p50 | p95 |
+| --- | ---: | ---: |
+| Fixed part per call | 2.0 ms | 6–7 ms |
+| Per brokered callback | 0.8 ms | 2.3–2.5 ms |
+| A §1-model call (3 callbacks), for comparison with the per-call table | ~4.4 ms | ~13–15 ms |
+
+On that host the kernel's CPU is about a quarter of a callback's latency (about 180 µs per
+callback); the rest is the child's work and scheduling on both sides, which is why the p95 is
+about three times the p50. Per-frame timestamps in the child and the kernel could split that
+remainder further; they are diagnostics only and are added in 4.3 if needed.
 
 By the planning estimate, the reference large deployment needs about 8 worker replicas for
 streams (3,600 / 500, with 10% headroom), 3 API replicas and 2 gateway replicas. Actual sizing
