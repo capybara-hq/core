@@ -17,4 +17,4 @@ export {
   controlSocketPath,
   type LiveStatus,
 } from "./control/protocol.js";
-export { type Credential, type Policy, type SandboxMode, stateDir } from "./state.js";
+export { type Credential, stateDir } from "./state.js";

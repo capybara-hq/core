@@ -1,12 +1,15 @@
+import { randomBytes } from "node:crypto";
 import { type FSWatcher, lstatSync, readFileSync, watch } from "node:fs";
 import { join } from "node:path";
 import {
   type ConsentState,
   DEVICE_SERVICE_ID_RE,
+  MACHINE_CONSENT_EPOCH_RE,
+  MACHINE_CONSENT_MAX_REVISION,
   MACHINE_CONSENT_MAX_SERVICES,
   type MachineConsent,
 } from "@capybara-hq/plugin-sdk";
-import { withPolicyLock, writePrivate } from "../state.js";
+import { withStateLock, writePrivate } from "../state.js";
 import { CONSENT_TEXT_DIGEST, isSafeText } from "./texts.js";
 
 /** The consent file's name in a connection's directory (`<machineDir>/connections/<deviceId>`). */
@@ -32,6 +35,11 @@ export interface ServiceApproval {
 /** The consent file (`connections/<deviceId>/consent.json`, 0600). */
 export interface ConsentFile {
   version: 1;
+  /**
+   * Names this file: random, made when the file is created and kept for its life, so a deleted or
+   * recreated file reports a new epoch ({@link newConsentEpoch}).
+   */
+  epoch: string;
   /** The digest of the consent text the owner was shown (`CONSENT_TEXT_DIGEST`). */
   textDigest: string;
   /** ISO 8601: when the file was first written. */
@@ -39,9 +47,15 @@ export interface ConsentFile {
   outsideSandbox: ConsentState;
   hostServices: ConsentState;
   services: ServiceApproval[];
-  /** Grows with every change. */
+  /** Grows with every change, at most `MACHINE_CONSENT_MAX_REVISION` (then a new epoch). */
   revision: number;
 }
+
+/** A new consent epoch: 22 characters of `A-Z a-z 0-9 _ -` (128 random bits). */
+export const newConsentEpoch = (): string => randomBytes(16).toString("base64url");
+
+/** The epoch {@link ConsentStore.readFile} reports while no file exists (never sent). */
+const NO_FILE_EPOCH = "none";
 
 /** The consent file cannot be trusted or read: everything it would allow is refused. */
 export class ConsentFileError extends Error {
@@ -107,15 +121,30 @@ export class ConsentStore {
     this.file = join(dir, CONSENT_FILE);
   }
 
-  /** The consent as the machine reports it; throws {@link ConsentFileError}. */
+  /**
+   * The consent as the machine reports it; throws {@link ConsentFileError}. A missing file is
+   * created first (everything off, a new epoch), so the epoch reported stays the file's.
+   */
   read(): MachineConsent {
+    if (!this.exists()) this.initialize("off");
     const f = this.readFile();
     return Object.freeze({
+      epoch: f.epoch,
       revision: f.revision,
       outsideSandbox: f.outsideSandbox,
       hostServices: f.hostServices,
       services: Object.freeze(f.services.map((s) => Object.freeze({ id: s.id, digest: s.digest }))),
     }) as MachineConsent;
+  }
+
+  /** Whether the consent file exists (in any state). */
+  exists(): boolean {
+    try {
+      lstatSync(this.file);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** The whole file (the default when there is none); throws {@link ConsentFileError}. */
@@ -154,7 +183,7 @@ export class ConsentStore {
    */
   initialize(hostServices: ConsentState): boolean {
     if (!STATES.includes(hostServices)) throw new Error(`Invalid consent state ${hostServices}`);
-    return withPolicyLock(this.dir, () => {
+    return withStateLock(this.dir, () => {
       try {
         lstatSync(this.file);
         return false;
@@ -163,7 +192,7 @@ export class ConsentStore {
       }
       writePrivate(
         this.file,
-        `${JSON.stringify({ ...this.empty(), hostServices, revision: 1 }, null, 2)}\n`,
+        `${JSON.stringify({ ...this.empty(), epoch: newConsentEpoch(), hostServices, revision: 1 }, null, 2)}\n`,
       );
       return true;
     });
@@ -269,6 +298,7 @@ export class ConsentStore {
   private empty(): ConsentFile {
     return {
       version: 1,
+      epoch: NO_FILE_EPOCH,
       textDigest: CONSENT_TEXT_DIGEST,
       consentedAt: this.now().toISOString(),
       outsideSandbox: "off",
@@ -279,20 +309,32 @@ export class ConsentStore {
   }
 
   private update(fn: (f: ConsentFile) => ConsentFile | undefined): void {
-    withPolicyLock(this.dir, () => {
+    withStateLock(this.dir, () => {
       const current = this.readFile();
       const next = fn(current);
-      if (next)
-        writePrivate(
-          this.file,
-          `${JSON.stringify({ ...next, revision: current.revision + 1 }, null, 2)}\n`,
-        );
+      if (!next) return;
+      // a new file gets its epoch; a revision past the bound starts a new epoch
+      const fresh =
+        current.epoch === NO_FILE_EPOCH || current.revision >= MACHINE_CONSENT_MAX_REVISION;
+      writePrivate(
+        this.file,
+        `${JSON.stringify(
+          {
+            ...next,
+            epoch: fresh ? newConsentEpoch() : current.epoch,
+            revision: fresh ? 1 : current.revision + 1,
+          },
+          null,
+          2,
+        )}\n`,
+      );
     });
   }
 }
 
 const FILE_KEYS = [
   "version",
+  "epoch",
   "textDigest",
   "consentedAt",
   "outsideSandbox",
@@ -307,14 +349,25 @@ function parseConsentFile(raw: unknown, file: string): ConsentFile {
   const o = raw as Record<string, unknown>;
   for (const k of Object.keys(o)) if (!FILE_KEYS.includes(k)) throw bad(`unknown field ${k}`);
   if (o.version !== 1) throw bad(`format version ${JSON.stringify(o.version)} is not 1`);
+  if (
+    typeof o.epoch !== "string" ||
+    !MACHINE_CONSENT_EPOCH_RE.test(o.epoch) ||
+    o.epoch === NO_FILE_EPOCH
+  )
+    throw bad("epoch must be 1 to 64 characters of A-Z a-z 0-9 _ -");
   if (typeof o.textDigest !== "string" || !SERVICE_DIGEST_RE.test(o.textDigest))
     throw bad("textDigest must be sha256:<64 hex>");
   if (!isIso(o.consentedAt)) throw bad("consentedAt must be a time");
   for (const k of ["outsideSandbox", "hostServices"] as const)
     if (typeof o[k] !== "string" || !STATES.includes(o[k] as string))
       throw bad(`${k} must be on, off or never`);
-  if (typeof o.revision !== "number" || !Number.isSafeInteger(o.revision) || o.revision < 0)
-    throw bad("revision must be a non-negative integer");
+  if (
+    typeof o.revision !== "number" ||
+    !Number.isSafeInteger(o.revision) ||
+    o.revision < 0 ||
+    o.revision > MACHINE_CONSENT_MAX_REVISION
+  )
+    throw bad(`revision must be an integer from 0 to ${MACHINE_CONSENT_MAX_REVISION}`);
   if (!Array.isArray(o.services) || o.services.length > MACHINE_CONSENT_MAX_SERVICES)
     throw bad(`services must be a list of at most ${MACHINE_CONSENT_MAX_SERVICES}`);
   const seen = new Set<string>();
@@ -340,6 +393,7 @@ function parseConsentFile(raw: unknown, file: string): ConsentFile {
   });
   return {
     version: 1,
+    epoch: o.epoch,
     textDigest: o.textDigest,
     consentedAt: o.consentedAt,
     outsideSandbox: o.outsideSandbox as ConsentState,

@@ -90,19 +90,11 @@ async function fixture(options: Partial<SupervisorOptions> = {}) {
       profile: "full-access",
       actor: { accountId: "a", conversationId: "r" },
       tag: "op",
-      filesystem: { kind: "device" },
-      network: { kind: "environment" },
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
     },
-    grant: {
-      full: true,
-      readRoots: ["/"],
-      writeRoots: ["/"],
-      hosts: [],
-      deniedReadRoots: [],
-      revision: "v",
-    },
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
+    fixed: { denyRead: [], protectedWrite: [], home: root, stateDir: root },
     stateDir: root,
-    pythonPath: "/usr/bin/python3",
     managedOutput: { artifactRoot: root, outputPath: join(root, "task.out") },
     args: { command: "unused", cwd: root, timeoutMs: 10000, maxOutputBytes: 4 },
     beforeLaunch: async () => {},
@@ -630,87 +622,6 @@ it.each(["spool-file-sync", "artifact-file-sync", "directory-sync:0", "creation-
     });
     await expect(f.start()).rejects.toThrow("creation failed");
     expect(f.launches()).toBe(0);
-  },
-);
-
-it.runIf(process.platform === "darwin")(
-  "ordinary authorized native Read sees the artifact while narrowed profiles keep exact-ref output access",
-  async () => {
-    const { createMacOperationBackend } = await import("../src/exec/mac-operation-backend.js");
-    const f = await fixture();
-    if (f.request.kind !== "exec") throw Error("Expected exec");
-    const finished = gate();
-    let fullAccess = true,
-      ceilingReads = 0;
-    const backend = await createMacOperationBackend(
-      {
-        deviceId: DEVICE_ID,
-        instanceGeneration: "actual",
-        stateDir: f.root,
-        roots: { workspace: f.root, tmp: f.root, skills: f.root },
-        pythonPath: "/usr/bin/python3",
-        readOwnerCeiling: async () => {
-          ceilingReads++;
-          return {
-            revision: "one",
-            outsideSandbox: fullAccess,
-            network: "allowlist",
-            roots: { workspace: f.root, tmp: f.root, skills: f.root },
-            projectReach: "machine",
-            allowedDomains: [],
-            projectPaths: [],
-            secretAndStateDenies: [],
-            otherConnectionDenies: [],
-            unreadableConnections: [],
-            mountReexposedDenies: [],
-            mountReexposureProblem: null,
-            restrictedDeniedReadRoots: [],
-            preparation: { skillsRoot: f.root, attachmentsBase: join(f.root, "attachments") },
-          };
-        },
-      },
-      {
-        startWorker: startMacOperationWorker,
-        platform: "darwin",
-        now: () => 1,
-        watch: () => () => finished.release(),
-      },
-    );
-    const path = join(f.root, "ordinary.out");
-    const ref = await backend.background.start({ id: DEVICE_ID }, f.request.scope, {
-      command: "printf 'ordinary artifact'",
-      cwd: f.root,
-      timeoutMs: 10000,
-      maxOutputBytes: 4,
-      signal,
-      taskId: "ordinary",
-      outputPath: path,
-      retainUntilMs: 2000,
-    });
-    await finished.promise;
-    const native = await backend.operation(
-      { id: DEVICE_ID },
-      { ...f.request.scope, operationId: "native-read" },
-      signal,
-    );
-    const read = await native.readFile(path, { maxBytes: 65536, signal });
-    expect(read?.data).toEqual(Buffer.from("ordinary artifact"));
-    fullAccess = false;
-    const calls = ceilingReads;
-    expect(
-      await backend.background.readOutput({ id: DEVICE_ID }, ref, {
-        offset: 0,
-        maxBytes: 65536,
-        signal,
-      }),
-    ).toMatchObject({ data: Buffer.from("ordinary artifact"), totalBytes: 17 });
-    expect(ceilingReads).toBe(calls);
-    const narrowed = await backend.operation(
-      { id: DEVICE_ID },
-      { ...f.request.scope, operationId: "narrowed-read" },
-      signal,
-    );
-    await expect(narrowed.readFile(path, { maxBytes: 65536, signal })).rejects.toThrow();
   },
 );
 

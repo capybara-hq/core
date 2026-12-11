@@ -8,10 +8,11 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
+  type DeviceConsentChanged,
   type DeviceHello,
-  type DevicePolicyChanged,
   type DeviceResponse,
   type DeviceResponseBody,
+  type DeviceSettings,
   type KernelRequest,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -20,7 +21,7 @@ import { currentBootId } from "./boot-id.js";
 import { credentialIdentity, type InstanceBinder } from "./exec/instance-binding.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
-import { type StagedOwnerPolicy, serveOperationV3 } from "./server-ops.js";
+import { type StagedOwner, serveOperationV3 } from "./server-ops.js";
 import type { ServiceEventMessage } from "./services/host-events.js";
 import { isServiceOpBody, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
@@ -38,7 +39,7 @@ export const PROGRAM_RUN_ID = randomUUID();
 export const MAX_HELD_ANSWERS = 64;
 
 /**
- * What a staged (protocol 5) program keeps across its sockets, like protocol 2's connection
+ * What a staged (protocol 7) program keeps across its sockets, like protocol 2's connection
  * (`client.ts`): the running operations and the answers produced while no socket was ready.
  * One state belongs to one machine credential ({@link StagedSessionStates}); it never serves
  * another credential's sockets.
@@ -173,8 +174,8 @@ const CONNECTION_FENCED = new Set(["backgroundReadOutput"]);
  */
 const REFUSED_WHILE_DRAINING = new Set(["create", "bindInstance"]);
 
-/** Controls served while no generation is bound: binding and the machine lifecycle. */
-const CONTROLS = new Set(["bindInstance", "create", "stop"]);
+/** Controls served while no generation is bound: binding, the machine lifecycle, settings. */
+const CONTROLS = new Set(["bindInstance", "create", "stop", "settings"]);
 
 /**
  * The machine lifecycle of a staged program (`start` supplies it): `create` reports the roots of
@@ -188,6 +189,8 @@ export interface StagedMachineControl {
   stop(reason: "revoked" | "deleted", signal: AbortSignal): Promise<void>;
   stopped(reason: "revoked" | "deleted"): void;
   kernelStop?(reason: "drain" | "stop"): void;
+  /** Applies the device's settings (`settings`: keep awake); best effort, never fails a request. */
+  settings?(settings: DeviceSettings): void;
 }
 
 /** A served socket: its `ready` state and the sender of unsolicited events. */
@@ -198,7 +201,7 @@ export interface StagedSession {
    * Sends an event body on this connection once it is ready. False when it is not ready or the
    * frame does not fit the connection's capacity (nothing is sent).
    */
-  event(body: DevicePolicyChanged | ServiceEventMessage): boolean;
+  event(body: DeviceConsentChanged | ServiceEventMessage): boolean;
 }
 
 /** The program facts a hello's envelope carries (`DialInMachineFrame`'s `program`). */
@@ -225,6 +228,10 @@ async function serveMachineControl(
       throw new sdk.SandboxPermissionUnsupportedError(
         "This program cannot serve the machine lifecycle; update capybara-device",
       );
+    if (req.op === "settings") {
+      machine.settings?.(req.args as unknown as DeviceSettings);
+      return { type: "res", id: req.id, ok: true, result: null };
+    }
     if (req.op === "create")
       return {
         type: "res",
@@ -314,7 +321,7 @@ export async function drainStagedSession(
 
 /**
  * Serves one authenticated socket with the dial-in envelope: sends the hello (protocol
- * `capybara-device/6`, this run's id, the program facts, the credential's frame capacity and the
+ * `capybara-device/7`, this run's id, the program facts, the credential's frame capacity and the
  * device protocol body), waits for `ready`, then answers each `req` body with a `res` body and
  * honours `cancel` and the kernel's `stop`. Every frame from the kernel is parsed strictly (the
  * envelope, then the request body) and bounded by the connection's capacity (the credential's
@@ -339,8 +346,8 @@ export function serveStagedSession(
    * unbound) and `bindInstance` is served; without one, the fixed backend serves a bound hello.
    */
   binder?: InstanceBinder,
-  /** The owner's local controls: the command log and the running operations it lists. */
-  owner?: StagedOwnerPolicy,
+  /** The owner's local records: the command log and the running operations it lists. */
+  owner?: StagedOwner,
   /** Serves the machine lifecycle `create` and `stop`; without it they are unsupported. */
   machine?: StagedMachineControl,
   /**
@@ -370,7 +377,7 @@ export function serveStagedSession(
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
-  const sendEvent = (body: DevicePolicyChanged | ServiceEventMessage): boolean => {
+  const sendEvent = (body: DeviceConsentChanged | ServiceEventMessage): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;
@@ -617,7 +624,7 @@ export function serveStagedSession(
           },
         });
       }, frame.deadlineMs);
-      const lifecycle = frame.op === "create" || frame.op === "stop";
+      const lifecycle = frame.op === "create" || frame.op === "stop" || frame.op === "settings";
       const done = (
         lifecycle
           ? serveMachineControl(machine, frame, ctl.signal)

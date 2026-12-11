@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
-import { withPolicyLock, writePrivate } from "../state.js";
+import { withStateLock, writePrivate } from "../state.js";
 import { SERVICE_DIGEST_RE, validServiceEntry } from "./consent-store.js";
 import { type DialogQuestion, type DialogService, isSafeText } from "./texts.js";
 
@@ -54,7 +54,7 @@ export class PromptsQueue {
     if (q.kind !== "outside-sandbox" && !parseService(q.service))
       throw new Error("A prompt names a service it cannot show as plain text");
     let id = "";
-    withPolicyLock(this.dir, () => {
+    withStateLock(this.dir, () => {
       const prompts = this.list();
       const found = prompts.find((p) => sameQuestion(p, q));
       if (found) {
@@ -107,7 +107,7 @@ export class PromptsQueue {
    */
   take(id: string): QueuedPrompt | undefined {
     let taken: QueuedPrompt | undefined;
-    withPolicyLock(this.dir, () => {
+    withStateLock(this.dir, () => {
       const prompts = this.list();
       taken = prompts.find((p) => p.id === id);
       if (!taken) return;

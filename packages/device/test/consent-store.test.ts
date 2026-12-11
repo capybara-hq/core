@@ -14,13 +14,56 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-it("no file means everything off at revision 0", () => {
-  expect(new ConsentStore(dir).read()).toEqual({
+it("no file means everything off at revision 0; reporting creates it with a new epoch", () => {
+  const store = new ConsentStore(dir);
+  expect(store.readFile()).toMatchObject({
     revision: 0,
     outsideSandbox: "off",
     hostServices: "off",
     services: [],
   });
+  expect(store.exists()).toBe(false);
+  const reported = store.read();
+  expect(reported).toEqual({
+    epoch: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
+    revision: 1,
+    outsideSandbox: "off",
+    hostServices: "off",
+    services: [],
+  });
+  expect(store.exists()).toBe(true);
+});
+
+it("consent epoch is kept for the file's life and new when the file is recreated", () => {
+  const store = new ConsentStore(dir);
+  store.initialize("off");
+  const first = store.read().epoch;
+  store.set("hostServices", "on");
+  store.set("outsideSandbox", "on");
+  expect(store.read()).toMatchObject({ epoch: first, revision: 3 });
+  rmSync(join(dir, CONSENT_FILE));
+  // a change on a missing file writes a new one with a new epoch
+  store.set("hostServices", "on");
+  const second = store.read();
+  expect(second.epoch).not.toBe(first);
+  expect(second.revision).toBe(1);
+  rmSync(join(dir, CONSENT_FILE));
+  expect(store.read().epoch).not.toBe(second.epoch);
+});
+
+it("consent revision stays at most 2^31-1: past it a new epoch starts", () => {
+  const store = new ConsentStore(dir);
+  store.initialize("off");
+  const file = join(dir, CONSENT_FILE);
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...raw, revision: 2 ** 31 - 1 }), { mode: 0o600 });
+  expect(store.read().revision).toBe(2 ** 31 - 1);
+  store.set("hostServices", "on");
+  expect(store.read()).toMatchObject({ revision: 1, hostServices: "on" });
+  expect(store.read().epoch).not.toBe(raw.epoch);
+  // a file past the bound is not trusted
+  writeFileSync(file, JSON.stringify({ ...raw, revision: 2 ** 31 }), { mode: 0o600 });
+  expect(() => store.read()).toThrow(ConsentFileError);
 });
 
 it("writes 0600 and bumps revision", () => {
@@ -36,6 +79,7 @@ it("writes 0600 and bumps revision", () => {
   store.allowService("ext.agents", D1, "main.js");
   store.set("outsideSandbox", "never");
   expect(store.read()).toEqual({
+    epoch: expect.any(String),
     revision: 3,
     outsideSandbox: "never",
     hostServices: "on",
@@ -43,6 +87,7 @@ it("writes 0600 and bumps revision", () => {
   });
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
     version: 1,
+    epoch: store.read().epoch,
     textDigest: CONSENT_TEXT_DIGEST,
     consentedAt: now.toISOString(),
     outsideSandbox: "never",

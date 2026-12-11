@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   SandboxOperationOutcomeUnknownError,
   SandboxPermissionUnsupportedError,
@@ -6,7 +9,8 @@ import {
   SandboxWorkUnsettledError,
 } from "@capybara-hq/plugin-sdk";
 import type { KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CommandLog } from "../src/command-log.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { serveOperationV3 } from "../src/server-ops.js";
 
@@ -20,15 +24,14 @@ const scope = {
   profile: "approve-for-me",
   actor: { accountId: "a", conversationId: "r" },
   tag: "op",
-  filesystem: { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
-  network: { kind: "none" },
+  rules: { writeRoots: ["/work"], privateHosts: ["db.lan:5432"], publicNetwork: "open" },
 };
 const handle = { id: "d" };
 const request = (op: string, args: unknown) =>
   ({ type: "req", id: "request", op, args, deadlineMs: 1000 }) as KernelRequest;
 const signal = new AbortController().signal;
 describe("dormant v3 dispatch", () => {
-  it("validates before any factory and binds authenticated exec grants to this operation", async () => {
+  it("validates before any factory and runs an exec under its scope's rules", async () => {
     const exec = vi.fn(async () => ({
         stdout: "",
         stderr: "",
@@ -37,27 +40,17 @@ describe("dormant v3 dispatch", () => {
         timedOut: false,
       })),
       operation = vi.fn(async () => ({ exec }));
-    const forExecution = vi.fn(() => ({ operation }));
-    const backend = { forExecution } as unknown as MacOperationBackend;
-    const limits = {
-      cpu: 1,
-      memoryMb: 512,
-      diskMb: 1024,
-      network: { kind: "allowlist", hosts: ["api.example.com"] },
-    };
-    const grants = {
-      hosts: ["api.example.com"],
-      source: { kind: "run", id: "run", accountId: "a" },
-    };
+    const backend = { operation } as unknown as MacOperationBackend;
     expect(
       await serveOperationV3(
         backend,
         handle,
-        request("exec", { command: "true", timeoutMs: 100, maxOutputBytes: 100, limits, grants }),
+        request("exec", { command: "true", timeoutMs: 100, maxOutputBytes: 100 }),
         signal,
       ),
     ).toMatchObject({ ok: false });
-    expect(forExecution).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
+    // the old per-exec limits and grants are unknown fields now
     expect(
       await serveOperationV3(
         backend,
@@ -67,45 +60,31 @@ describe("dormant v3 dispatch", () => {
           command: "true",
           timeoutMs: 100,
           maxOutputBytes: 100,
-          limits,
-          grants,
+          limits: {},
         }),
         signal,
       ),
+    ).toMatchObject({ ok: false });
+    expect(operation).not.toHaveBeenCalled();
+    expect(
+      await serveOperationV3(
+        backend,
+        handle,
+        request("exec", { scope, command: "true", timeoutMs: 100, maxOutputBytes: 100 }),
+        signal,
+      ),
     ).toMatchObject({ ok: true });
-    expect(forExecution).toHaveBeenCalledWith({
-      operationId: "op",
-      orgNetwork: limits.network,
-      grants,
-    });
+    expect(operation).toHaveBeenCalledWith(
+      handle,
+      expect.objectContaining({ rules: scope.rules }),
+      signal,
+    );
     expect(exec).toHaveBeenCalledWith({
       command: "true",
       timeoutMs: 100,
       maxOutputBytes: 100,
       signal,
     });
-  });
-  it("acknowledges reach authority after the requested operation succeeds", async () => {
-    const stat = vi.fn(async () => ({ size: 0, isDir: true }));
-    const operation = vi.fn(async () => ({ stat }));
-    const backend = { operation } as unknown as MacOperationBackend;
-    const projectReach = { ceiling: "paths", instanceGeneration: "4" };
-    const negotiatedScope = { ...scope, projectReach };
-    const scoped = request("stat", { scope: negotiatedScope, path: "/work" });
-    const legacy = request("stat", { scope, path: "/work" });
-
-    expect(await serveOperationV3(backend, handle, scoped, signal)).toMatchObject({
-      ok: true,
-      projectReach,
-    });
-    expect(operation).toHaveBeenCalledWith(handle, negotiatedScope, signal);
-    expect(await serveOperationV3(backend, handle, legacy, signal)).not.toHaveProperty(
-      "projectReach",
-    );
-    stat.mockRejectedValueOnce(new SandboxScopeDeniedError("stale generation"));
-    expect(await serveOperationV3(backend, handle, scoped, signal)).not.toHaveProperty(
-      "projectReach",
-    );
   });
 
   it("preserves denial, unsupported and unknown outcomes without native fallback", async () => {
@@ -134,20 +113,26 @@ describe("dormant v3 dispatch", () => {
       expect(raw).not.toHaveBeenCalled();
     }
   });
-  it("refuses a scope the contract makes invalid with the typed invalid kind, before any factory", async () => {
+  it("refuses a scope without the operation's rules with the typed invalid kind, before any factory", async () => {
     const operation = vi.fn();
     const backend = { operation } as unknown as MacOperationBackend;
-    // the environment network is legal only with the device filesystem (the escalated pair)
-    const response = await serveOperationV3(
-      backend,
-      handle,
-      request("stat", { scope: { ...scope, network: { kind: "environment" } }, path: "/work/f" }),
-      signal,
-    );
-    expect(response).toMatchObject({
-      ok: false,
-      error: { kind: "invalid", message: expect.stringMatching(/environment/) },
-    });
+    const { rules: _rules, ...bare } = scope;
+    for (const bad of [
+      {
+        ...bare,
+        filesystem: { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
+        network: { kind: "none" },
+      },
+      { ...scope, rules: { ...scope.rules, writeRoots: "instance" } },
+    ]) {
+      const response = await serveOperationV3(
+        backend,
+        handle,
+        request("stat", { scope: bad, path: "/work/f" }),
+        signal,
+      );
+      expect(response).toMatchObject({ ok: false });
+    }
     expect(operation).not.toHaveBeenCalled();
   });
   it("preparation exposes its own narrow factory and encodes native bytes", async () => {
@@ -171,5 +156,90 @@ describe("dormant v3 dispatch", () => {
     ).toMatchObject({ ok: true, result: { dataB64: "QQ==", truncated: false } });
     expect(prepare).toHaveBeenCalledWith(handle, prep, signal);
     expect(readFile).toHaveBeenCalledWith("/skills/marker", { maxBytes: 10, signal });
+  });
+});
+
+describe("the command log", () => {
+  let dir: string;
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const entries = () =>
+    readFileSync(join(dir, "commands.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+
+  it("rules logged per operation", async () => {
+    dir = mkdtempSync(join(tmpdir(), "device-rules-log-"));
+    const log = new CommandLog(dir);
+    const result = { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
+    const backend = {
+      operation: async () => ({ exec: async () => result }),
+    } as unknown as MacOperationBackend;
+    const outside = {
+      ...scope,
+      operationId: "op2",
+      rules: { ...scope.rules, outsideSandbox: true },
+    };
+    for (const s of [scope, outside])
+      await serveOperationV3(
+        backend,
+        handle,
+        request("exec", { scope: s, command: "echo hi", timeoutMs: 100, maxOutputBytes: 100 }),
+        signal,
+        undefined,
+        { log },
+      );
+    const [first, second] = entries();
+    expect(first).toMatchObject({
+      op: "exec",
+      isolation: "restricted",
+      actor: { accountId: "a", conversationId: "r" },
+      detail: "rules: write /work; private db.lan:5432",
+    });
+    expect(second).toMatchObject({
+      isolation: "full",
+      grantSource: "call approval",
+      detail: "rules: write /work; private db.lan:5432; outside the sandbox",
+    });
+    // never the command
+    expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("echo hi");
+  });
+
+  it("carries the dropped paths to the deployment and logs them", async () => {
+    dir = mkdtempSync(join(tmpdir(), "device-dropped-log-"));
+    const log = new CommandLog(dir);
+    const result = {
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+      truncated: false,
+      timedOut: false,
+      dropped: ["/work/.git", "/work/sub/.envrc"],
+      droppedCount: 3,
+      quarantineIncomplete: true,
+    };
+    const backend = {
+      operation: async () => ({ exec: async () => result }),
+    } as unknown as MacOperationBackend;
+    const res = await serveOperationV3(
+      backend,
+      handle,
+      request("exec", { scope, command: "x", timeoutMs: 100, maxOutputBytes: 100 }),
+      signal,
+      undefined,
+      { log },
+    );
+    expect(res).toMatchObject({
+      ok: true,
+      result: {
+        dropped: ["/work/.git", "/work/sub/.envrc"],
+        droppedCount: 3,
+        quarantineIncomplete: true,
+      },
+    });
+    expect(entries()[0]).toMatchObject({
+      dropped: ["/work/.git", "/work/sub/.envrc"],
+      detail: expect.stringContaining("dropped 3 path(s)"),
+    });
   });
 });

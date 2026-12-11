@@ -89,7 +89,7 @@ const credential = (over: Partial<Credential> = {}): Credential => ({
   orgId: "o",
   deviceId: "d",
   dir: join(root, "device"),
-  mode: "os",
+  protocol: 7,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 69632,
   ...over,
@@ -700,7 +700,7 @@ describe("staged connection (W3-M)", () => {
       return conn.done;
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/6");
+    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/7");
     expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe(DEVICE_DIAL_IN_PROTOCOL);
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
@@ -723,7 +723,7 @@ describe("staged connection (W3-M)", () => {
     if (hello.type !== "hello") throw new Error("expected a hello");
     expect(hello).toEqual({
       type: "hello",
-      protocol: "capybara-device/6",
+      protocol: "capybara-device/7",
       // this process's run: every connection it makes names the same one
       programRunId: PROGRAM_RUN_ID,
       program: {
@@ -1087,7 +1087,7 @@ describe("staged connection (W3-M)", () => {
   // A 426 names the protocol the deployment serves this device with: an older deployment is to
   // be upgraded, not this program.
   for (const [kernelProtocol, expected] of [
-    ["capybara-device/6", OUTDATED_MESSAGE],
+    ["capybara-device/7", OUTDATED_MESSAGE],
     ["capybara-device/4", deploymentOutdatedMessage("capybara-device/4")],
     ["fake-dial-in/1", foreignProtocolMessage("fake-dial-in/1")],
     [undefined, OUTDATED_MESSAGE],
@@ -1123,7 +1123,7 @@ describe("staged connection (W3-M)", () => {
     expect(outdatedMessage(body("capybara-device/4"))).toBe(
       deploymentOutdatedMessage("capybara-device/4"),
     );
-    expect(outdatedMessage(body("capybara-device/6"))).toBe(OUTDATED_MESSAGE);
+    expect(outdatedMessage(body("capybara-device/7"))).toBe(OUTDATED_MESSAGE);
   });
 
   it("a machine stop whose cancellations do not settle answers an error naming them (I-2)", async () => {

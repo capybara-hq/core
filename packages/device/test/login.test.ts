@@ -202,7 +202,7 @@ const flatCredential = (): Credential => ({
   orgId: "org-1",
   deviceId: "env-1",
   dir: join(home, "capybara-device", "env-1"),
-  mode: "os",
+  protocol: 7,
   reconnectGraceSeconds: 90,
   maxFrameBytes: 16_777_216,
 });
@@ -494,7 +494,7 @@ describe("login", () => {
     expect(seen[0]?.body).toMatchObject({
       os: "linux",
       name: expect.any(String),
-      protocol: "capybara-device/6",
+      protocol: "capybara-device/7",
     });
     expect(seen[1]?.body).toEqual({ deviceCode: "cap_dvc_x" });
     expect(statSync(credFile()).mode & 0o777).toBe(0o600);
@@ -504,7 +504,7 @@ describe("login", () => {
       credential: "cap_dev_secret",
       deviceId: "env-1",
       orgId: "org-1",
-      mode: "os",
+      protocol: 7,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
       dir: join(home, "capybara-device", "env-1"),

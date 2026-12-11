@@ -5,7 +5,15 @@
  * inside them.
  */
 
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
   DEVICE_DEFAULT_STATE_PATH,
@@ -32,6 +40,12 @@ export interface FixedRules {
   protectedWrite: string[];
   home: string;
   stateDir: string;
+  /**
+   * This connection's own workspace (`~/.capybara/workspace/<deviceId>`), as this program computes
+   * it, never as the kernel names it: the one place under `~/.capybara` a write root may be (the
+   * free-mode root). Absent: nothing under `~/.capybara` is writable.
+   */
+  ownFreeRoot?: string;
 }
 
 /** What {@link fixedRules} is built from. */
@@ -41,8 +55,15 @@ export interface FixedRulesInput {
   stateDir: string;
   /** This connection's state directory. */
   connectionDir: string;
-  /** Every other connection's state directory and working directory. */
+  /**
+   * Every other connection's directories: its state directory, device directory, workspace and
+   * temporary directory ({@link otherConnectionDirs}).
+   */
   otherConnectionDirs: readonly string[];
+  /** This connection's workspace ({@link FixedRules.ownFreeRoot}). */
+  ownFreeRoot?: string;
+  /** Directories of this connection the sandbox neither reads nor writes (its service state). */
+  extraDenied?: readonly string[];
 }
 
 const isMissing = (e: unknown) => {
@@ -106,6 +127,20 @@ export const MACHINE_PROTECTED_HOME_PATHS: readonly string[] = Object.freeze([
   "~/.pythonrc",
   "~/.ipython/profile_default/startup",
   "~/.config/starship.toml",
+  "~/.vim",
+  "~/.emacs",
+  "~/.emacs.d",
+  "~/.config/emacs",
+  "~/.config/direnv",
+  "~/.config/wezterm",
+  "~/.config/kitty",
+  "~/.config/alacritty",
+  "~/.config/zed",
+  "~/.condarc",
+  "~/.Rprofile",
+  "~/.Renviron",
+  "~/.digrc",
+  "~/.screenrc",
 ]);
 
 /** The global git configuration files whose includes are protected ({@link gitIncludeTargets}). */
@@ -227,6 +262,7 @@ export function fixedRules(input: FixedRulesInput): FixedRules {
     stateDir,
     resolveMachinePath(input.connectionDir),
     ...input.otherConnectionDirs.map(resolveMachinePath),
+    ...(input.extraDenied ?? []).map(resolveMachinePath),
   ]);
   const protectedWrite = unique([
     ...[...SANDBOX_MANDATORY_WRITE_DENIES, ...SANDBOX_HOME_WRITE_DENIES].flatMap((names) =>
@@ -243,5 +279,62 @@ export function fixedRules(input: FixedRulesInput): FixedRules {
     ...SANDBOX_SYSTEM_WRITE_DENIES,
     ...denyRead,
   ]);
-  return { denyRead, protectedWrite, home, stateDir };
+  return {
+    denyRead,
+    protectedWrite,
+    home,
+    stateDir,
+    ...(input.ownFreeRoot !== undefined && {
+      ownFreeRoot: resolveMachinePath(input.ownFreeRoot),
+    }),
+  };
+}
+
+/** What {@link otherConnectionDirs} lists from. */
+export interface OtherConnectionsInput {
+  /** The machine directory (`~/.capybara/device`). */
+  machineDir: string;
+  deviceId: string;
+  /** The user's temporary directory holding each connection's `capybara-op-<deviceId>`. */
+  tempBase?: string;
+  /** The device directories the credentials of the other connections name. */
+  workDirs?: readonly string[];
+}
+
+/** The entries of `dir` (names only); none when it cannot be read. */
+function entries(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Every other connection's directories on this machine, for the deny list: its state directory
+ * (`~/.capybara/device/connections/<id>`), its device directory (`~/.capybara/devices/<id>`, and
+ * the one its credential names), its workspace (`~/.capybara/workspace/<id>`) and its temporary
+ * directory (`<temp>/capybara-op-<id>`). Read from the directories themselves, so a connection that
+ * was logged out but left files stays denied too. The install cache (`devices/.install-cache`) is
+ * not a connection's.
+ */
+export function otherConnectionDirs(input: OtherConnectionsInput): string[] {
+  const root = dirname(input.machineDir);
+  const out: string[] = [...(input.workDirs ?? [])];
+  const others = (dir: string, skip: (name: string) => boolean = () => false) =>
+    entries(dir)
+      .filter((name) => name !== input.deviceId && !skip(name))
+      .map((name) => join(dir, name));
+  out.push(...others(join(input.machineDir, "connections")));
+  out.push(...others(join(root, "devices"), (name) => name.startsWith(".")));
+  out.push(...others(join(root, "workspace")));
+  if (input.tempBase !== undefined)
+    out.push(
+      ...entries(input.tempBase)
+        .filter(
+          (name) => name.startsWith("capybara-op-") && name !== `capybara-op-${input.deviceId}`,
+        )
+        .map((name) => join(input.tempBase as string, name)),
+    );
+  return unique(out);
 }

@@ -1,5 +1,9 @@
 import type { IncomingMessage } from "node:http";
-import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
+import {
+  DEVICE_CLOSE_PROVIDER_OFF,
+  DEVICE_DIAL_IN_PROTOCOL,
+  type DeviceSettings,
+} from "@capybara-hq/plugin-sdk/device-protocol";
 import WebSocket from "ws";
 import { currentBootId } from "./boot-id.js";
 import {
@@ -28,6 +32,10 @@ export const CREDENTIAL_CHANGED_MESSAGE =
 export const KERNEL_STOPPED_MESSAGE =
   "The deployment stopped this machine's connection. Start capybara-device again to reconnect.";
 
+/** Printed when the deployment turned off the provider serving this machine (for good). */
+export const PROVIDER_OFF_MESSAGE =
+  "The deployment turned off connecting this computer (the device provider is off for the organization or the deployment). Host services were stopped.";
+
 /** How long a stop (`capybara-device stop`, a signal) waits for the owned work to be stopped. */
 export const STOP_CANCEL_TIMEOUT_MS = 10_000;
 
@@ -42,8 +50,10 @@ export interface StagedConnectOptions {
   stableMs?: number;
   livenessMs?: number;
   closeTimeoutMs?: number;
-  /** How often the owner report is checked for a change made on the machine (default 2 s). */
-  policyCheckMs?: number;
+  /** How often the consent file is read besides its change notifications (default 2 s). */
+  consentPollMs?: number;
+  /** Applies the settings the deployment sends (`settings`: keep awake). */
+  onSettings?: (settings: DeviceSettings) => void;
   /**
    * The machine credential now, read only before each reconnect, never while a socket is open
    * (default: the one the program started with). A different credential discards the old one's
@@ -76,11 +86,11 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Connects a staged (protocol 6, `capybara-device/6`) program and serves it until told to stop
+ * Connects a staged (protocol 7, `capybara-device/7`) program and serves it until told to stop
  * (permission activation W3-M), with protocol 2's lifetime rules (`connect`): backoff, liveness,
  * 401 / 426 / replaced / revoked endings, and the kernel's `stop` frame. Each socket is served by
  * {@link serveStagedSession} with the credential's one session state ({@link StagedDevice.states},
- * grace from the credential), the binder and the owner policy; a machine stop exact-stops the
+ * grace from the credential), the binder and the owner's records; a machine stop exact-stops the
  * owned work before it is answered; a drain refuses new admissions and ends once the requests and
  * everything the bound backend owns settled.
  */
@@ -91,7 +101,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   const stableMs = opts.stableMs ?? 10_000;
   const livenessMs = opts.livenessMs ?? 60_000;
   const closeTimeoutMs = opts.closeTimeoutMs ?? 2000;
-  const policyCheckMs = opts.policyCheckMs ?? 2000;
+  const consentPollMs = opts.consentPollMs ?? 2000;
   const bootId = opts.bootId === undefined ? currentBootId() : (opts.bootId ?? undefined);
   const started = device.cred;
   const identity = stagedSessionIdentity(started);
@@ -196,6 +206,13 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       }),
     // the envelope's `stop`: the kernel asks for a drain (then exit 0) or an immediate stop
     kernelStop: (reason: "drain" | "stop") => (reason === "drain" ? drain() : kernelStop()),
+    settings: (settings: DeviceSettings) => {
+      try {
+        opts.onSettings?.(settings);
+      } catch {
+        // a setting never affects the connection
+      }
+    },
   };
 
   let attempt = 0;
@@ -221,7 +238,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       ws = sock;
       let liveness: ReturnType<typeof setTimeout> | undefined;
       let stable: ReturnType<typeof setTimeout> | undefined;
-      let policyCheck: ReturnType<typeof setInterval> | undefined;
+      let consentWatch: { close(): void } | undefined;
       let opened = false;
       let answered = false;
       // why this socket failed, for the offline state its close reports
@@ -243,8 +260,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         }, stableMs);
         void (async () => {
           let served: ReturnType<typeof serveStagedSession>;
-          // what the hello carried: the first owner change event is compared against it
-          let announced = "";
+          // what the hello carried: a consent event is sent only for another epoch or revision
+          let sent = "";
           try {
             const report = await device.report({
               ...(opts.programVersion !== undefined && { programVersion: opts.programVersion }),
@@ -252,10 +269,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
               ...(bootId !== undefined && { bootId }),
             });
             if (sock.readyState !== WebSocket.OPEN) return;
-            announced = JSON.stringify({
-              policy: report.body.policy,
-              ownerCeiling: report.body.ownerCeiling,
-            });
+            sent = consentKey(report.body.consent);
             served = serveStagedSession(
               sock,
               report,
@@ -273,37 +287,23 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             sock.close(4400, "Device report unavailable; reconnect");
             return;
           }
-          // the owner changed the ceiling on the machine, or the shared project directories changed:
-          // push the new owner report and summary as an event. The check compares against what the
-          // hello carried, so a change made while the hello was built is still announced. A report
-          // that fails now (a broken policy.json) is said and retried by the check, never thrown.
-          let sent = announced;
-          try {
-            report_(device);
-          } catch (error) {
-            err(`Owner report unavailable: ${(error as Error).message}`);
-          }
-          // one check at a time: a reconcile slower than the interval is never stacked behind
-          // another (each one goes through the device's operation journal)
-          policyCheck = setInterval(
-            oneAtATime(async () => {
-              try {
-                await device.owner.reconcile(AbortSignal.timeout(30_000));
-                if (!served.ready() || sock.readyState !== WebSocket.OPEN) return;
-                const next = report_(device);
-                const json = JSON.stringify(next);
-                if (json === sent) return;
-                sent = json;
-                if (!served.event({ type: "policy", ...next }))
-                  err(
-                    "The owner report does not fit the connection's frame capacity; the deployment " +
-                      "learns the change at the next connection.",
-                  );
-              } catch (error) {
-                err(`Owner ceiling reconciliation failed: ${String(error)}`);
-              }
-            }),
-            policyCheckMs,
+          // the owner changed the consent on the machine (the CLI, a dialog's answer, a removed
+          // file): the new consent goes to the deployment as an event, compared against what was
+          // sent last, so a change made while the hello was built is still announced
+          consentWatch = device.consent.watch(
+            () => {
+              if (!served.ready() || sock.readyState !== WebSocket.OPEN) return;
+              const consent = device.consentReport();
+              const key = consentKey(consent);
+              if (key === sent) return;
+              if (served.event({ type: "consent", consent })) sent = key;
+              else
+                err(
+                  "The consent does not fit the connection's frame capacity; the deployment " +
+                    "learns the change at the next connection.",
+                );
+            },
+            { pollMs: consentPollMs },
           );
         })();
       });
@@ -334,7 +334,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       sock.on("close", (code, reason) => {
         clearTimeout(liveness);
         clearTimeout(stable);
-        clearInterval(policyCheck);
+        consentWatch?.close();
         if (ws === sock) ws = undefined;
         if (!stopping && !exitAfterStop) {
           const why = reason.toString("utf8");
@@ -345,6 +345,10 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         }
         if (exitAfterStop) return endSession(exitAfterStop);
         if (code === 4002) return endSession({ exit: 0, message: REPLACED_MESSAGE });
+        // the provider was turned off: a terminal end, never a network loss (the program ends and
+        // stops every host service on its way out)
+        if (code === DEVICE_CLOSE_PROVIDER_OFF)
+          return endSession({ exit: 0, message: PROVIDER_OFF_MESSAGE });
         if (code === 4003) {
           // the kernel closes a deleted device's machine with the same code as a revoked one
           const deleted = /\bdeleted\b/i.test(reason.toString("utf8"));
@@ -430,7 +434,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   return { done, drain, stop };
 }
 
-/** The owner report and policy summary an owner change event carries. */
+/** What identifies one consent state: its file's epoch and its revision. */
+const consentKey = (c: { epoch: string; revision: number }) => `${c.epoch}:${c.revision}`;
+
 /**
  * `task` as a timer callback that never overlaps itself: a call while the previous run is still
  * pending is skipped, not queued. `task` reports its own failures; a rejection only ends the run.
@@ -445,13 +451,6 @@ export function oneAtATime(task: () => Promise<void>): () => void {
       .finally(() => {
         running = false;
       });
-  };
-}
-
-function report_(device: StagedDevice) {
-  return {
-    policy: device.policySummary(),
-    ownerCeiling: device.owner.report(),
   };
 }
 

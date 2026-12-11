@@ -15,7 +15,6 @@ import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { CommandOverlay, type OverlayReport, type OverlaySeams } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
-import type { LocalExecAuthority } from "./operation-types.js";
 import {
   askAllFor,
   emptyGitSequencers,
@@ -79,7 +78,6 @@ export interface MacWorkerRequest {
    * runs only the sealed runtime with exactly this hash; absent, it is refused.
    */
   runtimeHash?: string;
-  authority?: LocalExecAuthority;
   beforeLaunch: () => Promise<void>;
   onLaunch: (identity: TrustedLaunchIdentity) => Promise<void>;
   onOutput?: (bytes: Buffer, stream?: "stdout" | "stderr") => void | Promise<void>;

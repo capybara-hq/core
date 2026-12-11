@@ -769,7 +769,7 @@ async function machineWithConnections(ids: string[]) {
       orgId: "org-1",
       deviceId: id,
       dir: join(home, "work", id),
-      mode: "os",
+      protocol: 7,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
     });
@@ -996,7 +996,7 @@ it("the per-connection consent file is outside every sandbox write root the devi
     orgId: "org-1",
     deviceId: "dev-a",
     dir: workDir,
-    mode: "os",
+    protocol: 7,
     reconnectGraceSeconds: 90,
     maxFrameBytes: 16_777_216,
   });

@@ -1,14 +1,11 @@
 import type {
-  ProjectReachAuthority,
+  ExecResult,
+  OperationRules,
   SandboxExecutionRef,
   SandboxHandle,
-  SandboxLimits,
 } from "@capybara-hq/plugin-sdk";
 import type {
   BindInstanceRequest,
-  DeviceExecGrants,
-  DeviceLocalPolicySummary,
-  DeviceOwnerCeiling,
   DeviceResponse,
   KernelRequest,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -17,31 +14,6 @@ import type { CommandLog, CommandLogEntry } from "./command-log.js";
 import type { InstanceBinder } from "./exec/instance-binding.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DeviceProjectRefusedError } from "./exec/types.js";
-import { grantedHosts } from "./policy.js";
-import type { PolicyStore } from "./policy-store.js";
-import type { Policy } from "./state.js";
-
-/** What the summary describes besides the policy file. */
-export interface SummaryFacts {
-  mode: "os" | "docker";
-  /**
-   * This connection's project directories another connection on the machine also uses, limited to
-   * those the owner listed in this connection's `projectPaths`.
-   */
-  sharedProjectRoots: readonly string[];
-}
-
-/**
- * The summary of the local policy a hello and an owner change event carry: the device's sandbox
- * allowlist and the owner-listed project directories it shares with another connection on the
- * machine (never which one). The owner ceiling travels in the owner report.
- */
-export function policySummary(p: Policy, facts: SummaryFacts): DeviceLocalPolicySummary {
-  return {
-    allowedDomains: [...p.allowedDomains],
-    sharedProjectRoots: [...facts.sharedProjectRoots],
-  };
-}
 
 /** A deployment-supplied string fit for the local log: no control or format characters. */
 function clean(s: unknown, max: number): string {
@@ -51,19 +23,11 @@ function clean(s: unknown, max: number): string {
 }
 
 /**
- * The owner's local controls a session serves with: the policy store, the strict owner report
- * (the hello and the owner change event carry it), the reconciliation of live owners after the
- * owner changed the ceiling, the command log and the running operations.
+ * The owner's local records a session serves with: the command log (every operation, with the
+ * source of its rules) and the operations running now (for the control socket's `running` op).
  */
-export interface StagedOwnerPolicy {
-  store: PolicyStore;
-  /** The strict owner report now (`issueOwnerReport`). */
-  report: () => DeviceOwnerCeiling;
-  /** Reconciles live owners against the fresh strict ceiling (`reconcileOwnerCeiling`). */
-  reconcile: (signal: AbortSignal) => Promise<void>;
-  /** The owner's local command log: the operations are recorded there. */
+export interface StagedOwner {
   log?: CommandLog;
-  /** The operations executing now, for the control socket's `running` op (never their command). */
   running?: RunningOperations;
 }
 
@@ -77,36 +41,37 @@ function note(log: CommandLog | undefined, entry: Omit<CommandLogEntry, "time">)
   }
 }
 
-/** The command-log line of an exec or a background start: isolation, actor, grants; no command. */
+/**
+ * The source of an operation's rules as the deployment sent them, for the command log: the write
+ * roots, the private hosts and whether the call runs outside the sandbox.
+ */
+export function rulesDetail(rules: OperationRules | undefined): string {
+  if (rules === undefined) return "rules: none";
+  const roots =
+    rules.writeRoots === "instance"
+      ? "instance"
+      : rules.writeRoots.map((r) => clean(r, 4096)).join(", ") || "none";
+  const hosts = rules.privateHosts.map((h) => clean(h, 300)).join(", ") || "none";
+  return (
+    `rules: write ${roots}; private ${hosts}` +
+    (rules.outsideSandbox ? "; outside the sandbox" : "")
+  );
+}
+
+/** The command-log line of an exec or a background start: isolation, actor, rules; no command. */
 function operationEntry(
   op: string,
-  args: Record<string, unknown>,
   scope: {
-    profile: string;
     tag: string;
     actor: { accountId: string; conversationId: string };
-    filesystem?: { kind: string };
-    network?: { kind: string };
+    rules?: OperationRules;
   },
   exitCode: number | null,
-  failure?: string,
+  outcome: { failure?: string; dropped?: readonly string[]; droppedCount?: number } = {},
 ): Omit<CommandLogEntry, "time"> {
-  // full reach under a restricted profile is only ever one approved escalated call
-  const escalated =
-    scope.profile !== "full-access" &&
-    scope.filesystem?.kind === "device" &&
-    scope.network?.kind === "environment";
-  const full = scope.profile === "full-access" || escalated;
-  const grants = args.grants as DeviceExecGrants | undefined;
-  const limits = args.limits as Pick<SandboxLimits, "network"> | undefined;
-  const hosts = grants && limits ? grantedHosts(limits, grants) : [];
-  const detail =
-    failure !== undefined
-      ? `failed (${failure})`
-      : hosts.length > 0 && grants
-        ? `grants ${clean(grants.source.kind, 10)} ${clean(grants.source.id, 100)} by ` +
-          `${clean(grants.source.accountId, 100)}: ${hosts.join(", ")}`
-        : undefined;
+  const outside = scope.rules?.outsideSandbox === true;
+  const dropped = outcome.dropped ?? [];
+  const more = (outcome.droppedCount ?? dropped.length) - dropped.length;
   return {
     op,
     tag: clean(scope.tag, 200),
@@ -115,16 +80,23 @@ function operationEntry(
       conversationId: clean(scope.actor.conversationId, 100),
     },
     exitCode,
-    isolation: full ? "full" : "restricted",
-    ...(escalated && { grantSource: "call approval" as const }),
-    ...(detail !== undefined && { detail }),
+    isolation: outside ? "full" : "restricted",
+    ...(outside && { grantSource: "call approval" as const }),
+    detail:
+      outcome.failure !== undefined
+        ? `failed (${outcome.failure}); ${rulesDetail(scope.rules)}`
+        : dropped.length > 0
+          ? `${rulesDetail(scope.rules)}; dropped ${dropped.length + Math.max(0, more)} path(s)`
+          : rulesDetail(scope.rules),
+    ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
   };
 }
 
 /**
- * The device's one operation dispatch (protocol 5): every request body is parsed strictly first,
- * so an operation the protocol does not define (the old `killTagged` / `killAll` and `policy` /
- * `policyStatus`, an unscoped read) is refused before anything on the machine is reached.
+ * The device's one operation dispatch (protocol 7): every request body is parsed strictly first,
+ * so an operation the protocol does not define is refused before anything on the machine is
+ * reached. Commands and background starts run under the scope's rules (`backend`); their rules
+ * are written to the command log with each operation, and the paths the device dropped with them.
  */
 export async function serveOperationV3(
   backend: MacOperationBackend,
@@ -132,7 +104,7 @@ export async function serveOperationV3(
   request: KernelRequest,
   signal: AbortSignal,
   binder?: Pick<InstanceBinder, "bind">,
-  owner?: StagedOwnerPolicy,
+  owner?: StagedOwner,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
@@ -188,13 +160,6 @@ export async function serveOperationV3(
         browse = parsed.op.startsWith("browse");
       if (parsed.op === "exec" || parsed.op === "backgroundStart") {
         const scope = sdk.parseSandboxOperationScope(a.scope);
-        const limits = a.limits as SandboxLimits;
-        // These fields came only from the authenticated kernel transport and its current grant lookup.
-        const execution = backend.forExecution({
-          operationId: scope.operationId,
-          orgNetwork: limits.network,
-          ...(a.grants === undefined ? {} : { grants: a.grants as DeviceExecGrants }),
-        });
         const args = {
           command: a.command as string,
           timeoutMs: a.timeoutMs as number,
@@ -205,14 +170,13 @@ export async function serveOperationV3(
         };
         // listed as running from here until its worker is gone (an exec: its answer; a background
         // task: the backend reports its end, completion or kill); never the command
-        const entry = operationEntry(parsed.op, a, scope, null);
         const running = owner?.running;
         running?.begin(
           {
-            tag: entry.tag ?? "",
-            conversationId: entry.actor?.conversationId || null,
-            accountId: entry.actor?.accountId || null,
-            isolation: entry.isolation ?? "restricted",
+            tag: clean(scope.tag, 200),
+            conversationId: clean(scope.actor.conversationId, 100) || null,
+            accountId: clean(scope.actor.accountId, 100) || null,
+            isolation: scope.rules?.outsideSandbox ? "full" : "restricted",
             startedAt: new Date().toISOString(),
           },
           scope.operationId,
@@ -220,8 +184,8 @@ export async function serveOperationV3(
         try {
           result =
             parsed.op === "exec"
-              ? await (await execution.operation(handle, scope, signal)).exec(args)
-              : await execution.background.start(handle, scope, {
+              ? await (await backend.operation(handle, scope, signal)).exec(args)
+              : await backend.background.start(handle, scope, {
                   ...args,
                   taskId: a.taskId as string,
                   outputPath: a.outputPath as string,
@@ -229,14 +193,22 @@ export async function serveOperationV3(
                 });
         } catch (error) {
           running?.endOperation(scope.operationId);
-          note(owner?.log, operationEntry(parsed.op, a, scope, null, errorKind(sdk, error)));
+          note(
+            owner?.log,
+            operationEntry(parsed.op, scope, null, { failure: errorKind(sdk, error) }),
+          );
           throw error;
         }
         if (parsed.op === "exec") running?.endOperation(scope.operationId);
         else if (running) await keepIfStillRunning(running, backend, handle, result, scope, signal);
-        const exitCode =
-          parsed.op === "exec" ? ((result as { exitCode?: number | null }).exitCode ?? null) : null;
-        note(owner?.log, operationEntry(parsed.op, a, scope, exitCode));
+        const exec = parsed.op === "exec" ? (result as ExecResult) : undefined;
+        note(
+          owner?.log,
+          operationEntry(parsed.op, scope, exec?.exitCode ?? null, {
+            ...(exec?.dropped && { dropped: exec.dropped }),
+            ...(exec?.droppedCount !== undefined && { droppedCount: exec.droppedCount }),
+          }),
+        );
       } else {
         const operation = prep
           ? await backend.prepare(handle, sdk.parseSandboxPreparationScope(a.scope), signal)
@@ -284,13 +256,10 @@ export async function serveOperationV3(
             }
           : { truncated: "truncated" in result && result.truncated }),
       };
-    const projectReach = (a.scope as { projectReach?: ProjectReachAuthority } | undefined)
-      ?.projectReach;
     return {
       type: "res",
       id: request.id,
       ok: true,
-      ...(projectReach !== undefined && { projectReach }),
       result: proto.parseOperationResult(
         parsed.op,
         result,
@@ -316,8 +285,7 @@ export async function serveOperationV3(
 
 /**
  * A started background task stays in the running operations only while it runs: one that already
- * ended (a fast task, or a retried start of a finished one, whose worker end was reported before
- * or never) leaves now. A status that cannot be read leaves it too: a list that misses a task is
+ * ended leaves now. A status that cannot be read leaves it too: a list that misses a task is
  * safer than one that keeps the machine busy for good.
  */
 async function keepIfStillRunning(

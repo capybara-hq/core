@@ -141,7 +141,7 @@ describe("pickDialog", () => {
     expect(k.calls[0]?.command).toBe("kdialog");
     expect(k.calls[0]?.args.slice(0, 3)).toEqual([
       "--title=Capybara",
-      "--default=Not now",
+      "--default=not-now",
       "--menu",
     ]);
     expect(k.calls[0]?.args.slice(-4)).toEqual(["not-now", "Not now", "allow", "Allow"]);

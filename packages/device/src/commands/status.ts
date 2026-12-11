@@ -5,12 +5,13 @@ import {
   resolveConnection,
   scanConnections,
 } from "../connections.js";
+import { ConsentStore } from "../consent/consent-store.js";
 import { queryControl } from "../control/client.js";
 import { controlSocketPath, type LiveStatus } from "../control/protocol.js";
 import { controlUnavailableReason } from "../control/server.js";
 import { type ProcessChecks, readRunningPid } from "../pid.js";
-import { sharedProjectRoots } from "../project-roots.js";
 import { hasLoginService } from "../service/installed.js";
+import { deviceWorkspace } from "../state.js";
 
 /** How long `status` waits for the running program to answer on its control socket. */
 export const STATUS_CONTROL_TIMEOUT_MS = 500;
@@ -67,37 +68,59 @@ export type ConnectionStatusJson = {
   deviceName: string | null;
   url: string;
   host: string;
-  mode: "os" | "docker";
+  /** The device's own directory (`~/.capybara/devices/<deviceId>`). */
   dir: string;
+  /** The device's workspace, also the free-mode write root (`~/.capybara/workspace/<deviceId>`). */
+  workspace: string;
   serviceInstalled: boolean;
   /** Absolute path of this connection's control socket; clients read it only from here. */
   controlSocket: string;
-  /**
-   * This connection's project directories another connection on this machine also uses (never
-   * which connection).
-   */
-  sharedProjects: string[];
+  /** The owner's consent on this machine for this connection, read only. */
+  consent: ConsentStatus;
 } & Control;
+
+/** The consent as `status` shows it (never changed by `status`). */
+export type ConsentStatus =
+  | {
+      outsideSandbox: "on" | "off" | "never";
+      hostServices: "on" | "off" | "never";
+      /** The host services approved, each with the digest of the files and the entry approved. */
+      services: { id: string; digest: string; entry: string; allowedAt: string }[];
+    }
+  | { unreadable: string };
 
 export interface MachineStatusJson {
   connections: ConnectionStatusJson[];
   unreadable: Array<{ deviceId: string; reason: string }>;
 }
 
-/** This connection's shared project directories; none when they cannot be read. */
-function sharedProjects(c: ConnectionInfo): string[] {
+/** The consent of a connection, read without creating or changing anything. */
+function consentStatus(c: ConnectionInfo): ConsentStatus {
   try {
-    return sharedProjectRoots(machineDirOfConnection(c.stateDir), c.deviceId);
-  } catch {
-    return [];
+    const f = new ConsentStore(c.stateDir).readFile();
+    return {
+      outsideSandbox: f.outsideSandbox,
+      hostServices: f.hostServices,
+      services: f.services.map((x) => ({ ...x })),
+    };
+  } catch (e) {
+    return { unreadable: (e as Error).message };
   }
 }
 
-/** The mark of a connection whose project directories another connection also uses; "" for none. */
-export function sharedProjectsMark(n: number): string {
-  if (n === 0) return "";
-  const what = n === 1 ? "project directory" : "project directories";
-  return `${n} ${what} also used by another connection on this machine`;
+/** The consent lines of `status -c <connection>`. */
+export function consentLines(s: ConsentStatus): string[] {
+  if ("unreadable" in s) return [`  consent:      unreadable (${s.unreadable})`];
+  return [
+    `  outside the sandbox: ${s.outsideSandbox}`,
+    `  host services:       ${s.hostServices}`,
+    ...(s.services.length === 0
+      ? ["  approved services:   none"]
+      : s.services.map(
+          (x, i) =>
+            `${i === 0 ? "  approved services:   " : "                       "}${x.id} (${x.entry}, ${x.digest}, ${x.allowedAt})`,
+        )),
+  ];
 }
 
 async function connectionStatus(
@@ -111,9 +134,9 @@ async function connectionStatus(
     deviceName: c.deviceName,
     url: c.url,
     host: c.host,
-    mode: c.mode,
     dir: c.workDir,
-    sharedProjects: sharedProjects(c),
+    workspace: workspaceOf(c),
+    consent: consentStatus(c),
   };
   try {
     const control = await controlState(c.stateDir, opts);
@@ -174,12 +197,10 @@ export async function status(
           `  organization: ${c.orgName === null ? c.orgId : `${c.orgName} (${c.orgId})`}`,
           `  device:       ${c.deviceName === null ? c.deviceId : `${c.deviceName} (${c.deviceId})`}`,
           `  directory:    ${c.workDir}`,
-          `  mode:         ${c.mode}`,
+          `  workspace:    ${s.workspace}`,
           `  service:      ${s.serviceInstalled ? "installed" : "not installed"}`,
           `  running:      ${runningLine(s)}`,
-          ...(s.sharedProjects.length > 0
-            ? [`  projects:     ${sharedProjectsMark(s.sharedProjects.length)}`]
-            : []),
+          ...consentLines(s.consent),
         ].join("\n"),
       );
     }
@@ -207,12 +228,20 @@ export async function status(
   } else {
     readable.forEach((c, i) => {
       const s = connections[i] as ConnectionStatusJson;
-      const mark = sharedProjectsMark(s.sharedProjects.length);
-      out(`${connectionLine(c)} · ${stateWord(s)}${mark === "" ? "" : ` (${mark})`}`);
+      out(`${connectionLine(c)} · ${stateWord(s)}`);
     });
     for (const u of unreadable) out(`${u.deviceId}: unreadable (${u.reason})`);
   }
   return readable.length > 0 ? 0 : 1;
+}
+
+/** The workspace of a connection, computed as the program does. */
+function workspaceOf(c: ConnectionInfo): string {
+  try {
+    return deviceWorkspace(machineDirOfConnection(c.stateDir), c.deviceId);
+  } catch {
+    return "";
+  }
 }
 
 function runningLine(c: Control): string {

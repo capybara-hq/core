@@ -77,7 +77,7 @@ export interface ProcessToken {
 }
 
 export interface InstallCacheOptions {
-  /** The machine-wide root (`~/capybara-device/.install-cache`): made 0700 when missing. */
+  /** The machine-wide root (`~/.capybara/devices/.install-cache`): made 0700 when missing. */
   root: string;
   /** The deployment the device belongs to ({@link installCacheScope}): shared only within it. */
   scope: string;
@@ -111,13 +111,13 @@ export class InstallTreeError extends Error {
 }
 
 /**
- * The machine-wide cache root of an OS user: beside the default device directories
- * (`~/capybara-device/<device id>`), outside this program's state root (which a service's
- * sandbox may never read) and outside every device directory (which another connection's
- * sandbox denies).
+ * The machine-wide cache root of an OS user, `~/.capybara/devices/.install-cache`: beside the
+ * device directories (`~/.capybara/devices/<device id>`), outside this program's state root
+ * (which a service's sandbox may never read) and outside every device directory (which another
+ * connection's sandbox denies).
  */
 export function defaultInstallCacheRoot(home: string): string {
-  return join(home, "capybara-device", ".install-cache");
+  return join(home, ".capybara", "devices", ".install-cache");
 }
 
 /**

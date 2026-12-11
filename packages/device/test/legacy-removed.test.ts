@@ -129,28 +129,26 @@ describe("startup", () => {
   });
 });
 
-describe("removed daily mode command", () => {
+describe("removed commands", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "device-legacy-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("`capybara-device mode` is an unknown command; `ceiling` stays", async () => {
-    expect(() => parseCommandLine(["mode"])).toThrow(/unknown command mode/);
-    expect(() => parseCommandLine(["mode", "auto", "--yes"])).toThrow(/unknown command mode/);
-    expect(parseCommandLine(["ceiling", "show"])).toEqual({ command: "ceiling", action: "show" });
-    expect(USAGE).not.toMatch(/capybara-device mode/);
-    expect(USAGE).toMatch(/capybara-device ceiling set/);
-    const err: string[] = [];
-    const code = await runCli(["mode", "auto", "--yes"], {
-      env: { XDG_CONFIG_HOME: dir },
-      home: dir,
-      platform: "linux",
-      out: () => {},
-      err: (l) => err.push(l),
-    });
-    expect(code).toBe(2);
-    expect(err.join("\n")).toMatch(/unknown command mode/);
+  it("mode, ceiling, policy and keep-awake print unknown command", async () => {
+    for (const name of ["mode", "ceiling", "policy", "keep-awake"]) {
+      expect(() => parseCommandLine([name])).toThrow(`unknown command ${name}`);
+      expect(USAGE).not.toMatch(new RegExp(`capybara-device ${name}\\b`));
+      const err: string[] = [];
+      const code = await runCli([name, "show"], {
+        home: dir,
+        platform: "linux",
+        out: () => {},
+        err: (l) => err.push(l),
+      });
+      expect(code).toBe(2);
+      expect(err.join("\n")).toMatch(`unknown command ${name}`);
+    }
   });
 });
