@@ -683,6 +683,8 @@ export const ERROR_CODES = {
    */
   "device.network_not_allowed": 400,
   "device.setting_not_allowed": 400,
+  /** The device remembers no live private host with this id (never remembered, or revoked). */
+  "device.private_host_not_found": 404,
   /** Running outside the sandbox where the device, its org, the platform or its provider forbids it. */
   "device.outside_sandbox_not_allowed": 409,
   /** The device offers no projects (project root §4.1): its provider has no `list` / `scan`. */

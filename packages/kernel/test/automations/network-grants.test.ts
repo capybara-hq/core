@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { NetworkBlockLayer } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -22,6 +21,8 @@ import { PlatformOperations } from "../../src/platform/registry.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { NetworkGrants, type NetworkRunState } from "../../src/sandbox/network-grants.js";
+import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import {
   planNetworkAsk,
@@ -58,6 +59,8 @@ import { webCaller } from "../helpers/step-context.js";
  */
 
 const OPEN = { network: { kind: "allowlist" as const, hosts: ["*.example.com"] } };
+/** A private address the fake machine refuses until a rule carries it. */
+const DB = "db.corp:5432";
 
 describe("networkGrantRefusal", () => {
   const cases: [string, string | null][] = [
@@ -129,21 +132,19 @@ let wsUrl: string;
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 const open: FakeMachine[] = [];
 
-/** The fake device: what it refuses (granted or allowed hosts pass). */
+/** The fake device: the requested hosts it treats as private (the rest is the open internet). */
 interface Device {
-  blocking: Map<string, NetworkBlockLayer>;
-  allowed: Set<string>;
+  private: Set<string>;
 }
 
 /** An exec request body as the `fake-dial-in` provider relays it: its input and admitted scope. */
 interface ExecBody {
   command: string;
-  scope?: { network?: { kind: string; hosts?: string[] } };
+  scope?: { rules?: { privateHosts?: string[] } };
 }
 
-/** The exact hosts the exec's admitted scope names in its sandbox allowlist (grants too). */
-const grantedHosts = (args: ExecBody): string[] =>
-  args.scope?.network?.kind === "allowlist" ? [...(args.scope.network.hosts ?? [])] : [];
+/** The private hosts the exec's operation rules carry (remembered hosts and run grants). */
+const allowedHosts = (args: ExecBody): string[] => [...(args.scope?.rules?.privateHosts ?? [])];
 
 interface Setup {
   accountId: string;
@@ -162,21 +163,17 @@ function answer(dev: Device) {
         return "resumed";
       case "exec": {
         const args = req.args as ExecBody;
-        const granted = new Set(grantedHosts(args));
+        const allowed = new Set(allowedHosts(args));
         const hosts = args.command.startsWith("curl ") ? args.command.split(" ").slice(1) : [];
-        const blocked = hosts.flatMap((host) => {
-          const layer = dev.blocking.get(host);
-          return layer === undefined || granted.has(host) || dev.allowed.has(host)
-            ? []
-            : [{ host, port: 443, layer }];
-        });
+        const priv = hosts.filter((h) => dev.private.has(h));
+        const asks = priv.filter((h) => !allowed.has(h));
         return {
-          exitCode: blocked.length > 0 ? 56 : 0,
-          stdout: blocked.length > 0 ? "" : "fetched\n",
-          stderr: blocked.length > 0 ? "curl: (56) blocked\n" : "",
+          exitCode: asks.length > 0 ? 7 : 0,
+          stdout: asks.length > 0 ? "" : "fetched\n",
+          stderr: asks.length > 0 ? "curl: (7) refused\n" : "",
           truncated: false,
           timedOut: false,
-          ...(blocked.length > 0 && { network: { blocked } }),
+          network: { asks, privateAccess: priv.filter((h) => allowed.has(h)) },
         };
       }
       default:
@@ -246,7 +243,7 @@ async function setup(): Promise<Setup> {
       return { deviceId, ...issued };
     }),
   );
-  const dev: Device = { blocking: new Map(), allowed: new Set() };
+  const dev: Device = { private: new Set([DB, "10.0.0.9"]) };
   const machine = new FakeMachine(wsUrl, device.credential, answer(dev));
   open.push(machine);
   await machine.opened;
@@ -535,16 +532,37 @@ describe("who may approve domains", () => {
   });
 });
 
+/** The device owner allowed `host` on the device earlier (a remembered private host). */
+async function rememberOn(s: Setup, host: string): Promise<void> {
+  await withOrgScope(orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app
+        .get(PermissionAuthorityLock)
+        .acquire({ orgId, deviceId: s.deviceId }, { kind: "write", level: "device" });
+      await k.app.get(DevicePrivateHosts).rememberLocked({
+        orgId,
+        deviceId: s.deviceId,
+        host,
+        approvalId: null,
+        grantedBy: s.accountId,
+      });
+    }),
+  );
+}
+
 describe("unattended runs", () => {
-  it("a task grant reaches the exec with source task; nothing is asked or missing", async () => {
+  // a device with an owner: its internet is open, and a private host the owner allowed on the
+  // device applies to automations too (device model simplification design §5.3)
+  it("a remembered private host reaches an unattended run's exec; nothing is asked or missing", async () => {
     const s = await setup();
-    s.dev.blocking.set("files.example.com", "device");
-    const taskId = await createTask(s, ["network:files.example.com"]);
+    await rememberOn(s, DB);
+    const taskId = await createTask(s);
     const run = await taskRun(s, taskId, false);
-    expect(await curlStep(s, run, taskId, ["files.example.com"], false)).toEqual({ kind: "done" });
+    expect(await curlStep(s, run, taskId, [DB, "files.example.com"], false)).toEqual({
+      kind: "done",
+    });
     const [exec] = curlExecs(s.machine);
-    // the task's grant is part of the exec's admitted sandbox network
-    expect(grantedHosts(exec?.args as ExecBody)).toContain("files.example.com");
+    expect(allowedHosts(exec?.args as ExecBody)).toContain(DB);
     const [r] = await results(s.conversationId);
     expect(r?.content).toContain("fetched");
     expect(await networkAsks(s.conversationId)).toEqual([]);
@@ -556,45 +574,22 @@ describe("unattended runs", () => {
     expect(row.missing_grants).toEqual([]);
   });
 
-  it("without a grant: missing network:<host>, an inbox item; an org-layer host needs an admin", async () => {
+  it("without a remembered host: missing network:<host> and an inbox item, no ask", async () => {
     const s = await setup();
-    s.dev.blocking.set("files.example.com", "device");
-    s.dev.blocking.set("api.foo.com", "device");
     const taskId = await createTask(s);
     const run = await taskRun(s, taskId, false);
-    await curlStep(s, run, taskId, ["files.example.com", "api.foo.com"], false);
+    await curlStep(s, run, taskId, [DB, "files.example.com"], false);
     const [exec] = curlExecs(s.machine);
     expect(exec).toBeDefined();
-    expect(grantedHosts(exec?.args as ExecBody)).not.toContain("files.example.com");
+    expect(allowedHosts(exec?.args as ExecBody)).not.toContain(DB);
+    const [r] = await results(s.conversationId);
+    expect(r?.content.endsWith(`\n\n${unattendedNetworkNote([DB])}`)).toBe(true);
     expect(await networkAsks(s.conversationId)).toEqual([]);
     await sql`UPDATE capybara.automation_runs SET status = 'completed', fired_at = now()
       WHERE id = ${run.taskRunId}`.execute(raw);
     const svc = k.app.get(AutomationsService);
     const [item] = await withOrgScope(orgId, () => svc.attentionFor(orgId, s.accountId));
-    expect(item).toMatchObject({
-      taskId,
-      reason: "missing_grants",
-      needsRole: [],
-      needsAdmin: ["network:api.foo.com"],
-    });
-    expect(item).not.toHaveProperty("deviceRefuses");
-    expect([...(item?.missing ?? [])].sort()).toEqual([
-      "network:api.foo.com",
-      "network:files.example.com",
-    ]);
-
-    // granting the device-layer domain drops it; the org-layer one stays until an admin acts
-    const res = await s.req({
-      method: "POST",
-      url: `${base()}/${taskId}/grants`,
-      payload: { grants: [{ toolKey: "network:files.example.com" }] },
-    });
-    expect(res.statusCode, res.body).toBe(200);
-    const [after] = await withOrgScope(orgId, () => svc.attentionFor(orgId, s.accountId));
-    expect(after).toMatchObject({
-      missing: ["network:api.foo.com"],
-      needsAdmin: ["network:api.foo.com"],
-    });
+    expect(item).toMatchObject({ taskId, reason: "missing_grants", missing: [`network:${DB}`] });
   });
 });
 
@@ -642,13 +637,13 @@ describe("NetworkGrants with task grants", () => {
 });
 
 describe("trial runs", () => {
-  it("the creator's 「这次允许」 becomes a task grant; an unchecked host does not", async () => {
+  // a private address asks the creator in a trial run; "Allow on this device" remembers it on the
+  // device, which the task's unattended runs then use: no task grant is added
+  it("the creator's 「在这台设备上允许」 is remembered on the device, not a task grant", async () => {
     const s = await setup();
-    s.dev.blocking.set("files.example.com", "device");
-    s.dev.blocking.set("img.example.com", "device");
     const taskId = await createTask(s);
     const run = await taskRun(s, taskId, true);
-    const out = await curlStep(s, run, taskId, ["files.example.com", "img.example.com"], true);
+    const out = await curlStep(s, run, taskId, [DB, "10.0.0.9"], true);
     expect(out.kind).toBe("suspended");
     const ask = await waitFor(
       async () => (await networkAsks(s.conversationId)).find((a) => a.status === "pending"),
@@ -658,11 +653,16 @@ describe("trial runs", () => {
     const res = await s.req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
-      payload: { decision: "approve", scope: "once", hosts: ["files.example.com"] },
+      payload: { decision: "approve", scope: "always", hosts: [DB] },
     });
     expect(res.statusCode, res.body).toBe(200);
-    expect((await grantKeys(s, taskId)).map((g) => g.toolKey)).toEqual([
-      "network:files.example.com",
-    ]);
+    // only the checked host is remembered; nothing joins the task's grants
+    const rows = await db
+      .selectFrom("device_private_hosts")
+      .select(["host", "granted_by"])
+      .where("device_id", "=", s.deviceId)
+      .execute();
+    expect(rows).toEqual([{ host: DB, granted_by: s.accountId }]);
+    expect(await grantKeys(s, taskId)).toEqual([]);
   });
 });

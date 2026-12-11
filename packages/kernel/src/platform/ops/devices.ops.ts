@@ -8,13 +8,16 @@ import {
   DeviceNameBody,
   DeviceNetworkBody,
   DeviceParams,
+  DevicePrivateHostParams,
   DeviceProjectAddBody,
   DeviceProjectFilesQuery,
   DeviceProjectParams,
 } from "../../devices/dto.js";
 import { deviceLabel } from "../../devices/label.js";
+import { ApiError } from "../../errors.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
+import { DevicePrivateHosts } from "../../sandbox/private-hosts.js";
 import { defineOperation, type OperationContext, type PrecheckResult } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { precheckBy, viaAgent } from "./errors.js";
@@ -78,6 +81,7 @@ export class DevicesOperations implements OnModuleInit {
     @Inject(DeviceProjectsService) private readonly projects: DeviceProjectsService,
     @Inject(DeviceProjectFilesService) private readonly projectFiles: DeviceProjectFilesService,
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(DevicePrivateHosts) private readonly privateHosts: DevicePrivateHosts,
   ) {}
 
   /**
@@ -649,6 +653,85 @@ export class DevicesOperations implements OnModuleInit {
             viaAgent("devices.add-project", ctx),
           ),
         }),
+      }),
+      defineOperation({
+        id: "devices.list-private-hosts",
+        description:
+          "List the private network addresses one of your devices remembers (a name, an IP literal or host:port, each with when it was allowed): the ones you allowed on the device from a conversation. Every command on the device may reach them until revoked. Takes the id from devices.list; revoke one with devices.revoke-private-host.",
+        input: DeviceId,
+        example: { deviceId: "4e8a0c1d-6b2f-4a37-8d19-3c5e7f9a1b20" },
+        authz: { orgAction: "agents.use" },
+        mirrors: ["GET /api/v1/orgs/:orgId/devices/:id/private-hosts"],
+        renames: { deviceId: "id" },
+        confirm: "read",
+        errors: [
+          {
+            code: "device.not_found",
+            next: "Check the id with devices.list: you only see your own devices.",
+          },
+        ],
+        run: async (input, ctx) => {
+          const { items } = await this.privateHosts.listFor({
+            orgId: ctx.orgId,
+            accountId: ctx.actorAccountId,
+            deviceId: input.deviceId,
+          });
+          return { items: items.map((h) => ({ id: h.id, host: h.host, createdAt: h.createdAt })) };
+        },
+      }),
+      defineOperation({
+        id: "devices.revoke-private-host",
+        description:
+          "Revoke a private network address one of your devices remembers: commands on the device no longer reach it, and every command running on the device now is stopped. A later command asks again. Only narrows what the device may reach. Takes the id from devices.list and the host id from devices.list-private-hosts.",
+        input: DeviceId.extend({ hostId: DevicePrivateHostParams.shape.hostId }).strict(),
+        example: {
+          deviceId: "4e8a0c1d-6b2f-4a37-8d19-3c5e7f9a1b20",
+          hostId: "9b1f2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+        },
+        authz: { orgAction: "agents.use" },
+        mirrors: ["DELETE /api/v1/orgs/:orgId/devices/:id/private-hosts/:hostId"],
+        renames: { deviceId: "id" },
+        confirm: "personal",
+        errors: [
+          {
+            code: "device.not_found",
+            next: "Check the id with devices.list: you only see your own devices.",
+          },
+          {
+            code: "device.private_host_not_found",
+            next: "Check the host id with devices.list-private-hosts: it may be revoked already.",
+          },
+        ],
+        precheck: (i, ctx) =>
+          precheckBy(async () => {
+            const { items } = await this.privateHosts.listFor({
+              orgId: ctx.orgId,
+              accountId: ctx.actorAccountId,
+              deviceId: i.deviceId,
+            });
+            if (!items.some((h) => h.id === i.hostId))
+              throw new ApiError(
+                "device.private_host_not_found",
+                "This device remembers no such private host.",
+              );
+          }),
+        summary: async (i, ctx) => {
+          const n = await this.label(ctx, i.deviceId);
+          return {
+            zh: `撤销设备「${n}」上允许访问的内网地址（正在运行的命令会被停止）`,
+            en: `Revoke a private address allowed on device "${n}" (running commands are stopped)`,
+          };
+        },
+        run: async (input, ctx) => {
+          await this.privateHosts.revokeFor({
+            orgId: ctx.orgId,
+            accountId: ctx.actorAccountId,
+            deviceId: input.deviceId,
+            hostId: input.hostId,
+            auditDetail: viaAgent("devices.revoke-private-host", ctx),
+          });
+          return { deviceId: input.deviceId, hostId: input.hostId, revoked: true };
+        },
       }),
       defineOperation({
         id: "devices.remove-project",

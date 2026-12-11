@@ -560,7 +560,7 @@ function resolve(scope: Scope, workspace: string, relative: string, name?: strin
  */
 function refuseMachineRoot(scope: Scope, path: string): void {
   if (scope.owner !== true || scope.home === null) return;
-  const refusal = ownerRootRefusal(path, scope.home);
+  const refusal = ownerRootRefusal(path, scope.home, scope.workspace);
   if (refusal !== null) throw machineRefusal(path, refusal);
 }
 

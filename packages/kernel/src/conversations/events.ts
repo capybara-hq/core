@@ -1785,6 +1785,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       scope: z.enum(["once", "session", "always"]).optional(),
       byAccountId: z.string().nullable(),
       /**
+       * A private address ask decided automatically (device model simplification design §5.3):
+       * by the review model or Full access (`byAccountId` null). Display only.
+       */
+      decisionSource: z.enum(["review-model", "full-access"]).optional(),
+      /**
        * The reason given with a denial (UI refresh B; display only here: the model sees it in the
        * denied call's `tool_result`).
        */
@@ -1971,8 +1976,10 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .array(
           z.object({
             host: z.string().min(1).max(NETWORK_HOST_MAX_CHARS),
-            port: z.number().int().min(1).max(65535),
-            layer: z.enum(["device", "org", "address", "unknown"]),
+            // 0: a private address asked without a port
+            port: z.number().int().min(0).max(65535),
+            // `private`: a private address a device with an owner refused (asked as such)
+            layer: z.enum(["device", "org", "address", "unknown", "private"]),
           }),
         )
         .min(1)

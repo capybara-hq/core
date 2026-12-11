@@ -201,12 +201,14 @@ describe("devices", () => {
       "devices.delete",
       "devices.get",
       "devices.list",
+      "devices.list-private-hosts",
       "devices.list-project-files",
       "devices.list-projects",
       "devices.project-candidates",
       "devices.remove-project",
       "devices.rename",
       "devices.reset-files",
+      "devices.revoke-private-host",
       "devices.set-network",
     ]);
   });
