@@ -173,6 +173,12 @@ describe("ramp command line", () => {
     expect(() => parseCli(["--profile", "ci", "--mixes", "reference"])).toThrow(/ramp profile/);
   });
 
+  it("refuses zero-length ramp windows", () => {
+    for (const flag of ["--steady", "--burst", "--fairness"]) {
+      expect(() => parseCli(["--profile", "capacity", flag, "0s"])).toThrow(/longer than zero/);
+    }
+  });
+
   it("reads the reference-host options", () => {
     expect(
       parseCli(["--profile", "capacity", "--reference-host", "--prod-env", "/opt/x/.env"]),

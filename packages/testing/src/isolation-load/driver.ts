@@ -440,6 +440,12 @@ export async function drive(opts: {
     const half = schedule ? schedule.steadyMs : profile.durationMs / 2;
     const second = schedule ? (schedule.burst?.durationMs ?? 0) : profile.durationMs - half;
     const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
+    // A timer clamps a non-finite or sub-millisecond period to 1 ms: never probe in a tight loop.
+    if (!Number.isFinite(probeEvery) || probeEvery < 1) {
+      throw new Error(
+        `The cold probes need a period of at least 1 ms (${probeEvery} ms from ${profile.load.cold.bursts} bursts)`,
+      );
+    }
     let probes = 0;
     probeTimer = setInterval(() => {
       if (!running || probes >= profile.load.cold.bursts) return;
