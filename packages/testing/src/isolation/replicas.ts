@@ -47,6 +47,12 @@ export interface IsolatedReplica {
    */
   dropHints(): Promise<void>;
   /**
+   * The hint calls this replica swallowed since `dropHints`, by host method name (e.g.
+   * `fenceRevocation` for a sibling's grant revocation hint): evidence that a revision it stopped
+   * serving was stopped by the grant epoch, not by a hint.
+   */
+  droppedHints(): Promise<string[]>;
+  /**
    * Revokes the live grant of `plugin`'s revision (or only `keys` of it) through this replica's
    * admin route (`POST /api/v1/admin/extension-permissions/:name/revoke`) as the harness's super
    * admin (created on the first call); resolves with the route's answer.
@@ -114,14 +120,20 @@ async function adminCookies(port: number, login: string, password: string): Prom
 
 /**
  * Polls `replica` until it serves no instance of `plugin` (its tier reads `not_loaded`), and
- * resolves with how long that took; rejects naming the last tier when `withinMs` passes first.
+ * resolves with how long that took (from `since`, default the call); rejects naming the last tier
+ * when `withinMs` passes first.
  */
 export async function expectStopsServing(
   replica: Pick<IsolatedReplica, "executionTier"> & { index?: number },
   plugin: string,
-  opts: { withinMs: number; pollMs?: number },
+  opts: {
+    withinMs: number;
+    pollMs?: number;
+    /** When to measure from (a `performance.now()` value, e.g. before the revocation request). */
+    since?: number;
+  },
 ): Promise<number> {
-  const started = performance.now();
+  const started = opts.since ?? performance.now();
   let tier: ExecutionTier | undefined;
   for (;;) {
     tier = await replica.executionTier(plugin);
@@ -236,6 +248,7 @@ export async function startIsolatedDualReplica(
         dropHints: async () => {
           await ask("dropHints");
         },
+        droppedHints: async () => (await ask("droppedHints")) as string[],
         async revokeGrant(plugin, opts = {}) {
           const revision = revisions[plugin];
           if (!revision) throw new Error(`${plugin} is not one of the harness's archives`);

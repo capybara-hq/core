@@ -156,17 +156,33 @@ describe.skipIf(skip !== null)(
         // the super admin has no public password: before the first revocation it does not exist
         expect(Object.keys(harness.admin)).toEqual(["login"]);
         expect(await loginStatus(a, harness.admin.login, TEST_PASSWORD)).not.toBe(200);
-        // only the grant epoch can reach replica 1 now
+        // only the grant epoch can reach replica 1 now: its hints, the grant revocation hint
+        // (fenceRevocation) included, are swallowed and recorded
         await b.dropHints();
+        const sent = performance.now();
         await a.revokeGrant(plugin, { reason: "slice 2 revocation" });
         // now it exists, and neither the public test password nor anything on the handle signs in
         const candidates = new Set([TEST_PASSWORD, ...stringsOf(harness)]);
         for (const password of candidates) {
           expect(await loginStatus(a, harness.admin.login, password)).not.toBe(200);
         }
-        const sibling = await expectStopsServing(b, plugin, { withinMs: 15_000 });
-        await expectStopsServing(a, plugin, { withinMs: 15_000 });
-        console.info(`isolated sibling stopped serving ${plugin} after ${Math.round(sibling)} ms`);
+        // timed from the revocation request; the epoch is polled once a second
+        const sibling = await expectStopsServing(b, plugin, { withinMs: 15_000, since: sent });
+        await expectStopsServing(a, plugin, { withinMs: 15_000, since: sent });
+        // the revoking replica's hint reached replica 1 and was swallowed there, so what stopped
+        // it was the grant epoch
+        const dropped = await waitFor(
+          async () => {
+            const calls = await b.droppedHints();
+            return calls.includes("fenceRevocation") ? calls : null;
+          },
+          15_000,
+          "the swallowed grant revocation hint on replica 1",
+        );
+        expect(dropped).toContain("fenceRevocation");
+        console.info(
+          `isolated sibling stopped serving ${plugin} ${Math.round(sibling)} ms after the revocation request (epoch only; swallowed hints: ${dropped.join(", ")})`,
+        );
       } finally {
         await harness.stop();
       }
