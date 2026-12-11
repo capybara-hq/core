@@ -161,10 +161,10 @@ export interface CommandAsk {
   /** The file the call targets, informational only: the scope names its directory. */
   targetPath?: string;
   /**
-   * A directory crossing on a device with an owner: an approval makes the directory writable for
-   * the conversation, not for this one call.
+   * How long an approved directory stays writable: `conversation` (a device with an owner: the
+   * rest of the conversation) or `call` (this one call).
    */
-  lifetime?: "conversation";
+  directoryScope?: "conversation" | "call";
   candidateHash?: string;
   kind: "command" | "write" | "read";
   /** The profile the call was reviewed under (a permission ask): the card's wording follows it. */
@@ -459,7 +459,8 @@ type EventBody =
         /** Which rule asked a tool approval (display only; absent on the other asks). */
         policy?: ApprovalPolicy;
         /** A network ask: the device-layer hosts asked for (display only). */
-        network?: { hosts: string[] };
+        /** `class: "private"`: a private address a device with an owner refused. */
+        network?: { hosts: string[]; class?: "private" };
         /** A loopback port ask: the service, the port and whether it is a database port. */
         loopback?: { service: string; port: number; database: boolean };
         site?: SiteApprovalSummary;

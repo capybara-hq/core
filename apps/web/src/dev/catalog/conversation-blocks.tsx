@@ -1025,6 +1025,50 @@ function networkApprovalBlocks(): ReactNode {
           onDeny={noop}
         />
       </Block>
+      {/* a private address allowed by the person: remembered on the device */}
+      <Block id="approval-block-network-private-allowed">
+        <ApprovalBlock
+          tool="Bash"
+          toolKey="Bash"
+          input={{}}
+          scopes={["always"]}
+          network={{
+            hosts: [N.privateHost],
+            command: N.privateCommand,
+            appliesAt: "next-command",
+            variant: "private",
+          }}
+          state={{
+            kind: "decided",
+            decision: "approved",
+            scope: "always",
+            who: W.who,
+            when: W.approved.at,
+          }}
+        />
+      </Block>
+      {/* a private address decided by the review model or Full access: this run only, never remembered */}
+      <Block id="approval-block-network-private-once">
+        <ApprovalBlock
+          tool="Bash"
+          toolKey="Bash"
+          input={{}}
+          scopes={["always"]}
+          network={{
+            hosts: [N.privateHost],
+            command: N.privateCommand,
+            appliesAt: "next-command",
+            variant: "private",
+          }}
+          state={{
+            kind: "decided",
+            decision: "approved",
+            scope: "once",
+            who: "系统",
+            when: W.approved.at,
+          }}
+        />
+      </Block>
       {decided("approval-block-network-added", {
         decision: "approved",
         scope: "always",

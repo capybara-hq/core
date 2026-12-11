@@ -107,10 +107,10 @@ export interface CommandAskDetail {
   /** The file the call targets, informational only. */
   targetPath?: string;
   /**
-   * A directory crossing on a device with an owner: an approval makes the directory writable for
-   * the conversation, not for this one call.
+   * How long an approved directory stays writable: `conversation` (a device with an owner: the
+   * rest of the conversation) or `call` (this one call).
    */
-  lifetime?: "conversation";
+  directoryScope?: "conversation" | "call";
   candidateHash?: string;
   deviceId: string;
   deviceName: string;
