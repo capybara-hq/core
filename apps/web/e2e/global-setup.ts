@@ -824,6 +824,8 @@ export default async function globalSetup(): Promise<Cleanup> {
     // The kernel itself (extension routes such as /plugins/hooks-probe/config are not proxied)
     process.env.CAPYBARA_E2E_KERNEL_URL = `http://127.0.0.1:${kernelPort}`;
     process.env.CAPYBARA_E2E_OPENAPI_SPEC_URL = openapi.specUrl;
+    // the API base: the credential origin a connection with an API key must set
+    process.env.CAPYBARA_E2E_OPENAPI_BASE_URL = `${openapi.url}/v1`;
     process.env.CAPYBARA_E2E_OPENAPI_KEY = OPENAPI_KEY;
     process.env.CAPYBARA_E2E_GIT_MARKETPLACE_URL = gitMarketplace.url;
     console.log(`[e2e] kernel :${kernelPort}, web ${baseUrl} (${WEB_MODE}), logs in ${logDir}`);
