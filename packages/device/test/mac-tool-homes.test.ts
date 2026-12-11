@@ -23,10 +23,9 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-// A restricted macOS command finds its version managers under the real home (a temp home here):
-// their data directory and asdf's global .tool-versions are readable, never writable, and an
-// owner-denied path of the home, like a plain file of the home outside the tool homes, stays
-// unreadable.
+// A sandboxed macOS command finds its version managers under the real home (a temp home here):
+// their data directory and asdf's global .tool-versions are readable, never writable, and a
+// denied path of the home stays unreadable while a plain file of the home reads.
 it.runIf(process.platform === "darwin")(
   "a restricted macOS command reads the version manager files of the home, read only",
   async () => {
@@ -50,13 +49,12 @@ it.runIf(process.platform === "darwin")(
           tag: "tool-homes",
           deviceId: DEVICE_ID,
         } as never,
-        grant: {
-          full: false,
-          readRoots: [project],
-          writeRoots: [project],
-          hosts: [],
-          deniedReadRoots: [state, join(home, ".ssh")],
-          revision: "r",
+        rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
+        fixed: {
+          denyRead: [state, join(home, ".ssh")],
+          protectedWrite: [state, join(home, ".ssh")],
+          home: tmpdir(),
+          stateDir: state,
         },
         args: {
           command: [
@@ -76,7 +74,6 @@ it.runIf(process.platform === "darwin")(
           maxOutputBytes: 1 << 16,
         },
         stateDir: state,
-        pythonPath: "/usr/bin/python3",
         runtimeHash: workspace.runtimeHash,
         // the device's environment leaves ASDF_DATA_DIR unset
         toolHome: { home, env: {} },
@@ -92,8 +89,10 @@ it.runIf(process.platform === "darwin")(
     expect(got("env")).toBe(join(home, ".asdf"));
     expect(got("got-x"), result.stderr).toBe("shim");
     expect(got("got-versions"), result.stderr).toBe("nodejs 22.12.0\n");
-    for (const name of ["wrote-x", "wrote-new", "wrote-versions", "got-secret", "got-outside"])
+    for (const name of ["wrote-x", "wrote-new", "wrote-versions", "got-secret"])
       expect(got(name), name).toBeNull();
+    // the machine is readable except the deny list
+    expect(got("got-outside")).toBe("plain");
     expect(readFileSync(join(home, ".asdf/x"), "utf8")).toBe("shim");
     expect(readFileSync(join(home, ".tool-versions"), "utf8")).toBe("nodejs 22.12.0\n");
     expect(existsSync(join(home, ".asdf/new"))).toBe(false);
@@ -125,17 +124,15 @@ it.runIf(process.platform === "darwin")(
             tag: "sandbox-home",
             deviceId: DEVICE_ID,
           } as never,
-          grant: {
-            full: false,
-            readRoots: [project],
-            writeRoots: [project],
-            hosts: [],
-            deniedReadRoots: [state],
-            revision: "r",
+          rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
+          fixed: {
+            denyRead: [state],
+            protectedWrite: [state],
+            home: tmpdir(),
+            stateDir: state,
           },
           args: { command, cwd: project, timeoutMs: 60_000, maxOutputBytes: 1 << 16 },
           stateDir: state,
-          pythonPath: "/usr/bin/python3",
           runtimeHash: workspace.runtimeHash,
           toolHome: { home, env: {} },
           sandboxHome,

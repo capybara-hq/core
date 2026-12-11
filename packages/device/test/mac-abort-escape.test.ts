@@ -83,17 +83,15 @@ async function launch(
     {
       kind: "exec",
       scope: { operationId: name, tag: name, deviceId: DEVICE_ID } as never,
-      grant: {
-        full: false,
-        readRoots: [project],
-        writeRoots: [project],
-        hosts: [],
-        deniedReadRoots: [state],
-        revision: "r",
+      rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
+      fixed: {
+        denyRead: [state],
+        protectedWrite: [state],
+        home: tmpdir(),
+        stateDir: state,
       },
       args: { command, cwd: project, timeoutMs, maxOutputBytes: 1 << 16 },
       stateDir: state,
-      pythonPath: "/usr/bin/python3",
       runtimeHash: workspace.runtimeHash,
       beforeLaunch: async () => {},
       onLaunch: async (identity) => {

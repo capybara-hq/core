@@ -8,13 +8,15 @@ import {
 import type { Command } from "../args.js";
 import { noteCliPolicyChange } from "../command-log.js";
 import { scanConnections } from "../connections.js";
-import { readStrictOwnerCeilingSync, withCanonicalForms, within } from "../exec/operation-types.js";
 import {
   otherConnectionDenies,
   projectPathRefusal,
+  readStrictOwnerCeilingSync,
   unreadableConnectionMessage,
+  withCanonicalForms,
   withFirmlinkForms,
-} from "../exec/read-model.js";
+  within,
+} from "../exec/operation-types.js";
 import { osRoots } from "../exec/shared.js";
 import { deniedSecretPaths } from "../policy.js";
 import { PolicyStore } from "../policy-store.js";

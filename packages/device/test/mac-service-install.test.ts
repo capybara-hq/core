@@ -75,7 +75,6 @@ it.runIf(darwin)(
     const launcher = macServiceLauncher({
       deviceId: DEVICE_ID,
       stateDir: workerState,
-      pythonPath: "/usr/bin/python3",
       runtimeHash: () => workspace.runtimeHash,
       readOwnerCeiling: async () => ceiling,
       startWorker: (request, signal) => startMacOperationWorker(request, signal),
@@ -171,7 +170,6 @@ it.runIf(darwin)(
     const launcher = macServiceLauncher({
       deviceId: DEVICE_ID,
       stateDir: workerState,
-      pythonPath: "/usr/bin/python3",
       runtimeHash: () => workspace.runtimeHash,
       readOwnerCeiling: async () => ceiling,
       startWorker: (request, signal) => startMacOperationWorker(request, signal),

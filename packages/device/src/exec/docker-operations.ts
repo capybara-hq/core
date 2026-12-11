@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { chmodSync, constants, lstatSync, mkdirSync } from "node:fs";
-import { type FileHandle, open, realpath } from "node:fs/promises";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   DEFAULT_SANDBOX_ROOTS,
+  SandboxPermissionUnsupportedError,
   type SandboxRoots,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
@@ -28,11 +28,6 @@ import {
   createLocalOperationBackend,
   type MacOperationBackendOptions,
 } from "./mac-operation-backend.js";
-import {
-  type ContainerNativeRoot,
-  type NativeHelperResult,
-  runContainerNativeHelper,
-} from "./native-helper-client.js";
 import { type DeviceOwnerCeiling, within } from "./operation-types.js";
 import {
   createCancellationAttempt,
@@ -245,86 +240,34 @@ export function hostPathOf(path: string, hostRoots: SandboxRoots): string | unde
  * and works descriptor-relative from there (missing roots established component by component).
  */
 function hostSkillsPreparation(
-  request: MacWorkerRequest & { kind: "native" },
-  hostRoots: SandboxRoots,
-  helpers: HelperLauncher,
-  preserveIdentity: boolean,
-  acquire: (runtimeHash: string | undefined) => Promise<{ release(): void }>,
+  _request: MacWorkerRequest & { kind: "native" },
+  _hostRoots: SandboxRoots,
+  _helpers: HelperLauncher,
+  _preserveIdentity: boolean,
+  _acquire: (runtimeHash: string | undefined) => Promise<{ release(): void }>,
   signal: AbortSignal,
 ): MacWorkerHandle {
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
   signal.addEventListener("abort", abort, { once: true });
-  let readyResolve!: () => void;
+  let _readyResolve!: () => void;
   let readyReject!: (e: unknown) => void;
   const ready = new Promise<void>((a, b) => {
-    readyResolve = a;
+    _readyResolve = a;
     readyReject = b;
   });
   void ready.catch(() => {});
-  const files: FileHandle[] = [];
-  const completion = (async (): Promise<NativeHelperResult> => {
+  const completion = (async (): Promise<unknown> => {
     try {
-      (await acquire(request.runtimeHash)).release();
-      const roots: ContainerNativeRoot[] = [];
-      for (const root of request.grant.writeRoots) {
-        const host = hostPathOf(root, hostRoots);
-        if (!host || !within(root, DEFAULT_SANDBOX_ROOTS.skills))
-          throw new SandboxScopeDeniedError("Skill preparation roots stay inside the skills mount");
-        let anchor = host;
-        const components: string[] = [];
-        for (;;) {
-          try {
-            if ((await realpath(anchor)) !== anchor)
-              throw new SandboxScopeDeniedError("A skill root contains a link");
-            break;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT" || anchor === hostRoots.skills)
-              throw error;
-            components.unshift(basename(anchor));
-            anchor = dirname(anchor);
-          }
-        }
-        const file = await open(
-          anchor,
-          constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-        );
-        files.push(file);
-        const st = await file.stat();
-        roots.push({
-          path: host,
-          access: "write",
-          anchor,
-          // Docker Desktop's file sharing or a remote daemon shows other numbers in the container
-          identity: preserveIdentity ? [st.dev, st.ino] : null,
-          components,
-        });
-      }
-      const path = hostPathOf(request.native.path, hostRoots);
-      if (!path) throw new SandboxScopeDeniedError("Preparation path is outside the mounts");
-      return await runContainerNativeHelper(
-        { ...request.native, path },
-        roots,
-        {
-          launcher: helpers,
-          paths: [hostRoots.skills],
-          ...(request.onDiagnostic ? { onDiagnostic: request.onDiagnostic } : {}),
-          onLaunch: async (pid) => {
-            await request.onLaunch({ pid, token: "skills", process: DEVICE_PROCESS_TOKEN });
-          },
-          beforeDispatch: async () => {
-            await request.beforeLaunch();
-            readyResolve();
-          },
-        },
-        controller.signal,
+      // the fixed native helper is gone (device model simplification); docker mode goes with it
+      throw new SandboxPermissionUnsupportedError(
+        "Skill preparation for a docker-mode device is no longer available; log in again without --mode docker",
       );
     } catch (error) {
       readyReject(error);
       throw error;
     } finally {
       signal.removeEventListener("abort", abort);
-      await Promise.all(files.map((f) => f.close()));
     }
   })();
   void completion.catch(() => {});

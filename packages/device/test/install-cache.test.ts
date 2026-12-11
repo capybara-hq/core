@@ -17,7 +17,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_SERVICE_INSTALL_SEAL } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
-import { macWriteRegexRules } from "../src/exec/mac-write-policy.js";
 import {
   INSTALL_CACHE_KEEP,
   InstallCache,
@@ -244,28 +243,6 @@ it.skipIf(root0)(
     await missing(entry);
   },
 );
-
-it("a staging directory fits the macOS write rules wherever the device's workspace does", () => {
-  const fits = (root: string) => {
-    try {
-      macWriteRegexRules(root);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  // the longest names the cache writes: the largest pid, start time and random suffix
-  const staging = (home: string) =>
-    `${home}/capybara-device/.install-cache/${STAGING}/4194304-9999999999-281474976710655`;
-  const workspace = (home: string) =>
-    `${home}/capybara-device/0123abcd-4567-89ef-abcd-ef0123456789/workspace`;
-  for (let n = 1; n <= 120; n++) {
-    const home = `/Users/${"a".repeat(n)}`;
-    if (fits(workspace(home))) expect(fits(staging(home)), `home ${home}`).toBe(true);
-  }
-  // a long account name (64 characters) still fits
-  expect(fits(staging(`/Users/${"a".repeat(64)}`))).toBe(true);
-});
 
 it("a partial entry (a file gone, the seal gone) is never used", async () => {
   const { cache } = await fixture();

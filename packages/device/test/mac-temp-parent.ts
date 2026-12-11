@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { privateTempParentName } from "../src/exec/read-model.js";
+import { privateTempParentName } from "../src/exec/runtime-config.js";
 import { macUserTempDir } from "../src/exec/shared.js";
 
 /** A device id of this test file in this process alone: concurrent runs never share its parent. */

@@ -2,8 +2,7 @@ import type { Command } from "../args.js";
 import { noteCliPolicyChange } from "../command-log.js";
 import { scanConnections } from "../connections.js";
 import { machineReachMountRefusal } from "../exec/linux-mountinfo.js";
-import { readStrictOwnerCeilingSync } from "../exec/operation-types.js";
-import { reachWidens } from "../exec/read-model.js";
+import { reachWidens, readStrictOwnerCeilingSync } from "../exec/operation-types.js";
 import { PolicyStore } from "../policy-store.js";
 import {
   type OwnerCeilingPolicy,

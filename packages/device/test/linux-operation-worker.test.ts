@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import {
   mkdir,
@@ -14,16 +14,17 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type ExecResult, SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { containerUser } from "../src/exec/docker.js";
-import { sandboxImageReference } from "../src/exec/docker-image.js";
-import { createDockerOperationBackend, hostAddresses } from "../src/exec/docker-operations.js";
-import { containerHelperLauncher } from "../src/exec/helper-launcher.js";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { hostAddresses } from "../src/exec/docker-operations.js";
 import { LINUX_DEVICE_AGENT } from "../src/exec/linux-agent.js";
-import { linuxOperationWorker, protectedWriteTargets } from "../src/exec/linux-operation-worker.js";
+import {
+  linuxOperationWorker,
+  protectedWriteTargets,
+  removePrivateTemp,
+} from "../src/exec/linux-operation-worker.js";
 import { type LinuxAgentTransport, probeLinuxRuntime } from "../src/exec/linux-runtime.js";
-import { type MacWorkerRequest, removePrivateTemp } from "../src/exec/operation-worker.js";
-import { privateTempParentName } from "../src/exec/read-model.js";
+import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
+import { privateTempParentName } from "../src/exec/runtime-config.js";
 
 /**
  * A scripted stand-in for the Linux operation agent (a real child process speaking the agent's
@@ -938,85 +939,6 @@ describe("Linux runtime probe", () => {
       expect(probe.restricted).toBeNull();
       expect(probe.reason).toMatch(reason);
     }
-  });
-});
-
-const dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-
-describe.skipIf(!dockerAvailable)("local-Docker skill preparation", () => {
-  beforeAll(() => {
-    // the device container pulls the pinned image before any helper runs; helpers never pull
-    const image = sandboxImageReference({});
-    if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0)
-      execFileSync("docker", ["pull", image], { stdio: "ignore" });
-  });
-  it("writes the host skills directory behind the read-only mount through the native helper", async () => {
-    const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-docker-skills-")));
-    dirs.push(dir);
-    const hostRoots = { workspace: join(dir, "w"), skills: join(dir, "s"), tmp: join(dir, "t") };
-    await mkdir(hostRoots.skills);
-    const state = join(dir, "state");
-    await mkdir(state, { mode: 0o700 });
-    const backend = await createDockerOperationBackend(
-      {
-        deviceId: "d",
-        instanceGeneration: "g",
-        stateDir: state,
-        // no host interpreter: the native helper runs in a helper container of the pinned image
-        pythonPath: "/nonexistent/python3",
-        runtimeHash: "hash",
-        hostRoots,
-        readOwnerCeiling: async () => ({
-          revision: "one",
-          outsideSandbox: false,
-          network: "allowlist",
-          roots: hostRoots,
-          projectReach: "workspace",
-          allowedDomains: [],
-          projectPaths: [],
-          secretAndStateDenies: [],
-          otherConnectionDenies: [],
-          unreadableConnections: [],
-          mountReexposedDenies: [],
-          mountReexposureProblem: null,
-          restrictedDeniedReadRoots: [],
-          preparation: {
-            skillsRoot: hostRoots.skills,
-            attachmentsBase: join(hostRoots.workspace, "attachments"),
-          },
-        }),
-        container: {
-          helpers: containerHelperLauncher({
-            deviceId: "d",
-            image: sandboxImageReference({}),
-            user: containerUser(),
-          }),
-          operationContainer: async () => {
-            throw new Error("skill preparation never enters the device container");
-          },
-        },
-      },
-      {
-        probe: async () => ({
-          restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-        }),
-        acquireRuntime: gate,
-      },
-    );
-    const signal = new AbortController().signal;
-    const prepare = await backend.prepare(
-      { id: "d" },
-      {
-        operationId: "prep",
-        deviceId: "d",
-        purpose: "skills",
-        writeRoots: ["/skills/new"],
-        tag: "t",
-      },
-      signal,
-    );
-    await prepare.writeFile("/skills/new/SKILL.md", new TextEncoder().encode("skill"), signal);
-    expect(await readFile(join(hostRoots.skills, "new", "SKILL.md"), "utf8")).toBe("skill");
   });
 });
 
