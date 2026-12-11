@@ -20,8 +20,11 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 /** How the kernel reads a request body: parsed `json` (the default with `schema.body`) or `raw` bytes. */
 export const HTTP_BODY_MODES = ["json", "raw"] as const;
 export type HttpBodyMode = (typeof HTTP_BODY_MODES)[number];
-/** `unary`: one bounded response; `stream`: a streamed body (SSE, chunked), in-process only for now. */
-export const HTTP_RESPONSE_MODES = ["unary", "stream"] as const;
+/**
+ * `unary`: one bounded response; `stream`: a streamed body (SSE, chunked); `websocket`: a GET that
+ * upgrades to a kernel-owned WebSocket (the handler gets a {@link RouteSocket}).
+ */
+export const HTTP_RESPONSE_MODES = ["unary", "stream", "websocket"] as const;
 export type HttpResponseMode = (typeof HTTP_RESPONSE_MODES)[number];
 
 /** The largest request body a route may accept (and the default). */
@@ -96,9 +99,24 @@ export interface HttpPermission {
   body?: HttpBodyMode;
   /** Request headers forwarded beyond {@link HTTP_DEFAULT_REQUEST_HEADERS}; never a privileged one. */
   headers?: string[];
-  /** Lower only: at most {@link HTTP_REQUEST_BYTES_MAX} / {@link HTTP_RESPONSE_BYTES_MAX}. */
-  limits?: { requestBytes?: number; responseBytes?: number };
-  /** `unary` (default) or `stream`. */
+  /**
+   * Lower only. Bytes: at most {@link HTTP_REQUEST_BYTES_MAX} / {@link HTTP_RESPONSE_BYTES_MAX}.
+   * The rest (plan task 3.2b) never above the deployment's `extensionHost.routes` ceilings, which
+   * the kernel checks when it loads the extension: `perMinute` (requests or upgrades per caller
+   * per route), `concurrent` (open streams or sockets per caller per route, per replica),
+   * `streamSeconds` (a stream's or socket's longest life), `messageBytes` and
+   * `messagesPerSecond` (WebSocket).
+   */
+  limits?: {
+    requestBytes?: number;
+    responseBytes?: number;
+    perMinute?: number;
+    concurrent?: number;
+    streamSeconds?: number;
+    messageBytes?: number;
+    messagesPerSecond?: number;
+  };
+  /** `unary` (default), `stream` or `websocket` (GET only). */
   response?: HttpResponseMode;
 }
 
@@ -179,11 +197,25 @@ export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
       }
     }
     if (route.limits !== undefined) {
-      const { requestBytes, responseBytes, ...rest } = route.limits as Record<string, unknown>;
+      const {
+        requestBytes,
+        responseBytes,
+        perMinute,
+        concurrent,
+        streamSeconds,
+        messageBytes,
+        messagesPerSecond,
+        ...rest
+      } = route.limits as Record<string, unknown>;
       if (Object.keys(rest).length > 0) problems.push(`${label} limits has unknown fields`);
       for (const [name, value, max] of [
         ["requestBytes", requestBytes, HTTP_REQUEST_BYTES_MAX],
         ["responseBytes", responseBytes, HTTP_RESPONSE_BYTES_MAX],
+        ["perMinute", perMinute, 100_000],
+        ["concurrent", concurrent, 1_000],
+        ["streamSeconds", streamSeconds, 86_400],
+        ["messageBytes", messageBytes, HTTP_REQUEST_BYTES_MAX],
+        ["messagesPerSecond", messagesPerSecond, 1_000],
       ] as const) {
         if (
           value !== undefined &&
@@ -200,7 +232,10 @@ export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
       route.response !== undefined &&
       !(HTTP_RESPONSE_MODES as readonly string[]).includes(route.response)
     ) {
-      problems.push(`${label} response must be unary or stream`);
+      problems.push(`${label} response must be unary, stream or websocket`);
+    }
+    if (route.response === "websocket" && route.method !== "GET") {
+      problems.push(`${label} is a websocket route and must be a GET`);
     }
     if (route.schema !== undefined) {
       const schema = route.schema as Record<string, unknown>;

@@ -8,7 +8,6 @@ import { EXTENSION_NET_SEAMS, type ExtensionNetSeams } from "./ctx/net.js";
 import type { EvalReplayHooks } from "./evals/run-replay.js";
 import { EVAL_REPLAY_HOOKS } from "./evals/worker.js";
 import { BOOTSTRAP_LOCK_TTL } from "./extensions/bootstrap.js";
-import { PLUGIN_PUBLIC_WRITE_LIMIT } from "./extensions/routes/auth.js";
 import { USAGE_SUBSCRIBERS_CLOCK } from "./extensions/usage-subscribers.js";
 import { FILE_PREVIEW_TIMEOUT } from "./files/previewers.js";
 import { GIT_UPSTREAM_ORIGIN, type GitUpstreamOrigin } from "./git/gateway.js";
@@ -83,7 +82,6 @@ import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
  *   every attempt (a test shortens it for a machine that never answers);
  * - `PROMPT_SUGGESTION_TIMEOUT`: the prompt suggestion call's time limit, read at every call (a test
  *   shortens it for one call);
- * - `PLUGIN_PUBLIC_WRITE_LIMIT`: a lower limit for unsafe methods on `public` extension routes;
  * - `EXTENSION_NET_SEAMS`: `ctx.net`'s DNS and dispatcher (a hostname resolving to a private address
  *   served by a loopback fake);
  * - `BROKERED_ENDPOINT_PINS_SEAM`: the brokered pins the bootstrap's private endpoint preflight
@@ -121,7 +119,6 @@ interface KernelSeams {
   [PROMPT_SUGGESTION_TIMEOUT]: () => number;
   [PUSH_SEND_TIMEOUT_MS]: () => number;
   [BACKGROUND_STOP_ATTEMPT_MS]: () => number;
-  [PLUGIN_PUBLIC_WRITE_LIMIT]: number;
   [EXTENSION_NET_SEAMS]: ExtensionNetSeams;
   [BROKERED_ENDPOINT_PINS_SEAM]: readonly BrokeredEndpointPin[];
   [APP_INTERCEPTOR]: NestInterceptor;
@@ -167,7 +164,6 @@ const SEAM_TOKENS = [
   PROMPT_SUGGESTION_TIMEOUT,
   PUSH_SEND_TIMEOUT_MS,
   BACKGROUND_STOP_ATTEMPT_MS,
-  PLUGIN_PUBLIC_WRITE_LIMIT,
   EXTENSION_NET_SEAMS,
   BROKERED_ENDPOINT_PINS_SEAM,
   APP_INTERCEPTOR,

@@ -4049,6 +4049,7 @@ export class ExtensionHost {
   private get loadDeps(): LoadDeps {
     return {
       kernel: this.deps,
+      routeCeilings: () => this.config.get().extensionHost.routes,
       objectStore: () =>
         this.registry
           .list("object-store")

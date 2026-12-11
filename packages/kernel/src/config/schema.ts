@@ -704,6 +704,121 @@ export const KernelConfigSchema = z.strictObject({
         })
         .optional(),
       capacity: capacitySchema,
+      /**
+       * The ceilings and defaults of declared extension routes' rate limits, concurrency and stream
+       * lifetimes (plan task 3.2b). A route's manifest `limits` may only lower them.
+       */
+      routes: platformOnly(
+        z
+          .strictObject({
+            publicPerMinute: z
+              .number()
+              .int()
+              .positive()
+              .default(300)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Requests (and WebSocket upgrades) a public caller (by the kernel's verified client IP: Fastify's request.ip under http.trustProxy, never a raw X-Forwarded-For) may make per minute to one extension route; a manifest may set a lower limit only",
+                }),
+              ),
+            accountPerMinute: z
+              .number()
+              .int()
+              .positive()
+              .default(600)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Requests (and WebSocket upgrades) an authenticated caller (member, admin, or an embed bound to an account) may make per minute to one extension route; a manifest may set a lower limit only",
+                }),
+              ),
+            publicConcurrent: z
+              .number()
+              .int()
+              .positive()
+              .default(4)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Open streams and WebSocket connections a public caller may hold on one extension route, counted per replica (the effective limit is replicas times this); lowering it leaves open connections and counts new ones",
+                }),
+              ),
+            accountConcurrent: z
+              .number()
+              .int()
+              .positive()
+              .default(16)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Open streams and WebSocket connections an authenticated caller may hold on one extension route, counted per replica (the effective limit is replicas times this); lowering it leaves open connections and counts new ones",
+                }),
+              ),
+            publicStreamSeconds: z
+              .number()
+              .int()
+              .positive()
+              .default(900)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Longest life in seconds of a public caller's streamed response or WebSocket on an extension route; a manifest may set a lower limit only",
+                }),
+              ),
+            accountStreamSeconds: z
+              .number()
+              .int()
+              .positive()
+              .default(3600)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Longest life in seconds of an authenticated caller's streamed response or WebSocket on an extension route; an embed also ends at its token's expiry; a manifest may set a lower limit only",
+                }),
+              ),
+            messageBytes: z
+              .number()
+              .int()
+              .positive()
+              .default(65536)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "Largest WebSocket message in bytes, either way, on an extension route; a manifest may set a lower limit only",
+                }),
+              ),
+            messagesPerSecond: z
+              .number()
+              .int()
+              .positive()
+              .default(50)
+              .meta(
+                meta({
+                  hot: true,
+                  description:
+                    "WebSocket messages per second a client may send on one extension route connection before the kernel closes it; a manifest may set a lower limit only",
+                }),
+              ),
+          })
+          .default({
+            publicPerMinute: 300,
+            accountPerMinute: 600,
+            publicConcurrent: 4,
+            accountConcurrent: 16,
+            publicStreamSeconds: 900,
+            accountStreamSeconds: 3600,
+            messageBytes: 65536,
+            messagesPerSecond: 50,
+          }),
+      ),
       drainSeconds: z
         .number()
         .int()

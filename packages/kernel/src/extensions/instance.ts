@@ -33,6 +33,7 @@ import { InflightTracker } from "./inflight.js";
 import type { Registration } from "./ledger.js";
 import type { PermissionSet } from "./permission-set.js";
 import type { AdmissionLeaseState, PermissionLease } from "./revocation-leases.js";
+import type { RouteLimitsConfig } from "./routes/rate-limits.js";
 import type { ExtensionSource } from "./sources.js";
 
 export type { Registration, RegistrationKind } from "./ledger.js";
@@ -492,6 +493,54 @@ export interface LoadDeps {
   nextGeneration(name: string): number;
   /** 本进程导入过的模块入口（{@link loadInstance} 每次导入都记一笔，超过阈值时告警）。 */
   imports?: ImportTracker;
+  /**
+   * The deployment's route limit ceilings (`extensionHost.routes`, plan task 3.2b): a route whose
+   * declared limit is above its ceiling refuses the load. Absent: no check.
+   */
+  routeCeilings?: () => RouteLimitsConfig;
+}
+
+/**
+ * The declared route limits above the deployment's ceilings (empty when none). A `public` route is
+ * held to the public ceilings, every other access to the account ones (the higher), the request
+ * time cap then applies the caller's own.
+ */
+export function routeLimitsOverCeilings(
+  manifest: ExtensionManifest,
+  ceilings: RouteLimitsConfig,
+): string[] {
+  const out: string[] = [];
+  for (const route of manifest.permissions?.http ?? []) {
+    const limits = route.limits ?? {};
+    const publicRoute = route.access === "public";
+    const checks: [string, number | undefined, number][] = [
+      [
+        "perMinute",
+        limits.perMinute,
+        publicRoute ? ceilings.publicPerMinute : ceilings.accountPerMinute,
+      ],
+      [
+        "concurrent",
+        limits.concurrent,
+        publicRoute ? ceilings.publicConcurrent : ceilings.accountConcurrent,
+      ],
+      [
+        "streamSeconds",
+        limits.streamSeconds,
+        publicRoute ? ceilings.publicStreamSeconds : ceilings.accountStreamSeconds,
+      ],
+      ["messageBytes", limits.messageBytes, ceilings.messageBytes],
+      ["messagesPerSecond", limits.messagesPerSecond, ceilings.messagesPerSecond],
+    ];
+    for (const [name, value, ceiling] of checks) {
+      if (value !== undefined && value > ceiling) {
+        out.push(
+          `${route.method} ${route.path} limits.${name} ${value} is above the deployment's ${ceiling}`,
+        );
+      }
+    }
+  }
+  return out;
 }
 
 /** 在已导入、已核对的清单上建 ctx（记账）并 setup；setup 抛错时撤销已登记的再抛。 */
@@ -515,6 +564,14 @@ export async function setupInstance(
     admission?: AdmissionLeaseState | undefined;
   },
 ): Promise<ExtensionInstance> {
+  const overCeilings = deps.routeCeilings
+    ? routeLimitsOverCeilings(manifest, deps.routeCeilings())
+    : [];
+  if (overCeilings.length > 0) {
+    throw new Error(
+      `plugin ${manifest.name}: a declared route limit is above the deployment's ceiling: ${overCeilings.join("; ")}`,
+    );
+  }
   const live = new LiveConfig(input.config);
   // one tracker for the instance and its ctx: `withdraw` aborts a withdrawn registration's calls
   const inflight = new InflightTracker(manifest.name);

@@ -2944,7 +2944,7 @@ export const HTTP_REQUEST_BYTES_MAX: number;
 export const HTTP_RESPONSE_BYTES_MAX: number;
 
 // @public
-export const HTTP_RESPONSE_MODES: readonly ["unary", "stream"];
+export const HTTP_RESPONSE_MODES: readonly ["unary", "stream", "websocket"];
 
 // @public
 export type HttpAccess = (typeof HTTP_ACCESS)[number];
@@ -2963,6 +2963,11 @@ export interface HttpPermission {
     limits?: {
         requestBytes?: number;
         responseBytes?: number;
+        perMinute?: number;
+        concurrent?: number;
+        streamSeconds?: number;
+        messageBytes?: number;
+        messagesPerSecond?: number;
     };
     method: HttpMethod;
     path: string;

@@ -15,7 +15,7 @@ export const routeAccessCalls = (): string[] => {
  * `{ caller, auth, cookie }` (the caller the kernel resolved, and the `authorization` / `cookie`
  * headers the handler received). `baseUrl` is a required overridable field the platform leaves
  * empty, so an org needs its own copy before the extension is called for it.
- * - `GET /ping`, `POST /hook`: public;
+ * - `GET /ping`, `POST /hook`: public (`/hook` declares a route limit of 3 per minute);
  * - `GET /ui/page`: public, the embed contribution `page` (org page);
  * - `GET /ui/data`, `POST /ui/data`: embed;
  * - `GET /items`, `POST /items`: member (mounted at `/plugins/route-access/orgs/:orgId/items`);
@@ -39,7 +39,7 @@ export default defineExtension(
     permissions: {
       http: [
         { method: "GET", path: "/ping", access: "public" },
-        { method: "POST", path: "/hook", access: "public" },
+        { method: "POST", path: "/hook", access: "public", limits: { perMinute: 3 } },
         { method: "GET", path: "/ui/page", access: "public" },
         { method: "GET", path: "/ui/data", access: "embed" },
         { method: "POST", path: "/ui/data", access: "embed" },

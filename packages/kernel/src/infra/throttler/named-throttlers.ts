@@ -79,8 +79,8 @@ const LOGIN_MSG = "Too many failed login attempts; try again later";
  * `device-stream-ip` is not a Nest route limit either: the gateway's raw viewer route
  * `GET /device/stream` reserves it before the upgrade (429 `rate_limited`).
  *
- * `plugin-public-write` is not a Nest route limit: the plugin dispatch counts it for unsafe
- * methods on `public` extension routes (`PluginRouteAccess`).
+ * Extension routes are limited per route and caller by `extensions/routes/rate-limits.ts`
+ * (plan task 3.2b), not by a named throttler.
  */
 export const NAMED_THROTTLERS: readonly NamedThrottler[] = [
   // (login, IP): 10; an attacker filling one login from one IP leaves the owner's other IPs alone (R25)
@@ -247,19 +247,6 @@ export const NAMED_THROTTLERS: readonly NamedThrottler[] = [
     message: "Too many setup check runs; try again in a minute",
     code: "rate_limited",
     getTracker: (req) => sha256(principalAccountId(req)),
-  },
-  // unsafe methods (POST / PUT / DELETE) on `public` extension routes, per extension and client
-  // address: 300 a minute (extension route access spec). Counted by the plugin dispatch before the
-  // body is read (PluginRouteAccess, fail-open like @Throttled); group and onSuccess are unused
-  {
-    name: "plugin-public-write",
-    group: "plugin-public-write",
-    onSuccess: "clear",
-    limit: 300,
-    ttl: 60_000,
-    message: "Too many requests to this extension route; try again in a minute",
-    code: "rate_limited",
-    getTracker: (req) => `${req.url.split("/")[2] ?? ""}:${ip(req)}`,
   },
   // public share link lookups per client address (file sharing spec §3): 30 misses in 10 minutes.
   // Reserved via CredentialThrottler before the lookup; a live share refunds the attempt, so only

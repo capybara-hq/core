@@ -4,7 +4,6 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { PLUGIN_PUBLIC_WRITE_LIMIT } from "../../src/extensions/routes/auth.js";
 import { setUnscopedQueryCheck, unscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { routeAccessCalls } from "../fixtures/plugins/route-access/index.js";
@@ -27,7 +26,7 @@ import {
  * runs, and the handler never sees kernel credentials. One kernel with the `route-access` fixture
  * (one route per level; `baseUrl` is a required overridable field the platform leaves empty, so an
  * org without its own copy needs configuration). The public write limit is lowered to 3 through
- * the `PLUGIN_PUBLIC_WRITE_LIMIT` seam. `route-access-other` only issues embed tokens of another
+ * the fixture's declared route limit (`POST /hook`: 3 per minute). `route-access-other` only issues embed tokens of another
  * extension.
  */
 
@@ -37,6 +36,7 @@ const ROUTE_ACCESS = fileURLToPath(
 const OTHER = fileURLToPath(
   new URL("../fixtures/plugins/route-access-other/index.ts", import.meta.url),
 );
+/** `POST /hook`'s declared route limit per minute (the fixture's manifest). */
 const LIMIT = 3;
 
 let pgc: TestContainer;
@@ -55,7 +55,6 @@ beforeAll(async () => {
     {
       env: {},
       logger: createLogger("error", { write: () => {} }),
-      overrides: [{ provide: PLUGIN_PUBLIC_WRITE_LIMIT, useValue: LIMIT }],
     },
   );
 });
@@ -153,7 +152,7 @@ describe("public routes", () => {
     expect(sig.json()).toMatchObject({ auth: null, cookie: null });
   });
 
-  it("unsafe methods are limited per client IP; reads are not", async () => {
+  it("a route's declared limit counts per client IP; other routes keep the default (3.2b)", async () => {
     const ip = "198.51.100.7";
     for (let i = 0; i < LIMIT; i++) {
       const ok = await call({
@@ -171,7 +170,17 @@ describe("public routes", () => {
     expect(over.statusCode).toBe(429);
     expect(errCode(over)).toBe("rate_limited");
     expect(Number(over.headers["retry-after"])).toBeGreaterThan(0);
-    // another address has its own count; a GET is never limited
+    // a forged X-Forwarded-For (no trusted proxy) buys no new quota: the IP is the kernel's own
+    for (const forged of ["203.0.113.1", "203.0.113.2"]) {
+      const spoof = await call({
+        method: "POST",
+        url: "/plugins/route-access/hook",
+        remoteAddress: ip,
+        headers: { "x-forwarded-for": forged },
+      });
+      expect(spoof.statusCode, forged).toBe(429);
+    }
+    // another address has its own count; a route without a declared limit has the default
     const other = await call({
       method: "POST",
       url: "/plugins/route-access/hook",

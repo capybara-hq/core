@@ -453,6 +453,8 @@ export type Route = {
   path: string;
   access: HttpAccess;
   declaration: HttpPermission;
+  /** Served by an isolated instance: a caller without an account is rate limited fail-closed. */
+  isolated?: boolean;
   handler: RouteHandler | undefined;
   verifyEmbed: (token: string) => Promise<VerifiedEmbedClaims | null>;
 };
@@ -2021,6 +2023,7 @@ export function createExtensionContext(
           : `/plugins/${name}${declaration.path}`,
       access,
       declaration,
+      ...(identity.inProcess === false && { isolated: true }),
       handler: undefined,
       verifyEmbed: verifyEmbedToken,
     };
