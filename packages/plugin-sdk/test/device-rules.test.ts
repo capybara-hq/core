@@ -231,7 +231,10 @@ describe("machine write-root refusals", () => {
     ["/Users/ann/code/core", null],
     ["/Users/ann/.ssh", "denied"],
     ["/Users/ann/.aws/credentials", "denied"],
-    ["/Users/ann/.config/capybara-device", "denied"],
+    ["/Users/ann/.capybara/device", "denied"],
+    ["/Users/ann/.capybara/device/connections/d1", "denied"],
+    // without the caller's own free root, everything under ~/.capybara is refused
+    ["/Users/ann/.capybara/workspace/d1", "denied"],
     ["/Users/ann/.gnupg", "denied"],
     ["/Users/ann/.zshrc", "protected"],
     ["/Users/ann/.bash_profile", "protected"],
@@ -272,5 +275,22 @@ describe("rule lists are read once", () => {
     });
     expect(parseOperationRules({ ...rules, writeRoots: roots }).writeRoots).toEqual(["/a"]);
     expect(reads).toBe(1);
+  });
+});
+
+describe("machineWriteRootRefusal with the caller's own free root", () => {
+  const home = "/Users/ann";
+  const ownFreeRoot = "/Users/ann/.capybara/workspace/d1";
+  it("admits only the own free-mode workspace under ~/.capybara", () => {
+    expect(machineWriteRootRefusal(ownFreeRoot, home, { ownFreeRoot })).toBeNull();
+    expect(machineWriteRootRefusal(`${ownFreeRoot}/app`, home, { ownFreeRoot })).toBeNull();
+    for (const path of [
+      "/Users/ann/.capybara/workspace/d2",
+      "/Users/ann/.capybara/workspace",
+      "/Users/ann/.capybara/device",
+      "/Users/ann/.capybara",
+      "/Users/ann/.CAPYBARA/workspace/d2",
+    ])
+      expect(machineWriteRootRefusal(path, home, { ownFreeRoot }), path).toBe("denied");
   });
 });

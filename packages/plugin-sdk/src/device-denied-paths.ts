@@ -113,7 +113,15 @@ export const DEVICE_DENIED_SECRET_PATHS: readonly string[] = Object.freeze([
 ]);
 
 /**
- * The device program's default state directory (`$XDG_CONFIG_HOME/capybara-device` when that is
- * set), relative to `~`: denied to restricted work like the secret paths.
+ * The device program's default state directory, relative to `~`: denied to restricted work like
+ * the secret paths. Only this directory: its sibling `~/.capybara/workspace` holds the free-mode
+ * workspaces ({@link DEVICE_WORKSPACES_PATH}).
  */
-export const DEVICE_DEFAULT_STATE_PATH = "~/.config/capybara-device";
+export const DEVICE_DEFAULT_STATE_PATH = "~/.capybara/device";
+
+/**
+ * Where a device with an owner keeps one free-mode workspace per connection, relative to `~`:
+ * `~/.capybara/workspace/<deviceId>`, created by the machine. A conversation without a project
+ * writes there; the kernel computes the same path from the reported home and the device id.
+ */
+export const DEVICE_WORKSPACES_PATH = "~/.capybara/workspace";

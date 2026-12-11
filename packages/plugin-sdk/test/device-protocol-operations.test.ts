@@ -443,3 +443,47 @@ describe("writeFile payload check", () => {
       expect(write(bad), JSON.stringify(bad.slice(0, 20))).toThrow(DeviceProtocolError);
   });
 });
+
+describe("settings and dropped paths", () => {
+  it("a settings request carries only keepAwake and answers null", () => {
+    for (const keepAwake of ["off", "while-busy", "connected"])
+      expect(parseDeviceFrame(frame("settings", { keepAwake }), "req")).toEqual({
+        op: "settings",
+        args: { keepAwake },
+      });
+    for (const bad of [{ keepAwake: "always" }, { keepAwake: "off", extra: 1 }, {}])
+      expect(() => parseDeviceFrame(frame("settings", bad), "req")).toThrow(DeviceProtocolError);
+    expect(parseOperationResult("settings", null)).toBeNull();
+    expect(() => parseOperationResult("settings", {})).toThrow(DeviceProtocolError);
+  });
+
+  it("an exec result carries dropped paths, their count and an incomplete check", () => {
+    const base = { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+    expect(
+      parseOperationResult("exec", {
+        ...base,
+        dropped: ["/w/.git"],
+        droppedCount: 3,
+        conflicts: ["/w/a.txt"],
+        conflictCount: 1,
+        mergeError: "over the size limit; kept in /run/overlay",
+      }),
+    ).toMatchObject({
+      dropped: ["/w/.git"],
+      droppedCount: 3,
+      conflicts: ["/w/a.txt"],
+      conflictCount: 1,
+      mergeError: "over the size limit; kept in /run/overlay",
+    });
+    // the empty list of macOS is no field at all
+    expect(parseOperationResult("exec", { ...base, dropped: [] })).not.toHaveProperty("dropped");
+    for (const bad of [
+      { dropped: ["relative"] },
+      { dropped: Array.from({ length: 21 }, (_, i) => `/w/${i}`) },
+      { dropped: ["/a", "/b"], droppedCount: 1 },
+      { conflicts: ["rel"] },
+      { mergeError: "" },
+    ])
+      expect(() => parseOperationResult("exec", { ...base, ...bad })).toThrow(DeviceProtocolError);
+  });
+});

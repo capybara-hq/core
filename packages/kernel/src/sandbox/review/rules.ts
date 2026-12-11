@@ -1452,6 +1452,7 @@ const isGitConfigForm = (t: string): boolean =>
 const isLaunchForm = (t: string): boolean => /^(~|)\/library\/launch(agents|daemons)/.test(t);
 
 const DEVICE_DIRS = [
+  "~/.capybara/device",
   "~/.config/capybara-device",
   "~/.capybara-device",
   "~/.local/share/capybara-device",

@@ -469,7 +469,7 @@ describe("device protocol value guards", () => {
 describe("project refusals", () => {
   const res = (error: Record<string, unknown>) => ({ ok: false, error });
   it("a project_refused outcome carries a refusal code", () => {
-    for (const refusal of ["other-connection", "outside-reach", "denied"]) {
+    for (const refusal of ["other-connection", "denied"]) {
       const parsed = parseDeviceFrame(
         res({ kind: "project_refused", message: "x", refusal }),
         "res",
@@ -478,6 +478,8 @@ describe("project refusals", () => {
     }
     for (const bad of [
       { kind: "project_refused", message: "x", refusal: "nope" },
+      // the reach tiers are gone: no outside-reach refusal any more
+      { kind: "project_refused", message: "x", refusal: "outside-reach" },
       { kind: "project_refused", message: "x" },
       { kind: "denied", message: "x", refusal: "denied" },
     ])
