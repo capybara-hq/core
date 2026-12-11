@@ -6,6 +6,7 @@ import {
   isSandboxHomeWriteDenied,
   isSandboxWriteDenied,
   type MachineWriteRootRefusal,
+  machineWriteRootRefusal,
   type PermissionProfile,
   sandboxRuntimeDirectoryOf,
   validateAllowHost,
@@ -26,7 +27,7 @@ import type {
 
 export type { PermissionCrossingKind };
 
-import { machineWriteRootRefusalFor } from "../machine-write-roots.js";
+import { ownerRefusalOpts } from "../machine-write-roots.js";
 import { hostsWithinOuter, permissionScopeHash } from "../permission-facts.js";
 import { parseCommand, reviewRules } from "./rules.js";
 import type { ReviewFacts } from "./types.js";
@@ -298,8 +299,8 @@ export function runtimeWriteRootRefusal(
 }
 /**
  * Why a device with an owner never lets sandboxed work write `path`, whatever any approval says
- * (`machineWriteRootRefusalFor` against each of `homes` with the device's reported `workspace`,
- * as `ownerRootRefusal` of the owner rules), or null. Without a known home nothing can be checked:
+ * (`machineWriteRootRefusal` against each of `homes`, with the device's reported `workspace` as its
+ * own free root, `ownerRefusalOpts`, as `ownerRootRefusal` of the owner rules), or null. Without a known home nothing can be checked:
  * `unknown-home`, so nothing is proposed (fail closed).
  */
 function ownerWriteRefusal(
@@ -310,7 +311,7 @@ function ownerWriteRefusal(
   if (homes.length === 0) return "unknown-home";
   for (const home of homes) {
     try {
-      const why = machineWriteRootRefusalFor(path, home, workspace);
+      const why = machineWriteRootRefusal(path, home, ownerRefusalOpts(home, workspace));
       if (why !== null) return why;
     } catch {
       return "invalid";
