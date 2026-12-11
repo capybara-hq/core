@@ -121,9 +121,20 @@ export default defineExtension({
           { method: "GET", path: "/ui/panel", access: "public" },
           { method: "GET", path: "/ui/panel-conv", access: "public" },
           { method: "GET", path: "/ui/panel.js", access: "public" },
-          { method: "GET", path: "/ui/claims", access: "embed" },
-          { method: "POST", path: "/ui/events", access: "embed" },
-          { method: "GET", path: "/ui/events", access: "embed", response: "stream" },
+          { method: "GET", path: "/ui/claims", access: "embed", surfaces: ["panel", "panel-conv"] },
+          {
+            method: "POST",
+            path: "/ui/events",
+            access: "embed",
+            surfaces: ["panel", "panel-conv"],
+          },
+          {
+            method: "GET",
+            path: "/ui/events",
+            access: "embed",
+            response: "stream",
+            surfaces: ["panel", "panel-conv"],
+          },
         ],
         purpose: {
           en: "Serve test embed assets and exchange scoped events over token-checked routes.",

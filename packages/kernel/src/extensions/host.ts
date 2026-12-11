@@ -115,7 +115,7 @@ import { DeviceReports } from "../sandbox/device-reports.js";
 import { ShareLiveness } from "../shares/liveness.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { extensionToolPolicies } from "../tools/default-policy.js";
-import { EmbedTokens } from "../ui/embed-token.js";
+import { EmbedTickets } from "../ui/embed-tickets.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
 import { untilAborted } from "../until-aborted.js";
 import {
@@ -1160,7 +1160,7 @@ export class ExtensionHost {
     @Inject(REDIS) redis: Redis,
     @Inject(REDIS_SUBSCRIBER) busSubscriber: BusSubscriber,
     @Inject(KEYRING) keyring: Keyring,
-    @Inject(EmbedTokens) embedTokens: EmbedTokens,
+    @Inject(EmbedTickets) embedTokens: EmbedTickets,
     /** `ctx.ui.verifyEmbedToken`: the live check of a share-scoped token (file sharing spec §7). */
     @Inject(ShareLiveness) shares: ShareLiveness,
     @Inject(LockService) locks: LockService,
@@ -4051,8 +4051,7 @@ export class ExtensionHost {
   private get loadDeps(): LoadDeps {
     return {
       kernel: this.deps,
-      // absent only in a hand-built test config (the schema always fills it)
-      routeCeilings: () => this.config.get().extensionHost?.routes,
+      routeCeilings: () => this.config.get().extensionHost.routes,
       objectStore: () =>
         this.registry
           .list("object-store")

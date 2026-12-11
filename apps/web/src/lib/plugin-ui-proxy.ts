@@ -95,10 +95,11 @@ const FORWARD_REQUEST = new Set([
 ]);
 
 /**
- * 嵌入令牌形状的 Bearer：`base64url.base64url`（见内核 `ui/embed-token.ts`）。内核 API 令牌（`cap_` 开头）、
- * Basic 等其他凭据都不转发，插件路由拿不到它们。
+ * An embed ticket's Bearer: `cap_emb_` + `base64url.base64url` (the kernel's `ui/embed-tickets.ts`,
+ * plan task 3.2c), matched by its exact prefix. Kernel API tokens (`cap_pat_` / `cap_svc_`), Basic
+ * and any other credential are never forwarded, so extension routes never get them.
  */
-const EMBED_BEARER = /^Bearer ([A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,128})$/;
+const EMBED_BEARER = /^Bearer (cap_emb_[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,128})$/;
 
 /**
  * 回传给浏览器的响应头（白名单）。不含 content-encoding（fetch 已解压，body 是明文）、content-length
@@ -189,7 +190,8 @@ export async function proxyPluginUi(req: Request): Promise<Response> {
   });
   const auth = req.headers.get("authorization");
   const bearer = auth === null ? undefined : EMBED_BEARER.exec(auth)?.[1];
-  const authorized = bearer !== undefined && !bearer.startsWith("cap_");
+  // only an embed ticket (`cap_emb_`): never a kernel API token or any other credential
+  const authorized = bearer !== undefined;
   if (authorized) headers.set("authorization", auth as string);
   const peer = trustedPeer(req.headers);
   if (peer !== undefined) headers.set("x-forwarded-for", peer);

@@ -7,6 +7,7 @@ import {
   type ExtensionManifest,
   type ExtensionPermissions,
   type HttpAccess,
+  type HttpPermission,
   type PeopleField,
   type PermissionPurpose,
   type SecretRawReadDeclaration,
@@ -50,6 +51,24 @@ export interface PermissionConfigField {
  * The normalized permissions an extension declares. Every list is sorted and deduplicated; comparisons
  * use stable string keys ({@link permissionKeys}).
  */
+/** What a review shows of a route beyond its permission key (none of it changes the key). */
+export interface RouteFacts {
+  surfaces?: string[];
+  response?: "stream" | "websocket";
+  headers?: string[];
+  limits?: NonNullable<HttpPermission["limits"]>;
+}
+
+/** The facts of a declared route a review shows (absent ones omitted, lists sorted). */
+export function routeFacts(r: HttpPermission): RouteFacts {
+  return {
+    ...(r.surfaces?.length && { surfaces: [...r.surfaces].sort() }),
+    ...((r.response === "stream" || r.response === "websocket") && { response: r.response }),
+    ...(r.headers?.length && { headers: [...r.headers].sort() }),
+    ...(r.limits && Object.keys(r.limits).length > 0 && { limits: { ...r.limits } }),
+  };
+}
+
 export interface PermissionSet {
   provides: string[];
   requires: string[];
@@ -71,7 +90,12 @@ export interface PermissionSet {
     bus?: true;
     queue?: true;
     outbox?: true;
-    http: { method: string; path: string; access: HttpAccess }[];
+    /**
+     * The declared routes. The permission keys (and so approvals) come from method, path and access
+     * only; the other facts (plan task 3.2c) are bound to the revision, enforced by the kernel and
+     * shown in the review, but never require an approval of their own.
+     */
+    http: ({ method: string; path: string; access: HttpAccess } & RouteFacts)[];
     tools: string[];
     /** Tools with a separate permission for invocation without asking. */
     silentTools?: string[];
@@ -301,7 +325,7 @@ export function buildPermissionSet(input: {
       ...(p.queue && { queue: true as const }),
       ...(p.outbox && { outbox: true as const }),
       http: (p.http ?? [])
-        .map((r) => ({ method: r.method, path: r.path, access: r.access }))
+        .map((r) => ({ method: r.method, path: r.path, access: r.access, ...routeFacts(r) }))
         .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
       tools: sortedUnique(p.tools),
       ...(p.silentTools?.length && { silentTools: sortedUnique(p.silentTools) }),

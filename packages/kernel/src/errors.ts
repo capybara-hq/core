@@ -20,6 +20,7 @@ export const ERROR_CODES = {
   "account.display_name_too_long": 400,
   "auth.account_disabled": 403,
   "auth.required": 401,
+  "auth.embed_ticket": 401,
   "auth.token_expired": 401,
   "auth.session_revoked": 401,
   "auth.refresh_invalid": 401,

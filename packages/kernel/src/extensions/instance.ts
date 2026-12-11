@@ -498,7 +498,7 @@ export interface LoadDeps {
    * declared limit is above its ceiling is logged as a warning at load (the ceiling applies at
    * request time). Absent: no check.
    */
-  routeCeilings?: () => RouteLimitsConfig | undefined;
+  routeCeilings?: () => RouteLimitsConfig;
 }
 
 /**
@@ -565,8 +565,9 @@ export async function setupInstance(
     admission?: AdmissionLeaseState | undefined;
   },
 ): Promise<ExtensionInstance> {
-  const ceilings = deps.routeCeilings?.();
-  const overCeilings = ceilings ? routeLimitsOverCeilings(manifest, ceilings) : [];
+  const overCeilings = deps.routeCeilings
+    ? routeLimitsOverCeilings(manifest, deps.routeCeilings())
+    : [];
   // a warning, never a refused load (#1852 L4): the ceilings are hot, so a refusal would let a
   // lowered ceiling split the replicas (running instances serve, new loads fail); at request time
   // the lower of the declared limit and the current ceiling applies (effectiveRouteLimits)

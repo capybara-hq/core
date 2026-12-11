@@ -8,7 +8,7 @@ import { isHtmlType } from "../html/html-type.js";
 import { Public } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZQuery } from "../infra/validation/zod-params.js";
-import { EMBED_TOKEN_TTL_SECONDS, EmbedTokens } from "../ui/embed-token.js";
+import { EMBED_TICKET_TTL_SECONDS, EmbedTickets } from "../ui/embed-tickets.js";
 import { embedSrc } from "../ui/views.controller.js";
 import { UiViews } from "../ui/views.js";
 import { ShareOpenService } from "./share-open.service.js";
@@ -52,7 +52,7 @@ export class SharePreviewsController {
     @Inject(ShareOpenService) private readonly shares: ShareOpenService,
     @Inject(PreviewerRegistry) private readonly previewers: PreviewerRegistry,
     @Inject(UiViews) private readonly views: UiViews,
-    @Inject(EmbedTokens) private readonly embeds: EmbedTokens,
+    @Inject(EmbedTickets) private readonly embeds: EmbedTickets,
   ) {}
 
   @Public()
@@ -78,7 +78,7 @@ export class SharePreviewsController {
       generation: share.generation,
       contribution: target.contribution,
     });
-    return { token, src: embedSrc(plugin, path), expiresIn: EMBED_TOKEN_TTL_SECONDS };
+    return { token, src: embedSrc(plugin, path), expiresIn: EMBED_TICKET_TTL_SECONDS };
   }
 
   @Public()

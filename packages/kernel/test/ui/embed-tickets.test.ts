@@ -2,10 +2,11 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import {
-  EMBED_TOKEN_SKEW_SECONDS,
-  EMBED_TOKEN_TTL_SECONDS,
-  EmbedTokens,
-} from "../../src/ui/embed-token.js";
+  EMBED_TICKET_SKEW_SECONDS,
+  EMBED_TICKET_TTL_SECONDS,
+  EmbedTickets,
+  isEmbedTicket,
+} from "../../src/ui/embed-tickets.js";
 
 /**
  * 嵌入令牌（审查重点 3）：`base64url(JSON 声明).base64url(HMAC-SHA256)`，密钥由主密钥经 HKDF 派生。
@@ -26,23 +27,41 @@ const CLAIMS = {
 };
 
 const tokens = (now: number, ring = createKeyring(K1, [])) => {
-  return new EmbedTokens(ring, () => now);
+  return new EmbedTickets(ring, () => now);
 };
 
 const b64 = (s: string | Buffer) => Buffer.from(s).toString("base64url");
 
-/** Signs arbitrary claims with the K1-derived key (a token the kernel could not have issued). */
-const signK1 = (claims: unknown): string => {
-  const p = b64(JSON.stringify(claims));
-  const key = createKeyring(K1, []).deriveKey("capybara-embed/1").current;
-  return `${p}.${b64(createHmac("sha256", key).update(`capybara-embed/1.${p}`).digest())}`;
+const PREFIX = "cap_emb_";
+const INFO = "capybara-embed-ticket/1";
+
+/** Signs a claims part with the K1-derived ticket key (`info`: another derivation, old tokens). */
+const signPart = (p: string, info = INFO, prefix = PREFIX): string => {
+  const key = createKeyring(K1, []).deriveKey(info).current;
+  return `${prefix}${p}.${b64(createHmac("sha256", key).update(`${info}.${p}`).digest())}`;
 };
 
-describe("EmbedTokens", () => {
+/**
+ * Signs arbitrary claims with the K1-derived key (a ticket the kernel could not have issued); an
+ * object without `v` gets `v: 1`, so a refusal is about the field under test.
+ */
+const signK1 = (claims: unknown): string => {
+  const withV =
+    typeof claims === "object" && claims !== null && !Array.isArray(claims) && !("v" in claims)
+      ? { v: 1, ...claims }
+      : claims;
+  return signPart(b64(JSON.stringify(withV)));
+};
+
+/** The claims part and MAC of a ticket (without its prefix). */
+const parts = (ticket: string): [string, string] =>
+  ticket.slice(PREFIX.length).split(".") as [string, string];
+
+describe("EmbedTickets", () => {
   it("签发：有效期 300 秒，校验返回声明（只含已知字段）", () => {
     const t = tokens(T0);
     const issued = t.issue(CLAIMS);
-    expect(EMBED_TOKEN_TTL_SECONDS).toBe(300);
+    expect(EMBED_TICKET_TTL_SECONDS).toBe(300);
     expect(issued.expiresAt.getTime()).toBe(T0 + 300_000);
     expect(issued.token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
     expect(t.verify(issued.token, "example-board")).toEqual({
@@ -265,23 +284,25 @@ describe("EmbedTokens", () => {
 
   it("过期 → null（容许至多 30 秒时钟偏差）", () => {
     const { token } = tokens(T0).issue(CLAIMS);
-    expect(EMBED_TOKEN_SKEW_SECONDS).toBeLessThanOrEqual(30);
+    expect(EMBED_TICKET_SKEW_SECONDS).toBeLessThanOrEqual(30);
     const exp = T0 + 300_000;
     expect(tokens(exp - 1).verify(token, "example-board")).not.toBeNull();
     expect(
-      tokens(exp + EMBED_TOKEN_SKEW_SECONDS * 1000 - 1).verify(token, "example-board"),
+      tokens(exp + EMBED_TICKET_SKEW_SECONDS * 1000 - 1).verify(token, "example-board"),
     ).not.toBeNull();
-    expect(tokens(exp + EMBED_TOKEN_SKEW_SECONDS * 1000).verify(token, "example-board")).toBeNull();
+    expect(
+      tokens(exp + EMBED_TICKET_SKEW_SECONDS * 1000).verify(token, "example-board"),
+    ).toBeNull();
     expect(tokens(exp + 3_600_000).verify(token, "example-board")).toBeNull();
   });
 
   it("篡改声明或签名 → null", () => {
     const t = tokens(T0);
     const { token } = t.issue(CLAIMS);
-    const [payload, mac] = token.split(".") as [string, string];
+    const [payload, mac] = parts(token);
     // 改声明（换插件 / 组织 / 延长过期），签名照旧
     const forged = (over: Record<string, unknown>) =>
-      `${b64(JSON.stringify({ ...JSON.parse(Buffer.from(payload, "base64url").toString()), ...over }))}.${mac}`;
+      `${PREFIX}${b64(JSON.stringify({ ...JSON.parse(Buffer.from(payload, "base64url").toString()), ...over }))}.${mac}`;
     expect(t.verify(forged({ orgId: "99999999-9999-4999-8999-999999999999" }), CLAIMS.plugin)).toBe(
       null,
     );
@@ -290,10 +311,38 @@ describe("EmbedTokens", () => {
     // 改签名一位
     const flipped = Buffer.from(mac, "base64url");
     flipped[0] = (flipped[0] as number) ^ 1;
-    expect(t.verify(`${payload}.${b64(flipped)}`, CLAIMS.plugin)).toBeNull();
+    expect(t.verify(`${PREFIX}${payload}.${b64(flipped)}`, CLAIMS.plugin)).toBeNull();
     // 截短签名
-    expect(t.verify(`${payload}.${mac.slice(0, 20)}`, CLAIMS.plugin)).toBeNull();
-    expect(t.verify(`${payload}.`, CLAIMS.plugin)).toBeNull();
+    expect(t.verify(`${PREFIX}${payload}.${mac.slice(0, 20)}`, CLAIMS.plugin)).toBeNull();
+    expect(t.verify(`${PREFIX}${payload}.`, CLAIMS.plugin)).toBeNull();
+  });
+
+  it("only the ticket format verifies: prefix, v: 1 and the ticket key (plan task 3.2c)", () => {
+    const t = tokens(T0);
+    const exp = T0 / 1000 + 60;
+    expect(t.issue(CLAIMS).token.startsWith(PREFIX)).toBe(true);
+    expect(t.verify(signK1({ ...CLAIMS, exp }), CLAIMS.plugin)).not.toBeNull();
+    // a pre-3.2c token: no prefix, the old key derivation and no v
+    const old = b64(JSON.stringify({ ...CLAIMS, exp }));
+    expect(t.verify(signPart(old, "capybara-embed/1", ""), CLAIMS.plugin)).toBeNull();
+    // the old key under the new prefix, and the new key without a prefix
+    expect(
+      t.verify(
+        signPart(b64(JSON.stringify({ v: 1, ...CLAIMS, exp })), "capybara-embed/1"),
+        CLAIMS.plugin,
+      ),
+    ).toBeNull();
+    expect(
+      t.verify(signPart(b64(JSON.stringify({ v: 1, ...CLAIMS, exp })), INFO, ""), CLAIMS.plugin),
+    ).toBeNull();
+    // no v, or another version
+    expect(t.verify(signPart(b64(JSON.stringify({ ...CLAIMS, exp }))), CLAIMS.plugin)).toBeNull();
+    expect(t.verify(signK1({ v: 2, ...CLAIMS, exp }), CLAIMS.plugin)).toBeNull();
+    expect(t.verify(signK1({ v: "1", ...CLAIMS, exp }), CLAIMS.plugin)).toBeNull();
+    // the verified claims carry no format field
+    expect(t.verify(signK1({ ...CLAIMS, exp }), CLAIMS.plugin)).not.toHaveProperty("v");
+    expect(isEmbedTicket(t.issue(CLAIMS).token)).toBe(true);
+    expect(isEmbedTicket("cap_pat_x")).toBe(false);
   });
 
   it("别的主密钥签的 → null；轮换后上一把主密钥签的仍可校验", () => {
@@ -305,13 +354,16 @@ describe("EmbedTokens", () => {
   it("格式严格：填充、标准 base64 字符、多段、JWT 头、非 JSON、缺字段、多字段、非字符串输入 → null", () => {
     const t = tokens(T0);
     const { token } = t.issue(CLAIMS);
-    const [payload, mac] = token.split(".") as [string, string];
+    const [payload, mac] = parts(token);
     for (const bad of [
-      `${payload}=.${mac}`,
-      `${payload}.${mac}=`,
-      `${payload.replace(/-/g, "+").replace(/_/g, "/")}x.${mac}`,
-      `${payload}.${mac}.x`,
-      `x.${payload}.${mac}`,
+      `${PREFIX}${payload}=.${mac}`,
+      `${PREFIX}${payload}.${mac}=`,
+      `${PREFIX}${payload.replace(/-/g, "+").replace(/_/g, "/")}x.${mac}`,
+      `${PREFIX}${payload}.${mac}.x`,
+      `${PREFIX}x.${payload}.${mac}`,
+      // the ticket without its prefix, or with another one
+      `${payload}.${mac}`,
+      `cap_pat_${payload}.${mac}`,
       ` ${token}`,
       `${token}\n`,
       "",
@@ -325,12 +377,9 @@ describe("EmbedTokens", () => {
       expect(t.verify(bad as unknown as string, CLAIMS.plugin)).toBeNull();
     }
     // 用同一把派生密钥正确签名、但内容不合规的声明：仍然拒绝（声明逐字段核对）
-    const signWithSameKey = (claims: unknown): string => {
-      const p = b64(typeof claims === "string" ? claims : JSON.stringify(claims));
-      // 与实现同一派生规则（HKDF info capybara:capybara-embed/1）
-      const key = createKeyring(K1, []).deriveKey("capybara-embed/1").current;
-      return `${p}.${b64(createHmac("sha256", key).update(`capybara-embed/1.${p}`).digest())}`;
-    };
+    // the implementation's derivation (HKDF info capybara:capybara-embed-ticket/1), with v: 1
+    const signWithSameKey = (claims: unknown): string =>
+      typeof claims === "string" ? signPart(b64(claims)) : signK1(claims);
     const exp = T0 / 1000 + 60;
     expect(t.verify(signWithSameKey({ ...CLAIMS, exp }), CLAIMS.plugin)).not.toBeNull();
     expect(t.verify(signWithSameKey("not json"), CLAIMS.plugin)).toBeNull();

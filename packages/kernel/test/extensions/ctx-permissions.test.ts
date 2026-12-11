@@ -22,7 +22,7 @@ import { type LeaseState, RevisionLeases } from "../../src/extensions/revocation
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import { gate } from "../helpers/runs.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -48,7 +48,7 @@ beforeAll(async () => {
     busSubscriber: sub,
     redisUrl: rd.url,
     keyring: createKeyring(Buffer.alloc(32, 1), []),
-    embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 1), [])),
+    embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 1), [])),
     hooks: undefined,
     shares: undefined,
     runWorkers: false,
@@ -514,13 +514,24 @@ describe("ctx 按权限清单构造", () => {
     const ctx = createExtensionContext(
       deps,
       mf({
+        ui: [
+          {
+            id: "page",
+            title: { zh: "页", en: "Page" },
+            slot: "org.page",
+            kind: "embed",
+            path: "/ui/page",
+          },
+        ],
         permissions: {
           http: [
             { method: "GET", path: "/items", access: "member" },
             { method: "PUT", path: "/settings", access: "admin" },
             { method: "POST", path: "/hook", access: "public" },
-            { method: "GET", path: "/ui/data", access: "embed" },
+            { method: "GET", path: "/ui/page", access: "public" },
+            { method: "GET", path: "/ui/data", access: "embed", surfaces: ["page"] },
           ],
+          ui: { embeds: ["page"] },
         },
       }),
       {},
@@ -529,6 +540,7 @@ describe("ctx 按权限清单构造", () => {
     ctx.http.registerRouter({ "GET /items": h });
     ctx.http.registerRouter({ "PUT /settings": h });
     ctx.http.registerRouter({ "POST /hook": h });
+    ctx.http.registerRouter({ "GET /ui/page": h });
     ctx.http.registerRouter({ "GET /ui/data": h });
     // declared only as GET: POST is refused; undeclared paths too
     expect(() => ctx.http.registerRouter({ "POST /items": h })).toThrow(ExtensionPermissionError);
@@ -540,6 +552,7 @@ describe("ctx 按权限清单构造", () => {
       ["perm-test", "GET", "/plugins/perm-test/orgs/:orgId/items", "member"],
       ["perm-test", "PUT", "/plugins/perm-test/orgs/:orgId/settings", "admin"],
       ["perm-test", "POST", "/plugins/perm-test/hook", "public"],
+      ["perm-test", "GET", "/plugins/perm-test/ui/page", "public"],
       ["perm-test", "GET", "/plugins/perm-test/ui/data", "embed"],
     ]);
     // the record's embed verifier is the extension's own ctx.ui.verifyEmbedToken
@@ -547,7 +560,7 @@ describe("ctx 按权限清单构造", () => {
       expect(r.verifyEmbed).toBe(ctx.ui.verifyEmbedToken);
       expect(r.handler).toBe(h);
     }
-    expect(await ctx.routes[3]?.verifyEmbed("not-a-token")).toBeNull();
+    expect(await ctx.routes[4]?.verifyEmbed("not-a-token")).toBeNull();
     await ctx.close();
     expect(ctx.routes).toEqual([]);
     const items = (await denials()).map((r) => (r.detail as { item: string }).item).sort();

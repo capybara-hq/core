@@ -182,8 +182,8 @@ describe("permissionGroups", () => {
       sensitive: false,
       items: ["GET /a (member)", "PUT /s (admin)"],
       entries: [
-        { value: "GET /a (member)", sensitive: false },
-        { value: "PUT /s (admin)", sensitive: false },
+        { value: "GET /a (member)", sensitive: false, route: { access: "member" } },
+        { value: "PUT /s (admin)", sensitive: false, route: { access: "admin" } },
       ],
     });
     // public routes take no sign-in, embed routes need an embed token: separate sensitive groups
@@ -191,13 +191,27 @@ describe("permissionGroups", () => {
       category: "publicRoutes",
       sensitive: true,
       items: ["POST /events (public)"],
-      entries: [{ value: "POST /events (public)", sensitive: true, reason: "public_routes" }],
+      entries: [
+        {
+          value: "POST /events (public)",
+          sensitive: true,
+          reason: "public_routes",
+          route: { access: "public" },
+        },
+      ],
     });
     expect(by.embedRoutes).toEqual({
       category: "embedRoutes",
       sensitive: true,
       items: ["GET /ui/data (embed)"],
-      entries: [{ value: "GET /ui/data (embed)", sensitive: true, reason: "embed_routes" }],
+      entries: [
+        {
+          value: "GET /ui/data (embed)",
+          sensitive: true,
+          reason: "embed_routes",
+          route: { access: "embed" },
+        },
+      ],
     });
     expect(by.tools?.sensitive).toBe(true);
     expect(by.hooks?.sensitive).toBe(true);

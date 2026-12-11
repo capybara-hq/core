@@ -233,7 +233,7 @@ describe("嵌入令牌", () => {
         headers: { authorization: `Bearer ${token}` },
       });
       expect(r.statusCode, url).toBe(401);
-      expect(errCode(r)).toBe("auth.required");
+      expect(errCode(r)).toBe("auth.embed_ticket");
     }
   });
 

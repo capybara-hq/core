@@ -31,7 +31,9 @@ It builds on 3.2a (#1846: declared routes and `embed` access) and 3.2b (#1852).
 - **The route says which surfaces may call it.** An `access: "embed"` route in `permissions.http` must declare `surfaces`: the ids of the manifest's `kind: "embed"` contributions whose pages call it, at most 16.
   - It is required on `embed` routes and refused on every other access level.
   - Each id must be an embed contribution of the same manifest.
-  - It is part of the review hash, and the review lists it next to the route.
+  - Like a route's other facts, it is bound to the revision, enforced by the kernel and shown in
+    the review beside the route, but it is not part of the permission key or the review hash: it
+    requires no approval of its own (coordinator decision B, below).
   - Checks run in `httpRouteProblems` (SDK) and in kernel admission; the cross-check against `ui` runs in `validateNormalizedPermissions`, which sees both.
 - **The kernel enforces it.** `embed` access resolution (`routes/auth.ts`) accepts a ticket only when `claims.contribution` is in the route's `surfaces`, after `verifyEmbed`'s live checks.
   - Otherwise the answer is 401 `auth.required`, the same as for an invalid ticket, so the route does not reveal which surfaces exist.
@@ -106,3 +108,36 @@ The plugins PR follows the SDK rc. Until it lands, an official embed plugin woul
    deploy, at most 300 s of re-minting), and an explicit `AuthGuard` refusal `auth.embed_ticket`.
 3. Kernel names become "ticket"; SDK names stay (`verifyEmbedToken`, `EmbedClaims`).
 4. `verifyEmbedToken` gains an optional `surfaces` check; no route-less ticket use is forbidden.
+
+## Approval (coordinator, 2026-12-12)
+
+All four decisions approved, with these additions:
+
+1. `surfaces` may name only `kind: "embed"` contributions of the same manifest. Another plugin's
+   id, an id that does not exist, or a contribution of another kind is refused at review and at
+   load, with tests.
+2. Strict ticket parsing: the prefix, base64url and `v: 1` are all checked, and the MAC is compared
+   in constant time. A token with the `cap_emb_` prefix and a wrong MAC also gets only
+   `auth.embed_ticket` on `/api`, never another auth branch.
+3. `surfaces` is required on `access: "embed"` routes: an older plugin without it has its embed
+   routes refused on a kernel with 3.2c. The changeset states this breaking change. The train is
+   SDK rc → plugins (example-board and browser add `surfaces`, in plugins#500 or a separate PR) →
+   core, and the bootstrap and marketplace pins point at versions that declare `surfaces`.
+4. One core PR, reviewed alone by 8634d152. It touches `routes/auth.ts` like 3.2b-1 and 3.2b-2, so
+   it lands after 3.2b-1; I rebase it.
+
+## Decision B (coordinator, 2026-12-12): what a review binds
+
+Found while implementing: the 3.2a note, the SDK comment and the writing-extensions skill said a
+route's `schema`, `body`, `headers`, `limits` and `response` were part of the review hash, but the
+permission set kept only method, path and access, so they never were. Decision B:
+
+- A route's permission key, and so approvals and grant continuity, stays method, path and access.
+  Changing a route's access is a new key that needs review (tested in
+  `route-review-continuity.test.ts`).
+- Every other fact (`schema`, `body`, `headers`, `limits`, `response`, `surfaces`) is bound to the
+  revision (the package's sha256), enforced by the kernel and shown in the review beside the route
+  (access, surfaces, response, headers and limits, zh and en), but requires no approval of its own:
+  none of them widens what the extension may do.
+- The wrong statements are corrected in the 3.2a note, the SDK comment and the skill in the 3.2c PR.
+

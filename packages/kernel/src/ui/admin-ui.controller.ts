@@ -13,7 +13,7 @@ import {
 import { SessionService } from "../identity/sessions.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
-import { EMBED_TOKEN_TTL_SECONDS, EmbedTokens } from "./embed-token.js";
+import { EMBED_TICKET_TTL_SECONDS, EmbedTickets } from "./embed-tickets.js";
 import {
   ContributionParams,
   PlatformActionBody,
@@ -62,7 +62,7 @@ export class AdminUiController {
     @Inject(OrgUiStreams) private readonly streams: OrgUiStreams,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(ApiTokenService) private readonly tokens: ApiTokenService,
-    @Inject(EmbedTokens) private readonly embeds: EmbedTokens,
+    @Inject(EmbedTickets) private readonly embeds: EmbedTickets,
   ) {}
 
   @Get("contributions")
@@ -172,7 +172,7 @@ export class AdminUiController {
       token,
       src: embedSrc(target.plugin, target.path),
       expiresAt: expiresAt.toISOString(),
-      expiresIn: EMBED_TOKEN_TTL_SECONDS,
+      expiresIn: EMBED_TICKET_TTL_SECONDS,
     };
   }
 

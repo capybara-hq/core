@@ -31,6 +31,7 @@ import {
   recordGitAsk,
 } from "../tools/git-asks.js";
 import { decideGitPush, type GitPushDecision } from "../tools/git-push-policy.js";
+import { isEmbedTicket } from "../ui/embed-tickets.js";
 import { gitNetPolicy } from "./identity.js";
 import {
   advertisementError,
@@ -382,7 +383,9 @@ export class GitGateway {
 
     const raw = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ""))?.[1];
     if (raw !== undefined) fields.ticket = hashGitTicket(raw).slice(0, 8);
-    const binding = raw === undefined ? null : await this.tickets.resolve(raw);
+    // an embed ticket is refused by its type before any lookup (plan task 3.2c)
+    const binding =
+      raw === undefined || isEmbedTicket(raw) ? null : await this.tickets.resolve(raw);
     // 403, not 401: on a 401 git asks for a username and never prints the message
     if (binding === null) return this.done(text(403, TICKET_REFUSED), fields, started);
     if (!binding.hosts.map((h) => h.toLowerCase()).includes(target.host)) {

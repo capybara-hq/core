@@ -46,7 +46,30 @@ export interface PermissionItem {
   granted?: boolean;
   /** On the identity exchange entry: the conditions that narrow a verified email. */
   emailVerifiedRequireAny?: ({ claimPresent: string } | { emailDomain: string[] })[];
+  /**
+   * On a route entry: its access and what the kernel enforces besides it (shown in the review,
+   * never part of the permission key).
+   */
+  route?: {
+    access: string;
+    surfaces?: string[];
+    response?: "stream" | "websocket";
+    headers?: string[];
+    limits?: Partial<Record<RouteLimit, number>>;
+  };
 }
+
+/** The declared limits of a route, in display order. */
+export const ROUTE_LIMITS = [
+  "requestBytes",
+  "responseBytes",
+  "perMinute",
+  "concurrent",
+  "streamSeconds",
+  "messageBytes",
+  "messagesPerSecond",
+] as const;
+export type RouteLimit = (typeof ROUTE_LIMITS)[number];
 
 /** 权限清单的一组（内核 `PermissionGroup`）：`sensitive` 为需要特别留意的类别，`entries` 与 `items` 一一对应。 */
 export interface PermissionGroup {

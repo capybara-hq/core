@@ -98,7 +98,7 @@ export const HTML_TOKEN_CLOCK = Symbol("HTML_TOKEN_CLOCK");
 
 /**
  * HTML document tokens: `base64url(JSON claims).base64url(HMAC-SHA256(key, "capybara-html/1." +
- * first part))`, the format and checks of `EmbedTokens` with its own key (HKDF info
+ * first part))`, the format and checks of `EmbedTickets` with its own key (HKDF info
  * {@link HTML_KEY_INFO}: an embed token never verifies here, nor the reverse). No header (no alg to
  * confuse); keys from the master keyring, so a token signed before a rotation verifies until it
  * expires. Verifying: strict base64url, constant-time comparison over every candidate key, strict

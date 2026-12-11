@@ -315,6 +315,7 @@
       "rate_limited": "Too many attempts. Please try again later.",
       "account_disabled": "This account has been disabled.",
       "required": "Please sign in first.",
+      "embed_ticket": "This credential is an embed ticket, which only works on its extension's own pages.",
       "token_expired": "Your session has expired. Please sign in again.",
       "session_revoked": "Your session is no longer valid. Please sign in again.",
       "refresh_invalid": "Your session is no longer valid. Please sign in again.",
@@ -3917,7 +3918,23 @@
         "foreign_schema": "Statement outside the extension's own schema (kernel tables, grants / roles, functions / triggers or transaction control)"
       },
       "at": "{file} line {line}",
-      "clientTotal": "{files, plural, one {# file} other {# files}}, {size} in total"
+      "clientTotal": "{files, plural, one {# file} other {# files}}, {size} in total",
+      "routeSurfaces": "Called from the embed pages: {surfaces}",
+      "routeResponse": {
+        "stream": "Streamed response",
+        "websocket": "WebSocket connection"
+      },
+      "routeHeaders": "Extra request headers: {headers}",
+      "routeLimits": "Limits: {limits}",
+      "routeLimit": {
+        "requestBytes": "request body up to {value}",
+        "responseBytes": "response up to {value}",
+        "perMinute": "{value} requests a minute per caller",
+        "concurrent": "{value} open at once per caller",
+        "streamSeconds": "open up to {value} s",
+        "messageBytes": "messages up to {value}",
+        "messagesPerSecond": "{value} messages a second"
+      }
     },
     "description": "The extensions of the plugins installed in this organization. Fill in organization-level config (such as this organization's own API key) here; enable more on the Plugins page.",
     "platformHint": "Enabled for every organization by the platform · cannot be turned off here",
@@ -4287,7 +4304,6 @@
         "cost": "Cost (est.)",
         "params": "Parameters",
         "tools": "Tools",
-
         "started": "Started"
       },
       "tool": {
@@ -5653,7 +5669,10 @@
       "noMatch": "No organizations match the search."
     },
     "settings": {
-      "loginMethodsMoved": { "title": "Login methods moved", "link": "Open Login methods" },
+      "loginMethodsMoved": {
+        "title": "Login methods moved",
+        "link": "Open Login methods"
+      },
       "allowedProfiles": {
         "title": "Allowed permission profiles",
         "description": "Set the profiles organizations can make available to their members."

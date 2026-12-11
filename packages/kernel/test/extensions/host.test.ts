@@ -26,7 +26,7 @@ import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import dependentFixture from "../fixtures/plugins/dep-requirer/index.js";
 import {
   declaredFixtureFacts,
@@ -97,7 +97,7 @@ beforeAll(async () => {
     busSubscriber: sub,
     redisUrl: rd.url,
     keyring: createKeyring(Buffer.alloc(32, 1), []),
-    embedTokens: new EmbedTokens(createKeyring(Buffer.alloc(32, 1), [])),
+    embedTokens: new EmbedTickets(createKeyring(Buffer.alloc(32, 1), [])),
     hooks: undefined,
     shares: undefined,
     runWorkers: false,

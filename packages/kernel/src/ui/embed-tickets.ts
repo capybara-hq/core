@@ -12,11 +12,27 @@ import { KEYRING } from "../infra/tokens.js";
 import { ORG_ROLES } from "../orgs/roles.js";
 
 /** 嵌入令牌的有效期（秒）。网页在过期前 60 秒续期。 */
-export const EMBED_TOKEN_TTL_SECONDS = 300;
+export const EMBED_TICKET_TTL_SECONDS = 300;
 /** 校验 `exp` 时容许的副本间时钟偏差（秒）。 */
-export const EMBED_TOKEN_SKEW_SECONDS = 30;
-/** HKDF 用途（keyring 派生时 info 为 `capybara:capybara-embed/1`），也是签名输入的域前缀。 */
-export const EMBED_KEY_INFO = "capybara-embed/1";
+export const EMBED_TICKET_SKEW_SECONDS = 30;
+/**
+ * The HKDF purpose of the ticket key (`capybara:capybara-embed-ticket/1` in the keyring
+ * derivation), also the domain prefix of the signed input. Tokens of the earlier format
+ * (`capybara-embed/1`, no prefix) never verify (plan task 3.2c).
+ */
+export const EMBED_TICKET_KEY_INFO = "capybara-embed-ticket/1";
+/**
+ * Every embed ticket starts with this, so the kernel's API auth can refuse one by its type
+ * (`auth.embed_ticket`) before any lookup, and the web's `/plugin-ui` proxy forwards exactly these.
+ */
+export const EMBED_TICKET_PREFIX = "cap_emb_";
+/** The claims format version a ticket carries (`v`). */
+const TICKET_VERSION = 1;
+
+/** Whether `value` is an embed ticket by its type (its prefix), valid or not. */
+export function isEmbedTicket(value: unknown): boolean {
+  return typeof value === "string" && value.startsWith(EMBED_TICKET_PREFIX);
+}
 
 /**
  * The longest token accepted. Claims are bounded (ids ≤ 100 characters, a skill file path ≤
@@ -27,6 +43,7 @@ const MAC_LEN = 32;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const PLUGIN_RE = /^[a-z][a-z0-9-]{1,40}$/;
 const CLAIM_KEYS = new Set([
+  "v",
   "plugin",
   "scope",
   "orgId",
@@ -86,6 +103,7 @@ function parseClaims(v: unknown): EmbedClaims | null {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const c = v as Record<string, unknown>;
   if (Object.keys(c).some((k) => !CLAIM_KEYS.has(k))) return null;
+  if (c.v !== TICKET_VERSION) return null;
   if (typeof c.plugin !== "string" || !PLUGIN_RE.test(c.plugin)) return null;
   if (!isId(c.contribution)) return null;
   if (typeof c.exp !== "number" || !Number.isSafeInteger(c.exp)) return null;
@@ -167,33 +185,39 @@ function parseShareClaims(
   };
 }
 
-/** Optional provider: the clock {@link EmbedTokens} issues and checks with (default `Date.now`; tests). */
-export const EMBED_TOKEN_CLOCK = Symbol("EMBED_TOKEN_CLOCK");
+/** Optional provider: the clock {@link EmbedTickets} issues and checks with (default `Date.now`; tests). */
+export const EMBED_TICKET_CLOCK = Symbol("EMBED_TICKET_CLOCK");
 
 /**
- * 嵌入令牌：`base64url(JSON 声明).base64url(HMAC-SHA256(key, "capybara-embed/1." + 第一段))`。
- * - 格式固定、没有头（没有 alg 可混淆）；密钥由主密钥环经 HKDF 派生，轮换后上一把主密钥签的令牌仍可校验到过期；
- * - 校验：严格 base64url、常量时间比较签名、逐字段核对声明、`exp` 容许 {@link EMBED_TOKEN_SKEW_SECONDS} 秒偏差、
- *   `exp` 不得超过「现在 + 有效期 + 偏差」、`plugin` 必须是调用方插件；任何一项不过都返回 null（不说明原因）。
- * 无状态（不落库、不进 Redis）：各副本用同一主密钥即可校验，不需要共享状态。One provider: the UI
- * routes issue tokens with it and every extension's `ctx` verifies them with it.
+ * Embed tickets (plan task 3.2c): `cap_emb_` + `base64url(JSON claims with v: 1)` + `.` +
+ * `base64url(HMAC-SHA256(key, "capybara-embed-ticket/1." + the claims part))`.
+ * - A fixed format with no header (no alg to confuse); the key is derived from the master keyring
+ *   by HKDF, and after a rotation a ticket signed with the previous master key verifies until it
+ *   expires.
+ * - Verification: the prefix, strict base64url, the signature compared in constant time against
+ *   every candidate key, each claim checked (`v` included), `exp` within
+ *   {@link EMBED_TICKET_SKEW_SECONDS} of skew and never past now + lifetime + skew, `plugin` the
+ *   caller's extension; any failure is null, without a reason.
+ * - A ticket carries no kernel API authority: the API's auth refuses its type (`auth.embed_ticket`).
+ * Stateless (no database, no Redis): every replica verifies with the same master key. One
+ * provider: the UI routes issue tickets with it and every extension's `ctx` verifies them with it.
  */
 @Injectable()
-export class EmbedTokens {
+export class EmbedTickets {
   private readonly current: Buffer;
   private readonly keys: Buffer[];
 
   constructor(
     @Inject(KEYRING) keyring: Keyring,
-    @Optional() @Inject(EMBED_TOKEN_CLOCK) private readonly now: () => number = Date.now,
+    @Optional() @Inject(EMBED_TICKET_CLOCK) private readonly now: () => number = Date.now,
   ) {
-    const derived = keyring.deriveKey(EMBED_KEY_INFO);
+    const derived = keyring.deriveKey(EMBED_TICKET_KEY_INFO);
     const ids = [derived.currentId, ...keyring.toJSON().previousIds];
     this.current = derived.current;
     this.keys = ids.map((id) => derived.byId(id)).filter((k): k is Buffer => k !== undefined);
   }
 
-  /** 签发：`exp` = 现在 + {@link EMBED_TOKEN_TTL_SECONDS}。 */
+  /** 签发：`exp` = 现在 + {@link EMBED_TICKET_TTL_SECONDS}。 */
   issue(
     c:
       | Omit<OrgEmbedClaims, "exp">
@@ -204,17 +228,21 @@ export class EmbedTokens {
     claims: EmbedClaims;
     expiresAt: Date;
   } {
-    const exp = Math.floor(this.now() / 1000) + EMBED_TOKEN_TTL_SECONDS;
-    const claims = parseClaims({ ...c, exp });
-    if (claims === null) throw new Error("embed token claims are invalid");
-    const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
-    const token = `${payload}.${mac(this.current, payload).toString("base64url")}`;
+    const exp = Math.floor(this.now() / 1000) + EMBED_TICKET_TTL_SECONDS;
+    const claims = parseClaims({ ...c, exp, v: TICKET_VERSION });
+    if (claims === null) throw new Error("embed ticket claims are invalid");
+    const payload = Buffer.from(JSON.stringify({ v: TICKET_VERSION, ...claims }), "utf8").toString(
+      "base64url",
+    );
+    const token = `${EMBED_TICKET_PREFIX}${payload}.${mac(this.current, payload).toString("base64url")}`;
     return { token, claims, expiresAt: new Date(exp * 1000) };
   }
 
   /** 校验令牌并要求它签给 `plugin`；不通过返回 null。 */
-  verify(token: unknown, plugin: string): EmbedClaims | null {
-    if (typeof token !== "string" || token.length > TOKEN_MAX) return null;
+  verify(ticket: unknown, plugin: string): EmbedClaims | null {
+    if (typeof ticket !== "string" || ticket.length > TOKEN_MAX) return null;
+    if (!ticket.startsWith(EMBED_TICKET_PREFIX)) return null;
+    const token = ticket.slice(EMBED_TICKET_PREFIX.length);
     const dot = token.indexOf(".");
     if (dot <= 0 || dot !== token.lastIndexOf(".")) return null;
     const payload = token.slice(0, dot);
@@ -234,16 +262,16 @@ export class EmbedTokens {
     const claims = parseClaims(parsed);
     if (claims === null || claims.plugin !== plugin) return null;
     const nowSec = this.now() / 1000;
-    if (claims.exp + EMBED_TOKEN_SKEW_SECONDS <= nowSec) return null;
-    if (claims.exp > nowSec + EMBED_TOKEN_TTL_SECONDS + EMBED_TOKEN_SKEW_SECONDS) return null;
+    if (claims.exp + EMBED_TICKET_SKEW_SECONDS <= nowSec) return null;
+    if (claims.exp > nowSec + EMBED_TICKET_TTL_SECONDS + EMBED_TICKET_SKEW_SECONDS) return null;
     return claims;
   }
 }
 
 function mac(key: Buffer, payload: string): Buffer {
-  return createHmac("sha256", key).update(`${EMBED_KEY_INFO}.${payload}`).digest();
+  return createHmac("sha256", key).update(`${EMBED_TICKET_KEY_INFO}.${payload}`).digest();
 }
 
-/** {@link EmbedTokens} on its own: the extension host (`ctx`) and the UI routes import it. */
-@Module({ providers: [EmbedTokens], exports: [EmbedTokens] })
-export class EmbedTokensModule {}
+/** {@link EmbedTickets} on its own: the extension host (`ctx`) and the UI routes import it. */
+@Module({ providers: [EmbedTickets], exports: [EmbedTickets] })
+export class EmbedTicketsModule {}

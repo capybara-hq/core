@@ -581,7 +581,9 @@ export interface ExtensionContext {
    *   the caller is still an active member and the role still satisfies the slot's minRole,
    * otherwise it returns null; the returned `role` is the role at this moment. A
    *   platform-scope token (`scope: "platform"`, no `orgId`) verifies only for a `platform.page`
-   *   contribution while the account is still an active super admin.
+   *   contribution while the account is still an active super admin. With `opts.surfaces`, the
+   *   token must also have been minted for one of those embed contributions (an `embed` route's
+   *   declared `surfaces` does this for you; plan task 3.2c).
    */
   ui: {
     view(id: string, render: (args: UiRenderArgs) => Promise<UiView>): void;
@@ -605,7 +607,10 @@ export interface ExtensionContext {
       conversationId?: string;
       contribution: string;
     }): Promise<void>;
-    verifyEmbedToken(token: string): Promise<EmbedClaims | null>;
+    verifyEmbedToken(
+      token: string,
+      opts?: { surfaces?: readonly string[] },
+    ): Promise<EmbedClaims | null>;
   };
   /**
    * Setup checks (`permissions.setupChecks`): the live rows of the plugin's setup guides.

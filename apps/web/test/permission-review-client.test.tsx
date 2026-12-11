@@ -163,3 +163,53 @@ describe("PermissionReview with an identity policy's emailVerified rule", () => 
     });
   }
 });
+
+describe("PermissionReview shows what the kernel enforces on a route (plan task 3.2c)", () => {
+  const groups: PermissionGroup[] = [
+    {
+      category: "embedRoutes",
+      sensitive: true,
+      items: ["GET /ui/events (embed)"],
+      entries: [
+        {
+          value: "GET /ui/events (embed)",
+          sensitive: true,
+          reason: "embed_routes",
+          route: {
+            access: "embed",
+            surfaces: ["board", "board-conv"],
+            response: "stream",
+            headers: ["x-board-version"],
+            limits: { perMinute: 60, messageBytes: 16384 },
+          },
+        },
+      ],
+    },
+  ];
+  for (const [locale, lines] of [
+    [
+      "zh",
+      [
+        "由这些嵌入页面调用：board、board-conv",
+        "流式响应",
+        "额外请求头：x-board-version",
+        "限额：每个调用方每分钟 60 次、单条消息不超过 16 KB",
+      ],
+    ],
+    [
+      "en",
+      [
+        "Called from the embed pages: board, board-conv",
+        "Streamed response",
+        "Extra request headers: x-board-version",
+        "Limits: 60 requests a minute per caller, messages up to 16 KB",
+      ],
+    ],
+  ] as const) {
+    it(`${locale}: surfaces, response, headers and limits beside the route`, () => {
+      renderPage(<PermissionReview plugin="example-board" groups={groups} />, { locale });
+      expect(screen.getByText("· GET /ui/events (embed)")).toBeTruthy();
+      for (const line of lines) expect(screen.getByText(line)).toBeTruthy();
+    });
+  }
+});

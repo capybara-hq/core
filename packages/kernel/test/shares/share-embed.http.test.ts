@@ -15,7 +15,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import type { PreviewProbeState } from "../fixtures/plugins/preview-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -203,11 +203,14 @@ const claimsRoute = (token: string) =>
     headers: { authorization: `Bearer ${token}` },
   });
 
-const payloadOf = (token: string) =>
-  JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8")) as Record<
-    string,
-    unknown
-  >;
+/** A ticket's signed claims (`cap_emb_<claims>.<mac>`), without its format field `v`. */
+const payloadOf = (token: string) => {
+  const { v, ...claims } = JSON.parse(
+    Buffer.from(token.slice("cap_emb_".length).split(".")[0] ?? "", "base64url").toString("utf8"),
+  ) as Record<string, unknown>;
+  expect(v).toBe(1);
+  return claims;
+};
 
 describe("share embed tokens", () => {
   it("the embed-token route mints a share-scoped token for the file.preview embed", async () => {
@@ -276,7 +279,7 @@ describe("share embed tokens", () => {
 
   it("a share token never verifies for another slot's contribution", async () => {
     const s = await share(await deliver("a.docx", "PK", DOCX));
-    const { token } = k.app.get(EmbedTokens).issue({
+    const { token } = k.app.get(EmbedTickets).issue({
       plugin: "preview-fake",
       scope: "share",
       orgId,
@@ -287,7 +290,7 @@ describe("share embed tokens", () => {
     expect(await verify(token)).toBeNull();
     expect((await claimsRoute(token)).statusCode).toBe(401);
     // the same share, the file.preview contribution: valid
-    const ok = k.app.get(EmbedTokens).issue({
+    const ok = k.app.get(EmbedTickets).issue({
       plugin: "preview-fake",
       scope: "share",
       orgId,
@@ -297,7 +300,7 @@ describe("share embed tokens", () => {
     });
     expect(await verify(ok.token)).not.toBeNull();
     // another org's id with this share: not live there
-    const otherOrg = k.app.get(EmbedTokens).issue({
+    const otherOrg = k.app.get(EmbedTickets).issue({
       plugin: "preview-fake",
       scope: "share",
       orgId: randomUUID(),
@@ -357,7 +360,7 @@ describe("share embed tokens", () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(r.statusCode).toBe(401);
-    expect(errCode(r)).toBe("auth.required");
+    expect(errCode(r)).toBe("auth.embed_ticket");
   });
 });
 

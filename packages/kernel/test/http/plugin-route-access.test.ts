@@ -1,9 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { setUnscopedQueryCheck, unscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { routeAccessCalls } from "../fixtures/plugins/route-access/index.js";
@@ -351,6 +352,46 @@ describe("embed routes", () => {
     expect(r.statusCode, r.body).toBe(200);
     return (r.json() as { token: string }).token;
   };
+
+  it("a ticket works only on the routes of its own surface (plan task 3.2c)", async () => {
+    const page = await issue(orgA);
+    expect((await call({ url: "/plugins/route-access/ui/data", token: page })).statusCode).toBe(
+      200,
+    );
+    // the panel surface's route refuses the page's ticket, like an invalid one
+    const other = await call({ url: "/plugins/route-access/ui/panel-data", token: page });
+    expect(other.statusCode).toBe(401);
+    expect(errCode(other)).toBe("auth.required");
+    expect(routeAccessCalls()).not.toContain("GET /ui/panel-data");
+  });
+
+  it("the kernel API refuses a ticket by its type before any token lookup (plan task 3.2c)", async () => {
+    const page = await issue(orgA);
+    const [claims, mac] = page.slice("cap_emb_".length).split(".") as [string, string];
+    const forged = `cap_emb_${claims}.${mac.slice(1)}A`;
+    const lookups = vi.spyOn(k.app.get(ApiTokenService), "authenticate");
+    try {
+      for (const ticket of [page, forged, "cap_emb_x.y"]) {
+        for (const url of [
+          "/api/v1/me",
+          `/api/v1/orgs/${orgA}/agents`,
+          `/api/v1/orgs/${orgA}/members`,
+          "/api/v1/admin/extensions",
+        ]) {
+          const r = await call({ url, token: ticket });
+          expect(r.statusCode, url).toBe(401);
+          expect(errCode(r), url).toBe("auth.embed_ticket");
+        }
+      }
+      expect(lookups).not.toHaveBeenCalled();
+    } finally {
+      lookups.mockRestore();
+    }
+    // a member route's personal-token check refuses it the same way
+    const member = await call({ url: `/plugins/route-access/orgs/${orgA}/items`, token: page });
+    expect(member.statusCode).toBe(401);
+    expect(errCode(member)).toBe("auth.embed_ticket");
+  });
 
   it("the page is a public GET: no token needed", async () => {
     const r = await call({ url: "/plugins/route-access/ui/page" });

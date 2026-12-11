@@ -17,7 +17,9 @@ export const routeAccessCalls = (): string[] => {
  * empty, so an org needs its own copy before the extension is called for it.
  * - `GET /ping`, `POST /hook`: public (`/hook` declares a route limit of 3 per minute);
  * - `GET /ui/page`: public, the embed contribution `page` (org page);
- * - `GET /ui/data`, `POST /ui/data`: embed;
+ * - `GET /ui/data`, `POST /ui/data`: embed, for the surface `page`;
+ * - `GET /ui/panel`: public, the embed contribution `panel` (a conversation panel), and
+ *   `GET /ui/panel-data`: embed for the surface `panel` only (plan task 3.2c);
  * - `GET /items`, `POST /items`: member (mounted at `/plugins/route-access/orgs/:orgId/items`);
  * - `GET /settings`: admin.
  */
@@ -35,19 +37,28 @@ export default defineExtension(
         kind: "embed",
         path: "/ui/page",
       },
+      {
+        id: "panel",
+        title: { zh: "面板", en: "Panel" },
+        slot: "conversation.panel",
+        kind: "embed",
+        path: "/ui/panel",
+      },
     ],
     permissions: {
       http: [
         { method: "GET", path: "/ping", access: "public" },
         { method: "POST", path: "/hook", access: "public", limits: { perMinute: 3 } },
         { method: "GET", path: "/ui/page", access: "public" },
-        { method: "GET", path: "/ui/data", access: "embed" },
-        { method: "POST", path: "/ui/data", access: "embed" },
+        { method: "GET", path: "/ui/data", access: "embed", surfaces: ["page"] },
+        { method: "POST", path: "/ui/data", access: "embed", surfaces: ["page"] },
+        { method: "GET", path: "/ui/panel", access: "public" },
+        { method: "GET", path: "/ui/panel-data", access: "embed", surfaces: ["panel"] },
         { method: "GET", path: "/items", access: "member" },
         { method: "POST", path: "/items", access: "member" },
         { method: "GET", path: "/settings", access: "admin" },
       ],
-      ui: { embeds: ["page"] },
+      ui: { embeds: ["page", "panel"] },
     },
     config: {
       deployment: z.object({ baseUrl: z.string() }),
@@ -59,6 +70,8 @@ export default defineExtension(
         ["GET", "/ui/page"],
         ["GET", "/ui/data"],
         ["POST", "/ui/data"],
+        ["GET", "/ui/panel"],
+        ["GET", "/ui/panel-data"],
         ["GET", "/items"],
         ["POST", "/items"],
         ["GET", "/settings"],

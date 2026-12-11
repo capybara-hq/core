@@ -15,6 +15,7 @@ import { KernelDb } from "../../infra/database/kernel-db.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { recordRouteRejection } from "../../infra/metrics/kernel-metrics.js";
 import { type OrgRole, roleAtLeast } from "../../orgs/roles.js";
+import { isEmbedTicket } from "../../ui/embed-tickets.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../effective-config.js";
 import { ExtensionStateModule } from "../state.module.js";
 import { effectiveRouteLimits, rateIdentity, routeRateKey, takeRouteRate } from "./rate-limits.js";
@@ -143,7 +144,11 @@ export class PluginRouteAccess implements RouteAccessResolver {
     const token = embedToken(req);
     if (token === undefined) throw authRequired();
     const claims = await route.verifyEmbed(token);
-    if (claims === null) throw authRequired();
+    // a ticket works only on the routes of the surface it was minted for (plan task 3.2c); a
+    // wrong surface answers like an invalid ticket, so the route reveals no surface
+    if (claims === null || !route.declaration.surfaces?.includes(claims.contribution)) {
+      throw authRequired();
+    }
     if (claims.scope === "platform") {
       return {
         access: "embed",
@@ -237,10 +242,11 @@ export class PluginRouteAccess implements RouteAccessResolver {
 
 /** The embed token of a request: `Authorization: Bearer` unless it is a kernel token, else `?token=`. */
 function embedToken(req: FastifyRequest): string | undefined {
+  // an embed ticket only (`cap_emb_`); a kernel API token or anything else is no embed credential
   const bearer = BEARER_RE.exec(req.headers.authorization ?? "")?.[1];
-  if (bearer !== undefined && !bearer.startsWith("cap_")) return bearer;
+  if (bearer !== undefined && isEmbedTicket(bearer)) return bearer;
   const q = (req.query as Record<string, unknown> | undefined)?.token;
-  return typeof q === "string" && q !== "" ? q : undefined;
+  return typeof q === "string" && isEmbedTicket(q) ? q : undefined;
 }
 
 /** The one {@link PluginRouteAccess}: the HTTP side resolves it lazily for the plugin dispatch. */

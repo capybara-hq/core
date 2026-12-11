@@ -127,7 +127,7 @@ import type { HookRunner } from "../runtime/hook-calls.js";
 import type { DeviceReports } from "../sandbox/device-reports.js";
 import type { ShareLiveness } from "../shares/liveness.js";
 import { PrefixedStorage } from "../storage/storage.service.js";
-import { EMBED_TOKEN_TTL_SECONDS, type EmbedTokens } from "../ui/embed-token.js";
+import { EMBED_TICKET_TTL_SECONDS, type EmbedTickets } from "../ui/embed-tickets.js";
 import {
   canUseSlot,
   orgUiTopic,
@@ -174,8 +174,8 @@ export interface KernelDeps {
   busSubscriber: BusSubscriber;
   redisUrl: string;
   keyring: Keyring;
-  /** Verifies embed tokens (`ctx.ui` embed requests; the one `EmbedTokens` provider). */
-  embedTokens: Pick<EmbedTokens, "verify">;
+  /** Verifies embed tokens (`ctx.ui` embed requests; the one `EmbedTickets` provider). */
+  embedTokens: Pick<EmbedTickets, "verify">;
   /**
    * The `ctx.models` brokers: embeddings (the one `ModelEmbeddings` provider) and image generation
    * (the one `ModelImages` provider). Absent (a ctx built alone in a test): `ctx.models` calls
@@ -1789,9 +1789,14 @@ export function createExtensionContext(
   // live at the token's generation in its org with this extension enabled there
   // (`ShareLiveness.embedLive`); returned as is (no account, no role). A token of one scope never
   // verifies for another's slots. Anything else is null.
-  const verifyEmbedToken = async (token: string): Promise<VerifiedEmbedClaims | null> => {
+  const verifyEmbedToken = async (
+    token: string,
+    opts?: { surfaces?: readonly string[] },
+  ): Promise<VerifiedEmbedClaims | null> => {
     const claims = embedTokens.verify(token, name);
     if (claims === null) return null;
+    // `opts.surfaces`: minted for one of these embed contributions (plan task 3.2c)
+    if (opts?.surfaces !== undefined && !opts.surfaces.includes(claims.contribution)) return null;
     const slot = uiSlots.get(claims.contribution);
     if (
       slot?.id === "file.preview" &&
@@ -1799,7 +1804,7 @@ export function createExtensionContext(
     ) {
       return null;
     }
-    const issuedAt = new Date((claims.exp - EMBED_TOKEN_TTL_SECONDS) * 1000);
+    const issuedAt = new Date((claims.exp - EMBED_TICKET_TTL_SECONDS) * 1000);
     if (claims.scope === "platform") {
       if (slot?.id !== "platform.page") return null;
       return (await currentPlatformAccount(deps.db, claims.accountId, issuedAt)) ? claims : null;

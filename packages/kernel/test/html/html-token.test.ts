@@ -7,7 +7,7 @@ import {
   HTML_TOKEN_TTL_SECONDS,
   HtmlTokens,
 } from "../../src/html/html-token.js";
-import { EmbedTokens } from "../../src/ui/embed-token.js";
+import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 
 /**
  * The HTML document token (file sharing spec §4): `base64url(JSON claims).base64url(HMAC-SHA256)`
@@ -123,7 +123,7 @@ describe("HtmlTokens", () => {
   });
 
   it("an embed token never verifies as an HTML token (another HKDF info)", () => {
-    const embed = new EmbedTokens(createKeyring(K1, []), () => T0).issue({
+    const embed = new EmbedTickets(createKeyring(K1, []), () => T0).issue({
       plugin: "example-board",
       scope: "org",
       orgId: FILE.orgId,

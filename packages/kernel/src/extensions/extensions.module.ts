@@ -13,7 +13,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { DeviceReportsModule } from "../sandbox/device-reports.module.js";
 import { ShareLivenessModule } from "../shares/liveness.js";
 import { StorageModule } from "../storage/storage.module.js";
-import { EmbedTokensModule } from "../ui/embed-token.js";
+import { EmbedTicketsModule } from "../ui/embed-tickets.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin } from "./admin-view.js";
 import { BootstrapService } from "./bootstrap.js";
@@ -61,7 +61,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     OrgLockModule,
     StorageModule,
     // ctx.ui verifies embed tokens with the one provider the UI routes issue them with
-    EmbedTokensModule,
+    EmbedTicketsModule,
     // ctx.ui checks a share-scoped embed token live (database and config only: no cycle)
     ShareLivenessModule,
     ExtensionStateModule,

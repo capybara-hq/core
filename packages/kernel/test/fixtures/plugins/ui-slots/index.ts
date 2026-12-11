@@ -78,7 +78,12 @@ export default defineExtension(
       http: [
         { method: "GET", path: "/ui/platform", access: "public" },
         { method: "GET", path: "/ui/platform-data", access: "public" },
-        { method: "GET", path: "/ui/caller", access: "embed" },
+        {
+          method: "GET",
+          path: "/ui/caller",
+          access: "embed",
+          surfaces: ["platform-embed", "page-embed", "notes-embed"],
+        },
         { method: "POST", path: "/invalidate", access: "public" },
       ],
       ui: {

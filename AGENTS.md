@@ -148,8 +148,9 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   unless the org turns `channelsMemberConnect` off (removal stays); the unbound policy, webhook
   inbound and other people's connections stay `channels.manage`; every write re-checks the rules
   under the org lock. [writing-channels](.agents/skills/writing-channels/SKILL.md)
-- **Extension UI:** schema views or approved embeds; embed tokens never valid for `/api`. Plugin
-  full pages are forwarded design templates plus component queries (`ctx.ui.query`), never embeds. [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
+- **Extension UI:** schema views or approved embeds; embed tickets (`cap_emb_`) surface-scoped,
+  refused on `/api`. Plugin full pages are forwarded design templates plus component queries
+  (`ctx.ui.query`), never embeds. [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
 - **File sharing:** a share is a snapshot; external links need the platform and org switches; shared
   and rendered HTML is served only with the sandbox CSP and the CDN allowlist, never from a
   presigned URL on the app origin. [file-sharing](docs/superpowers/specs/2026-11-18-file-sharing-design.md)

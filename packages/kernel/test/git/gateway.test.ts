@@ -563,6 +563,20 @@ describe("refusals", () => {
     });
     expect(none.statusCode).toBe(403);
     expect(none.headers["www-authenticate"]).toBeUndefined();
+
+    // an embed ticket is refused by its type, never looked up as a git ticket (plan task 3.2c)
+    const resolve = vi.spyOn(k.app.get(GitTickets), "resolve");
+    try {
+      const ticket = await k.http.inject({
+        method: "GET",
+        url: "/git/v1/github.com/acme/app.git/info/refs?service=git-upload-pack",
+        headers: { authorization: "Bearer cap_emb_eyJ2IjoxfQ.c2ln" },
+      });
+      expect(ticket.statusCode).toBe(403);
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
   });
 
   it("answers 404 for another host, path or method", async () => {

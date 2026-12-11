@@ -13,7 +13,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { Fragment } from "react";
 import type { PackageWarning } from "../lib/admin-extensions";
 import { labelLocale } from "../lib/extension-label";
-import type { PermissionGroup, PermissionItem } from "../lib/extensions";
+import { type PermissionGroup, type PermissionItem, ROUTE_LIMITS } from "../lib/extensions";
 
 /**
  * 插件权限审阅（只读）：后台安装确认页、插件详情的权限标签、组织插件设置与应用审阅共用（预检 F-T）。
@@ -121,6 +121,7 @@ export function PermissionReview({
                           {e.emailVerifiedRequireAny && (
                             <EmailRule rule={e.emailVerifiedRequireAny} />
                           )}
+                          {e.route && <RouteFacts route={e.route} />}
                         </Fragment>
                       ))}
                       {g.category === "client" && clientFiles !== undefined && (
@@ -217,6 +218,40 @@ function EmailRule({ rule }: { rule: NonNullable<PermissionItem["emailVerifiedRe
           </Text>
         );
       })}
+    </>
+  );
+}
+
+/**
+ * What the kernel enforces on a route besides its access (plan task 3.2c): the embed pages that
+ * may call it, its response mode, extra request headers and declared limits. Bound to the reviewed
+ * revision; shown so the reviewer sees them, though changing them needs no approval of its own.
+ */
+function RouteFacts({ route }: { route: NonNullable<PermissionItem["route"]> }) {
+  const t = useTranslations("extensions.review");
+  const separator = useLocale().startsWith("zh") ? "、" : ", ";
+  const limits = ROUTE_LIMITS.flatMap((name) => {
+    const value = route.limits?.[name];
+    if (value === undefined) return [];
+    const shown =
+      name === "requestBytes" || name === "responseBytes" || name === "messageBytes"
+        ? formatBytes(value)
+        : String(value);
+    return [t(`routeLimit.${name}`, { value: shown })];
+  });
+  const lines = [
+    ...(route.surfaces ? [t("routeSurfaces", { surfaces: route.surfaces.join(separator) })] : []),
+    ...(route.response ? [t(`routeResponse.${route.response}`)] : []),
+    ...(route.headers ? [t("routeHeaders", { headers: route.headers.join(separator) })] : []),
+    ...(limits.length > 0 ? [t("routeLimits", { limits: limits.join(separator) })] : []),
+  ];
+  return (
+    <>
+      {lines.map((line) => (
+        <Text key={line} variant="small" tone="muted">
+          {line}
+        </Text>
+      ))}
     </>
   );
 }

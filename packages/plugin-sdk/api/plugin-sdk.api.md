@@ -2022,6 +2022,9 @@ export interface EmbedResult {
 }
 
 // @public
+export function embedSurfaceProblems(ui: unknown, permissions: unknown): string[];
+
+// @public
 export function encodeConversationDeleted(conversationId: string): Uint8Array;
 
 // @public
@@ -2176,7 +2179,9 @@ export interface ExtensionContext {
             conversationId?: string;
             contribution: string;
         }): Promise<void>;
-        verifyEmbedToken(token: string): Promise<EmbedClaims | null>;
+        verifyEmbedToken(token: string, opts?: {
+            surfaces?: readonly string[];
+        }): Promise<EmbedClaims | null>;
     };
 }
 
@@ -2947,6 +2952,9 @@ export const HTTP_RESPONSE_BYTES_MAX: number;
 export const HTTP_RESPONSE_MODES: readonly ["unary", "stream", "websocket"];
 
 // @public
+export const HTTP_SURFACES_MAX = 16;
+
+// @public
 export type HttpAccess = (typeof HTTP_ACCESS)[number];
 
 // @public
@@ -2973,6 +2981,7 @@ export interface HttpPermission {
     path: string;
     response?: HttpResponseMode;
     schema?: HttpRouteSchema;
+    surfaces?: string[];
 }
 
 // @public
