@@ -2089,7 +2089,7 @@
         "bodyNoDevice": "Platform and connector actions run without asking, and are recorded.",
         "outside": " (including running commands outside the sandbox)",
         "bodyOwner": "Commands still run in the sandbox on this device. The agent's requests to go beyond it (writing in another directory, reaching a private address) are approved automatically and recorded.{outside} Platform and connector actions also run without asking, and are recorded.",
-        "outsideOwner": " Each command that needs to run outside the sandbox is approved per call, and recorded.",
+        "outsideOwner": " Running a command outside the sandbox also needs the owner to turn it on at this computer; after that, each such command is approved automatically per call and recorded.",
         "limits": "Protected paths and platform and organization denials still apply. Credential reads outside the sandbox and sub-agents' requests to run outside it still go to the review model. Approvals that need someone else, and secrets only you can enter, still come to you.",
         "confirm": "Use Auto",
         "cancel": "Cancel"

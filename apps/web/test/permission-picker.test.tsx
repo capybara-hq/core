@@ -469,7 +469,7 @@ describe("Auto consent", () => {
     );
     const dialog = await chooseFull(user);
     expect(dialog.textContent).toContain(
-      "Each command that needs to run outside the sandbox is approved per call, and recorded.",
+      "Running a command outside the sandbox also needs the owner to turn it on at this computer; after that, each such command is approved automatically per call and recorded.",
     );
     expect(dialog.textContent).not.toContain("(including running commands outside the sandbox)");
   });

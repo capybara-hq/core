@@ -546,7 +546,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const host = `<div class="r-net-hosts"><span class="r-net-host"><code class="r-code">${esc(N.privateHost)}</code></span></div>`;
       const allow = `<span class="r-choice">${btn("在这台设备上允许", "primary")}<span class="r-muted r-small" data-part="scope-hint">从下一条命令起生效</span></span>`;
       const actions = `<div class="r-card-actions" data-hints>${allow}${btn("拒绝", "default")}</div>`;
-      return `<div class="r-card" data-pending data-variant="private" role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>${title}</strong></div><div>这条命令要访问内网地址，需要你允许。</div><pre class="r-net-cmd">${esc(N.privateCommand)}</pre>${host}${actions}</div>`;
+      return `<div class="r-card" data-pending data-variant="private" role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>${title}</strong></div><div>这条命令访问内网地址时被拦下了，需要你允许。</div><pre class="r-net-cmd">${esc(N.privateCommand)}</pre>${host}${actions}</div>`;
     }
     const decided = {
       "network-allowed": ["check", "已允许（这次）", W.who, "", W.approved.at],
