@@ -6,8 +6,11 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { LoginSourcesService } from "../../src/identity/login-sources.js";
+import { SsoFlow } from "../../src/identity/sso.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SetupChecksService } from "../../src/setup/setup-checks.service.js";
+import { pushConfigProbe } from "../fixtures/plugins/push-config-probe/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import {
@@ -32,6 +35,7 @@ const PROBE = fileURLToPath(
 );
 const NAME = "push-config-probe";
 const SECRET = "probe-secret-value-0123";
+const IDP_SECRET = "idp-client-secret-0123";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -49,7 +53,8 @@ beforeAll(async () => {
     { pg: pgc.url, redis: rd.url },
     {
       roles: ["api", "worker"],
-      extensionConfig: { [NAME]: { credential: SECRET, label: "probe" } },
+      extensionConfig: { [NAME]: { credential: SECRET, label: "probe", clientSecret: IDP_SECRET } },
+      http: { port: 0, publicUrl: "https://cap.example" },
     },
   );
   k = await startKernel({ ...base, extensions: [...base.extensions, PROBE] }, { env: {} });
@@ -148,6 +153,19 @@ describe("config exits of an in-process push provider", () => {
     const org = await withOrgScope(orgId, () => effective.get(orgId, NAME));
     expect(org.ok).toBe(true);
     hidden(org.ok ? org.config : undefined);
+  });
+
+  it("an identity source's config holds its own secret but not the push credential", async () => {
+    const actor = (
+      await accountsFor(db).createLocal({ login: "root", password: PW, displayName: "root" })
+    ).id;
+    await k.app.get(LoginSourcesService).update(NAME, { enabled: true }, actor);
+    // a sign-in start hands the identity source its deployment config (sso.ts)
+    const target = await k.app.get(SsoFlow).start(NAME, undefined, "binding-0123456789");
+    expect(target).toContain("idp.example");
+    const seen = pushConfigProbe().authorizeConfig;
+    hidden(seen);
+    expect(seen).toMatchObject({ clientSecret: IDP_SECRET });
   });
 
   it("an org copy's merged config is shown without the credential", () => {

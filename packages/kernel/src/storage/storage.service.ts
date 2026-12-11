@@ -250,7 +250,8 @@ export class StorageService extends PrefixedStorage {
       erasureTarget: () => {
         const entry = selected();
         if (!entry) return undefined;
-        const config = registry.deploymentConfig(entry.plugin);
+        // the raw config, credentials included (never passed to the extension)
+        const config = registry.current(entry.plugin)?.config;
         if (config == null) return undefined;
         const store = entry.impl as ObjectStore;
         // The registry's public hash deliberately omits credentials. A credential can select

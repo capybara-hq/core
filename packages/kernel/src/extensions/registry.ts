@@ -115,8 +115,14 @@ export class ExtensionRegistry {
    * login config of `identity-source@1`); undefined when it is not active. Never echo it in a
    * response or a log.
    */
+  /**
+   * A running extension's deployment config as the extension may see it (what the kernel passes
+   * back when it calls the extension, e.g. `identity-source@1`): without the push credentials an
+   * in-process push provider leaves to the kernel's broker. Kernel code that needs the raw values
+   * reads `current(name)?.config`.
+   */
   deploymentConfig(name: string): unknown {
-    return this.instances.get(name)?.config;
+    return this.instances.get(name)?.extensionConfig;
   }
 
   all(): ExtensionInstance[] {

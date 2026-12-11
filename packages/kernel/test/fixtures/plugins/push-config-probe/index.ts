@@ -12,13 +12,22 @@ import { z } from "zod";
 /**
  * An in-process push provider with a brokered implementation and a reviewed push endpoint, plus
  * an org tool `config` that echoes the config its call carries and its `ctx.config`: what the
- * kernel hands the extension, which must never hold the endpoint's credential.
+ * kernel hands the extension, which must never hold the endpoint's credential. It is also an
+ * `identity-source@1`: the config its `authorizeUrl` receives is kept for the test.
  */
+export const pushConfigProbe = (): { authorizeConfig?: unknown } => {
+  const g = globalThis as { __pushConfigProbe?: { authorizeConfig?: unknown } };
+  g.__pushConfigProbe ??= {};
+  return g.__pushConfigProbe;
+};
+
 const Config = platformOnly(
   z.object({
     apps: z.array(z.string()).default(["com.example.app"]),
     credential: secret(z.string()).optional(),
     label: z.string().default("probe"),
+    // the identity source's own secret: not on any push path, so it stays visible
+    clientSecret: secret(z.string()).optional(),
   }),
 );
 
@@ -27,7 +36,7 @@ export default defineExtension(
     name: "push-config-probe",
     version: "0.1.0",
     sdk: "^0.1.0-rc.0",
-    provides: [PUSH_PROVIDER_EXTENSION_POINT],
+    provides: [PUSH_PROVIDER_EXTENSION_POINT, "identity-source@1"],
     permissions: {
       network: ["push.example.com"],
       pushDelivery: [
@@ -65,6 +74,16 @@ export default defineExtension(
           content: [{ type: "text", text: JSON.stringify({ call: call.config, ctx: ctx.config }) }],
         }),
       );
+      ctx.provide("identity-source@1", {
+        label: { en: "Probe", zh: "探针" },
+        authorizeUrl({ config }: { config: unknown }) {
+          pushConfigProbe().authorizeConfig = structuredClone(config);
+          return "https://idp.example/authorize";
+        },
+        async callback() {
+          throw new Error("not used");
+        },
+      } as never);
       ctx.provide(PUSH_PROVIDER_EXTENSION_POINT, {
         apps: () => ["com.example.app"],
         send: async () => {
