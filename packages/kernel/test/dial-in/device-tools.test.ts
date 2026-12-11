@@ -200,17 +200,16 @@ describe("a dial-in device through the devices API", () => {
     expect(item?.machine).not.toHaveProperty("mode");
   });
 
-  it("the device network route accepts a dial-in device", async () => {
+  it("the device network route refuses a dial-in device: a device with an owner has none", async () => {
     const m = await member();
     const res = await m.req({
       method: "PATCH",
       url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
       payload: { network: { mode: "none" } },
     });
-    expect(res.statusCode, res.body).toBe(200);
-    expect((res.json() as { device: DeviceView }).device.sandbox).toMatchObject({
-      network: "none",
-      ownNetwork: "none",
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json()).toMatchObject({
+      error: { code: "device.network_not_allowed", message: expect.stringContaining("owner") },
     });
   });
 

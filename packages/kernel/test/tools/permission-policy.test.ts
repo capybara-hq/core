@@ -557,6 +557,18 @@ it("owner refuses a directory proposal for file-only intent without lending pare
   await run();
   const ask = (await commandForCall(f))!;
   expect(ask.command?.permissionScope?.writeDirectories).toEqual(["/outside/reports"]);
+  // a device without an owner: the directory is approved for this one call, in the stored ask and
+  // in its approval_requested event
+  expect(ask.command?.directoryScope).toBe("call");
+  const requested = await f.db
+    .selectFrom("conversation_events")
+    .select("payload")
+    .where("conversation_id", "=", f.conversationId)
+    .where("type", "=", "approval_requested")
+    .execute();
+  expect(requested.map((e) => (e.payload as { command?: unknown }).command)).toMatchObject([
+    { directoryScope: "call" },
+  ]);
   await withOrgScope(f.orgId, () =>
     k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
       decision: "deny",
@@ -592,7 +604,7 @@ it("explicit operation hosts reach only the matching admitted exec envelope", as
         ...scope,
         operationId: randomUUID(),
         network: { kind: "allowlist", hosts: ["api.example.org"] },
-      }),
+      } as SandboxOperationScope),
     ).rejects.toThrow("no current admitted execution identity");
     expect(
       await f.db.selectFrom("approvals").selectAll().where("kind", "=", "network").execute(),

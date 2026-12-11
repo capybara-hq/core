@@ -29,7 +29,9 @@ import {
 } from "../src/connections.js";
 import { controlSocketPath } from "../src/control/protocol.js";
 import { pidPath } from "../src/pid.js";
-import { type Credential, credentialPath, policyPath, writeCredential } from "../src/state.js";
+import { type Credential, credentialPath, writeCredential } from "../src/state.js";
+
+const consentPath = (dir: string) => join(dir, "consent.json");
 
 let m: string;
 beforeEach(() => {
@@ -44,7 +46,7 @@ const credOf = (deviceId: string, host: string, extra: Partial<Credential> = {})
   orgId: `org-${deviceId}`,
   deviceId,
   dir: `/w/${deviceId}`,
-  mode: "os",
+  protocol: 7,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 1_000_000,
   ...extra,
@@ -74,7 +76,7 @@ const sha16 = (s: string): string => createHash("sha256").update(s).digest("hex"
 describe("connections: listing", () => {
   it("lists every connection under connections/ and ignores the old flat files", () => {
     writeCredential(m, credOf("flat", "flat.example.com"));
-    writeFileSync(policyPath(m), "{}");
+    writeFileSync(consentPath(m), "{}");
     add("dev-b", "b.example.com", { deviceName: "Laptop B", orgName: "Org B" });
     add("dev-a", "a.example.com");
     expect(listConnections(m).map((c) => c.deviceId)).toEqual(["dev-a", "dev-b"]);
@@ -87,7 +89,6 @@ describe("connections: listing", () => {
       orgName: null,
       stateDir: join(m, "connections", "dev-a"),
       workDir: "/w/dev-a",
-      mode: "os",
     });
     expect(listConnections(m)[1]).toMatchObject({ deviceName: "Laptop B", orgName: "Org B" });
     expect(unreadableConnections(m)).toEqual([]);
@@ -315,9 +316,9 @@ describe("connections: paths", () => {
     expect(() => ensureMachineFile(machine)).toThrow(/not valid JSON/);
   });
 
-  it("each connection's pid and policy live in its own directory, its control socket under run/", () => {
+  it("each connection's pid and consent live in its own directory, its control socket under run/", () => {
     const d = connectionDir(m, "dev-a");
-    expect([pidPath(d), policyPath(d)]).toEqual([join(d, "pid"), join(d, "policy.json")]);
+    expect([pidPath(d), consentPath(d)]).toEqual([join(d, "pid"), join(d, "consent.json")]);
     const sock = join(m, "run", `${sha16("dev-a")}.sock`);
     expect(controlSocketPath(d)).toBe(sock);
     expect(controlSocketPathFor(m, "dev-a")).toBe(sock);
@@ -350,7 +351,7 @@ describe("connections: one scan", () => {
     add("a", "a.example.com");
     mkdirSync(connectionDir(m, "z-out"), { recursive: true });
     mkdirSync(connectionDir(m, "b-out"), { recursive: true });
-    writeFileSync(policyPath(connectionDir(m, "b-out")), "{}");
+    writeFileSync(consentPath(connectionDir(m, "b-out")), "{}");
     mkdirSync(join(m, "elsewhere"));
     symlinkSync(join(m, "elsewhere"), join(connectionsDir(m), "link-out"));
     mkdirSync(join(connectionsDir(m), "bad name"));

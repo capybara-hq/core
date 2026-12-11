@@ -58,6 +58,22 @@ export class ExtensionPointServing {
   }
 
   /**
+   * {@link serves} for a caller that has just read the extension's intent in `orgId` as on
+   * (`isExtensionEnabled`): only the loaded provider and its candidacy ({@link evaluate}) are
+   * checked, so the intent query does not run twice.
+   */
+  async servesEnabled(
+    orgId: string,
+    point: string,
+    extension: string,
+    log: KernelLogger = this.log,
+  ): Promise<boolean> {
+    const entry = this.registry.list(point).find((e) => e.plugin === extension);
+    if (!entry) return false;
+    return (await this.evaluate(orgId, point, extension, entry.impl, new Set(), log)) !== undefined;
+  }
+
+  /**
    * The one provider `extension` of `point` when it {@link serves} `orgId` now, with its
    * implementation and effective config for the org; null otherwise.
    */

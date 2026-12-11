@@ -20,6 +20,7 @@ import {
   fakeTargetConversations,
   setFakeTargetDevices,
   setFakeTargetFail,
+  setFakeTargetHold,
   setFakeTargetOnCall,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
 import { EventLog } from "../../src/conversations/event-log.js";
@@ -37,6 +38,7 @@ import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
@@ -865,6 +867,49 @@ describe("delivery reliability", () => {
     expect(callsOf(id, "send")[0]?.args.text).toBe("after the lock");
   });
 
+  it("a start that answers after tools.timeoutMs is not aborted", async () => {
+    // a short tools.timeoutMs stands in for a provider waiting 90 s on the owner's dialog
+    const toolsTimeoutMs = 200;
+    const realGet = KernelConfigService.prototype.get;
+    const config = vi.spyOn(KernelConfigService.prototype, "get").mockImplementation(function (
+      this: KernelConfigService,
+    ) {
+      const c = realGet.call(this);
+      return { ...c, tools: { ...c.tools, timeoutMs: toolsTimeoutMs } };
+    });
+    let release: () => void = () => {};
+    setFakeTargetHold(
+      "start",
+      new Promise<void>((r) => {
+        release = r;
+      }),
+    );
+    let started: { at: number; signal: AbortSignal } | undefined;
+    setFakeTargetOnCall((method, args) => {
+      if (method === "start") started = { at: Date.now(), signal: args.signal as AbortSignal };
+    });
+    try {
+      const r = await firstMessage("slow start");
+      expect(r.statusCode, r.body).toBe(201);
+      const id = (r.json() as { conversation: ConversationOut }).conversation.id;
+      const call = await waitFor(async () => started, 30_000, "the start called");
+      // well past tools.timeoutMs, the provider's call still runs
+      await waitFor(
+        async () => Date.now() - call.at > toolsTimeoutMs * 3,
+        30_000,
+        "past tools.timeoutMs",
+      );
+      expect(call.signal.aborted).toBe(false);
+      release();
+      await waitFor(async () => (await echoes(id)).length === 1, 30_000, "the start delivered");
+      expect(callsOf(id, "start")).toHaveLength(1);
+    } finally {
+      release();
+      setFakeTargetHold("start", undefined);
+      config.mockRestore();
+    }
+  });
+
   it("the stall sweep owes again a delivery whose job was lost", async () => {
     hold = true;
     const id = await startConversation("lost start");
@@ -872,7 +917,7 @@ describe("delivery reliability", () => {
     // fresh messages are not stalled yet
     await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
     expect(await owedRows(id)).toEqual([]);
-    await sql`UPDATE capybara.conversation_events SET created_at = now() - interval '3 minutes'
+    await sql`UPDATE capybara.conversation_events SET created_at = now() - interval '6 minutes'
       WHERE conversation_id = ${id}`.execute(raw);
     // Freeze Date.now for the two sweeps so their job IDs use the same deduplication window.
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());

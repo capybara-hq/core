@@ -267,8 +267,11 @@ export interface ApprovalItem {
   policy?: ApprovalPolicy;
   /** Who may decide it (absent when the event names neither an account nor a role). */
   approver?: Waiter;
-  /** A network ask (network ask spec §6.5): the device-layer hosts asked for. */
-  network?: { hosts: string[] };
+  /**
+   * A network ask (network ask spec §6.5): the device-layer hosts asked for; `class: "private"`:
+   * private addresses a device with an owner asks about (the ask's own class).
+   */
+  network?: { hosts: string[]; class?: "private" };
   /** A loopback port ask (browser loopback port grants spec §5.2): the service, port and kind. */
   loopback?: { service: string; port: number; database: boolean };
   site?: SiteApprovalSummary;
@@ -2359,7 +2362,12 @@ export function buildEventTimeline(
             expiresAt: e.payload.expiresAt,
             ...(e.payload.policy !== undefined ? { policy: e.payload.policy } : {}),
             ...(e.payload.network !== undefined
-              ? { network: { hosts: [...e.payload.network.hosts] } }
+              ? {
+                  network: {
+                    hosts: [...e.payload.network.hosts],
+                    ...(e.payload.network.class === "private" ? { class: "private" as const } : {}),
+                  },
+                }
               : {}),
             ...(e.payload.loopback !== undefined ? { loopback: { ...e.payload.loopback } } : {}),
             ...(e.payload.site !== undefined ? { site: { ...e.payload.site } } : {}),

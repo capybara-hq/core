@@ -1,11 +1,16 @@
 import {
+  type ConsentState,
+  DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
+  type DeviceConsentRefusalDetails,
+  type DeviceConsentRefusalReason,
   type DevicePersonScope,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
   type DeviceToolScope,
   deviceServiceFilesDigest,
   deviceServiceId,
+  type ExtensionContext,
   isDeviceOfflineError,
   type Logger,
   type PersonalDeviceView,
@@ -18,6 +23,7 @@ import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
+import { grantServesLocked, instanceRevision } from "../extensions/revision-grants.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
@@ -25,11 +31,12 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
+import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
-import { DeviceProviders, servesDialIn } from "../sandbox/providers.js";
+import { DeviceProviders } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
@@ -38,6 +45,9 @@ import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scop
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { HostServiceGate } from "./host-gate.js";
 import {
+  DEVICE_PROVIDER_OFF_TOPIC,
+  type DeviceProviderOffJobData,
+  type DeviceProviderOffNotice,
   type HostServicesStopJobData,
   latestMark,
   owedMarkMicros,
@@ -53,6 +63,80 @@ export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
 export const HOST_NOT_OWNER_TEXT =
   "Host services only run for the conversation's owner, on their own personal device.";
 
+/**
+ * What a host service call is refused with when the machine's owner chose not to be asked
+ * (`hostServices: "never"` in the consent the machine reported, or the machine's own `never`).
+ */
+export const HOST_CONSENT_NEVER_TEXT =
+  "The owner of this computer has not allowed trusted plugins to run programs on it.";
+
+/** What the machine's consent refusal says when its reason is missing or unknown. */
+export const HOST_CONSENT_GENERIC_TEXT =
+  "The owner of this computer has not allowed this host service on it yet. They decide on the computer: in the dialog it shows, or with capybara-device prompts list.";
+
+/** A prompt id the kernel repeats in its text: what `capybara-device` queues (8 hex digits). */
+const PROMPT_ID_RE = /^[0-9a-f]{8}$/;
+
+/** The machine's consent refusal reasons the kernel knows (`DeviceConsentRefusalReason`). */
+const CONSENT_REASONS: ReadonlySet<string> = new Set<DeviceConsentRefusalReason>([
+  "never",
+  "not-now",
+  "timeout",
+  "declined",
+  "changed",
+  "revoked",
+  "full",
+  "rate_limited",
+]);
+
+/**
+ * The structured part of a provider's consent refusal, read duck-typed (a provider throws its own
+ * SDK copy's class) and validated: a known reason, and a prompt id of the shape the machine
+ * queues. Anything else reads as no details; the provider's message is never read.
+ */
+export function consentDetailsOf(e: unknown): DeviceConsentRefusalDetails | undefined {
+  const d = typeof e === "object" && e !== null ? (e as { details?: unknown }).details : undefined;
+  if (typeof d !== "object" || d === null) return undefined;
+  const { reason, prompt } = d as { reason?: unknown; prompt?: unknown };
+  if (typeof reason !== "string" || !CONSENT_REASONS.has(reason)) return undefined;
+  return {
+    reason: reason as DeviceConsentRefusalReason,
+    ...(typeof prompt === "string" && PROMPT_ID_RE.test(prompt) && { prompt }),
+  };
+}
+
+/**
+ * The model-facing text of a machine's consent refusal for the host service `serviceId`
+ * (`<extension>.<service>`, a declared name): a fixed English sentence per reason that says what
+ * the owner does on the computer; a queued question names its prompt id.
+ */
+export function hostConsentText(
+  details: DeviceConsentRefusalDetails | undefined,
+  serviceId: string,
+): string {
+  if (details === undefined) return HOST_CONSENT_GENERIC_TEXT;
+  if (details.prompt !== undefined)
+    return `Run capybara-device prompts allow ${details.prompt} on the computer.`;
+  switch (details.reason) {
+    case "never":
+      return HOST_CONSENT_NEVER_TEXT;
+    case "timeout":
+      return `Waiting for the owner to allow ${serviceId} on the computer.`;
+    case "not-now":
+      return `The owner of this computer chose Not now for ${serviceId}. Ask them before you try again.`;
+    case "declined":
+      return `The owner of this computer refused ${serviceId} a moment ago. Ask them before you try again.`;
+    case "changed":
+      return `The owner's approval of ${serviceId} on this computer covers other files: the service's files changed, so the owner must allow it again on the computer.`;
+    case "revoked":
+      return `The owner of this computer withdrew the permission for ${serviceId}. Starting it again asks them on the computer.`;
+    case "full":
+      return `This computer already allows as many host services as it can. The owner removes one on the computer with capybara-device services revoke <extension>.<service>.`;
+    case "rate_limited":
+      return "This computer is not showing dialogs for now. Try again later, or the owner runs capybara-device prompts list on the computer.";
+  }
+}
+
 /** What a scope the kernel did not issue is refused with. */
 export const HOST_SCOPE_TEXT =
   "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
@@ -63,7 +147,22 @@ export const HOST_SCOPE_TEXT =
  */
 const PERSON_SCOPE_HOLDER = "device-owner";
 
-/** The budget of a person-scoped ensure or stop (no tool call signal bounds it). */
+/**
+ * The budget of a person-scoped ensure or stop (no tool call signal bounds it): a start may wait
+ * up to 90 s for its owner's answer in a dialog on the machine, plus the relay's round trip.
+ *
+ * Person handle contract: a person handle is checked once, at entry ({@link resolveAt}). A
+ * person-scoped call then runs on its own `AbortSignal.timeout(PERSON_SCOPE_TIMEOUT_MS)`, and the
+ * placement lock waits on that signal, independent of the page action or query handler's signal:
+ * the handler may return (and its handle be revoked) while the start goes on, and the start still
+ * records its placement and its audit row. A new call through a revoked handle is refused.
+ *
+ * A tool-scoped call runs on the tool call's signal (`ToolSpec.timeoutMs`, `tools.timeoutMs` by
+ * default, 60 s): a tool that starts host services must declare `timeoutMs` of at least 120 s, or
+ * a first start waiting on the owner's dialog is cut. Such a timeout falls inside
+ * `whileDeviceStarting`, so the model gets the pipeline's "still starting" text (retry, and tell
+ * the user when the tool's time limit is too short), never a bare timeout.
+ */
 const PERSON_SCOPE_TIMEOUT_MS = 120_000;
 /** What a person-scoped request adds to its own `timeoutMs` (the device's round trip). */
 const PERSON_REQUEST_SLACK_MS = 30_000;
@@ -72,8 +171,11 @@ const STOP_JOB_DEVICE_TIMEOUT_MS = 60_000;
 
 /** The lifetime of a placement lock without renewal (renewed while held). */
 const PLACEMENT_LOCK_TTL_MS = 30_000;
-/** How long a start, stop or delivery waits for another one of the same placement. */
-const PLACEMENT_LOCK_WAIT_MS = 120_000;
+/**
+ * How long a start, stop or delivery waits for another one of the same placement: past a start
+ * that holds it for its whole budget ({@link PERSON_SCOPE_TIMEOUT_MS}, a 90 s dialog included).
+ */
+const PLACEMENT_LOCK_WAIT_MS = 150_000;
 
 /** The lock of one placement (no `:`; `LockService` adds its prefix). */
 const placementLockKey = (deviceId: string, extension: string, service: string): string =>
@@ -138,22 +240,28 @@ function resolveAt(at: HostAt): Resolved {
  * 3. `not_owner`: a tool call whose trigger account is not the conversation's owner (calls act for
  *    the owner, unattended runs included);
  * 4. `not_personal_device`: the device is not a live personal device of the person (the
- *    conversation's owner for a tool call) served by a dial-in provider (a machine of theirs);
- * 5. `host_gate_closed`: {@link HostServiceGate} (a platform or org project reach cap below
- *    `machine`, or running outside the sandbox is off for the device), read inside the device's
- *    use under the shared permission authority locks, the provider call dispatched before they
- *    are released (a cap narrowed meanwhile owes the stop of what this call starts);
- * 6. `host_consent_missing`: the machine's owner has not allowed these files of the service on the
- *    machine (`capybara-device services allow <extension>.<service>`), reported by the provider.
- * A start passes no command review: the on-machine consent to the exact files is the check, and
- * each new process is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is
- * state (`device_host_services`): the row is written before the machine is asked to start it and
- * deleted on a confirmed stop; a switch-off of the extension, the host gate closing (a project
- * reach cap narrowed below `machine` or outside-sandbox work switched off,
- * `PermissionCeilingWrites.publishLocked`), the device's deletion, its person's removal from the
- * org or their account's disabling marks its rows owed in the same transaction, and
- * {@link deliverOwedStops} delivers them (again on the machine's next connect when it is away, and
- * by `HostServiceStopSweepJob` while it stays connected).
+ *    conversation's owner for a tool call), or it has no owner (`deviceHasOwner`: a machine of
+ *    theirs on a dial-in provider), or its provider cannot run device services;
+ * 5. `host_consent_missing` when the consent the machine last reported has `hostServices:
+ *    "never"` ({@link HostServiceGate}): refused without calling the provider
+ *    ({@link HOST_CONSENT_NEVER_TEXT}), read inside the device's use under the shared permission
+ *    authority locks, the provider call dispatched before they are released (a consent report
+ *    recorded meanwhile owes the stop of what this call starts);
+ * 6. `host_consent_missing` when the machine refuses the start for its owner's consent (the
+ *    dialog, the per-service approval of these files, a queued question on a machine without a
+ *    display), mapped from the provider's structured refusal to a fixed text
+ *    ({@link hostConsentText}); the provider's own message never reaches the model.
+ * No platform or org setting (ceilings, project reach, outside-sandbox) takes part. A start passes
+ * no command review: the on-machine consent to the exact files is the check, and each new process
+ * is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is state
+ * (`device_host_services`): the row is written before the machine is asked to start it and
+ * deleted on a confirmed stop; a switch-off of the extension or of the device's provider (whose
+ * machines are then closed with 4004, `DEVICE_CLOSE_PROVIDER_OFF`), its revision grant no longer
+ * covering the service (`ExtensionRevisionGrants`), the machine's consent withdrawing it
+ * (`MachineConsents`), the device's deletion, its person's removal from the org or their
+ * account's disabling marks its rows owed in the same transaction, and {@link deliverOwedStops}
+ * delivers them (again on the machine's next connect when it is away, and by
+ * `HostServiceStopSweepJob` while it stays connected).
  * The provider gets each service by its id (`<extension>.<name>`). Every call goes through the
  * device's use ({@link SandboxService.withDeviceServices}: the instance is resumed, the lease and
  * fencing apply), silently: a host service's lifetime is not the sandbox's, the machine keeps it
@@ -168,13 +276,15 @@ export class HostServiceAccess {
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
-    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "admit" | "known">,
+    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "admit" | "consent">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** The placement lock ({@link withPlacement}). */
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
     /** The delivery of a stop owed again after a start ({@link oweIfOff}). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    /** The notice of a device provider switched off ({@link announceProviderOff}). */
+    @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
   ) {}
 
   private get db() {
@@ -235,15 +345,19 @@ export class HostServiceAccess {
         if (found.state === "running" && found.filesDigest === digest) {
           // running on these files: its placement is recorded (a start whose row was lost too)
           await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
-          await this.oweIfOff(a, caller.extension, name);
+          await this.oweIfOff(caller, a, name);
           return { ...found, name };
         }
         // intent first: the row exists before the machine is asked to start anything, so a
-        // switch-off committing from here on marks it owed; one committed before is seen below
+        // switch-off, revocation or promotion committing from here on marks it owed; one
+        // committed before is seen below
         await this.place(a, caller.extension, name, null);
-        if (!(await this.enabledNow(a.orgId, caller.extension))) {
+        const refused = await this.startRefusal(caller, a.orgId, name);
+        if (refused !== null) {
+          // nothing ran: no row; a service running on other files: its stop is owed
           if (found.state !== "running") await this.unplace(a, caller.extension, name);
-          throw notEnabled(caller.extension);
+          else await this.oweStop(a.orgId, a.deviceId, caller.extension, name);
+          throw refused;
         }
         let started: DeviceServiceStatus;
         try {
@@ -261,8 +375,8 @@ export class HostServiceAccess {
           if (started.startedAt !== found.startedAt)
             await this.auditStart(caller, a, name, id, digest, started);
         }
-        // switched off while the machine started it: the stop is owed again
-        await this.oweIfOff(a, caller.extension, name);
+        // switched off or revoked while the machine started it: the stop is owed again
+        await this.oweIfOff(caller, a, name);
         return { ...started, name };
       });
     };
@@ -327,11 +441,10 @@ export class HostServiceAccess {
 
   /**
    * The person's personal devices in the org, with what a host service needs on each: the machine
-   * is connected (`online`); it can run host services (`hostServices`: false off a machine of
-   * theirs or with its provider off, null otherwise, since the machine's announced features do
-   * not reach the kernel); the host gate is open (`outsideSandbox`, null while the machine's own
-   * setting is not known yet: it is read once the device has run). An admission reads the gate
-   * again inside the device's use.
+   * is connected (`online`), and its owner's host services switch as the machine last reported it
+   * (`hostServices`: `on`, `off` or `never`; null before the machine reported its consent, or for a
+   * device without an owner, which runs no host services). An admission reads the consent again
+   * inside the device's use.
    */
   async personalDevices(
     caller: DeviceAccessCaller,
@@ -345,10 +458,38 @@ export class HostServiceAccess {
         deviceId: d.id,
         name: d.name ?? "Personal",
         online: d.online === true,
-        hostServices: d.dialIn && d.available ? null : false,
-        outsideSandbox: await this.gate.known(args.orgId, d.id),
+        hostServices: deviceHasOwner(
+          d.provider === null ? undefined : this.providers.forDevice(d.provider),
+        )
+          ? await this.consentForDisplay(args.orgId, d.id)
+          : null,
       })),
     );
+  }
+
+  /**
+   * The machine's reported host services switch for display: null when none is stored, or when
+   * the stored consent cannot be read (an admission refuses then: the gate fails closed).
+   */
+  private async consentForDisplay(orgId: string, deviceId: string): Promise<ConsentState | null> {
+    try {
+      return await this.gate.consent(orgId, deviceId);
+    } catch (err) {
+      this.log.warn("a device's stored consent cannot be read", { orgId, deviceId, err });
+      return null;
+    }
+  }
+
+  /**
+   * The `device-provider-off` job body (owed by the switch-off's transaction,
+   * `oweHostServicesStopOfProvider`): tells every gateway replica, over the bus, that `provider`
+   * was switched off in the org (every org without one); each closes the machines it holds of
+   * that provider's devices where the provider is off (`DialInGateway.providerOff`). A publish
+   * failure fails the job, so the queue retries it.
+   */
+  async announceProviderOff(data: DeviceProviderOffJobData): Promise<void> {
+    const notice: DeviceProviderOffNotice = { provider: data.provider, orgId: data.orgId ?? null };
+    await this.bus.publish(DEVICE_PROVIDER_OFF_TOPIC, notice);
   }
 
   /**
@@ -611,40 +752,78 @@ export class HostServiceAccess {
   }
 
   /**
-   * Whether the extension is on in the org and on the deployment now, read in a short transaction
-   * of its own that takes `FOR SHARE` on the org row and the
-   * `extension_installs` row: an org switch-off locks the org and a deployment switch-off updates the install before it marks placements owed,
-   * so a switch-off still open waits this read out and is then seen (never a stale "enabled" while
-   * its placement UPDATE missed a row inserted meanwhile). Called with the placement lock held,
-   * never the other way round.
+   * Why a host service of `caller` may not start or keep running now, or null. In a short
+   * transaction of its own:
+   * - the extension is on in the org and on the deployment, read with `FOR SHARE` on the org row
+   *   and the `extension_installs` row: an org switch-off locks the org and a deployment
+   *   switch-off or a promotion updates the install before it marks placements owed, so one still
+   *   open waits this read out and is then seen (never a stale answer while its placement UPDATE
+   *   missed a row inserted meanwhile);
+   * - the calling revision's live grant still serves `permissions.deviceaccess.host:<service>`,
+   *   read with its grant row `FOR SHARE` (a revocation still open is waited out and seen);
+   * - when the install's approved revision is another one (a draining instance of an older
+   *   revision, a promotion committed meanwhile), its grant serves the key too: a promotion to a
+   *   revision that drops the service owes the stops of the rows it saw, and a start after it
+   *   is refused here.
+   * An instance with no revision record is governed by no grant (only the switches apply).
+   * Called with the placement lock held, never the other way round.
    */
   @Transactional()
-  private async enabledNow(orgId: string, extension: string): Promise<boolean> {
+  private async startRefusal(
+    caller: DeviceAccessCaller,
+    orgId: string,
+    service: string,
+  ): Promise<DeviceAccessError | null> {
     await this.db
       .selectFrom("orgs")
       .select("id")
       .where("id", "=", orgId)
       .forShare()
       .executeTakeFirst();
-    // deployment-wide: the extension's install record (none for a dev-loaded extension)
+    // deployment-wide: the extension's install record (none for a config-declared extension)
     const install = await this.db
       .selectFrom("extension_installs")
-      .select("desired_state")
-      .where("name", "=", extension)
+      .select(["desired_state", "approved_version", "approved_sha512"])
+      .where("name", "=", caller.extension)
       .forShare()
       .executeTakeFirst();
-    if (install !== undefined && install.desired_state !== "enabled") return false;
-    return isExtensionEnabled(this.db, orgId, extension);
+    if (install !== undefined && install.desired_state !== "enabled")
+      return notEnabled(caller.extension);
+    if (!(await isExtensionEnabled(this.db, orgId, caller.extension)))
+      return notEnabled(caller.extension);
+    const own = await instanceRevision(this.db, caller.extension, {
+      ...(caller.sha256 !== undefined && { sha256: caller.sha256 }),
+      ...(caller.revision !== undefined && { revision: caller.revision }),
+    });
+    if (own === undefined) return null;
+    const key = `${DEVICE_HOST_KEY_PREFIX}${service}`;
+    if (own === null || !(await grantServesLocked(this.db, own, key)))
+      return hostKeyRevoked(caller.extension, service);
+    const approved =
+      install?.approved_version != null && install.approved_sha512 != null
+        ? {
+            plugin: caller.extension,
+            version: install.approved_version,
+            sha512: install.approved_sha512,
+          }
+        : undefined;
+    if (
+      approved !== undefined &&
+      (approved.version !== own.version || approved.sha512 !== own.sha512) &&
+      !(await grantServesLocked(this.db, approved, key))
+    )
+      return hostKeyDropped(caller.extension, service);
+    return null;
   }
 
   /**
-   * After a start or a found running service: when the extension is off now (switched off while
-   * the machine worked), the placement is marked owed and its delivery owed, so the switch-off's
-   * stop is never lost.
+   * After a start or a found running service: when it may not run now ({@link startRefusal}: the
+   * extension switched off, the host key revoked, or a promotion dropped it while the machine
+   * worked), the placement is marked owed and its delivery owed, so the stop is never lost.
    */
-  private async oweIfOff(a: Admitted, extension: string, service: string): Promise<void> {
-    if (await this.enabledNow(a.orgId, extension)) return;
-    await this.oweStop(a.orgId, a.deviceId, extension, service);
+  private async oweIfOff(caller: DeviceAccessCaller, a: Admitted, service: string): Promise<void> {
+    if ((await this.startRefusal(caller, a.orgId, service)) === null) return;
+    await this.oweStop(a.orgId, a.deviceId, caller.extension, service);
   }
 
   @Transactional()
@@ -746,7 +925,7 @@ export class HostServiceAccess {
       .executeTakeFirst();
     if (row === undefined) throw notPersonal();
     const provider = this.providers.forDevice(row.provider);
-    if (provider !== undefined && !servesDialIn(provider))
+    if (provider !== undefined && !deviceHasOwner(provider))
       throw new DeviceAccessError(
         "not_personal_device",
         "Host services run only on a device connected from the person's own machine (capybara-device); this device is not one.",
@@ -761,10 +940,9 @@ export class HostServiceAccess {
 
   /**
    * Runs `fn` on the admitted device's provider (a silent use of the device), after the host gate
-   * (step 5) when the call is gated: read inside the use, where the device's instance runs and its
-   * provider's support (the machine owner's outside-sandbox setting) is known, and before anything
-   * reaches the machine's services ({@link HostServiceGate.admit}: `fn` is dispatched under the
-   * gate's shared authority locks).
+   * (step 5) when the call is gated: read inside the use and before anything reaches the machine's
+   * services ({@link HostServiceGate.admit}: `fn` is dispatched under the gate's shared authority
+   * locks). The machine's consent refusal (step 6) becomes the kernel's own text.
    */
   private async onDevice<T>(
     caller: DeviceAccessCaller,
@@ -781,8 +959,8 @@ export class HostServiceAccess {
             ? this.gate.admit(
                 a.orgId,
                 a.deviceId,
-                (closed) => {
-                  throw gateClosed(closed);
+                () => {
+                  throw new HostConsentNever();
                 },
                 () => fn(h, p, sig),
               )
@@ -790,10 +968,13 @@ export class HostServiceAccess {
         a.signal,
       );
     } catch (e) {
+      // the kernel's own refusal (step 5), told apart from a provider's of the same class
+      if (e instanceof HostConsentNever)
+        throw new DeviceAccessError("host_consent_missing", HOST_CONSENT_NEVER_TEXT);
       if (isProviderRefusal(e, "host_consent_missing"))
         throw new DeviceAccessError(
           "host_consent_missing",
-          `Allow it on the machine: capybara-device services allow ${caller.extension}.${service}`,
+          hostConsentText(consentDetailsOf(e), deviceServiceId(caller.extension, service)),
           { cause: e },
         );
       if (e instanceof DeviceAccessError) throw e;
@@ -958,6 +1139,28 @@ export function isProviderRefusal(
   );
 }
 
+/** The host gate's refusal inside the device's use (step 5), before any provider call. */
+class HostConsentNever extends Error {
+  constructor() {
+    super(HOST_CONSENT_NEVER_TEXT);
+    this.name = "HostConsentNever";
+  }
+}
+
+function hostKeyRevoked(extension: string, service: string): DeviceAccessError {
+  return new DeviceAccessError(
+    "capability_missing",
+    `The platform revoked the host service ${service} for this revision of ${extension}; a super admin can restore it.`,
+  );
+}
+
+function hostKeyDropped(extension: string, service: string): DeviceAccessError {
+  return new DeviceAccessError(
+    "capability_missing",
+    `The approved revision of ${extension} does not run the host service ${service}; this older revision is being replaced.`,
+  );
+}
+
 function notEnabled(extension: string): DeviceAccessError {
   return new DeviceAccessError(
     "capability_missing",
@@ -970,15 +1173,6 @@ function notPersonal(cause?: unknown): DeviceAccessError {
     "not_personal_device",
     "Host services run only on the person's own personal device; this device is not theirs.",
     cause === undefined ? undefined : { cause },
-  );
-}
-
-function gateClosed(why: "outside_sandbox_off" | "reach_capped"): DeviceAccessError {
-  return new DeviceAccessError(
-    "host_gate_closed",
-    why === "outside_sandbox_off"
-      ? "Host services need running outside the sandbox, which is off for this device: the platform, the organization or the machine's owner keeps it off. A super admin, an org admin or the device's owner can allow it."
-      : "Host services need the whole machine in reach, which the platform or the organization caps for this device: its project reach is below machine. A super admin or an org admin can set project reach to machine.",
   );
 }
 

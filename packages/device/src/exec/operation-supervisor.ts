@@ -27,8 +27,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
 import { type OrphanProcesses, reapOrphans } from "./mac-orphans.js";
-import type { NativeHelperResult } from "./native-helper-client.js";
-import { digest, type LocalExecAuthority, type LocalOperationGrant } from "./operation-types.js";
+import { digest } from "./operation-types.js";
 import {
   type MacWorkerHandle,
   type MacWorkerRequest,
@@ -51,12 +50,11 @@ interface Entry {
   state: "consumed" | "running" | "completed" | "unknown";
   revoked: boolean;
   identity?: TrustedLaunchIdentity;
-  result?: ExecResult | NativeHelperResult | OmittedReadResult;
+  result?: ExecResult | RetainedRead | OmittedReadResult;
   stop?: SandboxStopResult;
   request?: {
     scope: MacWorkerRequest["scope"];
-    grant: LocalOperationGrant;
-    authority?: LocalExecAuthority;
+    rules: MacWorkerRequest["rules"];
     kind: MacWorkerRequest["kind"];
   };
   tail?: string;
@@ -68,6 +66,11 @@ interface Entry {
     expired?: boolean;
     cleaned?: boolean;
   };
+}
+/** A completed read's bytes, kept for an in-process retry (journals written by earlier runs). */
+interface RetainedRead {
+  dataB64: string;
+  truncated: boolean;
 }
 /**
  * What the journal keeps of a completed native read: its outcome, never its bytes. The bytes stay
@@ -121,7 +124,7 @@ function prunable(entry: Entry, at: number): boolean {
 interface Live {
   worker?: MacWorkerHandle;
   controller: AbortController;
-  completion: Promise<ExecResult | NativeHelperResult>;
+  completion: Promise<ExecResult>;
   finished?: Promise<void>;
 }
 export interface SupervisorOptions {
@@ -198,6 +201,8 @@ export interface SupervisorOwnership {
   /** Deferred control/journal persistence not yet written. */
   persistence: number;
 }
+/** Why a supervisor refuses new admissions (see {@link MacOperationSupervisor.beginDrain}). */
+export type DrainReason = "drain" | "generation" | "stop";
 /** A drain gave up before everything it owns settled; the supervisor stays draining. */
 export class DrainPendingError extends Error {
   override name = "DrainPendingError";
@@ -261,7 +266,11 @@ export class MacOperationSupervisor {
   private now: () => number;
   /** The latest time this supervisor judged retention at: pruning and commits never go back. */
   private judgedAt = 0;
-  private draining = false;
+  /** Why new admissions are refused ({@link DrainReason}); none: admitting. */
+  private readonly drains = new Set<DrainReason>();
+  private get draining(): boolean {
+    return this.closed || this.drains.size > 0;
+  }
   /** Set by {@link close}: a superseded supervisor never writes the shared journal again. */
   private closed = false;
   private readonly helpers: HelperLauncher;
@@ -706,12 +715,7 @@ export class MacOperationSupervisor {
         retainUntilMs: Math.max(deadline, retainUntilMs),
         state: "consumed",
         revoked: false,
-        request: {
-          scope: request.scope,
-          grant: request.grant,
-          kind: request.kind,
-          ...(request.authority ? { authority: request.authority } : {}),
-        },
+        request: { scope: request.scope, rules: request.rules, kind: request.kind },
       };
       this.entries.set(id, entry);
       this.persist();
@@ -728,9 +732,9 @@ export class MacOperationSupervisor {
     const abort = () => controller.abort(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
-    let resolve!: (v: ExecResult | NativeHelperResult) => void;
+    let resolve!: (v: ExecResult) => void;
     let reject!: (e: unknown) => void;
-    const completion = new Promise<ExecResult | NativeHelperResult>((a, b) => {
+    const completion = new Promise<ExecResult>((a, b) => {
       resolve = a;
       reject = b;
     });
@@ -904,11 +908,7 @@ export class MacOperationSupervisor {
     })();
     return promise;
   }
-  async execute(
-    request: MacWorkerRequest,
-    hash: string,
-    signal: AbortSignal,
-  ): Promise<ExecResult | NativeHelperResult> {
+  async execute(request: MacWorkerRequest, hash: string, signal: AbortSignal): Promise<ExecResult> {
     const { entry, fresh } = await this.admit(request, hash, this.now() + 60000, signal);
     if (!fresh) {
       if (
@@ -916,7 +916,7 @@ export class MacOperationSupervisor {
         Object.hasOwn(entry, "result") &&
         !isOmittedRead(entry.result)
       )
-        return entry.result ?? null;
+        return entry.result as ExecResult;
       throw new SandboxOperationOutcomeUnknownError("Consumed operation outcome is unknown");
     }
     const launching = this.launch(entry, request, signal, false);
@@ -1187,9 +1187,21 @@ export class MacOperationSupervisor {
       persistence: this.controlWrites.size + this.dirtyControls.size,
     };
   }
-  /** Starts a graceful drain: no new admission from now on, for the rest of this process. */
-  beginDrain(): void {
-    this.draining = true;
+  /**
+   * Starts a drain: no new admission while it lasts. `drain` (the owner's or the deployment's
+   * drain) and `generation` (a newer instance generation takes over) last for this supervisor's
+   * life; `stop` (the deployment's machine stop) ends with {@link endDrain}.
+   */
+  beginDrain(reason: DrainReason = "drain"): void {
+    this.drains.add(reason);
+  }
+  /**
+   * Ends a drain that the deployment's stop began when the program goes on serving (the provider
+   * was turned off and the program reconnects): new admissions are taken again. A closed
+   * supervisor stays closed.
+   */
+  endDrain(): void {
+    this.drains.delete("stop");
   }
   get isDraining(): boolean {
     return this.draining;
@@ -1202,7 +1214,6 @@ export class MacOperationSupervisor {
     const o = this.ownership();
     if (o.workers + o.cancellations + o.collectors + o.persistence > 0)
       throw new SandboxWorkUnsettledError("The supervisor still owns work; settle it first");
-    this.draining = true;
     this.closed = true;
   }
   get isClosed(): boolean {
@@ -1507,7 +1518,7 @@ export class MacOperationSupervisor {
       const live = this.live.get(ref.operationId);
       if (!live) {
         // Nothing of it can run: it never launched (no launch identity, the same proof `prunable`
-        // takes) or it completed. Its stop is final, so it never stays owed: the owner ceiling's
+        // takes) or it completed. Its stop is final, so it never stays owed: a revocation's
         // reconcile asks again every few seconds, and an owed stop was journaled at every ask.
         if (e.identity === undefined || e.state === "completed") {
           e.revoked = true;

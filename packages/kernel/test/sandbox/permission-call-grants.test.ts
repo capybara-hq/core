@@ -134,12 +134,7 @@ describe("owner-denied device paths", () => {
     ["Write", { file_path: "/home/u/.ssh/authorized_keys" }, atHome, "~/.ssh"],
     ["Edit", { file_path: "/home/u/.aws/credentials" }, facts, "~/.aws"],
     ["Read", { file_path: "/home/u/.ssh" }, facts, "~/.ssh"],
-    [
-      "Write",
-      { file_path: "/home/u/.config/capybara-device/policy.json" },
-      facts,
-      "~/.config/capybara-device",
-    ],
+    ["Write", { file_path: "/home/u/.capybara/device/consent.json" }, facts, "~/.capybara/device"],
     ["Bash", { command: "cd /home/u/.aws && ls" }, facts, "~/.aws"],
   ] as const)("%s %j is refused with an actionable text", (tool, input, f, named) => {
     const result = build(tool, input, f);

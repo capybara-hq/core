@@ -1,9 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  narrowerProjectReach,
-  SandboxScopeDeniedError,
-  validateAllowHost,
-} from "@capybara-hq/plugin-sdk";
+import { SandboxScopeDeniedError, validateAllowHost } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
@@ -14,7 +10,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { hostGrantable, hostGrantCeiling } from "./device-sandbox.js";
+import { hostGrantable, hostGrantCeiling, narrowerProjectReach } from "./device-sandbox.js";
 import {
   AllowedProfilesSchema,
   type ConfiguredDeviceSandbox,
@@ -383,7 +379,7 @@ export class PermissionConfigPublication {
         {},
         "platform",
         (scope, row) => {
-          if (reachTightened && reachNarrowed(scope, nextReach)) return true;
+          if (reachTightened && reachNarrowed(scope, row, nextReach)) return true;
           if (
             needsOpenNetwork(scope) &&
             (networkNarrowed || following?.has(row.device_id) === true)
@@ -404,9 +400,6 @@ export class PermissionConfigPublication {
         reachTightened,
         nextView.allowedProfiles.value,
       );
-      // running outside the sandbox switched off closes the host gate on every device
-      if (beforeMode !== "off" && nextMode === "off")
-        await this.ceilings.oweHostServiceStopsLocked({}, "platform");
       if (beforeReach !== nextReach && !reachTightened)
         await this.ceilings.invalidateProjectReachWideningLocked(
           beforeReach,

@@ -4,7 +4,6 @@ import {
   SandboxScopeDeniedError,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
-import type { DeviceExecGrants } from "@capybara-hq/plugin-sdk/device-protocol";
 /**
  * A call that asked to run outside the sandbox (`sandbox: "escalated"`) whose escalation grant no
  * longer matches at admission: the device, its outside-sandbox setting or the permission scope
@@ -22,19 +21,39 @@ export const isEscalationGrantMissing = (e: unknown): boolean =>
  * environment`), under any profile. A Full access call is sandboxed like any other.
  */
 export const isFullExecutionScope = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  "profile" in scope && scope.filesystem.kind === "device" && scope.network.kind === "environment";
+  "profile" in scope &&
+  scope.filesystem !== undefined &&
+  scope.filesystem.kind === "device" &&
+  scope.network.kind === "environment";
 
-/** Whether an operation scope uses the open public network (what an allowlist narrowing takes). */
+/**
+ * Whether an operation scope uses the open public network (what an allowlist narrowing takes). A
+ * device with an owner (its scope carries `rules`) is never narrowed by a platform or org network
+ * setting, so its open internet does not count.
+ */
 export const usesOpenNetwork = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  "profile" in scope && scope.network.kind === "open-public";
+  "profile" in scope && scope.network !== undefined && scope.network.kind === "open-public";
+
+/** An owner device's escalated call: its rules run it outside the sandbox (this call only). */
+export const isOwnerOutsideScope = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
+  "rules" in scope && scope.rules?.outsideSandbox === true;
 
 export const isExecutionMethod = (method: string): method is "exec" | "backgroundStart" =>
   method === "exec" || method === "backgroundStart";
 
+/**
+ * Extra hosts an execution was admitted with and where they come from: a run's or a scheduled
+ * task's network grant, kept as the execution's starting provenance (never sent to a device).
+ */
+export interface ExecutionGrants {
+  hosts: string[];
+  source: { kind: "run" | "task"; id: string; accountId: string };
+}
+
 /** Null column means absent historical/native provenance; grants:null records an explicit absence. */
 export interface StartingExecutionGrants {
   version: 1;
-  grants: DeviceExecGrants | null;
+  grants: ExecutionGrants | null;
 }
 export function parseStartingExecutionGrants(value: unknown): StartingExecutionGrants {
   const record = (v: unknown, keys: string[]): Record<string, unknown> => {
@@ -70,7 +89,7 @@ export function parseStartingExecutionGrants(value: unknown): StartingExecutionG
     version: 1,
     grants: {
       hosts: [...g.hosts] as string[],
-      source: source as unknown as DeviceExecGrants["source"],
+      source: source as unknown as ExecutionGrants["source"],
     },
   };
 }

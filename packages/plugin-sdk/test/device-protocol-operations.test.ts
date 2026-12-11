@@ -5,7 +5,6 @@ import {
   DeviceProtocolError,
   parseDeviceFrame,
   parseOperationResult,
-  parseOwnerCeilingReport,
 } from "../src/device-protocol.js";
 import { DIAL_IN_PROTOCOL_RE } from "../src/dial-in.js";
 
@@ -19,12 +18,18 @@ const scope = {
   profile: "approve-for-me",
   actor: { accountId: "a", conversationId: "r" },
   tag: "op",
-  filesystem: { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
-  network: { kind: "none" },
+  rules: { writeRoots: ["/work"], privateHosts: [], publicNetwork: "open" },
+};
+const consent = {
+  epoch: "e1",
+  revision: 0,
+  outsideSandbox: "off",
+  hostServices: "off",
+  services: [],
 };
 /** A request body (the envelope's `req` carries it with its id and deadline). */
 const frame = (op: string, args: unknown) => ({ op, args });
-describe("protocol 6 operations", () => {
+describe("protocol 7 operations", () => {
   it("rejects a removed operation on the current protocol", () => {
     expect(() =>
       parseDeviceFrame(frame("attestRetired", { deviceId: "d", generation: "123" }), "req"),
@@ -53,9 +58,9 @@ describe("protocol 6 operations", () => {
     ])
       expect(() => parseDeviceFrame(bad, "res"), JSON.stringify(bad)).toThrow(DeviceProtocolError);
   });
-  it("speaks protocol 6 and requires fresh user scopes", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(6);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/6");
+  it("speaks protocol 7 and requires fresh user scopes", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(7);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/7");
     expect(DIAL_IN_PROTOCOL_RE.test(DEVICE_DIAL_IN_PROTOCOL)).toBe(true);
     for (const op of ["readFile", "writeFile", "stat", "list", "scan"]) {
       const args = {
@@ -75,12 +80,18 @@ describe("protocol 6 operations", () => {
       expect(parseDeviceFrame(frame(op, args), "req").op).toBe(op);
       expect(() => parseDeviceFrame(frame(op, { ...args, scope: undefined }), "req")).toThrow();
       expect(() => parseDeviceFrame(frame(op, { ...args, untrusted: true }), "req")).toThrow();
-      // a protocol 4 scope (read roots, no project root) is not a protocol 5 frame
+      // a protocol 6 scope (filesystem and network, no rules) is not a protocol 7 frame
+      const { rules: _, ...bare } = scope;
       const legacy = {
-        ...scope,
-        filesystem: { kind: "scoped", readRoots: ["/work"], writeRoots: [] },
+        ...bare,
+        filesystem: { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
+        network: { kind: "none" },
       };
       expect(() => parseDeviceFrame(frame(op, { ...args, scope: legacy }), "req")).toThrow();
+      // nor is a scope carrying both forms
+      expect(() =>
+        parseDeviceFrame(frame(op, { ...args, scope: { ...legacy, rules: scope.rules } }), "req"),
+      ).toThrow();
     }
   });
   it("separates preparation, browse and background references", () => {
@@ -119,34 +130,29 @@ describe("protocol 6 operations", () => {
       ),
     ).toThrow();
   });
-  it("preserves authenticated exec grants and freezes validated scopes", () => {
+  it("carries the operation's rules in the exec scope and freezes validated scopes", () => {
+    const rules = {
+      writeRoots: ["/work", "/Users/ann/notes"],
+      privateHosts: ["nas.local:5432"],
+      publicNetwork: "open",
+      outsideSandbox: true,
+    };
     const req = parseDeviceFrame(
       frame("exec", {
-        scope,
+        scope: { ...scope, rules },
         command: "true",
         timeoutMs: 100,
         maxOutputBytes: 100,
-        limits: {
-          cpu: 1,
-          memoryMb: 512,
-          diskMb: 1024,
-          network: { kind: "allowlist", hosts: ["api.example.com"] },
-        },
-        grants: { hosts: ["api.example.com"], source: { kind: "run", id: "run", accountId: "a" } },
       }),
       "req",
     );
     expect(req.op).toBe("exec");
     expect(Object.isFrozen(req.args)).toBe(true);
-    expect(req.args.grants).toEqual({
-      hosts: ["api.example.com"],
-      source: { kind: "run", id: "run", accountId: "a" },
-    });
+    expect((req.args.scope as { rules: unknown }).rules).toEqual(rules);
   });
 });
 it("keeps absent runtime identity unprobed and refuses incomplete or mismatched evidence", () => {
   const hello = {
-    mode: "os",
     roots: { workspace: "/work", skills: "/skills", tmp: "/tmp" },
     sessionIsolation: false,
     permissionSupport: {
@@ -157,15 +163,7 @@ it("keeps absent runtime identity unprobed and refuses incomplete or mismatched 
       outsideSandbox: false,
       background: false,
     },
-    ownerCeiling: {
-      version: 3,
-      sequence: 0,
-      revision: "r",
-      outsideSandbox: false,
-      network: "allowlist",
-      allowedDomains: [],
-      projectReach: "workspace",
-    },
+    consent,
     instanceGeneration: "g",
   };
   expect(parseDeviceFrame(hello, "hello").instanceGeneration).toBe("g");
@@ -258,9 +256,8 @@ it("parses a copy: the caller's objects are neither frozen nor read twice", () =
   expect(Object.isFrozen(parsed.args)).toBe(true);
   expect(Object.isFrozen(args)).toBe(false);
 });
-it("canonical unbound hello remains unprobed and owner reports require independent reach", () => {
+it("canonical unbound hello remains unprobed and the consent is required", () => {
   const hello = {
-    mode: "os",
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
     sessionIsolation: false,
     instanceGeneration: null,
@@ -273,15 +270,7 @@ it("canonical unbound hello remains unprobed and owner reports require independe
       background: false,
       unavailableReason: "Awaiting instance binding",
     },
-    ownerCeiling: {
-      version: 3,
-      sequence: 1,
-      revision: "r",
-      outsideSandbox: false,
-      network: "open",
-      allowedDomains: [],
-      projectReach: "machine",
-    },
+    consent,
   };
   expect(parseDeviceFrame(hello, "hello")).toMatchObject({
     instanceGeneration: null,
@@ -312,6 +301,8 @@ it("canonical unbound hello remains unprobed and owner reports require independe
     { programRunId: "r" },
     { transport: { maxFrameBytes: 69632 } },
     { recentOps: [] },
+    { mode: "os" },
+    { policy: { allowedDomains: [] } },
   ])
     expect(() => parseDeviceFrame({ ...hello, ...extra }, "hello")).toThrow("Unknown field");
   expect(() =>
@@ -330,16 +321,17 @@ it("canonical unbound hello remains unprobed and owner reports require independe
     ),
   ).toThrow(DeviceProtocolError);
   for (const extra of [
-    { sequence: -1 },
-    { sequence: 0.1 },
-    { version: 2 },
-    { fullAccess: false },
-    { projectReach: "all" },
+    { revision: -1 },
+    { revision: 0.1 },
+    { outsideSandbox: false },
+    { services: [{ id: "x.y" }] },
     { unknown: true },
   ])
     expect(() =>
-      parseDeviceFrame({ ...hello, ownerCeiling: { ...hello.ownerCeiling, ...extra } }, "hello"),
-    ).toThrow();
+      parseDeviceFrame({ ...hello, consent: { ...hello.consent, ...extra } }, "hello"),
+    ).toThrow(DeviceProtocolError);
+  const { consent: _, ...withoutConsent } = hello;
+  expect(() => parseDeviceFrame(withoutConsent, "hello")).toThrow(DeviceProtocolError);
 });
 describe("bindInstance (B4 post-commit binding)", () => {
   const request = {
@@ -367,15 +359,6 @@ describe("bindInstance (B4 post-commit binding)", () => {
       outsideSandbox: true,
       background: true,
       unavailableReason: "restricted proof pending",
-    },
-    ownerCeiling: {
-      version: 3,
-      sequence: 3,
-      revision: "r",
-      outsideSandbox: true,
-      network: "open",
-      allowedDomains: [],
-      projectReach: "workspace",
     },
   };
   it("accepts exactly the committed identifiers and refuses paths, manifests and policies", () => {
@@ -418,6 +401,7 @@ describe("bindInstance (B4 post-commit binding)", () => {
       { runtimeIdentity: { ...identity, instanceGeneration: "1700000000000" } },
       { runtimeIdentity: { ...identity, helperHash: "B".repeat(64) } },
       { extra: true },
+      { ownerCeiling: {} },
     ])
       expect(() =>
         parseOperationResult("bindInstance", { ...answer, ...wrong }, request),
@@ -429,50 +413,6 @@ describe("bindInstance (B4 post-commit binding)", () => {
   });
 });
 
-describe("owner reports (B2)", () => {
-  const report = {
-    version: 3,
-    revision: "r1",
-    sequence: 3,
-    outsideSandbox: false,
-    network: "allowlist",
-    allowedDomains: ["*.example.com"],
-    projectReach: "machine",
-  };
-  it("parses one strict report and refuses extra fields, bad reach or sequence", () => {
-    expect(parseOwnerCeilingReport(report)).toEqual(report);
-    for (const bad of [
-      { ...report, mode: "auto" },
-      { ...report, projectReach: "home" },
-      { ...report, sequence: -1 },
-      { ...report, sequence: 1.5 },
-      { ...report, version: 2 },
-      { ...report, outsideSandbox: "true" },
-      { ...report, fullAccess: false },
-      { ...report, network: "open-public" },
-    ])
-      expect(() => parseOwnerCeilingReport(bad)).toThrow(DeviceProtocolError);
-  });
-  it("carries the report in the owner's change event", () => {
-    const event = parseDeviceFrame(
-      { type: "policy", policy: { allowedDomains: [] }, ownerCeiling: report },
-      "event",
-    );
-    expect(event).toEqual({ type: "policy", policy: { allowedDomains: [] }, ownerCeiling: report });
-    // an unreadable summary is dropped; the owner report is required
-    expect(
-      parseDeviceFrame({ type: "policy", policy: { x: 1 }, ownerCeiling: report }, "event"),
-    ).toEqual({ type: "policy", ownerCeiling: report });
-    for (const bad of [
-      { type: "policy" },
-      { type: "other", ownerCeiling: report },
-      { type: "policy", ownerCeiling: report, extra: true },
-    ])
-      expect(() => parseDeviceFrame(bad, "event"), JSON.stringify(bad)).toThrow(
-        DeviceProtocolError,
-      );
-  });
-});
 describe("writeFile payload check", () => {
   const write = (dataB64: string) => () =>
     parseDeviceFrame(frame("writeFile", { scope, path: "/work/f", dataB64 }), "req");
@@ -501,5 +441,65 @@ describe("writeFile payload check", () => {
       `${"A".repeat(6 * 1024 * 1024)}*AAA`,
     ])
       expect(write(bad), JSON.stringify(bad.slice(0, 20))).toThrow(DeviceProtocolError);
+  });
+});
+
+describe("settings and dropped paths", () => {
+  it("a settings request carries only keepAwake and answers null", () => {
+    for (const keepAwake of ["off", "while-busy", "connected"])
+      expect(parseDeviceFrame(frame("settings", { keepAwake }), "req")).toEqual({
+        op: "settings",
+        args: { keepAwake },
+      });
+    for (const bad of [{ keepAwake: "always" }, { keepAwake: "off", extra: 1 }, {}])
+      expect(() => parseDeviceFrame(frame("settings", bad), "req")).toThrow(DeviceProtocolError);
+    expect(parseOperationResult("settings", null)).toBeNull();
+    expect(() => parseOperationResult("settings", {})).toThrow(DeviceProtocolError);
+  });
+
+  it("an exec result carries dropped paths, their count and an incomplete check", () => {
+    const base = { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+    expect(
+      parseOperationResult("exec", {
+        ...base,
+        dropped: ["/w/.git"],
+        droppedCount: 3,
+        conflicts: ["/w/a.txt"],
+        conflictCount: 1,
+        mergeError: "over the size limit; kept in /run/overlay",
+      }),
+    ).toMatchObject({
+      dropped: ["/w/.git"],
+      droppedCount: 3,
+      conflicts: ["/w/a.txt"],
+      conflictCount: 1,
+      mergeError: "over the size limit; kept in /run/overlay",
+    });
+    // the empty list of macOS is no field at all
+    expect(parseOperationResult("exec", { ...base, dropped: [] })).not.toHaveProperty("dropped");
+  });
+
+  it("one bad reported path never fails an exec result: it is dropped, the counts stay", () => {
+    const base = { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+    const parse = (extra: object) => parseOperationResult("exec", { ...base, ...extra });
+    // a directory name with a backslash and a new `.git` below it
+    expect(
+      parse({ dropped: ["/w/a\\b/.git", "/w/c/.git"], droppedCount: 2, conflicts: ["rel"] }),
+    ).toMatchObject({ exitCode: 0, dropped: ["/w/c/.git"], droppedCount: 2 });
+    expect(parse({ dropped: ["relative", 7], droppedCount: 2 })).toEqual({
+      ...base,
+      droppedCount: 2,
+    });
+    expect(parse({ dropped: Array.from({ length: 21 }, (_, i) => `/w/${i}`) })).toMatchObject({
+      dropped: Array.from({ length: 20 }, (_, i) => `/w/${i}`),
+      droppedCount: 20,
+    });
+    // a count below the paths listed is raised to them; a malformed one is the list's length
+    expect(parse({ dropped: ["/a", "/b"], droppedCount: 1 })).toMatchObject({ droppedCount: 2 });
+    expect(parse({ conflicts: ["/a"], conflictCount: "x" })).toMatchObject({ conflictCount: 1 });
+    expect(parse({ dropped: "nope" })).toEqual(base);
+    // an empty merge error is none; a long one is clipped
+    expect(parse({ mergeError: "" })).toEqual(base);
+    expect(parse({ mergeError: "x".repeat(5000) })).toMatchObject({ mergeError: "x".repeat(4096) });
   });
 });

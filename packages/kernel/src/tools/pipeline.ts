@@ -10,6 +10,7 @@ import {
   type InputRequired,
   type Logger,
   type NetworkBlockedHost,
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
   parseToolKey,
   type ServiceBlockedHost,
   type SiteAccessApproval,
@@ -17,6 +18,7 @@ import {
   type ToolDisplay,
   ToolError,
   validateInputForm,
+  validatePrivateHost,
   validateToolDisplay,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
@@ -145,6 +147,7 @@ import {
   type CommandAskDetail,
   type KeptToolResult,
   type NetworkAskDetail,
+  networkAskHosts,
 } from "./approvals.service.js";
 import { Breaker, breakerOpenMessage } from "./breaker.js";
 import { BUILTIN, SEND_MESSAGE, SUBAGENT_HANDBACK, TOOL_SEARCH } from "./builtin-names.js";
@@ -192,7 +195,9 @@ import {
   type NetworkPlan,
   networkBlockedIdemKey,
   otherAskPendingNote,
+  PRIVATE_ASK_OFFER,
   planNetworkAsk,
+  type ReportedHost,
   serviceAskedNote,
   serviceAskTerms,
   settledNetworkNotes,
@@ -617,6 +622,7 @@ interface PipelineDeps {
     | "requestCommand"
     | "requestSecureInput"
     | "secureInputForCall"
+    | "decidePrivateAskAutomatically"
   >;
   /** 处理函数返回 `input_required` 时建输入请求；续跑时读该调用的各轮输入请求。 */
   readonly questions: Pick<QuestionsService, "ask" | "forCall">;
@@ -1012,6 +1018,27 @@ interface CallAudit {
   durationMs: number | null;
   connectorId: string | null;
   authorization?: Authorization;
+  /** More audit rows of the call, written once with its `tool.called`. */
+  audits?: AuditEntry[];
+}
+
+/**
+ * `device.private_host_accessed` rows of one call: one per host its report says it reached on a
+ * device with an owner (the call is the operation).
+ */
+function privateAccessAudits(
+  ctx: Pick<ToolStepContext, "accountId" | "orgId" | "conversationId" | "runId">,
+  callId: string,
+  deviceId: string,
+  hosts: readonly string[],
+): AuditEntry[] {
+  return [...new Set(hosts)].sort().map((host) => ({
+    actorAccountId: ctx.accountId,
+    orgId: ctx.orgId,
+    action: "device.private_host_accessed",
+    target: deviceId,
+    detail: { deviceId, host, conversationId: ctx.conversationId, runId: ctx.runId, callId },
+  }));
 }
 
 const approvalAuthorization = (a: ApprovalRecord): Authorization => ({
@@ -1375,22 +1402,27 @@ const asksPerAttempt = (ask: ApprovalRecord): boolean =>
 /** A builtin result's kernel-internal network report (see `BuiltinResult.networkReport`). */
 function networkReportOf(
   result: unknown,
-): { deviceId: string; blocked: NetworkBlockedHost[] } | undefined {
+): { deviceId: string; blocked: ReportedHost[]; privateAccess: string[] } | undefined {
   const r = (result as { networkReport?: unknown } | null)?.networkReport as
-    | { deviceId?: unknown; blocked?: unknown }
+    | { deviceId?: unknown; blocked?: unknown; privateAccess?: unknown }
     | undefined;
   if (r === undefined || typeof r.deviceId !== "string" || !Array.isArray(r.blocked)) {
     return undefined;
   }
   const blocked = r.blocked.filter(
-    (b): b is NetworkBlockedHost =>
+    (b): b is ReportedHost =>
       typeof b === "object" &&
       b !== null &&
-      typeof (b as NetworkBlockedHost).host === "string" &&
-      typeof (b as NetworkBlockedHost).port === "number" &&
-      ["device", "org", "address", "unknown"].includes((b as NetworkBlockedHost).layer),
+      typeof (b as ReportedHost).host === "string" &&
+      typeof (b as ReportedHost).port === "number" &&
+      ["device", "org", "address", "unknown", "private"].includes((b as ReportedHost).layer),
   );
-  return blocked.length === 0 ? undefined : { deviceId: r.deviceId, blocked };
+  const privateAccess = Array.isArray(r.privateAccess)
+    ? r.privateAccess.filter((h): h is string => typeof h === "string")
+    : [];
+  return blocked.length === 0 && privateAccess.length === 0
+    ? undefined
+    : { deviceId: r.deviceId, blocked, privateAccess };
 }
 
 /** A builtin result's kernel-internal sandbox denial line (`BuiltinResult.networkReport.denialHint`). */
@@ -1503,6 +1535,7 @@ export class ToolPipeline {
       | "requestCommand"
       | "requestSecureInput"
       | "secureInputForCall"
+      | "decidePrivateAskAutomatically"
     >,
     @Inject(QuestionsService) questions: Pick<QuestionsService, "ask" | "forCall">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
@@ -1539,7 +1572,10 @@ export class ToolPipeline {
     /** Starts a cloud device before its first managed call is reviewed (absent: never). */
     @Optional()
     @Inject(SandboxService)
-    private readonly sandboxes?: Pick<SandboxService, "ensureRunning" | "hostRefusal">,
+    private readonly sandboxes?: Pick<
+      SandboxService,
+      "ensureRunning" | "hostRefusal" | "nearestGitRoots"
+    >,
     /**
      * The profile of an ask addressed to the conversation's person (profiles govern every
      * approval, R1); absent with {@link toolReview} (hand-built pipelines): every ask asks.
@@ -2618,17 +2654,28 @@ export class ToolPipeline {
       // again, another command printing the same code) does not show the same code twice (P-D13)
       pre.push(deviceCodeEvent(ctx.runId, ctx.step, call.id, loginCode));
     }
+    // a foreground command refused network hosts (network ask-to-allow spec §6.2): display-only
+    // `network_blocked` before the result, then an ask to the device owner (the run waits; the
+    // result is written when the ask settles) or notes after the output
+    const reported =
+      outcome.kind === "result" && tool.source.kind === "builtin"
+        ? networkReportOf(outcome.result)
+        : undefined;
     const callAudit: CallAudit = {
       durationMs,
       connectorId: tool.source.kind === "connector" ? tool.source.connectorId : null,
       authorization,
+      // a device with an owner: every private host the command reached, audited once per
+      // (operation, host) with the call's `tool.called`, in the transaction of its result
+      // (device model simplification design §6.9)
+      ...(reported !== undefined &&
+        reported.privateAccess.length > 0 && {
+          audits: privateAccessAudits(ctx, call.id, reported.deviceId, reported.privateAccess),
+        }),
     };
-    // a foreground command refused network hosts (network ask-to-allow spec §6.2): display-only
-    // `network_blocked` before the result, then an ask to the device owner (the run waits; the
-    // result is written when the ask settles) or notes after the output
     const commandReport =
-      outcome.kind === "result" && tool.source.kind === "builtin"
-        ? networkReportOf(outcome.result)
+      reported !== undefined && reported.blocked.length > 0
+        ? { deviceId: reported.deviceId, blocked: reported.blocked }
         : undefined;
     // the denial line `Bash` left out of its content: appended here in the form that goes with
     // the network notes (`denialHintFor`), after the output (and its truncation line)
@@ -3391,7 +3438,10 @@ export class ToolPipeline {
         { toolKey: tool.key, specHash: tool.specHash, rawInput: call.input, validatedInput: input },
         facts,
         [device.home, device.deviceHome],
-        { backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()) },
+        {
+          backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()),
+          workspace: device.workspace,
+        },
       );
       if (unverified.kind === "in-scope") return null;
       // a device that cannot run scoped work at all says why (R9); one not checked yet says that
@@ -3419,17 +3469,38 @@ export class ToolPipeline {
     else if (tool.key === "Bash" && facts.escalationRefusal && !escalated)
       note.refusal = facts.escalationRefusal;
     // candidate building runs for every profile: the profile only chooses who approves
-    const built = buildPermissionCandidate(
-      {
-        toolKey: tool.key,
-        specHash: tool.specHash,
-        rawInput: call.input,
-        validatedInput: input,
-      },
-      facts,
-      [device.home, device.deviceHome],
-      { backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()) },
-    );
+    const buildCandidate = (gitRoots?: ReadonlyMap<string, string>) =>
+      buildPermissionCandidate(
+        {
+          toolKey: tool.key,
+          specHash: tool.specHash,
+          rawInput: call.input,
+          validatedInput: input,
+        },
+        facts,
+        [device.home, device.deviceHome],
+        {
+          backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()),
+          ...(gitRoots !== undefined && { gitRoots }),
+          workspace: device.workspace,
+        },
+      );
+    let built = buildCandidate();
+    // a device with an owner: a directory outside the write roots is proposed as its nearest git
+    // root, looked up on the device (device model simplification design, §6.2)
+    if (
+      facts.owner === true &&
+      built.kind === "proposal" &&
+      built.candidate.scopeKind === "directories-and-hosts" &&
+      built.candidate.permissionScope.writeDirectories.length > 0
+    ) {
+      const gitRoots = await this.gitRootsOf(
+        ctx,
+        device.deviceId,
+        built.candidate.permissionScope.writeDirectories,
+      );
+      if (gitRoots.size > 0) built = buildCandidate(gitRoots);
+    }
     if (built.kind === "unsupported") {
       // a Bash reach the restricted scope cannot grant: retrying outside the sandbox may (a
       // protected location's text names the escalation itself)
@@ -3447,6 +3518,15 @@ export class ToolPipeline {
       crossing: candidate ? crossingOfCandidate(candidate) : "sensitive",
       subAgent: ctx.parent !== undefined,
     });
+    // a device with an owner: the person's approval of a directory wrote the conversation's
+    // directory, which now covers the call, so no proposal is left; the approval settles it
+    if (
+      facts.owner === true &&
+      previous?.status === "approved" &&
+      !candidate &&
+      previous.command?.permissionCandidate?.scopeKind === "directories-and-hosts"
+    )
+      return this.settledCommandAsk(previous, tool.key);
     // a sensitive-command consent the person settled (no proposed reach): the call runs under
     // the base scope it was asked under; the approval adds nothing
     if (
@@ -3549,6 +3629,9 @@ export class ToolPipeline {
       input,
       mode: device.mode,
       workspace: facts.workingRoot,
+      // a device with an owner writes its rules' roots: a command writing in one (the home in
+      // free mode, an approved directory) is no outside write
+      ...(facts.owner === true && { writeRoots: facts.baseWriteDirectories }),
       home: device.home,
       deviceHome: device.deviceHome,
       attended: true,
@@ -3651,6 +3734,11 @@ export class ToolPipeline {
               permissionCandidate: candidate,
               permissionScope: candidate.permissionScope,
               candidateHash: candidate.candidateHash,
+              // a directory: the conversation's on a device with an owner, else this call's
+              ...(crossingOfCandidate(candidate) === "directory" && {
+                directoryScope:
+                  facts.owner === true ? ("conversation" as const) : ("call" as const),
+              }),
               ...(candidate.targetPath
                 ? { targetPath: candidate.targetPath, path: candidate.targetPath }
                 : {}),
@@ -3689,6 +3777,42 @@ export class ToolPipeline {
       const admitted = r.state === "revoked" ? r.outcome_unknown : r.state !== "pending";
       return admitted && scope.filesystem?.kind === "device";
     });
+  }
+  /**
+   * The nearest git root of each of `dirs` on a device with an owner, read under the run's
+   * current claim (`SandboxService.nearestGitRoots`). A directory without one, or a lookup that
+   * cannot run (no claim, the device not running, a refused read), is left out: its proposal is
+   * the directory itself.
+   */
+  private async gitRootsOf(
+    ctx: ToolStepContext,
+    deviceId: string,
+    dirs: readonly string[],
+  ): Promise<Map<string, string>> {
+    const claim = currentExecutionClaim();
+    if (!this.sandboxes || !claim || claim.conversationId !== ctx.conversationId) return new Map();
+    try {
+      return await this.sandboxes.nearestGitRoots(
+        {
+          orgId: ctx.orgId,
+          deviceId,
+          holderConversationId: ctx.conversationId,
+          silent: true,
+          actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+        },
+        claim,
+        dirs,
+        ctx.signal,
+      );
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      this.deps.log.warn("git root not looked up; proposing the directory", {
+        conversationId: ctx.conversationId,
+        deviceId,
+        err,
+      });
+      return new Map();
+    }
   }
   @Transactional()
   private findPermissionGrant(candidate: PermissionCandidate) {
@@ -3796,7 +3920,7 @@ export class ToolPipeline {
     callId: string,
     toolKey: string,
     input: unknown,
-    report: { deviceId: string; blocked: NetworkBlockedHost[] },
+    report: { deviceId: string; blocked: ReportedHost[] },
     pre: readonly AppendEvent[],
     callAudit: CallAudit,
     result: NetworkAskDetail["result"] & {
@@ -3838,7 +3962,7 @@ export class ToolPipeline {
     };
     const network = this.deps.network;
     if (network === undefined) return { kind: "write", event, notes: [] };
-    const run = hosts.some((h) => h.layer === "device")
+    const run = hosts.some((h) => h.layer === "device" || h.layer === "private")
       ? await network.grants.runState(ctx.runId, report.deviceId)
       : null;
     const limits = this.config.get().sandbox.limits;
@@ -3851,6 +3975,9 @@ export class ToolPipeline {
     });
     const plan = planNetworkAsk(hosts, run, {
       unattended: ctx.unattended,
+      ...(hosts.some((h) => h.layer === "private") && {
+        privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId, run),
+      }),
       outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
       ...(sandbox !== undefined &&
         (service !== undefined
@@ -3956,6 +4083,7 @@ export class ToolPipeline {
         service === undefined
           ? {
               kind: "command",
+              ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
               deviceId: report.deviceId,
               hosts: plan.ask,
               command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
@@ -3975,7 +4103,141 @@ export class ToolPipeline {
             },
       scopes: offer.scopes,
     });
+    // a private address under Approve for me or Full access: decided automatically, a run grant
+    // only (never remembered on the device); the run's wait sees the settled ask
+    if (offer === PRIVATE_ASK_OFFER && ctx.unattended == null)
+      await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
+  }
+
+  /**
+   * Whether the device's remembered private addresses and the run's private grants already fill
+   * what one command carries (`ownerPrivateHosts` keeps at most `OPERATION_RULES_MAX_PRIVATE_HOSTS`):
+   * another approval would be cut from the command's rules, so the command would be stopped and
+   * asked about again without end.
+   */
+  private async privateHostsFull(
+    orgId: string,
+    deviceId: string,
+    run: NetworkRunState | null,
+  ): Promise<boolean> {
+    const remembered = await this.deps.db
+      .selectFrom("device_private_hosts")
+      .select("host")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .execute();
+    const all = new Set(
+      [...remembered.map((r) => r.host), ...(run?.granted ?? [])]
+        .map((h) => h.toLowerCase())
+        .filter((h) => validatePrivateHost(h).length === 0),
+    );
+    return all.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS;
+  }
+
+  /**
+   * The automatic decision of a private address ask (device model simplification design §5.3):
+   * the conversation's profile chooses the approver. Request approval leaves it to the person;
+   * Full access approves it; Approve for me asks the review model, whose allow approves and whose
+   * deny denies (an unsure or failed review leaves it to the person). An automatic approval is a
+   * run grant only: only the person's own approval is remembered on the device.
+   */
+  private async decidePrivateAskAutomatically(
+    ctx: ToolStepContext,
+    callId: string,
+    toolKey: string,
+    ask: ApprovalRecord,
+    given: { command?: unknown; description?: unknown },
+  ): Promise<void> {
+    const profiles = this.approvalProfile;
+    if (!profiles || ask.requestedFor === null || ask.detail === null) return;
+    const rootConversationId = ctx.parent?.rootConversationId ?? ctx.conversationId;
+    let profile: string | undefined;
+    try {
+      profile = (
+        await profiles.resolve({
+          orgId: ctx.orgId,
+          rootConversationId,
+          requestedFor: ask.requestedFor,
+        })
+      )?.profile;
+    } catch (err) {
+      this.deps.log.warn("cannot read the conversation's permission profile; asking the person", {
+        conversationId: ctx.conversationId,
+        callId,
+        err,
+      });
+      return;
+    }
+    const hosts = networkAskHosts(ask.detail);
+    let decision: { approve: boolean; source: "review-model" | "full-access"; reason: string };
+    if (profile === "full-access")
+      decision = { approve: true, source: "full-access", reason: TOOL_AUTO_REASON };
+    else if (profile === "approve-for-me" && this.toolReview) {
+      const parent = ctx.parent;
+      const verdict = await this.toolReview.review({
+        orgId: ctx.orgId,
+        rootConversationId,
+        conversationId: ctx.conversationId,
+        runId: ctx.runId,
+        step: ctx.step,
+        callId,
+        accountId: ctx.accountId,
+        signal: ctx.signal,
+        toolKey,
+        title: "Reach a private network address",
+        summary: {
+          zh: `允许在这台设备上访问内网地址 ${hosts.join(", ")}`,
+          en: `Allow reaching the private address ${hosts.join(", ")} on this device`,
+        },
+        input: {
+          command: typeof given.command === "string" ? given.command : "",
+          hosts,
+        },
+        inputSchema: {
+          type: "object",
+          properties: {
+            command: { type: "string" },
+            hosts: { type: "array", items: { type: "string" } },
+          },
+        },
+        ...(parent !== undefined && {
+          parentRunId: parent.runId,
+          ...(parent.budgetRunId !== undefined && { budgetRunId: parent.budgetRunId }),
+        }),
+        hookFacts: {
+          accountId: ctx.accountId,
+          agentId: ctx.agentId,
+          agentVersion: ctx.agentVersion,
+          conversationKind: ctx.conversationKind,
+          parent:
+            parent === undefined
+              ? undefined
+              : {
+                  conversationId: parent.conversationId,
+                  runId: parent.runId,
+                  callId: parent.callId,
+                },
+        },
+      });
+      if (verdict.decision === "ask") return;
+      decision = {
+        approve: verdict.decision === "allow",
+        source: "review-model",
+        reason: verdict.reason,
+      };
+    } else return;
+    try {
+      await this.deps.approvals.decidePrivateAskAutomatically(ctx.orgId, ask.id, decision);
+    } catch (err) {
+      // the person still has the ask: an automatic decision that could not be written asks them
+      this.deps.log.warn("private address ask not decided automatically; asking the person", {
+        conversationId: ctx.conversationId,
+        callId,
+        err,
+      });
+    }
   }
 
   /** The call's live loopback port grant (null: none, ended, or no grants service). */
@@ -5712,6 +5974,7 @@ export class ToolPipeline {
         ...callAudit.authorization,
       },
     });
+    for (const a of callAudit.audits ?? []) await audit(t, a);
     return out;
   }
 }

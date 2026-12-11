@@ -1421,6 +1421,12 @@ export interface DevicesTable {
   report: ColumnType<unknown, string | null | undefined, string | null>;
   /** 0176: when {@link report} was stored. */
   report_at: TsNullable;
+  /** 0259: when the machine of a device with an owner keeps itself awake; null: its default. */
+  keep_awake: ColumnType<
+    "off" | "while-busy" | "connected" | null,
+    "off" | "while-busy" | "connected" | null | undefined,
+    "off" | "while-busy" | "connected" | null
+  >;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1499,6 +1505,52 @@ export interface DeviceMachinesTable {
   program_version: ColumnType<string | null, string | null | undefined, string | null>;
   last_seen_at: TsNullable;
   created_at: Ts;
+  revoked_at: TsNullable;
+  /** 0258: the consent the machine last reported (`MachineConsent`); null: none reported yet. */
+  consent: ColumnType<unknown | null, string | null | undefined, string | null>;
+  /** 0258: the revision of that consent report. */
+  consent_revision: ColumnType<number | null, number | null | undefined, number | null>;
+}
+
+/**
+ * 0258: a private host the owner let their device reach, remembered until revoked. At most one
+ * live row (null `revoked_at`) per (device, host).
+ */
+export interface DevicePrivateHostsTable {
+  id: string;
+  org_id: string;
+  device_id: string;
+  host: string;
+  /** The approval card that granted it; null when the owner added it in the device panel. */
+  approval_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The signed approval, when one was given. */
+  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
+  /** The account that granted it (the device's owner). */
+  granted_by: string;
+  created_at: Ts;
+  revoked_at: TsNullable;
+  /** 0260: the exec tags a revoke owes the kill of (null: not revoked). */
+  kill_tags: ColumnType<string[] | null, string[] | null | undefined, string[] | null>;
+  /** 0260: when the device's provider acknowledged that kill (null while owed). */
+  kill_acked_at: TsNullable;
+}
+
+/**
+ * 0258: a directory outside the device's projects that one conversation tree may use until it
+ * expires or is revoked. At most one live row per (root conversation, device, path).
+ */
+export interface ConversationDeviceDirectoriesTable {
+  id: string;
+  org_id: string;
+  /** The tree's root conversation. */
+  root_conversation_id: string;
+  device_id: string;
+  path: string;
+  approval_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The account that decided; null when no person did. */
+  granted_by: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: Ts;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
   revoked_at: TsNullable;
 }
 
@@ -2681,6 +2733,8 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_private_hosts: DevicePrivateHostsTable;
+  conversation_device_directories: ConversationDeviceDirectoriesTable;
   device_host_services: DeviceHostServicesTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;

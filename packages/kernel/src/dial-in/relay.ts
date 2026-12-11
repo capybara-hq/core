@@ -245,6 +245,42 @@ export class DialInRelay {
   }
 
   /**
+   * Queues `body` for the machine's current connection as the body of a `req`, without waiting for
+   * its answer (best effort: for messages without security meaning, such as the device's settings).
+   * Nothing is queued while no replica holds the machine's connection; the frame is fenced to the
+   * current connection, so a newer one does not get it (its hello brings what it needs). Returns
+   * whether it was queued; never throws.
+   */
+  async notify(deviceId: string, body: unknown, deadlineMs = 30_000): Promise<boolean> {
+    try {
+      if (!(await this.online(deviceId))) return false;
+      const current = await this.targets.current(deviceId);
+      if (!current) return false;
+      const id = randomUUID();
+      const wire = JSON.stringify({ type: "req", id, deadlineMs, body });
+      if (Buffer.byteLength(wire) > current.maxFrameBytes) return false;
+      const queued: QueuedRequest = {
+        type: "req",
+        id,
+        deadlineMs,
+        body,
+        connectionId: current.connectionId,
+        maxFrameBytes: current.maxFrameBytes,
+      };
+      await this.push(
+        deviceId,
+        JSON.stringify(queued),
+        this.graceMs() + deadlineMs + LIST_TTL_MARGIN_MS,
+      );
+      this.nudge(deviceId, id);
+      return true;
+    } catch (e) {
+      this.log.warn("device notification not queued", { deviceId, error: errMsg(e) });
+      return false;
+    }
+  }
+
+  /**
    * Sends `body` to the device's machine as the body of a `req` and resolves the body of its `res`
    * (never read here). Throws {@link DeviceOfflineError} when no replica holds the machine at send
    * time or when it stayed disconnected past the grace, {@link DialInAnswerTimeoutError} when the

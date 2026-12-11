@@ -34,3 +34,9 @@ export function databaseHandles(pool: Kysely<any>, log: KernelLogger): DatabaseH
     setupLock: new SetupLock(xactLock, txHost),
   };
 }
+
+/**
+ * An outbox that keeps nothing, for a store a test builds by hand whose owed jobs it does not
+ * deliver (an `ExtensionRevisionGrants` owing host service stops nobody runs).
+ */
+export const NO_OUTBOX = { add: async (_job: unknown): Promise<boolean> => true };

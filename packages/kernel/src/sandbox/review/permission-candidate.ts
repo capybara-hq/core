@@ -5,6 +5,8 @@ import {
   DEVICE_DENIED_SECRET_PATHS,
   isSandboxHomeWriteDenied,
   isSandboxWriteDenied,
+  type MachineWriteRootRefusal,
+  machineWriteRootRefusal,
   type PermissionProfile,
   sandboxRuntimeDirectoryOf,
   validateAllowHost,
@@ -22,9 +24,11 @@ import type {
   PermissionExpansion,
   PermissionReviewSnapshot,
 } from "../permission-call-types.js";
+import { ruleCapRefusal, WRITE_ROOTS_FULL_TEXT } from "../rule-caps.js";
 
 export type { PermissionCrossingKind };
 
+import { ownerRefusalOpts } from "../machine-write-roots.js";
 import { hostsWithinOuter, permissionScopeHash } from "../permission-facts.js";
 import { parseCommand, reviewRules } from "./rules.js";
 import type { ReviewFacts } from "./types.js";
@@ -153,16 +157,6 @@ export const escalationDeviceOffWhy = (
   changeHint: string | null = null,
 ): string =>
   `this device's provider does not allow running outside the sandbox now${reportTail(description, changeHint)}`;
-/**
- * Why an escalation cannot be reviewed because the owner of the machine the device runs on keeps
- * running outside the sandbox off (the provider names that layer, support `limitedBy`), with the
- * provider's description of the device and how to change it.
- */
-export const escalationOwnerOffWhy = (
-  description: string | null,
-  changeHint: string | null = null,
-): string =>
-  `the owner of the machine this device runs on does not allow running outside the sandbox on it now${reportTail(description, changeHint)}`;
 export const ESCALATION_ORG_OFF_WHY =
   "running commands outside the sandbox is off in this organization; an organization admin can allow running outside the sandbox";
 export const ESCALATION_PLATFORM_OFF_WHY =
@@ -188,8 +182,6 @@ export const escalationCeilingWhy = (input: {
       return ESCALATION_PLATFORM_OFF_WHY;
     case "org":
       return ESCALATION_ORG_OFF_WHY;
-    case "owner":
-      return escalationOwnerOffWhy(input.description ?? null, input.changeHint ?? null);
     default:
       return escalationDeviceOffWhy(input.description ?? null, input.changeHint ?? null);
   }
@@ -306,8 +298,60 @@ export function runtimeWriteRootRefusal(
   const hit = sandboxRuntimeDirectoryOf(root);
   return hit === null ? null : runtimeDirectoryText(root, hit, escalationRefusal);
 }
+/**
+ * Why a device with an owner never lets sandboxed work write `path`, whatever any approval says
+ * (`machineWriteRootRefusal` against each of `homes`, with the device's reported `workspace` as its
+ * own free root, `ownerRefusalOpts`, as `ownerRootRefusal` of the owner rules), or null. Without a known home nothing can be checked:
+ * `unknown-home`, so nothing is proposed (fail closed).
+ */
+function ownerWriteRefusal(
+  path: string,
+  homes: readonly string[],
+  workspace: string | undefined,
+): OwnerRefusal | null {
+  if (homes.length === 0) return "unknown-home";
+  for (const home of homes) {
+    try {
+      const why = machineWriteRootRefusal(path, home, ownerRefusalOpts(home, workspace));
+      if (why !== null) return why;
+    } catch {
+      return "invalid";
+    }
+  }
+  return null;
+}
+/** Why a device with an owner refuses a write root: the machine's reason, or a check that cannot run. */
+type OwnerRefusal = MachineWriteRootRefusal | "invalid" | "unknown-home";
+/** The refusal text of a write a device with an owner never lets sandboxed work make. */
+function ownerRefusedText(
+  target: string,
+  why: OwnerRefusal,
+  escalationRefusal?: string | null,
+): string {
+  if (why === "protected") return protectedWriteText(target, escalationRefusal);
+  if (why === "unknown-home")
+    return `${target} is outside this device's writable directories, and the device has not reported its home directory yet, so no directory can be approved on it and this call did not run. Keep the change inside the working directory, or try again once the device is connected.${protectedReach(escalationRefusal)}`;
+  const what =
+    why === "denied"
+      ? "a credential location or the device's own state, which the device never opens to sandboxed work"
+      : why === "home-ancestor"
+        ? "a directory above the home directory, which the device never lets sandboxed work write"
+        : why === "home"
+          ? "the home directory itself, which the device never approves as a whole (a directory beneath it can be approved)"
+          : why === "invalid"
+            ? "a path the device cannot check, which it never lets sandboxed work write"
+            : "the file system root or a system directory, which the device never lets sandboxed work write";
+  return `${target} is ${what}, so no directory approval covers it and this call did not run. Keep the change inside the project, or ask the user to make it.${protectedReach(escalationRefusal)}`;
+}
 /** A refusal of a protected location: never proposed, and its text already names the escalation. */
-class ProtectedPathError extends Error {}
+class ProtectedPathError extends Error {
+  constructor(
+    message: string,
+    readonly code: "protected-path" | "home" = "protected-path",
+  ) {
+    super(message);
+  }
+}
 /**
  * A background escalation's disclosure: it starts a process that keeps running outside the
  * sandbox until it exits or is stopped, at most the task's deadline (the requested timeout
@@ -378,6 +422,14 @@ export function buildPermissionCandidate(
   opts: {
     /** The deployment's background task maximum: the most a background escalation may run. */
     backgroundMaxSeconds?: number;
+    /**
+     * A device with an owner: the nearest git root of a directory the call would write in, looked
+     * up on the device (absent, or a directory without one: the directory itself). The proposal
+     * is that root when the device lets sandboxed work write it, else the directory.
+     */
+    gitRoots?: ReadonlyMap<string, string>;
+    /** A device with an owner: the workspace it reports (`rootsOf(handle).workspace`). */
+    workspace?: string | undefined;
   } = {},
 ): PermissionCandidateResult {
   const homeRoots = [
@@ -445,6 +497,37 @@ export function buildPermissionCandidate(
     hosts: string[] = [];
   // a write root outside the base write roots is proposed; a read is never proposed (what a
   // sandboxed operation may read is the device provider's rule, which no approval widens)
+  const owner = facts.owner === true;
+  // a device with an owner: a root its machine refuses whatever the kernel sends is never
+  // proposed (protected paths, system directories, `/`, an ancestor of the home), refused instead
+  const refuseOwner = (target: string) => {
+    const why = owner ? ownerWriteRefusal(target, homeRoots, opts.workspace) : null;
+    if (why !== null)
+      throw new ProtectedPathError(
+        ownerRefusedText(target, why, facts.escalationRefusal),
+        why === "home" ? "home" : "protected-path",
+      );
+  };
+  // what is proposed for a directory: on a device with an owner its nearest git root when that is
+  // a root the device writes, else the directory itself
+  const proposalOf = (dir: string): string => {
+    const root = owner ? opts.gitRoots?.get(dir) : undefined;
+    if (root === undefined || root === dir || !withinDirectory(dir, root)) return dir;
+    try {
+      directory(root);
+    } catch {
+      return dir;
+    }
+    const refused =
+      // never widened to the home itself (a dotfiles repository at ~/.git)
+      homeRoots.includes(root) ||
+      ownerWriteRefusal(root, homeRoots, opts.workspace) !== null ||
+      isSandboxWriteDenied(root) ||
+      homeRoots.some((home) => isSandboxHomeWriteDenied(root, home)) ||
+      runtimeWriteRootRefusal(root) !== null ||
+      ownerDeniedPath(root, homeRoots) !== undefined;
+    return refused ? dir : root;
+  };
   const proposeWriteDirectory = (value: string) => {
     const normalized = directory(path.posix.resolve(facts.workingRoot, value));
     refuseDenied(normalized);
@@ -452,7 +535,8 @@ export function buildPermissionCandidate(
       refuseWriteDenied(normalized);
       const runtime = runtimeWriteRootRefusal(normalized, facts.escalationRefusal);
       if (runtime) throw new ProtectedPathError(runtime);
-      writes.push(normalized);
+      refuseOwner(normalized);
+      writes.push(proposalOf(normalized));
     }
   };
   // the paths a file call names: `file_path`, or every path a `GenerateImage` call writes into the
@@ -481,8 +565,13 @@ export function buildPermissionCandidate(
       for (const target of resolved) {
         if (!facts.baseWriteDirectories.some((root) => withinDirectory(target, root))) {
           refuseWriteDenied(target);
+          refuseOwner(target);
           proposeWriteDirectory(path.posix.dirname(target));
-        }
+        } else if (owner && ownerWriteRefusal(target, homeRoots, opts.workspace) === "protected")
+          // inside a write root too (an approved directory holding `.zshrc`): the machine never
+          // writes a protected path, so the call is refused with that reason instead of failing
+          // there
+          throw new ProtectedPathError(protectedWriteText(target, facts.escalationRefusal));
       }
       // what the person approves: every path the call writes
       targetPath = resolved.join(", ");
@@ -525,6 +614,16 @@ export function buildPermissionCandidate(
     const reachable = hostsWithinOuter(hosts, facts.outerNetwork ?? undefined);
     hosts.splice(0, hosts.length, ...reachable);
     if (!writes.length && !hosts.length) return { kind: "in-scope" };
+    // a device with an owner whose rules already carry the most write roots: an approved
+    // directory past the cap would be cut from the rules and asked about again without end
+    if (
+      owner &&
+      ruleCapRefusal({
+        writeRoots: [...facts.baseWriteDirectories, ...writes],
+        privateHosts: [],
+      }) !== null
+    )
+      return { kind: "unsupported", code: "rules-full", message: WRITE_ROOTS_FULL_TEXT };
     const permissionScope = normalizePermissionExpansion(
       { writeDirectories: writes, hosts },
       facts,
@@ -553,7 +652,7 @@ export function buildPermissionCandidate(
     };
   } catch (error) {
     if (error instanceof ProtectedPathError)
-      return { kind: "unsupported", code: "protected-path", message: error.message };
+      return { kind: "unsupported", code: error.code, message: error.message };
     return {
       kind: "unsupported",
       code: "unbounded-scope",

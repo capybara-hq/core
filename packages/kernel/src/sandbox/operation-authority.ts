@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import {
   instanceSupported,
+  type OperationRules,
   type PermissionProfile,
-  type ProjectReachAuthority,
   parseSandboxBrowseScope,
   parseSandboxOperationScope,
   type SandboxActor,
   type SandboxBoundary,
   type SandboxBrowseScope,
   type SandboxOperationScope,
+  validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
-import type { DeviceExecGrants } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { hasUnattendedTaskRun } from "../automations/unattended.js";
@@ -25,7 +26,7 @@ import {
   PermissionProfileStore,
   type PermissionRoot,
 } from "../conversations/permission-profile-store.js";
-import { canonicalRoot, workingRootOf as reviewWorkingRootOf } from "../devices/working-root.js";
+import { canonicalRoot } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
@@ -33,7 +34,6 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { narrowReadRoots } from "./browse-roots.js";
 import type { DeviceSandbox } from "./device-sandbox.js";
 import { hostGrantable } from "./device-sandbox.js";
 import { DEFAULT_ALLOWED_PROFILES } from "./device-sandbox-settings.js";
@@ -49,10 +49,15 @@ import { coversHost } from "./modes.js";
 import { NetworkGrants } from "./network-grants.js";
 import {
   EscalationGrantMissingError,
+  type ExecutionGrants,
   isExecutionMethod,
   parseStartingExecutionGrants,
 } from "./operation-authority-types.js";
-import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import { OperationRulesService } from "./operation-rules.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "./permission-authority-epochs.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import {
   PermissionAdmissionUnavailable,
@@ -77,6 +82,7 @@ import {
   runtimeWriteRootRefusal,
   withinDirectory,
 } from "./review/permission-candidate.js";
+import { ruleCapRefusal } from "./rule-caps.js";
 import type { SandboxUseContext } from "./use-context.js";
 export type SandboxAuthorityOperation =
   | "exec"
@@ -106,7 +112,14 @@ export interface PermissionScopeFacts {
   /** The provider's boundary: an `instance` device's scope is its whole filesystem. */
   boundary: SandboxBoundary;
   outsideSandboxCeiling: boolean;
-  projectReach?: ProjectReachAuthority;
+  /**
+   * A device with an owner (`deviceHasOwner`): the scope carries operation `rules` ({@link
+   * OperationRules}) instead of a filesystem and network, its write roots `writeRoots`, its
+   * private hosts {@link privateHosts}, its internet open.
+   */
+  owner?: boolean;
+  /** An owner device's private hosts (remembered, the run's grants, this call's grants). */
+  privateHosts?: readonly string[];
   /**
    * An approved per-call sandbox escalation of this exact call (its immutable call grant): the
    * operation runs outside the sandbox, within the device's outside-sandbox ceiling, under any
@@ -176,6 +189,15 @@ export function sandboxNetworkOf(
   if (box.networkMode === "open" && outer?.kind !== "allowlist") return "open-public";
   return "allowlist";
 }
+/** Why a device with an owner works nowhere: its working root is one the machine refuses. */
+const OWNER_ROOT_REFUSED =
+  "The conversation's project directory is one this computer never lets the agent write (a system, secret or protected directory); choose another project";
+/** The write roots of owner rules as a list (an owner device's rules never name `instance`). */
+const writableOf = (rules: OperationRules): string[] =>
+  rules.writeRoots === "instance" ? [] : [...rules.writeRoots];
+/** An absolute, normalized posix path without a trailing `/` (except `/` itself). */
+const plainAbsolute = (p: string): boolean =>
+  posix.isAbsolute(p) && posix.normalize(p) === p && (p === "/" || !p.endsWith("/"));
 /** An instance-boundary device's scope: its whole filesystem, plus the working root it names. */
 const instanceRoots = (workingRoot: string): string[] =>
   [...new Set(["/", workingRoot])].sort(permissionCodePointCompare);
@@ -194,7 +216,7 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
     );
   const escalated = f.escalated === true;
   const hosts = [...new Set(f.allowedHosts)].sort();
-  return parseSandboxOperationScope({
+  const base = {
     operationId: f.operationId,
     admitBeforeMs: f.admitBeforeMs,
     deviceId: f.deviceId,
@@ -204,7 +226,24 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
     profile: f.profile,
     actor: f.actor,
     tag: f.tag,
-    ...(f.projectReach !== undefined && { projectReach: f.projectReach }),
+  };
+  // a device with an owner: its rules (device model simplification design, §6.2), the same
+  // write roots and private hosts for every method; outside the sandbox for this one call only
+  if (f.owner === true) {
+    // a per-call grant past what one operation's rules carry: refused with what to do, never a
+    // rules parse failure
+    const full = ruleCapRefusal({ writeRoots: f.writeRoots, privateHosts: f.privateHosts ?? [] });
+    if (full !== null) throw new ApiError("forbidden", full);
+    const rules: OperationRules = {
+      writeRoots: [...new Set(f.writeRoots)].sort(permissionCodePointCompare),
+      privateHosts: [...new Set(f.privateHosts ?? [])].sort(permissionCodePointCompare),
+      publicNetwork: "open",
+      ...(escalated && { outsideSandbox: true as const }),
+    };
+    return parseSandboxOperationScope({ ...base, rules });
+  }
+  return parseSandboxOperationScope({
+    ...base,
     filesystem: escalated
       ? { kind: "device" }
       : f.boundary === "instance"
@@ -239,20 +278,31 @@ export class SandboxOperationAuthority {
     @Inject(NetworkGrants) private readonly grants: NetworkGrants,
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
+    @Inject(OperationRulesService) private readonly rules: OperationRulesService,
   ) {}
   /**
-   * Owner project browsing has no conversation, profile, or fabricated root identity. `narrow`
-   * (absolute paths, e.g. a project root) replaces the scope's read roots with those of its paths
-   * that lie inside the owner's ceiling ({@link narrowReadRoots}), never wider; when none does the
-   * browse is refused (`device.project_outside_mode`).
+   * Owner project browsing has no conversation, profile, or fabricated root identity. Its read
+   * root is the provider's reported home, else the workspace (the picker's base); `narrow`
+   * (absolute, normalized paths, e.g. a project root) replaces it. What the device answers inside
+   * a root is its rule: reads are machine-wide on a device with an owner, the whole instance on
+   * one without (device model simplification design, §6.2; core#1543), so the kernel narrows
+   * nothing and a refusal is the device's own.
    */
   @Transactional()
   async resolveBrowse(
     ctx: { orgId: string; deviceId: string; accountId: string },
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
-    preflight = false,
   ): Promise<SandboxBrowseScope> {
+    return (await this.resolveBrowseAdmission(ctx, signal, narrow)).scope;
+  }
+  /** {@link resolveBrowse}, with whether the device has an owner (what its intent binds). */
+  @Transactional()
+  async resolveBrowseAdmission(
+    ctx: { orgId: string; deviceId: string; accountId: string },
+    signal: AbortSignal,
+    narrow?: { readRoots: readonly string[] },
+  ): Promise<{ scope: SandboxBrowseScope; owner: boolean }> {
     signal.throwIfAborted();
     await this.locks.acquire({ orgId: ctx.orgId, deviceId: ctx.deviceId }, { kind: "admit" });
     await this.publication.assertCurrent();
@@ -265,30 +315,26 @@ export class SandboxOperationAuthority {
         "device.projects_unsupported",
         "Current owner and organization ceilings do not permit browsing",
       );
-    // the base the picker starts from: the provider's reported home, else the workspace (what
-    // the device answers within it is the provider's rule)
-    const ceiling = [scope.home ?? scope.workspace];
-    const readRoots = narrow === undefined ? ceiling : narrowReadRoots(ceiling, narrow.readRoots);
-    if (readRoots.length === 0)
-      throw new ApiError(
-        "device.project_outside_mode",
-        "The project lies outside what the device lets its owner browse; remove it and add it again from a directory under the device's base",
-      );
+    // the base the picker starts from: the provider's reported home, else the workspace
+    const readRoots =
+      narrow === undefined ? [scope.home ?? scope.workspace] : [...new Set(narrow.readRoots)];
+    if (readRoots.length === 0 || readRoots.some((root) => !plainAbsolute(root)))
+      throw new ApiError("forbidden", "Browse roots are absolute, normalized paths");
     const operationId = randomUUID();
-    const vector = await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId });
-    const projectReach = preflight
-      ? undefined
-      : await this.facts.projectReachAuthority(ctx.orgId, ctx.deviceId, scope.projectReach);
-    return parseSandboxBrowseScope({
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
+      scope.owner === true,
+    );
+    const browse = parseSandboxBrowseScope({
       operationId,
       deviceId: ctx.deviceId,
       accountId: ctx.accountId,
       admitBeforeMs: Date.now() + 30000,
       ceilingRevision: permissionScopeHash(vector),
       readRoots,
-      ...(projectReach !== undefined && { projectReach }),
       tag: operationId,
     });
+    return { scope: browse, owner: scope.owner === true };
   }
   /**
    * The one actor liveness predicate of owner browsing, the recorded permission context and the
@@ -383,7 +429,7 @@ export class SandboxOperationAuthority {
     call: PermissionCallRef,
     signal: AbortSignal,
   ) {
-    let networkGrant: DeviceExecGrants | undefined;
+    let networkGrant: ExecutionGrants | undefined;
     const f = await this.snapshot(ctx, call, signal, (grant) => {
       networkGrant = grant;
     });
@@ -490,6 +536,11 @@ export class SandboxOperationAuthority {
       f.network === "allowlist" && f.boundary !== "instance"
         ? hostsWithinOuter(grant?.expansion.hosts ?? [], f.outerNetwork ?? undefined)
         : [];
+    // a device with an owner: an accepted host addition that is a single private host joins the
+    // call's private hosts (its internet is open, so a public one needs none)
+    const privateAdditions = f.owner
+      ? (grant?.expansion.hosts ?? []).filter((host) => validatePrivateHost(host).length === 0)
+      : [];
     const scope = this.scopeOf(
       ctx,
       operation,
@@ -500,6 +551,7 @@ export class SandboxOperationAuthority {
           ...(grant?.expansion.writeDirectories ?? []),
         ],
         baseHosts: [...f.baseHosts, ...expansionHosts],
+        privateHosts: [...(f.privateHosts ?? []), ...privateAdditions],
       },
       escalated,
     );
@@ -537,6 +589,8 @@ export class SandboxOperationAuthority {
    *   call; `stat` and `readFile` of exactly the one path, which must lie strictly inside that
    *   working root, never the root itself (a path a `Write` reaches only by escalation gets no
    *   base).
+   * - `git_root` (a device with an owner only, whose reads are machine-wide): `stat` of
+   *   `<ancestor>/.git` of its directory, which may lie outside the working root.
    * The restricted {@link KERNEL_READ_PROFILE} whenever the runtime enforces it (the runtime then
    * enforces the read root, symlinks included); the conversation's admitted Full access only on an
    * isolated Full-only runtime; a host machine without restricted enforcement throws
@@ -551,7 +605,11 @@ export class SandboxOperationAuthority {
     path: string,
     signal: AbortSignal,
   ): Promise<SandboxOperationScope> {
-    if (read.purpose !== "project_root" && read.purpose !== "write_base")
+    if (
+      read.purpose !== "project_root" &&
+      read.purpose !== "write_base" &&
+      read.purpose !== "git_root"
+    )
       throw new ApiError("forbidden", "Unknown kernel read purpose");
     const covering = kernelReadCovering(read, method, path);
     if (covering === null)
@@ -559,7 +617,9 @@ export class SandboxOperationAuthority {
         "forbidden",
         read.purpose === "project_root"
           ? "A kernel read reaches only the project's root, its AGENTS.md and its .agents/skills"
-          : "A write base read reaches only its one file, by stat or readFile",
+          : read.purpose === "git_root"
+            ? "A git root read reaches only <directory>/.git of its directory and ancestors, by stat"
+            : "A write base read reaches only its one file, by stat or readFile",
       );
     const f = await this.snapshot(
       ctx,
@@ -583,6 +643,11 @@ export class SandboxOperationAuthority {
           "forbidden",
           "The kernel read's root is not the conversation's usable project root",
         );
+    } else if (read.purpose === "git_root") {
+      // a device with an owner reads the whole machine (its deny list aside, the machine's rule):
+      // only there is a directory outside the working root looked up
+      if (!f.owner)
+        throw new ApiError("forbidden", "A git root read is for a device with an owner only");
     } else if (
       // exactly one file inside the working root, never the root directory itself
       canonicalRoot(covering) === canonicalRoot(f.workingRoot) ||
@@ -609,8 +674,20 @@ export class SandboxOperationAuthority {
       if (route === "refused") throw new KernelReadUnsupported();
     }
     const profile = this.scopeOf(ctx, method, f);
-    if (profile.filesystem.kind === "scoped" && !withinDirectory(covering, f.workingRoot))
+    if (
+      read.purpose !== "git_root" &&
+      (profile.rules !== undefined || profile.filesystem.kind === "scoped") &&
+      !withinDirectory(covering, f.workingRoot)
+    )
       throw new ApiError("forbidden", "The kernel read is outside the conversation's profile");
+    // a device with an owner: read-only rules (no write root, no private host); the covering-path
+    // check above confines the read's path, and a native read reaches no network
+    if (profile.rules !== undefined)
+      return parseSandboxOperationScope({
+        ...profile,
+        profile: route === "full" ? profile.profile : KERNEL_READ_PROFILE,
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      });
     // a restricted read-only scope whenever the runtime enforces it, whatever the conversation's
     // profile: a runtime keyed on Full access may follow a symlinked AGENTS.md or SKILL.md out of
     // the project, and a kernel read has no tool call or review to show for it. An instance
@@ -673,7 +750,7 @@ export class SandboxOperationAuthority {
       network: isExecutionMethod(operation) ? (f.network ?? "none") : "none",
       boundary: f.boundary ?? "operation",
       outsideSandboxCeiling: f.outsideSandboxCeiling,
-      ...(f.projectReach !== undefined && { projectReach: f.projectReach }),
+      ...(f.owner === true && { owner: true, privateHosts: f.privateHosts ?? [] }),
       ...(escalated ? { escalated: true } : {}),
     });
   }
@@ -682,7 +759,7 @@ export class SandboxOperationAuthority {
     ctx: SandboxUseContext,
     call: PermissionCallRef,
     signal: AbortSignal,
-    captureGrant?: (grant: DeviceExecGrants | undefined) => void,
+    captureGrant?: (grant: ExecutionGrants | undefined) => void,
     opts: { projectUsable?: true; crossing?: "site-access" } = {},
   ): Promise<PermissionReviewSnapshot> {
     signal.throwIfAborted();
@@ -767,12 +844,17 @@ export class SandboxOperationAuthority {
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the
     // instance and records its evidence before the first operation is admitted
-    const withheld = withheldScope({
-      availability: view.availability,
-      workingRoot,
-      projectPath: projectRoot,
-      applied,
-    });
+    const withheld: WithheldScope | null =
+      withheldScope({
+        availability: view.availability,
+        workingRoot,
+        projectPath: projectRoot,
+        applied,
+      }) ??
+      // the recorded context's verdict for an owner working root its machine refuses
+      (base.rules && !writableOf(base.rules).includes(workingRoot)
+        ? { state: "unsupported", reason: OWNER_ROOT_REFUSED, cause: RUNTIME_CAUSE }
+        : null);
     // whether this call could run outside the sandbox (per-call escalation): the device's
     // outside-sandbox ceiling, which already holds the provider's support for it now
     const escalationRefusal = unattended
@@ -787,10 +869,7 @@ export class SandboxOperationAuthority {
               changeHint: base.changeHint,
             })
           : null;
-    const vector = await this.epochs.readLocked(subject);
-    const projectReach = withheld
-      ? undefined
-      : await this.facts.projectReachAuthority(ctx.orgId, ctx.deviceId, sandbox.projectReach);
+    const vector = authorityVectorFor(await this.epochs.readLocked(subject), view.owner);
     signal.throwIfAborted();
     if (!view.scopeRevision)
       throw new ApiError("forbidden", "Device permission scope is unavailable");
@@ -808,12 +887,14 @@ export class SandboxOperationAuthority {
       authorityRevision: permissionScopeHash({ scopeRevision: view.scopeRevision, vector }),
       workingRoot,
       projectRoot,
-      baseWriteDirectories: [workingRoot],
+      // a device with an owner writes its rules' roots (the project or the home, the workspace
+      // and the conversation's approved directories); one without, its working root
+      baseWriteDirectories: base.rules ? writableOf(base.rules) : [workingRoot],
       baseHosts: allowedHosts,
+      ...(base.rules && { owner: true, privateHosts: base.rules.privateHosts }),
       network: sandboxNetworkOf(sandbox, applied?.outerNetwork),
       boundary: sandbox.boundary,
       outsideSandboxCeiling: view.outsideSandboxCeiling,
-      ...(projectReach !== undefined && { projectReach }),
       // the view keeps Full access only while its consent covers the device's ceilings
       fullConsent: view.profile === "full-access",
       unattended,
@@ -879,9 +960,20 @@ export class SandboxOperationAuthority {
     projectUsable?: true;
   }) {
     const { orgId, deviceId } = input;
-    const { policy, sandbox, hostCeiling, hostRefusal, description, changeHint } =
+    const { policy, sandbox, hostCeiling, hostRefusal, description, changeHint, owner } =
       await this.facts.readDevice(orgId, deviceId);
-    const { workingRoot, projectRoot } = await this.workingRootOf(input);
+    const place = await this.rules.workingPlace(input);
+    const { workingRoot, projectRoot } = place;
+    // a device with an owner: its one rule function, under the locks this transaction holds
+    const rules = owner
+      ? await this.rules.rulesLocked({
+          orgId,
+          deviceId,
+          rootConversationId: input.root.id,
+          runId: input.runId,
+          place,
+        })
+      : null;
     const grant = input.runId
       ? await this.grants.forExec({ orgId, deviceId, runId: input.runId })
       : undefined;
@@ -897,6 +989,7 @@ export class SandboxOperationAuthority {
       changeHint,
       workingRoot,
       projectRoot,
+      rules,
       grant,
       grantHosts,
       allowedHosts,
@@ -907,63 +1000,10 @@ export class SandboxOperationAuthority {
   }
 
   /**
-   * The working root of the base authority (B1), decided exactly as the command review decides it
-   * (`devices/working-root.ts` `workingRootOf`, permission activation L2): the bound project's
-   * root when the root conversation's latest `project_root` snapshot is usable and names that
-   * root, else the recorded or reported workspace. A bound project before its first snapshot, an
-   * unavailable one and one above the owner's home all work in the workspace (where a project
-   * may lie is its provider's rule, checked when it was added), so a call the review judged
-   * against the workspace is
-   * not stale at admission. Narrowing only: no root other than the binding's or the workspace is
-   * ever named. `projectUsable` (a kernel read of the bound project) takes the binding as its
-   * snapshot. `projectRoot` is the bound project path when it is the working root, else null.
-   * Admission, the recorded permission context and the managed device context evidence all
-   * resolve it here, so none of them can name a wider root than admission.
-   */
-  private async workingRootOf(input: {
-    orgId: string;
-    deviceId: string;
-    root: PermissionRoot;
-    holderConversationId: string;
-    projectUsable?: true;
-  }): Promise<{ workingRoot: string; projectRoot: string | null }> {
-    const { orgId, deviceId, root } = input;
-    const working = await this.facts.readWorkingFacts({
-      orgId,
-      rootConversationId: root.id,
-      holderConversationId: input.holderConversationId,
-      deviceId,
-    });
-    if (
-      root.project_name &&
-      root.project_path &&
-      !(await this.facts.projectMatches(deviceId, root.project_name, root.project_path))
-    )
-      throw new ApiError("conflict", "The conversation project binding changed");
-    if (!root.project_path) return { workingRoot: working.workspace, projectRoot: null };
-    const bound = root.project_path;
-    const snapshot = input.projectUsable ? { root: bound, unavailable: false } : working.project;
-    // a snapshot of another root than the binding (an older binding's) never names the root
-    const usable =
-      snapshot != null &&
-      !snapshot.unavailable &&
-      canonicalRoot(snapshot.root) === canonicalRoot(bound)
-        ? { root: bound, unavailable: false }
-        : null;
-    const workingRoot = reviewWorkingRootOf(usable, {
-      workspace: working.workspace,
-      home: working.home,
-    });
-    const projectRoot =
-      usable !== null && canonicalRoot(workingRoot) === canonicalRoot(bound) ? bound : null;
-    return { workingRoot, projectRoot };
-  }
-
-  /**
    * The base working root of the calling conversation's tree on `deviceId` (see
-   * {@link workingRootOf}): read without locks as a managed operation's held evidence, and again
-   * under the complete authority subject by the managed device context writer, which compares the
-   * two. Throws `conflict` when the project binding no longer matches the device.
+   * `OperationRulesService.workingPlace`): read without locks as a managed operation's held
+   * evidence, and again under the complete authority subject by the managed device context
+   * writer, which compares the two. Throws `conflict` when the project binding no longer matches the device.
    */
   async workingRootFor(input: {
     orgId: string;
@@ -972,7 +1012,7 @@ export class SandboxOperationAuthority {
   }): Promise<string> {
     const root = await this.profiles.readRoot(input.orgId, input.conversationId);
     return (
-      await this.workingRootOf({
+      await this.rules.workingPlace({
         orgId: input.orgId,
         deviceId: input.deviceId,
         root,
@@ -1110,11 +1150,10 @@ export class SandboxOperationAuthority {
             .scopeRevision
         : view.scopeRevision;
     if (!scopeRevision) throw new Error("Device permission scope revision is missing");
-    const vector = await this.epochs.readLocked({
-      orgId: input.orgId,
-      deviceId,
-      rootConversationId: root.id,
-    });
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId: input.orgId, deviceId, rootConversationId: root.id }),
+      view.owner,
+    );
     const effectiveProfile: PermissionProfile = scheduled ? "request-approval" : view.profile;
     const known = {
       ...header,
@@ -1152,8 +1191,6 @@ export class SandboxOperationAuthority {
         holderConversationId: input.conversationId,
         runId: input.runId,
       });
-      if (base.sandbox.projectReach !== undefined)
-        await this.facts.projectReachAuthority(input.orgId, deviceId, base.sandbox.projectReach);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       return without("unsupported", error.message);
@@ -1173,6 +1210,10 @@ export class SandboxOperationAuthority {
     });
     if (withheld) return without(withheld.state, withheld.reason);
     if (applied === null) throw new Error("A supported context needs its applied environment");
+    // a device with an owner never writes a working root its machine refuses (a project stored
+    // at a system directory, say): no scope is recorded, admission refuses the same way
+    if (base.rules && !writableOf(base.rules).includes(base.workingRoot))
+      return without("unsupported", OWNER_ROOT_REFUSED);
     if (effectiveProfile === "full-access" && view.consentScope?.deviceId !== deviceId)
       throw new Error("Full access lost its consent inside one authority read");
     const box = base.sandbox;
@@ -1194,8 +1235,12 @@ export class SandboxOperationAuthority {
         workingRoot: base.workingRoot,
         filesystem: {
           kind: "scoped",
-          writeDirectories:
-            box.boundary === "instance" ? instanceRoots(base.workingRoot) : [base.workingRoot],
+          // the same roots admission writes: an owner device's rules, else the working root
+          writeDirectories: base.rules
+            ? writableOf(base.rules).sort(permissionCodePointCompare)
+            : box.boundary === "instance"
+              ? instanceRoots(base.workingRoot)
+              : [base.workingRoot],
         },
         network,
         outerNetwork: applied.outerNetwork,
@@ -1206,12 +1251,15 @@ export class SandboxOperationAuthority {
         network: { kind: network.kind, hostsCount: hosts.length },
         // an instance boundary has no outside: its instance is the outermost boundary
         outsideSandbox: box.boundary === "operation" && box.outsideSandbox,
-        ...(box.projectReach &&
+        ...(base.rules === null &&
+          box.projectReach &&
           box.projectReach !== "machine" && { projectReach: box.projectReach }),
         outerNetwork: applied.outerNetwork,
         // a host is granted per call only where each operation carries its own network (an
         // operation boundary whose provider reports `perOperationHosts`)
         perCallHosts: box.perCallHosts,
+        // a device with an owner: the owner rules apply (device model simplification, §5.2)
+        ...(base.rules !== null && { owner: true }),
       },
     });
   }

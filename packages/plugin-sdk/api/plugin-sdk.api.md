@@ -895,6 +895,9 @@ export interface ConnectorTemplateSpec {
 export function connectorToolKey(slug: string, tool: string): string;
 
 // @public
+export type ConsentState = "on" | "off" | "never";
+
+// @public
 export type ContentBlock =
 /**
 * Opaque for text: vendor-private data that must be replayed with the text (e.g. the id of an
@@ -1185,7 +1188,10 @@ export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 export const DEVICE_ACCESS_MAX_SERVICES = 4;
 
 // @public
-export const DEVICE_DEFAULT_STATE_PATH = "~/.config/capybara-device";
+export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
+
+// @public
+export const DEVICE_DEFAULT_STATE_PATH = "~/.capybara/device";
 
 // @public
 export const DEVICE_DENIED_SECRET_PATHS: readonly string[];
@@ -1195,6 +1201,12 @@ export const DEVICE_HOST_KEY_PREFIX = "permissions.deviceaccess.host:";
 
 // @public
 export const DEVICE_LOOPBACK_PORTS_KEY = "permissions.deviceaccess.loopbackports";
+
+// @public
+export const DEVICE_METADATA_CIDRS: readonly string[];
+
+// @public
+export const DEVICE_PRIVATE_CIDRS: readonly string[];
 
 // @public
 export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@1";
@@ -1274,6 +1286,9 @@ export const DEVICE_SERVICE_WORKSPACE_ENV = "CAPYBARA_SERVICE_WORKSPACE";
 export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
 
 // @public
+export const DEVICE_WORKSPACES_PATH = "~/.capybara/workspace";
+
+// @public
 export interface DeviceAccessCtx {
     addNetworkHosts(scope: DeviceAccessScope & {
         hosts: string[];
@@ -1345,8 +1360,10 @@ export interface DeviceAccessCtx {
 export class DeviceAccessError extends Error {
     constructor(code: DeviceAccessErrorCode, message: string, opts?: {
         cause?: unknown;
+        details?: DeviceConsentRefusalDetails;
     });
     readonly code: DeviceAccessErrorCode;
+    readonly details?: DeviceConsentRefusalDetails;
 }
 
 // @public
@@ -1369,11 +1386,9 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 /** A host service call for a service the extension did not list in `hostServices`. */
 | "host_not_declared"
 /**
-* The host gate is closed for the device: a platform or org project reach cap is below
-* `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+* The machine's owner has not consented to host services on this device (`hostServices` is
+* `never`), or not to this service.
 */
-| "host_gate_closed"
-/** The device owner has not consented to host services on this device. */
 | "host_consent_missing"
 /** A host service call for a device that is not the person's own personal device. */
 | "not_personal_device";
@@ -1384,6 +1399,15 @@ export type DeviceAccessScope = {
     conversationId: string;
     accountId: string;
 };
+
+// @public
+export interface DeviceConsentRefusalDetails {
+    prompt?: string;
+    reason: DeviceConsentRefusalReason;
+}
+
+// @public
+export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "declined" | "changed" | "revoked" | "full" | "rate_limited";
 
 // @public
 export interface DeviceFence {
@@ -1408,9 +1432,6 @@ export interface DevicePersonScope {
     deviceId: string;
     person: DevicePersonHandle;
 }
-
-// @public
-export type DeviceProjectReach = "machine" | "paths" | "workspace";
 
 // @public
 export interface DeviceProvider {
@@ -1439,7 +1460,6 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
         ifRunning?: boolean;
         loopbackPorts?: readonly number[];
-        projectReach?: ProjectReachAuthority;
     }): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, args: {
         command: string;
@@ -2040,9 +2060,26 @@ export interface EventFilterClause {
 }
 
 // @public
+export const EXEC_DROPPED_MAX = 20;
+
+// @public
+export const EXEC_NETWORK_REPORT_MAX = 20;
+
+// @public
+export interface ExecNetworkReport {
+    asks: string[];
+    privateAccess: string[];
+}
+
+// @public
 export interface ExecResult {
+    conflictCount?: number;
+    conflicts?: string[];
+    dropped?: string[];
+    droppedCount?: number;
     exitCode: number | null;
-    network?: {
+    mergeError?: string;
+    network?: ExecNetworkReport | {
         blocked: NetworkBlockedHost[];
     };
     stderr: string;
@@ -3331,6 +3368,38 @@ export interface LoopbackGrantView {
 }
 
 // @public
+export const MACHINE_CONSENT_EPOCH_RE: RegExp;
+
+// @public
+export const MACHINE_CONSENT_MAX_REVISION: number;
+
+// @public
+export const MACHINE_CONSENT_MAX_SERVICES = 256;
+
+// @public
+export const MACHINE_SYSTEM_DIRECTORIES: readonly string[];
+
+// @public
+export interface MachineConsent {
+    epoch: string;
+    hostServices: ConsentState;
+    outsideSandbox: ConsentState;
+    revision: number;
+    services: {
+        id: string;
+        digest: string;
+    }[];
+}
+
+// @public
+export type MachineWriteRootRefusal = "root" | "system" | "home" | "home-ancestor" | "denied" | "protected";
+
+// @public
+export function machineWriteRootRefusal(path: string, home: string, opts?: {
+    ownFreeRoot?: string;
+}): null | MachineWriteRootRefusal;
+
+// @public
 export const MARKETPLACE_ICON_RE: RegExp;
 
 // @public
@@ -3434,9 +3503,6 @@ export type MarketplaceSource = {
 
 // @public
 export function matchesFilter(filter: EventFilter, facts: Record<string, TriggerFactValue>): boolean;
-
-// @public
-export function matchesProjectReachAck(expected: ProjectReachAuthority, echoed: ProjectReachAuthority | undefined): boolean;
 
 // @public
 export const MAX_DEVICE_LIST_ENTRIES = 1000;
@@ -3735,9 +3801,6 @@ export interface ModelUsage {
 }
 
 // @public
-export function narrowerProjectReach(left: DeviceProjectReach, right: DeviceProjectReach): DeviceProjectReach;
-
-// @public
 export const NATIVE_FAILURE_GENERIC = "Native operation failed; check the path, scope and filesystem access";
 
 // @public
@@ -3898,6 +3961,25 @@ export interface OpenExternalCapabilityV1 {
 }
 
 // @public
+export const OPERATION_RULES_MAX_ALLOWLIST = 100;
+
+// @public
+export const OPERATION_RULES_MAX_PRIVATE_HOSTS = 256;
+
+// @public
+export const OPERATION_RULES_MAX_WRITE_ROOTS = 64;
+
+// @public
+export interface OperationRules {
+    outsideSandbox?: true;
+    privateHosts: string[];
+    publicNetwork: "open" | {
+        allowlist: string[];
+    };
+    writeRoots: string[] | "instance";
+}
+
+// @public
 export const ORG_CLIENT_ACCENT_SELECTOR = "[data-part=\"org-style-accent\"]";
 
 // @public
@@ -4034,6 +4116,9 @@ export type ParsedToolKey = {
 export function parseEmbedChildMessage(m: unknown): EmbedChildMessage | null;
 
 // @public
+export function parseExecNetworkReport(x: unknown): ExecNetworkReport;
+
+// @public
 export function parseExtensionPoint(ref: string): {
     name: string;
     major: number;
@@ -4051,17 +4136,20 @@ export function parseGitSource(git: unknown): GitSource | {
 export function parseLoopbackPorts(value: unknown, what: string): number[];
 
 // @public
+export function parseMachineConsent(x: unknown): MachineConsent;
+
+// @public
 export function parseMarketplaceManifest(json: unknown, opts?: MarketplaceParseOptions): MarketplaceManifest | {
     errors: string[];
 };
 
 // @public
+export function parseOperationRules(x: unknown): OperationRules;
+
+// @public
 export function parsePluginManifest(json: unknown): PluginManifest | {
     errors: string[];
 };
-
-// @public
-export function parseProjectReachAuthority(value: unknown): ProjectReachAuthority;
 
 // @public
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
@@ -4544,10 +4632,9 @@ export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
 // @public
 export interface PersonalDeviceView {
     deviceId: string;
-    hostServices: boolean | null;
+    hostServices: ConsentState | null;
     name: string;
     online: boolean;
-    outsideSandbox: boolean | null;
 }
 
 // @public
@@ -4754,15 +4841,6 @@ export class ProjectPathRefusedError extends Error {
     readonly projectPathRefused: true;
     readonly reason: DeviceText;
 }
-
-// @public
-export interface ProjectReachAuthority {
-    readonly ceiling: DeviceProjectReach;
-    readonly instanceGeneration: string;
-}
-
-// @public
-export function projectReachNeedsUpdate(support: SandboxProjectReachSupport, ceiling: DeviceProjectReach): boolean;
 
 // @public
 export interface PromptInfo {
@@ -5245,7 +5323,6 @@ export interface SandboxBrowseScope extends SandboxOperationRef {
     readonly accountId: string;
     readonly ceilingRevision: string;
     readonly deviceId: string;
-    readonly projectReach?: ProjectReachAuthority;
     readonly readRoots: readonly string[];
     readonly tag: string;
 }
@@ -5371,15 +5448,23 @@ export interface SandboxOperationRef {
 }
 
 // @public
-export interface SandboxOperationScope extends SandboxOperationRef {
+export type SandboxOperationScope = SandboxOperationScopeBase & ({
+    readonly rules: OperationRules;
+    readonly filesystem?: never;
+    readonly network?: never;
+} | {
+    readonly rules?: never;
+    readonly filesystem: SandboxFileScope;
+    readonly network: SandboxNetworkScope;
+});
+
+// @public
+export interface SandboxOperationScopeBase extends SandboxOperationRef {
     readonly actor: Readonly<SandboxActor>;
     readonly ceilingRevision: string;
     readonly deviceId: string;
-    readonly filesystem: SandboxFileScope;
-    readonly network: SandboxNetworkScope;
     readonly profile: PermissionProfile;
     readonly profileRevision: number;
-    readonly projectReach?: ProjectReachAuthority;
     readonly rootConversationId: string;
     readonly tag: string;
 }
@@ -5388,7 +5473,6 @@ export interface SandboxOperationScope extends SandboxOperationRef {
 export interface SandboxPermissionSupport {
     readonly background: boolean;
     readonly boundary: SandboxBoundary;
-    readonly limitedBy?: SandboxSupportLimitedBy;
     readonly network: {
         readonly openPublic: boolean;
         readonly allowlist: boolean;
@@ -5396,7 +5480,6 @@ export interface SandboxPermissionSupport {
         readonly loopbackPorts?: boolean;
     };
     readonly outsideSandbox: boolean;
-    readonly projectReach?: SandboxProjectReachSupport;
     readonly restricted: {
         readonly filesystem: true;
         readonly network: true;
@@ -5420,16 +5503,9 @@ export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile"
 export interface SandboxPreparationScope {
     readonly deviceId: string;
     readonly operationId: string;
-    readonly projectReach?: ProjectReachAuthority;
     readonly purpose: "skills" | "attachments";
     readonly tag: string;
     readonly writeRoots: readonly string[];
-}
-
-// @public
-export interface SandboxProjectReachSupport {
-    readonly enforces: boolean;
-    readonly owner: DeviceProjectReach;
 }
 
 // @public
@@ -5480,13 +5556,6 @@ export type SandboxStopResult = {
 } | {
     outcome: "lost";
 };
-
-// @public
-export interface SandboxSupportLimitedBy {
-    readonly loopbackPorts?: "device-update";
-    readonly openPublic?: "owner";
-    readonly outsideSandbox?: "owner";
-}
 
 // @public
 export class SandboxWorkUnsettledError extends SandboxPermissionUnsupportedError {
@@ -7156,6 +7225,9 @@ export function validatePermissions(plugin: string, p: unknown, provides?: reado
 export function validatePluginPackageJsonFor(pkg: unknown, manifest: PluginManifest, hostSdkVersion: string, opts?: {
     hostZodVersion?: string;
 }): string[];
+
+// @public
+export function validatePrivateHost(h: string): string[];
 
 // @public
 export function validatePushMessage(m: PushMessage): string | null;

@@ -206,6 +206,9 @@ or a Full access auto-grant within the outside-sandbox ceiling allows it.
 
 ### Fields
 
+> **Superseded in part (2026-12-11).** The device owner layer of this section (the owner ceiling) is replaced by the owner's consent on the machine and the rule table of §5.2; the layers above it (platform and org) stay for devices without an owner. See `2026-12-06-device-model-simplification-design.md` §7.
+
+
 | Setting | Values | Meaning |
 |---|---|---|
 | Sandbox network | `network: "open" \| "allowlist"`, `allowedDomains: string[]` | `open` is the public internet (section "Open network"). `allowlist` is only the listed hosts, plus per-call host grants. |

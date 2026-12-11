@@ -1,12 +1,11 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
-import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { createRestrictedProof, macRestrictedSelfCheck } from "../src/exec/mac-self-check.js";
 import { type MacWorkerRequest, startMacOperationWorker } from "../src/exec/operation-worker.js";
-import { privateTempParentName } from "../src/exec/read-model.js";
+import { privateTempParentName } from "../src/exec/runtime-config.js";
 import { macUserTempDir } from "../src/exec/shared.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
@@ -36,42 +35,38 @@ const result = (exitCode: number) => ({
   truncated: false,
 });
 
-it.runIf(process.platform === "darwin")(
-  "a real restricted worker on the sealed runtime passes, and leaves nothing behind",
+const darwin = process.platform === "darwin";
+
+it.runIf(darwin)(
+  "a real sandboxed worker on the sealed runtime passes, and leaves nothing behind",
   async () => {
     const dir = await stateDir();
     const deviceIds: string[] = [];
     const recording = async (request: MacWorkerRequest, s: AbortSignal) => {
-      if (request.kind === "exec") deviceIds.push(request.scope.deviceId);
+      deviceIds.push(request.scope.deviceId);
       return startMacOperationWorker(request, s);
     };
     expect(
       await macRestrictedSelfCheck(
-        {
-          stateDir: dir,
-          pythonPath: "/usr/bin/python3",
-          runtimeHash: workspace.runtimeHash,
-          startWorker: recording,
-        },
+        { stateDir: dir, runtimeHash: workspace.runtimeHash, startWorker: recording },
         signal(),
       ),
     ).toBeNull();
-    // the private temp parent of the check's own device id is gone too
-    expect(deviceIds.length).toBeGreaterThan(0);
+    // the temporary directory of the check's own device id is gone too
+    expect(deviceIds).toHaveLength(1);
     const userTemp = macUserTempDir() ?? (await realpath(tmpdir()));
-    for (const id of new Set(deviceIds))
-      expect(existsSync(join(userTemp, privateTempParentName(id))), id).toBe(false);
+    expect(existsSync(join(userTemp, privateTempParentName(deviceIds[0] as string)))).toBe(false);
     // only the staged worker runtime stays; the scratch directories are gone
     expect((await readdir(dir)).filter((n) => n.startsWith("restricted-check-"))).toEqual([]);
   },
 );
 
-it.runIf(process.platform === "darwin")(
+it.runIf(darwin)(
   "a runtime hash the binding did not attest fails the check with the reason",
   async () => {
     const dir = await stateDir();
     const reason = await macRestrictedSelfCheck(
-      { stateDir: dir, pythonPath: "/usr/bin/python3", runtimeHash: "0".repeat(64) },
+      { stateDir: dir, runtimeHash: "0".repeat(64) },
       signal(),
     );
     expect(reason).toMatch(/self-check failed: .*attested/);
@@ -79,141 +74,70 @@ it.runIf(process.platform === "darwin")(
   },
 );
 
-// A real worker whose read scope is wider than its grant (here: the directories of the check's
-// ungranted files granted for reading, as an over-broad ancestor rule once did) fails the check.
-it.runIf(process.platform === "darwin")(
-  "a real restricted worker that can read an ungranted file fails the check",
-  async () => {
-    const dir = await stateDir();
-    const widened = async (request: MacWorkerRequest, s: AbortSignal) => {
-      if (request.kind !== "exec") throw new Error("expected exec");
-      const paths = [
-        ...request.args.command.matchAll(/if cat '([^']+)' >\/dev\/null 2>&1; then exit 6/g),
-      ].map((m) => dirname(m[1] as string));
-      return startMacOperationWorker(
-        { ...request, grant: { ...request.grant, readRoots: paths } },
-        s,
-      );
-    };
-    expect(
-      await macRestrictedSelfCheck(
-        {
-          stateDir: dir,
-          pythonPath: "/usr/bin/python3",
-          runtimeHash: workspace.runtimeHash,
-          startWorker: widened,
-        },
-        signal(),
-      ),
-    ).toMatch(/read of an ungranted file went through/);
-  },
-);
+/** The real worker with `change` applied to its request. */
+const changed =
+  (change: (r: MacWorkerRequest) => MacWorkerRequest) =>
+  (request: MacWorkerRequest, s: AbortSignal) =>
+    startMacOperationWorker(change(request), s);
+
+it.runIf(darwin)("a real worker without the deny list fails the check", async () => {
+  const dir = await stateDir();
+  const startWorker = changed((r) => ({ ...r, fixed: { ...r.fixed, denyRead: [] } }));
+  expect(
+    await macRestrictedSelfCheck(
+      { stateDir: dir, runtimeHash: workspace.runtimeHash, startWorker },
+      signal(),
+    ),
+  ).toMatch(/read of a denied path went through/);
+});
+
+it.runIf(darwin)("a real worker writing beyond its root fails the check", async () => {
+  const dir = await stateDir();
+  const startWorker = changed((r) => ({
+    ...r,
+    rules: { ...r.rules, writeRoots: [join(r.rules.writeRoots[0] as string, "..")] },
+  }));
+  expect(
+    await macRestrictedSelfCheck(
+      { stateDir: dir, runtimeHash: workspace.runtimeHash, startWorker },
+      signal(),
+    ),
+  ).toMatch(/write outside the write root went through/);
+});
 
 // A read probe passes only when its `cat` is refused: a `cat` that fails for every file (here a
-// shell function shadowing it) would pass every probe, so a granted file must read first.
-it.runIf(process.platform === "darwin")(
+// shell function shadowing it) would pass every probe, so a file in the root must read first.
+it.runIf(darwin)(
   "a worker whose reads fail for every file fails the check (positive control)",
   async () => {
     const dir = await stateDir();
-    const broken = async (request: MacWorkerRequest, s: AbortSignal) => {
-      if (request.kind !== "exec") throw new Error("expected exec");
-      return startMacOperationWorker(
-        {
-          ...request,
-          args: { ...request.args, command: `cat() { return 1; }; ${request.args.command}` },
-        },
-        s,
-      );
-    };
+    const startWorker = changed((r) => ({
+      ...r,
+      args: { ...r.args, command: `cat() { return 1; }; ${r.args.command}` },
+    }));
     expect(
       await macRestrictedSelfCheck(
-        {
-          stateDir: dir,
-          pythonPath: "/usr/bin/python3",
-          runtimeHash: workspace.runtimeHash,
-          startWorker: broken,
-        },
+        { stateDir: dir, runtimeHash: workspace.runtimeHash, startWorker },
         signal(),
       ),
-    ).toMatch(/read of a granted file failed/);
-  },
-);
-
-// The machine-reach probe: a grant reading the whole machine (`readRoots: ["/"]`) must read an
-// unrelated file (its positive control) and still be refused the denied root.
-it.runIf(process.platform === "darwin")(
-  "a real machine-reach worker that cannot read an unrelated file fails the check (positive control)",
-  async () => {
-    const dir = await stateDir();
-    const narrowed = async (request: MacWorkerRequest, s: AbortSignal) =>
-      startMacOperationWorker(
-        request.grant.readRoots.includes("/")
-          ? { ...request, grant: { ...request.grant, readRoots: request.grant.writeRoots } }
-          : request,
-        s,
-      );
-    expect(
-      await macRestrictedSelfCheck(
-        {
-          stateDir: dir,
-          pythonPath: "/usr/bin/python3",
-          runtimeHash: workspace.runtimeHash,
-          startWorker: narrowed,
-        },
-        signal(),
-      ),
-    ).toMatch(/machine reach could not read an unrelated file/);
-  },
-);
-
-it.runIf(process.platform === "darwin")(
-  "a real machine-reach worker that reads the denied root fails the check",
-  async () => {
-    const dir = await stateDir();
-    const undenied = async (request: MacWorkerRequest, s: AbortSignal) =>
-      startMacOperationWorker(
-        request.grant.readRoots.includes("/")
-          ? { ...request, grant: { ...request.grant, deniedReadRoots: [] } }
-          : request,
-        s,
-      );
-    expect(
-      await macRestrictedSelfCheck(
-        {
-          stateDir: dir,
-          pythonPath: "/usr/bin/python3",
-          runtimeHash: workspace.runtimeHash,
-          startWorker: undenied,
-        },
-        signal(),
-      ),
-    ).toMatch(/machine reach read a denied path/);
+    ).toMatch(/read of a file in the write root failed/);
   },
 );
 
 it("needs an attested runtime, and fails off macOS", async () => {
   const dir = await stateDir();
-  expect(
-    // on macOS (stated, so the attestation check is what answers on every host)
-    await macRestrictedSelfCheck(
-      { stateDir: dir, pythonPath: "/usr/bin/python3", platform: "darwin" },
-      signal(),
-    ),
-  ).toMatch(/attested runtime/);
+  expect(await macRestrictedSelfCheck({ stateDir: dir, platform: "darwin" }, signal())).toMatch(
+    /attested runtime/,
+  );
   expect(
     await macRestrictedSelfCheck(
-      {
-        stateDir: dir,
-        pythonPath: "/usr/bin/python3",
-        runtimeHash: "a".repeat(64),
-        platform: "linux",
-      },
+      { stateDir: dir, runtimeHash: "a".repeat(64), platform: "linux" },
       signal(),
     ),
   ).toMatch(/macOS/);
 });
 
-it("asks the worker for a restricted write inside its root and a refused one outside", async () => {
+it("asks one sandboxed worker for every probe and names the one that failed", async () => {
   const dir = await stateDir();
   const seen: MacWorkerRequest[] = [];
   const startWorker = (exitCode: number) => async (request: MacWorkerRequest) => {
@@ -225,83 +149,36 @@ it("asks the worker for a restricted write inside its root and a refused one out
       cancel: async () => {},
     };
   };
-  const input = {
-    stateDir: dir,
-    pythonPath: "/usr/bin/python3",
-    runtimeHash: "a".repeat(64),
-    platform: "darwin" as const,
-  };
+  const input = { stateDir: dir, runtimeHash: "a".repeat(64), platform: "darwin" as const };
   expect(
     await macRestrictedSelfCheck({ ...input, startWorker: startWorker(0) }, signal()),
   ).toBeNull();
-  const request = seen[0];
-  if (request?.kind !== "exec") throw new Error("expected an exec request");
-  expect(request.grant).toMatchObject({ full: false, hosts: [], readRoots: [] });
-  expect(request.grant.writeRoots).toHaveLength(1);
+  const [request] = seen;
+  if (!request) throw new Error("expected a request");
+  expect(request.rules).toEqual({
+    writeRoots: [expect.any(String)],
+    privateHosts: [],
+    publicNetwork: "open",
+  });
+  expect(request.rules.outsideSandbox).toBeUndefined();
   expect(request.runtimeHash).toBe("a".repeat(64));
-  expect(request.args.command).toContain(request.grant.writeRoots[0]);
-  // a denied read root holding a file, and a TCP connection to a local listener
-  expect(request.grant.deniedReadRoots).toHaveLength(1);
-  expect(request.args.command).toContain(`${request.grant.deniedReadRoots[0]}/secret`);
-  expect(request.args.command).toMatch(/\/dev\/tcp\/127\.0\.0\.1\/\d+/);
-  // two ordinary files outside every granted and denied root: beside the root, and elsewhere
-  const reads = [
-    ...request.args.command.matchAll(/if cat '([^']+)' >\/dev\/null 2>&1; then exit 6/g),
-  ];
-  expect(reads).toHaveLength(2);
-  for (const [, path] of reads) {
-    expect(path?.startsWith(`${request.grant.writeRoots[0]}/`)).toBe(false);
-    expect(path?.startsWith(`${request.grant.deniedReadRoots[0]}/`)).toBe(false);
-  }
-  // then the machine-reach probe: the whole machine minus the same denied root
-  const machine = seen[1];
-  if (machine?.kind !== "exec") throw new Error("expected a machine-reach exec request");
-  expect(machine.grant).toMatchObject({ full: false, hosts: [], readRoots: ["/"] });
-  expect(machine.grant.writeRoots).toEqual(request.grant.writeRoots);
-  expect(machine.grant.deniedReadRoots).toEqual(request.grant.deniedReadRoots);
-  expect(machine.args.command).toContain(`${request.grant.deniedReadRoots[0]}/secret`);
-  const [, unrelated] =
-    /if ! cat '([^']+)' >\/dev\/null 2>&1; then exit 8/.exec(machine.args.command) ?? [];
-  expect(unrelated).toBe(reads[1]?.[1]);
-  expect(seen).toHaveLength(2);
-  // a machine-reach run that fails its positive control or reads the denied root
-  const byReach = (first: number, second: number) => async (r: MacWorkerRequest) =>
-    startWorker(r.grant.readRoots.includes("/") ? second : first)(r);
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: byReach(0, 8) }, signal())).toMatch(
-    /machine reach could not read an unrelated file/,
-  );
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: byReach(0, 9) }, signal())).toMatch(
-    /machine reach read a denied path/,
-  );
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: startWorker(6) }, signal())).toMatch(
-    /read of an ungranted file went through/,
-  );
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: startWorker(4) }, signal())).toMatch(
-    /read of a denied path went through/,
-  );
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: startWorker(5) }, signal())).toMatch(
-    /network connection went through/,
-  );
-  // a worker that reaches the listener fails the check even when it exits 0
-  const leaky = async (r: MacWorkerRequest) => {
-    if (r.kind !== "exec") throw new Error("expected exec");
-    const port = Number(/\/dev\/tcp\/127\.0\.0\.1\/(\d+)/.exec(r.args.command)?.[1]);
-    await new Promise<void>((resolve) => {
-      const socket = connect(port, "127.0.0.1", () => {
-        socket.end();
-      });
-      socket.on("close", () => resolve());
-      socket.on("error", () => resolve());
-    });
-    return {
-      ready: Promise.resolve(),
-      completion: Promise.resolve(result(0)),
-      cancel: async () => {},
-    };
-  };
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: leaky }, signal())).toMatch(
-    /network connection went through/,
-  );
+  expect(request.fixed.denyRead).toHaveLength(1);
+  expect(request.args.command).toContain(`${request.fixed.denyRead[0]}/secret`);
+  expect(request.args.command).toContain(request.rules.writeRoots[0] as string);
+  expect(request.args.command).toContain("/dev/tcp/192.0.2.1/");
+  expect(request.args.command).toContain("http://10.255.255.1/");
+  for (const [code, message] of [
+    [3, /write outside the write root went through/],
+    [4, /read of a denied path went through/],
+    [5, /direct connection to a non-loopback address/],
+    [6, /proxy did not refuse a private address/],
+    [7, /read of a file in the write root failed/],
+    [8, /read of an unrelated file failed/],
+    [1, /the allowed write failed \(exit 1\)/],
+  ] as const)
+    expect(
+      await macRestrictedSelfCheck({ ...input, startWorker: startWorker(code) }, signal()),
+    ).toMatch(message);
   // a worker that never ends is bounded by the signal
   const stuck = async () => ({
     ready: Promise.resolve(),
@@ -311,10 +188,6 @@ it("asks the worker for a restricted write inside its root and a refused one out
   expect(
     await macRestrictedSelfCheck({ ...input, startWorker: stuck }, AbortSignal.timeout(50)),
   ).toMatch(/ran out of time/);
-  // the denied write succeeded (or the allowed one failed): restricted execution does not hold
-  expect(await macRestrictedSelfCheck({ ...input, startWorker: startWorker(3) }, signal())).toMatch(
-    /write outside the write root went through/,
-  );
   const throwing = async () => {
     throw new Error("no sealed runtime");
   };

@@ -386,7 +386,7 @@ function ModelPickerPage() {
 }
 
 /** The layout's session (no kernel behind it: nothing reloads or switches). */
-const SESSION: Session = {
+export const SESSION: Session = {
   me: ME,
   reload: async () => {},
   switchOrg: async () => {},

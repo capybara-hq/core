@@ -17,6 +17,7 @@ import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { NetworkGrants } from "../../src/sandbox/network-grants.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
+import { OperationRulesService } from "../../src/sandbox/operation-rules.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
@@ -156,6 +157,14 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
     k.app.get(NetworkGrants),
     k.app.get(PermissionAuthorityLock),
     k.app.get(PermissionAuthorityEpochStore),
+    new OperationRulesService(
+      db,
+      k.app.get(TransactionHost),
+      k.app.get(PermissionAuthorityLock),
+      facts,
+      k.app.get(PermissionProfileStore),
+      k.app.get(NetworkGrants),
+    ),
   );
   return { service, facts, publication, authority };
 }
@@ -695,4 +704,57 @@ it("a platform host list that grows resets Full consent; one that only shrinks k
       .execute(),
   );
   expect(changed.at(-1)?.payload).toMatchObject({ newProfile: "approve-for-me" });
+});
+
+it("lifting the kill switch and widening the platform reach keep a Full access consent given as an owner", async () => {
+  // no platform setting reaches a device with an owner (device model simplification design,
+  // §6.2): its Full access consent carries the owner marker and survives both widenings
+  const f = await consentFixture();
+  const cfg = (egress: "allowlist" | "none", reach: "workspace" | "machine") => {
+    const c = config();
+    c.sandbox.limits.egress = egress;
+    c.devices.projectReach = { ...c.devices.projectReach, ceiling: reach };
+    return c;
+  };
+  const activate = (from: ReturnType<typeof config>, to: ReturnType<typeof config>) =>
+    publisher(to).initialize({
+      activation: { expectedActiveHash: permissionConfigFingerprint(from) },
+    });
+  const fullRevision = () =>
+    asPlatform("read the device's Full access revision", () =>
+      db
+        .selectFrom("permission_authority_epochs")
+        .select("full_revision")
+        .where("kind", "=", "device")
+        .where("id", "=", f.deviceId)
+        .executeTakeFirst(),
+    );
+  const markOwner = (owner: boolean) =>
+    withOrgScope(f.orgId, () =>
+      db
+        .updateTable("conversations")
+        .set({
+          permission_profile: "full-access",
+          permission_consent: JSON.stringify({ ...f.consent, ...(owner && { owner: true }) }),
+        })
+        .where("id", "=", f.conversationId)
+        .execute(),
+    );
+  await markOwner(true);
+  await activate(config(), cfg("none", "workspace"));
+  const revision = await fullRevision();
+  // the kill switch lifted, then the platform reach widened: the owner's consent stays
+  await activate(cfg("none", "workspace"), cfg("allowlist", "workspace"));
+  await activate(cfg("allowlist", "workspace"), cfg("allowlist", "machine"));
+  expect((await f.row()).permission_profile).toBe("full-access");
+  expect(await fullRevision()).toEqual(revision);
+  // the same widenings reset a consent given without the owner marker
+  await markOwner(false);
+  await activate(cfg("allowlist", "machine"), cfg("allowlist", "workspace"));
+  await activate(cfg("allowlist", "workspace"), cfg("allowlist", "machine"));
+  expect((await f.row()).permission_profile).not.toBe("full-access");
+  await markOwner(false);
+  await activate(cfg("allowlist", "machine"), cfg("none", "machine"));
+  await activate(cfg("none", "machine"), cfg("allowlist", "machine"));
+  expect((await f.row()).permission_profile).not.toBe("full-access");
 });

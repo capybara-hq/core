@@ -629,6 +629,9 @@ export class CatalogScopeService {
       .forUpdate()
       .executeTakeFirst();
     if (!item || item.owner_org_id === null) throw notFound();
+    // a device provider among its extensions goes off in the orgs that only see it shared: read
+    // where it is on before the flag changes (the flag alone takes it from them)
+    const providers = shareable ? [] : await this.scopeWriter.providerOrgsOf(itemId);
     await this.db
       .updateTable("catalog_items")
       .set({ shareable })
@@ -649,6 +652,7 @@ export class CatalogScopeService {
     }
     if (shareable) return;
     const narrowed = await narrowItemOnUnshare(this.db, this.hints, actor, item);
+    await this.scopeWriter.oweProvidersWentOff(providers, "a plugin no longer shared");
     for (const kind of COMPONENT_KINDS) {
       for (const c of await loadComponents(this.db, kind, { itemId, forUpdate: true })) {
         await narrowComponentOnUnshare(this.db, this.hints, actor, c);

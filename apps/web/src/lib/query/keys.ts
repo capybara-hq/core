@@ -87,6 +87,16 @@ export const keys = {
        */
       deviceProjects: (id: string): readonly unknown[] => [...all, "device", id, "projects"],
       /**
+       * The private hosts a device with an owner remembers: under the device's key, so a change of
+       * the device reads them again.
+       */
+      devicePrivateHosts: (id: string): readonly unknown[] => [
+        ...all,
+        "device",
+        id,
+        "private-hosts",
+      ],
+      /**
        * One directory of a device project, filtered by `q` (composer menus §5): under the device's
        * projects key, so a change of them reads it again.
        */

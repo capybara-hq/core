@@ -1,5 +1,8 @@
 # Docker-mode local devices without the host python3
 
+> **Superseded in part (2026-12-11).** Docker mode in `capybara-device` is removed (devices with an owner run in the OS sandbox only; Docker devices are provider-run devices without an owner), so this whole design is superseded. See `2026-12-06-device-model-simplification-design.md` §7.
+
+
 Issue: #718 (split out of #396). Status: approved 2026-11-23 (decisions in §6). Written against
 core `main` at `e729f0c1c` (`@capybara-hq/device` `0.1.0-rc.31`).
 

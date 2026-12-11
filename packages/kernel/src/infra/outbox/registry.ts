@@ -596,6 +596,22 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `sandbox/private-hosts.ts` PRIVATE_HOST_REVOKE_JOB: owed by the transaction that revokes a
+  // remembered private host (`DevicePrivateHosts.revoke`), under `privateHostRevokeJobId`, and
+  // owed again by `PrivateHostKills.sweep` under `<that id>-w<window>` while the kill stays owed.
+  // The retries below are a fast path: the row (`kill_acked_at` null) is what keeps it owed
+  "device-private-host-revoke": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "kills the row's recorded exec tags and then sets kill_acked_at; an acknowledged row does nothing, and killing a tag that no longer runs is a no-op",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `device-access/host-service-stop.ts` HOST_SERVICES_STOP_JOB: owed by the transaction that
   // switches an extension off in an org (`OrgExtensionConfigs`) or on the deployment
   // (`ExtensionAdminOps`), under `hostServicesStopJobId` (local agents spec, call 5)
@@ -607,6 +623,21 @@ export const OUTBOX_JOBS = {
     opts: {
       attempts: 10,
       backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
+  // `device-access/host-service-stop.ts` DEVICE_PROVIDER_OFF_JOB: owed by the transaction that
+  // switches a device provider off in an org or on the deployment (or ends its grant's
+  // authority), with its devices' owed stops (`oweHostServicesStopOfProvider`), one per switch-off
+  "device-provider-off": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Publishes the switch-off notice; each gateway re-checks the provider before it closes a machine, and closing an already closed machine is a no-op",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 2_000 },
       removeOnComplete: true,
       removeOnFail: true,
     },

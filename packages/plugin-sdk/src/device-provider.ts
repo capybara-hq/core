@@ -11,7 +11,6 @@
 
 import { createHash } from "node:crypto";
 import type {
-  ProjectReachAuthority,
   SandboxBackground,
   SandboxBrowse,
   SandboxBrowseScope,
@@ -22,6 +21,7 @@ import type {
   SandboxPreparation,
   SandboxPreparationScope,
 } from "./device-operation.js";
+import type { ExecNetworkReport } from "./device-rules.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
 
@@ -165,7 +165,10 @@ export function sandboxProxyRefusalLayer(reason: string): NetworkBlockLayer {
   return "unknown";
 }
 
-/** A host a command was refused, as the provider reports it. */
+/**
+ * A host a command was refused, as a provider of a device without an owner reports it (a device
+ * with an owner reports an {@link ExecNetworkReport} instead).
+ */
 export interface NetworkBlockedHost {
   /** The host as the proxy saw it (IPv6 literals bracketed). */
   host: string;
@@ -182,12 +185,40 @@ export interface ExecResult {
   truncated: boolean;
   timedOut: boolean;
   /**
-   * Network refusals during the command (optional for every provider): at most
-   * `MAX_NETWORK_BLOCKED_HOSTS` hosts, deduped by host. The kernel recomputes the `org` layer
-   * itself and never trusts a provider's word that the org allows a host.
+   * What the command met on the network (optional for every provider). A device with an owner
+   * reports the private hosts it was refused and reached ({@link ExecNetworkReport}). A device
+   * without an owner reports its refusals: at most `MAX_NETWORK_BLOCKED_HOSTS` hosts, deduped by
+   * host; the kernel recomputes the `org` layer itself and never trusts a provider's word that the
+   * org allows a host.
    */
-  network?: { blocked: NetworkBlockedHost[] };
+  network?: ExecNetworkReport | { blocked: NetworkBlockedHost[] };
+  /**
+   * The paths of the command's writes a device with an owner did not copy to the machine (Linux:
+   * each sandboxed command writes an overlay, and the device merges only what the macOS rules let a
+   * command write: no new `.git`, no `HEAD` outside git's own places, no gitdir `config` or hooks,
+   * no protected name such as `.envrc` or `.vscode`, no link into a `.git`). At most
+   * {@link EXEC_DROPPED_MAX}; absent when none.
+   */
+  dropped?: string[];
+  /** How many paths were dropped in all (`dropped` lists at most 20). */
+  droppedCount?: number;
+  /**
+   * Paths that changed on the machine while the command ran, which the merge left as they were:
+   * the command's version of each file is beside it as `<name>.capybara-conflict-<random>`, and a
+   * removal was not applied. At most 20; absent when none.
+   */
+  conflicts?: string[];
+  /** How many conflicts there were in all (`conflicts` lists at most 20). */
+  conflictCount?: number;
+  /**
+   * Why none of the command's writes were copied to the machine (the merge failed closed, for
+   * example over its size limit), with where they are kept. Absent when the merge ran.
+   */
+  mergeError?: string;
 }
+
+/** The most paths an {@link ExecResult}'s `dropped` lists. */
+export const EXEC_DROPPED_MAX = 20;
 
 /**
  * The instance is definitely gone on the provider's side (container removed, E2B sandbox expired).
@@ -519,7 +550,8 @@ export interface DeviceServiceSpec {
    * The service runs on the owner's personal machine outside the device sandbox (a host service),
    * not in the device's sandbox. Only for a service the extension lists in
    * `permissions.deviceAccess.hostServices`; the kernel refuses it otherwise
-   * (`host_not_declared`) and when the host gate is closed.
+   * (`host_not_declared`) and when the machine's owner refused host services on it
+   * (`host_consent_missing`).
    */
   host?: true;
 }
@@ -956,12 +988,10 @@ export interface DeviceProvider {
    * (`DeviceServiceNetwork.loopbackPorts`, at most {@link LOOPBACK_MAX_PORTS_PER_SERVICE}): the
    * service may reach {@link LOOPBACK_GRANT_HOSTS} on exactly these ports and no other loopback
    * port. The kernel sends only a non-empty set, while the device's permission support reports
-   * `network.loopbackPorts` or is not known (none, or one naming an `unavailableReason`), and its
-   * ceilings allow running outside the sandbox; on a known refusal the key is absent. A provider forwards it only to a machine that
-   * announced the feature. A changed set applies like changed network limits (the running service
-   * is restarted on it), and an absent or empty set closes every loopback port again.
-   * `opts.projectReach` carries the current maximum reach for a generation that negotiated it.
-   * A ceiling narrower than machine closes loopback access, including during a running refresh.
+   * `network.loopbackPorts` or is not known (none, or one naming an `unavailableReason`); on a
+   * known refusal the key is absent. A changed set applies like changed network limits (the
+   * running service is restarted on it), and an absent or empty set closes every loopback port
+   * again.
    */
   ensureService?(
     h: SandboxHandle,
@@ -970,7 +1000,6 @@ export interface DeviceProvider {
     opts?: {
       ifRunning?: boolean;
       loopbackPorts?: readonly number[];
-      projectReach?: ProjectReachAuthority;
     },
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */

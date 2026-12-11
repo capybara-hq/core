@@ -180,6 +180,7 @@ const rules: Rule[] = [
   clear("platform_skill_versions", "created_by", deployment, "skill_id,version"),
   clear("platform_theme_versions", "created_by", deployment, "theme_id,version"),
   clear("catalog_org_grants", "granted_by"),
+  clear("conversation_device_directories", "granted_by"),
   clear("model_disabled", "disabled_by"),
   clear("model_purpose_mappings", "updated_by"),
   clear("org_network_allowances", "created_by"),

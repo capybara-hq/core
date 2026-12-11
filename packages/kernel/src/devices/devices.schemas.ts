@@ -3,6 +3,7 @@ import {
   DeviceCreateBody,
   DeviceParams,
   DevicePatchBody,
+  DevicePrivateHostParams,
   DeviceProjectAddBody,
   DeviceProjectFilesQuery,
   DeviceProjectParams,
@@ -36,5 +37,10 @@ export const DEVICE_ROUTES: readonly RouteSchemas[] = [
     route: "GET /api/v1/orgs/:orgId/devices/:id/projects/:name/files",
     params: DeviceProjectParams,
     query: DeviceProjectFilesQuery,
+  },
+  { route: "GET /api/v1/orgs/:orgId/devices/:id/private-hosts", params: DeviceParams },
+  {
+    route: "DELETE /api/v1/orgs/:orgId/devices/:id/private-hosts/:hostId",
+    params: DevicePrivateHostParams,
   },
 ];

@@ -7,11 +7,11 @@ Agents run commands and produce files in a **device**: a sandbox with its own fi
 - **Instances are disposable, files are not.** A device's instance is suspended after `sandbox.limits.suspendAfterIdleMinutes` (10) with no command from any of its conversations (files are kept; processes end, so a long-running server does not survive), resumed by the next command, and destroyed after `sandbox.limits.destroyAfterInactiveDays` (7) of disuse; its files stay until the device is deleted, and the next use starts a new instance on them. Deleting a device destroys the instance and the files (in a background job).
 - **Lost files** (the provider lost them): the device page offers "Rebuild files" (重建文件), which empties them (`POST /api/v1/orgs/:orgId/devices/:id/files/reset`, done by a background job); the next use starts with an empty workspace.
 - **IM conversations** (Slack, Lark) use the person's IM default device: `/device` in a direct message to the bot lists the devices, `/device <name>` picks the one for the next new conversation (after `/new`). Without a choice it is their default device. Anonymous IM guests have no device, so sandbox tools are unavailable to them.
-- **Paths in a shared file system**: attachments are placed in the workspace's `attachments/<conversation>/` (the first 12 hex digits of the root conversation's id), and skill files in `skills/<name>@<digest>/`, so conversations and skill versions don't overwrite each other. A local device reports its three roots in its hello; every kernel tool builds paths from them.
+- **Paths in a shared file system**: attachments are placed in the workspace's `attachments/<conversation>/` (the first 12 hex digits of the root conversation's id), and skill files in `skills/<name>@<digest>/`, so conversations and skill versions don't overwrite each other. A device with an owner reports its three roots in its hello; every kernel tool builds paths from them.
 
-The API is `/api/v1/orgs/:orgId/devices` (list, create, rename, delete, reset files; `agents.use`, human users only) and `POST /api/v1/orgs/:orgId/conversations` takes a `deviceId`. Device providers (`device-provider@1`, several side by side): Docker, E2B, or the kernel's own provider for local devices. Each device records its provider; after the super admin switches provider, the old provider's devices show as unavailable until it is back (their files are not migrated).
+The API is `/api/v1/orgs/:orgId/devices` (list, create, rename, delete, reset files; `agents.use`, human users only) and `POST /api/v1/orgs/:orgId/conversations` takes a `deviceId`. Device providers (`device-provider@1`, several side by side): Docker, E2B, or the kernel's own provider for computers connected with `capybara-device`. Each device records its provider; after the super admin switches provider, the old provider's devices show as unavailable until it is back (their files are not migrated).
 
-A local device connects to `<http.publicUrl>/device/connect`, which a replica with the `gateway` role serves (the web app forwards the WebSocket upgrade there when roles are split, `CAPYBARA_WEB_GATEWAY_URL`). See [Connected devices](../deploy/README.md#connected-devices) for the route, the proxy and the certificate.
+A computer running `capybara-device` connects to `<http.publicUrl>/device/connect`, which a replica with the `gateway` role serves (the web app forwards the WebSocket upgrade there when roles are split, `CAPYBARA_WEB_GATEWAY_URL`). See [Connected devices](../deploy/README.md#connected-devices) for the route, the proxy and the certificate.
 
 ## The sandbox and permission profiles
 
@@ -81,7 +81,7 @@ switch to Request approval). To stop such work, cancel the run or stop the comma
 device setting (the network, running outside the sandbox) does revoke the started work it no longer
 allows.
 
-**Cloud devices**: the container or microVM is the sandbox. Its whole file system is the scope and
+**Devices without an owner** (Docker, E2B and other provider-run devices): the container or microVM is the sandbox. Its whole file system is the scope and
 its network, which the sandbox extension enforces, is the sandbox network. There are no directory
 crossings and nothing runs outside it; the profiles differ only in who approves. A new
 host cannot be granted per call there: an org admin adds it to the org's list (a device's own list
@@ -98,30 +98,34 @@ Who sets the sandbox (each layer can only narrow the one above):
   `deviceNetwork` (`default`, `ceiling`, and the host list as a delta over the platform's:
   `base`, `extraHosts`, `excludedHosts`). Only a person widens them in the web, never an API token
   or the Platform tool. An org that needs egress control sets `deviceNetwork.ceiling: allowlist`.
-- **Device owner (local)**: the owner ceiling on the machine, `capybara-device ceiling set
-  [--outside-sandbox on|off] [--network open|allowlist] [--project-reach machine|paths|workspace]`, and
-  the owner's allowlist (`capybara-device policy add allowedDomains <host>`). With the allowlist
-  network the owner's list is the machine's ceiling: a per-call host grant counts only where it
-  covers the host. A new connection starts with outside-sandbox on (each such call still goes
-  through the approval its conversation's profile decides) and the open network; `capybara-device
-  ceiling set -c <device id> --outside-sandbox off` narrows it. The
-  machine's owner ceiling is the `device-local` provider's: the kernel reads what the provider
-  reports (its permission support and report), the same as for any provider. On the device page,
-  a local device's network is its own setting, as for every device (`PATCH
-  /api/v1/orgs/:orgId/devices/:id` with `network`), within what the provider allows.
-- **Device (cloud)**: follows its org's network until its owner picks one on the device page
+- **Device owner (a computer connected with `capybara-device`)**: the owner agrees to the rules
+  once, on the computer, when connecting, and no deployment layer changes them (device model
+  simplification spec §5.2). A conversation reads the whole computer except the deny list (secrets,
+  credentials and the program's own state) and writes the project directory (or, without a
+  project, the device workspace `~/.capybara/workspace/<deviceId>`), the workspace and temp; the
+  public internet and localhost are open; private addresses ask once per host in the conversation
+  and a remembered approval is listed on the device page's Approvals section, where the owner
+  revokes it; an extra writable directory is asked in the conversation and lasts for that
+  conversation (up to 24 hours); metadata addresses stay closed. Running outside the sandbox is off
+  until the owner turns it on in the dialog on the computer the first time it is needed; each such
+  call is then asked in the conversation. Host services ask the owner on the computer when each
+  starts (`capybara-device services` shows and sets the answer, `capybara-device prompts
+  list|allow|deny` answers the queued dialogs of a headless machine). Keep awake is a setting of
+  the device on its page. The org's one control is whether members may connect their computers (the
+  `device-local` provider's scope in the org); the device's network is not a setting.
+- **Device without an owner**: follows its org's network until its owner picks one on the device page
   (`PATCH /api/v1/orgs/:orgId/devices/:id` with `network: { mode: open | allowlist | none | null,
   hosts? }`; `null` follows the org again). The choice stays within the org's and the platform's
   ceilings (`device.network_not_allowed` above them), and its hosts only narrow the org's list,
   never add one. Through an API token or the Platform tool (`devices.set-network`) it only narrows.
   The change applies on the device's next use (files kept), or after a file reset where the
   provider applies limits to the file system; the page says which, and lists recent changes.
-  The platform's and org's outside-sandbox setting never touches a cloud device (it has no outside
+  The platform's and org's outside-sandbox setting never touches such a device (it has no outside
   of its sandbox), so toggling it updates no running instance.
 
 A crossing beyond a ceiling is unavailable under every profile, with an error naming who can
-change it (the device owner on the machine, an org admin, or the super admin). If the device
-cannot enforce its sandbox (no OS sandbox on a local machine), every profile refuses every command
+change it (the device owner on the computer, an org admin, or the super admin). If the device
+cannot enforce its sandbox (no OS sandbox on a connected computer), every profile refuses every command
 with a clear reason instead of running unsandboxed.
 
 ## Command review
@@ -162,33 +166,33 @@ agent should work in. A conversation may bind one project; the agent then reads 
 directory. A conversation without a project is in **free mode** (自由模式), exactly as before.
 
 - **Where they are kept**: the kernel keeps a device's projects (table `device_projects`, at most
-  100 per device), the same for a local machine and a cloud device. Only the device's owner sees and
+  100 per device), the same for every device. Only the device's owner sees and
   changes them.
 - **Adding one**: on the device page's 设置 view, the 项目 section (the 概览 view lists them
   read-only). The form takes the directory **relative to the device's base**, shown as a fixed
   prefix, and an optional name (default: the directory's name; 1-64 characters, not `.` or `..`, no
   `/` or control characters, no leading or trailing spaces, unique on the device). The base is the
-  owner's home directory for a local device in OS mode (reported by `capybara-device` when it
-  connects), else the device's workspace: a local device in Docker mode and a cloud device. The
+  owner's home directory for a device with an owner (reported by `capybara-device` when it
+  connects), else the device's workspace (a Docker or E2B device). The
   device is asked whether the directory exists and can be read before it is saved, so a typo fails
   at the form, and a directory its project reach does not allow is refused with the device's reason. The
   directory need not hold `.git` or `AGENTS.md` yet. A directory that holds the owner's home (`/`,
-  `/home`, `/Users` in any case, an ancestor of the home) is refused as too broad; the home itself is
-  allowed. Removing a project only drops it from the list: its files stay, and conversations bound to
+  `/home`, `/Users` in any case, an ancestor of the home) is refused as too broad, and so is the home
+  itself on a device with an owner: pick a directory below the home. Removing a project only drops it from the list: its files stay, and conversations bound to
   it continue in free mode.
 - **Suggestions**: the add dialog lists candidates from one scan on the device: the base and the
   directories up to two levels below it that hold `.git` or `AGENTS.md` (hidden directories,
   `node_modules` and symbolic links skipped; at most 50, at most 500 directories read).
 - **What the reach allows**: a device offers what it can read within its project reach. With
-  `workspace` reach, and on a cloud device, that is only the workspace; with `machine` reach on a
-  local device, any directory outside the deny list, and with `paths` reach, the listed project
+  `workspace` reach, and on a device without an owner, that is only the workspace; with `machine` reach on a
+  device with an owner, any directory outside the deny list, and with `paths` reach, the listed project
   paths. A saved project stays listed when the reach narrows: the device refuses it when it is used
   (a conversation bound to it starts without the project, which is reported unavailable, and work in
   its directory is refused with the device's reason, `project_refused`), and it works again once the
   reach allows it. The device enforces its ceiling on every access, so a saved path grants nothing
   by itself.
-- **Requirements**: a local device needs a `capybara-device` that supports projects (it announces
-  it when it connects; the section asks you to update an older one). A cloud device needs a sandbox
+- **Requirements**: a device with an owner needs a `capybara-device` that supports projects (it announces
+  it when it connects; the section asks you to update an older one). A device without an owner needs a sandbox
   extension that implements the project calls; with one that does not, its conversations stay in
   free mode.
 
@@ -232,13 +236,13 @@ device).
 
 ## Sandbox networks (org settings)
 
-`deviceNetwork` is the org's sandbox network for local and cloud devices alike.
+`deviceNetwork` is the org's sandbox network for every device.
 
 - **open** (the default): any public host on any port. Closed: private ranges (`10/8`, `172.16/12`,
   `192.168/16`, CGNAT `100.64/10`, `fc00::/7`), link-local and cloud metadata (`169.254/16`,
   `fe80::/10`, `fd00:ec2::254`, Azure's `168.63.129.16`), loopback and the host's own addresses,
-  multicast, broadcast and NAT64. A cloud device's sandbox extension enforces this outside the
-  container (Docker: its egress proxy; E2B: its network filter); a local device's proxy does.
+  multicast, broadcast and NAT64. A Docker or E2B device's sandbox extension enforces this outside the
+  container (Docker: its egress proxy; E2B: its network filter); the proxy of `capybara-device` does on a computer.
 - **allowlist**: only the org's hosts (the platform's `sandbox.limits.allowHosts`, by default npm,
   PyPI and GitHub's clone, archive, raw and release download addresses, minus the org's
   `excludedHosts` plus its `extraHosts`), plus per-call host grants. The closed ranges stay closed
@@ -250,7 +254,7 @@ device).
   chooses nothing narrower. Neither may be above the platform's `devices.network.ceiling`
   (`org.network_not_allowed`). Under `sandbox.limits.orgHosts: within`, grants and extras stay
   within the platform's list.
-- **Device lists only narrow**: a local owner's allowlist and a cloud device's own hosts are
+- **Device lists only narrow**: a device's own hosts are
   intersected with the org's hosts; they never add one.
 - **The platform kill switch**: `sandbox.limits.egress: none` closes every sandbox network. A call
   running outside the sandbox uses the machine's own network, which the kernel cannot cut (the

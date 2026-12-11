@@ -30,7 +30,6 @@ import {
   unitWantsDir,
   unitWantsLink,
 } from "../service/systemd.js";
-import { xdgConfigHome } from "../state.js";
 
 export type ServiceAction = "install" | "uninstall" | "start" | "stop" | "restart" | "status";
 
@@ -64,14 +63,13 @@ function defaultBinPath(): string {
   return fileURLToPath(new URL("../../bin/capybara-device.mjs", import.meta.url));
 }
 
-/** What the service needs from the installing shell: PATH (docker lives there) and the state dir. */
+/**
+ * What the service needs from the installing shell: PATH (the tools a command runs). The state
+ * directory is always `~/.capybara/device`, so nothing else carries over.
+ */
 export function serviceEnv(env: Record<string, string | undefined>): Record<string, string> {
-  const out: Record<string, string> = {};
   const path = env.PATH;
-  out.PATH = path !== undefined && path !== "" ? path : "/usr/local/bin:/usr/bin:/bin";
-  const xdg = xdgConfigHome(env);
-  if (xdg !== undefined) out.XDG_CONFIG_HOME = xdg;
-  return out;
+  return { PATH: path !== undefined && path !== "" ? path : "/usr/local/bin:/usr/bin:/bin" };
 }
 
 /** How often launchctl is asked whether the old service is gone. */

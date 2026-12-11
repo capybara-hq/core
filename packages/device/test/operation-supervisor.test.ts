@@ -27,6 +27,13 @@ const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
+const rules = {
+  writeRoots: [] as string[],
+  privateHosts: [] as string[],
+  publicNetwork: "open" as const,
+  outsideSandbox: true as const,
+};
+const fixed = { denyRead: [], protectedWrite: [], home: "/nonexistent", stateDir: "/nonexistent" };
 const scope = {
   operationId: "op",
   admitBeforeMs: 1000,
@@ -37,16 +44,7 @@ const scope = {
   profile: "full-access" as const,
   actor: { accountId: "a", conversationId: "r" },
   tag: "op",
-  filesystem: { kind: "device" as const },
-  network: { kind: "environment" as const },
-};
-const grant = {
-  full: true,
-  readRoots: ["/"],
-  writeRoots: ["/"],
-  hosts: [],
-  deniedReadRoots: [],
-  revision: "v",
+  rules,
 };
 const result = {
   exitCode: 0 as number | null,
@@ -111,10 +109,10 @@ const request = (stateDir: string) => ({
   managedOutput: { artifactRoot: stateDir, outputPath: join(stateDir, "artifact.out") },
   kind: "exec" as const,
   scope,
-  grant,
+  rules,
+  fixed,
   args: { command: "echo hello", timeoutMs: 1000, maxOutputBytes: 1000 },
   stateDir,
-  pythonPath: "/usr/bin/python3",
   runtimeHash: workspace.runtimeHash,
   beforeLaunch: async () => {},
   onLaunch: async () => {},
@@ -275,13 +273,17 @@ it.runIf(process.platform === "darwin")(
           const request: MacWorkerRequest = {
             kind: "exec",
             scope: { ...scope, operationId: id, admitBeforeMs: Date.now() + 30000 },
-            grant: {
-              full,
-              readRoots: full ? ["/"] : [project],
+            rules: {
               writeRoots: [],
-              hosts: [`127.0.0.1:${port}`],
-              deniedReadRoots: full ? [] : [stateDir, sibling],
-              revision: "fixture",
+              privateHosts: [],
+              publicNetwork: "open",
+              ...(full && { outsideSandbox: true as const }),
+            },
+            fixed: {
+              denyRead: full ? [] : [stateDir, sibling],
+              protectedWrite: full ? [] : [stateDir, sibling],
+              home: root,
+              stateDir,
             },
             args: {
               command: `/bin/cat '${sibling}/sentinel'; /usr/bin/curl --fail --silent --show-error --max-time 10 --noproxy '${full ? "*" : ""}' http://127.0.0.1:${port}/${id}`,
@@ -291,10 +293,7 @@ it.runIf(process.platform === "darwin")(
             },
             stateDir,
             managedOutput: { artifactRoot: stateDir, outputPath: join(stateDir, `${id}.out`) },
-            pythonPath: "/usr/bin/python3",
             runtimeHash: workspace.runtimeHash,
-            // the fixture listens on loopback, which only the trusted test seam reopens
-            allowPrivateProxyTargets: true,
             beforeLaunch: async () => {},
             onLaunch: async (info) => {
               identities.push(info.pid);
@@ -425,15 +424,14 @@ it.runIf(process.platform === "darwin")(
     const sealUrl = new URL("./runtime-seal.ts", import.meta.url).href;
     const request = {
       kind: "exec",
-      scope: { ...scope, operationId: "disconnect", admitBeforeMs: Date.now() + 30000 },
-      grant: {
-        full: false,
-        readRoots: [project],
-        writeRoots: [],
-        hosts: [`127.0.0.1:${port}`],
-        deniedReadRoots: [stateDir],
-        revision: "fixture",
+      scope: {
+        ...scope,
+        operationId: "disconnect",
+        admitBeforeMs: Date.now() + 30000,
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       },
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      fixed: { denyRead: [stateDir], protectedWrite: [stateDir], home: root, stateDir },
       args: {
         command: `/usr/bin/curl --fail --silent --show-error --max-time 10 --noproxy '' http://127.0.0.1:${port}/owned`,
         cwd: project,
@@ -441,10 +439,7 @@ it.runIf(process.platform === "darwin")(
         maxOutputBytes: 1000,
       },
       stateDir,
-      pythonPath: "/usr/bin/python3",
       runtimeHash: workspace.runtimeHash,
-      // the fixture listens on loopback, which only the trusted test seam reopens
-      allowPrivateProxyTargets: true,
     };
     await writeFile(
       script,
@@ -847,6 +842,26 @@ it.each(["stale", "invalid"])(
     expect(f.cancelled()).toBe(1);
   },
 );
+it("endDrain ends only a kernel stop's drain, never a generation switch's", async () => {
+  const f = await fixture();
+  const req = request(f.stateDir);
+  // a kernel stop's drain ends when the provider-off close resumes admission
+  f.supervisor.beginDrain("stop");
+  await expect(f.supervisor.start(req, "hash", 2000, signal)).rejects.toThrow(/draining/);
+  f.supervisor.endDrain();
+  await f.supervisor.start(req, "hash", 2000, signal);
+  // a generation switch keeps draining through endDrain
+  f.supervisor.beginDrain("generation");
+  f.supervisor.endDrain();
+  const fresh = {
+    ...req,
+    scope: { ...scope, operationId: "fresh", tag: "fresh" },
+    managedOutput: { artifactRoot: f.stateDir, outputPath: join(f.stateDir, "fresh.out") },
+  };
+  await expect(f.supervisor.start(fresh, "hash", 2000, signal)).rejects.toThrow(/draining/);
+  f.finish();
+});
+
 // Phase 8.4: graceful drain. A start RPC that already answered is not the task's owner: the
 // supervisor keeps owning the worker, and a drain waits for it.
 const idle = () => new Promise<void>((r) => setImmediate(r));
@@ -1060,92 +1075,6 @@ it("drain retries dirty control persistence once and waits for it", async () => 
   expect(done()).toBe(true);
   expect(f.supervisor.ownership().persistence).toBe(0);
 });
-it("keeps a native read's bytes out of the journal; a restarted retry gets an unknown outcome", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "cap-supervisor-read-"));
-  dirs.push(stateDir);
-  const dataB64 = Buffer.from("secret file bytes ".repeat(100)).toString("base64");
-  const options = {
-    stateDir,
-    deviceId: "d",
-    instanceGeneration: "g",
-    now: () => 1,
-    start: async (r: MacWorkerRequest) => {
-      await r.beforeLaunch();
-      await r.onLaunch({ pid: 123, token: "trusted-child" });
-      return {
-        ready: Promise.resolve(),
-        completion: Promise.resolve({ dataB64, truncated: false }),
-        cancel: async () => {},
-      };
-    },
-  };
-  const supervisor = new MacOperationSupervisor(options);
-  const read = {
-    kind: "native" as const,
-    native: { method: "readFile" as const, path: "/f", maxBytes: 4096 },
-    purpose: "operation" as const,
-    scope,
-    grant,
-    stateDir,
-    pythonPath: "/usr/bin/python3",
-    beforeLaunch: async () => {},
-    onLaunch: async () => {},
-  };
-  expect(await supervisor.execute(read, "hash", signal)).toEqual({ dataB64, truncated: false });
-  // a retry in this process still answers from the retained result
-  expect(await supervisor.execute(read, "hash", signal)).toEqual({ dataB64, truncated: false });
-  const journal = (await readdir(stateDir)).filter((name) => name.startsWith("operation-journal-"));
-  for (const name of journal)
-    expect(await readFile(join(stateDir, name), "utf8")).not.toContain(dataB64.slice(0, 40));
-  const recovered = new MacOperationSupervisor(options);
-  await expect(recovered.execute(read, "hash", signal)).rejects.toThrow(/outcome is unknown/);
-  // The completed read allows a new generation to bind.
-  expect(recovered.unsettledOtherGenerations("next")).toBe(0);
-  await expect(recovered.execute(read, "changed", signal)).rejects.toThrow(/input/);
-});
-it("bounds the read bytes it retains in memory: past the budget the oldest reads answer unknown", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "cap-supervisor-budget-"));
-  dirs.push(stateDir);
-  const payload = (n: number) => Buffer.alloc(1000, n).toString("base64");
-  const supervisor = new MacOperationSupervisor({
-    stateDir,
-    deviceId: "d",
-    instanceGeneration: "g",
-    now: () => 1,
-    retainedReadBytes: 2500,
-    start: async (r: MacWorkerRequest) => {
-      await r.beforeLaunch();
-      await r.onLaunch({ pid: 123, token: "trusted-child" });
-      const n = Number(r.scope.operationId.slice(1));
-      return {
-        ready: Promise.resolve(),
-        completion: Promise.resolve({ dataB64: payload(n), truncated: false }),
-        cancel: async () => {},
-      };
-    },
-  });
-  const read = (n: number) => ({
-    kind: "native" as const,
-    native: { method: "readFile" as const, path: "/f", maxBytes: 4096 },
-    purpose: "operation" as const,
-    scope: { ...scope, operationId: `r${n}` },
-    grant,
-    stateDir,
-    pythonPath: "/usr/bin/python3",
-    beforeLaunch: async () => {},
-    onLaunch: async () => {},
-  });
-  for (const n of [1, 2, 3]) await supervisor.execute(read(n), `h${n}`, signal);
-  // 3000 retained bytes exceed 2500: the oldest read gave its bytes up
-  await expect(supervisor.execute(read(1), "h1", signal)).rejects.toThrow(/outcome is unknown/);
-  for (const n of [2, 3])
-    expect(await supervisor.execute(read(n), `h${n}`, signal)).toEqual({
-      dataB64: payload(n),
-      truncated: false,
-    });
-  expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
-});
-
 describe("expired entries of an earlier generation", () => {
   const legacyEntry = (operationId: string, extra: Record<string, unknown> = {}) => ({
     ref: {
@@ -1306,13 +1235,12 @@ it("an admission that lapses while the device is busy is no scope refusal: nothi
     },
   });
   const request = {
-    kind: "native" as const,
-    native: { method: "stat" as const, path: "/f" },
-    purpose: "operation" as const,
+    kind: "exec" as const,
+    args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
     scope: { ...scope, operationId: "late", tag: "late", admitBeforeMs: 30_000 },
-    grant,
+    rules,
+    fixed,
     stateDir,
-    pythonPath: "/usr/bin/python3",
     beforeLaunch: async () => {},
     onLaunch: async () => {},
   };
@@ -1380,19 +1308,18 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
       await r.onLaunch({ pid: 456, token: "child" });
       return {
         ready: Promise.resolve(),
-        completion: Promise.resolve({ size: 1, isDir: false }),
+        completion: Promise.resolve(result),
         cancel: async () => {},
       };
     },
   };
   const stat = (operationId: string, admitBeforeMs: number) => ({
-    kind: "native" as const,
-    native: { method: "stat" as const, path: "/f" },
-    purpose: "operation" as const,
+    kind: "exec" as const,
+    args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
     scope: { ...scope, operationId, tag: operationId, admitBeforeMs },
-    grant,
+    rules,
+    fixed,
     stateDir,
-    pythonPath: "/usr/bin/python3",
     beforeLaunch: async () => {},
     onLaunch: async () => {},
   });
@@ -1414,10 +1341,7 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   ]);
   // the last commit on disk is a successor that dropped entries of its predecessor
   const restarted = new MacOperationSupervisor(options);
-  expect(await restarted.execute(stat("after", now + 30_000), "h-after", signal)).toEqual({
-    size: 1,
-    isDir: false,
-  });
+  expect(await restarted.execute(stat("after", now + 30_000), "h-after", signal)).toEqual(result);
   // a duplicate delivery of a pruned operation carries its long-past deadline: never run again
   await expect(restarted.execute(stat("settled", 100), "h", signal)).rejects.toThrow(/expired/);
   // a pruned revocation too: its request arriving late is expired, never run
@@ -1463,7 +1387,7 @@ it("removes a pruned revocation's control file once the pruning commit landed", 
       await r.onLaunch({ pid: 456, token: "child" });
       return {
         ready: Promise.resolve(),
-        completion: Promise.resolve({ size: 1, isDir: false }),
+        completion: Promise.resolve(result),
         cancel: async () => {},
       };
     },
@@ -1471,13 +1395,12 @@ it("removes a pruned revocation's control file once the pruning commit landed", 
   // any admission sweeps the journal
   await supervisor.execute(
     {
-      kind: "native" as const,
-      native: { method: "stat" as const, path: "/f" },
-      purpose: "operation" as const,
+      kind: "exec" as const,
+      args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
       scope: { ...scope, operationId: "next", tag: "next", admitBeforeMs: 3 * hour },
-      grant,
+      rules,
+      fixed,
       stateDir,
-      pythonPath: "/usr/bin/python3",
       beforeLaunch: async () => {},
       onLaunch: async () => {},
     },
@@ -1745,7 +1668,7 @@ describe("orphans a lost device process left behind", () => {
     });
   });
 
-  it("a native operation that fails after its helper launched settles once the helper is gone", async () => {
+  it("an operation that fails after its worker launched settles once the worker is gone", async () => {
     const stateDir = await mkdtemp(join(tmpdir(), "cap-supervisor-native-fail-"));
     dirs.push(stateDir);
     const t = table([]);
@@ -1768,13 +1691,12 @@ describe("orphans a lost device process left behind", () => {
     };
     const supervisor = new MacOperationSupervisor(options);
     const write = {
-      kind: "native" as const,
-      native: { method: "writeFile" as const, path: "/s/.capybara/x.json", dataB64: "" },
-      purpose: "preparation" as const,
+      kind: "exec" as const,
+      args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
       scope: { ...scope, operationId: "prep", tag: "prep", admitBeforeMs: Date.now() + 30_000 },
-      grant,
+      rules,
+      fixed,
       stateDir,
-      pythonPath: "/usr/bin/python3",
       beforeLaunch: async () => {},
       onLaunch: async () => {},
     };

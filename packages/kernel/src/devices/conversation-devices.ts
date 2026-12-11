@@ -6,10 +6,10 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { deviceHasOwner } from "../sandbox/device-owner.js";
 import type { SandboxMode } from "../sandbox/modes.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionFacts, type WorkingFacts } from "../sandbox/permission-facts.js";
-import { servesDialIn } from "../sandbox/providers.js";
 import { homeOf } from "../sandbox/review/rules.js";
 import { sandboxUnavailable } from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
@@ -342,9 +342,10 @@ export class ConversationDevices {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (own) return onOrOff(own.id);
-    // a dial-in default provider makes no default device (DevicesService.ensureDefault)
+    // a default provider whose devices have an owner (dial-in) makes no default device
+    // (DevicesService.ensureDefault)
     const fallback = await this.selection.defaultFor(orgId);
-    if (fallback !== undefined && !servesDialIn(fallback)) return null;
+    if (fallback !== undefined && !deviceHasOwner(fallback)) return null;
     return this.unboundReason(orgId);
   }
 

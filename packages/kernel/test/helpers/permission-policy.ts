@@ -146,9 +146,11 @@ export async function permissionFixture(
     async operation(_h: unknown, scope: SandboxOperationScope) {
       scopes.push(scope);
       const check = (target: string, write: boolean) => {
-        if (scope.filesystem.kind === "device") return;
+        const fs = scope.filesystem;
+        if (fs === undefined) throw new Error("The fixture provider has no owner: no rules");
+        if (fs.kind === "device") return;
         // the fixture's read rule: the project root and the write roots
-        const { projectRoot, writeRoots } = scope.filesystem;
+        const { projectRoot, writeRoots } = fs;
         const roots = write
           ? writeRoots
           : [...(projectRoot === null ? [] : [projectRoot]), ...writeRoots];

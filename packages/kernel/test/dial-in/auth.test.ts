@@ -754,7 +754,9 @@ describe("a dial-in device's sandbox network", () => {
   const patchDevice = (req: Req, id: string, payload: Record<string, unknown>) =>
     req({ method: "PATCH", url: `/api/v1/orgs/${orgId}/devices/${id}`, payload });
 
-  it("local device: open network on the web → clamped by the org ceiling, audited, epoch bumped", async () => {
+  it("local device: no network setting and no org or platform ceiling (it has an owner)", async () => {
+    // device model simplification design, §5.2: the internet is open on a device with an owner;
+    // its network is not set on the web, by the org or by the platform
     const m = await member();
     const g = await login(m.req, "Laptop");
     expect(await envView(m.req, g.deviceId)).toMatchObject({
@@ -765,77 +767,20 @@ describe("a dial-in device's sandbox network", () => {
     await setOrgDeviceNetwork({ ceiling: "allowlist" });
     try {
       const before = await authorityEpoch(g.deviceId);
-      const res = await patchDevice(m.req, g.deviceId, { network: { mode: "open" } });
-      expect(res.statusCode, res.body).toBe(400);
-      expect(errCode(res)).toBe("device.network_not_allowed");
+      for (const network of [{ mode: "open" }, { mode: "none" }]) {
+        const res = await patchDevice(m.req, g.deviceId, { network });
+        expect(res.statusCode, res.body).toBe(400);
+        expect(errCode(res)).toBe("device.network_not_allowed");
+      }
       expect(await networkAudits(g.deviceId)).toHaveLength(0);
-      await setOrgDeviceNetwork({ ceiling: "open" });
-      const ok = await patchDevice(m.req, g.deviceId, { network: { mode: "open" } });
-      expect(ok.statusCode, ok.body).toBe(200);
-      expect((ok.json() as { device: DeviceView }).device.sandbox).toMatchObject({
+      expect(await authorityEpoch(g.deviceId)).toBe(before);
+      // the org's allowlist ceiling does not narrow it
+      expect((await envView(m.req, g.deviceId)).sandbox).toMatchObject({
         network: "open",
-        ownNetwork: "open",
-      });
-      expect(await networkAudits(g.deviceId)).toEqual([
-        {
-          detail: {
-            from: { mode: null, hosts: [] },
-            to: { mode: "open", hosts: [] },
-            by: m.id,
-            via: "web",
-          },
-        },
-      ]);
-      expect(await authorityEpoch(g.deviceId)).toBeGreaterThan(before);
-      // the page's recent changes carry it: kind network, via web, from → to
-      const view = await envView(m.req, g.deviceId);
-      expect(view.sandbox.recent[0]).toMatchObject({
-        kind: "network",
-        via: "web",
-        network: { from: { mode: null, hosts: [] }, to: { mode: "open", hosts: [] } },
-        by: { id: m.id },
+        networkCeiling: "open",
       });
     } finally {
       await setOrgDeviceNetwork(null);
-    }
-  });
-
-  it("local device: the platform's ceiling clamps it too (allowlist only, open refused)", async () => {
-    const m = await member();
-    const g = await login(m.req, "Clamped");
-    await accountsFor(db).createLocal({
-      login: "platform-admin",
-      password: PW,
-      displayName: "P",
-      superAdmin: true,
-    });
-    const admin = await session(k, "platform-admin");
-    const platformCeiling = async (ceiling: "allowlist" | null) => {
-      const res = await admin({
-        method: "PUT",
-        url: "/api/v1/admin/settings",
-        payload: { devicesNetwork: { ceiling } },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-    };
-    await platformCeiling("allowlist");
-    try {
-      const res = await patchDevice(m.req, g.deviceId, { network: { mode: "open" } });
-      expect(res.statusCode, res.body).toBe(400);
-      expect(errCode(res)).toBe("device.network_not_allowed");
-      expect(await networkAudits(g.deviceId)).toHaveLength(0);
-      const view = await envView(m.req, g.deviceId);
-      expect(view.sandbox).toMatchObject({
-        networkCeiling: "allowlist",
-        layer: { network: "platform" },
-      });
-      // within the ceiling it is set as usual
-      const ok = await patchDevice(m.req, g.deviceId, {
-        network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
-      });
-      expect(ok.statusCode, ok.body).toBe(200);
-    } finally {
-      await platformCeiling(null);
     }
   });
 
@@ -852,7 +797,7 @@ describe("a dial-in device's sandbox network", () => {
     expect((await envView(m.req, g.deviceId)).machine).not.toBeNull();
   });
 
-  it("devices.set-network narrows a local device too", async () => {
+  it("devices.set-network refuses a local device: it has no network setting", async () => {
     const m = await member();
     const g = await login(m.req, "Narrowed");
     const o = k.app.get(PlatformOperations).get("devices.set-network");
@@ -869,19 +814,10 @@ describe("a dial-in device's sandbox network", () => {
       deviceId: g.deviceId,
       network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
     });
-    expect(await withOrgScope(ctx.orgId, () => o.precheck?.(input, ctx))).toEqual({ ok: true });
-    const r = (await withOrgScope(ctx.orgId, () => o.run(input, ctx))) as {
-      device: { dialIn: boolean; sandbox: { network: string; hosts: string[] } };
-    };
-    expect(r.device).toMatchObject({
-      dialIn: true,
-      sandbox: { network: "allowlist", hosts: ["registry.npmjs.org"] },
+    await expect(withOrgScope(ctx.orgId, () => o.run(input, ctx))).rejects.toMatchObject({
+      code: "device.network_not_allowed",
     });
-    expect((await networkAudits(g.deviceId)).at(-1)?.detail).toMatchObject({
-      to: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
-      via: "agent",
-      operation: "devices.set-network",
-    });
+    expect(await networkAudits(g.deviceId)).toHaveLength(0);
   });
 });
 

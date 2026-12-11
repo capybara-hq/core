@@ -38,9 +38,12 @@ const ROOT_MARKER = ".capybara-device";
 
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** The roots of a device directory: `<dir>/workspace`, `<dir>/skills`, `<dir>/tmp`. */
-export function osRoots(dir: string): SandboxRoots {
-  return { workspace: join(dir, "workspace"), skills: join(dir, "skills"), tmp: join(dir, "tmp") };
+/**
+ * The roots of a device: its workspace (`~/.capybara/workspace/<deviceId>`, apart from the device
+ * directory) and `<dir>/skills`, `<dir>/tmp` in the device directory (`~/.capybara/devices/<id>`).
+ */
+export function osRoots(dir: string, workspace: string): SandboxRoots {
+  return { workspace, skills: join(dir, "skills"), tmp: join(dir, "tmp") };
 }
 
 /**
@@ -308,11 +311,13 @@ export class OutputCap {
 const MARKER_TEXT = "This directory is a capybara-device directory.\n";
 
 /**
- * Creates (or completes) a device directory: the marker and the three roots. Only `login`
- * calls it, so logging in again after the files were lost starts the device afresh.
+ * Creates (or completes) a device directory: the marker and the three roots, the workspace
+ * private to this user (0700). Only `login` calls it, so logging in again after the files were
+ * lost starts the device afresh.
  */
-export function prepareDeviceDir(dir: string): void {
-  for (const r of Object.values(osRoots(dir))) mkdirSync(r, { recursive: true });
+export function prepareDeviceDir(dir: string, workspace: string): void {
+  mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  for (const r of Object.values(osRoots(dir, workspace))) mkdirSync(r, { recursive: true });
   const marker = join(dir, ROOT_MARKER);
   if (!existsSync(marker)) writeFileSync(marker, MARKER_TEXT);
 }

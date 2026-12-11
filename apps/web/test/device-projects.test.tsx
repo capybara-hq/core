@@ -60,6 +60,8 @@ const cloud = (over: Record<string, unknown> = {}) => ({
     network: { kind: "open-public", hosts: [] },
   },
   sandbox: sandbox(),
+  keepAwake: over.dialIn === true ? "while-busy" : null,
+  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });
@@ -96,6 +98,7 @@ const projectList = (over: Record<string, unknown> = {}) => ({
 const routes = (device: unknown, list: unknown = projectList()) => ({
   [`GET ${BASE}/e1`]: () => json(200, { device }),
   [`GET ${PROJECTS}`]: () => json(200, list),
+  [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 });
 // Drains the effects and promise callbacks already queued: a fetch a render starts is issued
 // synchronously, so "nothing was fetched" needs no timer, only the queue emptied.
@@ -284,6 +287,34 @@ describe("the 项目 tab", () => {
     // the dialog stays, the list is not read again
     expect(screen.getByRole("dialog", { name: P.addTitle })).toBeTruthy();
     expect(gets(calls, PROJECTS)).toBe(before);
+  });
+
+  it("a machine's refusal shows its own reason; the project reach has no copy left", async () => {
+    stubApi({
+      ...routes(local()),
+      [`GET ${PROJECTS}/candidates`]: () =>
+        json(200, { candidates: [], base: "/workspace", supported: true }),
+      [`POST ${PROJECTS}`]: () =>
+        json(422, {
+          error: {
+            code: "device.project_refused",
+            message: "Inside the device program's state",
+            details: [{ reason: { en: "Inside the device program's state" } }],
+          },
+        }),
+    });
+    await renderDetail();
+    const user = await openProjects();
+    await user.click(within(await projectsSection()).getByRole("button", { name: P.add }));
+    const dialog = await screen.findByRole("dialog", { name: P.addTitle });
+    const path = within(dialog).getByRole("textbox", { name: P.pathLabel });
+    await user.type(path, "state");
+    await user.click(within(dialog).getByRole("button", { name: P.addSubmit }));
+    expect(await within(dialog).findByText("Inside the device program's state")).toBeTruthy();
+    expect(path.getAttribute("aria-invalid")).toBe("true");
+    // the kernel still emits project_outside_mode for devices without an owner until phase 4
+    // (device model simplification §7), so its message stays
+    expect("project_outside_mode" in en.errors.device).toBe(true);
   });
 
   it("a name refusal lands under the name field", async () => {

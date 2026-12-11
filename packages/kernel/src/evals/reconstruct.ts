@@ -91,6 +91,8 @@ function samePlan(a: FitPlan | null | undefined, b: FitPlan | undefined): boolea
  *   case never consults `definitions` (no `definition_missing`);
  * - `device_sandbox_changed`: the rebuilt permission context's `sandbox` block differs from the one
  *   the recorded metadata names (see {@link recordedPermissionContextDrift});
+ * - `device_rules_changed`: the rebuilt owner device rules (writable directories) differ from the
+ *   ones the recorded metadata names (see {@link recordedPermissionContextDrift});
  * - `params_changed`: without candidate params, sanitizing the recorded params against the model's
  *   declarations dropped a key or changed a value (another model, or its declarations changed);
  * - `media_missing`：某附件记录里不是「不再可用」，还原时却取不到；
@@ -120,6 +122,13 @@ export type DriftReason =
    * change between runs is recorded input: zero drift.
    */
   | "device_sandbox_changed"
+  /**
+   * Device model simplification (§6.2): the snapshot rebuilds other owner device rules (the
+   * writable directories of a context whose sandbox block carries `owner`) for the request than
+   * the ones its recorded metadata names (`permissionContext.rules`). An approved directory
+   * between requests is recorded input: zero drift.
+   */
+  | "device_rules_changed"
   | "params_changed"
   /**
    * UI refresh B: a non-baseline reconstruction whose run used a person's mid-conversation model
@@ -159,6 +168,7 @@ const DRIFT_ORDER: readonly DriftReason[] = [
   "subagent_changed",
   "permission_profile_changed",
   "device_sandbox_changed",
+  "device_rules_changed",
   "params_changed",
   "model_switched",
   "media_missing",
@@ -276,6 +286,8 @@ export function recordedPermissionContextDrift(
     drift.push("permission_profile_changed");
   // the sandbox block the request saw, against the one the snapshot rebuilds
   if (parsed.data.sandbox !== rebuilt.sandbox) drift.push("device_sandbox_changed");
+  // the owner rules the request saw (its writable directories), against the rebuilt ones
+  if (parsed.data.rules !== rebuilt.rules) drift.push("device_rules_changed");
   return drift;
 }
 

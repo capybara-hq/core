@@ -23,10 +23,15 @@ export {
 } from "./credential-placement.js";
 export * from "./ctx.js";
 export * from "./define-extension.js";
-export { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
+export {
+  DEVICE_DEFAULT_STATE_PATH,
+  DEVICE_DENIED_SECRET_PATHS,
+  DEVICE_WORKSPACES_PATH,
+} from "./device-denied-paths.js";
 export * from "./device-operation.js";
-export type { DeviceProjectReach } from "./device-protocol.js";
+export { DEVICE_CLOSE_PROVIDER_OFF } from "./device-protocol.js";
 export * from "./device-provider.js";
+export * from "./device-rules.js";
 export * from "./device-service.js";
 export * from "./device-site-access.js";
 export * from "./dial-in.js";

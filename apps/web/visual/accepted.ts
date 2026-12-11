@@ -54,6 +54,10 @@ export const ACCEPTED: string[] = [
   "tool-group",
   "tool-row",
   "diff-block",
+  // device model simplification phase 1 added states `network-private`, `network-private-allowed`,
+  // `network-private-once`, `directory-conversation` and `directory-conversation-allowed`: blocks
+  // in place, the reference PNGs and the side-by-side review wait for the reference-update and
+  // visual-update workflows
   "approval-block",
   // network facts (network ask spec §6.5): blocks and size table in place; the reference PNGs wait
   // for the reference-update workflow

@@ -23,6 +23,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { ownerRootRefusal } from "../sandbox/operation-rules.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
@@ -33,6 +34,7 @@ import {
   baseOf,
   clipped,
   type DeviceProjectScope,
+  machineRefusal,
   nameInvalid,
   nameTaken,
   outsideMode,
@@ -196,7 +198,14 @@ export class DeviceProjectsService {
           (c) =>
             validateSandboxPathShape(c.path).length === 0 &&
             (c.path === base || c.path.startsWith(base === "/" ? "/" : `${base}/`)) &&
-            isDeviceProjectName(c.suggestedName),
+            isDeviceProjectName(c.suggestedName) &&
+            // a directory the machine never writes (the home itself, a system directory) is no
+            // project on a device with an owner: not offered, as adding it would be refused
+            !(
+              scope.owner === true &&
+              scope.home !== null &&
+              ownerRootRefusal(c.path, scope.home, scope.workspace) !== null
+            ),
         )
         .slice(0, MAX_DEVICE_SCAN_RESULTS)
         .map((c) => ({
@@ -270,6 +279,7 @@ export class DeviceProjectsService {
       posix.normalize(posix.join(early, input.path === "" ? "." : input.path)),
     );
     if (aboveHome(path, scope.home)) throw tooBroad(input.name);
+    refuseMachineRoot(scope, path);
     const resolved = await this.onDevice(
       orgId,
       accountId,
@@ -545,7 +555,20 @@ function resolve(scope: Scope, workspace: string, relative: string, name?: strin
   const path = trimSlash(posix.normalize(posix.join(base, relative === "" ? "." : relative)));
   if (validateSandboxPathShape(path).length > 0) throw outsideMode(path);
   if (aboveHome(path, scope.home)) throw tooBroad(name);
+  refuseMachineRoot(scope, path);
   return path;
+}
+
+/**
+ * On a device with an owner a project is a write root: a directory its machine never writes
+ * (`machineWriteRootRefusal` against the reported home: a system directory, the deny list, a
+ * protected path, `/`) is refused as the machine would (`device.project_refused`, with its
+ * reason), never stored. Without a reported home the machine alone decides.
+ */
+function refuseMachineRoot(scope: Scope, path: string): void {
+  if (scope.owner !== true || scope.home === null) return;
+  const refusal = ownerRootRefusal(path, scope.home, scope.workspace);
+  if (refusal !== null) throw machineRefusal(path, refusal);
 }
 
 /**
@@ -587,9 +610,11 @@ const pathMissing = (path: string): ApiError =>
   );
 
 /**
- * What a failed `list(path)` becomes. A provider's `ProjectPathRefusedError` is
- * `device.project_refused` with its reason; the owner browse scope refusing the path is the
- * device refusing it (`device.project_outside_mode`, the browse scope gives no reason). Any other
+ * What a failed `list(path)` becomes. The kernel narrows no browse (reads are machine-wide on a
+ * device with an owner, the whole instance on one without: core#1543), so every refusal is the
+ * device's own, `device.project_refused`: a provider's `ProjectPathRefusedError` with its reason
+ * (en + zh), the owner browse scope refusing the path with the kernel's reason (the scope gives
+ * none the person may read). Any other
  * error alone cannot tell a file or an unreadable directory from a failure on the device, so the
  * device is asked `stat(path)`: a file or a directory it cannot list is the path's problem (422 `device.project_path_unreadable`), a
  * missing path `device.project_path_missing`, and a `stat` that fails too means the device could
@@ -611,12 +636,14 @@ export async function listFailure(
   if (isProjectPathRefusedError(e)) {
     return new ApiError("device.project_refused", e.reason.en, [{ reason: e.reason }]);
   }
-  // the owner browse scope refusing the path is the device refusing it
+  // the owner browse scope refusing the path is the device refusing it, without a reason of its
+  // own the person may read: the kernel's
   if (isSandboxScopeDeniedError(e)) {
-    return new ApiError(
-      "device.project_outside_mode",
-      `The device refused ${clipped(label)}: it is outside what the device lets a project reach`,
-    );
+    const reason = {
+      en: `The device refused ${clipped(label)}: it does not serve this directory`,
+      zh: `设备拒绝了 ${clipped(label)}：它不提供这个目录`,
+    };
+    return new ApiError("device.project_refused", reason.en, [{ reason }]);
   }
   let st: { size: number; isDir: boolean } | null;
   try {

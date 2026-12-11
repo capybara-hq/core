@@ -8,11 +8,6 @@ import { checkBootstrapPreseed } from "../bootstrap-preseed.js";
 import { checkComposeEnv } from "../compose-env.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkConfigDocs } from "../config-docs.js";
-import {
-  checkDeviceImagePin,
-  DEVICE_IMAGE_PIN_FILE,
-  DEVICE_SOURCE_DIR,
-} from "../device-image-pin.js";
 import { checkSdkComments } from "../english-comments.js";
 import { checkDesignI18n, checkI18n, checkWebI18nKeys } from "../i18n.js";
 import { checkKernelConventions } from "../kernel-conventions.js";
@@ -106,10 +101,5 @@ export const RUNNERS: Record<string, NamedCheck> = {
   "model-provider-calls": {
     name: "Model provider calls",
     run: () => checkModelProviderCalls(root),
-  },
-  "device-image-pin": {
-    name: "device image pin",
-    run: () =>
-      checkDeviceImagePin(join(root, DEVICE_IMAGE_PIN_FILE), join(root, DEVICE_SOURCE_DIR)),
   },
 };

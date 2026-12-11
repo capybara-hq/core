@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DeviceAccessError,
-  type DeviceProjectReach,
   type DeviceProvider,
   type DeviceServiceSpec,
 } from "@capybara-hq/plugin-sdk";
@@ -23,6 +22,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
+import type { DeviceProjectReach } from "../../src/sandbox/device-sandbox.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { SandboxLockLostError } from "../../src/sandbox/leases.js";
 import { LoopbackLivePorts } from "../../src/sandbox/loopback-live-ports.js";
@@ -193,8 +193,6 @@ beforeEach(async () => {
   loopbackAdmitted = true;
   reach = undefined;
   const facts = {
-    projectReachAuthority: async () =>
-      reach === undefined ? undefined : { ceiling: reach, instanceGeneration: "73" },
     deviceSandboxFacts: async () => ({
       box: {
         projectReach: reach,
@@ -204,7 +202,7 @@ beforeEach(async () => {
       },
       support: null,
     }),
-  } as unknown as Pick<PermissionFacts, "deviceSandboxFacts" | "projectReachAuthority">;
+  } as unknown as Pick<PermissionFacts, "deviceSandboxFacts">;
   const host = new TransactionHost(raw, createLogger("error"));
   const authorityDb = new KernelDb(raw, host);
   const authority = new PermissionAuthorityLock(authorityDb, host, new XactLock(authorityDb, host));
@@ -272,26 +270,6 @@ describe("device services", () => {
       ),
     ).rejects.toThrow("Device service authority changed");
     expect(dispatch).not.toHaveBeenCalled();
-  });
-
-  it("requires the narrowed generation authority before requesting a running service", async () => {
-    await services.ensure(use(), spec(), signal());
-    reach = "workspace";
-    const ensure = provider.ensureService?.bind(provider);
-    if (!ensure) throw new Error("Expected fake service support");
-    const observed = vi.fn(ensure);
-    provider.ensureService = observed;
-    const answer = await services.request(use(), "fake-ext.echo", text("guarded"), 5_000, signal());
-    expect(new TextDecoder().decode(answer)).toBe("guarded");
-    expect(observed).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ name: "fake-ext.echo" }),
-      expect.any(AbortSignal),
-      expect.objectContaining({
-        ifRunning: true,
-        projectReach: { ceiling: "workspace", instanceGeneration: "73" },
-      }),
-    );
   });
 
   it("files are written into the service state dir, not the project root", async () => {

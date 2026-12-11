@@ -20,6 +20,8 @@ const dependents = [
   ["device_machines", "id"],
   ["device_loopback_grants", "id"],
   ["device_site_grants", "id"],
+  ["device_private_hosts", "id"],
+  ["conversation_device_directories", "id"],
   ["device_projects", "name"],
   ["device_permission_reports", "device_id"],
   ["device_instance_destructions", "provider, instance_generation"],
@@ -33,6 +35,7 @@ const blocked = (reason: string) => ({ done: false, blocked: reason });
 const scopedDeviceReferences = [
   "automations",
   "background_tasks",
+  "conversation_device_directories",
   "conversations",
   "device_conversation_notices",
   "device_defaults",
@@ -40,6 +43,7 @@ const scopedDeviceReferences = [
   "device_instances",
   "device_loopback_grants",
   "device_machines",
+  "device_private_hosts",
   "device_service_event_cursors",
   "device_service_events",
   "device_site_grants",
@@ -143,6 +147,10 @@ export class AccountDeviceCleanup {
         WHERE g.device_id=${device.id} AND (g.org_id<>${orgId} OR c.org_id<>${orgId} OR c.account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_loopback_grants g JOIN capybara.conversations c ON c.id=g.conversation_id
         WHERE g.device_id=${device.id} AND (g.org_id<>${orgId} OR c.org_id<>${orgId} OR c.account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.conversation_device_directories g JOIN capybara.conversations c ON c.id=g.root_conversation_id
+        WHERE g.device_id=${device.id} AND (g.org_id<>${orgId} OR c.org_id<>${orgId} OR c.account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_private_hosts WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR granted_by<>${accountId})
       LIMIT 1`.execute(this.db.db),
     );
     if (survivor.rows.length) return blocked("personal-device-dependency");

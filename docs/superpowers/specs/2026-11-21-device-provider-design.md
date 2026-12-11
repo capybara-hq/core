@@ -146,6 +146,9 @@ index `device_machines_active_uq` and `issue` revoking the active row; it is unc
 
 ### 6.1 Contract
 
+> **Superseded in part (2026-12-11).** `limitedBy` and the owner-ceiling layer of §6.1 are replaced by the owner's rules (§5.2) and `device-provider@2`; the SDK removes them in phase 4. See `2026-12-06-device-model-simplification-design.md` §7.
+
+
 `device-provider@1` is today's `SandboxProvider` (permission v2 members, lifecycle, I/O,
 background, `list` / `scan`) renamed, with `multi` cardinality and these changes:
 

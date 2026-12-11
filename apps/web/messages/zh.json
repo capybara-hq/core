@@ -342,9 +342,9 @@
       "permission_profile_not_allowed": "此权限配置在本组织不可用。",
       "not_found": "组织不存在或你已不是成员。",
       "sandbox_egress_not_allowed": {
-        "default": "扩大组织的云设备网络需要由人在组织设置里操作。",
+        "default": "扩大组织的设备网络需要由人在组织设置里操作。",
         "outside_ceiling": "平台把沙箱主机限制在它的清单内：请超级管理员把这个主机加入平台的白名单。",
-        "open_not_allowed": "平台把沙箱网络限制在它的白名单内：不能使用开放的云设备网络。"
+        "open_not_allowed": "平台把沙箱网络限制在它的白名单内：不能使用开放的设备网络。"
       },
       "last_owner": "组织至少要保留一个组织所有者。",
       "owner_required": "只有组织所有者可以执行这个操作。",
@@ -473,7 +473,7 @@
       "scope_not_allowed": "此审批只能允许本次。",
       "inputs_invalid": "填写的内容有误。",
       "input_leaked": "这个值在对话里出现过，视为已泄露。请到服务商那里新建一个再填写。",
-      "loopback_unavailable": "这台设备现在不能向浏览器开放本机端口。",
+      "loopback_unavailable": "这台设备现在不能向浏览器开放该设备上的端口。",
       "inputs_not_expected": "这项审批不需要填写内容。"
     },
     "question": {
@@ -652,17 +652,17 @@
       "file_not_found": "沙箱里没有这个文件。",
       "file_is_directory": "这个路径是目录，请指定一个文件。",
       "file_too_large": "文件过大。",
-      "open_network_refused": "云端沙箱服务拒绝为该设备提供开放网络，沙箱未创建。组织管理员可以把组织的云设备网络改为白名单，并让设备处于沙箱模式（由设备所有者切换，或组织关闭自动模式）；或由超级管理员改用提供开放网络的沙箱服务。",
-      "create_failed": "无法创建云端沙箱。请重试；如果一直失败，请让超级管理员检查沙箱扩展的设置。"
+      "open_network_refused": "沙箱服务拒绝为该设备提供开放网络，沙箱未创建。组织管理员可以把组织的设备网络改为白名单，并让设备处于沙箱模式（由设备所有者切换，或组织关闭自动模式）；或由超级管理员改用提供开放网络的沙箱服务。",
+      "create_failed": "无法创建沙箱。请重试；如果一直失败，请让超级管理员检查沙箱扩展的设置。"
     },
     "device": {
       "not_found": "该设备不存在或已被删除。",
       "name_taken": "你已有同名设备，请换一个名称。",
       "limit_reached": "设备数量已达上限，请先删除一个再新建。",
       "unavailable": "该设备的提供方未在本组织开启或未安装。文件会保留，请联系组织管理员重新开启该提供方。",
-      "files_lost": "该设备的文件已丢失。云端设备请在设备页面重建文件；本地设备请在机器上先运行 capybara-device logout，再运行 capybara-device login 连接到同一个设备。",
+      "files_lost": "该设备的文件已丢失。如果文件由设备的提供方保管，请在设备页面重建文件；如果设备是你登录的一台机器，请在该机器上先运行 capybara-device logout，再运行 capybara-device login 连接到同一个设备。",
       "forbidden": "你已无法使用该设备。",
-      "files_on_device": "本地设备的文件保存在机器上，不能在平台上重建。请在机器上先运行 capybara-device logout，再运行 capybara-device login 连接到同一个设备。",
+      "files_on_device": "该设备的文件保存在登录它的机器上，不能在平台上重建。请在机器上先运行 capybara-device logout，再运行 capybara-device login 连接到同一个设备。",
       "offline": "这台电脑当前未连接，请在电脑上启动 capybara-device 后重试。",
       "program_outdated": "这台电脑上的设备程序版本过旧，请更新后重新连接。",
       "credential_invalid": "这台电脑的连接凭据已失效，请在电脑上重新连接。",
@@ -670,9 +670,9 @@
       "project_name_invalid": "该项目名称不可用：请使用 1-64 个字符，不能是 . 或 ..，不含 / 或控制字符，首尾不留空格。",
       "project_name_taken": "这台设备上已有同名项目，请换一个名称。",
       "project_limit_reached": "这台设备的项目已达 100 个上限，请先移除一个再添加。",
-      "project_outside_mode": "该目录超出了该设备的项目范围。项目范围为工作区时，只有工作区内的目录可以作为项目；电脑的所有者可以在电脑上放宽范围。",
+      "project_outside_mode": "这个目录超出了组织为这台设备允许的范围。",
       "project_path_missing": "设备上不存在该目录，请检查路径。",
-      "project_path_too_broad": "这个目录包含主目录（或其他人的文件），范围太大。请选择项目自己的目录，或主目录及其下的目录。",
+      "project_path_too_broad": "这个目录包含主目录（或其他人的文件），范围太大。请选择项目自己的目录，即主目录下的某个目录。",
       "project_refused": "设备拒绝了这个目录。",
       "project_path_unreadable": "该路径是文件或在设备上无法读取，请选择一个可读的目录。",
       "project_not_found": "这台设备上没有该名称的项目。",
@@ -690,7 +690,9 @@
       "outside_sandbox_not_allowed": "平台、你的组织、设备所有者或该设备的提供方不允许此设备在沙箱外运行。",
       "provider_unavailable": "这台设备的提供方可能在本组织未开启、未安装、不接受机器连接，或已被平台暂停。平台暂停请联系超级管理员恢复，其他情况请联系组织管理员。",
       "provider_required": "请选择一个设备提供方。如果没有可选的，请联系组织管理员开启。如果提供方已被平台暂停，请联系超级管理员恢复。",
-      "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。"
+      "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。",
+      "setting_not_allowed": "保持唤醒是用 capybara-device 连接的电脑的设置；这台设备没有所有者的电脑。",
+      "private_host_not_found": "这台设备已不再记住这个私有主机，请刷新页面。"
     },
     "app_auth": {
       "code_invalid": "登录链接已失效，请在 {product} 应用中重新登录。",
@@ -1910,7 +1912,7 @@
     "pickDevice": "设备",
     "deviceNote": "发出第一条消息后不能更换",
     "noDevice": "不用设备",
-    "deviceOffline": "你的本地设备都已离线，本对话将在没有设备的情况下开始。在机器上启动 capybara-device 后即可使用设备。",
+    "deviceOffline": "你的设备都已离线，本对话将在没有设备的情况下开始。在机器上启动 capybara-device 后即可使用设备。",
     "deviceLocked": "发送第一条消息后不能再换设备",
     "projectLocked": "发送第一条消息后不能再换项目",
     "projectGroup": "项目",
@@ -2062,7 +2064,6 @@
       },
       "notice": {
         "providerOutdated": "此设备的沙箱插件（{plugin} {version}）需要更新后才能运行设备工具，请超级管理员在「插件」中更新。",
-        "deviceUpdate": "此设备上的设备程序版本过旧，无法遵守本组织适用的设备项目范围上限。请在设备所在的电脑上更新 capybara-device 并重新连接，之后即可使用设备工具。",
         "runtime": "此设备的运行环境无法执行沙箱限制，设备工具暂时无法运行。"
       },
       "configureReview": "设置审查模型",
@@ -2076,6 +2077,8 @@
         "body": "命令仍在沙箱中运行；智能体超出沙箱的请求{outside}会自动批准并记录。平台和连接器操作也不再询问，直接执行并记录。",
         "bodyNoDevice": "平台和连接器操作不再询问，直接执行并记录。",
         "outside": "（包括在沙箱外运行命令）",
+        "bodyOwner": "命令仍在这台设备的沙箱中运行；智能体超出沙箱的请求（在其他目录写入、访问内网地址）会自动批准并记录。{outside}平台和连接器操作也不再询问，直接执行并记录。",
+        "outsideOwner": "在沙箱外运行命令还需要主人在这台电脑上开启；开启后，每条这样的命令都按次自动批准并记录。",
         "limits": "受保护的路径、平台和组织的禁止项仍然有效。在沙箱外读取凭据和子智能体在沙箱外运行的请求仍交给审查模型。需要别人批准的、需要你输入密钥的仍会出现。",
         "confirm": "使用自动模式",
         "cancel": "取消"
@@ -2266,14 +2269,12 @@
       "limited": {
         "platform": "平台已限定为白名单（超级管理员设置）",
         "org": "组织已限定为白名单（组织管理员设置）",
-        "provider": "设备类型已限定为白名单",
-        "owner": "设备所在电脑的所有者已限定为白名单"
+        "provider": "设备类型已限定为白名单"
       },
       "closed": {
         "platform": "平台已关闭网络（超级管理员设置）",
         "org": "组织已关闭网络（组织管理员设置）",
-        "provider": "设备类型已关闭网络",
-        "owner": "设备所在电脑的所有者已关闭网络"
+        "provider": "设备类型已关闭网络"
       },
       "hosts": "这台设备的主机",
       "hostsHelp": "设备自己的清单只能收窄组织的清单：不在组织清单里的主机会被拒绝。没有自己的主机时，使用组织的主机。",
@@ -2288,10 +2289,71 @@
       "pendingNextUse": "下次使用时生效，文件保留。",
       "pendingFilesReset": "重建文件后生效。"
     },
+    "approvals": {
+      "title": "批准",
+      "description": "在会话里批准的私有网络主机，会一直在这台设备上允许，直到你撤销；这里也列出电脑允许的主机服务。每次批准和访问都记入审计。",
+      "label": "记住的私有主机",
+      "empty": "这台设备上还没有批准过私有主机。",
+      "approvedAt": "批准于 {at}",
+      "revoke": "撤销",
+      "revokeLabel": "撤销 {host}",
+      "revokeTitle": "撤销对 {host} 的访问？",
+      "revokeHint": "这台设备上的智能体将不能再访问 {host}，正在运行的命令会被停止。下次访问时会在会话里重新询问。",
+      "revoked": "已撤销对 {host} 的访问。",
+      "loadFailed": "批准加载失败。",
+      "retry": "重试",
+      "services": "电脑允许的主机服务",
+      "servicesEmpty": "这台电脑没有允许任何主机服务。",
+      "servicesNote": "在这台电脑上用 capybara-device services revoke 撤销"
+    },
+    "keepAwake": {
+      "title": "保持唤醒",
+      "description": "电脑是否为这台设备阻止自己休眠。",
+      "label": "让电脑保持唤醒",
+      "options": {
+        "off": "关闭",
+        "while-busy": "智能体工作时",
+        "connected": "连接期间一直保持"
+      },
+      "saved": "已保存保持唤醒设置。"
+    },
     "overview": {
       "about": "说明",
       "noReport": "设备的提供方没有回应。",
-      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。"
+      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。",
+      "rules": {
+        "title": "这台设备可以做什么",
+        "groupFiles": "文件",
+        "groupNetwork": "网络",
+        "groupPrograms": "程序",
+        "line": "{rule}：{value}",
+        "consent": "主人在电脑上同意了这些规则；主机服务在每个服务第一次启动时由主人在电脑上允许。",
+        "read": "读文件",
+        "readValue": "整台电脑，禁止名单除外（密钥、凭据和设备程序自己的状态）",
+        "writeProject": "写文件（有项目）",
+        "writeProjectValue": "项目目录、工作区和临时目录",
+        "writeFree": "写文件（无项目）",
+        "writeFreeValue": "设备工作区 {dir}和临时目录",
+        "extraDir": "其他目录",
+        "extraDirValue": "在会话里询问，只对这个会话有效（最长 24 小时）",
+        "protected": "受保护的路径",
+        "protectedValue": "Shell 启动文件、~/.ssh、git 钩子和配置：沙箱里永远不可写",
+        "internet": "公共互联网",
+        "internetValue": "开放",
+        "localhost": "localhost",
+        "localhostValue": "开放；开发服务器默认使用 HOST=127.0.0.1",
+        "private": "私有网络",
+        "privateValue": "第一次访问某台主机时在会话里询问；批准后在这台设备上记住",
+        "metadata": "元数据地址",
+        "metadataValue": "始终关闭",
+        "outside": "在沙箱外运行",
+        "outsideValue": "默认关闭，主人在电脑的首次使用对话框里打开后，每次调用在会话里询问",
+        "services": "主机服务",
+        "servicesOn": "主人已允许；每个服务第一次启动时仍会询问",
+        "servicesOff": "插件第一次要求运行程序时，电脑会询问主人",
+        "servicesNever": "电脑上已拒绝，直到主人运行 capybara-device services enable",
+        "servicesUnknown": "电脑还没有报告"
+      }
     },
     "files": {
       "title": "文件"
@@ -2619,16 +2681,22 @@
         "read": "这个文件不在智能体现在可以读取的范围内。允许后，仅这一次调用可以读取下面列出的目录。",
         "write": "这个文件不在智能体现在可以写入的范围内。允许后，仅这一次调用可以写入下面列出的目录。",
         "directory": "这条命令需要智能体现在范围之外的目录。允许后，仅这一次调用获得下面列出的访问范围。",
+        "directoryConversation": "允许智能体在本次会话中写入 {path}？",
         "host": "这条命令需要沙箱网络不允许的主机。允许后，仅这一次调用可以访问下面列出的主机。",
         "escalation": "智能体想让这条命令在沙箱外运行一次：它会以你的身份在这台设备上运行。",
         "readUnsure": "审查模型无法替你决定。这个文件不在智能体现在可以读取的范围内；允许后，仅这一次调用可以读取下面列出的目录。",
         "writeUnsure": "审查模型无法替你决定。这个文件不在智能体现在可以写入的范围内；允许后，仅这一次调用可以写入下面列出的目录。",
         "directoryUnsure": "审查模型无法替你决定。这条命令需要智能体现在范围之外的目录；允许后，仅这一次调用获得下面列出的访问范围。",
+        "directoryConversationUnsure": "审查模型无法替你决定。允许智能体在本次会话中写入 {path}？",
         "hostUnsure": "审查模型无法替你决定。这条命令需要沙箱网络不允许的主机；允许后，仅这一次调用可以访问下面列出的主机。",
         "escalationUnsure": "审查模型无法替你决定。智能体想让这条命令在沙箱外运行一次：它会以你的身份在这台设备上运行。",
         "rule": "审查规则 {rule} 要求你确认这次调用。",
         "reviewModel": "审查模型拿不准这次调用，需要你确认。"
       }
+    },
+    "directoryConversation": {
+      "allow": "在本次会话中允许",
+      "hint": "本次会话内可写入，最长 24 小时；目录包括其中的所有内容"
     },
     "policy": {
       "agent": "智能体的设置要求审批",
@@ -2644,10 +2712,10 @@
       "serviceTitle": "智能体的浏览器想访问 {host}",
       "serviceNote": "开放网络模式下不会再询问",
       "serviceOtherApprover": "智能体的浏览器想访问 {hosts}，等待设备所有者处理。",
-      "loopbackTitle": "允许浏览器访问本机端口 {port}？",
-      "loopbackDatabase": "这是一个本地数据库端口。",
+      "loopbackTitle": "允许浏览器访问该设备上的端口 {port}？",
+      "loopbackDatabase": "这是该设备上的数据库端口。",
       "loopbackAllow": "允许本会话访问",
-      "loopbackOtherApprover": "只有设备所有者可以开放本机端口 {port}。"
+      "loopbackOtherApprover": "只有设备所有者可以开放该设备上的端口 {port}。"
     },
     "site": {
       "title": {
@@ -3346,7 +3414,7 @@
     },
     "outsideSandbox": {
       "title": "在沙箱外运行",
-      "description": "设备上的单次调用能否获准在沙箱外运行：请求批准和帮我批准下要先经过你或审查模型，自动模式下在设备允许的范围内自动批准并记录。设备的所有者仍要在自己的设备上允许；云设备没有沙箱外。",
+      "description": "设备上的单次调用能否获准在沙箱外运行：请求批准和帮我批准下要先经过你或审查模型，自动模式下在设备允许的范围内自动批准并记录。设备的所有者仍要在自己的设备上允许；提供方没有沙箱外的设备不能在沙箱外运行。",
       "allowed": "允许",
       "allowedHint": "调用可以获准在沙箱外运行，设备的所有者仍要在自己的设备上允许。",
       "off": "关闭",
@@ -3355,7 +3423,7 @@
     },
     "deviceNetwork": {
       "title": "设备网络",
-      "description": "设备沙箱的网络，本地设备和云设备都适用。上限是设备最多能选到的网络，默认是设备所有者没有选择时使用的网络，默认不会超过上限。",
+      "description": "设备沙箱的网络，无论设备来自哪个提供方都适用。上限是设备最多能选到的网络，默认是设备所有者没有选择时使用的网络，默认不会超过上限。",
       "ceiling": "上限",
       "default": "默认",
       "open": "开放互联网（内网除外）",
@@ -3777,7 +3845,7 @@
     "review": {
       "network": "声明，平台不拦截",
       "clientItem": "在浏览器中运行插件代码",
-      "loopbackItem": "设备上的本地端口（回环）",
+      "loopbackItem": "该设备上的端口（回环）",
       "siteAccessItem": "经批准的网站操作",
       "hostServiceItem": "在主人的电脑上以沙箱外方式运行 {service}",
       "rawEgressItem": "绕过平台网络网关的原始网络连接",
@@ -3809,7 +3877,7 @@
         "migration_warnings": "迁移警告变了（见下方迁移警告），须重新批准",
         "push_provider": "用平台的凭据发送推送通知",
         "device_access": "在会话的设备里运行自己的常驻服务",
-        "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
+        "device_loopback_ports": "其设备服务可被授权访问本人设备上的端口",
         "device_host_service": "其设备服务可在本人的电脑上以沙箱外方式运行",
         "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准",
         "raw_egress": "自行建立网络连接，不经过平台的网络规则（服务端完全访问）",
@@ -4082,7 +4150,7 @@
     "newDevice": "新建设备",
     "name": "新设备名称",
     "noOrg": "你还没有加入任何组织，无法连接机器。",
-    "disclosure": "确认后，你和你的智能体可以在这台机器上运行命令。命令输出和智能体读到的文件内容会进入对话并发送给模型。随时可以在设备页断开，或在这台机器上运行 capybara-device stop。确认不会开启自动模式：只有机器的所有者能在机器上开启（capybara-device ceiling set）。",
+    "disclosure": "确认后，你和你的智能体可以在这台机器上运行命令。命令输出和智能体读到的文件内容会进入对话并发送给模型。随时可以在设备页断开，或在这台机器上运行 capybara-device stop。确认不会让命令在沙箱外运行：主人第一次要在这台机器的对话框里允许。",
     "confirm": "确认连接",
     "deny": "拒绝",
     "doneTitle": "已连接",
@@ -4973,7 +5041,7 @@
         },
         "deviceParts": {
           "online": "在线",
-          "dialIn": "本机"
+          "dialIn": "机器接入"
         },
         "sandboxParts": {
           "running": "运行中",
@@ -5302,18 +5370,22 @@
         "deviceCreated": "创建了设备",
         "deviceDeleted": "删除了设备",
         "deviceFilesReset": "重置了设备文件",
-        "deviceMachineConnected": "连接了本地设备",
-        "deviceMachineRevoked": "断开了本地设备",
+        "deviceMachineConnected": "连接了设备",
+        "deviceMachineRevoked": "断开了设备",
         "deviceModeChanged": "修改了设备模式",
         "deviceNetworkAllowed": "允许了网络访问",
-        "deviceNetworkChanged": "更改了云端设备的沙箱网络",
+        "deviceNetworkChanged": "更改了设备的沙箱网络",
         "deviceServiceLaunchAuthorized": "批准了启动设备服务",
         "deviceServiceStarted": "启动了设备服务",
         "browserView": "打开了设备的实时画面",
         "browserViewClosed": "关闭了设备的实时画面",
         "deviceNetworkDenied": "拒绝了网络访问",
-        "deviceLoopbackGranted": "允许了本机端口",
-        "deviceLoopbackRevoked": "关闭了本机端口",
+        "deviceLoopbackGranted": "允许了设备上的端口",
+        "deviceLoopbackRevoked": "关闭了设备上的端口",
+        "deviceDirectoryGranted": "在会话中允许了设备上的目录",
+        "devicePrivateHostGranted": "允许了设备访问内网地址",
+        "devicePrivateHostRevoked": "撤销了设备访问内网地址",
+        "devicePrivateHostAccessed": "设备访问了内网地址",
         "deviceSiteAccessDecided": "决定了浏览器网站操作",
         "deviceSiteGranted": "记住了浏览器网站权限",
         "deviceSiteRevoked": "撤销了浏览器网站权限",
@@ -5607,7 +5679,7 @@
       },
       "outsideSandbox": {
         "title": "在沙箱外运行",
-        "description": "平台上的设备能否获准让单次调用在沙箱外运行：组织和设备的所有者也允许时，请求批准和帮我批准下由你或审查模型批准，自动模式下自动批准并记录。云设备没有沙箱外。",
+        "description": "平台上的设备能否获准让单次调用在沙箱外运行：组织和设备的所有者也允许时，请求批准和帮我批准下由你或审查模型批准，自动模式下自动批准并记录。提供方没有沙箱外的设备不能在沙箱外运行。",
         "label": "在沙箱外运行",
         "allowed": "允许",
         "allowedHint": "组织可以允许，设备的所有者仍要在自己的设备上允许。",
@@ -5624,7 +5696,7 @@
       },
       "deviceNetwork": {
         "title": "设备网络",
-        "description": "设备沙箱的网络，本地设备和云设备都适用。上限是组织和设备最多能选到的网络，默认是没有选择时使用的网络，默认不会超过上限。需要控制出网时，把上限设为白名单，并在 sandbox.limits.allowHosts 里维护主机。",
+        "description": "设备沙箱的网络，无论设备来自哪个提供方都适用。上限是组织和设备最多能选到的网络，默认是没有选择时使用的网络，默认不会超过上限。需要控制出网时，把上限设为白名单，并在 sandbox.limits.allowHosts 里维护主机。",
         "ceiling": "上限",
         "default": "默认",
         "open": "开放互联网（内网除外）",
@@ -6921,7 +6993,7 @@
           "setup_check": "配置检查",
           "permissions_dialin": "设备拨入",
           "permissions_deviceaccess": "设备访问",
-          "permissions_deviceaccess_loopbackports": "设备本机端口",
+          "permissions_deviceaccess_loopbackports": "设备上的端口",
           "permissions_deviceaccess_siteaccess": "设备站点访问",
           "permissions_deviceaccess_host": "设备上的主机服务",
           "permissions_triggers": "触发器",

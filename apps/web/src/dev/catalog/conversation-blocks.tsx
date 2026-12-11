@@ -859,6 +859,52 @@ function commandApprovalBlocks(): ReactNode {
           onDeny={noop}
         />
       </Block>
+      {/* a directory on a device with an owner: writable for the conversation once allowed */}
+      <Block id="approval-block-directory-conversation">
+        <ApprovalBlock
+          tool="Write"
+          toolKey="Write"
+          input={{}}
+          scopes={["once"]}
+          command={{
+            kind: "write",
+            command: "Write",
+            path: X.directory.file,
+            reason: X.directory.lead,
+            lead: X.directory.lead,
+          }}
+          facts={[{ label: X.facts[0]?.label ?? "", values: [X.directory.path] }]}
+          scopeLabels={{ once: X.directory.allow }}
+          scopeHints={{ once: X.directory.hint }}
+          state={{ kind: "pending" }}
+          onApprove={noop}
+          onDeny={noop}
+        />
+      </Block>
+      {/* allowed: the directory is the conversation's, so the line never says "once" */}
+      <Block id="approval-block-directory-conversation-allowed">
+        <ApprovalBlock
+          tool="Write"
+          toolKey="Write"
+          input={{}}
+          scopes={["once"]}
+          command={{
+            kind: "write",
+            command: "Write",
+            path: X.directory.file,
+            reason: X.directory.lead,
+            lead: X.directory.lead,
+            directoryScope: "conversation",
+          }}
+          state={{
+            kind: "decided",
+            decision: "approved",
+            scope: "once",
+            who: H.decided.who,
+            when: X.at,
+          }}
+        />
+      </Block>
       <Block id="approval-block-command-allowed">
         <ApprovalBlock
           tool="Bash"
@@ -959,6 +1005,68 @@ function networkApprovalBlocks(): ReactNode {
           state={{ kind: "pending" }}
           onApprove={noop}
           onDeny={noop}
+        />
+      </Block>
+      {/* a private address of a device with an owner: allow on this device, or deny */}
+      <Block id="approval-block-network-private">
+        <ApprovalBlock
+          tool="Bash"
+          toolKey="Bash"
+          input={{}}
+          scopes={["always"]}
+          network={{
+            hosts: [N.privateHost],
+            command: N.privateCommand,
+            appliesAt: "next-command",
+            variant: "private",
+          }}
+          state={{ kind: "pending" }}
+          onApprove={noop}
+          onDeny={noop}
+        />
+      </Block>
+      {/* a private address allowed by the person: remembered on the device */}
+      <Block id="approval-block-network-private-allowed">
+        <ApprovalBlock
+          tool="Bash"
+          toolKey="Bash"
+          input={{}}
+          scopes={["always"]}
+          network={{
+            hosts: [N.privateHost],
+            command: N.privateCommand,
+            appliesAt: "next-command",
+            variant: "private",
+          }}
+          state={{
+            kind: "decided",
+            decision: "approved",
+            scope: "always",
+            who: W.who,
+            when: W.approved.at,
+          }}
+        />
+      </Block>
+      {/* a private address decided by the review model or Full access: this run only, never remembered */}
+      <Block id="approval-block-network-private-once">
+        <ApprovalBlock
+          tool="Bash"
+          toolKey="Bash"
+          input={{}}
+          scopes={["always"]}
+          network={{
+            hosts: [N.privateHost],
+            command: N.privateCommand,
+            appliesAt: "next-command",
+            variant: "private",
+          }}
+          state={{
+            kind: "decided",
+            decision: "approved",
+            scope: "once",
+            who: "系统",
+            when: W.approved.at,
+          }}
         />
       </Block>
       {decided("approval-block-network-added", {

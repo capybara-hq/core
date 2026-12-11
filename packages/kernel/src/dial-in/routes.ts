@@ -106,8 +106,9 @@ export function protocolMismatchMessage(plugin: string, expected: string, spoken
  * stream viewer routes (`device-access/viewer-routes.ts`), in its own encapsulated scope with
  * `@fastify/websocket`: a raw Fastify route outside Nest, so neither the API's `AuthGuard` nor its
  * CSRF check applies. Before the upgrade the route checks the machine credential (401
- * `device.credential_invalid`), then the device's provider: off in the org, not loaded or not a
- * dial-in provider is 403 `device.provider_unavailable`; then the protocol header, which must
+ * `device.credential_invalid`), then the device's provider: switched off (in the org or on the
+ * deployment) is upgraded and closed at once with 4004 (`DEVICE_CLOSE.providerOff`), not loaded
+ * or not a dial-in provider is 403 `device.provider_unavailable`; then the protocol header, which must
  * equal the provider's `permissions.dialIn.protocol` (426 `device.program_outdated`, naming the
  * provider's protocol).
  * Must be called before Nest `app.init()`, on the root instance.
@@ -152,15 +153,24 @@ export async function registerDeviceConnectRoute(
                 ),
               );
           }
+          // switched off (in the org or on the deployment): the upgrade goes ahead and the
+          // gateway closes the socket with the terminal 4004 (DialInGateway.accept), so the
+          // program stops its host services instead of retrying as after a network drop
+          if ("unavailable" in admission && admission.unavailable === "off") {
+            const spoken = req.headers[DEVICE_PROTOCOL_HEADER];
+            admitted.set(req, {
+              credential: cred,
+              protocol: typeof spoken === "string" ? spoken : "",
+            });
+            return;
+          }
           if ("unavailable" in admission) {
             return reply
               .code(403)
               .send(
                 errorBody(
                   "device.provider_unavailable",
-                  admission.unavailable === "off"
-                    ? "The provider serving this device is switched off in its organization; ask an organization admin to switch it on."
-                    : "The provider serving this device cannot accept machine connections now; ask the platform's super admin to check it.",
+                  "The provider serving this device cannot accept machine connections now; ask the platform's super admin to check it.",
                 ),
               );
           }

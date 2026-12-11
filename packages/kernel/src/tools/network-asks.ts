@@ -1,4 +1,8 @@
-import { type NetworkBlockedHost, validateAllowHost } from "@capybara-hq/plugin-sdk";
+import {
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
+  validateAllowHost,
+  validatePrivateHost,
+} from "@capybara-hq/plugin-sdk";
 import {
   networkGrantKey,
   type UnattendedRun,
@@ -16,6 +20,7 @@ import {
   networkAskHosts,
 } from "./approvals.service.js";
 import { settledLoopbackNotes } from "./loopback-asks.js";
+import type { ReportedHost } from "./private-asks.js";
 
 /**
  * Network asks in the tool pipeline (network ask-to-allow spec §6.2, §6.6–§6.9, §8.3): what a
@@ -166,6 +171,35 @@ export function serviceAskTerms(
   };
 }
 
+export { type PrivateAskHost, privateAskHosts, type ReportedHost } from "./private-asks.js";
+
+/**
+ * What a private address ask offers (device model simplification design §6.2): "Allow on this
+ * device" (`always`, remembered on the device when the person approves) or "Deny"; no run grant
+ * option, since public hosts no longer ask. It applies from the next command.
+ */
+export const PRIVATE_ASK_OFFER: NetworkAskOffer = { scopes: ["always"], appliesAt: "next-command" };
+
+/** "x is a private address ..." (the lead of every private address note). */
+const privateLead = (hosts: readonly string[]) =>
+  `[network] ${list(hosts)} ${one(hosts) ? "is a private network address" : "are private network addresses"} this device reaches only once allowed.`;
+
+/** Asked, the person allowed it on the device (remembered until revoked on the device page). */
+export const privateRememberedNote = (hosts: readonly string[]) =>
+  `${privateLead(hosts)} The user allowed ${pron(hosts)} on this device. Run the command again.`;
+
+/** Allowed for the rest of this task by the review model or Full access (not remembered). */
+export const privateRunGrantNote = (
+  hosts: readonly string[],
+  source: "review-model" | "full-access",
+) =>
+  `${privateLead(hosts)} ${source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
+
+/** The reviewer declined a private address (Approve for me). */
+export const reviewerDeniedNote = (hosts: readonly string[], reason?: string | null) =>
+  `${privateLead(hosts)} The reviewer declined access to ${list(hosts)}. Do not try to reach ${pron(hosts)} another way; continue without ${pron(hosts)} or ask the user.` +
+  (reason != null && reason !== "" ? ` Reason: ${reason}` : "");
+
 /** When a host added to the device's list applies, as the model reads it. */
 const APPLIES_TEXT: Record<NetworkAppliesAt, string> = {
   "next-command": "from the next command",
@@ -231,6 +265,14 @@ export const otherAskPendingNote = (hosts: readonly string[]) =>
 /** Not asked: the run made {@link MAX_NETWORK_ASKS_PER_RUN} asks already (spec §6.8). */
 export const tooManyNote = (hosts: readonly string[]) =>
   `${blockedLead(hosts)} Too many network requests in this task; ask the user to allow the domains on the device page.`;
+
+/**
+ * A private address of a device with an owner whose remembered private addresses (with the run's
+ * grants) already fill what one command carries (`OPERATION_RULES_MAX_PRIVATE_HOSTS`): another
+ * approval could not reach the command, so nothing is asked.
+ */
+export const privateHostsFullNote = (hosts: readonly string[]) =>
+  `[network] ${list(hosts)} ${one(hosts) ? "is a private address" : "are private addresses"} this device cannot allow now: it already remembers the most private addresses a command can carry (${OPERATION_RULES_MAX_PRIVATE_HOSTS}). Ask the user to revoke some on the device page, then run the command again.`;
 
 /** The org layer (spec §6.6): only an org admin can lift it. */
 export const orgLayerNote = (hosts: readonly string[]) =>
@@ -346,6 +388,11 @@ export interface NetworkPlanContext {
    * a private-address block names who could allow it.
    */
   escalationRefusal?: string;
+  /**
+   * A device with an owner whose remembered private addresses and the run's grants already fill
+   * what one command carries: a private address is not asked about ({@link privateHostsFullNote}).
+   */
+  privateHostsFull?: boolean;
 }
 
 /** What to do with a command's refused hosts. */
@@ -392,9 +439,9 @@ export function denialHintFor(
 }
 
 /** Hosts in first-seen order, deduplicated, lower-cased, trailing dot dropped. */
-function hostsOf(blocked: readonly NetworkBlockedHost[]): NetworkBlockedHost[] {
+function hostsOf<T extends ReportedHost>(blocked: readonly T[]): T[] {
   const seen = new Set<string>();
-  const out: NetworkBlockedHost[] = [];
+  const out: T[] = [];
   for (const b of blocked) {
     const host = b.host.toLowerCase().replace(/\.$/, "");
     if (host === "" || host.length > NETWORK_HOST_MAX_CHARS || seen.has(host)) continue;
@@ -405,9 +452,12 @@ function hostsOf(blocked: readonly NetworkBlockedHost[]): NetworkBlockedHost[] {
 }
 
 /** The hosts of a `network_blocked` event: valid, deduplicated, at most {@link NETWORK_ASK_MAX_HOSTS}. */
-export function blockedEventHosts(blocked: readonly NetworkBlockedHost[]): NetworkBlockedHost[] {
+export function blockedEventHosts(blocked: readonly ReportedHost[]): ReportedHost[] {
   return hostsOf(blocked)
-    .filter((b) => Number.isInteger(b.port) && b.port >= 1 && b.port <= 65535)
+    .filter(
+      (b) =>
+        Number.isInteger(b.port) && b.port >= (b.layer === "private" ? 0 : 1) && b.port <= 65535,
+    )
     .slice(0, NETWORK_ASK_MAX_HOSTS);
 }
 
@@ -436,7 +486,7 @@ export function blockedEventHosts(blocked: readonly NetworkBlockedHost[]): Netwo
  *   each).
  */
 export function planNetworkAsk(
-  blocked: readonly NetworkBlockedHost[],
+  blocked: readonly ReportedHost[],
   run: NetworkRunState | null,
   ctx: NetworkPlanContext,
 ): NetworkPlan {
@@ -447,12 +497,21 @@ export function planNetworkAsk(
   const unattended: string[] = [];
   const taskIgnored: string[] = [];
   const candidates: { host: string; port: number }[] = [];
+  const privates: { host: string; port: number }[] = [];
   const missingGrants: string[] = [];
   const unavailable: string[] = [];
   const onList: { host: string; appliesAt: NetworkAppliesAt }[] = [];
   const deviceOwn: string[] = [];
   for (const b of hostsOf(blocked)) {
-    if (b.layer === "address") address.push(b.host);
+    if (b.layer === "private") {
+      // a private address of a device with an owner: never metadata or a malformed name
+      if (validatePrivateHost(b.host).length > 0) continue;
+      if (run?.refused.has(b.host)) refused.push(b.host);
+      else if (unattendedFails(ctx.unattended)) {
+        unattended.push(b.host);
+        missingGrants.push(networkGrantKey(b.host));
+      } else privates.push({ host: b.host, port: b.port });
+    } else if (b.layer === "address") address.push(b.host);
     else if (b.layer === "org") {
       const why = ctx.refusal?.(b.host) ?? null;
       if (why !== null) unavailable.push(unavailableHostNote(b.host, why));
@@ -488,7 +547,16 @@ export function planNetworkAsk(
   if (deviceOwn.length > 0) notes.push(deviceOwnBlockNote(deviceOwn));
   let ask: { host: string; port: number }[] = [];
   let offer: NetworkAskOffer | null = null;
-  if (candidates.length > 0) {
+  if (privates.length > 0) {
+    const names = privates.map((c) => c.host);
+    if (ctx.privateHostsFull === true) notes.push(privateHostsFullNote(names));
+    else if (run?.pending === true) notes.push(otherAskPendingNote(names));
+    else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
+    else {
+      ask = privates.slice(0, NETWORK_ASK_MAX_HOSTS);
+      offer = PRIVATE_ASK_OFFER;
+    }
+  } else if (candidates.length > 0) {
     const asked = candidates.slice(0, NETWORK_ASK_MAX_HOSTS);
     const names = candidates.map((c) => c.host);
     offer = ctx.offer?.(asked.map((c) => c.host)) ?? null;
@@ -544,18 +612,27 @@ export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] 
       const granted = detail?.grantedHosts ?? asked;
       const rest = asked.filter((h) => !granted.includes(h));
       const notes: string[] = [];
+      const priv = detail !== null && detail.kind !== "service" && detail.class === "private";
       if (granted.length > 0) {
         notes.push(
-          a.scope === "always" && detail !== null
-            ? addedToDeviceNote(granted, detail.appliesAt)
-            : allowedOnceNote(granted),
+          priv
+            ? detail.decisionSource !== undefined
+              ? privateRunGrantNote(granted, detail.decisionSource)
+              : privateRememberedNote(granted)
+            : a.scope === "always" && detail !== null
+              ? addedToDeviceNote(granted, detail.appliesAt)
+              : allowedOnceNote(granted),
         );
       }
       if (rest.length > 0) notes.push(deniedNote(rest));
       return notes;
     }
     case "denied":
-      return [deniedNote(asked, a.denyReason)];
+      return [
+        detail !== null && detail.kind !== "service" && detail.decisionSource === "review-model"
+          ? reviewerDeniedNote(asked, a.denyReason)
+          : deniedNote(asked, a.denyReason),
+      ];
     case "expired":
       return [expiredNote(asked, hours)];
     case "skipped":

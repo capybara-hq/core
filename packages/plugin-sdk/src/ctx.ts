@@ -5,6 +5,7 @@ import type {
   DeviceServiceStatus,
   ServiceBlockedHost,
 } from "./device-provider.js";
+import type { ConsentState } from "./device-rules.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
@@ -227,17 +228,12 @@ export interface PersonalDeviceView {
   name: string;
   online: boolean;
   /**
-   * The device can run host services: false when it cannot (not a machine of the person's, or its
-   * provider is off), null otherwise (the machine's announced features do not reach the kernel, so
-   * the kernel never reports true today; a start answers the rest), never false for unknown.
+   * The machine owner's consent to host services ({@link ConsentState}, from the machine's last
+   * report): `on` allowed, `off` the machine asks its owner on the next start, `never` refused
+   * (`host_consent_missing`). Null while the machine has not reported its consent yet, or when the
+   * device runs no host services.
    */
-  hostServices: boolean | null;
-  /**
-   * Running outside the sandbox is allowed for the device (all ceilings and the owner's setting):
-   * false when a ceiling or the owner's known setting keeps it off, null while the machine's own
-   * setting is not known yet (it is read once the device has run).
-   */
-  outsideSandbox: boolean | null;
+  hostServices: ConsentState | null;
 }
 
 /**
@@ -271,7 +267,7 @@ export interface DeviceAccessCtx {
    * {@link DevicePersonScope} in a page action or query. Refuses with `host_not_declared`,
    * `capability_missing` (the extension is not enabled in the org, or the device's provider cannot
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
-   * `provider_unavailable`, `host_gate_closed`, `host_consent_missing` or `invalid_request` (a
+   * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
    * scope the kernel did not issue).
    */
   ensureHostService(
@@ -445,23 +441,58 @@ export type DeviceAccessErrorCode =
   /** A host service call for a service the extension did not list in `hostServices`. */
   | "host_not_declared"
   /**
-   * The host gate is closed for the device: a platform or org project reach cap is below
-   * `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+   * The machine's owner has not consented to host services on this device (`hostServices` is
+   * `never`), or not to this service.
    */
-  | "host_gate_closed"
-  /** The device owner has not consented to host services on this device. */
   | "host_consent_missing"
   /** A host service call for a device that is not the person's own personal device. */
   | "not_personal_device";
 
+/**
+ * Why the machine refused a host service start for its owner's consent, as `capybara-device`
+ * reports it: `never` (host services are refused without asking), `not-now` (the owner answered
+ * Not now, or the machine has no display and queued the question), `timeout` (nobody answered the
+ * dialog in time), `declined` (the owner refused it a moment ago, so no dialog is shown for a
+ * while), `changed` (the owner's approval covers other files of the service), `revoked` (the owner
+ * withdrew the permission or turned host services off), `full` (the machine approves as many host
+ * services as it can) and `rate_limited` (the machine shows no more dialogs for now: the plugin
+ * asked too often).
+ */
+export type DeviceConsentRefusalReason =
+  | "never"
+  | "not-now"
+  | "timeout"
+  | "declined"
+  | "changed"
+  | "revoked"
+  | "full"
+  | "rate_limited";
+
+/**
+ * The structured part of a `host_consent_missing` refusal a device provider throws: the machine's
+ * reason and, for a machine without a display, the id of the queued question (`capybara-device
+ * prompts allow <id>`). The kernel reads only these fields, never the provider's message.
+ */
+export interface DeviceConsentRefusalDetails {
+  reason: DeviceConsentRefusalReason;
+  prompt?: string;
+}
+
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */
 export class DeviceAccessError extends Error {
   readonly code: DeviceAccessErrorCode;
+  /** A consent refusal's reason and queued question ({@link DeviceConsentRefusalDetails}). */
+  readonly details?: DeviceConsentRefusalDetails;
 
-  constructor(code: DeviceAccessErrorCode, message: string, opts?: { cause?: unknown }) {
+  constructor(
+    code: DeviceAccessErrorCode,
+    message: string,
+    opts?: { cause?: unknown; details?: DeviceConsentRefusalDetails },
+  ) {
     super(message, opts && "cause" in opts ? { cause: opts.cause } : undefined);
     this.name = "DeviceAccessError";
     this.code = code;
+    if (opts?.details !== undefined) this.details = opts.details;
   }
 }
 

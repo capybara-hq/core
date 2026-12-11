@@ -29,6 +29,11 @@ interface NetworkApprovalDetailBase {
   appliesAt?: "next-command" | "next-use" | "files-reset";
   /** Set once decided: this run only, or the hosts were added to the device's list. */
   outcome?: "once" | "always";
+  /**
+   * A private address ask decided automatically (the review model or Full access): a run grant
+   * only, never remembered on the device. Absent: the person decided.
+   */
+  decisionSource?: "review-model" | "full-access";
 }
 
 /**
@@ -39,6 +44,11 @@ interface NetworkApprovalDetailBase {
 export type NetworkApprovalDetail =
   | (NetworkApprovalDetailBase & {
       kind?: "command";
+      /**
+       * `private`: private addresses a device with an owner refused (device model simplification
+       * §5.2): offers only "Allow on this device" (`always`, remembered on the device) and "Deny".
+       */
+      class?: "private";
       hosts: { host: string; port: number }[];
       command: string;
       description: string | null;
@@ -96,6 +106,11 @@ export interface CommandAskDetail {
   workingRoot?: string;
   /** The file the call targets, informational only. */
   targetPath?: string;
+  /**
+   * How long an approved directory stays writable: `conversation` (a device with an owner: the
+   * rest of the conversation) or `call` (this one call).
+   */
+  directoryScope?: "conversation" | "call";
   candidateHash?: string;
   deviceId: string;
   deviceName: string;

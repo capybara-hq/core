@@ -4,7 +4,6 @@ import {
   DeviceAccessError,
   type DeviceAccessScope,
   type DevicePersonScope,
-  type DeviceProjectReach,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
   type DeviceToolScope,
@@ -14,7 +13,6 @@ import {
   type Logger,
   type LoopbackGrantView,
   type NetworkBlockLayer,
-  narrowerProjectReach,
   type PersonalDeviceView,
   parseRollCheck,
   parseToolKey,
@@ -44,6 +42,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
+import { type DeviceProjectReach, narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import { assertServiceSpec, DeviceServices } from "../sandbox/device-services.js";
 import {
   isDatabasePort,
@@ -106,6 +105,8 @@ export interface DeviceAccessCaller {
   services: readonly string[];
   /** The package the calling instance was loaded from (null or absent: not an install record). */
   sha256?: string | null;
+  /** A config-declared instance's revision (no package): its grant is keyed by it. */
+  revision?: { version: string; sha512: string };
   /** True once the calling instance is being replaced or unloaded (it drains its calls). */
   superseded?: () => boolean;
   /**

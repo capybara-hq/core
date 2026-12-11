@@ -8,32 +8,17 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
-import type { DeviceOwnerCeiling, KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
+import type { KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runCli } from "../src/cli.js";
 import { CommandLog } from "../src/command-log.js";
-import { connectionDir } from "../src/connections.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
-import { PolicyStore } from "../src/policy-store.js";
-import { type StagedOwnerPolicy, serveOperationV3 } from "../src/server-ops.js";
-import {
-  DEFAULT_POLICY,
-  type OwnerCeilingPolicy,
-  writeCredential,
-  writePolicy,
-} from "../src/state.js";
+import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
 
-const FULL_OWNER_CEILING: OwnerCeilingPolicy = {
-  outsideSandbox: true,
-  network: "open",
-  projectReach: "machine",
-};
-
-// The local command log under protocol 3: one line per executed operation (its isolation and
-// actor) and an audit line per policy change, cloud or CLI. Best effort; never a secret.
+// The local command log: one line per executed operation (its isolation, actor and the source of
+// its rules). Best effort; never a secret.
 
 let dir: string;
 beforeEach(() => {
@@ -42,15 +27,6 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const never = new AbortController().signal;
-const REPORT: DeviceOwnerCeiling = {
-  version: 3,
-  sequence: 0,
-  revision: "rev",
-  outsideSandbox: true,
-  network: "open",
-  projectReach: "workspace",
-  allowedDomains: [],
-};
 const scope = (profile: "approve-for-me" | "full-access", tag = "t1") => ({
   operationId: `op-${tag}`,
   admitBeforeMs: 1000,
@@ -61,18 +37,13 @@ const scope = (profile: "approve-for-me" | "full-access", tag = "t1") => ({
   profile,
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag,
-  filesystem:
-    profile === "full-access"
-      ? { kind: "device" }
-      : { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
-  network: profile === "full-access" ? { kind: "environment" } : { kind: "none" },
+  rules: {
+    writeRoots: ["/work"],
+    privateHosts: [],
+    publicNetwork: "open",
+    ...(profile === "full-access" && { outsideSandbox: true }),
+  },
 });
-const limits = {
-  cpu: 1,
-  memoryMb: 512,
-  diskMb: 1024,
-  network: { kind: "allowlist", hosts: ["api.example.com"] },
-};
 const request = (op: string, args: unknown, id = "q") =>
   ({ type: "req", id, op, args, deadlineMs: 1000 }) as KernelRequest;
 const lines = (): Record<string, unknown>[] => {
@@ -84,9 +55,8 @@ const lines = (): Record<string, unknown>[] => {
     .map((l) => JSON.parse(l) as Record<string, unknown>);
 };
 
-function owner(log: CommandLog = new CommandLog(dir)): StagedOwnerPolicy {
-  writePolicy(dir, { ...DEFAULT_POLICY, ownerCeiling: { ...FULL_OWNER_CEILING } });
-  return { store: new PolicyStore(dir), report: () => REPORT, reconcile: async () => {}, log };
+function owner(log: CommandLog = new CommandLog(dir)): StagedOwner {
+  return { log };
 }
 
 /** A backend whose exec answers `result` (or throws it) and whose background start answers a ref. */
@@ -96,12 +66,11 @@ function backend(result: unknown) {
     return result;
   };
   return {
-    forExecution: () => ({
-      operation: async () => ({ exec: run }),
-      background: {
-        start: async () => ({ id: "bg_1", operationId: "op-bg", deviceId: "d" }),
-      },
-    }),
+    operation: async () => ({ exec: run }),
+    background: {
+      start: async () => ({ id: "bg_1", operationId: "op-bg", deviceId: "d" }),
+      status: async () => ({ state: "running" }),
+    },
   } as unknown as MacOperationBackend;
 }
 const OK = { stdout: "", stderr: "", exitCode: 3, truncated: false, timedOut: false };
@@ -111,7 +80,6 @@ const execArgs = (profile: "approve-for-me" | "full-access", extra: object = {})
   timeoutMs: 100,
   maxOutputBytes: 100,
   env: { TOKEN: "s3cr3t-value" },
-  limits,
   ...extra,
 });
 
@@ -134,6 +102,7 @@ describe("protocol 3 operations in the command log", () => {
         actor: { accountId: "acc_1", conversationId: "conv_1" },
         exitCode: 3,
         isolation: "restricted",
+        detail: "rules: write /work; private none",
       },
     ]);
     const raw = readFileSync(join(dir, "commands.log"), "utf8");
@@ -141,38 +110,11 @@ describe("protocol 3 operations in the command log", () => {
     expect(raw).not.toContain("echo");
   });
 
-  it("logs a Full access exec as full, with the grants it was given and their source", async () => {
-    await serveOperationV3(
-      backend(OK),
-      { id: "d" },
-      request(
-        "exec",
-        execArgs("full-access", {
-          grants: {
-            hosts: ["api.example.com"],
-            source: { kind: "run", id: "run_7", accountId: "acc_1" },
-          },
-        }),
-      ),
-      never,
-      undefined,
-      owner(),
-    );
-    expect(lines()).toEqual([
-      expect.objectContaining({
-        op: "exec",
-        isolation: "full",
-        detail: "grants run run_7 by acc_1: api.example.com",
-      }),
-    ]);
-  });
-
-  it("logs an escalated exec as full with its call approval, and the next exec restricted again", async () => {
-    // a per-call sandbox escalation: the conversation's restricted profile with full reach
+  it("logs an outside-sandbox exec as full with its call approval, and the next exec restricted again", async () => {
+    // a call approved to run outside the sandbox under the conversation's restricted profile
     const escalated = {
       ...scope("approve-for-me", "t2"),
-      filesystem: { kind: "device" },
-      network: { kind: "environment" },
+      rules: { ...scope("approve-for-me").rules, outsideSandbox: true },
     };
     const o = owner();
     await serveOperationV3(
@@ -203,19 +145,6 @@ describe("protocol 3 operations in the command log", () => {
     expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("echo");
   });
 
-  it("logs a Full access exec without a call approval source", async () => {
-    await serveOperationV3(
-      backend(OK),
-      { id: "d" },
-      request("exec", execArgs("full-access")),
-      never,
-      undefined,
-      owner(),
-    );
-    expect(lines()[0]).toMatchObject({ isolation: "full" });
-    expect(lines()[0]).not.toHaveProperty("grantSource");
-  });
-
   it("logs a background start and a failed exec (the error kind only)", async () => {
     const o = owner();
     await serveOperationV3(
@@ -241,7 +170,11 @@ describe("protocol 3 operations in the command log", () => {
     );
     expect(lines()).toEqual([
       expect.objectContaining({ op: "backgroundStart", exitCode: null, isolation: "restricted" }),
-      expect.objectContaining({ op: "exec", exitCode: null, detail: "failed (denied)" }),
+      expect.objectContaining({
+        op: "exec",
+        exitCode: null,
+        detail: "failed (denied); rules: write /work; private none",
+      }),
     ]);
     expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("/secret/path");
   });
@@ -283,80 +216,5 @@ describe("the log files", () => {
     new CommandLog(dir);
     for (const name of ["commands.log", "commands.log.1"])
       expect((statSync(join(dir, name)).mode & 0o777).toString(8), name).toBe("600");
-  });
-});
-
-describe("policy changes in the command log", () => {
-  it("a policy request from the deployment is refused and changes nothing on the machine", async () => {
-    const o = owner();
-    const source = { accountId: "acc_1", accountName: "Ada", via: "web" };
-    const res = await serveOperationV3(
-      {} as MacOperationBackend,
-      { id: "d" },
-      request("policy", { opId: "op_1", remove: ["files.slack.com"], source }),
-      never,
-      undefined,
-      o,
-    );
-    expect(res).toMatchObject({ ok: false, error: { kind: "error" } });
-    expect(lines()).toEqual([]);
-  });
-
-  it("audits a policy change and a ceiling change made with the CLI on the machine", async () => {
-    // the state directory is <XDG_CONFIG_HOME>/capybara-device/connections/<deviceId>
-    const state = connectionDir(join(dir, "capybara-device"), "dev");
-    mkdirSync(state, { recursive: true, mode: 0o700 });
-    writeCredential(state, {
-      url: "https://x.test",
-      connectUrl: "wss://x.test",
-      credential: "c",
-      orgId: "o",
-      deviceId: "dev",
-      dir: join(dir, "work"),
-      mode: "os",
-      reconnectGraceSeconds: 120,
-      maxFrameBytes: 1048576,
-    });
-    writePolicy(state, { ...DEFAULT_POLICY });
-    const cli = (argv: string[]) =>
-      runCli(argv, {
-        env: { XDG_CONFIG_HOME: dir },
-        home: dir,
-        platform: "linux",
-        out: () => {},
-        err: () => {},
-        stdinIsTTY: false,
-      });
-    try {
-      expect(await cli(["policy", "add", "allowedDomains", "a.com"])).toBe(0);
-      expect(
-        await cli([
-          "ceiling",
-          "set",
-          "--outside-sandbox",
-          "on",
-          "--project-reach",
-          "machine",
-          "--yes",
-        ]),
-      ).toBe(0);
-      const logged = readFileSync(join(state, "commands.log"), "utf8")
-        .trim()
-        .split("\n")
-        .map((l) => JSON.parse(l));
-      const user = userInfo().username;
-      expect(logged).toEqual([
-        expect.objectContaining({
-          op: "policy",
-          detail: `policy add allowedDomains a.com by ${user} via cli`,
-        }),
-        expect.objectContaining({
-          op: "policy",
-          detail: `ceiling set outsideSandbox on, network open, projectReach machine by ${user} via cli`,
-        }),
-      ]);
-    } finally {
-      // removed with dir
-    }
   });
 });

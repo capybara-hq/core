@@ -240,7 +240,9 @@ export function useDecide(orgId: string) {
  * hosts, the refused command, "allow this time" / "add to this device's list" / "deny" and the
  * checked hosts in the decision. The scopes are the view's own; "always" adds the hosts to the
  * device's list and `appliesAt` says when that takes effect. Decided, it still reads the approval:
- * the granted hosts are only there.
+ * the granted hosts are only there. A private address of a device with an owner (device model
+ * simplification §5.2) draws the private variant: "Allow on this device" (remembered on the
+ * device) or "Deny". A directory crossing there lasts for the conversation, and the card says so.
  */
 export function ApprovalCard({
   orgId,
@@ -417,12 +419,18 @@ export function ApprovalCard({
           // a crossing's reach and an escalation's justification are drawn below the card; a
           // review rule's own reason says what the lead cannot, so it stays as detail text
           ...(lead.detail ? { detail: asked.reason } : {}),
+          // allowed, a directory for this conversation reads so, never "once"
+          ...(lead.key.startsWith("directoryConversation")
+            ? { directoryScope: "conversation" as const }
+            : {}),
         };
   const scope = permissionScopeOf(item, view);
   const escalation = escalationOf(item, view);
   // The crossing's details live inside the pending card (design spec §6.16.11, maintainer
   // decision 2026-11-21); decided or superseded, only its one line remains.
   const details = useCardDetails(scope, escalation, command?.path);
+  // a directory for this conversation (a device with an owner): its button and hint say so
+  const forConversation = command?.directoryScope === "conversation";
   const siteDetail = siteApprovalOf(view);
   const site = siteDetail ?? item.site;
   const detail = view?.kind === "network" && view.detail?.kind !== "site" ? view.detail : undefined;
@@ -609,7 +617,9 @@ export function ApprovalCard({
           ? {
               scopeLabels: { session: t("network.loopbackAllow") },
             }
-          : {})}
+          : forConversation
+            ? { scopeLabels: { once: t("directoryConversation.allow") } }
+            : {})}
         {...(command !== undefined ? { command } : {})}
         state={state}
         {...(view?.file !== undefined
@@ -633,6 +643,7 @@ export function ApprovalCard({
         }
         onDeny={(reason) => void onDecide("deny", "once", reason)}
         {...details}
+        {...(forConversation ? { scopeHints: { once: t("directoryConversation.hint") } } : {})}
         {...(view?.reviewUnsure ? { notes: [...(details.notes ?? []), t("reviewUnsure")] } : {})}
       />
     </div>
@@ -654,16 +665,16 @@ export function commandAskOf(
   item: Pick<ApprovalItem, "command">,
   view: Approval | null | undefined,
 ): CommandAskBlock | undefined {
-  const detail = view?.kind === "command" ? view.command : null;
-  if (detail) {
-    return {
-      kind: detail.kind,
-      command: detail.command,
-      ...(detail.path !== undefined ? { path: detail.path } : {}),
-      reason: detail.reason,
-    };
-  }
-  return item.command;
+  // the card's own fields only: the conversation grant is the page's call (`directoryScope`
+  // "conversation" from its lead), never the kernel's field passed through
+  const from = view?.kind === "command" ? view.command : item.command;
+  if (!from) return undefined;
+  return {
+    kind: from.kind,
+    command: from.command,
+    ...(from.path !== undefined ? { path: from.path } : {}),
+    reason: from.reason,
+  };
 }
 
 /** The `approval.command.lead.*` key of a command ask, and its values. */
@@ -672,6 +683,8 @@ export interface CommandLead {
     | "read"
     | "write"
     | "directory"
+    | "directoryConversation"
+    | "directoryConversationUnsure"
     | "host"
     | "escalation"
     | "rule"
@@ -691,7 +704,8 @@ export interface CommandLead {
  * profile it was reviewed under), never from the kernel's English reason: a file read or write
  * outside the scope, a directory or host a command needs, running outside the sandbox, or a
  * sensitive command a review rule (or the review model) held. Under Approve for me a crossing
- * reaches the person only when the review model could not decide it, and the lead says so.
+ * reaches the person only when the review model could not decide it, and the lead says so. On a
+ * device with an owner a directory crossing asks to write there for the conversation.
  */
 export function commandLeadOf(
   item: Pick<ApprovalItem, "command">,
@@ -708,6 +722,17 @@ export function commandLeadOf(
   });
   if (from.escalation !== undefined) return crossing("escalation");
   const reach = from.permissionScope;
+  // a device with an owner: an approved directory is the conversation's (the proposed directory,
+  // a file write's included)
+  if (
+    reach !== undefined &&
+    from.directoryScope === "conversation" &&
+    reach.writeDirectories.length > 0
+  )
+    return {
+      key: unsure ? "directoryConversationUnsure" : "directoryConversation",
+      values: { path: reach.writeDirectories.join(", ") },
+    };
   if (reach !== undefined) {
     if (from.kind === "read") return crossing("read");
     if (from.kind === "write") return crossing("write");
@@ -745,6 +770,7 @@ export function networkAskOf(
       command: detail.command,
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
+      ...(detail.class === "private" ? { variant: "private" as const } : {}),
     };
   }
   if (item.network === undefined) return undefined;
@@ -754,6 +780,7 @@ export function networkAskOf(
     hosts: item.network.hosts,
     command: stringField(item.input, "command") ?? "",
     ...(description ? { description } : {}),
+    ...(item.network.class === "private" ? { variant: "private" as const } : {}),
   };
 }
 

@@ -17,7 +17,7 @@ import {
 import { audit } from "../../src/identity/audit.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
-import { databaseHandles } from "../helpers/database.js";
+import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 
 /**
  * Full-access audit in the affected orgs (plan task 1.4c). A full-access event is written once to
@@ -116,7 +116,7 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 4);
   app = createDb(runtime.url, 4, undefined, { rls: "enforce" });
   handles = databaseHandles(app, createLogger("error"));
-  grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
+  grants = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
   logs = new AuditLogService(handles.db);
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
     raw,

@@ -35,7 +35,10 @@ import {
   OPERATION_REVOKE,
   type ResumeStopProof,
 } from "./operation-revoke.js";
-import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
 import { DeviceRequestNotSentError } from "./request-not-sent.js";
@@ -291,11 +294,15 @@ export class SandboxOperationIntents {
       tag: id,
       admitBeforeMs: deadline,
     });
-    const vector = await this.epochs.readLocked({
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-      rootConversationId: scope.rootConversationId,
-    });
+    // a device with an owner (its scope carries rules) binds no platform or org epoch
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({
+        orgId: ctx.orgId,
+        deviceId: ctx.deviceId,
+        rootConversationId: scope.rootConversationId,
+      }),
+      scope.rules !== undefined,
+    );
     await this.db
       .insertInto("sandbox_operation_intents")
       .values({
@@ -372,10 +379,15 @@ export class SandboxOperationIntents {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<OperationIntent> {
-    const scope = await this.authority.resolveBrowse(ctx, signal, narrow);
+    const { scope, owner } = await this.authority.resolveBrowseAdmission(ctx, signal, narrow);
     const described = describeOperationPayload(input);
     const payload = payloadReference("input", described);
-    const vector = await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId });
+    // a device with an owner binds no platform or org epoch: no platform or org setting reaches
+    // its browse (`reachNarrowed`)
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
+      owner,
+    );
     const row = await this.db
       .insertInto("sandbox_operation_intents")
       .values({
@@ -420,7 +432,8 @@ export class SandboxOperationIntents {
    * The run of a kernel read (permission activation L2): the run must still be the claim's
    * execution, triggered by the actor and in the state its purpose reads in, checked in PG under
    * the authority locks the caller already holds. `project_root` reads before its run's first
-   * model call (`queued`); `write_base` reads while its run streams a `Write` (`running`).
+   * model call (`queued`); `write_base` reads while its run streams a `Write` (`running`);
+   * `git_root` reads while its run reviews a call (`running`).
    */
   private async assertKernelReadRun(
     ctx: SandboxUseContext,
@@ -430,7 +443,7 @@ export class SandboxOperationIntents {
     const status =
       read.purpose === "project_root"
         ? "queued"
-        : read.purpose === "write_base"
+        : read.purpose === "write_base" || read.purpose === "git_root"
           ? "running"
           : denied("Unknown kernel read purpose");
     const run = await this.db
@@ -481,11 +494,15 @@ export class SandboxOperationIntents {
     await this.assertKernelReadRun(ctx, read);
     const described = describeOperationPayload(input);
     const payload = payloadReference("input", described);
-    const vector = await this.epochs.readLocked({
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-      rootConversationId: scope.rootConversationId,
-    });
+    // a device with an owner (its scope carries rules) binds no platform or org epoch
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({
+        orgId: ctx.orgId,
+        deviceId: ctx.deviceId,
+        rootConversationId: scope.rootConversationId,
+      }),
+      scope.rules !== undefined,
+    );
     const row = await this.db
       .insertInto("sandbox_operation_intents")
       .values({
@@ -577,7 +594,7 @@ export class SandboxOperationIntents {
     const admitted = parseSandboxOperationScope(row.scope);
     if (
       permissionScopeHash(fresh.filesystem) !== permissionScopeHash(admitted.filesystem) ||
-      permissionScopeHash(fresh.projectReach) !== permissionScopeHash(admitted.projectReach) ||
+      permissionScopeHash(fresh.rules) !== permissionScopeHash(admitted.rules) ||
       fresh.profileRevision !== admitted.profileRevision ||
       fresh.ceilingRevision !== admitted.ceilingRevision
     )
@@ -619,10 +636,7 @@ export class SandboxOperationIntents {
     const fresh = await this.authority.resolveBrowse(ctx, new AbortController().signal, {
       readRoots: admitted.readRoots,
     });
-    if (
-      JSON.stringify(fresh.readRoots) !== JSON.stringify(admitted.readRoots) ||
-      permissionScopeHash(fresh.projectReach) !== permissionScopeHash(admitted.projectReach)
-    )
+    if (JSON.stringify(fresh.readRoots) !== JSON.stringify(admitted.readRoots))
       denied("Authority changed before the browse was dispatched");
     await this.db
       .updateTable("sandbox_operation_intents")
@@ -689,7 +703,10 @@ export class SandboxOperationIntents {
     }
     if (r.state !== "pending") return r;
     if (r.deadline.getTime() <= Date.now()) denied("Operation admission deadline elapsed");
-    const current = await this.epochs.readLocked(subjectOf(r));
+    const current = authorityVectorFor(
+      await this.epochs.readLocked(subjectOf(r)),
+      (r.scope as { rules?: unknown }).rules !== undefined,
+    );
     if (permissionScopeHash(current) !== permissionScopeHash(r.epochs))
       throw new PermissionAdmissionStale(
         "Authority changed before admission; refresh this pending method only",
@@ -715,8 +732,8 @@ export class SandboxOperationIntents {
         permissionScopeHash(parseSandboxOperationScope(r.scope).filesystem) ||
       permissionScopeHash(fresh.network) !==
         permissionScopeHash(parseSandboxOperationScope(r.scope).network) ||
-      permissionScopeHash(fresh.projectReach) !==
-        permissionScopeHash(parseSandboxOperationScope(r.scope).projectReach) ||
+      permissionScopeHash(fresh.rules) !==
+        permissionScopeHash(parseSandboxOperationScope(r.scope).rules) ||
       fresh.ceilingRevision !== r.scope.ceilingRevision ||
       fresh.profileRevision !== parseSandboxOperationScope(r.scope).profileRevision
     )
@@ -1309,7 +1326,7 @@ export class SandboxOperationIntents {
       let status: "queued" | "running" = "running";
       if (initial.call_id === null) {
         if (kernelRead === "project_root") status = "queued";
-        else if (kernelRead !== "write_base")
+        else if (kernelRead !== "write_base" && kernelRead !== "git_root")
           throw new Error("A kernel read's completion must name its purpose");
       }
       const run = await this.db

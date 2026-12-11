@@ -25,10 +25,14 @@ vi.mock("next/navigation", () => ({
 
 type RenderOpts = Parameters<typeof renderRouteWithCache>[2];
 const BASE = "/api/v1/orgs/o1/devices";
-/** The device page also reads the device's projects (project root §4.1): none here. */
+/**
+ * The device page also reads the device's projects (project root §4.1) and, on a device with an
+ * owner, its remembered private hosts: none here.
+ */
 const NO_PROJECTS = {
   [`GET ${BASE}/e1/projects`]: () =>
     json(200, { projects: [], base: "/workspace", supported: true }),
+  [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 };
 const T = "2026-11-07T08:00:00.000Z";
 const E = en.devices;
@@ -76,6 +80,8 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   limits: LIMITS,
   report: REPORT,
   sandbox: SANDBOX,
+  keepAwake: over.dialIn === true ? "while-busy" : null,
+  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });

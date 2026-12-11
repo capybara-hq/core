@@ -15,6 +15,19 @@ export type AuthorityEpochVector = {
   device: number | null;
   root: number | null;
 };
+/**
+ * The epochs an authority revision of a device binds to: every level for a device without an
+ * owner; for a device with an owner only its device and root epochs (device model simplification
+ * design, §6.2: no platform or org writer reaches its rules, so their epochs never stale its
+ * grants, admissions or consent). The shape stays the vector's.
+ */
+export function authorityVectorFor(
+  vector: AuthorityEpochVector,
+  owner: boolean,
+): AuthorityEpochVector {
+  return owner ? { platform: 0, org: null, device: vector.device, root: vector.root } : vector;
+}
+
 @Injectable()
 export class PermissionAuthorityEpochStore {
   constructor(

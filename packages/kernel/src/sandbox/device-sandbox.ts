@@ -1,11 +1,26 @@
-import {
-  type DeviceProjectReach,
-  narrowerProjectReach,
-  type PermissionProfile,
-  type SandboxBoundary,
-  type SandboxPermissionSupport,
+import type {
+  PermissionProfile,
+  SandboxBoundary,
+  SandboxPermissionSupport,
 } from "@capybara-hq/plugin-sdk";
 import { coversHost, orgEffectiveHosts } from "./modes.js";
+
+/**
+ * How far the platform or org project reach setting lets a device without an owner work: `machine`
+ * (no cap), `paths` or `workspace`. The setting stays until the device model simplification's
+ * phase 4 deletes it; it never applies to a device with an owner, and no provider receives it.
+ */
+export type DeviceProjectReach = "machine" | "paths" | "workspace";
+
+const projectReachOrder = { workspace: 0, paths: 1, machine: 2 } as const;
+
+/** The narrower of two project reach settings. */
+export function narrowerProjectReach(
+  left: DeviceProjectReach,
+  right: DeviceProjectReach,
+): DeviceProjectReach {
+  return projectReachOrder[left] <= projectReachOrder[right] ? left : right;
+}
 
 /**
  * The device sandbox (approval-only profiles design, "Settings model"): one pure function computes
@@ -21,18 +36,17 @@ import { coversHost, orgEffectiveHosts } from "./modes.js";
 export type DeviceNetworkMode = "open" | "allowlist";
 
 /**
- * The layer that set a ceiling, named by a disabled option and an actionable error. `owner` is the
- * owner of the machine the device runs on, when its provider says that owner keeps the crossing
- * closed (`SandboxPermissionSupport.limitedBy`); `provider` is the provider's own limit.
+ * The layer that set a ceiling, named by a disabled option and an actionable error. `provider` is
+ * the provider's own limit.
  */
-export type DeviceSandboxLayer = "platform" | "org" | "device" | "owner" | "provider";
+export type DeviceSandboxLayer = "platform" | "org" | "device" | "provider";
 
 /**
- * Whether a ceiling's layer is the device's side (its provider, or the owner of the machine it
- * runs on): it clamps the sandbox network, never what an org allows per call.
+ * Whether a ceiling's layer is the device's side (its provider): it clamps the sandbox network,
+ * never what an org allows per call.
  */
 export const deviceSideLayer = (layer: DeviceSandboxLayer | null | undefined): boolean =>
-  layer === "provider" || layer === "owner";
+  layer === "provider";
 
 /**
  * The platform's device sandbox settings, as the settings reader returns them (env > file / Nacos >
@@ -105,8 +119,6 @@ export interface DeviceSandboxProviderLayer {
     loopbackPorts?: boolean;
   };
   outsideSandbox: boolean;
-  /** Who keeps a closed crossing closed when not the provider itself (support `limitedBy`). */
-  limitedBy?: { outsideSandbox?: "owner"; openPublic?: "owner" };
 }
 
 /** The effective device sandbox: the same under every permission profile. */
@@ -204,7 +216,7 @@ export function effectiveDeviceSandbox(
         : instance
           ? "provider"
           : !provider.outsideSandbox
-            ? (provider.limitedBy?.outsideSandbox ?? "provider")
+            ? "provider"
             : null;
   const platformReach = platform.settings.projectReach ?? "machine";
   const projectReach = narrowerProjectReach(platformReach, org.projectReach ?? "machine");
@@ -229,7 +241,7 @@ export function effectiveDeviceSandbox(
     networkLayer = "provider";
   } else if (ceiling === "open" && !provider.network.openPublic) {
     ceiling = "allowlist";
-    networkLayer = provider.limitedBy?.openPublic ?? "provider";
+    networkLayer = "provider";
   }
   // the device's choice, else the org default, else the platform default; then the ceiling
   const chosen: DeviceNetworkMode | "none" =
@@ -271,6 +283,32 @@ export function effectiveDeviceSandbox(
 }
 
 /**
+ * The sandbox of a device with an owner (device model simplification design, §5.2): no platform,
+ * org or device layer applies. The internet and localhost are open, no host is granted per call
+ * (a private address is an ask of its own), and a call may run outside the sandbox where the
+ * provider's runtime can (the owner's consent on the machine is the machine's check). The
+ * provider's support decides only that last crossing and, with it, the loopback port grants that
+ * phase 4 deletes; before any support is known nothing runs outside.
+ */
+export function ownerDeviceSandbox(support: SandboxPermissionSupport | null): DeviceSandbox {
+  const outsideSandbox =
+    support !== null &&
+    support.boundary === "operation" &&
+    support.unavailableReason === undefined &&
+    support.outsideSandbox;
+  return {
+    boundary: "operation",
+    networkMode: "open",
+    networkCeiling: "open",
+    hosts: [],
+    outsideSandbox,
+    perCallHosts: false,
+    loopbackPorts: outsideSandbox && support?.network.loopbackPorts === true,
+    layer: { network: null, outsideSandbox: outsideSandbox ? null : "provider" },
+  };
+}
+
+/**
  * The provider layer of a device from its provider's permission support (support v2): the current
  * runtime report, else the support stored with the device's report, the one layer the crossing
  * ceilings and the Full access consent reach both read. With no support known yet, the kernel
@@ -288,7 +326,6 @@ export function providerLayerOf(
       boundary: support.boundary,
       network: { ...support.network },
       outsideSandbox: support.outsideSandbox,
-      ...(support.limitedBy !== undefined && { limitedBy: { ...support.limitedBy } }),
     };
   return {
     boundary: "instance",

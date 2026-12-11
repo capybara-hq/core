@@ -1,8 +1,4 @@
-import {
-  narrowerProjectReach,
-  type SandboxLimits,
-  UI_CONTRIBUTION_KEY_RE,
-} from "@capybara-hq/plugin-sdk";
+import { type SandboxLimits, UI_CONTRIBUTION_KEY_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import { z } from "zod";
@@ -60,6 +56,7 @@ import {
   type DeviceNetworkMode,
   hostGrantable,
   hostGrantCeiling,
+  narrowerProjectReach,
 } from "../sandbox/device-sandbox.js";
 import {
   AllowedProfilesSchema,
@@ -831,7 +828,7 @@ export class OrgSettingsService {
       await this.ceilings.publishLocked(
         { orgId },
         "org",
-        (scope) => reachTightened && reachNarrowed(scope, nextReach),
+        (scope, row) => reachTightened && reachNarrowed(scope, row, nextReach),
         !reachTightened,
         reachTightened,
       );
@@ -1316,9 +1313,6 @@ export class OrgSettingsService {
         },
         resetConsent,
       );
-      // running outside the sandbox switched off closes the host gate on the org's devices
-      if (effOutside(before) === "allowed" && effOutside(reread) === "off")
-        await this.ceilings.oweHostServiceStopsLocked({ orgId }, "org");
     }
     return after;
   }

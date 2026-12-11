@@ -230,6 +230,30 @@ describe("ApprovalBlock: decided, the details are gone", () => {
       expect(part(container, p)).toBeNull();
   });
 
+  it.each([
+    ["zh", "本次会话已允许 Write · 你 · 23:56"],
+    ["en", "Allowed for this conversation Write · 你 · 23:56"],
+  ] as const)("a directory allowed for the conversation says so, not once (%s)", (locale, line) => {
+    const { container } = wrap(
+      <ApprovalBlock
+        tool="Write"
+        toolKey="Write"
+        input={{}}
+        scopes={["once"]}
+        command={{
+          kind: "write",
+          command: "Write",
+          path: "/work/app/a.md",
+          reason: "outside the project",
+          directoryScope: "conversation",
+        }}
+        state={{ kind: "decided", decision: "approved", scope: "once", who: "你", when: "23:56" }}
+      />,
+      locale,
+    );
+    expect(part(container, "tool-line")?.textContent).toBe(line);
+  });
+
   it("a denied one keeps the phrase and drops every detail", () => {
     const { container } = wrap(<ApprovalBlock {...decided("denied")} />);
     expect(part(container, "tool-line")?.textContent).toBe(

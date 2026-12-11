@@ -27,14 +27,12 @@ const G1 = "1700000000001",
   G2 = "1700000000002";
 const B1 = "6f1e0a52-8f5b-4d5e-9a1c-1f0e2d3c4b51",
   B2 = "6f1e0a52-8f5b-4d5e-9a1c-1f0e2d3c4b52";
-const owner = {
-  version: 3 as const,
-  sequence: 4,
-  projectReach: "workspace" as const,
-  revision: "owner-r",
-  outsideSandbox: true,
-  network: "open" as const,
-  allowedDomains: [],
+const CONSENT = {
+  epoch: "e1",
+  revision: 1,
+  outsideSandbox: "off" as const,
+  hostServices: "off" as const,
+  services: [],
 };
 const verified = {
   runtimeHash: "a".repeat(64),
@@ -84,23 +82,13 @@ async function fixture() {
         instanceGeneration,
         stateDir: root,
         roots,
-        pythonPath: "/usr/bin/python3",
-        readOwnerCeiling: async () => ({
-          revision: "r",
-          outsideSandbox: true,
-          network: "allowlist" as const,
-          roots,
-          projectReach: "machine",
-          allowedDomains: [],
-          projectPaths: [],
-          secretAndStateDenies: [],
-          otherConnectionDenies: [],
-          unreadableConnections: [],
-          mountReexposedDenies: [],
-          mountReexposureProblem: null,
-          restrictedDeniedReadRoots: [],
-          preparation: { skillsRoot: roots.skills, attachmentsBase: join(roots.workspace, "a") },
+        fixed: () => ({
+          denyRead: [],
+          protectedWrite: [],
+          home: "/nonexistent",
+          stateDir: "/nonexistent",
         }),
+        outsideSandbox: async () => {},
       },
       {
         platform: "darwin",
@@ -152,7 +140,6 @@ async function fixture() {
         if (verifyFails) throw new RuntimeManifestError("Installed helpers differ (changed x)");
         return runtime;
       },
-      ownerReport: async () => owner,
     });
   const scope = (operationId: string): SandboxOperationScope => ({
     operationId,
@@ -164,31 +151,30 @@ async function fixture() {
     profile: "full-access",
     actor: { accountId: "a", conversationId: "r" },
     tag: operationId,
-    filesystem: { kind: "device" },
-    network: { kind: "environment" },
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
   });
   const startTask = async (b: InstanceBinder, operationId: string) => {
     const bound = b.current();
     if (!bound) throw new Error("unbound");
-    return bound.backend
-      .forExecution({ operationId, orgNetwork: { kind: "open-public", hosts: [] } })
-      .background.start(bound.handle, scope(operationId), {
-        command: "fixture",
-        timeoutMs: 10000,
-        maxOutputBytes: 4,
-        taskId: operationId,
-        outputPath: join(roots.tmp, `${operationId}.out`),
-        retainUntilMs: 2000,
-        signal: signal(),
-      });
+    return bound.backend.background.start(bound.handle, scope(operationId), {
+      command: "fixture",
+      timeoutMs: 10000,
+      maxOutputBytes: 4,
+      taskId: operationId,
+      outputPath: join(roots.tmp, `${operationId}.out`),
+      retainUntilMs: 2000,
+      signal: signal(),
+    });
   };
   // foreground work: owned until a finisher completes it
   const startExec = async (b: InstanceBinder, operationId: string) => {
     const bound = b.current();
     if (!bound) throw new Error("unbound");
-    const operation = await bound.backend
-      .forExecution({ operationId, orgNetwork: { kind: "open-public", hosts: [] } })
-      .operation(bound.handle, { ...scope(operationId), admitBeforeMs: clock + 999 }, signal());
+    const operation = await bound.backend.operation(
+      bound.handle,
+      { ...scope(operationId), admitBeforeMs: clock + 999 },
+      signal(),
+    );
     return operation.exec({
       command: "fixture",
       timeoutMs: 10000,
@@ -258,7 +244,6 @@ describe("device binding", () => {
       instanceGeneration: G1,
       bindingId: B1,
       runtimeIdentity: { ...verified, instanceGeneration: G1 },
-      ownerCeiling: owner,
     });
     expect(JSON.parse(await readFile(bindingFile(f.root, "d"), "utf8"))).toMatchObject({
       instanceGeneration: G1,
@@ -696,17 +681,19 @@ it("an unbound first hello admits no operation until the authenticated bind", as
       instanceGeneration: "unbound",
       stateDir: join(f.root, "unused"),
       roots: f.roots,
-      pythonPath: "/usr/bin/python3",
-      readOwnerCeiling: async () => {
-        throw new Error("never used while unbound");
-      },
+      fixed: () => ({
+        denyRead: [],
+        protectedWrite: [],
+        home: "/nonexistent",
+        stateDir: "/nonexistent",
+      }),
+      outsideSandbox: async () => {},
     },
     { platform: "darwin" },
   );
   const session = serveStagedSession(
     client,
     stagedHello({
-      mode: "os",
       roots: f.roots,
       sessionIsolation: false,
       permissionSupport: {
@@ -718,7 +705,7 @@ it("an unbound first hello admits no operation until the authenticated bind", as
         background: false,
         unavailableReason: "Instance binding pending",
       },
-      ownerCeiling: owner,
+      consent: CONSENT,
       instanceGeneration: null,
     }),
     { maxFrameBytes: 69632 },

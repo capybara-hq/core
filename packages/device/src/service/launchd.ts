@@ -24,7 +24,7 @@ export interface ServiceSpec {
   stateDir: string;
   /** The connection the agent serves: `start --connection <deviceId>`. */
   deviceId: string;
-  /** Environment the service needs: PATH (for docker) and XDG_CONFIG_HOME when set. */
+  /** Environment the service needs: PATH. */
   env: Record<string, string>;
 }
 

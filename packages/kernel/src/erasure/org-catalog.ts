@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0257. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0260. Re-review the ownership map before updating this fingerprint.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
 // erasure, deployment scope) and extension_revision_grant_orgs (an org row rule; the org FK
@@ -38,8 +38,15 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // ON DELETE CASCADE. Deployment rows have no subject reference. No rows refer to accounts.
 // 0255 adds extension_lane_demand: org rows have an erasure rule and the org FK cascades.
 // Deployment samples have no org or account reference.
-// 0257 adds extension_replica_isolation.catalog_version and catalog_reported_at: deployment state
-// with no org or account reference, no erasure rule.
+// 0256 changes no schema. 0257 adds extension_replica_isolation.catalog_version and
+// catalog_reported_at: deployment state with no org or account reference, no erasure rule.
+// 0258 adds device_private_hosts and conversation_device_directories: org row rules (removed before
+// devices, approvals and conversations), children of devices and approvals, device dependents of
+// account erasure; granted_by is an account reference without an FK in the account residual list.
+// device_machines gains consent columns without references.
+// 0259 adds devices.keep_awake: a device setting, no account or org reference.
+// 0260 adds device_private_hosts.kill_tags and kill_acked_at: the owed kill of a revoked host, no
+// account or org reference; the row's own rules erase them with it.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -70,5 +77,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "b7103172aef9eac88d3c972736150072" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "c9ec24189edcd4e4c5320d8287293afe" ? undefined : "schema-drift";
 }

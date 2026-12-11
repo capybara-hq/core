@@ -61,26 +61,13 @@ async function fixture(
       instanceGeneration: opts.generation ?? "g",
       stateDir: root,
       roots,
-      pythonPath: "/usr/bin/python3",
-      readOwnerCeiling: async () => ({
-        revision: "r",
-        outsideSandbox: true,
-        network: "allowlist",
-        roots,
-        projectReach: "machine",
-        allowedDomains: [],
-        projectPaths: [],
-        secretAndStateDenies: [],
-        otherConnectionDenies: [],
-        unreadableConnections: [],
-        mountReexposedDenies: [],
-        mountReexposureProblem: null,
-        restrictedDeniedReadRoots: [],
-        preparation: {
-          skillsRoot: roots.skills,
-          attachmentsBase: join(roots.workspace, "attachments"),
-        },
+      fixed: () => ({
+        denyRead: [],
+        protectedWrite: [],
+        home: "/nonexistent",
+        stateDir: "/nonexistent",
       }),
+      outsideSandbox: async () => {},
     },
     {
       platform: "darwin",
@@ -91,13 +78,7 @@ async function fixture(
         await r.beforeLaunch();
         await r.onLaunch({ pid: 123, token: "owned-fixture-worker" });
         launched();
-        // a native operation completes at once; the background task runs until finish()
-        if (r.kind === "native")
-          return {
-            ready: Promise.resolve(),
-            completion: Promise.resolve(null),
-            cancel: async () => {},
-          };
+        // the background task runs until finish()
         emit = r.onOutput;
         return {
           ready: Promise.resolve(),
@@ -123,20 +104,22 @@ async function fixture(
     profile: "full-access" as const,
     actor: { accountId: "a", conversationId: "r" },
     tag: "op",
-    filesystem: { kind: "device" as const },
-    network: { kind: "environment" as const },
+    rules: {
+      writeRoots: [] as string[],
+      privateHosts: [] as string[],
+      publicNetwork: "open" as const,
+      outsideSandbox: true as const,
+    },
   };
-  const ref = await backend
-    .forExecution({ operationId: "op", orgNetwork: { kind: "open-public", hosts: [] } })
-    .background.start(handle, scope, {
-      command: "fixture",
-      timeoutMs: 10000,
-      maxOutputBytes: 4,
-      taskId: "task",
-      outputPath: join(roots.tmp, "task.out"),
-      retainUntilMs: 2000,
-      signal: signal(),
-    });
+  const ref = await backend.background.start(handle, scope, {
+    command: "fixture",
+    timeoutMs: 10000,
+    maxOutputBytes: 4,
+    taskId: "task",
+    outputPath: join(roots.tmp, "task.out"),
+    retainUntilMs: 2000,
+    signal: signal(),
+  });
   cleanups.push(async () => {
     finish();
     await backend.background.stop(handle, ref, { graceMs: 0, signal: signal() });
@@ -173,7 +156,6 @@ async function fixture(
   };
   let { client, socket } = await open();
   const body: DeviceHello = {
-    mode: "os",
     roots,
     sessionIsolation: false,
     permissionSupport: {
@@ -184,17 +166,9 @@ async function fixture(
       outsideSandbox: false,
       background: false,
     },
-    ownerCeiling: {
-      version: 3,
-      sequence: 0,
-      projectReach: "workspace",
-      revision: "r",
-      outsideSandbox: false,
-      network: "allowlist",
-      allowedDomains: [],
-    },
+    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
     instanceGeneration: opts.generation ?? "g",
-    ...(opts.generation !== undefined && { features: ["projectReach"] }),
+    ...(opts.generation !== undefined && { features: ["projects"] }),
     ...(!bound && {
       instanceGeneration: null,
       permissionSupport: {
@@ -555,10 +529,11 @@ it("graceful drain after the start RPC ended refuses new admissions, serves exac
     done = true;
   });
   // a fresh admission is refused by the supervisor (pre-effect, typed)
-  const fresh = await f.request("writeFile", {
-    scope: writeScope("write-fresh"),
-    path: join(f.roots.workspace, "fresh.txt"),
-    dataB64: "",
+  const fresh = await f.request("exec", {
+    scope: writeScope("exec-fresh"),
+    command: "true",
+    timeoutMs: 1000,
+    maxOutputBytes: 10,
   }).response;
   expect(fresh).toMatchObject({ ok: false, error: { kind: "unsupported" } });
   expect(!fresh.ok && fresh.error.message).toMatch(/draining/);
@@ -597,51 +572,12 @@ const writeScope = (operationId: string) => ({
   profile: "full-access" as const,
   actor: { accountId: "a", conversationId: "r" },
   tag: operationId,
-  filesystem: { kind: "device" as const },
-  network: { kind: "environment" as const },
-});
-
-it("a dial-in operation acknowledges only the reach grant for its bound generation", async () => {
-  const f = await fixture(true, true, { generation: "7" });
-  const scope = {
-    ...writeScope("reach-ack"),
-    filesystem: { kind: "scoped", projectRoot: null, writeRoots: [f.roots.workspace] },
-    network: { kind: "none" },
-  };
-  const path = join(f.roots.workspace, "marker.txt");
-  const valid = { ceiling: "workspace", instanceGeneration: "7" };
-  const response = await f.request("stat", { scope: { ...scope, projectReach: valid }, path })
-    .response;
-  expect(response, JSON.stringify(response)).toMatchObject({ ok: true, projectReach: valid });
-
-  const launches = f.launched.mock.calls.length;
-  const stale = await f.request("stat", {
-    scope: { ...scope, projectReach: { ...valid, instanceGeneration: "6" } },
-    path,
-  }).response;
-  expect(stale).toMatchObject({ ok: false, error: { kind: "denied" } });
-  expect(stale).not.toHaveProperty("projectReach");
-  expect(f.launched.mock.calls.length).toBe(launches);
-});
-
-it("a journaled native write whose answer was lost is recovered by its retry during drain (review I1)", async () => {
-  const f = await fixture();
-  const args = {
-    scope: writeScope("write-1"),
-    path: join(f.roots.workspace, "a.txt"),
-    dataB64: Buffer.from("x").toString("base64"),
-  };
-  // the device ran and journalled it; the kernel never received this answer
-  expect(await f.request("writeFile", args).response).toMatchObject({ ok: true });
-  const launches = f.launched.mock.calls.length;
-  void drainStagedSession(f.state, f.backend, new AbortController().signal);
-  // the kernel's same-identity retry is recovery, not a new admission
-  expect(await f.request("writeFile", args).response).toMatchObject({ ok: true });
-  expect(f.launched.mock.calls.length).toBe(launches);
-  const fresh = await f.request("writeFile", { ...args, scope: writeScope("write-2") }).response;
-  expect(fresh).toMatchObject({ ok: false, error: { kind: "unsupported" } });
-  expect(f.launched.mock.calls.length).toBe(launches);
-  f.finish();
+  rules: {
+    writeRoots: [] as string[],
+    privateHosts: [] as string[],
+    publicNetwork: "open" as const,
+    outsideSandbox: true as const,
+  },
 });
 
 it("a request still in flight when the owned work settles keeps the drain open, not pending (review I2)", async () => {
@@ -884,7 +820,6 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   const [socket] = (await accepted) as [WebSocket];
   const first = once(socket, "message");
   const body = {
-    mode: "os",
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
     sessionIsolation: false,
     permissionSupport: {
@@ -896,15 +831,7 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
       background: false,
       unavailableReason: "Instance binding pending",
     },
-    ownerCeiling: {
-      version: 3,
-      sequence: 0,
-      projectReach: "workspace",
-      revision: "r",
-      outsideSandbox: false,
-      network: "allowlist",
-      allowedDomains: [],
-    },
+    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
     instanceGeneration: null,
   } satisfies DeviceHello;
   serveStagedSession(
@@ -921,10 +848,31 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   const [raw] = (await first) as [Buffer];
   expect(JSON.parse(raw.toString())).toEqual({
     type: "hello",
-    protocol: "capybara-device/6",
+    protocol: "capybara-device/7",
     programRunId: PROGRAM_RUN_ID,
     program: { version: "1.0.0", os: "linux", arch: "x64", bootId: "boot-1" },
     transport: { maxFrameBytes: 69632, binaryStreamData: true },
     body,
   });
+});
+
+it("machine applies settings frame", async () => {
+  const applied: unknown[] = [];
+  const machine: StagedMachineControl = {
+    create: async () => ({ roots: { workspace: "/w", skills: "/s", tmp: "/t" } }),
+    stop: async () => {},
+    stopped: () => {},
+    settings: (s) => applied.push(s),
+  };
+  const f = await fixture(true, true, { machine });
+  const ok = await f.request("settings", { keepAwake: "connected" }).response;
+  expect(ok).toMatchObject({ ok: true, result: null });
+  expect(applied).toEqual([{ keepAwake: "connected" }]);
+  // a value the protocol does not define is a protocol error: nothing applied
+  const closed = once(f.client, "close");
+  f.socket.send(requestFrame("bad", "settings", { keepAwake: "always" }, 1000));
+  const [code] = (await closed) as [number];
+  expect(code).toBe(4400);
+  expect(applied).toHaveLength(1);
+  f.finish();
 });

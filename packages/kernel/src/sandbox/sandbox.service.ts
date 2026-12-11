@@ -100,6 +100,7 @@ import {
   isSandboxOperationOutcomeUnknownError,
   isStaleFenceError,
   rootsOf,
+  SANDBOX_TAG_RE,
   type SandboxActor,
   type SandboxHandle,
   type SandboxLimits,
@@ -130,11 +131,13 @@ import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits, readOrgSettings } from "../orgs/settings.service.js";
 import { isStorageError } from "../runtime/permission-context-errors.js";
+import type { ExecutionClaim } from "../runtime/run-execution.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { attachmentsDir } from "./attachments-path.js";
 import { DeviceReports } from "./device-reports.js";
 import type { DeviceSandbox, HostGrantCeiling } from "./device-sandbox.js";
 import {
+  gitRootCandidates,
   isKernelReadMethod,
   KernelReadInstanceNotRunning,
   type KernelReadInvocation,
@@ -1407,7 +1410,6 @@ export class SandboxService {
           operationId,
           deviceId: ctx.deviceId,
           purpose,
-          ...(authority.projectReach !== undefined && { projectReach: authority.projectReach }),
           writeRoots: [...roots],
           tag: operationId,
         }),
@@ -1432,8 +1434,8 @@ export class SandboxService {
   }
   /**
    * Owner browse scopes never manufacture a conversation or Full consent. `narrow.readRoots`
-   * roots every call's scope at those paths (a project's files: its root), each inside the owner's
-   * ceiling and never wider; none inside it is `device.project_outside_mode`.
+   * roots every call's scope at those paths (a project's files: its root); what the device answers
+   * there is its own rule.
    */
   async withBrowse<T>(
     ctx: { orgId: string; deviceId: string; accountId: string },
@@ -1441,7 +1443,7 @@ export class SandboxService {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<T> {
-    await this.authority.resolveBrowse(ctx, signal, narrow, true);
+    await this.authority.resolveBrowse(ctx, signal, narrow);
     const row = await this.readRow(ctx);
     if (!row) throw deviceNotRunning();
     const entry = await this.require(ctx.deviceId, ctx.orgId);
@@ -1517,15 +1519,15 @@ export class SandboxService {
    * fencing), and the lease
    * is left at once. No conversation holds it and nothing runs in it; what the start caused is
    * not marked seen, so each conversation's next use still learns of it. `narrow` is the browse's
-   * own (see {@link withBrowse}), checked before the start, so a browse the narrowed scope refuses
-   * (`device.project_outside_mode`) never starts the device.
+   * own (see {@link withBrowse}), checked before the start, so a browse admission refuses never
+   * starts the device.
    */
   async ensureRunningForOwner(
     ctx: { orgId: string; deviceId: string; accountId: string },
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<void> {
-    await this.authority.resolveBrowse(ctx, signal, narrow, true);
+    await this.authority.resolveBrowse(ctx, signal, narrow);
     const p = await this.require(ctx.deviceId, ctx.orgId);
     const use: SandboxUseContext = {
       orgId: ctx.orgId,
@@ -1656,6 +1658,8 @@ export class SandboxService {
    *   running instance, as an owner browse is ({@link ifRunning}): it never makes, wakes, resumes
    *   or rebuilds one (else {@link KernelReadInstanceNotRunning}) and touches no seen record;
    *   `stat` and `readFile` of exactly its path.
+   * - `git_root` (a device with an owner, the run `running`): as `write_base`, only on the running
+   *   instance; `stat` of `<ancestor>/.git` of its directory.
    * Only the kernel's own run code calls this: no tool context, Platform operation or route has it.
    */
   async withKernelRead<T>(
@@ -1671,7 +1675,9 @@ export class SandboxService {
   ): Promise<T> {
     const c = read.claim;
     if (
-      (read.purpose !== "project_root" && read.purpose !== "write_base") ||
+      (read.purpose !== "project_root" &&
+        read.purpose !== "write_base" &&
+        read.purpose !== "git_root") ||
       c.orgId !== ctx.orgId ||
       c.conversationId !== ctx.holderConversationId ||
       c.runId !== ctx.actor.runId ||
@@ -1681,6 +1687,36 @@ export class SandboxService {
     if (read.purpose === "project_root")
       return this.withSandboxUse(ctx, { kind: "kernelRead", read, fn }, signal);
     return this.withRunningKernelRead(ctx, read, fn, signal);
+  }
+
+  /**
+   * The nearest git root of each of `dirs` on a device with an owner (device model simplification
+   * design, §6.2: the directory a write approval proposes): one `git_root` kernel read per
+   * directory under the run's current `claim` ({@link withKernelRead}), stating `<ancestor>/.git`
+   * nearest first, at most `GIT_ROOT_MAX_LEVELS` levels. A directory without one is left out.
+   * Only the kernel's own review of a call asks this, never a tool, route or Platform operation.
+   */
+  async nearestGitRoots(
+    ctx: SandboxUseContext,
+    claim: Readonly<ExecutionClaim>,
+    dirs: readonly string[],
+    signal: AbortSignal,
+  ): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    for (const dir of dirs) {
+      const root = await this.withKernelRead(
+        ctx,
+        { claim, purpose: "git_root", dir },
+        async (h, p, _info, sig) => {
+          for (const candidate of gitRootCandidates(dir))
+            if ((await p.stat(h, `${candidate}/.git`, sig)) !== null) return candidate;
+          return null;
+        },
+        signal,
+      );
+      if (root !== null) found.set(dir, root);
+    }
+    return found;
   }
 
   /**
@@ -2864,6 +2900,37 @@ export class SandboxService {
   /** The {@link RevokedIncarnation} of an instance row. */
   private incarnationOf(row: Row): RevokedIncarnation {
     return { provider: row.provider ?? "", generation: String(row.created_at.getTime()) };
+  }
+
+  /**
+   * Kills the device's commands tagged with `tags` (their exec tags, the operation ids) through its
+   * provider's `killTagged` (a revoked private host, `DevicePrivateHosts.revoke`). Lifecycle work:
+   * the provider only needs to be loaded. A device or instance that is gone has nothing left to
+   * kill; any other failure (the machine offline) throws, so the owed job is retried.
+   */
+  async killTags(
+    orgId: string,
+    deviceId: string,
+    tags: readonly string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const valid = tags.filter((t) => SANDBOX_TAG_RE.test(t));
+    if (valid.length === 0) return;
+    let p: DeviceProviderEntry;
+    try {
+      p = await this.loadedFor(deviceId);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "device.not_found") return;
+      throw error;
+    }
+    const row = await this.readRow({ orgId, deviceId });
+    if (row?.handle == null) return;
+    try {
+      await p.impl.killTagged(row.handle as SandboxHandle, [...valid], signal);
+    } catch (error) {
+      if (isSandboxGoneError(error)) return;
+      throw error;
+    }
   }
 
   /**

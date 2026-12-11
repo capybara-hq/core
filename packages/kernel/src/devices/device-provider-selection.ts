@@ -21,7 +21,10 @@ export class DeviceProviderSelection {
     @Inject(DeviceProviders)
     private readonly providers: Pick<DeviceProviders, "forDevice" | "registered">,
     @Inject(ExtensionPointDefaults)
-    private readonly points: Pick<ExtensionPointDefaults, "providersFor" | "serves">,
+    private readonly points: Pick<
+      ExtensionPointDefaults,
+      "providersFor" | "serves" | "servesEnabled"
+    >,
     @Inject(OrgSettingsService) private readonly orgSettings: Pick<OrgSettingsService, "get">,
     @Inject(KernelConfigService)
     private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
@@ -62,6 +65,16 @@ export class DeviceProviderSelection {
     if (this.providers.registered(plugin)) return true;
     if (this.providers.forDevice(plugin) === undefined) return false;
     return this.points.serves(orgId, "device-provider", plugin);
+  }
+
+  /**
+   * {@link isOnInOrg} for a caller that has just read the provider's extension intent in the org
+   * as on (`DialInHandlers.forDevice`): the intent query does not run again.
+   */
+  async isOnInOrgEnabled(orgId: string, plugin: string): Promise<boolean> {
+    if (this.providers.registered(plugin)) return true;
+    if (this.providers.forDevice(plugin) === undefined) return false;
+    return this.points.servesEnabled(orgId, "device-provider", plugin);
   }
 
   /**

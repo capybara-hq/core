@@ -185,7 +185,11 @@ export interface PipelineTestDeps {
     Partial<
       Pick<
         ApprovalsService,
-        "requestSecureInput" | "secureInputForCall" | "requestLoopback" | "requestSiteAccess"
+        | "requestSecureInput"
+        | "secureInputForCall"
+        | "requestLoopback"
+        | "requestSiteAccess"
+        | "decidePrivateAskAutomatically"
       >
     >;
   questions: Pick<QuestionsService, "ask" | "forCall">;
@@ -205,7 +209,8 @@ export interface PipelineTestDeps {
    * The device's sandbox: its per-call host ceiling and whether its provider enforces an
    * allowlist (default: none: no network ask).
    */
-  sandbox?: Pick<SandboxService, "ensureRunning" | "hostRefusal">;
+  sandbox?: Pick<SandboxService, "ensureRunning" | "hostRefusal"> &
+    Partial<Pick<SandboxService, "nearestGitRoots">>;
   onToolsChanged?: (orgId: string, connectorId: string) => void;
   /**
    * The `conversation.panel` contribution ids of each extension (default: none, so an
@@ -217,7 +222,11 @@ export interface PipelineTestDeps {
 /** Approvals for a pipeline: a double without secure inputs gets "none" and a failing request. */
 type Filled = Pick<
   ApprovalsService,
-  "requestSecureInput" | "secureInputForCall" | "requestLoopback" | "requestSiteAccess"
+  | "requestSecureInput"
+  | "secureInputForCall"
+  | "requestLoopback"
+  | "requestSiteAccess"
+  | "decidePrivateAskAutomatically"
 >;
 
 function withSecureInputs(a: PipelineTestDeps["approvals"]): Filled & typeof a {
@@ -225,7 +234,8 @@ function withSecureInputs(a: PipelineTestDeps["approvals"]): Filled & typeof a {
     a.requestSecureInput !== undefined &&
     a.secureInputForCall !== undefined &&
     a.requestLoopback !== undefined &&
-    a.requestSiteAccess !== undefined
+    a.requestSiteAccess !== undefined &&
+    a.decidePrivateAskAutomatically !== undefined
   ) {
     return a as Filled & typeof a;
   }
@@ -245,6 +255,11 @@ function withSecureInputs(a: PipelineTestDeps["approvals"]): Filled & typeof a {
     ...(a.requestSiteAccess === undefined && {
       requestSiteAccess: async (): Promise<never> => {
         throw new Error("this test pipeline has no site access asks");
+      },
+    }),
+    ...(a.decidePrivateAskAutomatically === undefined && {
+      decidePrivateAskAutomatically: async (): Promise<never> => {
+        throw new Error("this test pipeline has no private address asks");
       },
     }),
   }) as Filled & typeof a;
@@ -306,7 +321,13 @@ export function pipelineFor(d: PipelineTestDeps): ToolPipeline {
     undefined,
     undefined,
     undefined,
-    d.sandbox,
+    d.sandbox === undefined || d.sandbox.nearestGitRoots !== undefined
+      ? (d.sandbox as Pick<SandboxService, "nearestGitRoots"> & typeof d.sandbox)
+      : // no git root lookups: a directory proposal is the directory itself (the prototype chain
+        // keeps a service instance's own methods)
+        Object.assign(Object.create(d.sandbox) as typeof d.sandbox, {
+          nearestGitRoots: async () => new Map<string, string>(),
+        }),
     undefined,
     undefined,
     undefined,

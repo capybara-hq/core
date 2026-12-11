@@ -39,21 +39,27 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
   `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
   org-owned one is refused at import and at admission), only on the owner's own personal machine,
-  under the host gate (outside-sandbox work allowed for the device and project reach `machine`
-  under the platform and org caps: `host_gate_closed` otherwise) and
+  under the host gate (the machine's reported consent: `hostServices: "never"` is refused
+  `host_consent_missing` without calling the provider; no platform or org setting takes part) and
   after the owner's on-machine consent to the exact files digest
-  (`capybara-device services allow <ext>.<service>`), never the command review; each new process
+  (a dialog on the machine, or `capybara-device prompts allow <id>` on a headless one; a start
+  may wait up to 90 s for the dialog, so a tool that starts host services declares `timeoutMs` of
+  at least 120 s and the provider's start request allows at least that), never
+  the command review; each new process
   is audited `device.host_service.started`; only the host methods reach them (the ordinary
   service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
   for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
   on the consent); before a conversation exists a page action or query passes the kernel-issued
   person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
-  (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
-  cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
+  (`device_host_services`, intent first); switching the plugin or the device's provider off, the
+  gate closing (the
+  machine reporting host services `never`, the platform or org switch, or consent withdrawn), the device's deletion, its person's removal
   and their account's disabling owe its stop in the same transaction until the machine confirms
   it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
   deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
-  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM / SIGINT)
+  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM /
+  SIGINT); on 4004 the program stops every host service and keeps reconnecting with backoff
+  (not exiting), so it can confirm the owed stops later
   and keeps them only across a network loss; host services never get the conversation-deleted
   notice.
   [browser use spec](../../../docs/superpowers/specs/2026-11-23-browser-use-design.md),
@@ -408,6 +414,10 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
 
 ## Dial-in devices (`packages/kernel/src/dial-in`)
 
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
+
 A provider whose machines connect to the deployment (device provider spec §5) declares
 `permissions.dialIn: { protocol }` and implements `DeviceProvider.dialIn` (`onHello`, optional
 `onFrame` / `onClose`, each called in the credential's organization scope. The connection
@@ -423,13 +433,41 @@ treats a dial-in device like any other (its provider, report and permission supp
   `token` hands over the machine credential (`cap_dev_…`, only its sha256 in `device_machines`, one
   active machine per device). `DialInMachines.authenticate` accepts a credential while its machine,
   device, org and membership stand; whether the device's provider takes it now is the connection's
-  next check (`DialInHandlers.forDevice`: 403 `device.provider_unavailable`, then 426
-  `device.program_outdated` for another protocol).
+  next check (`DialInHandlers.forDevice`: a provider switched off in the org or on the deployment
+  is upgraded and closed at once with 4004, see below; not loaded or not a dial-in provider is 403
+  `device.provider_unavailable`; then 426 `device.program_outdated` for another protocol).
 - **Connection.** The gateway role holds the WebSocket at `/device/connect`, claims the device's
   lease after the hello envelope (program facts and frame capacity; the body is the provider's),
   records the program facts (`recordConnect`), asks the provider's `onHello`, then sends `ready`
   (connection id and effective `maxFrameBytes`). Events go to `onFrame`, the close reason to
-  `onClose`.
+  `onClose`. Close codes (`DEVICE_CLOSE`): 1001 shutdown, 1009 frame too big, 1011 internal, 4001
+  lease lost (reconnect), 4002 replaced and 4003 revoked or deleted (the program exits), 4004
+  provider switched off (`DEVICE_CLOSE_PROVIDER_OFF`), 4400 protocol, 4409 claim timeout.
+- **Provider switched off.** Every switch-off path owes, in its own transaction, the stops of
+  the host services on the devices the switched-off extension serves as their provider, and,
+  when it serves a live device there, the `device-provider-off` job
+  (`oweHostServicesStopOfProvider`): from `oweHostServicesStop` (an org switch-off or
+  `disableIn` on uninstall, rollback and a scope sync's removal, a deployment disable or an
+  install left disabled); from `ScopeWriter` where the extension intent goes from on to off in an
+  org with its devices (`providerOrgsOf` before the write, `oweProvidersWentOff` after: the org's
+  catalog switch `setOrgSwitch`, a catalog disable `setDisabled`, an unshare); and from
+  `ExtensionRevisionGrants` in the orgs where the intent is off after a grant stops being live
+  or its named scope drops an org (another revision still serving keeps it on). A platform
+  scope edit owes at its scope sync. The job's body publishes `device.provider-off`
+  (`{ provider, orgId }`); every gateway replica reads the switch state once per org among its
+  connections of that provider and closes those with 4004 (`DialInGateway.providerOff`). The
+  destructive checks act on the switch state only (`DialInHandlers.switchedOff`: deployment
+  `desired_state`, an uninstalled provider with no install record and no config declaration,
+  extension intent with grant reach); a provider on but unconfigured (config invalid or
+  unreadable, `configured()` false or throwing) is `unconfigured`, closes nothing and owes
+  nothing, and a read error throws and keeps the connection. A lost notice is bounded by the
+  connection's own checks: an event, the periodic credential check (every minute) and a connect
+  find the provider `off`, owe the device's not yet owed stops
+  (`DialInMachines.oweProviderOffStops`, once per connection) and close with 4004. The contract
+  for the program on 4004: it stops every host service and keeps reconnecting with backoff
+  (does not exit), so it can confirm the owed stops later (`capybara-device` does this). While the provider is off each connect is closed 4004 again and the owed stops
+  stay owed (the delivery finds the device unavailable, no retry loop); once it is on again, the
+  connect's `recordConnect` owes their delivery.
 - **Relay.** `ctx.dialIn.request(deviceId, body, { timeoutMs, signal })` queues an opaque body on
   `capk:device-req:<deviceId>`; the holder sends it and stores the response under
   `capk:device-res:<requestId>`. No holder: `DeviceOfflineError` at once; a request refused before
@@ -552,7 +590,7 @@ treats a dial-in device like any other (its provider, report and permission supp
   Chromium's rendezvous server (`MAC_SERVICE_CHROMIUM_MACH_NAMES`, the patched runtime's `allowMachRegister`;
   core#843; never its `apps.` listener) so the full Chromium build starts under the macOS sandbox, and the launcher
   says so with `CAPYBARA_SERVICE_MACH=chromium`; agent operations can neither read nor write `svc` (the profile)
-  nor `svc-files`, and an owner ceiling change stops the services (`ServiceSupervisor.reconcile`).
+  nor `svc-files`, and the machine withdrawing consent stops the services (`ServiceSupervisor.reconcile`).
 - **Upgrades.** A plugin upgrade (new service files, a new digest) never restarts a running
   service: the old process keeps running until it stops on its own terms (the instance's idle
   suspension, a machine stop, `stopService`, a new instance) and the next start, reviewed again,
@@ -582,11 +620,17 @@ treats a dial-in device like any other (its provider, report and permission supp
   while that handler runs, `device-access/person-handles.ts`) → `capability_missing` (extension
   off in the org) → `not_owner` (a tool call's trigger account is not the conversation's owner) →
   `not_personal_device` (the chosen device is not a live personal device of that person on a
-  dial-in provider) → `host_gate_closed` (`HostServiceGate`: `box.outsideSandbox` of the
-  effective device sandbox, read inside the device's use where the provider's support is known,
-  and the platform and org project reach caps, `reach_capped` below `machine`; read under the
-  shared permission authority locks with the provider call dispatched before they are released)
-  → the provider's `host_consent_missing`. No command
+  dial-in provider, `deviceHasOwner`) → `host_consent_missing` when the consent the machine last
+  reported has `hostServices: "never"` (`HostServiceGate`, reading `device_machines.consent`
+  under the shared permission authority locks with the provider call dispatched before they are
+  released; the provider is never called) → the provider's `host_consent_missing`, mapped from
+  its structured `DeviceAccessError.details` (`{ reason, prompt? }`, validated, the provider's
+  message never read) to a fixed kernel text per reason (`hostConsentText`). The machine's
+  consent is recorded by `MachineConsents.record` (`dial-in/machine-consent.ts`) from the hello
+  and from mid-connection `consent` events (parsed by the gateway with the SDK parser before the
+  provider's `onFrame`; an invalid one closes 4400): stored only when its revision is higher,
+  audited `device.consent_reported`, the device epoch moved, and the stop owed for services it
+  withdraws (gone from `services`, or `hostServices` leaving `on` or set to `never`). No command
   review runs; each new process is audited `device.host_service.started` (`{ deviceId,
   extension, service, digest, serviceId, startedAt }`, deduped like `device.service_started`).
   Placement is state, `device_host_services` (0222): the row is written before the machine is
@@ -600,8 +644,11 @@ treats a dial-in device like any other (its provider, report and permission supp
   it owed again. Every change that ends host services sets `stop_owed_at` on the rows it covers
   in its own transaction and owes the `device-host-services-stop` job (`device-access/
   host-service-stop.ts`): a switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on
-  the deployment), the gate closing (`PermissionCeilingWrites.oweHostServiceStopsLocked`: a reach
-  cap narrowed below `machine`, outside-sandbox work off at the platform or the org), a device's
+  the deployment), the machine's consent withdrawing it (`MachineConsents`), the extension's
+  revision grant no longer covering it (`ExtensionRevisionGrants.update`, the one writer of a
+  grant's state and keys: a whole revocation, a revoked or retired
+  `permissions.deviceaccess.host:*` key, any other transition out of `approved |
+  partially_revoked`, or a scope replacement leaving an org out), a device's
   deletion (`DevicesService.remove`), a member's removal (`Offboarding.offboard`) and an
   account's disabling (`AccountsService`). The job stops each owed service and deletes its row,
   keeps the rows of a machine that is away (offline, provider off) or whose provider cannot run
@@ -614,15 +661,16 @@ treats a dial-in device like any other (its provider, report and permission supp
   (a job that ran out of retries) and for deleted devices. Placement writes run in
   `@Transactional` methods; the placement lock is taken outside them. Every host call is a silent device use
   (`withDeviceServices`; the instance is resumed); a person scope holds it as `device-owner`.
-  `personalDevices` reports `hostServices` and `outsideSandbox` as `null` while not known. What a
+  `personalDevices` reports `hostServices` as `null` while not known. What a
   provider must do: forward `host: true` on `service.ensure` (with `filesDigest` the SDK
   `deviceServiceFilesDigest` of the files) and throw `DeviceAccessError("host_consent_missing",
-  …)` for the machine's `consent_needed` (the kernel replaces the message with `Allow it on the
-  machine: capybara-device services allow <extension>.<service>`); an `ifRunning` ensure finds a
+  …)` for the machine's `consent_needed` (`{ key, digest, reason, prompt? }`: the owner answered
+  Not now or Don't ask again in the machine's dialog, nobody answered, or a headless machine queued
+  `prompt` for `capybara-device prompts allow <id>`); an `ifRunning` ensure finds a
   running host service by its id. A host service's lifetime is not the sandbox's: suspension,
   `create` and the instance's other lifecycle steps leave it running; it ends on
-  `capybara-device` exit, consent revocation, the owner's ceiling turning outside-sandbox work
-  off (`ServiceSupervisor.hostHolds`, checked by the owner reconcile, the consent watch connected
+  `capybara-device` exit, consent revocation, the machine setting host services to `never`
+  (`ServiceSupervisor.hostHolds`, checked by the owner reconcile, the consent watch connected
   or not, and every request), an explicit stop, its extension switched off, the gate closing, or
   its device or person going (above). A descendant that leaves the process group (`setsid`, a
   detached spawn) escapes the group kills; that is the consented code's choice. Host services are
@@ -656,6 +704,10 @@ treats a dial-in device like any other (its provider, report and permission supp
   Always `release()`.
 
 ## Lifecycle: `SandboxService` (`packages/kernel/src/sandbox/sandbox.service.ts`)
+
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
 
 The kernel owns it; the extension implements only primitives. **Do not do scheduling, timing or state tables in the extension**:
 
@@ -838,6 +890,10 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
 
 ## Per-call sandbox escalation
 
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
+
 Running one `Bash` call outside the sandbox (`sandbox: "escalated"` with a justification) is the `outside-sandbox`
 crossing: Request approval asks the person, Approve for me the review model, Auto auto-grants it within the
 outside-sandbox ceiling, except that a sub-agent's escalation or one carrying a credential consent goes to the review
@@ -854,6 +910,10 @@ variable. The device's `commands.log` writes `isolation: "full"` and the grant s
 command. A cloud device has no outside, so an escalation there is refused before any effect.
 
 ## Sandbox network and write rules on the device
+
+> Devices with an owner follow the device model simplification spec §6.1/§6.2
+> (`docs/superpowers/specs/2026-12-06-device-model-simplification-design.md`); this section is
+> rewritten in phase 4.
 
 The device workers enforce the sandbox; the kernel only computes the scope. What each worker must hold (the conformance
 suite in `@capybara-hq/testing` checks it):

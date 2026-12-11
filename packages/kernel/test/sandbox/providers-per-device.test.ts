@@ -465,6 +465,58 @@ describe("devices bound to their provider", () => {
     ).toBeDefined();
   });
 
+  it("keeps a former member's device while another account's directory or remembered host names it", async () => {
+    const b = await seedCloud("device-fake");
+    // another member of the org, with a conversation of their own (bound to no device)
+    const other = randomUUID();
+    await sql`INSERT INTO capybara.accounts (id, display_name) VALUES (${other}, 'V')`.execute(raw);
+    const agent = randomUUID();
+    await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+      VALUES (${agent}, ${orgId}, ${other}, 'org', 1)`.execute(raw);
+    const theirs = randomUUID();
+    await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
+      VALUES (${theirs}, ${orgId}, ${agent}, ${other})`.execute(raw);
+    await sql`DELETE FROM capybara.memberships WHERE org_id=${orgId} AND account_id=${accountId}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.accounts SET status='disabled', erasure_requested=true WHERE id=${accountId}`.execute(
+      raw,
+    );
+    const h = handlesFor(raw);
+    const retired: string[] = [];
+    const cleanup = new AccountDeviceCleanup(h.db, h.txHost, {
+      revokeOrgMachine: async () => false,
+      eraseHistoricalMachine: async () => false,
+      oweErasureVerification: async () => {
+        throw new Error("not reached");
+      },
+      retireForErasure: async (_org, _account, id) => void retired.push(id),
+    });
+    const batch = () =>
+      withOrgScope(orgId, () => h.txHost.run(() => cleanup.batch(orgId, accountId)));
+    // a directory of the device approved in another account's conversation: a survivor
+    await sql`INSERT INTO capybara.conversation_device_directories
+      (id, org_id, root_conversation_id, device_id, path, granted_by, expires_at)
+      VALUES (${randomUUID()}, ${orgId}, ${theirs}, ${b}, '/w/lib', ${other}, now() + interval '1 day')`.execute(
+      raw,
+    );
+    expect(await batch()).toEqual({ done: false, blocked: "personal-device-dependency" });
+    await sql`DELETE FROM capybara.conversation_device_directories WHERE device_id=${b}`.execute(
+      raw,
+    );
+    // a private host of the device granted by another account: a survivor too
+    await sql`INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, granted_by)
+      VALUES (${randomUUID()}, ${orgId}, ${b}, 'db.corp:5432', ${other})`.execute(raw);
+    expect(await batch()).toEqual({ done: false, blocked: "personal-device-dependency" });
+    expect(retired).toEqual([]);
+    // the owner's own rows are no survivors: the device is retired
+    await sql`UPDATE capybara.device_private_hosts SET granted_by=${accountId} WHERE device_id=${b}`.execute(
+      raw,
+    );
+    expect(await batch()).toEqual({ done: false });
+    expect(retired).toEqual([b]);
+  });
+
   it("a provider whose catalog item was removed counts as no longer installed", async () => {
     const itemId = randomUUID();
     await sql`INSERT INTO capybara.catalog_items

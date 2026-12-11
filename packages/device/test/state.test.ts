@@ -1,28 +1,20 @@
-import {
-  chmodSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_DEFAULT_STATE_PATH } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type Credential,
-  createMissingPolicyFile,
+  capybaraHome,
   credentialPath,
-  DEFAULT_POLICY,
-  MISSING_POLICY_OWNER_CEILING,
+  deviceDir,
+  deviceWorkspace,
+  isCurrentCredential,
+  OLD_FORMAT_FILES,
   readCredential,
-  readPolicy,
-  readPolicyFile,
+  removeOldFormatFiles,
   stateDir,
   writeCredential,
-  writePolicy,
 } from "../src/state.js";
 
 const cred: Credential = {
@@ -32,7 +24,7 @@ const cred: Credential = {
   orgId: "o",
   deviceId: "e",
   dir: "/tmp/d",
-  mode: "os",
+  protocol: 7,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 1_000_000,
 };
@@ -44,42 +36,28 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("state", () => {
-  it("an absent policy.json reads as the closed allowlist, and start writes it once", () => {
-    const read = readPolicyFile(dir);
-    expect(read.policy.ownerCeiling).toEqual(MISSING_POLICY_OWNER_CEILING);
-    expect(read.policy.ownerCeiling).toEqual({
-      outsideSandbox: false,
-      network: "allowlist",
-      projectReach: "workspace",
-    });
-    expect(read.policy.allowedDomains).toEqual([]);
-    expect(read.policy.projectPaths).toEqual([]);
-    expect(readPolicy(dir).ownerCeiling.network).toBe("allowlist");
-    expect(createMissingPolicyFile(dir)).toBe(true);
-    const written = JSON.parse(readFileSync(join(dir, "policy.json"), "utf8"));
-    expect(written).toMatchObject({
-      version: 4,
-      allowedDomains: [],
-      ownerCeiling: MISSING_POLICY_OWNER_CEILING,
-      projectPaths: [],
-    });
-    expect(createMissingPolicyFile(dir)).toBe(false);
-    // an existing file is left alone, whatever it holds
-    writeFileSync(join(dir, "policy.json"), JSON.stringify({ version: 3 }));
-    expect(createMissingPolicyFile(dir)).toBe(false);
-    expect(readFileSync(join(dir, "policy.json"), "utf8")).toBe('{"version":3}');
-    // a new setup (login) still writes the open default
-    expect(DEFAULT_POLICY.ownerCeiling.network).toBe("open");
+  it("the state lives in ~/.capybara/device; devices and workspaces beside it", () => {
+    expect(capybaraHome("/h")).toBe("/h/.capybara");
+    expect(stateDir("/h")).toBe("/h/.capybara/device");
+    // the kernel refuses approvals under the SDK's copy of this default
+    expect(stateDir("/h")).toBe(join("/h", DEVICE_DEFAULT_STATE_PATH.slice(2)));
+    expect(deviceDir(stateDir("/h"), "d1")).toBe("/h/.capybara/devices/d1");
+    expect(deviceWorkspace(stateDir("/h"), "d1")).toBe("/h/.capybara/workspace/d1");
   });
 
-  it("stateDir follows XDG_CONFIG_HOME, else ~/.config", () => {
-    expect(stateDir({ XDG_CONFIG_HOME: "/x" }, "/h")).toBe("/x/capybara-device");
-    expect(stateDir({}, "/h")).toBe("/h/.config/capybara-device");
-    // XDG Base Directory spec: a relative value is invalid and ignored
-    expect(stateDir({ XDG_CONFIG_HOME: "cfg" }, "/h")).toBe("/h/.config/capybara-device");
-    expect(stateDir({ XDG_CONFIG_HOME: "./cfg" }, "/h")).toBe("/h/.config/capybara-device");
-    // the kernel refuses approvals under the SDK's copy of this default
-    expect(stateDir({}, "/h")).toBe(join("/h", DEVICE_DEFAULT_STATE_PATH.slice(2)));
+  it("a credential of an older protocol is not current", () => {
+    expect(isCurrentCredential(cred)).toBe(true);
+    const { protocol: _p, ...old } = cred;
+    expect(isCurrentCredential(old)).toBe(false);
+    expect(isCurrentCredential({ ...cred, protocol: 6 })).toBe(false);
+  });
+
+  it("removes only the old-format files it names", () => {
+    for (const name of OLD_FORMAT_FILES) writeFileSync(join(dir, name), "{}");
+    writeFileSync(join(dir, "consent.json"), "{}");
+    expect(removeOldFormatFiles(dir).sort()).toEqual([...OLD_FORMAT_FILES].sort());
+    expect(readdirSync(dir)).toEqual(["consent.json"]);
+    expect(removeOldFormatFiles(dir)).toEqual([]);
   });
 
   it("writes the credential 0600 and reads it back", () => {
@@ -145,78 +123,5 @@ describe("state", () => {
   it("rejects an incomplete credential file", () => {
     writeFileSync(credentialPath(dir), "{}", { mode: 0o600 });
     expect(() => readCredential(dir)).toThrow(/missing url/);
-  });
-
-  it("policy defaults and round trip", () => {
-    expect(readPolicy(dir)).toEqual({
-      allowedDomains: [],
-      allowCredentials: [],
-      cpu: null,
-      memoryMb: null,
-      // no file: no running outside the sandbox, the allowlist network with no host
-      ownerCeiling: { outsideSandbox: false, network: "allowlist", projectReach: "workspace" },
-      keepAwake: "while-busy",
-      projectPaths: [],
-    });
-    const policy = {
-      allowedDomains: ["a.test"],
-      allowCredentials: [],
-      cpu: 2,
-      memoryMb: null,
-      ownerCeiling: { outsideSandbox: false, network: "allowlist", projectReach: "paths" },
-      keepAwake: "connected",
-      projectPaths: ["/src/a", "/src/b"],
-    } as const;
-    writePolicy(dir, {
-      ...policy,
-      allowCredentials: [],
-      allowedDomains: ["a.test"],
-      projectPaths: ["/src/a", "/src/b"],
-    });
-    expect(readPolicy(dir)).toEqual(policy);
-    expect(JSON.parse(readFileSync(join(dir, "policy.json"), "utf8")).version).toBe(4);
-  });
-
-  it("keeps unknown top-level keys on write", () => {
-    writePolicy(dir, DEFAULT_POLICY, { future: 1 });
-    const got = readPolicyFile(dir);
-    expect(got.policy).toEqual(DEFAULT_POLICY);
-    expect(got.extra).toEqual({ future: 1 });
-  });
-
-  it("readPolicy names the file on bad JSON and on wrong field types", () => {
-    const file = join(dir, "policy.json");
-    writeFileSync(file, "{nope");
-    expect(() => readPolicy(dir)).toThrow(/policy\.json is not valid JSON/);
-    const base = {
-      version: 4,
-      ownerCeiling: { outsideSandbox: false, network: "allowlist", projectReach: "workspace" },
-    };
-    for (const [body, field] of [
-      [{ allowedDomains: "a.test" }, "allowedDomains"],
-      [{ allowedDomains: [1] }, "allowedDomains"],
-      [{ allowCredentials: null }, "allowCredentials"],
-      [{ cpu: "2" }, "cpu"],
-      [{ cpu: 0 }, "cpu"],
-      [{ memoryMb: -1 }, "memoryMb"],
-      [{ keepAwake: "always" }, "keepAwake"],
-      [{ projectPaths: ["rel"] }, "projectPaths"],
-      [{ ownerCeiling: null }, "ownerCeiling"],
-      [
-        { ownerCeiling: { ...base.ownerCeiling, outsideSandbox: "no" } },
-        "ownerCeiling.outsideSandbox",
-      ],
-    ] as const) {
-      writeFileSync(file, JSON.stringify({ ...base, ...body }));
-      expect(() => readPolicy(dir)).toThrow(new RegExp(`policy\\.json is invalid: ${field} must`));
-    }
-    writeFileSync(file, "[]");
-    expect(() => readPolicy(dir)).toThrow(/policy\.json is invalid: expected a JSON object/);
-    writeFileSync(file, JSON.stringify({ ...base, cpu: 1.5, extra: true }));
-    expect(readPolicy(dir)).toEqual({
-      ...DEFAULT_POLICY,
-      cpu: 1.5,
-      ownerCeiling: base.ownerCeiling,
-    });
   });
 });

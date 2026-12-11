@@ -6,6 +6,7 @@ import {
   type SiteAccessAction,
   type ToolDisplay,
   validateAllowHost,
+  validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
@@ -25,6 +26,7 @@ import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
+  APPROVAL_DENY_REASON_MAX_CHARS,
   COMMAND_ASK_TEXT_MAX_CHARS,
   type EventPayload,
   GIT_ASK_MAX_REFS,
@@ -80,6 +82,8 @@ import type {
   PermissionEscalation,
   PermissionExpansion,
 } from "../sandbox/permission-call-types.js";
+import type { DevicePrivateHosts } from "../sandbox/private-hosts.js";
+import { DEVICE_PRIVATE_HOSTS } from "../sandbox/private-hosts.token.js";
 import { isSessionGrantableRule } from "../sandbox/review/types.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { gitPushPolicyName, personalAuth } from "./connector-account-policies.js";
@@ -157,6 +161,11 @@ interface NetworkAskDetailBase {
    * (`always`, applying at `appliesAt`; no run grant).
    */
   outcome?: "once" | "always";
+  /**
+   * A private address ask decided automatically: by the review model (Approve for me) or Full
+   * access, a run grant only (`once`, never remembered on the device). Absent: the person.
+   */
+  decisionSource?: "review-model" | "full-access";
 }
 
 /**
@@ -167,6 +176,13 @@ interface NetworkAskDetailBase {
  */
 export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
   kind?: "command";
+  /**
+   * `private`: a private address a device with an owner refused (device model simplification
+   * design §6.2). It offers "Allow on this device" (`always`: remembered on the device, only when
+   * the person approves) or "Deny"; the card reads "Allow reaching the private address {host} on
+   * this device?" (and its Chinese translation). Absent: a public host.
+   */
+  class?: "private";
   hosts: { host: string; port: number }[];
   command: string;
   description: string | null;
@@ -288,6 +304,12 @@ export interface CommandAskDetail {
    * model's justification. An approval grants full execution for exactly this call.
    */
   escalation?: PermissionEscalation;
+  /**
+   * A directory crossing: how long an approval makes the proposed directory writable.
+   * `conversation`: the conversation tree for 24 h (a device with an owner; the card reads "Allow
+   * writing in {path} for this conversation?" and its Chinese translation); `call`: this one call.
+   */
+  directoryScope?: "conversation" | "call";
   deviceId: string;
   deviceName: string;
   mode: "auto" | "sandbox";
@@ -856,6 +878,10 @@ export class ApprovalsService {
     @Optional()
     @Inject(ExtensionRegistry)
     private readonly extensions?: Pick<ExtensionRegistry, "current">,
+    /** A person's "Allow on this device" of a private address remembers it on the device. */
+    @Optional()
+    @Inject(DEVICE_PRIVATE_HOSTS)
+    private readonly privateHosts?: Pick<DevicePrivateHosts, "rememberLocked">,
   ) {}
 
   /**
@@ -1204,7 +1230,13 @@ export class ApprovalsService {
                     origin: input.detail.origin,
                   },
                 }
-              : { network: { hosts: networkAskHosts(input.detail) } }),
+              : {
+                  network: {
+                    hosts: networkAskHosts(input.detail),
+                    ...(input.detail.kind !== "service" &&
+                      input.detail.class === "private" && { class: "private" as const }),
+                  },
+                }),
           requestedFor: rec.requestedFor,
           approverRole: null,
         },
@@ -1486,6 +1518,7 @@ export class ApprovalsService {
                     : {}),
                 }
               : {}),
+            ...(detail.directoryScope !== undefined && { directoryScope: detail.directoryScope }),
             kind: detail.kind,
             // the profile the call was reviewed under: the card words the ask from it, never from
             // the kernel's English reason
@@ -1709,9 +1742,13 @@ export class ApprovalsService {
           { path: "hosts", message: `Not asked about: ${unknown.join(", ")}` },
         ]);
       }
-      // exact hosts only: the device and the run grants never take anything else
-      const granted = [...new Set(body.hosts ?? asked)].filter(
-        (h) => !h.startsWith("*.") && validateAllowHost(h).length === 0,
+      // exact hosts only: the device and the run grants never take anything else (a private
+      // address: exactly the private host as asked)
+      const priv = detail.kind !== "service" && detail.class === "private";
+      const granted = [...new Set(body.hosts ?? asked)].filter((h) =>
+        priv
+          ? validatePrivateHost(h).length === 0
+          : !h.startsWith("*.") && validateAllowHost(h).length === 0,
       );
       if (granted.length === 0) {
         throw new ApiError("validation_failed", "No host to allow", [
@@ -1729,7 +1766,29 @@ export class ApprovalsService {
     }
     const decide = () => this.decideIn(orgId, id, accountId, body, actorTokenId, network);
     let decided: Awaited<ReturnType<typeof decide>>;
-    if (network.outcome === "always") {
+    if (network.outcome === "always" && detail.kind !== "service" && detail.class === "private") {
+      // the person's "Allow on this device" of a private address (device model simplification
+      // design §5.3): remembered on the device, under its write lock taken before any
+      // conversation row; a refusal of the decision below rolls the remembered hosts back
+      const granted = network.granted;
+      const privateHosts = this.privateHosts;
+      const locks = this.permissionLocks;
+      if (!privateHosts || !locks) throw new ApiError("conflict", "Private hosts are unavailable");
+      decided = await withOrderedLocks(async () => {
+        await locks.acquire(
+          { orgId, deviceId: detail.deviceId },
+          { kind: "write", level: "device" },
+        );
+        for (const host of granted)
+          await privateHosts.rememberLocked({
+            orgId,
+            deviceId: detail.deviceId,
+            host,
+            approvalId: id,
+            grantedBy: accountId,
+          });
+      }, decide);
+    } else if (network.outcome === "always") {
       const granted = network.granted;
       // the decider is the device's owner (checked above; the prelude checks it again under the
       // device row's lock). The device write is the prelude's, before any conversation row: a
@@ -1743,6 +1802,111 @@ export class ApprovalsService {
     } else decided = await decide();
     await this.announceDecided(decided.record, decided.toSeq);
     return decided.record;
+  }
+
+  /**
+   * The automatic decision of a private address ask (device model simplification design §5.3):
+   * the review model (Approve for me) or Full access approved or denied it. An approval is a run
+   * grant only (`once`, the row itself, `detail.decisionSource`), never remembered on the device;
+   * a denial refuses the hosts for the run tree. Audited, the run resumed in the same
+   * transaction, announced after the commit. A decided or expired ask is left as it is.
+   */
+  async decidePrivateAskAutomatically(
+    orgId: string,
+    id: string,
+    decision: { approve: boolean; source: "review-model" | "full-access"; reason: string },
+  ): Promise<void> {
+    const decided = await this.decidePrivateAskIn(orgId, id, decision);
+    if (decided !== null) await this.announceDecided(decided.record, decided.toSeq);
+  }
+
+  @Transactional()
+  private async decidePrivateAskIn(
+    orgId: string,
+    id: string,
+    decision: { approve: boolean; source: "review-model" | "full-access"; reason: string },
+  ): Promise<{ record: ApprovalRecord; toSeq: number } | null> {
+    const t = this.db.db;
+    if (!(await this.lockConversationOf(id, orgId))) throw notFound();
+    const locked = await t
+      .selectFrom("approvals")
+      .selectAll()
+      .select(sql<boolean>`expires_at <= now()`.as("expired"))
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked) throw notFound();
+    const before = toRecord(locked);
+    const detail = before.detail;
+    if (
+      before.kind !== "network" ||
+      detail === null ||
+      detail.kind === "service" ||
+      detail.kind === "loopback" ||
+      detail.kind === "site" ||
+      detail.class !== "private"
+    )
+      throw new Error(`approval ${id} is no private address ask`);
+    if (before.status !== "pending" || locked.expired) return null;
+    const asked = [...new Set(networkAskHosts(detail))];
+    const reason = decision.approve
+      ? null
+      : clipText(decision.reason, APPROVAL_DENY_REASON_MAX_CHARS);
+    const updated = await t
+      .updateTable("approvals")
+      .set({
+        status: decision.approve ? "approved" : "denied",
+        scope: decision.approve ? "once" : null,
+        decided_by: null,
+        decided_at: sql<Date>`now()`,
+        deny_reason: reason,
+        detail: JSON.stringify({
+          ...detail,
+          decisionSource: decision.source,
+          ...(decision.approve && { grantedHosts: asked, outcome: "once" as const }),
+        } satisfies NetworkAskDetail),
+      })
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    this.hintApproval(before);
+    const written = await this.eventLog.appendIn(before.conversationId, [
+      {
+        type: "approval_decided",
+        runId: before.runId,
+        idemKey: `approval_decided:${id}`,
+        payload: {
+          approvalId: id,
+          callId: before.callId,
+          decision: decision.approve ? "approved" : "denied",
+          ...(decision.approve && { scope: "once" as const }),
+          byAccountId: null,
+          decisionSource: decision.source,
+          ...(reason !== null && { reason }),
+        },
+      },
+    ]);
+    await audit(t, {
+      actorAccountId: null,
+      orgId,
+      action: decision.approve ? "device.network_allowed" : "device.network_denied",
+      target: detail.deviceId,
+      detail: {
+        approvalId: id,
+        deviceId: detail.deviceId,
+        hosts: asked,
+        class: "private",
+        outcome: decision.approve ? "once" : "denied",
+        source: decision.source,
+        conversationId: before.conversationId,
+        runId: before.runId,
+        ...(reason !== null && { reason }),
+      },
+    });
+    await this.resumes.resumeIn(before.runId, id);
+    return { record: toRecord(updated), toSeq: Math.max(...written.map((e) => e.seq)) };
   }
 
   @Transactional({ propagation: "requires_new" })
@@ -2140,9 +2304,20 @@ export class ApprovalsService {
       this.decideIn(orgId, id, accountId, body, actorTokenId, undefined, undefined, command);
     const subject = await this.commandSubject(orgId, ask.conversationId, ask.command.deviceId);
     const permissionLocks = this.permissionLocks;
+    // approving a directory may write the conversation's directory and bump its root epoch
+    // (`grantDirectoriesLocked`): the root write lock, taken before the conversation rows
+    const scope = ask.command.permissionCandidate?.permissionScope;
+    const directory =
+      body.decision === "approve" &&
+      ask.command.permissionCandidate?.scopeKind === "directories-and-hosts" &&
+      (scope?.writeDirectories.length ?? 0) > 0;
     const decided = permissionLocks
       ? await withTransactionFencePrelude(
-          () => permissionLocks.acquire(subject, { kind: "admit" }),
+          () =>
+            permissionLocks.acquire(
+              subject,
+              directory ? { kind: "write", level: "root" } : { kind: "admit" },
+            ),
           decide,
         )
       : await decide();
@@ -2452,11 +2627,12 @@ export class ApprovalsService {
     this.hintApproval(before);
     if (approved && before.command?.permissionCandidate) {
       if (!this.permissionGrants) throw new Error("Permission grants are unavailable");
-      await this.permissionGrants.issueLocked(before.command.permissionCandidate, {
-        source: "human",
-        approvalId: id,
-        decidedBy: accountId,
-      });
+      // a device with an owner: an approved directory is the conversation's for 24 h (written,
+      // audited and its root epoch bumped here); anything else is a grant of this one call
+      const candidate = before.command.permissionCandidate;
+      const decision = { approvalId: id, decidedBy: accountId };
+      if (!(await this.permissionGrants.grantDirectoriesLocked(candidate, decision)))
+        await this.permissionGrants.issueLocked(candidate, { source: "human", ...decision });
     }
     // 授权绑定所批准的定义指纹与来源连接器（同 slug 重新安装的连接器 id 不同，不继承）
     const hash = before.specHash;

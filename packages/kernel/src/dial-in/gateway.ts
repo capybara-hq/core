@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
+  DEVICE_CLOSE_PROVIDER_OFF,
   DeviceOfflineError,
   type DeviceStream,
   DIAL_IN_PROTOCOL_RE,
@@ -10,17 +11,22 @@ import {
   DialInStreamElsewhereError,
   decodeDialInStreamData,
   type ExtensionContext,
+  type MachineConsent,
   parseDialInMachineFrame,
+  parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { DialInAccess } from "./access.js";
+import { DeviceSettingsPush } from "./device-settings.js";
 import { storedResult, wireFrameOf } from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
 import {
@@ -36,11 +42,12 @@ import {
   deviceTakeoverTopic,
   deviceTransportKey,
 } from "./keys.js";
+import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
 import { LIST_TTL_MARGIN_MS } from "./relay.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
-/** WebSocket close codes the gateway uses (the program reads 4002 and 4003). */
+/** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
   shutdown: 1001,
@@ -54,6 +61,12 @@ export const DEVICE_CLOSE = {
   replaced: 4002,
   /** The machine's credential was revoked: the program exits. */
   revoked: 4003,
+  /**
+   * The device's provider is switched off for its org or the deployment
+   * (`DEVICE_CLOSE_PROVIDER_OFF`): the program must stop every host service (their stops are
+   * owed) and keep reconnecting with backoff, without exiting, to confirm the owed stops later.
+   */
+  providerOff: DEVICE_CLOSE_PROVIDER_OFF,
   /**
    * No valid `hello` first, a frame that is no valid envelope or does not fit the negotiated
    * capacity, or the provider refused the hello (the reason carries its code).
@@ -189,6 +202,25 @@ const closeReason = (text: string): string => {
 const isServiceEvent = (body: unknown): boolean =>
   typeof body === "object" && body !== null && (body as { op?: unknown }).op === "service.event";
 
+/** A machine's consent report (`{ type: "consent", consent }`, device protocol's event body). */
+const isConsentEvent = (body: unknown): boolean =>
+  typeof body === "object" && body !== null && (body as { type?: unknown }).type === "consent";
+
+/**
+ * The machine's consent in a hello body: required by the device protocol
+ * (`DEVICE_DIAL_IN_PROTOCOL`), read when present for another dial-in protocol (every dial-in device
+ * has an owner); parsed strictly, a `TypeError` naming the field otherwise.
+ */
+function helloConsent(protocol: string, body: unknown): MachineConsent | undefined {
+  const value =
+    typeof body === "object" && body !== null ? (body as { consent?: unknown }).consent : undefined;
+  if (value === undefined) {
+    if (protocol === DEVICE_DIAL_IN_PROTOCOL) throw new TypeError("consent is required");
+    return undefined;
+  }
+  return parseMachineConsent(value);
+}
+
 /** Why a provider's `onClose` is called. */
 type CloseReason = "offline" | "replaced" | "revoked" | "deleted";
 
@@ -222,8 +254,12 @@ class DeviceConnection {
   private eventsInFlight = 0;
   /** A host service event beyond the cap was dropped and logged (once per connection). */
   private serviceEventDropWarned = false;
+  /** The consent writes running ({@link whileHolding}); the lease is released after them. */
+  private consentWrites: Promise<void> = Promise.resolve();
   /** Why the connection closed, for the provider's `onClose` (offline unless set). */
   private closeReason: CloseReason = "offline";
+  /** {@link closeProviderOff} began (it owes and closes once). */
+  private closingProviderOff = false;
 
   constructor(
     private readonly gw: DialInGateway,
@@ -234,6 +270,8 @@ class DeviceConnection {
     private readonly protocol: string,
     /** The local port the socket arrived on (the holder address's default port when unset). */
     private readonly localPort: number | undefined,
+    /** The device's provider when the route admitted it (a device keeps its provider for life). */
+    readonly provider: string,
   ) {
     this.streams = new DialInStreams(
       identity.deviceId,
@@ -433,12 +471,23 @@ class DeviceConnection {
         this.close(DEVICE_CLOSE.protocol, "Check frame limits: hello cannot fit");
         return;
       }
+      let consent: MachineConsent | undefined;
+      try {
+        consent = helloConsent(this.protocol, frame.body);
+      } catch (e) {
+        this.gw.log.warn("device sent an invalid consent in its hello", {
+          deviceId: this.deviceId,
+          error: errMsg(e),
+        });
+        this.close(DEVICE_CLOSE.protocol, "invalid consent");
+        return;
+      }
       clearTimeout(this.helloTimer);
       this.programRunId = frame.programRunId;
       this.state = "claiming";
       // set before the first await: an event that follows is handled after the hello
       const hello = frame;
-      this.handled = this.welcome(hello);
+      this.handled = this.welcome(hello, consent);
       await this.handled;
       return;
     }
@@ -464,11 +513,26 @@ class DeviceConnection {
         this.close(DEVICE_CLOSE.protocol, "too many events in flight; slow down and reconnect");
         return;
       }
+      // the machine's consent report, parsed here: an invalid one ends the connection like a bad
+      // hello, before anything of it is recorded or reaches the provider
+      let consent: MachineConsent | undefined;
+      if (isConsentEvent(frame.body)) {
+        try {
+          consent = parseDeviceFrame(frame.body, "event").consent;
+        } catch (e) {
+          this.gw.log.warn("device sent an invalid consent event", {
+            deviceId: this.deviceId,
+            error: errMsg(e),
+          });
+          this.close(DEVICE_CLOSE.protocol, "invalid consent");
+          return;
+        }
+      }
       this.eventsInFlight++;
       // after the hello and the earlier events, in the order they came
       const body = frame.body;
       this.handled = this.handled
-        .then(() => this.dispatchEvent(body))
+        .then(() => this.dispatchEvent(body, consent))
         .finally(() => {
           this.eventsInFlight--;
         });
@@ -490,19 +554,30 @@ class DeviceConnection {
   }
 
   /**
-   * The accepted hello: claims the lease, records the program facts, then asks the provider
-   * (`onHello`, within {@link HELLO_TIMEOUT_MS}); only an accepted hello gets `ready`. A refusal, a
-   * failure or the timeout releases the lease and closes 4400 with the provider's code.
+   * The accepted hello: claims the lease, records the program facts and the machine's consent,
+   * then asks the provider (`onHello`, within {@link HELLO_TIMEOUT_MS}); only an accepted hello
+   * gets `ready`. A refusal, a failure or the timeout releases the lease and closes 4400 with the
+   * provider's code. A consent the kernel could not record closes the connection (1011): the
+   * machine connects again and reports it again, so no admission reads a consent it replaced.
    */
-  private async welcome(hello: Extract<DialInMachineFrame, { type: "hello" }>): Promise<void> {
+  private async welcome(
+    hello: Extract<DialInMachineFrame, { type: "hello" }>,
+    consent: MachineConsent | undefined,
+  ): Promise<void> {
     if (!(await this.claim())) return;
     try {
-      await this.gw.machines.recordConnect(this.identity.machineId, hello.program);
+      await this.whileHolding(() =>
+        this.gw.machines.recordConnect(this.identity.machineId, hello.program, consent),
+      );
     } catch (e) {
       this.gw.log.warn("could not record a device connection", {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
+      if (consent !== undefined) {
+        await this.close(DEVICE_CLOSE.internal, "internal error");
+        return;
+      }
     }
     if (this.state !== "holding") return;
     let serving: DialInServing | DialInUnavailable;
@@ -514,6 +589,10 @@ class DeviceConnection {
         error: errMsg(e),
       });
       await this.close(DEVICE_CLOSE.internal, "internal error");
+      return;
+    }
+    if ("unavailable" in serving && serving.unavailable === "off") {
+      await this.closeProviderOff();
       return;
     }
     if ("unavailable" in serving || serving.protocol !== this.protocol) {
@@ -534,6 +613,16 @@ class DeviceConnection {
     this.accepted = serving;
     try {
       await this.sendReady();
+      // the device's settings follow the ready (best effort: a machine that misses them gets them
+      // with its next hello)
+      void this.inOrg(() =>
+        this.gw.settings.sendCurrent(this.identity.orgId, this.deviceId, this.protocol),
+      ).catch((e: unknown) =>
+        this.gw.log.warn("could not send a device its settings", {
+          deviceId: this.deviceId,
+          error: errMsg(e),
+        }),
+      );
     } catch (e) {
       this.gw.log.warn("could not open a device connection", {
         deviceId: this.deviceId,
@@ -580,12 +669,47 @@ class DeviceConnection {
     }
   }
 
-  /** Hands one event body to the provider that accepted the hello (dropped otherwise). */
-  private async dispatchEvent(body: unknown): Promise<void> {
+  /**
+   * Runs a write of the machine's consent while this connection holds the device's lease: one that
+   * no longer holds it (closed, replaced, taken over) writes nothing. {@link shutdown} waits for a
+   * running one before it releases the lease, so a newer connection of the device (which claims
+   * the lease only after) records its hello's consent after it: an old socket's late report never
+   * lands over the new connection's.
+   */
+  private whileHolding(write: () => Promise<unknown>): Promise<void> {
+    if (this.state !== "holding") return Promise.resolve();
+    const running = write().then(() => {});
+    this.consentWrites = this.consentWrites.then(() => running.catch(() => {}));
+    return running;
+  }
+
+  /**
+   * Hands one event body to the provider that accepted the hello (dropped otherwise). A consent
+   * report is recorded first ({@link MachineConsents.record}), then forwarded; one the kernel
+   * could not record closes the connection (1011) and is not forwarded.
+   */
+  private async dispatchEvent(body: unknown, consent: MachineConsent | undefined): Promise<void> {
+    if (consent !== undefined && this.state === "holding") {
+      try {
+        await this.whileHolding(() => this.gw.consents.record(this.identity.machineId, consent));
+      } catch (e) {
+        this.gw.log.warn("could not record a device's consent report", {
+          deviceId: this.deviceId,
+          error: errMsg(e),
+        });
+        await this.close(DEVICE_CLOSE.internal, "internal error");
+        return;
+      }
+    }
     if (this.state === "closed" || this.accepted === undefined) return;
     try {
-      // read again: a provider switched off (or replaced) since the hello gets no more frames
+      // read again: a provider switched off (or replaced) since the hello gets no more frames; one
+      // switched off closes the machine (a backstop for a lost switch-off notice)
       const serving = await this.gw.handlers.forDevice(this.deviceId);
+      if ("unavailable" in serving && serving.unavailable === "off") {
+        await this.closeProviderOff();
+        return;
+      }
       if ("unavailable" in serving || serving.plugin !== this.accepted.plugin) return;
       await serving.handler.onFrame?.(this.deviceId, body, this.info());
     } catch (e) {
@@ -858,7 +982,8 @@ class DeviceConnection {
 
   /**
    * The credential still stands (membership, org and device are read live); a deleted device
-   * closes as deleted, like its revocation does.
+   * closes as deleted, like its revocation does. Then the device's provider is still on
+   * ({@link checkProvider}): the backstop that bounds a lost switch-off notice to one period.
    */
   private async reauthenticate(): Promise<void> {
     try {
@@ -870,13 +995,45 @@ class DeviceConnection {
           DEVICE_CLOSE.revoked,
           deleted ? "the device was deleted" : "the machine was disconnected",
         );
+        return;
       }
+      await this.checkProvider();
     } catch (e) {
       this.gw.log.warn("could not re-check a device credential", {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
     }
+  }
+
+  /**
+   * The periodic check of the device's provider: reads only its switch state
+   * (`DialInHandlers.switchedOff`) and closes the machine with {@link DEVICE_CLOSE.providerOff}
+   * when it is switched off ({@link closeProviderOff}). A read that fails throws, and the caller
+   * keeps the connection (the next check reads again).
+   */
+  private async checkProvider(): Promise<void> {
+    if (this.state !== "holding") return;
+    if (await this.gw.handlers.switchedOff(this.identity.orgId, this.provider))
+      await this.closeProviderOff();
+  }
+
+  /**
+   * The device's provider is switched off: unless `owe` is false (the switch-off notice, whose
+   * transaction owed them), owes the stop of the host services on the device not owed yet
+   * (`DialInMachines.oweProviderOffStops`; a failure is logged), then closes with
+   * {@link DEVICE_CLOSE.providerOff}. Runs once per connection: frames arriving meanwhile start
+   * no second backstop transaction.
+   */
+  async closeProviderOff(owe = true): Promise<void> {
+    if (this.state === "closed" || this.closingProviderOff) return;
+    this.closingProviderOff = true;
+    if (owe) await this.inOrg(() => this.gw.oweProviderOffStops(this.identity));
+    this.gw.log.info("device provider switched off; closing its machine", {
+      deviceId: this.deviceId,
+      machineId: this.identity.machineId,
+    });
+    await this.close(DEVICE_CLOSE.providerOff, "the device's provider is switched off");
   }
 
   private traffic(): void {
@@ -917,6 +1074,8 @@ class DeviceConnection {
     clearTimeout(this.pingTimer);
     const lease = this.lease;
     this.released = (async () => {
+      // a consent write already running ends before a newer connection can claim the lease
+      await this.consentWrites;
       try {
         await this.gw.redis.del(deviceTransportKey(this.deviceId, this.token));
         if (lease) {
@@ -1001,7 +1160,9 @@ export type DialInAdmission =
  * request taken for its device (`capk:device-taken:<id>`, TTL the reconnect grace plus the
  * request's deadline plus a margin). A `res` is accepted only for a request taken for the socket's
  * device: it is stored under `capk:device-res:<id>` for the rest of that TTL and published on
- * `device.res.<id>`. An `event` goes to the provider's `onFrame`; the close to its `onClose`.
+ * `device.res.<id>`. An `event` goes to the provider's `onFrame` (a machine's consent report,
+ * in the hello and in a `consent` event, is recorded first, `MachineConsents`); the close to its
+ * `onClose`.
  * `device.revoked.<deviceId>` closes the connection of that machine only (ruling R16). Device
  * streams ({@link DialInStreams}) run straight over the socket, so only the holder opens them; it
  * writes its internal address under `capk:device-holder-addr:<deviceId>` next to the lease for
@@ -1024,15 +1185,18 @@ export class DialInGateway {
     @Inject(DialInMachines)
     readonly machines: Pick<
       DialInMachines,
-      "authenticate" | "isDeviceDeleted" | "recordConnect" | "touch"
+      "authenticate" | "isDeviceDeleted" | "recordConnect" | "touch" | "oweProviderOffStops"
     >,
-    @Inject(DialInHandlers) readonly handlers: Pick<DialInHandlers, "forDevice">,
+    @Inject(DialInHandlers) readonly handlers: Pick<DialInHandlers, "forDevice" | "switchedOff">,
     @Inject(LockService) readonly locks: Pick<LockService, "hold">,
     @Inject(KERNEL_BUS) readonly bus: ExtensionContext["bus"],
     @Inject(REDIS) readonly redis: Redis,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KERNEL_LOGGER) readonly log: Pick<KernelLogger, "info" | "warn">,
     @Inject(DialInAccess) access: Pick<DialInAccess, "serveStreams">,
+    /** The consent reports of connected machines (mid-connection `consent` events). */
+    @Inject(MachineConsents) readonly consents: Pick<MachineConsents, "record">,
+    @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);
@@ -1156,6 +1320,13 @@ export class DialInGateway {
         socket.close(DEVICE_CLOSE.revoked, "Reconnect with a current credential");
         return;
       }
+      if ("unavailable" in admission && admission.unavailable === "off") {
+        // terminal for the program: it stops its host services (owed here too, as a backstop)
+        await this.oweProviderOffStops(admission.identity);
+        if (socket.readyState === socket.OPEN)
+          socket.close(DEVICE_CLOSE.providerOff, "the device's provider is switched off");
+        return;
+      }
       if (
         !("serving" in admission) ||
         admission.serving.protocol !== protocol ||
@@ -1171,6 +1342,7 @@ export class DialInGateway {
         credential,
         protocol,
         localPort,
+        admission.serving.plugin,
       );
       this.connections.add(conn);
       conn.start();
@@ -1191,6 +1363,55 @@ export class DialInGateway {
     let n = 0;
     for (const c of this.connections) if (c.state === "holding") n++;
     return n;
+  }
+
+  /**
+   * The switch-off notice (`device.provider-off`, published by the `device-provider-off` job the
+   * switch-off's transaction owed): the provider's switch state is read once per org among the
+   * connections this replica holds of its devices (in `orgId`, every org when null), and those of
+   * an org where it is off are closed with {@link DEVICE_CLOSE.providerOff} (a notice that raced
+   * a switch-on closes nothing; a read that fails leaves the org to its connections' own checks).
+   */
+  async providerOff(notice: DeviceProviderOffNotice): Promise<void> {
+    // one switch-state read per org, then a close of each of its connections (no DB work each:
+    // the switch-off's transaction owed their stops)
+    const byOrg = new Map<string, DeviceConnection[]>();
+    for (const c of this.connections) {
+      if (c.state === "closed" || c.provider !== notice.provider) continue;
+      if (notice.orgId !== null && c.identity.orgId !== notice.orgId) continue;
+      const list = byOrg.get(c.identity.orgId) ?? [];
+      list.push(c);
+      byOrg.set(c.identity.orgId, list);
+    }
+    for (const [orgId, conns] of byOrg) {
+      let off: boolean;
+      try {
+        off = await withOrgScope(orgId, () => this.handlers.switchedOff(orgId, notice.provider));
+      } catch (e) {
+        // the connections' own checks read again
+        this.log.warn("could not read a device provider's switch", {
+          orgId,
+          plugin: notice.provider,
+          error: errMsg(e),
+        });
+        continue;
+      }
+      if (off) await Promise.all(conns.map((c) => c.closeProviderOff(false)));
+    }
+  }
+
+  /** @internal owes a device's host service stops (logged on failure, never thrown). */
+  async oweProviderOffStops(identity: MachineIdentity): Promise<void> {
+    try {
+      await withOrgScope(identity.orgId, () =>
+        this.machines.oweProviderOffStops(identity.orgId, identity.deviceId),
+      );
+    } catch (e) {
+      this.log.warn("could not owe a device's host service stops", {
+        deviceId: identity.deviceId,
+        error: errMsg(e),
+      });
+    }
   }
 
   /** @internal a connection that ended. */

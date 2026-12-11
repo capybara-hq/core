@@ -4,7 +4,7 @@
 > `ai-native-delivery` (waves below). Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** A person's own computer works for everyday development with no setting changed. It reads
-the machine, writes in the conversation's project (or the home in free mode), and reaches the
+the machine, writes in the conversation's project (or the device workspace in free mode), and reaches the
 internet and localhost. Every widening is an ask in the conversation. Interim trust: the machine's
 first-use dialog gates running outside the sandbox. Closes core#1543 and the dialog dead-end UX item.
 
@@ -486,9 +486,9 @@ the recommended mechanism.
 **Review: independent** (migration, RLS).
 
 **Files:**
-- Create: `packages/kernel/src/migrations/0257_device_owner_rules.sql`
+- Create: `packages/kernel/src/migrations/0258_device_owner_rules.sql`
 - Modify: `packages/kernel/src/db/kernel-schema.ts`
-- Test: `packages/kernel/test/migrations/0257.test.ts`
+- Test: `packages/kernel/test/migrations/0258.test.ts`
 
 **Interfaces:**
 - Produces three changes:
@@ -507,11 +507,11 @@ the recommended mechanism.
   matching `0182_rls_policies.sql`'s pattern.
 
 - [ ] **Step 1: Write the failing test.**
-  - `0257 creates tables with forced RLS`: query `pg_class.relforcerowsecurity`.
+  - `0258 creates tables with forced RLS`: query `pg_class.relforcerowsecurity`.
   - `one live host per device`: a second live insert violates the index; insert after a revoke
     succeeds.
   - `cross-org read returns nothing under org scope`.
-- [ ] **Step 2: Run** `pnpm exec vitest run packages/kernel/test/migrations/0257.test.ts`.
+- [ ] **Step 2: Run** `pnpm exec vitest run packages/kernel/test/migrations/0258.test.ts`.
   Expected: FAIL.
 - [ ] **Step 3: Write the migration** (`IF NOT EXISTS`, plain SQL) and schema types.
 - [ ] **Step 4: Run** the test plus `pnpm check` (`check:org-filter`, migration numbering).
@@ -551,20 +551,22 @@ the recommended mechanism.
 - Produces:
   - `OperationRulesService.forOperation({ orgId, rootConversationId, deviceId, runId }):
     Promise<OperationRules>`. For an owner device:
-    - `writeRoots` = the project directory plus the workspace, or the reported home in free mode,
+    - `writeRoots` = the project directory plus the workspace, or the device workspace
+      `<home>/.capybara/workspace/<deviceId>` and temp in free mode,
       plus the live `conversation_device_directories` of the root conversation;
     - `privateHosts` = the live `device_private_hosts` plus this run's private-host grants;
     - `publicNetwork: "open"`;
     - `outsideSandbox: true` only when the call carries an approved escalation.
   - It reads PG under the device authority lock (`PermissionAuthorityLock.acquire({kind:"admit"})`).
   - `deviceHasOwner(device): boolean`: in phase 1, the device's provider serves dial-in.
-  - The epoch bumps on a private-host remember or revoke, a directory grant or revoke, and a
-    machine consent revision (Tasks 10–12). It no longer bumps on ceilings for owner devices.
+  - The device epoch bumps on a private-host remember or revoke and a
+    machine consent revision (Tasks 11–12); a directory grant or revoke bumps the root epoch
+    (Task 10). It no longer bumps on ceilings for owner devices.
   - The Full-access consent binds to `(deviceId, epoch revision)`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `operation-rules.unit`:
-    - `free mode writes the home`;
+    - `free mode writes the device workspace, not the home`;
     - `project mode writes project plus workspace`;
     - `approved directories are added until expiry`;
     - `org outsideSandbox off does not change an owner device's rules`.
@@ -595,7 +597,7 @@ the recommended mechanism.
     `machineWriteRootRefusal(path, home)` to `device-rules.ts` in Task 1, shared with Task 2.
   - `tools/approvals.service.ts`: an approved `directory` crossing on an owner device writes a
     `conversation_device_directories` row (24 h, `lifetime: conversation`) instead of a per-call
-    grant, audits `device.directory_granted`, and bumps the device epoch.
+    grant, audits `device.directory_granted`, and bumps the root conversation epoch (the row is scoped to that conversation tree; a device bump would stale other conversations' asks).
   - `tools/pipeline.ts`: a call whose path is covered by a live directory row needs no ask.
 - Git-root lookup: through the existing kernel-read surface (`resolveKernelRead`), a `stat` of
   `<ancestor>/.git` walking up at most 12 levels.
@@ -717,13 +719,13 @@ on the most capable model.
 ### Task 13: Keep awake as a device setting (core, kernel + device + design-free web hook)
 
 **Files:**
-- Create: `packages/kernel/src/migrations/0258_device_keep_awake.sql` (`devices.keep_awake text
+- Create: `packages/kernel/src/migrations/0259_device_keep_awake.sql` (`devices.keep_awake text
   null check (keep_awake in ('off','while-busy','connected'))`)
 - Modify: `devices/devices.controller.ts` (PATCH accepts `keepAwake` for owner devices only),
   `dial-in/gateway.ts` (send `{ type: "settings", keepAwake }` after the hello and on change; best
   effort, no outbox, because it carries no security meaning), `packages/plugin-sdk/src/device-protocol.ts`
   (the `settings` request body), `packages/device/src/staged-session.ts` (apply it to `KeepAwake`)
-- Test: `packages/kernel/test/devices/keep-awake.http.test.ts`, `packages/device/test/keep-awake.test.ts`
+- Test: `packages/kernel/test/devices/devices.http.test.ts` (the keep-awake cases), `packages/device/test/keep-awake.test.ts`
 
 - [ ] **Step 1: Write the failing tests.**
   - `PATCH keepAwake on an owner device is sent to the machine`.
@@ -866,7 +868,8 @@ on the most capable model.
 - [ ] Live acceptance on a real Mac and on a real Linux desktop and headless box. Upgrade local dev
   first, and prod at the end of the phase only:
   1. Log in, answer No to the host-services question, open a conversation in free mode, write a
-     file in `~/scratch`.
+     file in the device workspace; then write in `~/scratch`: the directory card appears; Allow for
+     this conversation.
   2. Add a project from the picker under the home (#1543).
   3. `next dev` in one call, `curl localhost:3000` in the next, the browser service opens it.
   4. `curl http://<LAN host>`: the card appears; Allow on this device; the next call reaches it;

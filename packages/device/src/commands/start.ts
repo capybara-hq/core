@@ -5,10 +5,9 @@ import { CommandLog } from "../command-log.js";
 import { DEVICE_ID_PATTERN } from "../connections.js";
 import type { LiveStatus } from "../control/protocol.js";
 import { startControlServer } from "../control/server.js";
-import { dockerHostProblem, type HostProbes } from "../docker-host.js";
+import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { KeepAwake } from "../keep-awake.js";
 import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.js";
-import { PolicyStore } from "../policy-store.js";
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
 import { startedByServiceManager } from "../service/manager.js";
@@ -16,11 +15,11 @@ import { connectStaged, type StagedConnectOptions } from "../staged-connect.js";
 import type { StagedDevice } from "../staged-device.js";
 import {
   type Credential,
-  createMissingPolicyFile,
-  DEFAULT_POLICY,
+  DEFAULT_KEEP_AWAKE,
+  isCurrentCredential,
   type KeepAwakeMode,
+  LOG_IN_AGAIN_MESSAGE,
   readCredential,
-  readPolicy,
 } from "../state.js";
 import { PROGRAM_VERSION } from "../version.js";
 import { WakeDetector } from "../wake.js";
@@ -39,27 +38,18 @@ export interface StartDeps {
   env?: Record<string, string | undefined>;
   /**
    * Builds the program's parts for the credential: the binder, one operation backend per bound
-   * generation, the per-credential session states and the owner policy.
+   * generation, the per-credential session states, the consent and the services.
    */
-  createStaged?: (cred: Credential, policy: PolicyStore) => Promise<StagedDevice> | StagedDevice;
+  createStaged?: (cred: Credential) => Promise<StagedDevice> | StagedDevice;
   connectStaged?: typeof connectStaged;
-  /** Whether a path is an executable file (default: the file system); for the docker-mode check. */
-  hostProbes?: HostProbes;
+  /** Whether the OS sandbox can run here (default: the runtime's check, `sandboxAvailability`). */
+  sandboxAvailable?: () => { ok: true } | { ok: false; reason: string };
   /** Test seams for keep-awake: the holder's spawn, the wake detector and the check period. */
   keepAwakeSpawn?: typeof spawn;
   wake?: WakeDetector;
-  /** How often the policy is re-read and a wake is looked for (default 2 s). */
+  /** How often keep-awake is applied again and a wake is looked for (default 2 s). */
   tickMs?: number;
 }
-
-/**
- * Printed once when start found no policy.json (a device set up before rc.58, whose `login` wrote
- * none) and wrote the closed ceiling it already ran with.
- */
-export const MISSING_POLICY_NOTICE =
-  "policy.json was missing, so this machine keeps the sandbox it had: no network host allowed and " +
-  "no running outside the sandbox (written to policy.json). To open the sandbox network: " +
-  "capybara-device ceiling set --network open";
 
 /** `start`: connect and serve in the foreground until stopped, drained, revoked or replaced. */
 export async function start(deps: StartDeps): Promise<number> {
@@ -79,20 +69,31 @@ export async function start(deps: StartDeps): Promise<number> {
     err("Not logged in. Run capybara-device login --url <url> first.");
     return 0;
   }
+  // a credential of an older protocol is never served, and nothing of the old format is read
+  if (!isCurrentCredential(cred)) {
+    err(LOG_IN_AGAIN_MESSAGE);
+    return 1;
+  }
   if (deps.createStaged === undefined) {
     err("capybara-device start: no execution backend is available in this build");
     return 1;
   }
-  if (cred.mode === "docker") {
-    const problem = dockerHostProblem(deps.service?.platform ?? process.platform, deps.hostProbes);
-    if (problem !== undefined) {
-      err(
-        `Cannot start: ${problem.message} A login service of this device keeps failing to start ` +
-          "until that is resolved.",
-      );
-      return 1;
+  // the program still serves without the OS sandbox (host services, approved calls outside it):
+  // it reports sandboxed commands unavailable, and says here what to install (in the background:
+  // the check never delays serving)
+  void (async () => {
+    try {
+      const available =
+        deps.sandboxAvailable?.() ??
+        (await import("../exec/sandbox-check.js")).sandboxAvailability();
+      if (!available.ok)
+        err(
+          `Sandboxed commands cannot run here yet (${available.reason}): ${SANDBOX_INSTALL_HINT}.`,
+        );
+    } catch (e) {
+      err(`The OS sandbox check failed: ${(e as Error).message}`);
     }
-  }
+  })();
   const where = deps.service ?? { home: homedir(), platform: process.platform };
   if (
     DEVICE_ID_PATTERN.test(cred.deviceId) &&
@@ -129,20 +130,14 @@ export async function start(deps: StartDeps): Promise<number> {
     ...(deps.keepAwakeSpawn && { spawn: deps.keepAwakeSpawn }),
   });
   const wake = deps.wake ?? new WakeDetector();
-  let mode: KeepAwakeMode = (() => {
-    try {
-      return readPolicy(stateDir).keepAwake;
-    } catch {
-      return DEFAULT_POLICY.keepAwake;
-    }
-  })();
+  // keep awake is a device setting: the deployment sends it after each hello and on change
+  let mode: KeepAwakeMode = DEFAULT_KEEP_AWAKE;
   let live: LiveStatus = {
     pid: proc.pid,
     version: PROGRAM_VERSION,
     url: cred.url,
     orgId: cred.orgId,
     deviceId: cred.deviceId,
-    mode: cred.mode,
     connection: "starting",
     since: new Date().toISOString(),
     keepAwake: { mode, held: false },
@@ -162,7 +157,7 @@ export async function start(deps: StartDeps): Promise<number> {
     refresh(changed);
   };
   /**
-   * Applies keep-awake for the state now (policy mode, connection, running operations) and follows
+   * Applies keep-awake for the state now (the device setting, connection, running operations) and follows
    * it in the live status; publishes when the status changed (or `changed` says it did).
    */
   const refresh = (changed = false): void => {
@@ -180,14 +175,12 @@ export async function start(deps: StartDeps): Promise<number> {
     live = next;
     if (moved) publish(live);
   };
+  /** The deployment's `settings`: keep awake applies at once, without a restart. */
+  const onSettings = (s: { keepAwake: KeepAwakeMode }): void => {
+    mode = s.keepAwake;
+    refresh();
+  };
   const tick = (): void => {
-    try {
-      // a change made with `keep-awake` applies here, without a restart; an unreadable file keeps
-      // the mode in force
-      mode = device?.owner?.store.current().keepAwake ?? readPolicy(stateDir).keepAwake;
-    } catch {
-      // keep the last mode
-    }
     const woke = wake.check();
     if (woke !== undefined) {
       live = { ...live, lastWakeAt: woke };
@@ -241,6 +234,7 @@ export async function start(deps: StartDeps): Promise<number> {
         conn = c;
       },
       onState: setState,
+      onSettings,
     });
   } finally {
     clearInterval(ticker);
@@ -254,7 +248,7 @@ export async function start(deps: StartDeps): Promise<number> {
 }
 
 /**
- * The start proper (device protocol 4): the policy store, the program's parts (binder,
+ * The start proper (device protocol 7): the program's parts (binder,
  * per-generation backends, per-credential session state), recovery of a persisted binding, then
  * {@link connectStaged}.
  */
@@ -267,15 +261,13 @@ async function serveStaged(
     built: (device: StagedDevice) => void;
     connected: (conn: Connection) => void;
     onState: NonNullable<StagedConnectOptions["onState"]>;
+    onSettings: NonNullable<StagedConnectOptions["onSettings"]>;
   },
 ): Promise<number> {
   const { stateDir, out, err } = deps;
   let device: StagedDevice;
   try {
-    const created = createMissingPolicyFile(stateDir);
-    const policy = new PolicyStore(stateDir);
-    if (created) out(MISSING_POLICY_NOTICE);
-    device = await (deps.createStaged as NonNullable<StartDeps["createStaged"]>)(cred, policy);
+    device = await (deps.createStaged as NonNullable<StartDeps["createStaged"]>)(cred);
   } catch (e) {
     err(`Cannot start: ${(e as Error).message}`);
     return 1;
@@ -296,6 +288,7 @@ async function serveStaged(
   const conn = (deps.connectStaged ?? connectStaged)(device, {
     err,
     onState: signals.onState,
+    onSettings: signals.onSettings,
     // read before each reconnect only: a new login while running discards the old credential's
     // state (B-3)
     credential: () => {
@@ -308,7 +301,7 @@ async function serveStaged(
   });
   signals.connected(conn);
   if (signals.drainRequested()) conn.drain();
-  out(`capybara-device: serving device ${cred.deviceId} (${cred.mode} mode)`);
+  out(`capybara-device: serving device ${cred.deviceId}`);
   try {
     return await conn.done;
   } finally {

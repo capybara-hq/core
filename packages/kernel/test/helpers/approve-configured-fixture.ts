@@ -19,6 +19,7 @@ import {
   type RevisionGrant,
 } from "../../src/extensions/revision-grants.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { NO_OUTBOX } from "./database.js";
 import { handlesFor } from "./identity.js";
 
 /**
@@ -48,7 +49,7 @@ export async function grantDeclaredRevision(
   }
   return asPlatform("test fixture grants a config-declared revision", () =>
     h.txHost.run(() =>
-      new ExtensionRevisionGrants(h.db, h.txHost).record({
+      new ExtensionRevisionGrants(h.db, h.txHost, NO_OUTBOX).record({
         revision: { ...facts.revision, sha512: facts.revision.sha512 as string },
         purposes: rows,
         realms: decision.fullAccess,

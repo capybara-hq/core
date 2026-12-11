@@ -25,8 +25,7 @@ import {
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
 } from "@capybara-hq/plugin-sdk";
-import { afterEach, expect, it, vi } from "vitest";
-import type { DeviceOwnerCeiling } from "../src/exec/operation-types.js";
+import { afterEach, expect, it } from "vitest";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { InstallCache } from "../src/services/install-cache.js";
 import { macServiceLauncher } from "../src/services/mac-launcher.js";
@@ -72,6 +71,10 @@ const spec = (files: Record<string, string> = { "main.js": "// service" }) => ({
   files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, b64(v)])),
   env: { FOO: "bar" },
 });
+
+/** The public hosts a service launch's rules allow (none for the open network). */
+const hostsOf = (r: MacWorkerRequest | undefined): string[] =>
+  !r || r.rules.publicNetwork === "open" ? [] : r.rules.publicNetwork.allowlist;
 
 it("ensure writes files and starts the service under the sandbox launcher", async () => {
   const { deviceDir, workspace, supervisor, echo } = await fixture();
@@ -615,53 +618,15 @@ it("service.request waits no longer than the envelope deadline and answers", asy
   });
 });
 
-interface CeilingNet {
-  network: "open" | "allowlist";
-  allowedDomains: string[];
-  revision?: string;
-  outsideSandbox?: boolean;
-}
-
-function ceiling(
-  roots: { workspace: string },
-  denies: string[] = [],
-  net: CeilingNet = {
-    network: "open",
-    allowedDomains: [],
-  },
-): DeviceOwnerCeiling {
-  const { revision = "r", ...rest } = net;
-  return {
-    revision,
-    outsideSandbox: false,
-    ...rest,
-    roots: { workspace: roots.workspace, skills: "/nonexistent/skills", tmp: "/nonexistent/tmp" },
-    projectReach: "workspace",
-    projectPaths: [],
-    secretAndStateDenies: denies,
-    otherConnectionDenies: [],
-    unreadableConnections: [],
-    mountReexposedDenies: [],
-    mountReexposureProblem: null,
-    restrictedDeniedReadRoots: [],
-    preparation: { skillsRoot: "/nonexistent/skills", attachmentsBase: "/nonexistent/a" },
-  } as unknown as DeviceOwnerCeiling;
-}
-
 /** A supervisor on the macOS launcher with a fake worker that runs the echo service in-process. */
-async function macFixture(
-  denies: (deviceDir: string) => string[] = () => [],
-  net?: () => CeilingNet | Promise<CeilingNet>,
-) {
+async function macFixture() {
   const f = await fixture();
   const requests: MacWorkerRequest[] = [];
   const launcher = macServiceLauncher({
     deviceId: "d",
     stateDir: f.root,
-    pythonPath: "/usr/bin/python3",
     runtimeHash: () => "hash",
-    readOwnerCeiling: async () =>
-      ceiling({ workspace: f.workspace }, denies(f.deviceDir), await net?.()),
+    fixed: () => ({ denyRead: [], protectedWrite: [], home: f.root, stateDir: f.root }),
     startWorker: async (request) => {
       requests.push(request);
       if (request.kind !== "exec") throw new Error("exec only");
@@ -689,17 +654,6 @@ async function macFixture(
   return { ...f, supervisor, requests };
 }
 
-it("the macOS launcher refuses roots the owner ceiling denies, as a typed error", async () => {
-  const f = await macFixture((deviceDir) => [join(deviceDir, "svc")]);
-  expect(
-    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec() }, signal()),
-  ).toMatchObject({
-    ok: false,
-    error: { kind: "denied" },
-  });
-  expect(f.requests).toHaveLength(0);
-});
-
 it("ensure with a widened host list restarts the running service with the new grant", async () => {
   const f = await macFixture();
   const ensure = (hosts: string[]) =>
@@ -710,15 +664,16 @@ it("ensure with a widened host list restarts the running service with the new gr
     );
   expect(await ensure(["a.example.com"])).toMatchObject({ ok: true, result: { state: "running" } });
   const first = f.requests[0];
-  expect(first?.grant).toMatchObject({
-    full: false,
-    hosts: ["a.example.com"],
-    writeRoots: [
-      join(f.deviceDir, "svc", "browser.browser"),
-      join(f.workspace, "downloads"),
-      join(f.deviceDir, "svc-install", "browser.browser"),
-    ],
+  expect(first?.rules).toEqual({
+    writeRoots: [],
+    privateHosts: [],
+    publicNetwork: { allowlist: ["a.example.com"] },
   });
+  expect(first?.service?.writeRoots).toEqual([
+    join(f.deviceDir, "svc", "browser.browser"),
+    join(f.workspace, "downloads"),
+    join(f.deviceDir, "svc-install", "browser.browser"),
+  ]);
   expect(first?.service?.unixSockets).toEqual([join(f.deviceDir, "svc", "browser.browser")]);
   // the same network again: kept as is
   await ensure(["a.example.com"]);
@@ -729,10 +684,7 @@ it("ensure with a widened host list restarts the running service with the new gr
     result: { state: "running" },
   });
   expect(f.requests).toHaveLength(2);
-  expect([...(f.requests[1]?.grant.hosts ?? [])].sort()).toEqual([
-    "a.example.com",
-    "b.example.com",
-  ]);
+  expect([...hostsOf(f.requests[1])].sort()).toEqual(["a.example.com", "b.example.com"]);
   const reply = await f.supervisor.request("browser.browser", bytes("x"), {
     timeoutMs: 5000,
     signal: signal(),
@@ -763,36 +715,6 @@ it("a downloads directory swapped for a link right before the launch is refused"
     error: { kind: "denied", message: expect.stringMatching(/resolves outside/) },
   });
   expect(f.echo.calls).toHaveLength(0);
-});
-
-it("an owner ceiling narrowed while the service runs restarts it at the next ensure", async () => {
-  let allowedDomains = ["a.example.com", "b.example.com"];
-  const f = await macFixture(undefined, () => ({ network: "allowlist", allowedDomains }));
-  const ensure = () =>
-    serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com", "b.example.com"] },
-      },
-      signal(),
-    );
-  await ensure();
-  expect([...(f.requests[0]?.grant.hosts ?? [])].sort()).toEqual([
-    "a.example.com",
-    "b.example.com",
-  ]);
-  // the same request, nothing changed: kept
-  await ensure();
-  expect(f.requests).toHaveLength(1);
-  // the owner drops b.example.com: the same requested network now means less, so it restarts
-  allowedDomains = ["a.example.com"];
-  expect(await ensure()).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(2);
-  expect(f.requests[1]?.grant.hosts).toEqual(["a.example.com"]);
-  await ensure();
-  expect(f.requests).toHaveLength(2);
 });
 
 it("every service gets the device's resolved workspace root, which a spec cannot set", async () => {
@@ -1017,48 +939,8 @@ it("a network change under a name-only ifRunning ensure restarts the launched sp
   const exec = (r: MacWorkerRequest | undefined) => (r?.kind === "exec" ? r.args : undefined);
   expect(exec(f.requests[1])?.command).toBe(exec(f.requests[0])?.command);
   expect(exec(f.requests[1])?.env?.FOO).toBe("bar");
-  expect([...(f.requests[1]?.grant.hosts ?? [])].sort()).toEqual([
-    "a.example.com",
-    "b.example.com",
-  ]);
+  expect([...hostsOf(f.requests[1])].sort()).toEqual(["a.example.com", "b.example.com"]);
   expect(await readFile(join(codeDir, "main.js"), "utf8")).toBe("// reviewed");
-});
-
-it("reconcile stops a service whose owner ceiling changed, and keeps one whose did not", async () => {
-  let allowedDomains = ["a.example.com", "b.example.com"];
-  let revision = "r1";
-  const f = await macFixture(undefined, () => ({
-    network: "allowlist",
-    allowedDomains,
-    revision,
-  }));
-  const ensure = () =>
-    serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com", "b.example.com"] },
-      },
-      signal(),
-    );
-  await ensure();
-  // nothing changed: kept
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("running");
-  // the owner narrows the network: stopped, not restarted (the next ensure starts it again)
-  allowedDomains = ["a.example.com"];
-  revision = "r2";
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("stopped");
-  expect(f.requests).toHaveLength(1);
-  // a revision change alone (a new deny root) stops it too
-  await ensure();
-  expect(f.requests).toHaveLength(2);
-  revision = "r3";
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("stopped");
-  expect(f.requests).toHaveLength(2);
 });
 
 it("the macOS launcher tells the service the full Chromium build can start", async () => {
@@ -1392,230 +1274,4 @@ it("restarts a running service when its loopback ports change, and keeps it when
   });
   await ensure([3999]);
   expect(echo.calls).toHaveLength(2);
-});
-
-it("drops loopback ports from the key while the owner ceiling forbids running outside the sandbox", async () => {
-  let outsideSandbox = false;
-  const f = await macFixture(undefined, () => ({
-    network: "allowlist",
-    allowedDomains: ["a.example.com"],
-    outsideSandbox,
-    revision: outsideSandbox ? "r2" : "r1",
-  }));
-  const ensure = (loopbackPorts: number[]) =>
-    serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com"], loopbackPorts },
-      },
-      signal(),
-    );
-  expect(await ensure([3999])).toMatchObject({ ok: true, result: { state: "running" } });
-  // the owner's ceiling bounds the ports on the machine too: none reach the grant
-  expect(f.requests[0]?.grant).not.toHaveProperty("loopbackPorts");
-  // the same as no ports at all: kept, not restarted
-  await ensure([]);
-  expect(f.requests).toHaveLength(1);
-  // the owner allows running outside the sandbox: the requested ports take effect
-  outsideSandbox = true;
-  expect(await ensure([3999, 80])).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(2);
-  expect(f.requests[1]?.grant.loopbackPorts).toEqual([80, 3999]);
-  await ensure([80, 3999]);
-  expect(f.requests).toHaveLength(2);
-  // a changed set restarts it with the new set, sent whole
-  expect(await ensure([80])).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(3);
-  expect(f.requests[2]?.grant.loopbackPorts).toEqual([80]);
-});
-
-it("reconcile stops a service holding loopback ports once the owner ceiling forbids running outside the sandbox", async () => {
-  let outsideSandbox = true;
-  // the revision stays the same: the effective network key alone must stop it
-  const f = await macFixture(undefined, () => ({
-    network: "allowlist",
-    allowedDomains: ["a.example.com"],
-    outsideSandbox,
-    revision: "r1",
-  }));
-  const ensure = () =>
-    serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com"], loopbackPorts: [3999] },
-      },
-      signal(),
-    );
-  expect(await ensure()).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests[0]?.grant.loopbackPorts).toEqual([3999]);
-  // nothing changed: kept
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("running");
-  // the owner turns running outside the sandbox off: the service stops at once
-  outsideSandbox = false;
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("stopped");
-  expect(f.requests).toHaveLength(1);
-  // the next ensure starts it again without any port
-  expect(await ensure()).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(2);
-  expect(f.requests[1]?.grant).not.toHaveProperty("loopbackPorts");
-});
-
-it.each(["workspace", "paths"])(
-  "validates service reach and refreshes a running service under %s",
-  async (ceiling) => {
-    const f = await macFixture(undefined, () => ({
-      network: "open",
-      outsideSandbox: true,
-      allowedDomains: [],
-    }));
-    const network = { kind: "open-public", hosts: [], loopbackPorts: [3999] };
-    const body = { op: "service.ensure", spec: spec(), network };
-    const projectReach = { ceiling, instanceGeneration: "1" };
-    const refresh = { ...body, ifRunning: true, projectReach };
-    const bound = { instanceGeneration: () => "1" };
-    expect(await serveServiceOp(f.supervisor, refresh, signal(), bound)).toMatchObject({
-      ok: true,
-      projectReach,
-      result: { state: "stopped" },
-    });
-    expect(await serveServiceOp(f.supervisor, body, signal())).not.toHaveProperty("projectReach");
-    expect(f.requests[0]?.grant.loopbackPorts).toEqual([3999]);
-    expect(
-      await serveServiceOp(f.supervisor, refresh, signal(), { instanceGeneration: () => "2" }),
-    ).toMatchObject({ ok: false, error: { kind: "denied" } });
-    expect(f.requests).toHaveLength(1);
-    expect(await serveServiceOp(f.supervisor, refresh, signal(), bound)).toMatchObject({
-      ok: true,
-      projectReach,
-    });
-    expect(f.requests).toHaveLength(2);
-    expect(f.requests[1]?.grant).not.toHaveProperty("loopbackPorts");
-  },
-);
-
-it("preserves independent owner outside permission at a machine cap and refuses a stale service connection", async () => {
-  let generation = "1";
-  let revision = "r1";
-  const f = await macFixture(undefined, () => ({
-    revision,
-    network: "open",
-    outsideSandbox: true,
-    allowedDomains: [],
-  }));
-  const projectReach = { ceiling: "machine", instanceGeneration: generation };
-  const body = {
-    op: "service.ensure",
-    spec: spec(),
-    projectReach,
-    network: { kind: "open-public", hosts: [], loopbackPorts: [3999] },
-  };
-  const bound = { instanceGeneration: () => generation };
-  expect(await serveServiceOp(f.supervisor, body, signal(), bound)).toMatchObject({
-    ok: true,
-    projectReach,
-  });
-  expect(f.requests[0]?.grant.loopbackPorts).toEqual([3999]);
-  const launch = f.requests[0];
-  expect(launch).toBeDefined();
-  revision = "r2";
-  await expect(launch?.beforeLaunch()).rejects.toThrow(/owner ceiling changed/);
-  revision = "r1";
-  generation = "2";
-  await expect(launch?.beforeLaunch()).rejects.toThrow(/instance generation/);
-  expect(
-    await serveServiceOp(
-      f.supervisor,
-      { op: "service.request", name: "browser.browser", body: "", timeoutMs: 500 },
-      signal(),
-    ),
-  ).toMatchObject({ ok: false, error: { kind: "denied" } });
-  await f.supervisor.reconcile(signal());
-  expect(f.supervisor.status("browser.browser").state).toBe("stopped");
-});
-
-it("refuses a stale authority acknowledgment after ensure completes", async () => {
-  const { supervisor } = await fixture();
-  const ensure = supervisor.ensure.bind(supervisor);
-  let generation = "1";
-  vi.spyOn(supervisor, "ensure").mockImplementationOnce(async (...args) => {
-    const result = await ensure(...args);
-    generation = "2";
-    return result;
-  });
-  const response = await serveServiceOp(
-    supervisor,
-    {
-      op: "service.ensure",
-      spec: spec(),
-      ifRunning: true,
-      projectReach: { ceiling: "paths", instanceGeneration: generation },
-    },
-    signal(),
-    { instanceGeneration: () => generation },
-  );
-  expect(response).toMatchObject({ ok: false, error: { kind: "denied" } });
-});
-
-it("reconciles a service after an in-flight dial observes a narrower owner ceiling", async () => {
-  let revision = "r1";
-  let holdDial = false;
-  let entered!: () => void;
-  let resume!: () => void;
-  const checking = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  const release = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  const f = await macFixture(undefined, async () => {
-    if (holdDial) {
-      holdDial = false;
-      entered();
-      await release;
-    }
-    return { revision, network: "open", allowedDomains: [], outsideSandbox: revision === "r1" };
-  });
-  const name = "browser.browser";
-  const projectReach = { ceiling: "machine", instanceGeneration: "1" };
-  expect(
-    await serveServiceOp(
-      f.supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        projectReach,
-        network: { kind: "open-public", hosts: [], loopbackPorts: [3999] },
-      },
-      signal(),
-      { instanceGeneration: () => "1" },
-    ),
-  ).toMatchObject({ ok: true });
-  holdDial = true;
-  const dial = serveServiceOp(
-    f.supervisor,
-    { op: "service.request", name, body: "", timeoutMs: 500 },
-    signal(),
-  );
-  await checking;
-  revision = "r2";
-  const abandoned = new AbortController();
-  const observed = vi.fn();
-  const pending = f.supervisor.reconcile(abandoned.signal).catch(observed);
-  const reason = new Error("Owner reconciliation budget expired");
-  abandoned.abort(reason);
-  const publication = f.supervisor.reconcile(signal()).then(() => f.supervisor.status(name).state);
-  try {
-    await vi.waitFor(() => expect(observed).toHaveBeenCalledWith(reason));
-  } finally {
-    resume();
-    await pending;
-  }
-  expect(await dial).toMatchObject({ ok: false, error: { kind: "denied" } });
-  expect(await publication).toBe("stopped");
 });

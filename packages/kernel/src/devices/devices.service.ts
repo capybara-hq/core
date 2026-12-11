@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type DeviceReport,
   type LocalizedName,
+  parseMachineConsent,
   pluginDescription,
   type SandboxBrowseScope,
   type SandboxLimits,
@@ -13,6 +14,7 @@ import { type Selectable, sql } from "kysely";
 import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
+import { DeviceSettingsPush } from "../dial-in/device-settings.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
@@ -22,6 +24,7 @@ import { PluginGuides, type SetupGuideRef } from "../extensions/plugin-guides.js
 import { avatarColumns, type PersonRef, personAvatarUrl } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   assertNotSharedAdmission,
@@ -32,6 +35,7 @@ import {
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { OrgRole } from "../orgs/roles.js";
+import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import type {
   DeviceSandbox,
@@ -105,6 +109,22 @@ export interface DeviceView {
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   /** Its sandbox limits: the resources and network its instance is created with. */
   limits: SandboxLimits;
+  /**
+   * A device with an owner: when its machine keeps itself awake (`while-busy` until set); null
+   * for a device without an owner.
+   */
+  keepAwake: "off" | "while-busy" | "connected" | null;
+  /**
+   * A device with an owner (`deviceHasOwner`): what its signed-in machine's owner consented to on
+   * the machine for host services (`device_machines.consent`, read only): `state` is the machine's
+   * `hostServices` answer and `services` the services allowed, each with the digest of its files;
+   * `state` null and no services while no machine reported a consent (or the stored one cannot be
+   * read). Null for a device without an owner.
+   */
+  hostServices: {
+    state: "on" | "off" | "never" | null;
+    services: { id: string; digest: string }[];
+  } | null;
   createdAt: string;
 }
 
@@ -179,6 +199,12 @@ export interface DevicePatch {
   name?: string;
   /** The device's sandbox network, within its org's and the platform's ceilings. */
   network?: { mode: "open" | "allowlist" | "none" | null; hosts?: string[] | undefined };
+  /**
+   * When the machine of a device with an owner keeps itself awake (device model simplification
+   * design, §6.1): stored and sent to the connected machine, best effort; refused on a device
+   * without an owner (`device.setting_not_allowed`).
+   */
+  keepAwake?: "off" | "while-busy" | "connected";
 }
 
 /** The machine signed in to a dial-in device, as its owner sees it. */
@@ -311,6 +337,8 @@ export class DevicesService {
     @Inject(DialInHandlers) private readonly dialIn: Pick<DialInHandlers, "onInOrg">,
     /** The providers' device-connection guides. */
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "deviceGuides">,
+    /** Sends a device's settings to its connected machine (best effort). */
+    @Inject(DeviceSettingsPush) private readonly settings: Pick<DeviceSettingsPush, "send">,
   ) {}
 
   /**
@@ -678,6 +706,7 @@ export class DevicesService {
     const before = await this.lockOwn(orgId, accountId, id);
     if (patch.network !== undefined)
       await this.networkLocked(orgId, accountId, id, patch.network, actorTokenId, opts);
+    if (patch.keepAwake !== undefined) await this.keepAwakeLocked(orgId, id, patch.keepAwake);
     if (patch.name !== undefined) {
       await this.renameLocked(
         orgId,
@@ -689,6 +718,38 @@ export class DevicesService {
         opts.auditDetail,
       );
     }
+  }
+
+  /**
+   * Stores when a device with an owner keeps its machine awake and, after the commit, sends it to
+   * the connected machine (a hint without security meaning: no outbox and no audit; the next hello
+   * sends it again). Refused on a device without an owner.
+   */
+  @Transactional({ propagation: "mandatory" })
+  private async keepAwakeLocked(
+    orgId: string,
+    id: string,
+    keepAwake: "off" | "while-busy" | "connected",
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom("devices")
+      .select(["provider", "keep_awake"])
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    if (!deviceHasOwner(this.providers.forDevice(row.provider)))
+      throw new ApiError(
+        "device.setting_not_allowed",
+        "Keep awake is a setting of a device with an owner (a computer connected with capybara-device); this device has none",
+      );
+    if (row.keep_awake === keepAwake) return;
+    await this.db
+      .updateTable("devices")
+      .set({ keep_awake: keepAwake, updated_at: new Date() })
+      .where("id", "=", id)
+      .where("org_id", "=", orgId)
+      .execute();
+    afterCommit(() => this.settings.send(id, keepAwake).then(() => {}));
   }
 
   /**
@@ -723,6 +784,9 @@ export class DevicesService {
    * widens. Refuses, without writing: the open network above the ceilings or a host outside the
    * org's list (`device.network_not_allowed`), and with `narrowOnly` a widening of the stored
    * setting or of the effective network (`device.network_not_allowed`). Null when nothing changes.
+   * A device with an owner has no network setting: its internet is open and a private address
+   * is asked for in the conversation (device model simplification design, §5.2), so a change is
+   * refused (`device.network_not_allowed`).
    */
   private async planNetwork(
     orgId: string,
@@ -732,10 +796,15 @@ export class DevicesService {
   ) {
     const row = await this.db
       .selectFrom("devices")
-      .select(["network_mode", "network_hosts"])
+      .select(["network_mode", "network_hosts", "provider"])
       .where("id", "=", id)
       .where("org_id", "=", orgId)
       .executeTakeFirstOrThrow();
+    if (deviceHasOwner(this.providers.forDevice(row.provider)))
+      throw new ApiError(
+        "device.network_not_allowed",
+        "This device has an owner: its internet and localhost are open and it has no network setting; a private address is asked for in the conversation when a command reaches it",
+      );
     const own = ownNetwork(row);
     const from: DeviceNetworkSetting = { mode: own.networkMode, hosts: [...own.networkHosts] };
     const to: DeviceNetworkSetting = {
@@ -1378,12 +1447,14 @@ export class DevicesService {
         "e.provider",
         "e.network_mode",
         "e.network_hosts",
+        "e.keep_awake",
         "e.created_at",
         "m.id as machine_id",
         "m.name as machine_name",
         "m.os as machine_os",
         "m.program_version as machine_program_version",
         "m.last_seen_at as machine_last_seen_at",
+        "m.consent as machine_consent",
         "i.provider as instance_provider",
         "i.fs_status",
         "i.handle",
@@ -1479,6 +1550,12 @@ export class DevicesService {
             }
           : null,
         limits: limitsView(device?.limits as DeviceLimits),
+        keepAwake: deviceHasOwner(this.providers.forDevice(provider))
+          ? (r.keep_awake ?? "while-busy")
+          : null,
+        hostServices: deviceHasOwner(this.providers.forDevice(provider))
+          ? hostServicesView(r.machine_consent)
+          : null,
         createdAt: r.created_at.toISOString(),
       };
     });
@@ -1703,8 +1780,6 @@ function networkLayerText(layer: DeviceSandboxLayer | null): string {
       return "the organization (an org admin)";
     case "provider":
       return "its sandbox provider";
-    case "owner":
-      return "the owner of the machine it runs on";
     default:
       return "its owner";
   }
@@ -1756,4 +1831,21 @@ export function sandboxViewOf(
     layer: { ...box.layer },
     ...extra,
   };
+}
+
+/**
+ * The host services part of an owner device's view: the stored consent of its signed-in machine
+ * (`storedMachineConsent`'s parse), with `state` null when none is stored or it cannot be read.
+ */
+function hostServicesView(consent: unknown): NonNullable<DeviceView["hostServices"]> {
+  if (consent == null) return { state: null, services: [] };
+  try {
+    const c = parseMachineConsent(consent);
+    return {
+      state: c.hostServices,
+      services: c.services.map((x) => ({ id: x.id, digest: x.digest })),
+    };
+  } catch {
+    return { state: null, services: [] };
+  }
 }

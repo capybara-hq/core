@@ -12,16 +12,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
 import { writePid } from "../src/pid.js";
-import {
-  type Credential,
-  credentialPath,
-  DEFAULT_POLICY,
-  readCredential,
-  readPolicy,
-  writeCredential,
-  writePolicy,
-} from "../src/state.js";
+import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
 
 let home: string;
 let out: string[];
@@ -33,7 +26,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-const machine = () => join(home, "cfg", "capybara-device");
+const machine = () => join(home, ".capybara", "device");
 const ps = () => ({ command: "node /x/bin/capybara-device.mjs start", started: new Date(0) });
 const cred = (deviceId: string, host = "x.test"): Credential => ({
   url: `https://${host}`,
@@ -42,20 +35,20 @@ const cred = (deviceId: string, host = "x.test"): Credential => ({
   orgId: "org-1",
   deviceId,
   dir: join(home, "work", deviceId),
-  mode: "os",
+  protocol: 7,
   reconnectGraceSeconds: 90,
   maxFrameBytes: 16_777_216,
 });
-const connect = (deviceId: string, host?: string, extra: Partial<typeof DEFAULT_POLICY> = {}) => {
+const connect = (deviceId: string, host?: string) => {
   const d = connectionDir(machine(), deviceId);
   mkdirSync(d, { recursive: true, mode: 0o700 });
   writeCredential(d, cred(deviceId, host));
-  writePolicy(d, { ...DEFAULT_POLICY, ...extra });
+  new ConsentStore(d).initialize("off");
   return d;
 };
 const run = (argv: string[], over: Parameters<typeof runCli>[1] = {}) =>
   runCli(argv, {
-    env: { XDG_CONFIG_HOME: join(home, "cfg") },
+    env: {},
     home,
     platform: "linux",
     ps,
@@ -67,21 +60,15 @@ const run = (argv: string[], over: Parameters<typeof runCli>[1] = {}) =>
 
 describe("connection selection", () => {
   it("with one connection the selector is implied", async () => {
-    connect("dev-a", "x.test", { allowedDomains: ["only-a.test"] });
-    expect(await run(["policy"])).toBe(0);
-    expect(JSON.parse(out[0] ?? "").allowedDomains).toEqual(["only-a.test"]);
+    connect("dev-a", "x.test");
+    expect(await run(["services", "list"])).toBe(0);
+    expect(out.join("\n")).not.toBe("");
   });
 
   it("with two and none given, a command refuses and lists both", async () => {
     connect("dev-a", "x.test");
     connect("dev-b", "y.test");
-    for (const argv of [
-      ["policy"],
-      ["stop"],
-      ["drain"],
-      ["ceiling", "show"],
-      ["service", "status"],
-    ]) {
+    for (const argv of [["services", "list"], ["stop"], ["drain"], ["service", "status"]]) {
       out.length = err.length = 0;
       expect(await run(argv)).toBe(1);
       for (const c of listConnections(machine()))
@@ -90,26 +77,19 @@ describe("connection selection", () => {
   });
 
   it("a selector by device id or host picks one; an unknown one exits 1", async () => {
-    connect("dev-a", "x.test", { allowedDomains: ["a.test"] });
-    connect("dev-b", "y.test", { allowedDomains: ["b.test"] });
-    expect(await run(["policy", "-c", "dev-b"])).toBe(0);
-    expect(JSON.parse(out[0] ?? "").allowedDomains).toEqual(["b.test"]);
+    connect("dev-a", "x.test");
+    connect("dev-b", "y.test");
+    expect(await run(["status", "--json", "-c", "dev-b"])).toBe(0);
+    expect(JSON.parse(out[0] ?? "").deviceId).toBe("dev-b");
     out.length = 0;
-    expect(await run(["policy", "--connection", "x.test"])).toBe(0);
-    expect(JSON.parse(out[0] ?? "").allowedDomains).toEqual(["a.test"]);
-    expect(await run(["policy", "-c", "nope"])).toBe(1);
+    expect(await run(["status", "--json", "--connection", "x.test"])).toBe(0);
+    expect(JSON.parse(out[0] ?? "").deviceId).toBe("dev-a");
+    expect(await run(["services", "list", "-c", "nope"])).toBe(1);
     expect(err.join("\n")).toContain("No connection matches");
   });
 
   it("every command without any connection exits 1", async () => {
-    for (const argv of [
-      ["policy"],
-      ["stop"],
-      ["drain"],
-      ["ceiling", "show"],
-      ["keep-awake"],
-      ["service", "status"],
-    ]) {
+    for (const argv of [["services", "list"], ["stop"], ["drain"], ["service", "status"]]) {
       expect(await run(argv)).toBe(1);
     }
   });
@@ -121,7 +101,7 @@ describe("connection selection", () => {
     const d = connect("dev-a");
     expect(await run(["start", "-c", "dev-zzz"])).toBe(0);
     expect(err.join("\n")).toContain("No connection dev-zzz on this machine; nothing to start.");
-    // logged out: the credential is gone, the directory (policy) stays
+    // logged out: the credential is gone, the directory (consent) stays
     err.length = 0;
     rmSync(credentialPath(d));
     expect(await run(["start", "-c", "dev-a"])).toBe(0);
@@ -140,7 +120,7 @@ describe("connection selection", () => {
 });
 
 describe("logout -c", () => {
-  it("stops its runner and removes only its credential, keeping dev-b and its own policy", async () => {
+  it("stops its runner and removes only its credential, keeping dev-b and its own consent", async () => {
     const a = connect("dev-a", "x.test");
     const b = connect("dev-b", "y.test");
     writePid(a, 999_101);
@@ -155,7 +135,7 @@ describe("logout -c", () => {
     expect(await run(["logout", "-c", "dev-a"], { kill })).toBe(0);
     expect(sent).toContainEqual([999_101, "SIGTERM"]);
     expect(readCredential(a)).toBeUndefined();
-    expect(readPolicy(a)).toBeDefined();
+    expect(new ConsentStore(a).exists()).toBe(true);
     expect(readCredential(b)?.deviceId).toBe("dev-b");
   });
 
@@ -195,12 +175,12 @@ describe("logout -c of every unreadable shape", () => {
     connect("dev-b", "y.test");
     const broken = connectionDir(machine(), "dev-c");
     mkdirSync(broken, { recursive: true });
-    writeFileSync(join(broken, "policy.json"), "{}");
+    writeFileSync(join(broken, "commands.log"), "");
     symlinkSync(join(home, "nowhere.json"), credentialPath(broken));
     expect(await run(["logout", "-c", "dev-c"])).toBe(0);
     expect(out.join("\n")).toContain("Logged out");
     expect(() => lstatSync(credentialPath(broken))).toThrow();
-    expect(existsSync(join(broken, "policy.json"))).toBe(true);
+    expect(existsSync(join(broken, "commands.log"))).toBe(true);
     expect(listConnections(machine()).map((c) => c.deviceId)).toEqual(["dev-b"]);
   });
 
@@ -210,23 +190,6 @@ describe("logout -c of every unreadable shape", () => {
     expect(await run(["logout", "-c", "dev-c"])).toBe(1);
     expect(err.join("\n")).toContain("is not a file");
     expect(lstatSync(credentialPath(broken)).isDirectory()).toBe(true);
-  });
-});
-
-describe("keep-awake and ceiling per connection", () => {
-  it("keep-awake is set per connection", async () => {
-    connect("dev-a", "x.test");
-    connect("dev-b", "y.test");
-    expect(await run(["keep-awake", "connected", "--yes", "-c", "dev-a"])).toBe(0);
-    expect(readPolicy(connectionDir(machine(), "dev-a")).keepAwake).toBe("connected");
-    expect(readPolicy(connectionDir(machine(), "dev-b")).keepAwake).toBe("while-busy");
-  });
-
-  it("ceiling show takes -c", async () => {
-    connect("dev-a", "x.test");
-    connect("dev-b", "y.test");
-    expect(await run(["ceiling", "show", "--json", "-c", "dev-b"])).toBe(0);
-    expect(JSON.parse(out[0] ?? "")).toHaveProperty("revision");
   });
 });
 
@@ -240,7 +203,7 @@ describe("the old login service's plain start", () => {
   it("launchd top.capybara.device: exits 0, names the upgrade step, starts nothing", async () => {
     started.length = 0;
     connect("dev-a");
-    const env = { XDG_CONFIG_HOME: join(home, "cfg"), XPC_SERVICE_NAME: "top.capybara.device" };
+    const env = { XPC_SERVICE_NAME: "top.capybara.device" };
     expect(await run(["start"], { env, platform: "darwin", createStaged })).toBe(0);
     const text = err.join("\n");
     expect(text).toContain("service uninstall");
@@ -251,7 +214,7 @@ describe("the old login service's plain start", () => {
   it("systemd capybara-device.service (INVOCATION_ID, no -c): exits 0 and starts nothing", async () => {
     started.length = 0;
     connect("dev-a");
-    const env = { XDG_CONFIG_HOME: join(home, "cfg"), INVOCATION_ID: "abc" };
+    const env = { INVOCATION_ID: "abc" };
     expect(await run(["start"], { env, createStaged })).toBe(0);
     expect(err.join("\n")).toContain("capybara-device.service");
     expect(started).toEqual([]);
@@ -260,7 +223,7 @@ describe("the old login service's plain start", () => {
   it("a per-connection service (-c) and a person's plain start are not affected", async () => {
     connect("dev-a", "x.test");
     connect("dev-b", "y.test");
-    const env = { XDG_CONFIG_HOME: join(home, "cfg"), INVOCATION_ID: "abc" };
+    const env = { INVOCATION_ID: "abc" };
     expect(await run(["start", "-c", "dev-zzz"], { env })).toBe(0);
     expect(err.join("\n")).toContain("No connection dev-zzz on this machine");
     expect(err.join("\n")).not.toContain("old layout");

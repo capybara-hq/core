@@ -299,7 +299,7 @@ export function sweepHostLeftovers(
  * CLIs on the login PATH and the real HOME are found) plus what the supervisor sets
  * (`CAPYBARA_SERVICE_SOCKET`, the state, install and workspace directories; never env from the
  * request), and its working directory is its state directory. Only the supervisor calls it, and
- * only for a spec whose files the owner allowed (`HostConsentStore`).
+ * only for a spec whose files the owner allowed (`HostConsent`).
  *
  * It runs in its own process group, and the group is what ends. However the service ends (a stop,
  * a revoke, a reconcile, the program's end, its own exit, the lifeline closing), the group gets

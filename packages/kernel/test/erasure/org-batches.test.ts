@@ -127,6 +127,46 @@ it("erases the deleted org's directory sync state and keeps another org's", asyn
   ]);
 });
 
+it("erases the deleted org's directories with their conversation and its private hosts before the device", async () => {
+  const db = kernelDb(pool);
+  await sql`insert into capybara.orgs(id,slug,name,deleted_at) values
+    ('rules-target','rules-target','Target',now()), ('rules-survivor','rules-survivor','Survivor',null);
+    insert into capybara.accounts (id, display_name) values ('rules-alice','Alice'), ('rules-bob','Bob');
+    insert into capybara.devices (id, org_id, owner_kind, owner_account_id, files_destroyed_at) values
+      ('rules-dev-a','rules-target','personal','rules-alice',now()),
+      ('rules-dev-b','rules-survivor','personal','rules-bob',now());
+    insert into capybara.conversations (id, org_id, account_id, kind, external) values
+      ('rules-conv-a','rules-target','rules-alice','external','{}'),
+      ('rules-conv-b','rules-survivor','rules-bob','external','{}');
+    insert into capybara.device_private_hosts (id, org_id, device_id, host, granted_by) values
+      ('rules-host-a','rules-target','rules-dev-a','nas.local','rules-alice'),
+      ('rules-host-b','rules-survivor','rules-dev-b','nas.local','rules-bob');
+    insert into capybara.conversation_device_directories
+      (id, org_id, root_conversation_id, device_id, path, expires_at) values
+      ('rules-dir-a','rules-target','rules-conv-a','rules-dev-a','/a',now() + interval '1 day'),
+      ('rules-dir-b','rules-survivor','rules-conv-b','rules-dev-b','/b',now() + interval '1 day')`.execute(
+    db,
+  );
+  await withOrgScope("rules-target", async () => {
+    expect(await orgResidual(db, "rules-target")).toBe("conversations");
+    // the delegated conversation phase removes the conversation; its directories go with it
+    await db.deleteFrom("conversations").where("id", "=", "rules-conv-a").execute();
+    expect(await orgResidual(db, "rules-target")).toBe("device_private_hosts");
+    expect(await db.transaction().execute((h) => eraseOrgBatch(h, "rules-target", "rows"))).toEqual(
+      { removed: 1 },
+    );
+    expect(await orgResidual(db, "rules-target")).not.toMatch(
+      /^(device_private_hosts|conversation_)/,
+    );
+  });
+  expect(await db.selectFrom("device_private_hosts").select("id").execute()).toEqual([
+    { id: "rules-host-b" },
+  ]);
+  expect(await db.selectFrom("conversation_device_directories").select("id").execute()).toEqual([
+    { id: "rules-dir-b" },
+  ]);
+});
+
 it("erases only the deleted org's capability denials", async () => {
   const db = kernelDb(pool);
   const target = "capability-target";

@@ -6,7 +6,6 @@ import {
   DEVICE_SERVICE_INSTALL_SEAL,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import type { DeviceOwnerCeiling } from "../src/exec/operation-types.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { InstallCache } from "../src/services/install-cache.js";
 import { macServiceLauncher } from "../src/services/mac-launcher.js";
@@ -56,28 +55,11 @@ it.runIf(darwin)(
     await mkdir(ws, { recursive: true });
     const workerState = join(root, "w");
     await mkdir(workerState, { mode: 0o700 });
-    const ceiling = {
-      revision: "r",
-      outsideSandbox: false,
-      network: "allowlist",
-      allowedDomains: [],
-      roots: { workspace: ws, skills: "/nonexistent/skills", tmp: "/nonexistent/tmp" },
-      projectReach: "workspace",
-      projectPaths: [],
-      secretAndStateDenies: [],
-      otherConnectionDenies: [],
-      unreadableConnections: [],
-      mountReexposedDenies: [],
-      mountReexposureProblem: null,
-      restrictedDeniedReadRoots: [],
-      preparation: { skillsRoot: "/nonexistent/skills", attachmentsBase: "/nonexistent/a" },
-    } as unknown as DeviceOwnerCeiling;
     const launcher = macServiceLauncher({
       deviceId: DEVICE_ID,
       stateDir: workerState,
-      pythonPath: "/usr/bin/python3",
       runtimeHash: () => workspace.runtimeHash,
-      readOwnerCeiling: async () => ceiling,
+      fixed: () => ({ denyRead: [], protectedWrite: [], home: root, stateDir: workerState }),
       startWorker: (request, signal) => startMacOperationWorker(request, signal),
     });
     const supervisor = new ServiceSupervisor({
@@ -152,28 +134,11 @@ it.runIf(darwin)(
     await mkdir(ws, { recursive: true });
     const workerState = join(root, "wc");
     await mkdir(workerState, { mode: 0o700 });
-    const ceiling = {
-      revision: "r",
-      outsideSandbox: false,
-      network: "allowlist",
-      allowedDomains: [],
-      roots: { workspace: ws, skills: "/nonexistent/skills", tmp: "/nonexistent/tmp" },
-      projectReach: "workspace",
-      projectPaths: [],
-      secretAndStateDenies: [],
-      otherConnectionDenies: [],
-      unreadableConnections: [],
-      mountReexposedDenies: [],
-      mountReexposureProblem: null,
-      restrictedDeniedReadRoots: [],
-      preparation: { skillsRoot: "/nonexistent/skills", attachmentsBase: "/nonexistent/a" },
-    } as unknown as DeviceOwnerCeiling;
     const launcher = macServiceLauncher({
       deviceId: DEVICE_ID,
       stateDir: workerState,
-      pythonPath: "/usr/bin/python3",
       runtimeHash: () => workspace.runtimeHash,
-      readOwnerCeiling: async () => ceiling,
+      fixed: () => ({ denyRead: [], protectedWrite: [], home: root, stateDir: workerState }),
       startWorker: (request, signal) => startMacOperationWorker(request, signal),
     });
     const cacheRoot = join(root, "cache");

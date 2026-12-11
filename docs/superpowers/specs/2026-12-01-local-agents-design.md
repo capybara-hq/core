@@ -2,6 +2,9 @@
 
 Status: draft for maintainer review (2026-12-01, revised 2026-12-02).
 
+> **Superseded in part (2026-12-11).** The host gate (call 1: reach cap and outside-sandbox gate) and the CLI consent (call 3) are replaced by the machine's consent and the gate of §6.2: the machine has not set host services to `never`, and each service's first start asks the owner on the machine. See `2026-12-06-device-model-simplification-design.md` §7.
+
+
 ## Intent
 
 A person runs agents on their own machine (Claude Code, Codex, Antigravity `agy`; later any agent

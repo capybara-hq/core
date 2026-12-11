@@ -83,6 +83,8 @@ const dev = (over: Record<string, unknown> = {}) => {
     filesLost: false,
     instance: null,
     limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
+    keepAwake: dialIn ? "while-busy" : null,
+    hostServices: dialIn ? { state: null, services: [] } : null,
     createdAt: T,
     ...over,
   };
@@ -107,6 +109,7 @@ const renderDevice = async (
   calls = stubApi({
     [`GET ${BASE}/e1`]: () => json(200, { device }),
     [`GET ${PROJECTS}`]: () => json(200, projectList()),
+    [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
     [`PATCH ${BASE}/e1`]: () => json(200, { device }),
     ...opts.routes,
   });
@@ -215,21 +218,6 @@ describe("one device page for every provider", () => {
     expect(await screen.findByText(changeHint.en)).toBeTruthy();
   });
 
-  it("网络 names the machine's owner when its limit keeps the network on the allowlist", async () => {
-    await renderDevice(
-      dev({
-        sandbox: sandbox({
-          network: "allowlist",
-          networkCeiling: "allowlist",
-          layer: { network: "owner", outsideSandbox: "owner" },
-        }),
-      }),
-    );
-    await openTab(E.detail.tabOverview);
-    expect(radio(E.network.open).disabled).toBe(true);
-    expect(screen.getByText(E.network.limited.owner)).toBeTruthy();
-  });
-
   it.each([
     ["en", E],
     ["zh", Z],
@@ -266,7 +254,8 @@ describe("one device page for every provider", () => {
     expect(plate().textContent).toContain("Docker devices");
     expect(plate().textContent).toContain("—");
     expect(plate().textContent).toContain("2026");
-    expect(plate().textContent).toContain(E.sandbox.mark.sandbox);
+    // the nameplate carries no sandbox mark (device model simplification §6.8)
+    expect(plate().textContent).not.toContain(E.sandbox.mark.sandbox);
   });
 
   it("a provider not on in the org: one callout naming it, files kept", async () => {
@@ -280,7 +269,7 @@ describe("one device page for every provider", () => {
   });
 
   it("概览 is sections in columns: about, network, files, then the danger zone", async () => {
-    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
+    await renderDevice(dev({ report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });
     const ids = [...document.querySelectorAll('[data-part="form-section"]')].map((s) => s.id);
     expect(ids).toEqual(["about", "network", "files"]);
@@ -290,6 +279,19 @@ describe("one device page for every provider", () => {
     // the danger zone is the sections' sibling, so it lines up with their field column
     const zone = document.querySelector('[data-part="danger-zone"]') as HTMLElement;
     expect(zone.parentElement).toBe(document.getElementById("files")?.parentElement);
+    expect(findNestedBoxes(document.body)).toEqual([]);
+  });
+
+  it("a device with an owner: about, approvals, keep awake, files, in columns", async () => {
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
+    await screen.findByRole("tab", { name: E.detail.tabOverview });
+    await vi.waitFor(() =>
+      expect([...document.querySelectorAll('[data-part="form-section"]')].map((s) => s.id)).toEqual(
+        ["about", "approvals", "keep-awake", "files"],
+      ),
+    );
+    const template = document.querySelector('[data-template="DetailPage"]') as HTMLElement;
+    expect(formSectionLayout(template)).toBe("columns");
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
@@ -344,10 +346,8 @@ describe("one device page for every provider", () => {
 });
 
 describe("网络", () => {
-  it("网络 is the same for a local device: open within the ceiling, saved with PATCH", async () => {
-    await renderDevice(
-      dev({ provider: "device-local", sandbox: sandbox({ networkCeiling: "open" }) }),
-    );
+  it("网络 on a device without an owner: open within the ceiling, saved with PATCH", async () => {
+    await renderDevice(dev({ sandbox: sandbox({ networkCeiling: "open" }) }));
     await openTab(E.detail.tabOverview);
     await userEvent.click(screen.getByRole("radio", { name: E.network.open }));
     await userEvent.click(screen.getByRole("button", { name: E.network.save }));

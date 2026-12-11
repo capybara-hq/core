@@ -5,18 +5,25 @@ import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 
 /**
- * The stops of host services the kernel owes (local agents spec, calls 1 and 5: a host service
- * ends when its extension is switched off in the org, disabled on the deployment or uninstalled;
- * when the host gate closes: a platform or org project reach cap narrows below `machine`, or
- * running outside the sandbox is switched off there; and when its person or device goes: the
- * device is deleted, the person is removed from the org, or their account is disabled). The owed
- * stop is state, `device_host_services.stop_owed_at`, set in the transaction that makes the change
- * and cleared only when the machine confirms the stop (or, for a deleted device, when the delivery
- * finds the device gone: its machine is closed with 4003 or refused with 401, and `capybara-device`
- * stops every host service it runs at that terminal end before it exits; a disabled account's
- * devices stay owed until a machine confirms). The delivery is an
- * outbox job on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the same
- * transaction, again by every connect of a machine that still has owed stops
+ * The stops of host services the kernel owes (local agents spec, calls 1 and 5; device model
+ * simplification design §6.2): a host service ends when its extension is switched off in the org,
+ * disabled on the deployment or uninstalled; when the extension's revision grant stops covering
+ * it (revoked whole, its `permissions.deviceaccess.host:<service>` key revoked or retired, or the
+ * grant leaving `approved | partially_revoked` by any other transition,
+ * `ExtensionRevisionGrants`); when the machine's owner withdraws consent on the machine (a service
+ * gone from the reported consent, or host services turned off or to never, `MachineConsents`); and
+ * when its person or device goes: the device is deleted, the person is removed from the org, or
+ * their account is disabled; and when the provider of its device is switched off by any of the
+ * extension paths above ({@link oweHostServicesStopOfProvider}, which also owes the close of the
+ * provider's machines with `DEVICE_CLOSE_PROVIDER_OFF`), or found off by the gateway
+ * (`DialInMachines.oweProviderOffStops`, a backstop for a path that owed nothing, such as a
+ * catalog scope change before its scope sync ran). The owed stop is state, `device_host_services.stop_owed_at`, set in
+ * the transaction that makes the change and cleared only when the machine confirms the stop (or,
+ * for a deleted device, when the delivery finds the device gone: its machine is closed with 4003
+ * or refused with 401, and `capybara-device` stops every host service it runs at that terminal end
+ * before it exits; a disabled account's devices stay owed until a machine confirms). The delivery
+ * is an outbox job on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the
+ * same transaction, again by every connect of a machine that still has owed stops
  * (`DialInMachines.recordConnect`), so a machine offline at the change gets the stop when it comes
  * back, and again by the periodic sweep (`HostServiceStopSweepJob`) for a machine that stayed
  * connected while a delivery job ran out of retries. A file of its own (no Nest, no device graph),
@@ -81,17 +88,21 @@ export function latestMark(rows: readonly { mark: string }[]): string | null {
 
 /**
  * Owes the stop of host services, in the caller's transaction (`db`): marks every placement of
- * `extension` (of every extension when absent: the host gate closed, a project reach cap narrowed
- * below `machine` or running outside the sandbox switched off,
- * `PermissionCeilingWrites.oweHostServiceStopsLocked`) in `orgId` (every org when absent) as
- * owed, and owes their delivery. Nothing is owed where no placement was marked.
+ * `extension` (of every extension when absent) in `orgId` (every org when absent) as owed, and
+ * owes their delivery. Nothing is owed where no placement was marked.
  */
 export async function oweHostServicesStop(
   db: KernelSchemaDb,
   outbox: Pick<OutboxService, "add">,
   data: { extension?: string; orgId?: string },
+  /** What changed (the platform scope's reason for a deployment-wide write). */
+  reason: string,
 ): Promise<void> {
   const { extension, orgId } = data;
+  // an extension switched off may be a device provider: the host services on its devices stop
+  // too, and its machines are closed (one choke point for every switch-off path)
+  if (extension !== undefined)
+    await oweHostServicesStopOfProvider(db, outbox, orgId ?? null, extension, reason);
   // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
   const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
   const rows =
@@ -106,9 +117,9 @@ export async function oweHostServicesStop(
             .returning(owedMarkMicros.as("mark"))
             .execute(),
         )
-      : await asPlatform("owe host service stops for a deployment-wide change", async () => {
-          // org-filter: deployment-wide: an extension disabled on the deployment, or a platform
-          // ceiling closing the host gate, stops host services in every organization
+      : await asPlatform(`owe host service stops: ${reason}`, async () => {
+          // org-filter: deployment-wide: an extension disabled on the deployment, or its revision
+          // grant no longer covering a host service, stops host services in every organization
           return await db
             .updateTable("device_host_services")
             .set(owed)
@@ -118,6 +129,106 @@ export async function oweHostServicesStop(
         });
   const mark = latestMark(rows);
   if (mark !== null) await oweHostServicesDelivery(outbox, data, mark);
+}
+
+/**
+ * Owes the stop of the host services of `plugin` whose revision grant stopped covering them, in
+ * the caller's transaction (`db`): `orgId` null for a deployment-wide grant change (every org),
+ * `services` the service names it no longer covers (every one of the plugin's when absent).
+ * `reason` names the change (the platform scope's reason for a deployment-wide write).
+ */
+export async function oweHostServicesStopOfExtension(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  orgId: string | null,
+  plugin: string,
+  reason: string,
+  services?: readonly string[],
+): Promise<void> {
+  if (services === undefined) {
+    await oweHostServicesStop(
+      db,
+      outbox,
+      { extension: plugin, ...(orgId !== null && { orgId }) },
+      reason,
+    );
+    return;
+  }
+  if (services.length === 0) return;
+  const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
+  const rows =
+    orgId !== null
+      ? await withOrgScope(orgId, () =>
+          db
+            .updateTable("device_host_services")
+            .set(owed)
+            .where("org_id", "=", orgId)
+            .where("extension", "=", plugin)
+            .where("service", "in", [...services])
+            .returning(owedMarkMicros.as("mark"))
+            .execute(),
+        )
+      : await asPlatform(`owe host service stops: ${reason}`, async () => {
+          // org-filter: deployment-wide: a revision grant is the deployment's, so the host
+          // services it no longer covers stop in every organization
+          return await db
+            .updateTable("device_host_services")
+            .set(owed)
+            .where("extension", "=", plugin)
+            .where("service", "in", [...services])
+            .returning(owedMarkMicros.as("mark"))
+            .execute();
+        });
+  const latest = latestMark(rows);
+  if (latest !== null)
+    await oweHostServicesDelivery(
+      outbox,
+      { extension: plugin, ...(orgId !== null && { orgId }) },
+      latest,
+    );
+}
+
+/**
+ * Owes the stop of host services on one device of `orgId`, in the caller's transaction (`db`):
+ * every placement when `keepServiceIds` is absent; otherwise every started placement (one with a
+ * digest: an intent row belongs to the start writing it) whose service id (`<extension>.<service>`)
+ * is not in `keepServiceIds` (the machine's owner withdrew consent on the machine,
+ * `MachineConsents`). One delivery for the device.
+ */
+export async function oweHostServicesStopOnDevice(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  data: {
+    orgId: string;
+    deviceId: string;
+    keepServiceIds?: readonly string[];
+    /** Marks only placements not owed yet (a re-check that may repeat, `DialInMachines`). */
+    unowedOnly?: boolean;
+  },
+): Promise<void> {
+  const keep = data.keepServiceIds;
+  const rows = await withOrgScope(data.orgId, () =>
+    db
+      .updateTable("device_host_services")
+      .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
+      .where("org_id", "=", data.orgId)
+      .where("device_id", "=", data.deviceId)
+      .$if(data.unowedOnly === true, (q) => q.where("stop_owed_at", "is", null))
+      .$if(keep !== undefined, (q) =>
+        q
+          .where("digest", "is not", null)
+          .$if((keep as readonly string[]).length > 0, (k) =>
+            k.where(sql<string>`extension || '.' || service`, "not in", [
+              ...(keep as readonly string[]),
+            ]),
+          ),
+      )
+      .returning(owedMarkMicros.as("mark"))
+      .execute(),
+  );
+  const mark = latestMark(rows);
+  if (mark !== null)
+    await oweHostServicesDelivery(outbox, { orgId: data.orgId, deviceId: data.deviceId }, mark);
 }
 
 /**
@@ -171,6 +282,90 @@ export async function oweHostServicesStopOfAccount(
       .execute();
   });
   await owePerDevice(outbox, rows);
+}
+
+/**
+ * The maintenance job that tells every gateway replica a device provider was switched off
+ * ({@link DeviceProviderOffJobData}): its body publishes {@link DEVICE_PROVIDER_OFF_TOPIC}, and
+ * each replica closes the machines it holds of that provider's devices with
+ * `DEVICE_CLOSE_PROVIDER_OFF` (4004) when the provider is off for them. Owed by the switch-off's
+ * transaction (an outbox row, so a crash after the commit still closes them); a lost bus message
+ * is covered by the gateway's own checks (an event, the periodic credential check, a connect).
+ */
+export const DEVICE_PROVIDER_OFF_JOB = "device-provider-off";
+
+/** The bus topic of {@link DEVICE_PROVIDER_OFF_JOB}'s notice: `{ provider, orgId }`. */
+export const DEVICE_PROVIDER_OFF_TOPIC = "device.provider-off";
+
+/** The data of {@link DEVICE_PROVIDER_OFF_JOB}: the provider, and its org (none: every org). */
+export interface DeviceProviderOffJobData {
+  provider: string;
+  orgId?: string;
+}
+
+/** The notice on {@link DEVICE_PROVIDER_OFF_TOPIC}: `orgId` null for every org. */
+export interface DeviceProviderOffNotice {
+  provider: string;
+  orgId: string | null;
+}
+
+/**
+ * Owes, in the caller's transaction (`db`), what a device provider switched off owes its devices
+ * (device model simplification design §5.2, §6.2): the stop of every host service on the devices
+ * `provider` serves, in `orgId` (every org when null: switched off on the deployment, or its
+ * revision grant no longer covering it), one delivery per device; and, when it serves any live
+ * device there, the close of their machines ({@link DEVICE_PROVIDER_OFF_JOB}). Nothing is owed
+ * for an extension that serves no device. `reason` names the change.
+ */
+export async function oweHostServicesStopOfProvider(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  orgId: string | null,
+  provider: string,
+  reason: string,
+): Promise<void> {
+  const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
+  const work = async () => {
+    const rows = await db
+      .updateTable("device_host_services")
+      .set(owed)
+      .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string))
+      .where("device_id", "in", (eb) =>
+        eb
+          .selectFrom("devices")
+          .select("id")
+          .where("provider", "=", provider)
+          .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string)),
+      )
+      .returning(["org_id", "device_id", owedMarkMicros.as("mark")])
+      .execute();
+    const served = await db
+      .selectFrom("devices")
+      .select(["id", sql<string>`(extract(epoch from now()) * 1000000)::bigint::text`.as("mark")])
+      .where("provider", "=", provider)
+      .where("deleted_at", "is", null)
+      .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string))
+      .limit(1)
+      .executeTakeFirst();
+    return { rows, served };
+  };
+  // org-filter: deployment-wide when orgId is null: a device provider disabled on the deployment,
+  // or its revision grant no longer covering it, serves no device in any organization
+  const { rows, served } =
+    orgId !== null
+      ? await withOrgScope(orgId, work)
+      : await asPlatform(`owe the stops of a device provider switched off: ${reason}`, work);
+  await owePerDevice(outbox, rows);
+  if (served === undefined) return;
+  const data: DeviceProviderOffJobData = { provider, ...(orgId !== null && { orgId }) };
+  await outbox.add({
+    queue: MAINTENANCE_QUEUE_NAME,
+    name: DEVICE_PROVIDER_OFF_JOB,
+    // one per switch-off (the transaction's time); no `:`
+    jobId: `dpo-${orgId ?? "all"}-${provider}-${served.mark}`,
+    data,
+    ...(orgId !== null && { orgId }),
+  });
 }
 
 /** One delivery per (org, device) among `rows`, under the latest mark of each. */

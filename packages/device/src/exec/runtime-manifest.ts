@@ -9,8 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import type { HelperLauncher } from "./helper-launcher.js";
-import { LINUX_DEVICE_AGENT } from "./linux-agent.js";
-import { CONTAINER_PRELUDE, PRELUDE } from "./native-helper-client.js";
+import { OVERLAY_LISTER, OVERLAY_REMOVER } from "./linux-overlay.js";
 import { WORKER } from "./operation-worker.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
 import {
@@ -171,16 +170,12 @@ export interface ManifestLayout {
 }
 const HELPER_MODULES = [
   "mac-operation-backend",
-  "linux-operation-backend",
-  "linux-operation-worker",
-  "linux-runtime",
-  "linux-agent",
-  "docker-operations",
-  "docker-image",
+  "linux-netns",
+  "linux-overlay",
+  "linux-write-denies",
   "helper-launcher",
   "operation-supervisor",
   "operation-worker",
-  "native-helper-client",
   "output-spool",
   "output-spool-helper",
   "runtime-source",
@@ -195,22 +190,16 @@ export function installedLayout(): ManifestLayout {
   const native = SANDBOX_RUNTIME_SOURCE.current.find((f) => f.name === "native-files.py");
   if (!native || sha256(native.source) !== native.sha256)
     throw new RuntimeManifestError("Bundled native helper source does not match its hash");
-  const linux = SANDBOX_RUNTIME_SOURCE.current.find((f) => f.name === "linux-sandbox.py");
-  if (!linux || sha256(linux.source) !== linux.sha256)
-    throw new RuntimeManifestError("Bundled Linux launcher source does not match its hash");
   return {
     packageRoot: resolve(dirname(here), "..", ".."),
     helperModules: HELPER_MODULES,
     runtimePackages: ["@anthropic-ai/sandbox-runtime"],
     inline: {
       "inline/native-files.py": native.source,
-      "inline/native-helper-prelude.py": PRELUDE,
-      "inline/native-helper-container-prelude.py": CONTAINER_PRELUDE,
       "inline/output-spool-helper.py": OUTPUT_SPOOL_HELPER,
+      "inline/overlay-lister.py": OVERLAY_LISTER,
+      "inline/overlay-remover.py": OVERLAY_REMOVER,
       "inline/mac-worker.mjs": WORKER,
-      // the Linux backend stages these next to native-files.py (linux-runtime.ts)
-      "inline/linux-sandbox.py": linux.source,
-      "inline/linux-device-agent.py": LINUX_DEVICE_AGENT,
     },
     // the worker bootstrap loads the resolved @anthropic-ai/sandbox-runtime entry
     dynamicImports: {

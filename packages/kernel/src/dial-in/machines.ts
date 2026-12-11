@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
+import type { ExtensionContext, MachineConsent } from "@capybara-hq/plugin-sdk";
 import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -7,6 +7,7 @@ import {
   latestMark,
   owedMarkMicros,
   oweHostServicesDelivery,
+  oweHostServicesStopOnDevice,
 } from "../device-access/host-service-stop.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -18,6 +19,7 @@ import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { deviceRevokedTopic } from "./keys.js";
+import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
 
 /** The machine credential's prefix (`cap_dev_` plus 32 random bytes, base64url). */
@@ -82,6 +84,8 @@ export class DialInMachines {
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     /** The delivery of host service stops owed to a machine that connects again. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    /** The consent a hello reports ({@link recordConnect}). */
+    @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
   ) {}
 
   /**
@@ -211,19 +215,44 @@ export class DialInMachines {
   }
 
   /**
+   * The gateway found the device's provider switched off (a connect, an event, the periodic
+   * check, a switch-off notice) and closes its machine with `DEVICE_CLOSE_PROVIDER_OFF`: owes
+   * the stop of every host service on the device not owed yet, and its delivery. The switch-off's
+   * own transaction owed them already on every extension path
+   * (`oweHostServicesStopOfProvider`); this backstop covers a change that owed nothing (a catalog
+   * scope change before its sync, a write behind the kernel's back), and repeats without owing
+   * anything new. `orgId` and `deviceId` are the connection's authenticated machine identity.
+   */
+  @Transactional()
+  async oweProviderOffStops(orgId: string, deviceId: string): Promise<void> {
+    await oweHostServicesStopOnDevice(this.db.db, this.outbox, {
+      orgId,
+      deviceId,
+      unowedOnly: true,
+    });
+  }
+
+  /**
    * What a machine's hello envelope says about its program, recorded once the connection holds the
    * device's lease (before the provider's `onHello`): its version, OS and architecture, and the
    * host's boot identity (none clears the stored one). Marks the machine seen. A revoked machine
-   * is left alone. A device with host service stops still owed (its extension was switched off
-   * while the machine was away) owes their delivery now: requests to the machine wait for its
-   * `ready`, so the stop reaches it once this connection is up.
+   * is left alone. The hello body's machine `consent`, when the protocol carries one, is recorded
+   * in the same transaction ({@link MachineConsents.record}: a revision no higher than the stored
+   * one changes nothing). A device with host service stops still owed (its extension was switched
+   * off while the machine was away, or the consent withdrew them) owes their delivery now:
+   * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
+   * up.
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async recordConnect(
     machineId: string,
     program: { version: string; os: string; arch: string; bootId?: string },
+    consent?: MachineConsent,
   ): Promise<void> {
+    // the consent first: it takes the device's authority lock, which comes before the machine's
+    // row lock (revokeActive and the sign-out take them in that order)
+    if (consent !== undefined) await this.consents.record(machineId, consent);
     const machine = await this.db
       .updateTable("device_machines")
       .set({

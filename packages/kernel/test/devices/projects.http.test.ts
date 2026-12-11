@@ -11,6 +11,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -27,6 +28,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OrgSecuritySettingsService } from "../../src/orgs/security-settings.service.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -305,25 +307,27 @@ describe("device projects", () => {
     expect(await storedOf(d.deviceId)).toEqual([
       { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
     ]);
-    // an explicit name, and the home itself
-    const named = await add(d.req, d.deviceId, { path: "", name: "home dir" });
-    expect(named.statusCode, named.body).toBe(201);
-    expect((named.json() as { project: { path: string } }).project.path).toBe(HOME);
+    // the home itself is never a write root on a device with an owner, so never a project
+    const home = await add(d.req, d.deviceId, { path: "", name: "home dir" });
+    expect(home.statusCode, home.body).toBe(422);
+    expect(home.json()).toMatchObject({
+      error: {
+        code: "device.project_refused",
+        details: [{ reason: { en: expect.stringContaining("the home directory itself") } }],
+      },
+    });
     const l = await listOf(d.req, d.deviceId);
     expect(l).toMatchObject({ base: HOME, supported: true });
     expect(l).not.toHaveProperty("hidden");
     expect(l).not.toHaveProperty("mode");
-    expect(l.projects.map((p) => [p.name, p.path])).toEqual([
-      ["capybara", `${HOME}/src/capybara`],
-      ["home dir", HOME],
-    ]);
+    expect(l.projects.map((p) => [p.name, p.path])).toEqual([["capybara", `${HOME}/src/capybara`]]);
     const audits = await db
       .selectFrom("audit_events")
       .select(["action", "actor_account_id", "detail"])
       .where("target", "=", d.deviceId)
       .where("action", "=", "device.project_added")
       .execute();
-    expect(audits).toHaveLength(2);
+    expect(audits).toHaveLength(1);
     expect(audits[0]?.actor_account_id).toBe(d.accountId);
   });
 
@@ -388,11 +392,11 @@ describe("device projects", () => {
     );
     const res = await d.req({ method: "GET", url: `${base(d.deviceId)}/candidates` });
     expect(res.statusCode, res.body).toBe(200);
+    // the home itself (a dotfiles repo) is never a write root on an owner device: not offered
     expect(res.json()).toEqual({
       base: HOME,
       supported: true,
       candidates: [
-        { path: HOME, relativePath: "", suggestedName: "me" },
         { path: `${HOME}/src/capybara`, relativePath: "src/capybara", suggestedName: "capybara" },
       ],
     });
@@ -401,7 +405,81 @@ describe("device projects", () => {
     ]);
   });
 
-  it("refuses a root above the owner's home, without using the device; the home itself is fine", async () => {
+  it("add-project accepts a directory under the home on an owner device", async () => {
+    // core#1543: the org caps project reach at the workspace, which once dropped the reported
+    // home and refused every directory under it; no platform or org setting reaches a device
+    // with an owner (device model simplification design, §6.2), so the picker starts from the
+    // home and the machine alone refuses what it will not serve
+    const before = await db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("orgs")
+      .set({
+        settings: JSON.stringify({
+          ...(before.settings as Record<string, unknown>),
+          projectReach: "workspace",
+          outsideSandbox: "off",
+        }),
+      })
+      .where("id", "=", orgId)
+      .execute();
+    try {
+      const d = await owned();
+      const machine = await connect(
+        d,
+        HOME,
+        answering([{ path: `${HOME}/src`, suggestedName: "src" }]),
+      );
+      expect(await listOf(d.req, d.deviceId)).toMatchObject({ base: HOME, supported: true });
+      const candidates = await d.req({ method: "GET", url: `${base(d.deviceId)}/candidates` });
+      expect(candidates.statusCode, candidates.body).toBe(200);
+      expect(candidates.json()).toMatchObject({
+        base: HOME,
+        candidates: [{ path: `${HOME}/src`, relativePath: "src" }],
+      });
+      const res = await add(d.req, d.deviceId, { path: "src/capybara" });
+      expect(res.statusCode, res.body).toBe(201);
+      expect(reqsOf(machine, "list").map((r) => r.args)).toEqual([
+        { path: `${HOME}/src/capybara`, limit: 1, scope: browsed(d.deviceId) },
+      ]);
+      expect(reqsOf(machine, "scan").map((r) => r.args)).toEqual([
+        { base: HOME, scope: browsed(d.deviceId) },
+      ]);
+      expect(await storedOf(d.deviceId)).toEqual([
+        { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
+      ]);
+    } finally {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(before.settings ?? {}) })
+        .where("id", "=", orgId)
+        .execute();
+    }
+  });
+
+  it("add-project refuses a directory the machine never writes, without asking the device", async () => {
+    // a project on a device with an owner is a write root: the kernel never proposes one the
+    // machine refuses (machineWriteRootRefusal), and says why, in both languages
+    const d = await owned();
+    const machine = await connect(d);
+    for (const path of ["../../etc", ".ssh", ".config/fish", "../../opt/homebrew/lib"]) {
+      const res = await add(d.req, d.deviceId, { path, name: "nope" });
+      expect(res.statusCode, `${path}: ${res.body}`).toBe(422);
+      expect(res.json()).toMatchObject({
+        error: {
+          code: "device.project_refused",
+          details: [{ reason: { en: expect.any(String), zh: expect.any(String) } }],
+        },
+      });
+    }
+    expect(reqsOf(machine, "list")).toEqual([]);
+    expect(await storedOf(d.deviceId)).toEqual([]);
+  });
+
+  it("refuses a root above the owner's home, without using the device", async () => {
     const d = await owned();
     const machine = await connect(d);
     const sandbox = k.app.get(SandboxService);
@@ -424,7 +502,28 @@ describe("device projects", () => {
     }
     expect(reqsOf(machine, "list")).toEqual([]);
     expect(await storedOf(d.deviceId)).toEqual([]);
-    expect((await add(d.req, d.deviceId, { path: "", name: "me" })).statusCode).toBe(201);
+  });
+
+  it("never binds a stored project the machine now refuses as a write root", async () => {
+    // stored before the rule (or before the home was reported): the home itself, and ~/.ssh
+    const d = await owned();
+    await connect(d);
+    await db
+      .insertInto("device_projects")
+      .values([
+        { device_id: d.deviceId, name: "home", path: HOME, created_by: d.accountId },
+        { device_id: d.deviceId, name: "keys", path: `${HOME}/.ssh`, created_by: d.accountId },
+        { device_id: d.deviceId, name: "src", path: `${HOME}/src`, created_by: d.accountId },
+      ])
+      .execute();
+    const bind = (name: string) =>
+      withOrgScope(orgId, () => projects.resolveForBinding(orgId, d.deviceId, d.accountId, name));
+    await expect(bind("home")).rejects.toMatchObject({
+      code: "device.project_refused",
+      details: [{ reason: { en: expect.stringContaining("the home directory itself") } }],
+    });
+    await expect(bind("keys")).rejects.toMatchObject({ code: "device.project_refused" });
+    await expect(bind("src")).resolves.toEqual({ name: "src", path: `${HOME}/src` });
   });
 
   it("refuses every ancestor of a home outside /home and /Users", async () => {
@@ -571,7 +670,7 @@ describe("device projects", () => {
     expect(r.projects.map((p) => p.name)).toEqual(["a", "b"]);
   });
 
-  it("a provider refusal is 422 device.project_refused with its localized reason", async () => {
+  it("machine refusal carries its reason", async () => {
     const d = await owned();
     await connect(d);
     const res = await add(d.req, d.deviceId, { path: "claimed" });
@@ -612,6 +711,51 @@ describe("device projects", () => {
     const failed = out.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     expect(failed.map((r) => (r.reason as ApiError).code)).toEqual(["device.project_name_taken"]);
     expect((await storedOf(d.deviceId)).map((r) => r.name)).toEqual(["same"]);
+  });
+
+  it("an org narrowing project reach never revokes an owner's browse in flight", async () => {
+    // no platform or org setting reaches a device with an owner (device model simplification
+    // design, §5.2): its browse binds no org epoch, so the reach narrowing leaves it running
+    const d = await owned();
+    const machine = await connect(d, HOME, answering([], { holdList: true }));
+    const added = withOrgScope(orgId, () =>
+      projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "held" }),
+    );
+    await waitFor(async () => reqsOf(machine, "list").length === 1, 10_000, "the list held");
+    const intents = () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["state", "epochs"])
+        .where("device_id", "=", d.deviceId)
+        .execute();
+    expect(await intents()).toMatchObject([{ state: "dispatching", epochs: { org: null } }]);
+    const security = k.app.get(OrgSecuritySettingsService);
+    const before = await db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    try {
+      await withOrgScope(orgId, async () => {
+        const { revision } = await security.view(orgId, { page: 1, size: 1 } as never);
+        await security.update(
+          orgId,
+          { expectedRevision: revision, projectReach: "workspace" } as never,
+          ownerId,
+          {},
+        );
+      });
+      expect(await intents()).toMatchObject([{ state: "dispatching" }]);
+      const [held] = reqsOf(machine, "list");
+      machine.respond(held?.id as string, listAnswer(`${HOME}/src/capybara`));
+      await expect(added).resolves.toMatchObject({ name: "held" });
+    } finally {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(before.settings ?? {}) })
+        .where("id", "=", orgId)
+        .execute();
+    }
   });
 
   it("two concurrent adds at 99 projects: exactly one is stored, the other is limit_reached", async () => {
@@ -798,12 +942,13 @@ describe("device projects", () => {
     // applied auto mode
     expect(scopes.map((x) => x.readRoots)).toEqual([[workspace], [workspace]]);
     // auto mode (the platform allows it) widens the ceiling, never the scope: still the workspace;
-    // the kernel no longer narrows the path itself, the device's browse scope refuses it
+    // the kernel no longer narrows the path itself, the device's browse scope refuses it, with
+    // the kernel's reason (the scope gives none the person may read)
     await db.updateTable("devices").set({ mode: null }).where("id", "=", id).execute();
     const outside = withOrgScope(orgId, () =>
       service.add(orgId, d.accountId, id, { path: "../etc" }),
     );
-    await expect(outside).rejects.toMatchObject({ code: "device.project_outside_mode" });
+    await expect(outside).rejects.toMatchObject({ code: "device.project_refused" });
     // the device's own text never reaches the person
     await expect(outside).rejects.not.toMatchObject({
       message: expect.stringContaining("outside the browse scope"),
@@ -826,5 +971,51 @@ describe("device projects", () => {
         (p) => p.name,
       ),
     ).toEqual(["app", "ws"]);
+  });
+});
+
+describe("the device view's host services consent", () => {
+  const view = async (req: Req, id: string) => {
+    const res = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices/${id}` });
+    expect(res.statusCode, res.body).toBe(200);
+    return (res.json() as { device: { hostServices: unknown } }).device.hostServices;
+  };
+  const DIGEST = `sha256:${"a".repeat(64)}`;
+
+  it("an owner device shows its machine's stored consent; none stored, unreadable or no machine is a null state", async () => {
+    const d = await owned();
+    // signed in, no consent reported yet
+    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+    await sql`UPDATE capybara.device_machines SET consent = ${JSON.stringify({
+      epoch: "e1",
+      revision: 3,
+      outsideSandbox: "off",
+      hostServices: "on",
+      services: [{ id: "local-agents.claude", digest: DIGEST }],
+    })}::jsonb WHERE device_id = ${d.deviceId}`.execute(raw);
+    expect(await view(d.req, d.deviceId)).toEqual({
+      state: "on",
+      services: [{ id: "local-agents.claude", digest: DIGEST }],
+    });
+    // a stored consent the kernel cannot read is never a 500
+    await sql`UPDATE capybara.device_machines SET consent = '{"epoch": 1}'::jsonb
+      WHERE device_id = ${d.deviceId}`.execute(raw);
+    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+    // the machine signed out: no machine row
+    await sql`UPDATE capybara.device_machines SET revoked_at = now()
+      WHERE device_id = ${d.deviceId}`.execute(raw);
+    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+  });
+
+  it("a device without an owner has none", async () => {
+    const d = await owned();
+    const created = await d.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/devices`,
+      payload: { name: "Cloud", provider: "device-fake" },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = (created.json() as { device: { id: string } }).device.id;
+    expect(await view(d.req, id)).toBeNull();
   });
 });

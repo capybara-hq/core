@@ -124,6 +124,8 @@ export interface ReviewInput {
    * device is bound, so the tool fails on its own and there is nothing to review.
    */
   workspace?: string | undefined;
+  /** The enforced scope's other write roots ({@link ReviewFacts.writeRoots}); absent: none. */
+  writeRoots?: readonly string[] | undefined;
   /**
    * The owner's home directory (the machine's, else the device workspace's prefix), never derived
    * from a project root: `~` and the home-level sensitive paths are judged against it. Absent or
@@ -572,6 +574,7 @@ export class CommandReviewService implements CommandReview {
       mode: input.mode,
       attended: input.attended,
       ...(input.serviceEntry !== undefined && { serviceEntry: input.serviceEntry }),
+      ...(input.writeRoots !== undefined && { writeRoots: input.writeRoots }),
     };
     // running a file this conversation wrote is not a development command (hardening spec R1)
     // a `Read` is judged as a read (its hits never carry a write rule's label)

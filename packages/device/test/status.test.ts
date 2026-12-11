@@ -1,13 +1,13 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { status } from "../src/commands/status.js";
 import { connectionDir } from "../src/connections.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
 import { controlSocketPath, type LiveStatus } from "../src/control/protocol.js";
 import { startControlServer } from "../src/control/server.js";
-import { recordProjectRoot } from "../src/project-roots.js";
-import { DEFAULT_POLICY, writeCredential, writePolicy } from "../src/state.js";
+import { writeCredential } from "../src/state.js";
 
 /** The machine directory, and `dir` the connection directory in it. */
 let m: string;
@@ -32,7 +32,6 @@ const cred = {
   orgId: "o",
   deviceId: "e1",
   dir: "/w",
-  mode: "os" as const,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 16 * 1024 * 1024,
 };
@@ -42,7 +41,6 @@ const LIVE: LiveStatus = {
   url: cred.url,
   orgId: cred.orgId,
   deviceId: cred.deviceId,
-  mode: "os",
   connection: "online",
   since: "2026-11-19T00:00:00.000Z",
   keepAwake: { mode: "while-busy", held: false },
@@ -215,34 +213,33 @@ describe("status: every connection of the machine", () => {
     expect(shown[1]).toMatchObject({ deviceId: "dev-b", control: "absent" });
   });
 
-  it("status marks a connection whose project directory another connection also uses, without naming it", async () => {
+  it("status shows the consent and the approved host services read only", async () => {
     const a = addConnection("dev-a", { url: "http://a.test" });
-    const b = addConnection("dev-b", { url: "http://b.test" });
-    for (const r of ["/p/a", "/p/shared", "/p/both"]) recordProjectRoot(a, r);
-    for (const r of ["/p/b", "/p/shared", "/p/both"]) recordProjectRoot(b, r);
-    // the owner listed one of them (reported to the deployment); status marks both for the owner
-    writePolicy(a, { ...DEFAULT_POLICY, projectPaths: ["/p/shared"] });
-    addConnection("dev-c", { url: "http://c.test" });
-    const text = await run(m, false, { running: () => undefined });
-    const lineA = text.out.find((l) => l.includes("(dev-a)")) ?? "";
-    expect(lineA).toContain(
-      "(2 project directories also used by another connection on this machine)",
-    );
-    expect(lineA).not.toContain("dev-b");
-    expect(lineA).not.toContain("b.test");
-    const lineC = text.out.find((l) => l.includes("(dev-c)")) ?? "";
-    expect(lineC).not.toContain("also used");
-    const json = await run(m, true, { running: () => undefined });
-    const shown = JSON.parse(json.out[0] ?? "").connections;
-    expect(shown[0]).toMatchObject({ deviceId: "dev-a", sharedProjects: ["/p/both", "/p/shared"] });
-    expect(JSON.stringify(shown[0])).not.toContain("dev-b");
-    expect(shown[2]).toMatchObject({ deviceId: "dev-c", sharedProjects: [] });
-    // the detail of one connection says it too
+    const store = new ConsentStore(a);
+    store.initialize("on");
+    store.set("outsideSandbox", "never");
+    store.allowService("ext.agents", `sha256:${"1".repeat(64)}`, "main.js");
+    const before = JSON.stringify(store.readFile());
+    addConnection("dev-b", { url: "http://b.test" });
     const one = await run(m, false, { running: () => undefined }, "dev-a");
-    expect(one.out.join("\n")).toContain(
-      "2 project directories also used by another connection on this machine",
-    );
-    expect(one.out.join("\n")).not.toContain("dev-b");
+    const text = one.out.join("\n");
+    expect(text).toContain("outside the sandbox: never");
+    expect(text).toContain("host services:       on");
+    expect(text).toContain("ext.agents (main.js, sha256:");
+    const json = await run(m, true, { running: () => undefined }, "dev-a");
+    expect(JSON.parse(json.out[0] ?? "")).toMatchObject({
+      workspace: join(dirname(m), "workspace", "dev-a"),
+      consent: {
+        outsideSandbox: "never",
+        hostServices: "on",
+        services: [{ id: "ext.agents", entry: "main.js" }],
+      },
+    });
+    // read only: nothing changed, and a connection without a file still has none
+    expect(JSON.stringify(store.readFile())).toBe(before);
+    const b = await run(m, true, { running: () => undefined }, "dev-b");
+    expect(JSON.parse(b.out[0] ?? "").consent).toMatchObject({ hostServices: "off", services: [] });
+    expect(new ConsentStore(connectionDir(m, "dev-b")).exists()).toBe(false);
   });
 
   it("--json lists every connection with its live state and never a credential", async () => {

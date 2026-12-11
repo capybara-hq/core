@@ -1,9 +1,18 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEVICE_SERVICE_SOCKET_ENV,
+  deviceServiceFilesDigest,
   FileSystemGoneError,
   parseDialInMachineFrame,
   type SandboxOperationScope,
@@ -11,6 +20,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import {
   type BindInstanceResult,
+  DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_DIAL_IN_PROTOCOL,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -26,50 +36,39 @@ import {
 } from "../src/client.js";
 import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
-import { SANDBOX_IMAGE_PIN } from "../src/exec/docker-image.js";
-import type { OperationContainerHost } from "../src/exec/docker-operations.js";
-import { hostHelperLauncher } from "../src/exec/helper-launcher.js";
-import type { LinuxProbe } from "../src/exec/linux-runtime.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
+import type { Dialog } from "../src/consent/dialog.js";
+import { MACHINE_DIALOGS } from "../src/consent/dialog-budget.js";
+import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
-import { PolicyStore } from "../src/policy-store.js";
-import { readProjectRoots, recordProjectRoot } from "../src/project-roots.js";
-import { HostConsentStore } from "../src/services/host-consent.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import {
   CREDENTIAL_CHANGED_MESSAGE,
   connectStaged,
   KERNEL_STOPPED_MESSAGE,
+  PROVIDER_OFF_MESSAGE,
 } from "../src/staged-connect.js";
 import { createStagedDevice, HOST_RECORD_DIR, UNBOUND_SUPPORT } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
-import {
-  type Credential,
-  DEFAULT_POLICY,
-  type OwnerCeilingPolicy,
-  writeCredential,
-  writePolicy,
-} from "../src/state.js";
+import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
 import { listenEcho } from "./service-fixture.js";
 
-const FULL_OWNER_CEILING: OwnerCeilingPolicy = {
-  outsideSandbox: true,
-  network: "open",
-  projectReach: "machine",
-};
-
-/** The policy these tests were written against: the owner allows Full access (old auto). */
-const FULL_POLICY = { ...DEFAULT_POLICY, ownerCeiling: { ...FULL_OWNER_CEILING } };
+/** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
 let root: string;
 let state: string;
+let deviceDir: string;
+let workspace: string;
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "device-staged-")));
   // the machine layout: this connection's state is <machine>/connections/<id>
-  state = connectionDir(join(root, "state"), "d");
-  mkdirSync(join(root, "device"), { recursive: true });
-  writePolicy(state, FULL_POLICY);
+  state = connectionDir(join(root, ".capybara", "device"), "d");
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  deviceDir = join(root, ".capybara", "devices", "d");
+  workspace = join(root, ".capybara", "workspace", "d");
+  mkdirSync(deviceDir, { recursive: true });
 });
 const cleanups: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
@@ -87,8 +86,8 @@ const credential = (over: Partial<Credential> = {}): Credential => ({
   credential: "cap_dev_a",
   orgId: "o",
   deviceId: "d",
-  dir: join(root, "device"),
-  mode: "os",
+  dir: deviceDir,
+  protocol: 7,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 69632,
   ...over,
@@ -98,6 +97,7 @@ const verified = (runtimeHash = "a".repeat(64)) => ({
   helperHash: "b".repeat(64),
   imageFingerprint: "c".repeat(64),
 });
+/** The resource limits a kernel `create` still carries. */
 const LIMITS = {
   cpu: 1,
   memoryMb: 512,
@@ -171,36 +171,51 @@ function staged(
     cred?: Credential;
     platform?: NodeJS.Platform;
     selfCheck?: string | null;
-    probe?: LinuxProbe;
     verify?: () => Promise<void>;
     runtimeHash?: () => string;
     selfChecks?: (string | null)[];
     clock?: () => number;
     cancelRejects?: () => boolean;
-    container?: OperationContainerHost;
-    imageDigest?: string;
     dispose?: () => Promise<void>;
+    tempBase?: string;
+    /** The owner's consent to running outside the sandbox (default on). */
+    outside?: "on" | "off" | "never";
+    /** The machine's dialog (default: the owner answers Not now). */
+    dialog?: Dialog;
+    /** Linux seams: the sandbox check, the connection's network namespace and the log. */
+    sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
+    netns?: ConnectionNetns;
+    log?: (line: string) => void;
   } = {},
 ) {
   const w = workers({ ...(o.cancelRejects && { cancelRejects: o.cancelRejects }) });
+  // the owner allowed running approved calls outside the sandbox (the fixture's tasks do)
+  const consent = new ConsentStore(state);
+  if (!consent.exists()) {
+    consent.initialize("off");
+    if ((o.outside ?? "on") !== "off") consent.set("outsideSandbox", o.outside ?? "on");
+  }
   const checks: MacSelfCheckInput[] = [];
   const verifications: { stageIn: string }[] = [];
   const environments: EnvironmentInputs[] = [];
   const device = createStagedDevice({
     cred: o.cred ?? credential(),
     stateDir: state,
-    stateRoot: machineDirOfConnection(state),
-    policy: new PolicyStore(state),
-    home: join(root, "home"),
+    home: root,
+    tempBase: o.tempBase ?? join(root, "tmp"),
+    backendDependencies: { now: () => 1, watch: () => () => {} },
+    sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
+    ...(o.netns && { netns: o.netns }),
+    ...(o.log && { log: o.log }),
     platform: o.platform ?? "darwin",
     startWorker: w.startWorker,
     // host services start with this environment, never the login shell's
     hostLoginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
-    ...(o.container && { container: o.container }),
+    // never a real system dialog in tests: the owner answers Not now
+    consentDialog: o.dialog ?? { ask: async () => ({ answer: "not-now" as const }) },
     ...(o.dispose && { dispose: o.dispose }),
     selfCheckRetryMs: o.clock ? 100 : 0,
     ...(o.clock && { selfCheckNow: o.clock }),
-    containerImageDigest: async () => o.imageDigest ?? SANDBOX_IMAGE_PIN.index,
     verifyRuntime: async (env, options) => {
       verifications.push(options);
       environments.push(env);
@@ -212,23 +227,12 @@ function staged(
       if (o.selfChecks) return o.selfChecks.shift() ?? null;
       return o.selfCheck === undefined ? null : o.selfCheck;
     },
-    linux: {
-      probe: async () =>
-        o.probe ?? {
-          restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-        },
-      startWorker: w.startWorker,
-      acquireRuntime: async () => ({ release: () => {} }),
-    },
-    backendDependencies: { now: () => 1, watch: () => () => {} },
   });
-  const roots = {
-    workspace: join(root, "device", "workspace"),
-    tmp: join(root, "device", "tmp"),
-  };
+  const roots = { workspace, tmp: join(deviceDir, "tmp") };
   const scope = (operationId: string): SandboxOperationScope => ({
     operationId,
-    admitBeforeMs: 1000,
+    // past the outside-sandbox dialog's margin on the fixture clock (1)
+    admitBeforeMs: 100_000,
     deviceId: "d",
     rootConversationId: "r",
     profileRevision: 1,
@@ -236,31 +240,31 @@ function staged(
     profile: "full-access",
     actor: { accountId: "a", conversationId: "r" },
     tag: operationId,
-    filesystem: { kind: "device" },
-    network: { kind: "environment" },
+    rules: {
+      writeRoots: [workspace],
+      privateHosts: [],
+      publicNetwork: "open",
+      outsideSandbox: true,
+    },
   });
   const startTask = async (operationId: string) => {
     const bound = device.binder.current();
     if (!bound) throw new Error("unbound");
     mkdirSync(roots.tmp, { recursive: true });
-    return bound.backend
-      .forExecution({ operationId, orgNetwork: { kind: "open-public", hosts: [] } })
-      .background.start(bound.handle, scope(operationId), {
-        command: "fixture",
-        timeoutMs: 10000,
-        maxOutputBytes: 4,
-        taskId: operationId,
-        outputPath: join(roots.tmp, `${operationId}.out`),
-        retainUntilMs: 2000,
-        signal: signal(),
-      });
+    return bound.backend.background.start(bound.handle, scope(operationId), {
+      command: "fixture",
+      timeoutMs: 10000,
+      maxOutputBytes: 4,
+      taskId: operationId,
+      outputPath: join(roots.tmp, `${operationId}.out`),
+      retainUntilMs: 2000,
+      signal: signal(),
+    });
   };
   const startExec = async (operationId: string) => {
     const bound = device.binder.current();
     if (!bound) throw new Error("unbound");
-    const op = await bound.backend
-      .forExecution({ operationId, orgNetwork: { kind: "open-public", hosts: [] } })
-      .operation(bound.handle, scope(operationId), signal());
+    const op = await bound.backend.operation(bound.handle, scope(operationId), signal());
     return op.exec({ command: "fixture", timeoutMs: 10000, maxOutputBytes: 4, signal: signal() });
   };
   cleanups.push(() => {
@@ -283,34 +287,39 @@ describe("staged device parts (W3-M)", () => {
     await s.startTask("op-1");
     expect(s.launched.at(-1)?.runtimeHash).toBe("e".repeat(64));
     // a restricted exec's HOME is the device's own sandbox home, next to its roots
-    expect(s.launched.at(-1)?.sandboxHome).toBe(join(root, "device", "home"));
+    expect(s.launched.at(-1)?.sandboxHome).toBe(join(deviceDir, "home"));
     expect(s.checks[1]).toMatchObject({ stateDir: state, platform: "darwin" });
   });
 
-  it("a sandboxed agent operation's grant denies the machine-wide install cache (plugins#311)", async () => {
+  it("a sandboxed agent operation's fixed rules deny the install cache and other connections", async () => {
+    const machine = machineDirOfConnection(state);
+    // another connection: its state, device directory, workspace and temporary directory
+    const other = connectionDir(machine, "other-dev");
+    mkdirSync(other, { recursive: true });
+    mkdirSync(join(root, ".capybara", "devices", "other-dev"), { recursive: true });
+    mkdirSync(join(root, ".capybara", "workspace", "other-dev"), { recursive: true });
+    mkdirSync(join(root, "tmp", "capybara-op-other-dev"), { recursive: true });
+    mkdirSync(join(root, "tmp", "capybara-op-d"), { recursive: true });
     const s = staged();
     await s.device.binder.bind(request(G1, B1, null), signal());
     const bound = s.device.binder.current();
     if (!bound) throw new Error("unbound");
-    const op = await bound.backend
-      .forExecution({ operationId: "scoped-1", orgNetwork: { kind: "open-public", hosts: [] } })
-      .operation(
-        bound.handle,
-        {
-          operationId: "scoped-1",
-          admitBeforeMs: Date.now() + 30_000,
-          deviceId: "d",
-          rootConversationId: "r",
-          profileRevision: 1,
-          ceilingRevision: "c",
-          profile: "request-approval",
-          actor: { accountId: "a", conversationId: "r" },
-          tag: "scoped-1",
-          filesystem: { kind: "scoped", projectRoot: null, writeRoots: [] },
-          network: { kind: "none" },
-        },
-        signal(),
-      );
+    const op = await bound.backend.operation(
+      bound.handle,
+      {
+        operationId: "scoped-1",
+        admitBeforeMs: Date.now() + 30_000,
+        deviceId: "d",
+        rootConversationId: "r",
+        profileRevision: 1,
+        ceilingRevision: "c",
+        profile: "request-approval",
+        actor: { accountId: "a", conversationId: "r" },
+        tag: "scoped-1",
+        rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
+      },
+      signal(),
+    );
     const running = op.exec({
       command: "true",
       timeoutMs: 1000,
@@ -318,11 +327,21 @@ describe("staged device parts (W3-M)", () => {
       signal: signal(),
     });
     await vi.waitFor(() => expect(s.launched.length).toBeGreaterThan(0));
-    const grant = s.launched.at(-1)?.grant;
-    expect(grant?.full).toBe(false);
-    expect(grant?.deniedReadRoots).toEqual(
-      expect.arrayContaining([join(root, "home", "capybara-device", ".install-cache")]),
+    const fixed = s.launched.at(-1)?.fixed;
+    expect(fixed?.denyRead).toEqual(
+      expect.arrayContaining([
+        join(root, ".capybara", "devices", ".install-cache"),
+        join(root, ".capybara", "device"),
+        other,
+        join(root, ".capybara", "devices", "other-dev"),
+        join(root, ".capybara", "workspace", "other-dev"),
+        join(root, "tmp", "capybara-op-other-dev"),
+      ]),
     );
+    // this connection's own workspace and temporary directory stay usable
+    expect(fixed?.denyRead).not.toContain(workspace);
+    expect(fixed?.denyRead).not.toContain(join(root, "tmp", "capybara-op-d"));
+    expect(fixed?.ownFreeRoot).toBe(workspace);
     for (const f of s.finishers) f();
     await running.catch(() => undefined);
   });
@@ -354,11 +373,9 @@ describe("staged device parts (W3-M)", () => {
       background: true,
       unavailableReason: "Restricted macOS execution does not hold here (exit 3)",
     });
-    // a restricted operation is refused with that reason
+    // a sandboxed command is refused with that reason; file operations run in this process
     const bound = s.device.binder.current();
     if (!bound) throw new Error("expected binding");
-    const workspace = join(root, "device", "workspace");
-    mkdirSync(workspace, { recursive: true });
     const browse = await bound.backend.browse(
       bound.handle,
       {
@@ -372,57 +389,167 @@ describe("staged device parts (W3-M)", () => {
       },
       signal(),
     );
-    await expect(browse.stat(workspace, signal())).rejects.toThrow(/does not hold here/);
-  });
-
-  it("Linux restricted support is the launcher probe's (W2-S); no macOS self-check runs", async () => {
-    const supported = staged({ platform: "linux" });
-    expect(
-      (await supported.device.binder.bind(request(G1, B1, null), signal())).permissionSupport
-        .restricted,
-    ).not.toBeNull();
-    expect(supported.checks).toEqual([]);
-  });
-
-  it("advertises loopbackPorts and hostServices only on a macOS host device", async () => {
-    const features = async (s: ReturnType<typeof staged>) =>
-      (await s.device.report()).body.features ?? [];
-    expect(await features(staged())).toEqual([
-      "networkReport",
-      "projects",
-      "projectReach",
-      "loopbackPorts",
-      "hostServices",
-    ]);
-    expect(await features(staged({ platform: "linux" }))).not.toContain("loopbackPorts");
-    expect(await features(staged({ platform: "linux" }))).not.toContain("hostServices");
-    // a local-Docker device on a Mac runs the Linux agent: no macOS service or host launcher
-    const docker = await features(
-      staged({
-        cred: credential({ mode: "docker" }),
-        platform: "darwin",
-        container: {
-          imagePlatform: "amd64",
-          helpers: hostHelperLauncher("/nonexistent/python3"),
-          operationContainer: async () => ({
-            name: "capybara-device-d",
-            user: "1000:1000",
-            release: () => {},
-          }),
-        },
-        imageDigest: SANDBOX_IMAGE_PIN.platforms.amd64.config,
-      }),
+    expect(await browse.stat(workspace, signal())).toMatchObject({ isDir: true });
+    const op = await bound.backend.operation(
+      bound.handle,
+      {
+        operationId: "sandboxed",
+        admitBeforeMs: Date.now() + 30_000,
+        deviceId: "d",
+        rootConversationId: "r",
+        profileRevision: 1,
+        ceilingRevision: "c",
+        profile: "request-approval",
+        actor: { accountId: "a", conversationId: "r" },
+        tag: "sandboxed",
+        rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
+      },
+      signal(),
     );
-    expect(docker).not.toContain("loopbackPorts");
-    expect(docker).not.toContain("hostServices");
+    await expect(
+      op.exec({ command: "true", timeoutMs: 1000, maxOutputBytes: 4, signal: signal() }),
+    ).rejects.toThrow(/does not hold here/);
   });
 
-  it("Linux fails closed when the probe reports an unsupported kernel", async () => {
-    const s = staged({ platform: "linux", probe: { restricted: null, reason: "Landlock ABI 2" } });
+  /** A fake connection namespace: records its lifecycle, never starts a process. */
+  const fakeNetns = () => {
+    const calls: string[] = [];
+    const netns = {
+      calls,
+      pid: 4242,
+      start: async () => {
+        calls.push("start");
+      },
+      checkEgressInvariant: async () => {
+        calls.push("egress");
+      },
+      stop: async () => {
+        calls.push("stop");
+      },
+    };
+    return netns as typeof netns & ConnectionNetns;
+  };
+  const sandboxedScope = (operationId: string): SandboxOperationScope => ({
+    operationId,
+    admitBeforeMs: Date.now() + 30_000,
+    deviceId: "d",
+    rootConversationId: "r",
+    profileRevision: 1,
+    ceilingRevision: "c",
+    profile: "request-approval",
+    actor: { accountId: "a", conversationId: "r" },
+    tag: operationId,
+    rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
+  });
+
+  it("Linux runs sandboxed commands in the connection's namespace with its overlay directory", async () => {
+    const netns = fakeNetns();
+    const s = staged({ platform: "linux", netns });
+    const support = (await s.device.binder.bind(request(G1, B1, null), signal())).permissionSupport;
+    expect(support.restricted).not.toBeNull();
+    // no macOS self-check runs on Linux
+    expect(s.checks).toEqual([]);
+    const bound = s.device.binder.current();
+    if (!bound) throw new Error("unbound");
+    const op = await bound.backend.operation(bound.handle, sandboxedScope("linux-1"), signal());
+    const running = op.exec({
+      command: "true",
+      timeoutMs: 1000,
+      maxOutputBytes: 4,
+      signal: signal(),
+    });
+    await vi.waitFor(() => expect(s.launched).toHaveLength(1));
+    const launched = s.launched[0];
+    expect(launched?.linuxNetnsPid).toBe(4242);
+    expect(launched?.overlayDir).toBe(join(state, "overlay"));
+    expect(launched?.caseFolding).toBeInstanceOf(Map);
+    expect(launched?.background).toBeUndefined();
+    expect(netns.calls).toEqual(["start", "egress"]);
+    for (const f of s.finishers) f();
+    await running;
+    // a background command's overlay is merged while it runs too
+    const bg = await bound.backend.background.start(bound.handle, sandboxedScope("linux-bg"), {
+      command: "sleep 1",
+      timeoutMs: 1000,
+      maxOutputBytes: 4,
+      taskId: "linux-bg",
+      outputPath: join(workspace, "linux-bg.out"),
+      retainUntilMs: Date.now() + 60_000,
+      signal: signal(),
+    });
+    expect(bg.operationId).toBe("linux-bg");
+    expect(s.launched[1]).toMatchObject({ background: true, linuxNetnsPid: 4242 });
+    // the same case-folding answers are reused by the connection's next command
+    expect(s.launched[1]?.caseFolding).toBe(launched?.caseFolding);
+    // every terminal end stops the namespace
+    await s.device.dispose();
+    expect(netns.calls.at(-1)).toBe("stop");
+  });
+
+  it("Linux reports sandboxed commands unavailable with the sandbox check's reason", async () => {
+    const s = staged({
+      platform: "linux",
+      netns: fakeNetns(),
+      sandboxCheck: () => ({ ok: false, reason: "Linux 5.11 or later is needed for overlays" }),
+    });
     const support = (await s.device.binder.bind(request(G1, B1, null), signal())).permissionSupport;
     expect(support.restricted).toBeNull();
-    expect(support.unavailableReason).toContain("Landlock ABI 2");
-    expect(support.outsideSandbox).toBe(true);
+    expect(support.unavailableReason).toContain("Linux 5.11");
+  });
+
+  it("Linux removes the overlays a previous run left, and says so once", async () => {
+    const overlay = join(state, "overlay");
+    mkdirSync(join(overlay, "abc123", "0", "upper"), { recursive: true });
+    mkdirSync(join(overlay, "def456"), { recursive: true });
+    const logs: string[] = [];
+    staged({ platform: "linux", netns: fakeNetns(), log: (l) => logs.push(l) });
+    expect(readdirSync(overlay)).toEqual([]);
+    expect(logs.filter((l) => l.includes("overlay"))).toEqual([
+      expect.stringContaining("Removed 2 overlay(s)"),
+    ]);
+    staged({ platform: "linux", netns: fakeNetns(), log: (l) => logs.push(l) });
+    expect(logs.filter((l) => l.includes("overlay"))).toHaveLength(1);
+  });
+
+  it("a Linux device service joins the connection's namespace", async () => {
+    const netns = fakeNetns();
+    const s = staged({ platform: "linux", netns });
+    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.create(signal());
+    await s.device.services.ensure(
+      {
+        name: "tx.echo",
+        entry: "main.js",
+        args: [],
+        files: { "main.js": new Uint8Array(Buffer.from("// echo")) },
+      },
+      { kind: "allowlist", hosts: [] },
+      signal(),
+    );
+    expect(s.launched.find((r) => r.service)?.linuxNetnsPid).toBe(4242);
+    await s.device.services.stopAll({ includeHost: true, signal: signal() });
+  });
+
+  it("hello carries consent and no owner ceiling", async () => {
+    const s = staged();
+    const { body } = await s.device.report();
+    expect(body.features).toEqual(["networkReport", "projects", "hostServices"]);
+    expect(body.consent).toEqual({
+      epoch: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
+      revision: 2,
+      outsideSandbox: "on",
+      hostServices: "off",
+      services: [],
+    });
+    for (const key of ["ownerCeiling", "policy", "mode"]) expect(body).not.toHaveProperty(key);
+    expect(body.roots.workspace).toBe(workspace);
+    expect(() => parseDeviceFrame(body, "hello")).not.toThrow();
+    // a consent file that cannot be trusted reports everything never
+    writeFileSync(join(state, "consent.json"), "not json", { mode: 0o600 });
+    expect((await s.device.report()).body.consent).toMatchObject({
+      outsideSandbox: "never",
+      hostServices: "never",
+    });
   });
 
   it("an unbound hello reports no capability; a bound one its generation and verified identity", async () => {
@@ -432,7 +559,7 @@ describe("staged device parts (W3-M)", () => {
     expect(unbound.body).toMatchObject({
       instanceGeneration: null,
       permissionSupport: UNBOUND_SUPPORT,
-      roots: { workspace: join(root, "device", "workspace") },
+      roots: { workspace },
     });
     expect(unbound.body.runtimeIdentity).toBeUndefined();
     expect(() => parseDeviceFrame(unbound.body, "hello")).not.toThrow();
@@ -451,9 +578,9 @@ describe("staged device parts (W3-M)", () => {
     // unbound: nothing to drop
     expect(await s.device.create(signal())).toEqual({
       roots: {
-        workspace: join(root, "device", "workspace"),
-        skills: join(root, "device", "skills"),
-        tmp: join(root, "device", "tmp"),
+        workspace,
+        skills: join(deviceDir, "skills"),
+        tmp: join(deviceDir, "tmp"),
       },
     });
     await s.device.binder.bind(request(G1, B1, null), signal());
@@ -471,7 +598,7 @@ describe("staged device parts (W3-M)", () => {
     for (const f of s.finishers) f();
     await running;
     // a removed device directory is never recreated empty
-    rmSync(join(root, "device"), { recursive: true, force: true });
+    rmSync(deviceDir, { recursive: true, force: true });
     await expect(s.device.create(signal())).rejects.toBeInstanceOf(FileSystemGoneError);
   });
 
@@ -493,73 +620,65 @@ describe("staged device parts (W3-M)", () => {
     expect(s.device.services.status("tx.echo").state).toBe("stopped");
   });
 
-  it("an owner reconcile stops a device service whose owner ceiling changed", async () => {
-    writePolicy(state, { ...FULL_POLICY, allowedDomains: ["a.example.com"] });
-    const s = staged();
-    await s.device.binder.bind(request(G1, B1, null), signal());
-    await s.device.create(signal());
-    await s.device.services.ensure(echoSpec, allowlist, signal());
-    // nothing changed: kept
-    await s.device.owner.reconcile(signal());
-    expect(s.device.services.status("tx.echo").state).toBe("running");
-    // the owner narrows the network on the machine: stopped, not restarted
-    writePolicy(state, {
-      ...FULL_POLICY,
-      ownerCeiling: { ...FULL_OWNER_CEILING, network: "allowlist" },
-      allowedDomains: [],
+  it("outside-sandbox call shows the dialog when off and runs after Allow", async () => {
+    const asked: unknown[] = [];
+    const s = staged({
+      outside: "off",
+      dialog: {
+        ask: async (q) => {
+          asked.push(q);
+          return { answer: "allow" };
+        },
+      },
     });
-    await s.device.owner.reconcile(signal());
-    expect(s.device.services.status("tx.echo").state).toBe("stopped");
-  });
-
-  /** A scoped exec in `<workspace>/core`, admitted until `admitBeforeMs` (the fixture clock is 1). */
-  async function scopedExec(s: ReturnType<typeof staged>, admitBeforeMs: number) {
     await s.device.binder.bind(request(G1, B1, null), signal());
-    const bound = s.device.binder.current();
-    if (!bound) throw new Error("expected binding");
-    const project = join(root, "device", "workspace", "core");
-    mkdirSync(project, { recursive: true });
-    const scope: SandboxOperationScope = {
-      operationId: "scoped-1",
-      admitBeforeMs,
-      deviceId: "d",
-      rootConversationId: "r",
-      profileRevision: 1,
-      ceilingRevision: "c",
-      profile: "request-approval",
-      actor: { accountId: "a", conversationId: "r" },
-      tag: "scoped-1",
-      filesystem: { kind: "scoped", projectRoot: project, writeRoots: [project] },
-      network: { kind: "none" },
-    };
-    const op = await bound.backend
-      .forExecution({ operationId: "scoped-1", orgNetwork: { kind: "open-public", hosts: [] } })
-      .operation(bound.handle, scope, signal());
-    const running = op.exec({
-      command: "fixture",
-      timeoutMs: 10000,
-      maxOutputBytes: 4,
-      signal: signal(),
-    });
-    return { project, running };
-  }
-
-  it("a scoped operation that launches records its project root for this connection", async () => {
-    const s = staged();
-    const { project, running } = await scopedExec(s, 1000);
+    const running = s.startExec("outside-1");
     await vi.waitFor(() => expect(s.launched.length).toBe(1));
+    expect(asked).toEqual([{ kind: "outside-sandbox" }]);
+    expect(s.device.consent.readFile().outsideSandbox).toBe("on");
+    expect(s.launched[0]?.rules.outsideSandbox).toBe(true);
     for (const f of s.finishers) f();
     await running;
-    expect(readProjectRoots(state)).toEqual([project]);
+    // on now: the next call runs without another dialog
+    const again = s.startExec("outside-2");
+    await vi.waitFor(() => expect(s.launched.length).toBe(2));
+    expect(asked).toHaveLength(1);
+    for (const f of s.finishers) f();
+    await again;
   });
 
-  it("a scoped operation refused before it launches records nothing", async () => {
-    const s = staged();
-    // admission already expired on the fixture clock: the supervisor refuses it
-    const refused = scopedExec(s, 1).then((e) => e.running);
-    await expect(refused).rejects.toThrow(/expired/);
+  it("never refuses outside-sandbox calls with outside_sandbox_refused", async () => {
+    const ask = vi.fn(async () => ({ answer: "allow" as const }));
+    const s = staged({ outside: "never", dialog: { ask } });
+    await s.device.binder.bind(request(G1, B1, null), signal());
+    await expect(s.startExec("outside-never")).rejects.toThrow(/^outside_sandbox_refused:/);
+    expect(ask).not.toHaveBeenCalled();
     expect(s.launched).toHaveLength(0);
-    expect(readProjectRoots(state)).toEqual([]);
+  });
+
+  it.each(["not-now", "timeout", "never"] as const)(
+    "an outside-sandbox call never reaches the worker without the owner's consent (%s)",
+    async (answer) => {
+      const s = staged({ outside: "off", dialog: { ask: async () => ({ answer }) } });
+      await s.device.binder.bind(request(G1, B1, null), signal());
+      // never refuses; not now and no answer leave the question open (consent_needed)
+      const code = answer === "never" ? /^outside_sandbox_refused:/ : /^consent_needed:/;
+      await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(code);
+      await expect(s.startTask(`task-${answer}`)).rejects.toThrow(code);
+      expect(s.launched).toHaveLength(0);
+      expect(s.device.consent.readFile().outsideSandbox).toBe(answer === "never" ? "never" : "off");
+    },
+  );
+
+  it("caps consent dialogs machine-wide: past the budget no dialog, rate_limited", async () => {
+    const ask = vi.fn(async () => ({ answer: "not-now" as const }));
+    const s = staged({ outside: "off", dialog: { ask } });
+    await s.device.binder.bind(request(G1, B1, null), signal());
+    for (let i = 0; i < MACHINE_DIALOGS; i++)
+      await expect(s.startExec(`outside-cap-${i}`)).rejects.toThrow(/Not now/);
+    await expect(s.startExec("outside-cap-last")).rejects.toThrow(/as many consent dialogs/);
+    expect(ask).toHaveBeenCalledTimes(MACHINE_DIALOGS);
+    expect(s.launched).toHaveLength(0);
   });
 
   it("machine stop exact-stops every owned operation and admits nothing new", async () => {
@@ -595,80 +714,6 @@ describe("staged device parts: fix round", () => {
     expect(s.device.binder.current()?.binding.instanceGeneration).toBe(G1);
   });
 
-  it("a docker-mode device attests its container's image id (M-2)", async () => {
-    const released: string[] = [];
-    const container: OperationContainerHost = {
-      imagePlatform: "amd64",
-      // the binder only builds the backend here: no helper runs
-      helpers: hostHelperLauncher("/nonexistent/python3"),
-      operationContainer: async () => ({
-        name: "capybara-device-d",
-        user: "1000:1000",
-        release: () => released.push("capybara-device-d"),
-      }),
-    };
-    const digest = SANDBOX_IMAGE_PIN.platforms.amd64.config;
-    const s = staged({
-      cred: credential({ mode: "docker" }),
-      platform: "linux",
-      container,
-      imageDigest: digest,
-    });
-    await s.device.binder.bind(request(G1, B1, null), signal());
-    // recorded as the pinned index, whichever pinned digest the image store reported; the
-    // interpreter and shell are the image's (probed in a helper container), never the host's
-    expect(s.environments[0]?.providerImageDigest).toBe(SANDBOX_IMAGE_PIN.index);
-    expect(s.environments[0]?.place).toBe("image");
-    expect(s.environments[0]?.helpers).toBe(container.helpers);
-    expect(s.environments[0]?.roots).toEqual({
-      workspace: "/workspace",
-      skills: "/skills",
-      tmp: "/tmp",
-    });
-    expect(released).toEqual(["capybara-device-d"]);
-    // a re-pulled tag (another image id) is another runtime: the bind of that runtime is refused
-    const tag = staged({
-      cred: credential({ mode: "docker" }),
-      platform: "linux",
-      container,
-      imageDigest: "latest",
-    });
-    await expect(tag.device.binder.bind(request(G1, B1, null), signal())).rejects.toThrow(
-      /not a sha256 digest/,
-    );
-    // only the pinned image is attested: another digest, or another platform's, binds nothing
-    for (const imageDigest of [
-      `sha256:${"9".repeat(64)}`,
-      SANDBOX_IMAGE_PIN.platforms.arm64.config,
-      SANDBOX_IMAGE_PIN.platforms.arm64.manifest,
-    ]) {
-      const other = staged({
-        cred: credential({ mode: "docker" }),
-        platform: "linux",
-        container,
-        imageDigest,
-      });
-      await expect(other.device.binder.bind(request(G1, B1, null), signal())).rejects.toThrow(
-        /not the pinned sandbox image/,
-      );
-      expect(other.environments).toEqual([]);
-    }
-    // the containerd store reports the index or the platform's manifest digest: both are pinned
-    for (const imageDigest of [
-      SANDBOX_IMAGE_PIN.index,
-      SANDBOX_IMAGE_PIN.platforms.amd64.manifest,
-    ]) {
-      const ok = staged({
-        cred: credential({ mode: "docker" }),
-        platform: "linux",
-        container,
-        imageDigest,
-      });
-      await ok.device.binder.bind(request(G1, B1, null), signal());
-      expect(ok.environments[0]?.providerImageDigest).toBe(SANDBOX_IMAGE_PIN.index);
-    }
-  });
-
   it("dispose releases what construction acquired (M-5)", async () => {
     const dispose = vi.fn(async () => {});
     await staged({ dispose }).device.dispose();
@@ -688,7 +733,7 @@ describe("staged connection (W3-M)", () => {
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
 
-  it("sends x-capybara-device-protocol capybara-device/6", async () => {
+  it("sends x-capybara-device-protocol capybara-device/7", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
@@ -697,12 +742,12 @@ describe("staged connection (W3-M)", () => {
       return conn.done;
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/6");
+    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/7");
     expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe(DEVICE_DIAL_IN_PROTOCOL);
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
 
-  it("hello envelope carries program facts and the body carries ownerCeiling", async () => {
+  it("hello envelope carries program facts and the body carries the consent", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, {
@@ -720,7 +765,7 @@ describe("staged connection (W3-M)", () => {
     if (hello.type !== "hello") throw new Error("expected a hello");
     expect(hello).toEqual({
       type: "hello",
-      protocol: "capybara-device/6",
+      protocol: "capybara-device/7",
       // this process's run: every connection it makes names the same one
       programRunId: PROGRAM_RUN_ID,
       program: {
@@ -735,7 +780,8 @@ describe("staged connection (W3-M)", () => {
     });
     // the body is the device protocol's: the owner's ceiling and no program fact
     const body = parseDeviceFrame(hello.body, "hello");
-    expect(body.ownerCeiling).toEqual(s.device.owner.report());
+    expect(body.consent).toEqual(s.device.consent.read());
+    expect(body).not.toHaveProperty("ownerCeiling");
     expect(body.instanceGeneration).toBeNull();
     for (const key of ["protocol", "programVersion", "os", "arch", "bootId", "programRunId"])
       expect(hello.body).not.toHaveProperty(key);
@@ -786,70 +832,33 @@ describe("staged connection (W3-M)", () => {
     send(k, 0, "c1", "create", { limits: LIMITS });
     expect(await res(k, "c1")).toMatchObject({
       ok: true,
-      result: { roots: { workspace: join(root, "device", "workspace") } },
+      result: { roots: { workspace } },
     });
   });
 
-  it("the owner changing its ceiling on the machine is reported as an event", async () => {
+  it("the owner changing the consent on the machine is reported as an event", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
-    const conn = connectStaged(s.device, { err: () => {}, bootId: null, policyCheckMs: 10 });
+    const conn = connectStaged(s.device, { err: () => {}, bootId: null, consentPollMs: 10 });
     cleanups.push(() => {
       conn.stop();
       return conn.done;
     });
     const hello = await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    writePolicy(state, {
-      ...FULL_POLICY,
-      ownerCeiling: { ...FULL_OWNER_CEILING, outsideSandbox: false },
-    });
+    s.device.consent.set("hostServices", "never");
     const event = await k.waitFor("event", () => k.of("event")[0]);
     const body = parseDeviceFrame(event.body, "event");
-    expect(body).toMatchObject({ type: "policy", ownerCeiling: { outsideSandbox: false } });
-    expect(body.ownerCeiling.revision).not.toBe(hello.body.ownerCeiling.revision);
-    expect(body.ownerCeiling).toEqual(s.device.owner.report());
+    expect(body).toEqual({ type: "consent", consent: s.device.consent.read() });
+    expect(body.consent.epoch).toBe(hello.body.consent.epoch);
+    expect(body.consent.revision).toBe(hello.body.consent.revision + 1);
     // nothing more while nothing changes
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 80));
     expect(k.of("event")).toHaveLength(1);
-  });
-
-  it("only a shared project directory the owner listed is announced to the deployment, never naming the other connection", async () => {
-    const k = await kernel();
-    const s = staged({ cred: credential({ connectUrl: k.url }) });
-    recordProjectRoot(state, "/p/listed");
-    recordProjectRoot(state, "/p/picked");
-    recordProjectRoot(state, "/p/mine");
-    // another connection on this machine uses /p/picked and /p/listed too
-    const other = connectionDir(machineDirOfConnection(state), "other-dev");
-    writeCredential(other, credential({ deviceId: "other-dev", url: "http://other.test" }));
-    recordProjectRoot(other, "/p/picked");
-    recordProjectRoot(other, "/p/listed");
-    const conn = connectStaged(s.device, { err: () => {}, bootId: null, policyCheckMs: 10 });
-    cleanups.push(() => {
-      conn.stop();
-      return conn.done;
-    });
-    // both are shared, but the deployment picked them itself: neither is reported
-    const hello = await k.waitFor("hello", () => k.of("hello")[0]);
-    expect(parseDeviceFrame(hello.body, "hello").policy?.sharedProjectRoots).toEqual([]);
-    ready(k, 0);
-    const read = vi.spyOn(s.device, "policySummary");
-    await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(3));
-    expect(k.of("event")).toHaveLength(0);
-    // the owner lists /p/listed for this connection: that shared root (only) is announced
-    writePolicy(state, { ...FULL_POLICY, projectPaths: ["/p/listed"] });
-    const event = await k.waitFor("event", () => k.of("event")[0]);
-    const body = parseDeviceFrame(event.body, "event");
-    expect(body.policy?.sharedProjectRoots).toEqual(["/p/listed"]);
-    expect(JSON.stringify(event)).not.toContain("other-dev");
-    expect(JSON.stringify(event)).not.toContain("other.test");
-    expect(JSON.stringify(event)).not.toContain("/p/picked");
-    // nothing more while nothing changes: two further checks complete without an event (a check
-    // decides synchronously once it has read the summary, so the third read follows two decisions)
-    const after = read.mock.calls.length;
-    await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(after + 3));
-    expect(k.of("event")).toHaveLength(1);
+    // a removed file comes back with a new epoch, and that is announced too
+    rmSync(join(state, "consent.json"));
+    const next = await k.waitFor("second event", () => k.of("event")[1]);
+    expect(next.body.consent.epoch).not.toBe(hello.body.consent.epoch);
   });
 
   it("a kernel stop frame (drain) refuses new work, waits for the owned work and exits 0", async () => {
@@ -918,38 +927,6 @@ describe("staged connection (W3-M)", () => {
     expect(k.of("res")).toEqual([]);
   });
 
-  it("an owner report that breaks after the hello is reported, never an unhandled rejection", async () => {
-    const k = await kernel();
-    const s = staged({ cred: credential({ connectUrl: k.url }) });
-    const report = s.device.owner.report;
-    let calls = 0;
-    s.device.owner.report = () => {
-      calls += 1;
-      // the hello's report succeeds; policy.json breaks right after
-      if (calls > 1) throw new Error("policy.json is not valid JSON");
-      return report();
-    };
-    const unhandled = vi.fn();
-    process.on("unhandledRejection", unhandled);
-    cleanups.push(async () => {
-      process.off("unhandledRejection", unhandled);
-    });
-    const errs: string[] = [];
-    const conn = connectStaged(s.device, {
-      err: (l) => errs.push(l),
-      bootId: null,
-      policyCheckMs: 60_000,
-    });
-    cleanups.push(() => {
-      conn.stop();
-      return conn.done;
-    });
-    await k.waitFor("hello", () => k.of("hello")[0]);
-    await vi.waitFor(() => expect(errs.join("\n")).toMatch(/not valid JSON/));
-    await new Promise((r) => setImmediate(r));
-    expect(unhandled).not.toHaveBeenCalled();
-  });
-
   it("an answer produced while disconnected waits the credential's grace and reaches the next socket (B-3, B-4)", async () => {
     const k = await kernel();
     let release!: () => void;
@@ -976,6 +953,93 @@ describe("staged connection (W3-M)", () => {
     ready(k, 1);
     expect(await res(k, "b1")).toMatchObject({ ok: true, result: { bindingId: B1 } });
     expect(k.frames.find((f) => f.frame.id === "b1")?.conn).toBe(1);
+  });
+
+  it("a kernel stop frame then close 4004 keeps reconnecting and admits work again", async () => {
+    const k = await kernel();
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    const errs: string[] = [];
+    let ended = false;
+    const conn = connectStaged(s.device, {
+      err: (l) => errs.push(l),
+      bootId: null,
+      sleep: async () => {},
+      closeTimeoutMs: 50,
+      lang: "en",
+    });
+    void conn.done.then(() => {
+      ended = true;
+    });
+    await k.waitFor("hello", () => k.of("hello", 0)[0]);
+    ready(k, 0);
+    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    await res(k, "b1");
+    await s.startTask("task-1");
+    k.send(0, { type: "stop", reason: "stop" });
+    await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+    k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    // still off at the next hello: refused again, said once
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+    k.sockets[1]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await k.waitFor("third hello", () => k.of("hello", 2)[0], 5000);
+    expect(errs.filter((l) => l === PROVIDER_OFF_MESSAGE.en)).toHaveLength(1);
+    // past the kernel stop's close timeout the program still serves
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ended).toBe(false);
+    // the provider is on again: new work is admitted
+    ready(k, 2);
+    await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
+    for (const f of s.finishers) f();
+    conn.stop();
+    expect(await conn.done).toBe(0);
+  });
+
+  it("close 4004 while the kernel stop still stops services: work is admitted after reconnect", async () => {
+    const k = await kernel();
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    // the kernel stop's service stop is held until the test releases it
+    let holding = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const stopAll = s.device.services.stopAll.bind(s.device.services);
+    const spy = vi.spyOn(s.device.services, "stopAll").mockImplementation(async (opts) => {
+      if (holding && !opts.includeHost) await held;
+      return stopAll(opts);
+    });
+    const conn = connectStaged(s.device, {
+      err: () => {},
+      bootId: null,
+      sleep: async () => {},
+      closeTimeoutMs: 50,
+      lang: "en",
+    });
+    await k.waitFor("hello", () => k.of("hello", 0)[0]);
+    ready(k, 0);
+    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    await res(k, "b1");
+    await s.startTask("task-1");
+    holding = true;
+    k.send(0, { type: "stop", reason: "stop" });
+    await vi.waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ includeHost: false })),
+    );
+    // 4004 arrives while the stop's stopAll is still pending
+    k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await vi.waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ includeHost: true })),
+    );
+    expect(s.cancelled).toEqual([]);
+    release();
+    await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+    ready(k, 1);
+    // the stop's drain ended after the stop settled: new work is admitted
+    await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
+    for (const f of s.finishers) f();
+    conn.stop();
+    expect(await conn.done).toBe(0);
   });
 
   it("a machine stop exact-stops the owned work, answers, and ends the program", async () => {
@@ -1084,8 +1148,8 @@ describe("staged connection (W3-M)", () => {
   // A 426 names the protocol the deployment serves this device with: an older deployment is to
   // be upgraded, not this program.
   for (const [kernelProtocol, expected] of [
-    ["capybara-device/6", OUTDATED_MESSAGE],
-    ["capybara-device/4", deploymentOutdatedMessage("capybara-device/4")],
+    ["capybara-device/8", OUTDATED_MESSAGE],
+    ["capybara-device/6", deploymentOutdatedMessage("capybara-device/6")],
     ["fake-dial-in/1", foreignProtocolMessage("fake-dial-in/1")],
     [undefined, OUTDATED_MESSAGE],
   ] as const) {
@@ -1098,7 +1162,7 @@ describe("staged connection (W3-M)", () => {
           : {
               error: {
                 code: "device.program_outdated",
-                message: `This device is served with ${kernelProtocol}, not capybara-device/6.`,
+                message: `This device is served with ${kernelProtocol}, not capybara-device/7.`,
               },
             };
       const s = staged({ cred: credential({ connectUrl: k.url }) });
@@ -1114,13 +1178,13 @@ describe("staged connection (W3-M)", () => {
       JSON.stringify({
         error: {
           code: "device.program_outdated",
-          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/6. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
+          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/7. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
         },
       });
     expect(outdatedMessage(body("capybara-device/4"))).toBe(
       deploymentOutdatedMessage("capybara-device/4"),
     );
-    expect(outdatedMessage(body("capybara-device/6"))).toBe(OUTDATED_MESSAGE);
+    expect(outdatedMessage(body("capybara-device/8"))).toBe(OUTDATED_MESSAGE);
   });
 
   it("a machine stop whose cancellations do not settle answers an error naming them (I-2)", async () => {
@@ -1252,10 +1316,14 @@ process.on("SIGTERM", () => process.exit(0));
     const cred = credential({ connectUrl: k.url });
     writeCredential(state, cred);
     const s = staged({ cred });
-    mkdirSync(join(root, "device", "workspace"), { recursive: true });
-    // the first ensure asks for the owner's consent; the owner allows it on the machine
-    await serveServiceOp(s.device.services, hostEnsure(), signal());
-    new HostConsentStore(state).allow(HOST_KEY);
+    // the owner allowed host services and these files on the machine
+    const consent = new ConsentStore(state);
+    consent.set("hostServices", "on");
+    consent.allowService(
+      HOST_KEY,
+      deviceServiceFilesDigest({ "main.cjs": new Uint8Array(Buffer.from(HOST_MAIN, "utf8")) }),
+      "main.cjs",
+    );
     expect(await serveServiceOp(s.device.services, hostEnsure(), signal())).toMatchObject({
       ok: true,
       result: { state: "running" },
@@ -1269,6 +1337,7 @@ process.on("SIGTERM", () => process.exit(0));
     expect(alive(pid)).toBe(true);
     const proc = Object.assign(new EventEmitter(), { pid: pids++ });
     const errs: string[] = [];
+    const states: { connection: string; reason?: string }[] = [];
     const ended = start({
       stateDir: state,
       out: () => {},
@@ -1276,10 +1345,20 @@ process.on("SIGTERM", () => process.exit(0));
       proc: proc as never,
       createStaged: () => s.device,
       connectStaged: (device, opts) =>
-        connectStaged(device, { ...opts, bootId: null, sleep: async () => {} }),
+        connectStaged(device, {
+          ...opts,
+          bootId: null,
+          sleep: async () => {},
+          lang: "en",
+          // what the live status (`status`) is told, recorded too
+          onState: (st) => {
+            states.push(st);
+            opts?.onState?.(st);
+          },
+        }),
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    return { k, s, pid, proc, errs, ended };
+    return { k, s, pid, proc, errs, ended, states };
   }
   /** The host service and its process are gone, and so is its run record. */
   async function hostStopped(s: ReturnType<typeof staged>, pid: number) {
@@ -1329,6 +1408,44 @@ process.on("SIGTERM", () => process.exit(0));
     proc.emit("SIGTERM");
     expect(await ended).toBe(0);
     await hostStopped(s, pid);
+  });
+
+  it("provider off (4004) stops every host service, then reconnects with backoff", async () => {
+    const { k, s, pid, proc, errs, ended, states } = await serving();
+    k.ready(0);
+    k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await vi.waitFor(() => expect(s.device.services.status(HOST_KEY).state).toBe("stopped"));
+    await hostStopped(s, pid);
+    expect(errs.join("\n")).toContain(PROVIDER_OFF_MESSAGE.en);
+    expect(readFileSync(join(state, "commands.log"), "utf8")).toContain(
+      JSON.stringify(PROVIDER_OFF_MESSAGE.en),
+    );
+    // not a terminal end: it reconnects; while the provider stays off the kernel closes the
+    // hello with 4004 again, and status says why
+    await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+    k.sockets[1]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
+    await k.waitFor("third hello", () => k.of("hello", 2)[0]);
+    expect(states).toContainEqual({ connection: "offline", reason: PROVIDER_OFF_MESSAGE.en });
+    // the provider is on again: the kernel's owed stop of the already-stopped service answers ok
+    k.ready(2);
+    k.send(2, {
+      type: "req",
+      id: "owed-stop",
+      deadlineMs: 5000,
+      body: { op: "service.stop", name: HOST_KEY },
+    });
+    expect(await k.answer("owed-stop")).toMatchObject({ ok: true, result: null });
+    proc.emit("SIGTERM");
+    expect(await ended).toBe(0);
+  });
+
+  it("the provider-off line is said in the owner's language", () => {
+    expect(PROVIDER_OFF_MESSAGE.en).toBe(
+      "The organization has turned off the plugin that connects this computer (device-local). Host services were stopped. Ask an org admin to turn it back on; this computer reconnects by itself.",
+    );
+    expect(PROVIDER_OFF_MESSAGE.zh).toBe(
+      "组织关闭了连接这台电脑的插件（device-local），主机服务已停止。请联系组织管理员重新打开；这台电脑会自动重连。",
+    );
   });
 
   it("a network loss keeps host services running", async () => {

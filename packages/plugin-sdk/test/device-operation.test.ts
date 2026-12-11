@@ -1,6 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
-  type DeviceProjectReach,
   FileSystemGoneError,
   instanceSupported,
   isPermissionProfile,
@@ -10,7 +9,6 @@ import {
   isSandboxScopeDeniedError,
   isSandboxScopeValidationError,
   isSandboxWorkUnsettledError,
-  matchesProjectReachAck,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
   parseSandboxOperationRef,
@@ -25,18 +23,6 @@ import {
   SandboxScopeValidationError,
   SandboxWorkUnsettledError,
 } from "../src/index.js";
-
-describe("matchesProjectReachAck", () => {
-  it("requires both the negotiated reach and the instance generation in a success reply", () => {
-    const ceiling: DeviceProjectReach = "paths";
-    const expected = { ceiling, instanceGeneration: "17" };
-    expect(matchesProjectReachAck(expected, { ...expected })).toBe(true);
-    expect(matchesProjectReachAck(expected, undefined)).toBe(false);
-    expect(matchesProjectReachAck(expected, { ...expected, ceiling: "machine" })).toBe(false);
-    expect(matchesProjectReachAck(expected, { ...expected, ceiling: "workspace" })).toBe(false);
-    expect(matchesProjectReachAck(expected, { ...expected, instanceGeneration: "18" })).toBe(false);
-  });
-});
 
 describe("instanceSupported", () => {
   const instance = {
@@ -214,7 +200,7 @@ describe("immutable operation scope parsing", () => {
     for (const value of [parsed, parsed.actor, parsed.filesystem, parsed.network]) {
       expect(Object.isFrozen(value)).toBe(true);
     }
-    if (parsed.filesystem.kind !== "scoped" || parsed.network.kind !== "allowlist") {
+    if (parsed.filesystem?.kind !== "scoped" || parsed.network?.kind !== "allowlist") {
       throw new Error("Expected scoped filesystem and allowlist grants.");
     }
     for (const value of [parsed.filesystem.writeRoots, parsed.network.hosts]) {
@@ -347,7 +333,7 @@ describe("immutable operation scope parsing", () => {
       });
       expect(parsed.network).toEqual({ kind: "open-public" });
       expect(Object.isFrozen(parsed.network)).toBe(true);
-      expect(parsed.filesystem.kind).toBe("scoped");
+      expect(parsed.filesystem?.kind).toBe("scoped");
     },
   );
 
@@ -397,29 +383,47 @@ describe("immutable operation scope parsing", () => {
   );
 });
 
-describe.each([
-  { name: "operation", parse: parseSandboxOperationScope, make: operationScope },
-  { name: "browse", parse: parseSandboxBrowseScope, make: browseScope },
-  { name: "preparation", parse: parseSandboxPreparationScope, make: preparationScope },
-])("$name project reach authority", ({ parse, make }) => {
-  it("preserves the ceiling and generation on an immutable grant", () => {
-    const authority = { ceiling: "paths", instanceGeneration: "17" };
-    const parsed = parse({ ...make(), projectReach: authority });
-    expect(parsed).toHaveProperty("projectReach", authority);
-    expect(Object.isFrozen(Reflect.get(parsed, "projectReach"))).toBe(true);
-    expect(parse(make())).not.toHaveProperty("projectReach");
+describe("operation scope rules", () => {
+  const { filesystem: _f, network: _n, ...base } = operationScope();
+  const rules = {
+    writeRoots: ["/Users/ann/code/core"],
+    privateHosts: ["nas.local"],
+    publicNetwork: "open",
+  };
+
+  it("carries the rules of a device with an owner on an immutable grant", () => {
+    const parsed = parseSandboxOperationScope({ ...base, rules });
+    expect(parsed.rules).toEqual(rules);
+    expect(Object.isFrozen(parsed.rules)).toBe(true);
+    expect(parsed).not.toHaveProperty("filesystem");
+    expect(parsed).not.toHaveProperty("network");
+    expect(parseSandboxOperationScope(operationScope())).not.toHaveProperty("rules");
   });
 
-  it("rejects malformed, unbound or extra authority fields", () => {
-    for (const projectReach of [
-      undefined,
-      { ceiling: "all", instanceGeneration: "17" },
-      { ceiling: "paths", instanceGeneration: null },
-      { ceiling: "workspace", instanceGeneration: "17:18" },
-      { ceiling: "machine", instanceGeneration: "17", roots: [] },
-    ]) {
-      expect(() => parse({ ...make(), projectReach })).toThrow(SandboxScopeValidationError);
-    }
+  it("refuses both forms, neither form and malformed rules", () => {
+    for (const value of [
+      { ...operationScope(), rules },
+      { ...base, rules, network: { kind: "none" } },
+      base,
+      { ...base, rules: undefined },
+      { ...base, rules: { ...rules, writeRoots: ["relative"] } },
+      { ...base, rules: { ...rules, extra: true } },
+    ])
+      expect(() => parseSandboxOperationScope(value), JSON.stringify(value)).toThrow(
+        SandboxScopeValidationError,
+      );
+    expect(() =>
+      parseSandboxOperationScope({ ...base, rules: { ...rules, writeRoots: ["a"] } }),
+    ).toThrow(/writeRoots\[0\] must be absolute/);
+  });
+
+  it.each([
+    { name: "operation", parse: parseSandboxOperationScope, make: operationScope },
+    { name: "browse", parse: parseSandboxBrowseScope, make: browseScope },
+    { name: "preparation", parse: parseSandboxPreparationScope, make: preparationScope },
+  ])("the $name scope refuses the removed project reach", ({ parse, make }) => {
+    const projectReach = { ceiling: "paths", instanceGeneration: "17" };
+    expect(() => parse({ ...make(), projectReach })).toThrow(SandboxScopeValidationError);
   });
 });
 

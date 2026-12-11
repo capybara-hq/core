@@ -1,20 +1,18 @@
-import {
-  type DeviceProjectReach,
-  narrowerProjectReach,
-  type PermissionProfile,
-  type SandboxBrowseScope,
-  type SandboxOperationScope,
+import type {
+  PermissionProfile,
+  SandboxBrowseScope,
+  SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
-import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type DeviceProjectReach, narrowerProjectReach } from "./device-sandbox.js";
 import {
   effectiveAllowedProfiles,
   effectiveProjectReach,
@@ -36,6 +34,8 @@ const required = <T>(value: T | null | undefined): T => {
   if (value === undefined || value === null) throw new Error("The authority subject is incomplete");
   return value;
 };
+/** A root whose stored Full access consent is not a device-with-an-owner one. */
+const notOwnerConsent = sql<boolean>`coalesce(permission_consent->>'owner', '') <> 'true'`;
 /** Lower-level publication shared by ceiling writers; imports no facts, profiles or lifecycle. */
 @Injectable()
 export class PermissionCeilingWrites {
@@ -60,10 +60,14 @@ export class PermissionCeilingWrites {
   /** The platform writer excludes every descendant; only these environments changed Full reach. */
   @Transactional({ propagation: "mandatory" })
   async invalidateDeviceConsentUnderPlatform(
-    deviceIds: readonly string[],
+    widened: readonly string[],
     platformProfiles?: readonly PermissionProfile[],
   ): Promise<void> {
     this.locks.assertHeld("platform", "platform", true);
+    // a device with an owner keeps its Full access consents (their owner marker): no platform
+    // setting reaches its rules (device model simplification design, §6.2)
+    const owned = widened.length ? await this.ownerConsentDevices(widened) : new Set();
+    const deviceIds = widened.filter((id) => !owned.has(id));
     for (const id of deviceIds)
       await this.db
         .insertInto("permission_authority_epochs")
@@ -83,6 +87,7 @@ export class PermissionCeilingWrites {
         .where("device_id", "in", [...deviceIds])
         .where("parent_conversation_id", "is", null)
         .where("permission_profile", "=", "full-access")
+        .where(notOwnerConsent)
         .orderBy("org_id")
         .orderBy("id")
         .forUpdate()
@@ -132,6 +137,8 @@ export class PermissionCeilingWrites {
       if (level !== "platform") roots = roots.where("org_id", "=", required(subject.orgId));
       if (level === "device") roots = roots.where("device_id", "=", required(subject.deviceId));
       if (level === "root") roots = roots.where("id", "=", required(subject.rootConversationId));
+      // a platform or org widening never resets a consent given on a device with an owner
+      if (level === "platform" || level === "org") roots = roots.where(notOwnerConsent);
       for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute())
         await this.resetRoot(root, subject, level, undefined, platformProfiles);
     }
@@ -152,11 +159,6 @@ export class PermissionCeilingWrites {
         `c${level}-${id}-${epoch}`,
         refreshStartedServices,
       );
-    // a project reach narrowed at the platform or the org (the writers pass it as
-    // `refreshStartedServices`) leaves it below `machine` for every device under the subject,
-    // which closes the host gate there
-    if (refreshStartedServices && (level === "platform" || level === "org"))
-      await this.oweHostServiceStopsLocked(subject, level);
     if (!revoke) return;
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
     // the root-level one). Profile changes never reach here: they only bump the root epoch.
@@ -206,21 +208,19 @@ export class PermissionCeilingWrites {
       });
     }
   }
-  /**
-   * The host gate closed under the subject (local agents spec, call 1: a platform or org project
-   * reach cap narrowed below `machine`, or running outside the sandbox switched off there): every
-   * host service under it, a whole-machine escalation, is owed a stop in the writer's transaction,
-   * under the writer's exclusive lock of its level. The host gate refuses new ones once it
-   * commits, and its admission reads under the shared authority locks (`HostServiceGate.admit`).
-   */
-  @Transactional({ propagation: "mandatory" })
-  async oweHostServiceStopsLocked(
-    subject: AuthoritySubject,
-    level: "platform" | "org",
-  ): Promise<void> {
-    const orgId = level === "org" ? required(subject.orgId) : undefined;
-    this.locks.assertHeld(level, orgId ?? "platform", true);
-    await oweHostServicesStop(this.db.db, this.outbox, orgId === undefined ? {} : { orgId });
+  /** The devices among `deviceIds` with a Full access consent given as a device with an owner. */
+  private async ownerConsentDevices(deviceIds: readonly string[]): Promise<Set<string>> {
+    // org-filter: platform-level writer under the exclusive platform lock: the devices may lie in
+    // any org (the caller's platform scope), as in invalidateDeviceConsentUnderPlatform
+    const rows = await this.db
+      .selectFrom("conversations")
+      .select("device_id")
+      .where("device_id", "in", [...deviceIds])
+      .where("parent_conversation_id", "is", null)
+      .where("permission_profile", "=", "full-access")
+      .where(sql<boolean>`permission_consent->>'owner' = 'true'`)
+      .execute();
+    return new Set(rows.flatMap((r) => (r.device_id === null ? [] : [r.device_id])));
   }
 
   /** Full access consent only grows where the org inherits the widened platform reach. */
@@ -443,11 +443,19 @@ export function hostsNarrowed(
   );
 }
 
-/** A scope admitted under a wider reach must drain before narrower work is dispatched. */
+/**
+ * Whether a project reach setting narrowed to `next` takes this admitted work: every scope of a
+ * device without an owner (no scope records the reach it ran under, so each one counts as admitted
+ * at `machine`), never work on a device with an owner, which no platform or org setting reaches
+ * (device model simplification design, §5.2): an operation carrying `rules`, or an owner browse,
+ * whose intent binds no org epoch (`authorityVectorFor`; every other intent binds its org's).
+ */
 export function reachNarrowed(
   scope: SandboxOperationScope | SandboxBrowseScope,
+  row: Pick<Selectable<SandboxOperationIntentsTable>, "epochs">,
   next: DeviceProjectReach,
 ): boolean {
-  const previous = scope.projectReach?.ceiling ?? "machine";
-  return previous !== next && narrowerProjectReach(previous, next) === next;
+  if ("rules" in scope && scope.rules !== undefined) return false;
+  if (row.epochs.org === null) return false;
+  return next !== "machine";
 }

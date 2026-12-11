@@ -241,13 +241,11 @@ describe("installed closure", () => {
     );
     expect(pkgJson).toEqual([pkgJson?.[0], real.byteLength, sha(real)]);
     expect(helpers.map((e) => e[0])).toEqual([
-      "inline/linux-device-agent.py",
-      "inline/linux-sandbox.py",
       "inline/mac-worker.mjs",
       "inline/native-files.py",
-      "inline/native-helper-container-prelude.py",
-      "inline/native-helper-prelude.py",
       "inline/output-spool-helper.py",
+      "inline/overlay-lister.py",
+      "inline/overlay-remover.py",
     ]);
   });
 });
@@ -424,7 +422,8 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
           "  reset: async () => {},",
           "};",
           // the network patch's schema fields, which the worker checks for before it starts
-          "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {} } };",
+          "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {} } };",
+          "export const FilesystemConfigSchema = { safeParse: (v) => ({ success: true, data: v }) };",
           "",
         ].join("\n"),
       );
@@ -445,10 +444,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       bound = (await verifyInstalledRuntime(env, f.layout, { stageIn: state })).runtimeHash;
       const { startMacOperationWorker } = await import("../src/exec/operation-worker.js");
       const loadedFrom: string[] = [];
-      const configs: {
-        javaAgentJarPath?: string;
-        filesystem: { allowRead: unknown[]; allowReadExact: string[] };
-      }[] = [];
+      const configs: { javaAgentJarPath?: string }[] = [];
       const launch = (runtimeHash = bound) =>
         startMacOperationWorker(
           {
@@ -463,20 +459,12 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
               profile: "approve-for-me",
               actor: { accountId: "a", conversationId: "r" },
               tag: "fixture",
-              filesystem: { kind: "scoped", projectRoot: state, writeRoots: [] },
-              network: { kind: "none" },
+              rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
             },
             args: { command: "echo ok", cwd: state, timeoutMs: 8000, maxOutputBytes: 1000 },
-            grant: {
-              full: false,
-              readRoots: [state],
-              writeRoots: [],
-              hosts: [],
-              deniedReadRoots: [],
-              revision: "fixture",
-            },
+            rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+            fixed: { denyRead: [], protectedWrite: [], home: tmpdir(), stateDir: state },
             stateDir: state,
-            pythonPath: "/usr/bin/python3",
             runtimeHash,
             beforeLaunch: async () => {},
             onLaunch: async () => {},
@@ -500,7 +488,6 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       );
       expect(await readFile(jar, "utf8")).toBe("PK jar");
       expect(configs[0]?.javaAgentJarPath).toBe(jar);
-      expect(configs[0]?.filesystem.allowReadExact).toContain(jar);
 
       // a launch for another binding's runtime is refused before fork
       const otherBinding = await launch("0".repeat(64));
@@ -514,6 +501,74 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       await expect(refusedWorker.ready).rejects.toThrow(/changed after it was verified/);
       // no worker process was started for the refused launch
       expect(loadedFrom).toHaveLength(1);
+    },
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "a runtime that would drop the git write rules is refused before it starts",
+    async () => {
+      for (const filesystem of [
+        // no write rules at all, and write rules whose vnode type the schema strips
+        "",
+        "export const FilesystemConfigSchema = { safeParse: (v) => ({ success: true, data: { ...v, writeRegexRules: v.writeRegexRules.map(({ vnodeType, ...r }) => r) } }) };",
+      ]) {
+        const f = await fixture();
+        await f.file(
+          join(f.rt, "dist/index.js"),
+          [
+            "export const SandboxManager = {",
+            "  checkDependencies: () => ({ errors: [] }),",
+            "  isSupportedPlatform: () => true,",
+            "  initialize: async () => { throw new Error('must not initialize'); },",
+            "  reset: async () => {},",
+            "};",
+            "export const NetworkConfigSchema = { shape: { resolvedAddressStrict: {}, fakeIpDoh: {}, allowResolved: {} } };",
+            filesystem,
+            "",
+          ].join("\n"),
+        );
+        await f.file(
+          join(f.rt, "package.json"),
+          JSON.stringify({
+            name: "@fixture/runtime",
+            version: "0.0.1",
+            type: "module",
+            main: "dist/index.js",
+            dependencies: { "rt-dep": "1" },
+          }),
+        );
+        await f.ship();
+        const state = await realpath(await mkdtemp(join(tmpdir(), "cap-seal-unpatched-")));
+        dirs.push(state);
+        const hash = (await verifyInstalledRuntime(env, f.layout, { stageIn: state })).runtimeHash;
+        const { startMacOperationWorker } = await import("../src/exec/operation-worker.js");
+        const worker = await startMacOperationWorker(
+          {
+            kind: "exec",
+            scope: {
+              operationId: "unpatched",
+              admitBeforeMs: Date.now() + 30000,
+              deviceId: "unpatched-fixture",
+              rootConversationId: "r",
+              profileRevision: 0,
+              ceilingRevision: "fixture",
+              profile: "approve-for-me",
+              actor: { accountId: "a", conversationId: "r" },
+              tag: "fixture",
+              rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+            },
+            args: { command: "echo ok", cwd: state, timeoutMs: 8000, maxOutputBytes: 1000 },
+            rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+            fixed: { denyRead: [], protectedWrite: [], home: tmpdir(), stateDir: state },
+            stateDir: state,
+            runtimeHash: hash,
+            beforeLaunch: async () => {},
+            onLaunch: async () => {},
+          },
+          AbortSignal.timeout(15000),
+        );
+        await expect(worker.completion).rejects.toThrow(/lacks the write rules patch/);
+      }
     },
   );
 });

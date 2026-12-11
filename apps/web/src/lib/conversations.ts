@@ -160,6 +160,11 @@ export interface CommandAsk {
   workingRoot?: string;
   /** The file the call targets, informational only: the scope names its directory. */
   targetPath?: string;
+  /**
+   * How long an approved directory stays writable: `conversation` (a device with an owner: the
+   * rest of the conversation) or `call` (this one call).
+   */
+  directoryScope?: "conversation" | "call";
   candidateHash?: string;
   kind: "command" | "write" | "read";
   /** The profile the call was reviewed under (a permission ask): the card's wording follows it. */
@@ -175,9 +180,10 @@ export interface CommandAsk {
 
 /**
  * Which layer refused a network host (network ask spec §4.1): the device's own policy, the org's
- * egress, a private or local address, or unknown.
+ * egress, a private or local address, or unknown; `private`: a private address a device with an
+ * owner asks about (its port is 0 when the request named none).
  */
-export type NetworkBlockedLayer = "device" | "org" | "address" | "unknown";
+export type NetworkBlockedLayer = "device" | "org" | "address" | "unknown" | "private";
 
 /** One stored image of a call's result (`tool_result.media`): a `read` attachment of the conversation. */
 export interface ToolResultImage {
@@ -453,7 +459,8 @@ type EventBody =
         /** Which rule asked a tool approval (display only; absent on the other asks). */
         policy?: ApprovalPolicy;
         /** A network ask: the device-layer hosts asked for (display only). */
-        network?: { hosts: string[] };
+        /** `class: "private"`: a private address a device with an owner refused. */
+        network?: { hosts: string[]; class?: "private" };
         /** A loopback port ask: the service, the port and whether it is a database port. */
         loopback?: { service: string; port: number; database: boolean };
         site?: SiteApprovalSummary;

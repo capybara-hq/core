@@ -61,10 +61,12 @@ export const DevicePatchBody = z
   .object({
     name: DeviceName.optional(),
     network: DeviceNetworkBody.optional(),
+    /** When the machine of a device with an owner keeps itself awake (a device setting). */
+    keepAwake: z.enum(["off", "while-busy", "connected"]).optional(),
   })
   .strict()
-  .refine((b) => b.name !== undefined || b.network !== undefined, {
-    message: "Give at least one of name or network",
+  .refine((b) => b.name !== undefined || b.network !== undefined || b.keepAwake !== undefined, {
+    message: "Give at least one of name, network or keepAwake",
   });
 
 /**
@@ -105,6 +107,11 @@ export const DeviceProjectAddBody = z
 /** `DELETE /devices/:id/projects/:name`. */
 export const DeviceProjectParams = DeviceParams.extend({ name: DeviceProjectName });
 
+/** `DELETE /devices/:id/private-hosts/:hostId`: one remembered private host of the device. */
+export const DevicePrivateHostParams = DeviceParams.extend({
+  hostId: z.string().min(1).max(100),
+});
+
 /**
  * `GET /devices/:id/projects/:name/files` (composer menus §5): `path` is the directory to list,
  * relative to the project root (absent or empty: the root; the service normalizes it and refuses
@@ -125,6 +132,10 @@ export class DeviceProjectAddBodyDto extends createZodDto(
 export class DeviceProjectParamsDto extends createZodDto(
   DeviceProjectParams,
   "DeviceProjectParams",
+) {}
+export class DevicePrivateHostParamsDto extends createZodDto(
+  DevicePrivateHostParams,
+  "DevicePrivateHostParams",
 ) {}
 export class DeviceProjectFilesQueryDto extends createZodDto(
   DeviceProjectFilesQuery,

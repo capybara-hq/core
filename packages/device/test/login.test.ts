@@ -17,51 +17,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
-import {
-  networkLoginLine,
-  OUTSIDE_SANDBOX_NOT_ALLOWED_LOGIN_LINE,
-  outsideSandboxLoginLine,
-  outsideSandboxRiskText,
-  projectReachLoginLine,
-  restrictedUnavailableLoginLine,
-  sandboxOnlyLoginLine,
-} from "../src/commands/login.js";
+import { restrictedUnavailableLoginLine } from "../src/commands/login.js";
 import { logout } from "../src/commands/logout.js";
 import { connectionDir, listConnections } from "../src/connections.js";
-
-import { ownerReportPath } from "../src/owner-report.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
+import { CONSENT_TEXT, CONSENT_TEXT_DIGEST } from "../src/consent/texts.js";
 import { pidPath, writePid } from "../src/pid.js";
-import { PolicyStore } from "../src/policy-store.js";
 import {
   type Credential,
   credentialPath,
-  MISSING_POLICY_OWNER_CEILING,
-  policyLockPath,
-  policyPath,
+  OLD_FORMAT_FILES,
   readCredential,
-  readPolicy,
   writeCredential,
-  writePolicy,
 } from "../src/state.js";
-
-/** The owner ceiling a new setup writes. */
-const NEW_INSTALL = { outsideSandbox: true, network: "open", projectReach: "paths" };
-/** An owner's sandbox-only policy with the allowlist network. */
-const SANDBOX_ONLY = {
-  outsideSandbox: false,
-  network: "allowlist",
-  projectReach: "workspace",
-};
-const OUTSIDE_ALLOWED = { outsideSandbox: true, network: "open", projectReach: "machine" };
-/** An existing policy file whose owner allows running outside the sandbox. */
-const writeOutsideAllowedPolicy = (dir: string) => {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(
-    policyPath(dir),
-    `${JSON.stringify({ version: 4, ownerCeiling: OUTSIDE_ALLOWED }, null, 2)}\n`,
-    { mode: 0o600 },
-  );
-};
 
 interface Seen {
   path: string;
@@ -78,8 +46,6 @@ let out: string[];
 let err: string[];
 let sleeps: number[];
 let opened: string[];
-/** Whether the host's /usr/bin/python3 is executable, as the docker-mode check sees it. */
-let hostArch = "x64";
 
 const pending = {
   status: 400,
@@ -93,7 +59,6 @@ beforeEach(async () => {
   err = [];
   sleeps = [];
   opened = [];
-  hostArch = "x64";
   tokenAnswers = [];
   server = createServer((req, res) => {
     let raw = "";
@@ -131,6 +96,12 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
+/** The lines standard input gives `login --json` (its answer to the question). */
+let stdinLines: string[] = [];
+beforeEach(() => {
+  stdinLines = [];
+});
+
 /** What the OS sandbox check answers (login and mode never run the real one in tests). */
 let sandbox: { ok: true } | { ok: false; reason: string } = { ok: true };
 beforeEach(() => {
@@ -140,6 +111,8 @@ beforeEach(() => {
 /** `ps` for a test: every pid is a capybara-device that started long ago. */
 const ourPs = () => ({ command: "node /x/bin/capybara-device.mjs start", started: new Date(0) });
 
+/** The environment the CLI sees (a test sets it and puts it back). */
+let runEnv: Record<string, string> = {};
 const run = (
   argv: string[],
   platform: NodeJS.Platform = "linux",
@@ -149,8 +122,7 @@ const run = (
     ...(kill && { kill }),
     ps: ourPs,
     sandboxAvailable: () => sandbox,
-    hostProbes: { arch: hostArch },
-    env: { XDG_CONFIG_HOME: join(home, "cfg") },
+    env: runEnv,
     home,
     platform,
     out: (l) => out.push(l),
@@ -159,6 +131,9 @@ const run = (
       sleeps.push(ms);
     },
     openBrowser: (u) => opened.push(u),
+    // standard input is no terminal: the login question goes unasked (No) without --json
+    stdinIsTTY: false,
+    readLine: async () => stdinLines.shift(),
   });
 
 const granted = {
@@ -172,12 +147,10 @@ const granted = {
   },
 };
 /** The machine directory: one directory per connection under connections/. */
-const machineDir = () => join(home, "cfg", "capybara-device");
+const machineDir = () => join(home, ".capybara", "device");
 /** The connection directory of a device (the granted one by default). */
 const stateDir = (deviceId = "env-1") => connectionDir(machineDir(), deviceId);
 const credFile = () => join(stateDir(), "credential.json");
-/** Whether the owner allows running outside the sandbox, as the hello's owner report says. */
-const helloOutside = () => new PolicyStore(stateDir()).current().ownerCeiling.outsideSandbox;
 /** A token answer for another device. */
 const grantedAs = (body: Record<string, unknown>) => ({
   status: 200,
@@ -190,8 +163,8 @@ const flatCredential = (): Credential => ({
   credential: "cap_dev_secret",
   orgId: "org-1",
   deviceId: "env-1",
-  dir: join(home, "capybara-device", "env-1"),
-  mode: "os",
+  dir: join(home, ".capybara", "devices", "env-1"),
+  protocol: 7,
   reconnectGraceSeconds: 90,
   maxFrameBytes: 16_777_216,
 });
@@ -209,16 +182,66 @@ describe("login --json", () => {
         userCode: "BCDF-GHJK",
         expiresIn: 600,
       },
+      { event: "question", id: "host-services", text: expect.any(Object) },
       {
         event: "done",
         deviceId: "env-1",
         orgId: "org-1",
-        dir: join(home, "capybara-device", "env-1"),
+        dir: join(home, ".capybara", "devices", "env-1"),
+        workspace: join(home, ".capybara", "workspace", "env-1"),
         replaced: false,
       },
     ]);
     expect(opened).toEqual([]);
     expect(err.join("\n")).toContain("Logged in. Device env-1");
+  });
+
+  it("--json emits the question event and stores the answer", async () => {
+    tokenAnswers = [granted];
+    stdinLines = [JSON.stringify({ answer: "yes" })];
+    expect(await run(["login", "--url", base, "--json"])).toBe(0);
+    const question = events().find((e) => e.event === "question");
+    expect(question).toEqual({
+      event: "question",
+      id: "host-services",
+      text: {
+        zh: "允许平台信任的插件以你的身份在这台电脑上运行程序？",
+        en: "Allow trusted platform plugins to run programs on this computer as you?",
+      },
+    });
+    // the question comes before done, which ends the login
+    expect(events().map((e) => e.event)).toEqual(["verification", "question", "done"]);
+    const consent = new ConsentStore(stateDir()).readFile();
+    expect(consent).toMatchObject({
+      version: 1,
+      textDigest: CONSENT_TEXT_DIGEST,
+      hostServices: "on",
+      outsideSandbox: "off",
+      services: [],
+    });
+    expect(statSync(join(stateDir(), "consent.json")).mode & 0o777).toBe(0o600);
+    // the consent text says what the web can approve and the macOS listener residual
+    expect(err.join("\n")).toContain(CONSENT_TEXT.en);
+    // logging in again keeps the consent and asks nothing
+    out.length = 0;
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base, "--json"])).toBe(0);
+    expect(events().map((e) => e.event)).toEqual(["verification", "done"]);
+    expect(new ConsentStore(stateDir()).read().hostServices).toBe("on");
+  });
+
+  it("--json without a yes answer stores off (ask on the first request)", async () => {
+    for (const line of [JSON.stringify({ answer: "no" }), "garbage", undefined]) {
+      rmSync(home, { recursive: true, force: true });
+      mkdirSync(home, { recursive: true });
+      tokenAnswers = [granted];
+      stdinLines = line === undefined ? [] : [line];
+      expect(await run(["login", "--url", base, "--json"])).toBe(0);
+      expect(new ConsentStore(stateDir()).readFile()).toMatchObject({
+        hostServices: "off",
+        revision: 1,
+      });
+    }
   });
 
   it("prints no credential", async () => {
@@ -236,38 +259,16 @@ describe("login --json", () => {
     ]);
   });
 
-  it("logging in again into a served device replaces its credential in place, keeping directory and policy", async () => {
-    const dir = join(home, "x");
-    tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
-    expect(await run(["login", "--url", base, "--dir", dir])).toBe(0);
-    writePolicy(stateDir("dev-a"), { ...readPolicy(stateDir("dev-a")), keepAwake: "connected" });
-    out.length = 0;
-    tokenAnswers = [grantedAs({ deviceId: "dev-a", credential: "new" })];
-    expect(await run(["login", "--url", base, "--json"])).toBe(0);
-    expect(readCredential(stateDir("dev-a"))).toMatchObject({ credential: "new", dir });
-    expect(readPolicy(stateDir("dev-a")).keepAwake).toBe("connected");
-    expect(events().at(-1)).toMatchObject({
-      event: "done",
-      deviceId: "dev-a",
-      dir,
-      replaced: true,
-    });
-    expect(readdirSync(join(machineDir(), "connections"))).toEqual(["dev-a"]);
-  });
-
   it.each([
     ["another deployment", { url: "localhost" }],
     ["another organization", { orgId: "org-2" }],
   ])("the same device id from %s is refused and nothing is written", async (_, change) => {
-    const dir = join(home, "x");
     tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
-    expect(await run(["login", "--url", base, "--dir", dir])).toBe(0);
+    expect(await run(["login", "--url", base])).toBe(0);
     const conn = stateDir("dev-a");
-    writePolicy(conn, { ...readPolicy(conn), keepAwake: "connected" });
-    writeFileSync(ownerReportPath(conn), '{"seq":7}\n', { mode: 0o600 });
-    const before = [credentialPath(conn), policyPath(conn), ownerReportPath(conn)].map((f) =>
-      readFileSync(f, "utf8"),
-    );
+    new ConsentStore(conn).set("hostServices", "on");
+    const consentFile = join(conn, "consent.json");
+    const before = [credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"));
     out.length = 0;
     const url = "url" in change ? base.replace("127.0.0.1", "localhost") : base;
     tokenAnswers = [
@@ -277,72 +278,11 @@ describe("login --json", () => {
         ...("orgId" in change && change),
       }),
     ];
-    expect(await run(["login", "--url", url, "--json", "--dir", join(home, "y")])).toBe(1);
+    expect(await run(["login", "--url", url, "--json"])).toBe(1);
     const last = events().at(-1);
     expect(last).toMatchObject({ event: "error", code: "device_id_in_use" });
     expect(String(last?.message)).toContain("capybara-device logout -c dev-a");
-    expect(
-      [credentialPath(conn), policyPath(conn), ownerReportPath(conn)].map((f) =>
-        readFileSync(f, "utf8"),
-      ),
-    ).toEqual(before);
-    expect(existsSync(join(home, "y"))).toBe(false);
-  });
-
-  it.each([
-    ["the same directory", (d: string) => d],
-    ["a directory inside it", (d: string) => join(d, "nested")],
-    ["a directory containing it", (d: string) => join(d, "..")],
-  ])(
-    "a new connection's --dir overlapping another connection's (%s) is refused",
-    async (_, pick) => {
-      const dir = join(home, "work", "a");
-      tokenAnswers = [grantedAs({ deviceId: "dev-a", deviceName: "Laptop" })];
-      expect(await run(["login", "--url", base, "--dir", dir])).toBe(0);
-      out.length = 0;
-      tokenAnswers = [grantedAs({ deviceId: "dev-b", credential: "cap_dev_b" })];
-      expect(await run(["login", "--url", base, "--json", "--dir", pick(dir)])).toBe(1);
-      const last = events().at(-1);
-      expect(last).toMatchObject({ event: "error", code: "work_dir_overlap" });
-      expect(String(last?.message)).toContain(`Laptop (dev-a)`);
-      expect(String(last?.message)).toContain("--dir");
-      expect(readdirSync(join(machineDir(), "connections"))).toEqual(["dev-a"]);
-      expect(existsSync(join(dir, "nested"))).toBe(false);
-    },
-  );
-
-  it("a --dir reaching another connection's directory through a symlink is refused", async () => {
-    const dir = join(home, "work", "a");
-    tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
-    expect(await run(["login", "--url", base, "--dir", dir])).toBe(0);
-    symlinkSync(join(home, "work"), join(home, "link"));
-    out.length = 0;
-    tokenAnswers = [grantedAs({ deviceId: "dev-b" })];
-    expect(
-      await run(["login", "--url", base, "--json", "--dir", join(home, "link", "a", "x")]),
-    ).toBe(1);
-    expect(events().at(-1)).toMatchObject({ event: "error", code: "work_dir_overlap" });
-  });
-
-  it.each([
-    ["inside the machine directory", () => join(machineDir(), "w")],
-    ["containing the machine directory", () => home],
-  ])("a --dir %s is refused", async (_, pick) => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--json", "--dir", pick()])).toBe(1);
-    const last = events().at(-1);
-    expect(last).toMatchObject({ event: "error", code: "work_dir_overlap" });
-    expect(String(last?.message)).toContain(machineDir());
-    expect(existsSync(credFile())).toBe(false);
-  });
-
-  it("logging in again keeps the connection's own directory: no overlap with itself", async () => {
-    const dir = join(home, "work", "a");
-    tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
-    expect(await run(["login", "--url", base, "--dir", dir])).toBe(0);
-    tokenAnswers = [grantedAs({ deviceId: "dev-a", credential: "new" })];
-    expect(await run(["login", "--url", base, "--dir", dir])).toBe(0);
-    expect(readCredential(stateDir("dev-a"))).toMatchObject({ credential: "new", dir });
+    expect([credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"))).toEqual(before);
   });
 
   it("an empty device or org name is not stored", async () => {
@@ -363,7 +303,7 @@ describe("login --json", () => {
       expect(existsSync(join(machineDir(), "evil"))).toBe(false);
       expect(existsSync(join(home, "cfg", "evil"))).toBe(false);
       expect(existsSync(join(machineDir(), "connections"))).toBe(false);
-      expect(existsSync(join(home, "capybara-device"))).toBe(false);
+      expect(existsSync(join(home, ".capybara", "devices"))).toBe(false);
       expect(out.join("\n")).not.toContain("cap_dev_secret");
     },
   );
@@ -389,17 +329,7 @@ describe("login --json", () => {
     expect(await run(["login", "--url", base])).toBe(0);
     expect(err.join("\n")).toContain("is a symlink");
     // a new connection: the default directory, not the symlink target's
-    expect(readCredential(stateDir())?.dir).toBe(join(home, "capybara-device", "env-1"));
-  });
-
-  it("a relative and a normalised absolute --dir of the served connection say nothing", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    const dir = join(home, "capybara-device", "env-1");
-    out.length = 0;
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--dir", `${dir}/../env-1/`])).toBe(0);
-    expect(out.some((l) => l.includes("already serves"))).toBe(false);
+    expect(readCredential(stateDir())?.dir).toBe(join(home, ".capybara", "devices", "env-1"));
   });
 
   it("an expired code ends with an error event", async () => {
@@ -434,7 +364,7 @@ describe("login", () => {
     expect(seen[0]?.body).toMatchObject({
       os: "linux",
       name: expect.any(String),
-      protocol: "capybara-device/6",
+      protocol: "capybara-device/7",
     });
     expect(seen[1]?.body).toEqual({ deviceCode: "cap_dvc_x" });
     expect(statSync(credFile()).mode & 0o777).toBe(0o600);
@@ -444,23 +374,15 @@ describe("login", () => {
       credential: "cap_dev_secret",
       deviceId: "env-1",
       orgId: "org-1",
-      mode: "os",
+      protocol: 7,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
-      dir: join(home, "capybara-device", "env-1"),
+      dir: join(home, ".capybara", "devices", "env-1"),
     });
-    for (const sub of ["workspace", "skills", "tmp", ".capybara-device"]) {
+    for (const sub of ["skills", "tmp", ".capybara-device"]) {
       expect(existsSync(join(cred.dir, sub))).toBe(true);
     }
-  });
-
-  it("a new credential resets a lost or corrupt owner-report sequence (B2 I4)", async () => {
-    mkdirSync(stateDir(), { recursive: true });
-    writeFileSync(join(stateDir(), "owner-report.json"), "{ corrupt");
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    // the new machine row starts a new sequence: the old sidecar is gone
-    expect(existsSync(join(stateDir(), "owner-report.json"))).toBe(false);
+    expect(existsSync(join(home, ".capybara", "workspace", "env-1"))).toBe(true);
   });
 
   it("stores the deployment's maxFrameBytes", async () => {
@@ -469,137 +391,21 @@ describe("login", () => {
     expect(JSON.parse(readFileSync(credFile(), "utf8")).maxFrameBytes).toBe(4_194_304);
   });
 
-  it("a new install writes the outside-per-approved-call, open-network default and says how to narrow it", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    // written, not just defaulted: version 4, outside the sandbox per approved call, the open network
-    const file = JSON.parse(readFileSync(policyPath(stateDir()), "utf8"));
-    expect(file).toMatchObject({ version: 4, ownerCeiling: NEW_INSTALL, projectPaths: [] });
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(NEW_INSTALL);
-    expect(helloOutside()).toBe(true);
-    expect(out.filter((l) => l === outsideSandboxLoginLine("env-1"))).toHaveLength(1);
-    expect(outsideSandboxLoginLine("env-1")).toContain(
-      "capybara-device ceiling set --outside-sandbox off -c env-1",
-    );
-    // the risk text is shown once, at the login that turned it on
-    expect(out.filter((l) => l === outsideSandboxRiskText("env-1"))).toHaveLength(1);
-    expect(out).not.toContain(sandboxOnlyLoginLine("env-1"));
-    expect(sandboxOnlyLoginLine("env-1")).toContain(
-      "capybara-device ceiling set --outside-sandbox on -c env-1",
-    );
-    expect(out).toContain(networkLoginLine("open", "env-1"));
-    expect(networkLoginLine("open", "env-1")).toContain("--network allowlist -c env-1");
-    // The new setup offers to add project paths.
-    expect(out.filter((l) => l.startsWith("Project reach: "))).toEqual([
-      projectReachLoginLine("paths", 0, "env-1"),
-    ]);
-    expect(out).toContainEqual(expect.stringContaining("policy add projectPaths <dir> -c env-1"));
-  });
-
-  it("an organization without outside-sandbox runs gets the same default and is told so", async () => {
-    tokenAnswers = [{ status: 200, body: { ...granted.body, outsideSandbox: "off" } }];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(NEW_INSTALL);
-    expect(out).toContain(outsideSandboxLoginLine("env-1"));
-    expect(out).toContain(OUTSIDE_SANDBOX_NOT_ALLOWED_LOGIN_LINE);
-    expect(out).not.toContain(outsideSandboxRiskText("env-1"));
-  });
-
-  it("keeps an existing policy allowing outside the sandbox and says the org does not allow it", async () => {
-    writeOutsideAllowedPolicy(stateDir());
-    tokenAnswers = [{ status: 200, body: { ...granted.body, outsideSandbox: "off" } }];
-    expect(await run(["login", "--url", base])).toBe(0);
-    // an existing policy is the owner's choice: login never rewrites it
-    expect(JSON.parse(readFileSync(policyPath(stateDir()), "utf8"))).toEqual({
-      version: 4,
-      ownerCeiling: OUTSIDE_ALLOWED,
-    });
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(OUTSIDE_ALLOWED);
-    expect(out).toContain(outsideSandboxLoginLine("env-1"));
-    expect(out).toContain(OUTSIDE_SANDBOX_NOT_ALLOWED_LOGIN_LINE);
-    expect(out).not.toContain(outsideSandboxRiskText("env-1"));
-  });
-
-  it("keeps an existing sandbox-only policy with the allowlist network", async () => {
-    mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
-    const existing = { version: 4, ownerCeiling: SANDBOX_ONLY };
-    writeFileSync(policyPath(stateDir()), `${JSON.stringify(existing)}\n`, {
-      mode: 0o600,
-    });
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(JSON.parse(readFileSync(policyPath(stateDir()), "utf8"))).toEqual(existing);
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(SANDBOX_ONLY);
-    expect(out).toContain(sandboxOnlyLoginLine("env-1"));
-    expect(out).toContain(networkLoginLine("allowlist", "env-1"));
-    expect(networkLoginLine("allowlist", "env-1")).toContain(
-      "capybara-device ceiling set --network open -c env-1",
-    );
-    expect(out).not.toContain(outsideSandboxRiskText("env-1"));
-  });
-
-  it("prints the project reach of an existing policy", async () => {
-    mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
-    const listed = mkdtempSync(join(tmpdir(), "login-project-"));
-    try {
-      const existing = {
-        version: 4,
-        ownerCeiling: { ...SANDBOX_ONLY, projectReach: "paths" },
-        projectPaths: [listed],
-      };
-      writeFileSync(policyPath(stateDir()), `${JSON.stringify(existing)}\n`, { mode: 0o600 });
-      tokenAnswers = [granted];
-      expect(await run(["login", "--url", base])).toBe(0);
-      expect(out).toContain(projectReachLoginLine("paths", 1, "env-1"));
-      expect(projectReachLoginLine("paths", 1, "env-1")).toMatch(
-        /^Project reach: paths \(1 listed;/,
-      );
-      expect(projectReachLoginLine("workspace", 0, "env-1")).toMatch(
-        /^Project reach: workspace \(/,
-      );
-    } finally {
-      rmSync(listed, { recursive: true, force: true });
-    }
-  });
-
-  it("prints the outside-sandbox line and the risk text once when the owner allows it", async () => {
-    writeOutsideAllowedPolicy(stateDir());
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(out).toContain(outsideSandboxLoginLine("env-1"));
-    expect(out.filter((l) => l === outsideSandboxRiskText("env-1"))).toHaveLength(1);
-    expect(out).not.toContain(sandboxOnlyLoginLine("env-1"));
-    expect(readPolicy(stateDir()).ownerCeiling.outsideSandbox).toBe(true);
-    expect(helloOutside()).toBe(true);
-  });
-
-  it("reports a policy-lock failure, keeps the sandbox-only line and still writes the credential", async () => {
-    // A live holder (this test process) keeps policy.json.lock fresh, so login waits about 2 s
-    // for it instead of taking it over, then fails to write the default policy.
-    mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(policyLockPath(stateDir()), String(process.pid), { mode: 0o600 });
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(err.join("\n")).toContain("Cannot set the local policy");
-    // no file: every reader sees the closed missing-file ceiling (start writes it), never open
-    expect(out).toContain(sandboxOnlyLoginLine("env-1"));
-    expect(existsSync(policyPath(stateDir()))).toBe(false);
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(MISSING_POLICY_OWNER_CEILING);
-    expect(JSON.parse(readFileSync(credFile(), "utf8")).deviceId).toBe("env-1");
-  }, 10_000);
-
   it("logging in again after the files were lost recreates the directory and marker", async () => {
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
-    const dir = join(home, "capybara-device", "env-1");
-    writeFileSync(join(dir, "workspace", "kept"), "x");
+    const dir = join(home, ".capybara", "devices", "env-1");
+    const workspace = join(home, ".capybara", "workspace", "env-1");
+    writeFileSync(join(workspace, "kept"), "x");
     rmSync(dir, { recursive: true });
+    rmSync(workspace, { recursive: true });
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
-    for (const sub of ["workspace", "skills", "tmp", ".capybara-device"]) {
+    for (const sub of ["skills", "tmp", ".capybara-device"]) {
       expect(existsSync(join(dir, sub))).toBe(true);
     }
-    expect(existsSync(join(dir, "workspace", "kept"))).toBe(false);
+    expect(existsSync(workspace)).toBe(true);
+    expect(existsSync(join(workspace, "kept"))).toBe(false);
     // A lost root under a kept directory is recreated as well.
     rmSync(join(dir, "skills"), { recursive: true });
     tokenAnswers = [granted];
@@ -611,82 +417,8 @@ describe("login", () => {
     sandbox = { ok: false, reason: "bubblewrap is missing" };
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base])).toBe(0);
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(NEW_INSTALL);
-    expect(out).toContain(outsideSandboxLoginLine("env-1"));
-    expect(out).toContain(restrictedUnavailableLoginLine("bubblewrap is missing", "env-1", true));
-    // the ceiling already allows running outside: no hint to widen it
-    expect(restrictedUnavailableLoginLine("bubblewrap is missing", "env-1", true)).not.toContain(
-      "--outside-sandbox on",
-    );
-    expect(restrictedUnavailableLoginLine("bubblewrap is missing", "env-1", false)).toContain(
-      "--outside-sandbox on -c env-1",
-    );
+    expect(out).toContain(restrictedUnavailableLoginLine("bubblewrap is missing"));
     expect(JSON.parse(readFileSync(credFile(), "utf8")).deviceId).toBe("env-1");
-  });
-
-  it("--mode docker: the default without the OS sandbox check, no risk text outside the sandbox", async () => {
-    sandbox = { ok: false, reason: "not needed in docker" };
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--mode", "docker"])).toBe(0);
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(NEW_INSTALL);
-    expect(out).toContain(outsideSandboxLoginLine("env-1"));
-    expect(out).not.toContain(outsideSandboxRiskText("env-1"));
-    expect(out.some((l) => l.includes("not needed in docker"))).toBe(false);
-  });
-
-  it("--mode docker needs no host python3: the helpers run in the pinned image", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--mode", "docker"], "darwin")).toBe(0);
-    expect([...out, ...err].join("\n")).not.toContain("python3");
-    expect(JSON.parse(readFileSync(credFile(), "utf8"))).toMatchObject({ mode: "docker" });
-  });
-
-  it("--mode docker on an architecture without a pinned image platform: refused, nothing stored", async () => {
-    hostArch = "s390x";
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--mode", "docker", "--json"])).toBe(1);
-    expect([...out, ...err].join("\n")).toContain("docker_unsupported_architecture");
-    expect(seen).toEqual([]);
-    expect(existsSync(credFile())).toBe(false);
-    err.length = 0;
-    out.length = 0;
-    expect(await run(["login", "--url", base])).toBe(0);
-  });
-
-  it("re-login of a docker device on an unpinned architecture writes the credential and warns", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--mode", "docker"])).toBe(0);
-    hostArch = "s390x";
-    out.length = 0;
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(out.join("\n")).toContain("Warning:");
-    expect(out.join("\n")).toContain("not available on this architecture");
-    expect(JSON.parse(readFileSync(credFile(), "utf8"))).toMatchObject({ mode: "docker" });
-  });
-
-  it("a new docker device beside another connection is refused late, leaving no directory", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    hostArch = "s390x";
-    err.length = 0;
-    tokenAnswers = [grantedAs({ deviceId: "env-2" })];
-    expect(await run(["login", "--url", base, "--mode", "docker"])).toBe(1);
-    expect(err.join("\n")).toContain("Nothing was stored");
-    expect(existsSync(stateDir("env-2"))).toBe(false);
-  });
-
-  it("re-login of an os device passing --mode docker is not refused or warned", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    hostArch = "s390x";
-    out.length = 0;
-    tokenAnswers = [granted];
-    const code = await run(["login", "--url", base, "--mode", "docker"]);
-    expect(err).toEqual([]);
-    expect(code).toBe(0);
-    expect(out.join("\n")).not.toContain("Warning:");
-    expect(JSON.parse(readFileSync(credFile(), "utf8"))).toMatchObject({ mode: "os" });
   });
 
   it("points at the installed login service instead of start", async () => {
@@ -705,17 +437,6 @@ describe("login", () => {
     expect(await run(["login", "--url", base])).toBe(0);
     expect(out.at(-1)).toContain("capybara-device start -c env-1");
     expect(out.at(-1)).toContain("capybara-device service install -c env-1");
-  });
-
-  it("does not open the browser with --no-browser and honours --dir / --mode", async () => {
-    tokenAnswers = [granted];
-    const dir = join(home, "custom");
-    expect(
-      await run(["login", "--url", base, "--no-browser", "--dir", dir, "--mode", "docker"]),
-    ).toBe(0);
-    expect(opened).toEqual([]);
-    expect(JSON.parse(readFileSync(credFile(), "utf8"))).toMatchObject({ dir, mode: "docker" });
-    expect(existsSync(join(dir, "workspace"))).toBe(true);
   });
 
   it("slows down on device_sign_in.slow_down", async () => {
@@ -793,34 +514,11 @@ describe("login", () => {
     for (const id of ["dev-a", "dev-b"]) {
       expect(statSync(stateDir(id)).mode & 0o777).toBe(0o700);
       expect(statSync(join(stateDir(id), "credential.json")).mode & 0o777).toBe(0o600);
-      expect(readPolicy(stateDir(id)).ownerCeiling).toEqual(NEW_INSTALL);
     }
     expect(statSync(join(machineDir(), "connections")).mode & 0o777).toBe(0o700);
     expect(JSON.parse(readFileSync(join(machineDir(), "machine.json"), "utf8"))).toEqual({
       version: 1,
     });
-  });
-
-  it("--dir or --mode differing from the served connection is not applied, and says so", async () => {
-    tokenAnswers = [grantedAs({ orgName: "Acme", deviceName: "Laptop" })];
-    expect(await run(["login", "--url", base])).toBe(0);
-    const dir = join(home, "capybara-device", "env-1");
-    out.length = 0;
-    tokenAnswers = [grantedAs({ credential: "new", orgName: "Acme", deviceName: "Laptop" })];
-    expect(
-      await run(["login", "--url", base, "--dir", join(home, "other"), "--mode", "docker"]),
-    ).toBe(0);
-    expect(readCredential(stateDir())).toMatchObject({ credential: "new", dir, mode: "os" });
-    expect(existsSync(join(home, "other"))).toBe(false);
-    expect(out).toContain(
-      `This machine already serves device env-1 (${new URL(base).host} · Acme · Laptop (env-1)): ` +
-        `it keeps its directory ${dir} and mode os. Log out of it first to change them.`,
-    );
-    // the same values say nothing
-    out.length = 0;
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base, "--dir", dir, "--mode", "os"])).toBe(0);
-    expect(out.some((l) => l.includes("already serves"))).toBe(false);
   });
 
   it("stores the device and organization names from the token", async () => {
@@ -837,17 +535,190 @@ describe("login", () => {
 
   it("the old flat credential.json does not stop a login and is left untouched", async () => {
     writeCredential(machineDir(), flatCredential());
-    writeFileSync(policyPath(machineDir()), `${JSON.stringify({ mode: "auto" })}\n`, {
-      mode: 0o600,
-    });
     const before = readFileSync(join(machineDir(), "credential.json"), "utf8");
     tokenAnswers = [grantedAs({ credential: "new" })];
     expect(await run(["login", "--url", base])).toBe(0);
     expect(readFileSync(join(machineDir(), "credential.json"), "utf8")).toBe(before);
-    expect(JSON.parse(readFileSync(policyPath(machineDir()), "utf8"))).toEqual({ mode: "auto" });
     expect(readCredential(stateDir())?.credential).toBe("new");
-    // the connection gets its own new-install policy, not the flat one
-    expect(readPolicy(stateDir()).ownerCeiling).toEqual(NEW_INSTALL);
+  });
+
+  it("login removes old-format files", async () => {
+    const conn = stateDir();
+    mkdirSync(conn, { recursive: true, mode: 0o700 });
+    for (const name of OLD_FORMAT_FILES) {
+      writeFileSync(join(conn, name), "{}", { mode: 0o600 });
+      writeFileSync(join(machineDir(), name), "{}", { mode: 0o600 });
+    }
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    for (const name of OLD_FORMAT_FILES) {
+      expect(existsSync(join(conn, name)), name).toBe(false);
+      expect(existsSync(join(machineDir(), name)), name).toBe(false);
+    }
+    expect(existsSync(credFile())).toBe(true);
+  });
+
+  it("puts the device in ~/.capybara/devices and its workspace in ~/.capybara/workspace", async () => {
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    const workspace = join(home, ".capybara", "workspace", "env-1");
+    expect(readCredential(stateDir())).toMatchObject({
+      dir: join(home, ".capybara", "devices", "env-1"),
+      protocol: 7,
+    });
+    expect(statSync(workspace).mode & 0o777).toBe(0o700);
+    expect(out.join("\n")).toContain(`workspace ${workspace}`);
+  });
+
+  it("prints the consent text with what the sandbox leaves open", async () => {
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    const text = out.join("\n");
+    expect(text).toContain(CONSENT_TEXT.en);
+    for (const residual of [
+      "reached from your local network",
+      "share its loopback",
+      "Directories on your PATH",
+      "separate git dir",
+      "hard link",
+      "`git init`, `git clone`",
+      "~/.capybara/workspace",
+    ])
+      expect(CONSENT_TEXT.en).toContain(residual);
+    for (const residual of [
+      "局域网",
+      "回环",
+      "PATH",
+      "git 目录",
+      "硬链接",
+      "git init",
+      "~/.capybara/workspace",
+    ])
+      expect(CONSENT_TEXT.zh).toContain(residual);
+    for (const gone of ["ceiling", "project reach", "allowlist"]) expect(text).not.toContain(gone);
+  });
+
+  it("a new login removes an earlier release's state directory and every connection's leftovers", async () => {
+    // an earlier release's state, with a credential of a device it served
+    const old = join(home, ".config", "capybara-device");
+    mkdirSync(join(old, "connections", "dev-old"), { recursive: true });
+    writeFileSync(join(old, "connections", "dev-old", "credential.json"), "{}", { mode: 0o600 });
+    // another connection of this machine with old-format files and a staged runtime copy
+    const other = stateDir("dev-other");
+    mkdirSync(join(other, "operation-runtime", "x"), { recursive: true });
+    writeFileSync(join(other, "policy.json"), "{}", { mode: 0o600 });
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(existsSync(old)).toBe(false);
+    expect(out).toContain(`Removed the state directory of an earlier release: ${old}`);
+    expect(existsSync(join(other, "policy.json"))).toBe(false);
+    expect(existsSync(join(other, "operation-runtime"))).toBe(false);
+    expect(existsSync(credFile())).toBe(true);
+  });
+
+  it("with XDG_CONFIG_HOME=$HOME, a ~/capybara-device holding work is left in place", async () => {
+    // old releases kept people's working directories in ~/capybara-device
+    const work = join(home, "capybara-device");
+    mkdirSync(join(work, "project", "src"), { recursive: true });
+    writeFileSync(join(work, "project", "src", "main.ts"), "work");
+    runEnv = { XDG_CONFIG_HOME: home };
+    try {
+      tokenAnswers = [granted];
+      expect(await run(["login", "--url", base])).toBe(0);
+    } finally {
+      runEnv = {};
+    }
+    expect(existsSync(join(work, "project", "src", "main.ts"))).toBe(true);
+    expect(out.join("\n")).toContain(`Left ${work} in place`);
+    expect(out.join("\n")).not.toContain(
+      `Removed the state directory of an earlier release: ${work}`,
+    );
+  });
+
+  it("with XDG_CONFIG_HOME=$HOME, removes the old state and keeps the working directories beside it", async () => {
+    // the merge-base layout: state and working directories both in ~/capybara-device
+    const old = join(home, "capybara-device");
+    const conn = join(old, "connections", "dev");
+    mkdirSync(conn, { recursive: true });
+    writeFileSync(join(old, "machine.json"), "{}");
+    writeFileSync(join(conn, "credential.json"), JSON.stringify({ dir: join(old, "dev") }));
+    writeFileSync(join(conn, "policy.json"), "{}");
+    writeFileSync(join(conn, "service.log"), "log");
+    writeFileSync(join(conn, "credential.json.123.tmp"), "{}");
+    mkdirSync(join(old, "run"), { recursive: true });
+    writeFileSync(join(old, "run", "x.sock"), "");
+    mkdirSync(join(old, ".install-cache", "pkg"), { recursive: true });
+    mkdirSync(join(old, "dev", "workspace"), { recursive: true });
+    writeFileSync(join(old, "dev", "workspace", "f"), "work");
+    // a file in a connection directory that is not the program's stays too
+    writeFileSync(join(conn, "notes.txt"), "mine");
+    runEnv = { XDG_CONFIG_HOME: home };
+    try {
+      tokenAnswers = [granted];
+      expect(await run(["login", "--url", base])).toBe(0);
+    } finally {
+      runEnv = {};
+    }
+    expect(readFileSync(join(old, "dev", "workspace", "f"), "utf8")).toBe("work");
+    expect(readFileSync(join(conn, "notes.txt"), "utf8")).toBe("mine");
+    for (const gone of [
+      "machine.json",
+      "run",
+      ".install-cache",
+      "connections/dev/credential.json",
+      "connections/dev/policy.json",
+      "connections/dev/service.log",
+      "connections/dev/credential.json.123.tmp",
+    ]) {
+      expect(existsSync(join(old, gone)), gone).toBe(false);
+    }
+    expect(out.join("\n")).toContain(
+      `Left ${old} (holds files that are not state: connections, dev)`,
+    );
+    expect(out.join("\n")).not.toContain(
+      `Removed the state directory of an earlier release: ${old}`,
+    );
+  });
+
+  it("never removes a program directory that holds a stored working directory", async () => {
+    const old = join(home, ".config", "capybara-device");
+    const conn = join(old, "connections", "dev");
+    mkdirSync(conn, { recursive: true });
+    // a credential naming a working directory inside the old program's `run` tree
+    writeFileSync(join(conn, "credential.json"), JSON.stringify({ dir: join(old, "run", "w") }));
+    mkdirSync(join(old, "run", "w"), { recursive: true });
+    writeFileSync(join(old, "run", "w", "f"), "work");
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(readFileSync(join(old, "run", "w", "f"), "utf8")).toBe("work");
+    expect(existsSync(join(conn, "credential.json"))).toBe(false);
+    expect(out.join("\n")).toContain(`Left ${old} (holds files that are not state: run)`);
+  });
+
+  it("leaves a capybara-device directory without old-state markers, or a symlinked one", async () => {
+    // a directory without markers, and a connections entry that is a symlink to a credential
+    const old = join(home, ".config", "capybara-device");
+    const elsewhere = join(home, "elsewhere");
+    mkdirSync(join(elsewhere, "dev-x"), { recursive: true });
+    writeFileSync(join(elsewhere, "dev-x", "credential.json"), "{}");
+    mkdirSync(join(old, "connections"), { recursive: true });
+    symlinkSync(join(elsewhere, "dev-x"), join(old, "connections", "dev-x"));
+    writeFileSync(join(old, "notes.txt"), "mine");
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(existsSync(join(old, "notes.txt"))).toBe(true);
+    expect(existsSync(join(elsewhere, "dev-x", "credential.json"))).toBe(true);
+    expect(out.join("\n")).toContain(`Left ${old} in place`);
+    // a symlinked old state directory is not followed either
+    rmSync(old, { recursive: true });
+    mkdirSync(join(elsewhere, "state"), { recursive: true });
+    writeFileSync(join(elsewhere, "state", "machine.json"), "{}");
+    symlinkSync(join(elsewhere, "state"), old);
+    out.length = 0;
+    tokenAnswers = [granted];
+    expect(await run(["login", "--url", base])).toBe(0);
+    expect(existsSync(join(elsewhere, "state", "machine.json"))).toBe(true);
+    expect(out.join("\n")).toContain(`Left ${old} in place`);
   });
 
   it("tightens a machine directory other users can read to 0700", async () => {
@@ -953,16 +824,9 @@ describe("platform", () => {
     for (const argv of [["login", "--url", base], ["status"], ["logout"], ["start"]]) {
       err.length = 0;
       expect(await run(argv, "win32")).toBe(1);
-      expect(err[0]).toBe("capybara-device runs on macOS and Linux. On Windows use WSL or Docker.");
+      expect(err[0]).toBe(
+        "capybara-device runs on macOS and Linux. On Windows run it inside WSL2.",
+      );
     }
-  });
-
-  it("policy set and show go through the connection's directory", async () => {
-    tokenAnswers = [granted];
-    expect(await run(["login", "--url", base])).toBe(0);
-    expect(await run(["policy", "set", "allowedDomains", "a.com"])).toBe(0);
-    out.length = 0;
-    expect(await run(["policy"])).toBe(0);
-    expect(JSON.parse(out[0] ?? "").allowedDomains).toEqual(["a.com"]);
   });
 });

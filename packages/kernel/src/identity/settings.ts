@@ -1,4 +1,4 @@
-import { EXTENSION_NAME_RE, narrowerProjectReach } from "@capybara-hq/plugin-sdk";
+import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { z } from "zod";
 import {
@@ -47,6 +47,7 @@ import {
   platformRetentionRow,
   StoredPlatformRetentionSchema,
 } from "../retention/policy.js";
+import { narrowerProjectReach } from "../sandbox/device-sandbox.js";
 import {
   type AllowedProfilesView,
   applyDevicesNetworkPatch,
@@ -1333,7 +1334,7 @@ export class SettingsService {
                 (needsOpenNetwork(scope) &&
                   (networkNarrowed || following?.has(row.device_id) === true)) ||
                 (outsideOff && needsFullCeiling(scope)) ||
-                (reachTightened && reachNarrowed(scope, r.after.projectReach.ceiling)),
+                (reachTightened && reachNarrowed(scope, row, r.after.projectReach.ceiling)),
           // only a widening resets Full consent: a narrowing keeps what it covered
           (r.before.outsideSandbox.permission === "off" &&
             r.after.outsideSandbox.permission === "allowed") ||
@@ -1341,8 +1342,6 @@ export class SettingsService {
           reachTightened,
           r.after.allowedProfiles.value,
         );
-        // running outside the sandbox switched off closes the host gate on every device
-        if (outsideOff) await this.ceilings.oweHostServiceStopsLocked({}, "platform");
         if (reachChanged && !reachTightened)
           await this.ceilings.invalidateProjectReachWideningLocked(
             r.before.projectReach.ceiling,
