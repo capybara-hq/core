@@ -1786,6 +1786,87 @@ describe("capacity limits and metrics (task 1.2c)", () => {
   });
 });
 
+describe("cold calls across replicas at the guard's launch limit (2.7c(b))", () => {
+  /**
+   * The guard as it is today (engine-proxy.ts): `MAX_CONCURRENT_LAUNCHES` (2) launch slots shared
+   * by every owner, so every replica of the deployment; a launch beyond them is refused at once
+   * with a `launches` capacity error. Launches stay in flight until `release()`, so the overlap
+   * is exact.
+   */
+  function sharedGuard(slots = 2) {
+    const held: (() => void)[] = [];
+    let inFlight = 0;
+    const real = vi.mocked(startExtensionSandbox).getMockImplementation();
+    vi.mocked(startExtensionSandbox).mockImplementation(async (...args) => {
+      if (inFlight >= slots) {
+        throw new ExtensionSandboxCapacityError(
+          `The extension Engine guard is at its limit of ${slots} concurrent launches`,
+        );
+      }
+      inFlight++;
+      try {
+        await new Promise<void>((resolve) => held.push(resolve));
+        return await (real as NonNullable<typeof real>)(...args);
+      } finally {
+        inFlight--;
+      }
+    });
+    return {
+      launching: () => inFlight,
+      /** Lets the oldest held launch finish. */
+      release: () => held.shift()?.(),
+    };
+  }
+
+  it.fails("lets the second replica's cold call wait for a launch slot instead of refusing it", async () => {
+    const replica0 = supervisor(undefined, "revision-a");
+    const replica1 = supervisor(undefined, "revision-a");
+    await replica0.register();
+    await replica1.register();
+    const guard = sharedGuard();
+    // Warm-up after a deploy: replica 0's first calls start lanes for two orgs and take both
+    // launch slots.
+    const first = replica0.invoke("run", ["a"], org("org-a"));
+    const second = replica0.invoke("run", ["b"], org("org-b"));
+    await vi.waitFor(() => expect(guard.launching()).toBe(2));
+    // Replica 1's first call for another org needs a lane while both slots are taken.
+    const third = replica1.invoke("run", ["c"], org("org-c")).catch((error: unknown) => error);
+    // From here every launch finishes soon after it starts: slots free up as on a real host.
+    const pump = setInterval(() => guard.release(), 5);
+    try {
+      await expect(first).resolves.toBe("a");
+      await expect(second).resolves.toBe("b");
+      // The contract: the caller waits for a slot and gets its result. Today it gets the guard's
+      // refusal, ExtensionSandboxCapacityError, as in the 2.7a prod runs (one per engine_capacity
+      // start failure, on both replicas, during warm-up only). Hence it.fails until the fix.
+      const result = await third;
+      expect(result).not.toBeInstanceOf(ExtensionSandboxCapacityError);
+      expect(result).toBe("c");
+    } finally {
+      clearInterval(pump);
+    }
+  });
+
+  it("refuses the second replica's cold call with the guard's capacity error today", async () => {
+    const replica0 = supervisor(undefined, "revision-a");
+    const replica1 = supervisor(undefined, "revision-a");
+    await replica0.register();
+    await replica1.register();
+    const guard = sharedGuard();
+    const first = replica0.invoke("run", ["a"], org("org-a"));
+    const second = replica0.invoke("run", ["b"], org("org-b"));
+    await vi.waitFor(() => expect(guard.launching()).toBe(2));
+    // Nothing on replica 1 is queued or overloaded: the refusal is the guard's, not admission's.
+    await expect(replica1.invoke("run", ["c"], org("org-c"))).rejects.toBeInstanceOf(
+      ExtensionSandboxCapacityError,
+    );
+    guard.release();
+    guard.release();
+    await expect(first).resolves.toBe("a");
+    await expect(second).resolves.toBe("b");
+  });
+});
+
 describe("lane groups and classes", () => {
   it("applies class limits and uses queue age independently of ready utilization", () => {
     const streaming = { ...manifest, provides: ["channel@1"] };
