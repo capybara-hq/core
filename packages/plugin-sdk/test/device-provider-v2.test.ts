@@ -5,6 +5,7 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
   DeviceRequestNotSentError,
+  EXEC_ENV_MAX_ENTRIES,
   type ExecRequest,
   isDeviceRequestNotSent,
   isPermissionProfile,
@@ -128,6 +129,17 @@ describe("device-provider@2", () => {
     expect(() => parseExecRequest({ ...request, env: { A: 1 } })).toThrow(/env/);
   });
 
+  it("refuses environment names and values a command line cannot carry, and too many", () => {
+    for (const env of [{ "": "x" }, { "A=B": "x" }, { "A\0": "x" }, { A: "x\0y" }])
+      expect(() => parseExecRequest({ ...request, env }), JSON.stringify(env)).toThrow(/env/);
+    const many = (n: number) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`V${i}`, ""]));
+    expect(parseExecRequest({ ...request, env: many(EXEC_ENV_MAX_ENTRIES) }).env).toBeDefined();
+    expect(() => parseExecRequest({ ...request, env: many(EXEC_ENV_MAX_ENTRIES + 1) })).toThrow(
+      /at most/,
+    );
+  });
+
   it("reports no changeHint and no limitedBy", () => {
     const report = {
       revision: "r1",
@@ -190,5 +202,16 @@ describe("device-provider@2", () => {
       | "concurrentExec";
     expectTypeOf<Extract<Removed, keyof DeviceProvider>>().toEqualTypeOf<never>();
     expectTypeOf<DeviceProvider["kill"]>().returns.resolves.toEqualTypeOf<{ killed: string[] }>();
+    // the instance's network baseline comes with create, resume and every service start
+    expectTypeOf<Parameters<DeviceProvider["create"]>[0]["rules"]>().toEqualTypeOf<
+      ExecRequest["rules"]
+    >();
+    expectTypeOf<Parameters<DeviceProvider["resume"]>[1]>().toEqualTypeOf<{
+      rules: ExecRequest["rules"];
+    }>();
+    expectTypeOf<Parameters<NonNullable<DeviceProvider["ensureService"]>>[2]>().toEqualTypeOf<{
+      rules: ExecRequest["rules"];
+      ifRunning?: boolean;
+    }>();
   });
 });

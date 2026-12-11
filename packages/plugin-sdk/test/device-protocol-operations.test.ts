@@ -115,6 +115,8 @@ describe("protocol 8 operations", () => {
       ["backgroundStatus", { tag, rules }],
       ["backgroundTail", { tag, fromByte: -1, maxBytes: 10 }],
       ["backgroundTail", { tag, fromByte: 0, maxBytes: 65537 }],
+      // a window must fit one UTF-8 character
+      ["backgroundTail", { tag, fromByte: 0, maxBytes: 3 }],
       ["backgroundTail", { tag, fromByte: 0.5, maxBytes: 10 }],
       ["kill", { tags: ["a b"] }],
       ["kill", { tags: "a" }],
@@ -125,10 +127,15 @@ describe("protocol 8 operations", () => {
 
   it("parses the lifecycle operations", () => {
     const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 600 };
-    expect(parse("create", { limits }).args).toEqual({ limits });
-    for (const op of ["resume", "suspend", "destroy"]) expect(parse(op, {}).args, op).toEqual({});
+    expect(parse("create", { limits, rules }).args).toEqual({ limits, rules });
+    expect(parse("resume", { rules }).args).toEqual({ rules });
+    for (const op of ["suspend", "destroy"]) expect(parse(op, {}).args, op).toEqual({});
     for (const [op, args] of [
-      ["create", {}],
+      ["create", { rules }],
+      // the instance's network baseline is required, and an owner device's
+      ["create", { limits }],
+      ["resume", {}],
+      ["resume", { rules: { ...rules, publicNetwork: { allowlist: ["example.com"] } } }],
       ["create", { limits: { ...limits, network: { kind: "open-public", hosts: [] } } }],
       ["create", { limits: { ...limits, maxCommandSeconds: "x" } }],
       ["resume", { reason: "x" }],
@@ -183,6 +190,22 @@ describe("protocol 8 operations", () => {
     expect(() => parseOpResult("kill", { killed: ["A"] })).toThrow(DeviceProtocolError);
     expect(parseOpResult("resume", { state: "gone" })).toEqual({ state: "gone" });
     expect(() => parseOpResult("resume", { state: "paused" })).toThrow(DeviceProtocolError);
+    expect(parseOpResult("readFile", { dataB64: "YQ==", truncated: false })).toEqual({
+      dataB64: "YQ==",
+      truncated: false,
+    });
+    expect(parseOpResult("stat", { size: 0, isDir: true })).toEqual({ size: 0, isDir: true });
+    for (const [op, bad] of [
+      ["readFile", { dataB64: "YQ==", truncated: false, extra: 1 }],
+      ["readFile", { dataB64: "not base64!", truncated: false }],
+      ["stat", { size: 1, isDir: false, mode: 644 }],
+      ["stat", { size: -1, isDir: false }],
+      ["stat", { size: 1.5, isDir: false }],
+      ["create", { roots: { workspace: "/w", skills: "/s", tmp: "/t" }, extra: 1 }],
+    ] as const)
+      expect(() => parseOpResult(op, bad), `${op} ${JSON.stringify(bad)}`).toThrow(
+        DeviceProtocolError,
+      );
     for (const op of ["writeFile", "suspend", "destroy"] as const) {
       expect(parseOpResult(op, null)).toBeNull();
       expect(() => parseOpResult(op, {}), op).toThrow(DeviceProtocolError);

@@ -1186,6 +1186,9 @@ export const DEVICE_ACCESS_MAX_SERVICES = 4;
 export const DEVICE_BACKGROUND_TAIL_MAX_BYTES = 65536;
 
 // @public
+export const DEVICE_BACKGROUND_TAIL_MIN_BYTES = 4;
+
+// @public
 export const DEVICE_DEFAULT_STATE_PATH = "~/.config/capybara-device";
 
 // @public
@@ -1427,6 +1430,7 @@ export interface DeviceProvider {
         name: string;
         image?: string;
         limits: SandboxLimits;
+        rules: OperationRules;
         fileSystem: FileSystemHandle_2;
         signal: AbortSignal;
         fence: DeviceFence;
@@ -1442,9 +1446,10 @@ export interface DeviceProvider {
     destroyFileSystem(fs: FileSystemHandle_2, signal: AbortSignal): Promise<void>;
     destroyFileSystemByName(name: string, signal: AbortSignal): Promise<void>;
     readonly dialIn?: DialInHandler;
-    ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
+    ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, opts: {
+        rules: OperationRules;
         ifRunning?: boolean;
-    }): Promise<DeviceServiceStatus>;
+    }, signal: AbortSignal): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<ExecResult>;
     kill(h: SandboxHandle, args: {
         tags: string[];
@@ -1473,7 +1478,9 @@ export interface DeviceProvider {
         truncated: boolean;
     } | null>;
     report(device: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
-    resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
+    resume(h: SandboxHandle, args: {
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<"resumed" | "gone">;
     scan?(h: SandboxHandle, base: string, opts: {
         signal: AbortSignal;
     }): Promise<{
@@ -1562,12 +1569,6 @@ export function deviceServiceFilesDigest(files: Record<string, Uint8Array>): str
 
 // @public
 export function deviceServiceId(extension: string, name: string): string;
-
-// @public
-export interface DeviceServiceNetwork {
-    hosts: string[];
-    kind: "open-public" | "allowlist";
-}
 
 // @public
 export interface DeviceServiceRollCheck {
@@ -2046,6 +2047,9 @@ export interface EventFilterClause {
     op: "eq" | "in" | "contains";
     value: TriggerFactValue;
 }
+
+// @public
+export const EXEC_ENV_MAX_ENTRIES = 256;
 
 // @public
 export const EXEC_NETWORK_REPORT_MAX = 20;

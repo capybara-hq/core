@@ -10,6 +10,7 @@
 
 import {
   DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+  DEVICE_BACKGROUND_TAIL_MIN_BYTES,
   type ExecRequest,
   type ExecResult,
   type ExecStatus,
@@ -54,7 +55,8 @@ export const DEVICE_DIAL_IN_PROTOCOL = `capybara-device/${DEVICE_PROTOCOL_VERSIO
 /**
  * The operations the kernel asks a device to run, one per `device-provider@2` call:
  *
- * - work, carrying the call's rules: `exec`, `backgroundStart`, `readFile`, `writeFile`, `stat`;
+ * - work, carrying the call's rules: `exec`, `backgroundStart`, `readFile`, `writeFile`, `stat`
+ *   (`create` and `resume` carry the instance's network baseline the same way);
  * - on commands already started (by tag): `backgroundStatus`, `backgroundTail`, `kill`;
  * - browsing for the project picker: `list`, `scan`;
  * - lifecycle: `create`, `resume`, `suspend`, `destroy`.
@@ -177,6 +179,10 @@ export interface DeviceStatArgs {
 export type DeviceStatResult = { size: number; isDir: boolean } | null;
 export interface DeviceCreateArgs {
   limits: SandboxLimits;
+  rules: OperationRules;
+}
+export interface DeviceResumeArgs {
+  rules: OperationRules;
 }
 export interface DeviceCreateResult {
   roots: SandboxRoots;
@@ -267,12 +273,16 @@ function posInt(o: Record<string, unknown>, k: string): number {
   return v;
 }
 
-function nonNegativeInt(o: Record<string, unknown>, k: string, max = Number.MAX_SAFE_INTEGER) {
+function boundedInt(o: Record<string, unknown>, k: string, min: number, max: number): number {
   const v = o[k];
-  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > max) {
-    throw new DeviceProtocolError(`field "${k}" must be an integer from 0 to ${max}`);
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min || v > max) {
+    throw new DeviceProtocolError(`field "${k}" must be an integer from ${min} to ${max}`);
   }
   return v;
+}
+
+function nonNegativeInt(o: Record<string, unknown>, k: string): number {
+  return boundedInt(o, k, 0, Number.MAX_SAFE_INTEGER);
 }
 
 function obj(v: unknown, what: string): Record<string, unknown> {
@@ -451,7 +461,12 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       return {
         tag: tag(a.tag, 'field "tag"'),
         fromByte: nonNegativeInt(a, "fromByte"),
-        maxBytes: nonNegativeInt(a, "maxBytes", DEVICE_BACKGROUND_TAIL_MAX_BYTES),
+        maxBytes: boundedInt(
+          a,
+          "maxBytes",
+          DEVICE_BACKGROUND_TAIL_MIN_BYTES,
+          DEVICE_BACKGROUND_TAIL_MAX_BYTES,
+        ),
       };
     case "kill":
       keys(a, ["tags"]);
@@ -487,9 +502,11 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       keys(a, ["base"]);
       return { base: absolutePath(a.base, 'field "base"') };
     case "create":
-      keys(a, ["limits"]);
-      return { limits: parseLimits(a.limits) };
+      keys(a, ["limits", "rules"]);
+      return { limits: parseLimits(a.limits), rules: ownerRules(a.rules) };
     case "resume":
+      keys(a, ["rules"]);
+      return { rules: ownerRules(a.rules) };
     case "suspend":
     case "destroy":
       keys(a, []);
@@ -571,7 +588,12 @@ function parseStatusResult(result: unknown): ExecStatus {
   return out;
 }
 
-/** Validates the `result` of a successful `res` for `op`; throws {@link DeviceProtocolError}. */
+/**
+ * Validates the `result` of a successful `res` for `op`; throws {@link DeviceProtocolError}. It
+ * checks the result alone: the caller holds the request and checks the rest (the kernel keeps only
+ * the `killed` tags it asked to kill, and checks that a tail's `nextByte` lies from the requested
+ * `fromByte` to `fromByte + maxBytes`).
+ */
 export function parseOpResult<Op extends DeviceOp>(op: Op, result: unknown): DeviceOpResults[Op];
 export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[DeviceOp] {
   switch (op) {
@@ -605,15 +627,22 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
     case "readFile": {
       if (result === null) return null;
       const r = obj(result, "readFile result");
-      return { dataB64: str(r, "dataB64"), truncated: bool(r, "truncated") };
+      keys(r, ["dataB64", "truncated"]);
+      const dataB64 = str(r, "dataB64");
+      if (!isBase64(dataB64)) throw new DeviceProtocolError('field "dataB64" must be base64');
+      return { dataB64, truncated: bool(r, "truncated") };
     }
     case "stat": {
       if (result === null) return null;
       const r = obj(result, "stat result");
-      return { size: num(r, "size"), isDir: bool(r, "isDir") };
+      keys(r, ["size", "isDir"]);
+      return { size: nonNegativeInt(r, "size"), isDir: bool(r, "isDir") };
     }
-    case "create":
-      return { roots: parseRoots(obj(result, "create result").roots) };
+    case "create": {
+      const r = obj(result, "create result");
+      keys(r, ["roots"]);
+      return { roots: parseRoots(r.roots) };
+    }
     case "resume": {
       const r = obj(result, "resume result");
       keys(r, ["state"]);

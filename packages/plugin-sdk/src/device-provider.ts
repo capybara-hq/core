@@ -203,7 +203,8 @@ export interface ExecResult {
   truncated: boolean;
   /**
    * The private hosts the command was refused and reached ({@link ExecNetworkReport}), from a
-   * provider declaring `privateHosts`. Metadata is never reported.
+   * provider declaring `privateHosts`. The provider deduplicates each list and keeps at most
+   * `EXEC_NETWORK_REPORT_MAX` entries per list; metadata is never reported.
    */
   network?: ExecNetworkReport;
   /**
@@ -228,6 +229,9 @@ function positiveInteger(v: unknown, what: string): number {
   return v;
 }
 
+/** The most environment variables one {@link ExecRequest} sets. */
+export const EXEC_ENV_MAX_ENTRIES = 256;
+
 function boundedId(v: unknown, what: string): string {
   if (typeof v !== "string" || v === "" || v.length > 128)
     throw new TypeError(`${what} must be a non-empty string of at most 128 characters`);
@@ -236,7 +240,8 @@ function boundedId(v: unknown, what: string): string {
 
 /**
  * Strictly parses an {@link ExecRequest} and returns a frozen copy; throws a `TypeError` naming the
- * field. `command` is non-empty; `cwd` an absolute path; `env` string values; `timeoutMs` and
+ * field. `command` is non-empty; `cwd` an absolute path; `env` at most {@link EXEC_ENV_MAX_ENTRIES}
+ * entries, each a non-empty name without `=` or NUL and a string value without NUL; `timeoutMs` and
  * `maxOutputBytes` positive integers; `tag` matches {@link SANDBOX_TAG_RE}; `rules` passes
  * `parseOperationRules`. Unknown keys are refused.
  */
@@ -258,9 +263,15 @@ export function parseExecRequest(x: unknown): ExecRequest {
   let env: Record<string, string> | undefined;
   if (x.env !== undefined) {
     if (!isRecord(x.env)) throw new TypeError("exec request env must be an object");
+    const entries = Object.entries(x.env);
+    if (entries.length > EXEC_ENV_MAX_ENTRIES)
+      throw new TypeError(`exec request env must have at most ${EXEC_ENV_MAX_ENTRIES} entries`);
     env = {};
-    for (const [k, v] of Object.entries(x.env)) {
-      if (typeof v !== "string") throw new TypeError(`exec request env ${k} must be a string`);
+    for (const [k, v] of entries) {
+      if (k === "" || k.includes("=") || k.includes("\0"))
+        throw new TypeError("exec request env names must be non-empty, without = or NUL");
+      if (typeof v !== "string" || v.includes("\0"))
+        throw new TypeError(`exec request env ${k} must be a string without NUL`);
       env[k] = v;
     }
     Object.freeze(env);
@@ -353,7 +364,7 @@ export function parseExecResult(x: unknown): ExecResult {
 export interface ExecStatus {
   /**
    * `running`; `exited` (it ended: finished, timed out, killed or aborted); `unknown` (the provider
-   * has no record of the tag: it never ran there, or its record is gone with the instance).
+   * has no record of the tag, which on a live instance means it never ran there).
    */
   state: "running" | "exited" | "unknown";
   /** With `exited`: the exit code, null when it was killed, timed out or aborted. */
@@ -364,6 +375,12 @@ export interface ExecStatus {
 
 /** The most bytes one {@link DeviceProvider.backgroundTail} returns. */
 export const DEVICE_BACKGROUND_TAIL_MAX_BYTES = 65_536;
+
+/**
+ * The fewest bytes a {@link DeviceProvider.backgroundTail} may ask for: one UTF-8 character, so a
+ * window that never splits a character always makes progress.
+ */
+export const DEVICE_BACKGROUND_TAIL_MIN_BYTES = 4;
 
 /** A window of a background command's retained output ({@link DeviceProvider.backgroundTail}). */
 export interface ExecTail {
@@ -435,7 +452,8 @@ export const LOOPBACK_MAX_PORTS_PER_SERVICE = 32;
  * - `address`: the destination's address is closed (an IP literal in a closed class, or a name
  *   resolving to a private or local address: "address is …", "resolved to …"), or the host is
  *   malformed. No host grant reaches it, only a command run outside the sandbox.
- * - `device`: the host is not on the operation's allowlist ("host is not on the allow list").
+ * - `device`: the host is not on the call's allowlist (`rules.publicNetwork.allowlist`: "host is
+ *   not on the allow list").
  * - `unknown`: any other reason (a proxy that names none, a failed fake-IP lookup).
  */
 export function sandboxProxyRefusalLayer(reason: string): NetworkBlockLayer {
@@ -790,12 +808,12 @@ export function deviceServiceId(extension: string, name: string): string {
 
 /**
  * A long-lived service process in a device ({@link DeviceProvider.ensureService}), started on an
- * extension's behalf. It runs under the device's own sandbox (not under any one call's rules),
- * writes only in its own state directory (outside every project root; `files` are written before
- * start into its code directory, read only for the service where the provider can separate code
- * from state, else the state directory), reaches the network the provider applies to the
- * instance, and is killed with the instance on suspend and destroy. It speaks the service socket
- * protocol (`device-service.ts`).
+ * extension's behalf. It runs under the device's own sandbox (not under any one call's write
+ * roots) and under the device's network rules (`opts.rules` of `ensureService`, never wider), writes
+ * only in its own state directory (outside every project root; `files` are written before start
+ * into its code directory, read only for the service where the provider can separate code from
+ * state, else the state directory), and is killed with the instance on suspend and destroy. It
+ * speaks the service socket protocol (`device-service.ts`).
  */
 export interface DeviceServiceSpec {
   /**
@@ -947,6 +965,13 @@ export interface DeviceStream {
  * (`DEVICE_METADATA_CIDRS` and the metadata host names) for the whole instance and keeps loopback
  * open inside the instance, so a listener one command starts is reached from the next.
  *
+ * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
+ * work call. The public network a provider applies to the whole instance (an egress proxy, a
+ * creation-time allowlist such as E2B's `denyOut`) is the one from the most recent rules it
+ * received. A narrower allowlist applies at once to what already runs, background commands and
+ * device services included. A provider must never apply a public network wider than the latest
+ * rules it received, and before it received any rules nothing public is reachable (fail closed).
+ *
  * **File systems and instances.** `createFileSystem` makes a device's files; they live until
  * `destroyFileSystem` (the device is deleted). `create` makes an instance attached to an
  * existing file system; `destroy` / `destroyByName` drop the instance only and keep the files, and
@@ -955,8 +980,9 @@ export interface DeviceStream {
  * its volumes exist before mounting them, because Docker would otherwise create empty volumes).
  *
  * **Gone instances.** When the instance is definitely gone: `resume` returns `gone`; `exec`,
- * `startBackground`, `readFile`, `writeFile`, `stat` and `kill` throw {@link SandboxGoneError};
- * `suspend` / `destroy` succeed as usual.
+ * `startBackground`, `backgroundStatus`, `backgroundTail`, `kill`, `readFile`, `writeFile` and
+ * `stat` throw {@link SandboxGoneError} (nothing of the instance runs any more, so every tag on it
+ * ended); `suspend` / `destroy` succeed as usual.
  *
  * **Auto-start**: when the instance still exists but is stopped or paused (for a reason outside the
  * kernel: host or daemon restart, a process in the sandbox stopping its init, an idle sweep that
@@ -1027,6 +1053,9 @@ export interface DeviceProvider {
    * Creates an instance attached to `fileSystem`. Without `image` the provider uses its own
    * published image. Throws {@link FileSystemGoneError} when the file system is gone.
    *
+   * `rules`: the instance's network baseline (see "Instance network"), so a provider whose egress
+   * is fixed at creation applies it from the start.
+   *
    * `fence`: the new instance starts with this token stored; a provider should throw
    * {@link StaleFenceError}, leaving everything as it is, when an instance it would replace under
    * `name` carries a higher token.
@@ -1035,12 +1064,21 @@ export interface DeviceProvider {
     name: string;
     image?: string;
     limits: SandboxLimits;
+    rules: OperationRules;
     fileSystem: FileSystemHandle;
     signal: AbortSignal;
     fence: DeviceFence;
   }): Promise<SandboxHandle>;
-  /** `gone` means the provider no longer has this instance. */
-  resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
+  /**
+   * Starts a suspended instance again, files kept. `gone` means the provider no longer has this
+   * instance. `rules` is the network baseline the restarted instance applies (a resume may restart
+   * the instance's egress components, which then apply these rules, never older ones).
+   */
+  resume(
+    h: SandboxHandle,
+    args: { rules: OperationRules },
+    signal: AbortSignal,
+  ): Promise<"resumed" | "gone">;
   /** Files must be kept. Succeeds when the instance does not exist. */
   suspend(h: SandboxHandle, signal: AbortSignal): Promise<void>;
   /**
@@ -1072,8 +1110,13 @@ export interface DeviceProvider {
   /**
    * The state of the command run under `tag`, for **any** tag the provider ran on this instance,
    * foreground (`exec`) or background (`startBackground`): the kernel asks it to learn that an
-   * aborted command ended and to settle a call whose outcome it lost. `unknown` means the provider
-   * has no record of the tag. A read only: it never starts or resumes the instance.
+   * aborted command ended and to settle a call whose outcome it lost.
+   *
+   * The provider **must** keep the record of every tag it ran for as long as the instance exists
+   * (across suspend and resume), so `unknown` on a live instance means the tag never ran there:
+   * the kernel relies on it to settle a lost call as not run, and never runs a call twice. A gone
+   * instance throws {@link SandboxGoneError}. A read only: it never starts or resumes the
+   * instance.
    */
   backgroundStatus(
     h: SandboxHandle,
@@ -1083,10 +1126,13 @@ export interface DeviceProvider {
   /**
    * A window of a background command's retained output. `fromByte` and `nextByte` count bytes of
    * the combined output (stdout and stderr in the order the provider received them); the window's
-   * bytes come back split by stream, at most `maxBytes` (at most
-   * {@link DEVICE_BACKGROUND_TAIL_MAX_BYTES}) of them, ending early rather than splitting a UTF-8
-   * character. At or past the end, both strings are empty and `nextByte` is `fromByte`. A read
-   * only: it never starts or resumes the instance.
+   * bytes come back split by stream, at most `maxBytes` of them (from
+   * {@link DEVICE_BACKGROUND_TAIL_MIN_BYTES} to {@link DEVICE_BACKGROUND_TAIL_MAX_BYTES}), ending
+   * early rather than splitting a UTF-8 character. The bytes are decoded as UTF-8, an invalid
+   * sequence replaced by U+FFFD. At or past the end, and for a tag the provider has no record of,
+   * both strings are empty, `nextByte` is `fromByte` and `truncated` is false (the kernel tells
+   * the two apart with {@link DeviceProvider.backgroundStatus}). A gone instance throws
+   * {@link SandboxGoneError}. A read only: it never starts or resumes the instance.
    */
   backgroundTail(
     h: SandboxHandle,
@@ -1187,6 +1233,11 @@ export interface DeviceProvider {
    * it runs other files than the spec's: then it is stopped and started on them. The kernel has
    * passed the launch through the command review before it calls this.
    *
+   * `opts.rules`: the device's rules, the same the kernel computes for a work call of the calling
+   * conversation. The service runs under their network (see "Instance network"); a running service
+   * whose rules narrowed is held to the new ones at once, restarted if the provider cannot narrow
+   * it in place.
+   *
    * With `opts.ifRunning` it never starts anything and reads only `spec.name` (the kernel sends
    * `{ name, runtime: "node", entry: "", args: [], files: {} }`, which must not be refused): a
    * running service is kept and answers its status (with its `filesDigest` when known, so the
@@ -1197,8 +1248,8 @@ export interface DeviceProvider {
   ensureService?(
     h: SandboxHandle,
     spec: DeviceServiceSpec,
+    opts: { rules: OperationRules; ifRunning?: boolean },
     signal: AbortSignal,
-    opts?: { ifRunning?: boolean },
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */
   stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;

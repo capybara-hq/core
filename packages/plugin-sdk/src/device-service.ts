@@ -47,15 +47,6 @@
  */
 
 /**
- * The network a device service runs under (`service.ensure` on the device protocol): the device's
- * network setting.
- */
-export interface DeviceServiceNetwork {
-  kind: "open-public" | "allowlist";
-  hosts: string[];
-}
-
-/**
  * The request body the kernel sends a running service before restarting it on new files (an
  * upgraded extension, {@link DeviceServiceRollCheck}). A service that answers
  * `{"busy":true,"reason":"…"}` is kept running (a person is using it); the kernel asks again at a

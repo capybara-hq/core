@@ -28,8 +28,8 @@ const hello = { roots, sessionIsolation: true, consent };
 const parseHello = (o: unknown) => parseDeviceFrame(o, "hello");
 
 const rules = { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" };
-/** The operations that carry the operation's rules. */
-const WORK = ["exec", "backgroundStart", "readFile", "writeFile", "stat"];
+/** The operations that carry rules. */
+const WORK = ["exec", "backgroundStart", "readFile", "writeFile", "stat", "create", "resume"];
 /** A request body: a work operation carries its rules, the others do not. */
 const req = (op: string, args: unknown) => ({
   op,
