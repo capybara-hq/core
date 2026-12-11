@@ -233,47 +233,9 @@ async function providerAllowsNoOutside(deviceId: string): Promise<void> {
 }
 
 describe("Conversation permission profiles", () => {
-  it("marks an operation provider without reach enforcement unavailable at a narrower ceiling", async () => {
-    const req = await session("owner");
-    const orgId = await createOrg(req);
-    const deviceId = await localDevice(orgId);
-    const db = kernelDb(raw);
-    await db
-      .insertInto("device_instances")
-      .values({
-        device_id: deviceId,
-        org_id: orgId,
-        provider: "@permission-test",
-        status: "running",
-        handle: JSON.stringify({ id: "test-instance", roots: DEFAULT_SANDBOX_ROOTS }),
-      })
-      .execute();
-    await seedInstalledEvidence(k, raw, {
-      orgId,
-      deviceId,
-      provider: "@permission-test",
-      version: KERNEL_VERSION,
-    });
-    await db
-      .updateTable("orgs")
-      .set({ settings: JSON.stringify({ projectReach: "workspace" }) })
-      .where("id", "=", orgId)
-      .execute();
-    const view = await req({
-      method: "GET",
-      url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
-    });
-    expect(view.statusCode).toBe(200);
-    expect(view.json()).toMatchObject({
-      availability: {
-        state: "unsupported",
-        reason: expect.stringContaining("cannot prove the current project reach"),
-      },
-      outsideSandboxCeiling: false,
-    });
-  });
-
-  it("names the device program update when the connection cannot enforce a narrower ceiling", async () => {
+  it("an org project reach and outside-sandbox setting leave a device with an owner as it is", async () => {
+    // device model simplification design, §5.2 (core#1543): no platform or org setting reaches a
+    // device with an owner (a dial-in provider's), and its consent binds to the device alone
     const req = await session("owner");
     const orgId = await createOrg(req);
     const provider = "@permission-dial-in";
@@ -289,56 +251,41 @@ describe("Conversation permission profiles", () => {
         handle: JSON.stringify({ id: deviceId, roots: DEFAULT_SANDBOX_ROOTS, generation: "1" }),
       })
       .execute();
+    await seedInstalledEvidence(k, raw, {
+      orgId,
+      deviceId,
+      provider,
+      version: KERNEL_VERSION,
+      report: SUPPORTS_BOTH,
+    });
     const preview = async () => {
       const view = await req({
         method: "GET",
         url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
       });
       expect(view.statusCode).toBe(200);
-      return view.json().availability;
+      return view.json() as {
+        availability: { state: string };
+        outsideSandboxCeiling: boolean;
+        scopeRevision: string;
+      };
     };
-    // what the provider recorded for the current connection (a reconnect records it again)
-    const connected = (projectReach?: { owner: "machine" | "workspace"; enforces: boolean }) =>
-      seedInstalledEvidence(k, raw, {
-        orgId,
-        deviceId,
-        provider,
-        version: KERNEL_VERSION,
-        report: { ...SUPPORTS_BOTH, ...(projectReach && { projectReach }) },
-      });
-    const ceiling = (projectReach: "workspace" | null) =>
-      db
-        .updateTable("orgs")
-        .set({ settings: JSON.stringify(projectReach ? { projectReach } : {}) })
-        .where("id", "=", orgId)
-        .execute();
-    const deviceUpdate = {
-      state: "unsupported",
-      reason: expect.stringContaining("update the device program"),
-      cause: { kind: "device-update", projectReach: "workspace" },
-    };
-
-    // the default machine ceiling needs no enforcement from an older program
-    await connected({ owner: "machine", enforces: false });
-    expect(await preview()).toMatchObject({ state: "supported" });
-
-    // a narrower ceiling the connected program cannot enforce
-    await ceiling("workspace");
-    expect(await preview()).toEqual(deviceUpdate);
-
-    // the owner's own reach already as narrow keeps the older program available
-    await connected({ owner: "workspace", enforces: false });
-    expect(await preview()).toMatchObject({ state: "supported" });
-
-    // an updated program reconnecting with the capability
-    await connected({ owner: "machine", enforces: false });
-    expect(await preview()).toEqual(deviceUpdate);
-    await connected({ owner: "machine", enforces: true });
-    expect(await preview()).toMatchObject({ state: "supported" });
-
-    // no connection facts (a provider on an earlier SDK): its own admission decides
-    await connected();
-    expect(await preview()).toMatchObject({ state: "supported" });
+    const before = await preview();
+    expect(before).toMatchObject({
+      availability: { state: "supported" },
+      outsideSandboxCeiling: true,
+    });
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ projectReach: "workspace", outsideSandbox: "off" }) })
+      .where("id", "=", orgId)
+      .execute();
+    const after = await preview();
+    expect(after).toMatchObject({
+      availability: { state: "supported" },
+      outsideSandboxCeiling: true,
+    });
+    expect(after.scopeRevision).toBe(before.scopeRevision);
   });
 
   it("resets a selected profile and consent in the organization settings transaction", async () => {
@@ -1005,7 +952,7 @@ describe("Conversation permission profiles", () => {
             new AbortController().signal,
           ),
         )
-      ).filesystem.kind,
+      ).filesystem?.kind,
     ).toBe("scoped");
   });
   it("stale displayed Full consent rolls back creation and its run obligation", async () => {

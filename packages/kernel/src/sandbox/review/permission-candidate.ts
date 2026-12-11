@@ -153,16 +153,6 @@ export const escalationDeviceOffWhy = (
   changeHint: string | null = null,
 ): string =>
   `this device's provider does not allow running outside the sandbox now${reportTail(description, changeHint)}`;
-/**
- * Why an escalation cannot be reviewed because the owner of the machine the device runs on keeps
- * running outside the sandbox off (the provider names that layer, support `limitedBy`), with the
- * provider's description of the device and how to change it.
- */
-export const escalationOwnerOffWhy = (
-  description: string | null,
-  changeHint: string | null = null,
-): string =>
-  `the owner of the machine this device runs on does not allow running outside the sandbox on it now${reportTail(description, changeHint)}`;
 export const ESCALATION_ORG_OFF_WHY =
   "running commands outside the sandbox is off in this organization; an organization admin can allow running outside the sandbox";
 export const ESCALATION_PLATFORM_OFF_WHY =
@@ -188,8 +178,6 @@ export const escalationCeilingWhy = (input: {
       return ESCALATION_PLATFORM_OFF_WHY;
     case "org":
       return ESCALATION_ORG_OFF_WHY;
-    case "owner":
-      return escalationOwnerOffWhy(input.description ?? null, input.changeHint ?? null);
     default:
       return escalationDeviceOffWhy(input.description ?? null, input.changeHint ?? null);
   }

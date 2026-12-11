@@ -592,7 +592,7 @@ it("explicit operation hosts reach only the matching admitted exec envelope", as
         ...scope,
         operationId: randomUUID(),
         network: { kind: "allowlist", hosts: ["api.example.org"] },
-      }),
+      } as SandboxOperationScope),
     ).rejects.toThrow("no current admitted execution identity");
     expect(
       await f.db.selectFrom("approvals").selectAll().where("kind", "=", "network").execute(),

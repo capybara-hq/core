@@ -4327,6 +4327,83 @@ describe("reconstructRequest：漂移原因", () => {
     ]);
   });
 
+  it("device_rules_changed: an approved directory between runs is zero drift; other rebuilt rules are drift", () => {
+    const s = clone();
+    const call = s.events.find((e) => e.seq === seq) as CaseSnapshot["events"][number];
+    const payload = call.payload as EventPayload<"model_call">;
+    const first = payload.request.toSeq + 1;
+    for (const e of s.events) if (e.seq >= first) e.seq += 2;
+    const device = "00000000-0000-4000-8000-0000000000d1";
+    // a device with an owner: its sandbox block carries `owner`, its writable directories are
+    // the owner rules' (the home and the workspace in free mode, plus approved directories)
+    const context = (writeDirectories: string[]) => ({
+      version: 2 as const,
+      rootConversationId: s.conversationId,
+      profileRevision: 1,
+      selectedProfile: "request-approval" as const,
+      effectiveProfile: "request-approval" as const,
+      execution: "interactive" as const,
+      inherited: false,
+      deviceId: device,
+      scopeRevision: "scope-1",
+      authorityRevision: "authority-1",
+      availability: { state: "supported" as const },
+      scope: {
+        boundary: "operation" as const,
+        workingRoot: "/Users/me/work",
+        filesystem: { kind: "scoped" as const, writeDirectories },
+        network: { kind: "open-public" as const },
+        outerNetwork: { kind: "host-environment" as const },
+      },
+      sandbox: {
+        boundary: "operation" as const,
+        workingRoot: "/Users/me/work",
+        network: { kind: "open-public" as const, hostsCount: 0 },
+        outsideSandbox: true,
+        outerNetwork: { kind: "host-environment" as const },
+        perCallHosts: false,
+        owner: true as const,
+      },
+    });
+    const base = ["/Users/me", "/Users/me/work"];
+    const widened = [...base, "/Users/me/code/lib"].sort();
+    // an earlier run recorded the base rules, the call's run an approved directory more
+    s.events.push(
+      {
+        type: "permission_context",
+        seq: first,
+        runId: "00000000-0000-4000-8000-0000000000e1",
+        createdAt: call.createdAt,
+        payload: context(base),
+      },
+      {
+        type: "permission_context",
+        seq: first + 1,
+        runId: call.runId,
+        createdAt: call.createdAt,
+        payload: context(widened),
+      },
+    );
+    payload.request.toSeq = first + 1;
+    const sent = reconstructRequest(s, call.seq, { model: info });
+    payload.request.permissionContext = sent.meta.permissionContext;
+    expect(payload.request.permissionContext?.rules).toMatch(/^[a-f0-9]{64}$/);
+    // the owner text names the writable directories and the open network
+    const system = JSON.stringify(sent.request);
+    expect(system).toContain("Readable files: the whole machine except secrets and credentials.");
+    expect(system).toContain("/Users/me/code/lib");
+    expect(reconstructRequest(s, call.seq, { model: info }).drift).toEqual([]);
+    const candidate = { model: info, params: {} };
+    expect(reconstructRequest(s, call.seq, candidate).drift).toEqual([]);
+    // the snapshot now rebuilds other rules than the recorded ones (the sandbox block is the same)
+    const second = s.events.find((e) => e.seq === first + 1) as CaseSnapshot["events"][number];
+    second.payload = context(base);
+    expect(reconstructRequest(s, call.seq, candidate).drift).toEqual([
+      "permission_profile_changed",
+      "device_rules_changed",
+    ]);
+  });
+
   it("run_outcome_note: a request recorded without the notes its log now renders", () => {
     const s = clone();
     const call = modelCalls(toEvents(s)).at(-1) as ModelCallEvent;

@@ -968,20 +968,6 @@ describe("loopback port asks", () => {
     });
   });
 
-  it("notes an outdated device", async () => {
-    await profile("full-access");
-    supportOverride((sup) => ({
-      ...sup,
-      network: { ...sup.network, loopbackPorts: false },
-      limitedBy: { ...sup.limitedBy, loopbackPorts: "device-update" },
-    }));
-    await navigate();
-    await waitForTerminal(db, s.conversationId, 1, 30_000);
-    const [r] = await results();
-    expect(r?.content).toContain("update capybara-device");
-    expect(await grants()).toEqual([]);
-  });
-
   it("an extension not declaring loopbackPorts keeps today's address note", async () => {
     await profile("full-access");
     const access = k.app.get(DeviceAccessService);

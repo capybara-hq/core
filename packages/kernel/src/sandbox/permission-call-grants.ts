@@ -3,7 +3,6 @@ import {
   SandboxOperationOutcomeUnknownError,
   type SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
-import type { DeviceExecGrants } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
@@ -13,7 +12,11 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { hostGrantable } from "./device-sandbox.js";
-import { isExecutionMethod, parseStartingExecutionGrants } from "./operation-authority-types.js";
+import {
+  type ExecutionGrants,
+  isExecutionMethod,
+  parseStartingExecutionGrants,
+} from "./operation-authority-types.js";
 import { describeOperationPayload } from "./operation-payloads.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
@@ -429,7 +432,7 @@ export class PermissionCallGrants {
     method: "exec" | "backgroundStart",
     scope: SandboxOperationScope,
     input: unknown,
-  ): Promise<DeviceExecGrants | undefined> {
+  ): Promise<ExecutionGrants | undefined> {
     // org-filter: operationId is the kernel-minted id of an admitted operation scope (never tool
     // input), and the row must also match deviceId below
     const intent = await this.db

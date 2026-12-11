@@ -5,6 +5,7 @@ import {
   type DeviceProvider,
   isFileSystemGoneError,
   isSandboxScopeDeniedError,
+  type SandboxFileScope,
   type SandboxHandle,
   type SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
@@ -304,10 +305,7 @@ describe("device-fake processes", () => {
 
 const ADMIT_BEFORE_MS = Date.now() + 3_600_000;
 /** The scope of one operation (fixture tests only; a retry reuses the same scope). */
-function scopeOf(
-  operationId: string,
-  filesystem: SandboxOperationScope["filesystem"],
-): SandboxOperationScope {
+function scopeOf(operationId: string, filesystem: SandboxFileScope): SandboxOperationScope {
   return {
     operationId,
     admitBeforeMs: ADMIT_BEFORE_MS,
@@ -327,7 +325,7 @@ function scopeOf(
 const scoped = (
   write: string[],
   projectRoot: string | null = write[0] ?? null,
-): SandboxOperationScope["filesystem"] => ({ kind: "scoped", projectRoot, writeRoots: write });
+): SandboxFileScope => ({ kind: "scoped", projectRoot, writeRoots: write });
 
 describe("device-fake permission-scoped surface", () => {
   it("reports restricted and Full support with background ownership, overridable", async () => {

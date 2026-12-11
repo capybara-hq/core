@@ -1,4 +1,4 @@
-import type { PermissionProfile, ProjectReachAuthority } from "@capybara-hq/plugin-sdk";
+import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import type { HostGrantCeiling } from "./device-sandbox.js";
 import type { EffectiveDevicePolicy } from "./modes.js";
 import type { PermissionAvailabilityCause } from "./permission-availability.js";
@@ -96,7 +96,13 @@ export type PermissionCandidateResult =
     };
 export type PermissionReviewSnapshot = Readonly<
   Omit<PermissionCallBinding, "toolKey" | "specHash" | "callInputHash" | "resolvedInputHash"> & {
-    projectReach?: ProjectReachAuthority;
+    /**
+     * A device with an owner (`deviceHasOwner`): its operations carry `rules` built from the base
+     * write directories and {@link privateHosts}, never a platform or org ceiling.
+     */
+    owner?: boolean;
+    /** An owner device's private hosts (its remembered ones and the run's grants); else empty. */
+    privateHosts?: readonly string[];
     baseWriteDirectories: readonly string[];
     baseHosts: readonly string[];
     workingRoot: string;

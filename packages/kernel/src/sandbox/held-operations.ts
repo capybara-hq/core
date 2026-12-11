@@ -11,7 +11,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { assertManagedArtifactAdmitted } from "../background/launch.js";
 import { linkSignals } from "../linked-signal.js";
-import { isFullExecutionScope } from "./operation-authority-types.js";
+import { isFullExecutionScope, isOwnerOutsideScope } from "./operation-authority-types.js";
 
 /** A callback can use native operations; it cannot obtain a new authority or change lifecycle. */
 export type HeldProvider = Pick<
@@ -76,11 +76,14 @@ export async function assertPermissionSupport(
   if (
     support.version !== 2 ||
     (method === "backgroundStart" && (!support.background || !provider.background)) ||
-    (isFullExecutionScope(scope)
+    (isFullExecutionScope(scope) || isOwnerOutsideScope(scope)
       ? !support.outsideSandbox || support.boundary === "instance"
       : !sandboxed ||
-        (scope.network.kind === "open-public" && !support.network.openPublic) ||
-        (scope.network.kind === "allowlist" && !support.network.allowlist))
+        // a device with an owner's rules name no network kind of the provider's: its internet is
+        // open and its private hosts are the machine's to admit
+        (scope.network !== undefined &&
+          ((scope.network.kind === "open-public" && !support.network.openPublic) ||
+            (scope.network.kind === "allowlist" && !support.network.allowlist))))
   )
     throw new SandboxPermissionUnsupportedError(
       support.unavailableReason ?? "This runtime cannot enforce the selected permissions",

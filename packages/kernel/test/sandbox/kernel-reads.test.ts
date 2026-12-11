@@ -53,6 +53,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { fileScopeOf } from "../helpers/scopes.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 import { REPORTS, type ReportKind } from "../runtime/permission-context-fixture.js";
 
@@ -146,7 +147,7 @@ beforeAll(async () => {
   };
   // this fake's read rule: the project root and the write roots (the device filesystem: all)
   const scoped = (scope: SandboxOperationScope) => {
-    const fs = scope.filesystem;
+    const fs = fileScopeOf(scope);
     if (fs.kind === "device") return { operationId: scope.operationId, readRoots: ["/"] };
     const project = fs.projectRoot === null ? [] : [fs.projectRoot];
     return {
@@ -435,7 +436,7 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     expect(intents.length).toBeGreaterThan(0);
     const covering = [APP, `${APP}/AGENTS.md`, `${APP}/.agents/skills`];
     for (const r of intents) {
-      const fs = (r.scope as unknown as SandboxOperationScope).filesystem;
+      const fs = fileScopeOf(r.scope as unknown as SandboxOperationScope);
       // exactly the two fields: no read roots ever reach the provider
       expect(Object.keys(fs).sort()).toEqual(["kind", "projectRoot", "writeRoots"]);
       expect(fs).toMatchObject({ kind: "scoped", writeRoots: [] });

@@ -1,8 +1,4 @@
-import {
-  type DeviceProjectReach,
-  narrowerProjectReach,
-  type PermissionProfile,
-} from "@capybara-hq/plugin-sdk";
+import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
 import {
@@ -16,7 +12,12 @@ import {
   DeviceNetworkSettingSchema,
   invalidDeviceNetwork,
 } from "../orgs/device-network-setting.js";
-import type { DeviceNetworkMode, DeviceSandboxSettings } from "./device-sandbox.js";
+import {
+  type DeviceNetworkMode,
+  type DeviceProjectReach,
+  type DeviceSandboxSettings,
+  narrowerProjectReach,
+} from "./device-sandbox.js";
 
 /**
  * The platform's device sandbox settings (approval-only profiles design, "Settings model"): the

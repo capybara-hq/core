@@ -505,7 +505,7 @@ describe("device project files", () => {
     const machine = await connect(d);
     const denied = await d.req({ method: "GET", url: filesUrl(d.deviceId, "app", "?path=denied") });
     expect(denied.statusCode, denied.body).toBe(422);
-    expect(errCode(denied)).toBe("device.project_outside_mode");
+    expect(errCode(denied)).toBe("device.project_refused");
     // the message names the relative path, never the absolute one or the machine's text
     expect(denied.body).toContain("denied");
     expect(denied.body).not.toContain(ROOT);
@@ -522,30 +522,23 @@ describe("device project files", () => {
     expect(reqsOf(machine, "list").length).toBeGreaterThan(0);
   });
 
-  it("a project outside the owner's browse ceiling is refused, the device never started or asked", async () => {
+  it("a project outside the owner's home is browsed in a scope rooted at it: the machine decides", async () => {
+    // reads are machine-wide on a device with an owner (device model simplification design,
+    // §6.2; core#1543): the kernel narrows no browse below the home, the machine refuses what it
+    // will not serve
     const d = await owned();
     const machine = await connect(d);
     await db
       .insertInto("device_projects")
       .values({ device_id: d.deviceId, name: "far", path: OUTSIDE, created_by: d.accountId })
       .execute();
-    // the lifecycle entry that starts (or resumes) the device's instance
-    const enters = vi.spyOn(
-      k.app.get(SandboxService) as unknown as { enter: (...a: unknown[]) => unknown },
-      "enter",
-    );
-    const res = await d.req({ method: "GET", url: filesUrl(d.deviceId, "far") });
-    expect(res.statusCode, res.body).toBe(422);
-    expect(errCode(res)).toBe("device.project_outside_mode");
-    expect(res.body).not.toContain(OUTSIDE);
-    const who = { orgId, accountId: d.accountId, deviceId: d.deviceId };
-    await expect(statAll(who, OUTSIDE, ["a.ts"])).rejects.toMatchObject({
-      code: "device.project_outside_mode",
+    await d.req({ method: "GET", url: filesUrl(d.deviceId, "far") });
+    const lists = reqsOf(machine, "list");
+    expect(lists.length).toBeGreaterThan(0);
+    expect(lists.at(-1)?.args).toMatchObject({
+      path: OUTSIDE,
+      scope: expect.objectContaining({ readRoots: [OUTSIDE] }),
     });
-    expect(enters).not.toHaveBeenCalled();
-    expect(reqsOf(machine, "list")).toEqual([]);
-    expect(reqsOf(machine, "stat")).toEqual([]);
-    expect(machine.frames.some((f) => f.type === "req" && f.op === "resume")).toBe(false);
   });
 
   it("a stored project path that is not normalized is a generic 500 without the path", async () => {

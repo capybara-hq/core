@@ -205,7 +205,7 @@ it("Request approval asks the person with the command, cwd and justification; th
   await f.nextCall({ command: "npm test" });
   expect(f.effects()).toBe(2);
   expect(f.scopes.at(-1)?.filesystem).toMatchObject({ kind: "scoped" });
-  expect(f.scopes.at(-1)?.network.kind).not.toBe("environment");
+  expect(f.scopes.at(-1)?.network?.kind).not.toBe("environment");
 });
 
 it("an approved escalation is bound to its call: a changed input never matches the grant", async () => {
@@ -949,7 +949,7 @@ it.each(["org", "platform"] as const)(
     reviewAllows();
     let revokedWhileRunning: unknown;
     f.setEffectHook(async (scope, method) => {
-      if (method !== "exec" || scope.filesystem.kind !== "device") return;
+      if (method !== "exec" || scope.filesystem?.kind !== "device") return;
       if (writer === "org")
         await withOrgScope(f.orgId, () =>
           k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),

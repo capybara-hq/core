@@ -56,9 +56,11 @@ import {
   type SandboxLimits,
   type SandboxOperation,
   SandboxOperationOutcomeUnknownError,
+  type SandboxOperationScope,
   type SandboxPermissionSupport,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
+  SandboxScopeValidationError,
   type SandboxStopResult,
   ServiceMessageDecoder,
   StaleFenceError,
@@ -1677,6 +1679,15 @@ function managedSurface(
   type Reach =
     | { kind: "device" }
     | { kind: "scoped"; readRoots: readonly string[]; writeRoots: readonly string[] };
+  /**
+   * The fake's devices have no owner (no dial-in), so the kernel sends them a filesystem and a
+   * network, never owner `rules`; a scope without them is refused as malformed.
+   */
+  const filesystemOf = (scope: SandboxOperationScope): SandboxFileScope => {
+    if (scope.filesystem === undefined)
+      throw new SandboxScopeValidationError("device-fake's devices have no owner: no rules");
+    return scope.filesystem;
+  };
   const reachOf = (scope: SandboxFileScope): Reach =>
     scope.kind === "device"
       ? scope
@@ -1815,13 +1826,14 @@ function managedSurface(
   const background: SandboxBackground = {
     async start(h, given, args) {
       const scope = parseSandboxOperationScope(given);
+      const filesystem = filesystemOf(scope);
       args.signal.throwIfAborted();
       const generation = args.instanceGeneration;
       if (generation === undefined || !/^[0-9]{1,16}$/.test(generation))
         throw new SandboxScopeDeniedError("The fake needs the kernel's instance generation");
       const cwd = args.cwd ?? "/workspace";
-      runnable(reachOf(scope.filesystem), args.command, cwd);
-      writable(reachOf(scope.filesystem), args.outputPath);
+      runnable(reachOf(filesystem), args.command, cwd);
+      writable(reachOf(filesystem), args.outputPath);
       const { signal: _signal, ...input } = args;
       const inputHash = sha256(JSON.stringify({ scope, input }));
       const dir = executionDir(h, scope.operationId);
@@ -2005,12 +2017,13 @@ function managedSurface(
 
     async operation(h, given, signal) {
       const scope = parseSandboxOperationScope(given);
+      const filesystem = filesystemOf(scope);
       signal.throwIfAborted();
       // an instance boundary runs the whole instance, never a narrower scope (the cloud providers)
       if (
-        scope.filesystem.kind === "scoped" &&
+        filesystem.kind === "scoped" &&
         (await support()).boundary === "instance" &&
-        !scope.filesystem.writeRoots.includes("/")
+        !filesystem.writeRoots.includes("/")
       )
         throw new SandboxPermissionUnsupportedError(
           "device-fake's instance boundary runs only the instance scope: / writable",
@@ -2020,9 +2033,9 @@ function managedSurface(
       await mkdir(join(f.root, "operation-tags"), { recursive: true });
       await writeFile(join(f.root, "operation-tags", sha256(scope.operationId)), scope.tag);
       return {
-        ...native(h, reachOf(scope.filesystem), signal, once),
+        ...native(h, reachOf(filesystem), signal, once),
         exec: async (args) => {
-          runnable(reachOf(scope.filesystem), args.command, args.cwd ?? "/workspace");
+          runnable(reachOf(filesystem), args.command, args.cwd ?? "/workspace");
           const { signal: callSignal, ...input } = args;
           return once({ method: "exec", args: input }, () =>
             raw.exec(h, {

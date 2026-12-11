@@ -1,0 +1,186 @@
+import type { SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
+import { describe, expect, it } from "vitest";
+import {
+  effectiveDeviceSandbox,
+  ownerDeviceSandbox,
+  providerLayerOf,
+} from "../../src/sandbox/device-sandbox.js";
+import { intersectPermissionScope } from "../../src/sandbox/operation-authority.js";
+import {
+  type OwnerWriteFacts,
+  ownerOperationRules,
+  ownerPrivateHosts,
+  ownerWriteRoots,
+} from "../../src/sandbox/operation-rules.js";
+
+/**
+ * The one rule function of a device with an owner (device model simplification design, §5.2 and
+ * §6.2): what an operation writes and reaches, built from the conversation and the device alone.
+ */
+
+const HOME = "/Users/me";
+const WORKSPACE = "/Users/me/capybara/work";
+const NOW = new Date("2026-12-11T12:00:00Z");
+
+const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
+  bound: false,
+  place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: HOME },
+  directories: [],
+  now: NOW,
+  ...over,
+});
+
+const project = (path: string, over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
+  bound: true,
+  place: { workingRoot: path, projectRoot: path, workspace: WORKSPACE, home: HOME },
+  directories: [],
+  now: NOW,
+  ...over,
+});
+
+const support: SandboxPermissionSupport = {
+  version: 2,
+  boundary: "operation",
+  restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
+  network: { openPublic: true, allowlist: true, perOperationHosts: true },
+  outsideSandbox: true,
+  background: true,
+};
+
+describe("owner operation rules", () => {
+  it("free mode writes the home", () => {
+    expect(ownerWriteRoots(free())).toEqual([HOME, WORKSPACE]);
+    expect(ownerOperationRules({ ...free(), remembered: [], runGrants: [] })).toEqual({
+      writeRoots: [HOME, WORKSPACE],
+      privateHosts: [],
+      publicNetwork: "open",
+    });
+    // no home reported yet: the workspace only, never a guessed root
+    expect(
+      ownerWriteRoots(
+        free({
+          place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: null },
+        }),
+      ),
+    ).toEqual([WORKSPACE]);
+  });
+
+  it("project mode writes project plus workspace", () => {
+    expect(ownerWriteRoots(project("/Users/me/code/app"))).toEqual([
+      WORKSPACE,
+      "/Users/me/code/app",
+    ]);
+    // a bound project that cannot be used works in the workspace: never the home
+    const unusable = project("/Users/me/code/app", {
+      place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: HOME },
+    });
+    expect(ownerWriteRoots(unusable)).toEqual([WORKSPACE]);
+  });
+
+  it("approved directories are added until expiry", () => {
+    const directories = [
+      { path: "/Users/me/code/lib", expiresAt: new Date(NOW.getTime() + 60_000) },
+      { path: "/Users/me/code/old", expiresAt: new Date(NOW.getTime() - 1) },
+      { path: "/Users/me/code/edge", expiresAt: NOW },
+      // a malformed row never reaches the rules (the device would refuse the whole operation)
+      { path: "/Users/me/code/../etc", expiresAt: new Date(NOW.getTime() + 60_000) },
+    ];
+    expect(ownerWriteRoots(project("/Users/me/code/app", { directories }))).toEqual([
+      WORKSPACE,
+      "/Users/me/code/app",
+      "/Users/me/code/lib",
+    ]);
+    expect(
+      ownerWriteRoots(project("/Users/me/code/app", { directories, now: new Date(8.64e15) })),
+    ).toEqual([WORKSPACE, "/Users/me/code/app"]);
+  });
+
+  it("org outsideSandbox off does not change an owner device's rules", () => {
+    const platform = {
+      settings: {
+        outsideSandbox: "allowed" as const,
+        network: { default: "open" as const, ceiling: "open" as const },
+      },
+      allowHosts: [],
+      orgHosts: "extend" as const,
+      egress: "allowlist" as const,
+    };
+    const device = { networkMode: null, networkHosts: [] };
+    // a device without an owner follows the org: running outside the sandbox is off
+    const ownerless = effectiveDeviceSandbox(
+      platform,
+      { outsideSandbox: "off", projectReach: "workspace", deviceNetwork: { ceiling: "allowlist" } },
+      device,
+      providerLayerOf(support),
+    );
+    expect(ownerless).toMatchObject({ outsideSandbox: false, networkMode: "allowlist" });
+    // a device with an owner reads no platform, org or device layer at all
+    const box = ownerDeviceSandbox(support);
+    expect(box).toMatchObject({
+      outsideSandbox: true,
+      networkMode: "open",
+      perCallHosts: false,
+      layer: { network: null, outsideSandbox: null },
+    });
+    expect(box).not.toHaveProperty("projectReach");
+    const writeRoots = ownerWriteRoots(free());
+    const scope = intersectPermissionScope({
+      operationId: "op-1",
+      admitBeforeMs: NOW.getTime() + 30_000,
+      deviceId: "device-1",
+      rootConversationId: "root-1",
+      profileRevision: 1,
+      ceilingRevision: "rev",
+      profile: "approve-for-me",
+      actor: { accountId: "a", conversationId: "root-1" },
+      tag: "op-1",
+      workingRoot: WORKSPACE,
+      projectRoot: null,
+      writeRoots,
+      allowedHosts: [],
+      network: "open-public",
+      boundary: box.boundary,
+      outsideSandboxCeiling: box.outsideSandbox,
+      owner: true,
+      privateHosts: ownerPrivateHosts(["db.corp:5432"], []),
+    });
+    expect(scope.rules).toEqual({
+      writeRoots: [HOME, WORKSPACE],
+      privateHosts: ["db.corp:5432"],
+      publicNetwork: "open",
+    });
+    expect(scope).not.toHaveProperty("filesystem");
+    // an approved escalation of one call runs it outside the sandbox, the rules otherwise kept
+    const escalated = intersectPermissionScope({
+      operationId: "op-2",
+      admitBeforeMs: NOW.getTime() + 30_000,
+      deviceId: "device-1",
+      rootConversationId: "root-1",
+      profileRevision: 1,
+      ceilingRevision: "rev",
+      profile: "approve-for-me",
+      actor: { accountId: "a", conversationId: "root-1" },
+      tag: "op-2",
+      workingRoot: WORKSPACE,
+      projectRoot: null,
+      writeRoots,
+      allowedHosts: [],
+      network: "open-public",
+      boundary: box.boundary,
+      outsideSandboxCeiling: box.outsideSandbox,
+      owner: true,
+      privateHosts: [],
+      escalated: true,
+    });
+    expect(escalated.rules).toMatchObject({ outsideSandbox: true, writeRoots: [HOME, WORKSPACE] });
+  });
+
+  it("private hosts: remembered plus run grants, single private hosts only", () => {
+    expect(
+      ownerPrivateHosts(
+        ["DB.corp:5432", "10.0.0.7"],
+        ["*.example.com", "db.corp:5432", "169.254.169.254", "build.local"],
+      ),
+    ).toEqual(["10.0.0.7", "build.local", "db.corp:5432"]);
+  });
+});

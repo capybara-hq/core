@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
-  type DeviceProjectReach,
-  instanceSupported,
   type PermissionProfile,
-  type ProjectReachAuthority,
-  parseProjectReachAuthority,
   rootsOf,
   type SandboxHandle,
   validateAllowHost,
@@ -22,10 +18,12 @@ import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { readOrgSettings } from "../orgs/settings.service.js";
+import { deviceHasOwner } from "./device-owner.js";
 import { storedReport, storedSupport } from "./device-reports.js";
 import {
   type ConsentReach,
   canonicalHostCeiling,
+  type DeviceProjectReach,
   type DeviceSandbox,
   type DeviceSandboxDeviceLayer,
   deviceListAddRefusal,
@@ -34,6 +32,7 @@ import {
   hostGrantCeiling,
   hostGrantRefusal,
   orgHostsOf,
+  ownerDeviceSandbox,
   providerLayerOf,
   reachWithin,
 } from "./device-sandbox.js";
@@ -57,12 +56,10 @@ import {
   deviceWorkAvailability,
   type PermissionAvailability,
   permissionAvailabilityFor,
-  projectReachAvailability,
 } from "./permission-availability.js";
-import { reachNarrowed } from "./permission-ceiling-writes.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
 import { readCurrentReport } from "./permission-runtime-reports.js";
-import { DeviceProviders, servesDialIn } from "./providers.js";
+import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
 import { homeOf } from "./review/rules.js";
 
 type Scope = DeviceProjectScope & { projectReach?: DeviceProjectReach };
@@ -121,6 +118,8 @@ export class PermissionFacts {
     const sandbox = await this.deviceSandboxFacts(orgId, deviceId, availability);
     return {
       policy,
+      /** A device with an owner (`deviceHasOwner`): the owner rules apply, never the ceilings. */
+      owner: sandbox.owner,
       sandbox: sandbox.box,
       hostCeiling: sandbox.hostCeiling,
       hostRefusal: sandbox.refusal,
@@ -179,6 +178,8 @@ export class PermissionFacts {
     const limits = this.config.get().sandbox.limits;
     const device: DeviceSandboxDeviceLayer = pending ?? ownNetwork(row);
     const current = availability ?? (await this.availability(orgId, deviceId));
+    const entry = row ? this.providers.forDevice(row.provider) : undefined;
+    if (deviceHasOwner(entry)) return this.ownerSandboxFacts(row, current, entry, layer);
     // the provider's support: its current runtime report, else the one stored with its report
     const support =
       layer === "lifecycle"
@@ -224,9 +225,56 @@ export class PermissionFacts {
       /** The device's own host list (empty unless its network is an allowlist of its own). */
       ownHosts: device.networkMode === "allowlist" ? [...device.networkHosts] : [],
       /** Where its provider applies new limits (`limitsApplyAt`; absent: at its instance). */
-      limitsApplyAt: row ? this.providers.forDevice(row.provider)?.impl.limitsApplyAt : undefined,
+      limitsApplyAt: entry?.impl.limitsApplyAt,
+      owner: false,
       reach: {
         ...(box.projectReach !== undefined && { projectReach: box.projectReach }),
+        outsideSandbox: box.outsideSandbox,
+        networkCeiling: box.networkCeiling,
+        networkMode: box.networkMode,
+        hostCeiling: canonicalHostCeiling(hostCeiling),
+      } satisfies ConsentReach,
+    };
+  }
+
+  /**
+   * {@link deviceSandboxFacts} of a device with an owner (device model simplification design,
+   * §5.2): the owner rules' sandbox ({@link ownerDeviceSandbox}) whatever the platform, org and
+   * device settings say. No host is granted per call (the internet is open; a private address is
+   * an ask of its own) and the device keeps no network list.
+   */
+  private ownerSandboxFacts(
+    row: { report: unknown } | undefined,
+    current: PermissionAvailability,
+    entry: DeviceProviderEntry | undefined,
+    layer: "ceilings" | "lifecycle",
+  ) {
+    const support =
+      layer === "lifecycle"
+        ? null
+        : current.state === "supported"
+          ? current.report
+          : storedSupport(row?.report);
+    const box = ownerDeviceSandbox(support);
+    const hostCeiling: HostGrantCeiling = { kind: "hosts", hosts: [] };
+    const report = storedReport(row?.report);
+    return {
+      box,
+      support,
+      availability: current,
+      hostCeiling,
+      orgHosts: [] as string[],
+      refusal: (host: string): string | null =>
+        `${host} needs no grant on this device: its internet is open, and a private address is asked for when a command reaches it`,
+      listAddRefusal: (_host: string): string | null =>
+        "this device has an owner: its internet is open and it keeps no network list",
+      description: report?.description.en ?? null,
+      changeHint: report?.changeHint?.en ?? null,
+      ownList: false,
+      ownHosts: [] as string[],
+      limitsApplyAt: entry?.impl.limitsApplyAt,
+      owner: true,
+      reach: {
         outsideSandbox: box.outsideSandbox,
         networkCeiling: box.networkCeiling,
         networkMode: box.networkMode,
@@ -269,76 +317,6 @@ export class PermissionFacts {
       },
     );
     return hostGrantCeiling(box, platform, orgLayer);
-  }
-
-  /**
-   * The provider's own generation binds a restricted ceiling on dial-in work. The provider
-   * negotiates the wire feature against its live owner report and refuses before forwarding if
-   * the connected program cannot enforce it. Instance-confined providers need no wire grant.
-   */
-  async projectReachAuthority(
-    orgId: string,
-    deviceId: string,
-    ceiling: DeviceProjectReach | undefined,
-    held?: SandboxHandle,
-  ): Promise<ProjectReachAuthority | undefined> {
-    if (ceiling === undefined || ceiling === "machine") return undefined;
-    const row = await this.db
-      .selectFrom("devices as d")
-      .leftJoin("device_instances as i", (join) =>
-        join.onRef("i.device_id", "=", "d.id").onRef("i.org_id", "=", "d.org_id"),
-      )
-      .select(["d.provider", "i.handle", "i.created_at"])
-      .where("d.org_id", "=", orgId)
-      .where("d.id", "=", deviceId)
-      .where("d.deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!row) throw deviceNotFound();
-    if (row.created_at && row.provider) {
-      const owed = await this.db
-        .selectFrom("sandbox_operation_intents")
-        .select("scope")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("provider", "=", row.provider)
-        .where("instance_generation", "=", String(row.created_at.getTime()))
-        .where("state", "=", "revoked")
-        .where("outcome_unknown", "=", true)
-        .where("revoke_acknowledged", "=", false)
-        .execute();
-      if (owed.some(({ scope }) => reachNarrowed(scope, ceiling)))
-        throw new ApiError(
-          "device.unavailable",
-          "The device is still revoking work from its previous project reach. Try again when revocation completes.",
-        );
-    }
-    const entry = this.providers.forDevice(row.provider);
-    if (!entry || !servesDialIn(entry)) {
-      const support = entry
-        ? (await readCurrentReport(this.db.db, deviceId, entry.plugin, entry.version)).support
-        : null;
-      if (support && instanceSupported(support)) return undefined;
-      throw new ApiError(
-        "device.unavailable",
-        "The device provider cannot prove the current project reach. Choose a device that supports the ceiling.",
-      );
-    }
-
-    const h = held ?? row.handle;
-    const generation = h && "generation" in h ? h.generation : undefined;
-    if (generation === undefined)
-      throw new ApiError(
-        "device.unavailable",
-        "The device instance must bind before it can enforce project reach.",
-      );
-    try {
-      return parseProjectReachAuthority({ ceiling, instanceGeneration: generation });
-    } catch {
-      throw new ApiError(
-        "device.unavailable",
-        "The device has no valid generation for project reach.",
-      );
-    }
   }
 
   /** Stored binding only; projectScope supplies the live owner and deletion checks. */
@@ -520,7 +498,10 @@ export class PermissionFacts {
    * `list`), the home its provider last reported (the base the picker starts from; null: none,
    * the workspace) and the workspace as last known (the instance's handle). What a project path
    * may be is the provider's rule (device-provider spec §6.1): it refuses one it will not serve,
-   * so the kernel narrows no path below a reported home.
+   * so the kernel narrows no path below a reported home. A device with an owner always starts
+   * from its reported home: its reads are machine-wide and no platform or org project reach
+   * applies to it (device model simplification design, §6.2; core#1543). A device without an
+   * owner under a `workspace` reach starts from its workspace.
    */
   async projectScope(orgId: string, accountId: string, deviceId: string): Promise<Scope> {
     const row = await this.db
@@ -536,6 +517,7 @@ export class PermissionFacts {
     if (row === undefined) throw deviceNotFound();
     const [{ mode }, sandbox] = await Promise.all([
       this.devicePolicy({ orgId, deviceId }),
+      // an owner device's sandbox carries no project reach (`ownerDeviceSandbox`)
       this.deviceSandbox(orgId, deviceId),
     ]);
     const home =
@@ -588,21 +570,8 @@ export class PermissionFacts {
   }
 
   async scope(orgId: string, deviceId: string, projectPath: string | null, project: string | null) {
-    const { sandbox } = await this.readDevice(orgId, deviceId);
-    let availability = await this.availability(orgId, deviceId);
-    if (sandbox.projectReach !== undefined && availability.state === "supported") {
-      // the current connection's program cannot enforce the ceiling (issue #1240)
-      const update = projectReachAvailability(availability.report, sandbox.projectReach);
-      if (update) availability = update;
-    }
-    if (sandbox.projectReach !== undefined && availability.state === "supported") {
-      try {
-        await this.projectReachAuthority(orgId, deviceId, sandbox.projectReach);
-      } catch (error) {
-        if (!(error instanceof ApiError) || error.code !== "device.unavailable") throw error;
-        availability = { state: "unsupported", reason: error.message, cause: { kind: "runtime" } };
-      }
-    }
+    const { sandbox, owner } = await this.readDevice(orgId, deviceId);
+    const availability = await this.availability(orgId, deviceId);
     // A ceiling restored to the same values is still a new authorization decision. Reads do
     // not initialize epoch rows; absent rows denote the pre-change revision zero.
     const epochRows = await this.db
@@ -616,10 +585,13 @@ export class PermissionFacts {
         ]),
       )
       .execute();
-    const authority = { platform: 0, org: 0, device: 0 };
+    const all = { platform: 0, org: 0, device: 0 };
     for (const row of epochRows)
       if (row.kind === "platform" || row.kind === "org" || row.kind === "device")
-        authority[row.kind] = row.full_revision;
+        all[row.kind] = row.full_revision;
+    // a device with an owner binds its consent to the device and its rule revision alone: no
+    // platform or org writer reaches its rules (device model simplification design, §6.2)
+    const authority = owner ? { device: all.device } : all;
     // the consent fingerprint: the device, the project binding and the crossing ceilings Full
     // access auto-approves within (approval-only profiles design, "Consent fingerprint"), read
     // from exactly the layer the ceilings read (the current runtime support, else the stored one,
@@ -630,11 +602,15 @@ export class PermissionFacts {
     // epochs a widening writer bumps (a ceiling restored to the same values still resets; an
     // instance committed on other roots than the device's previous one bumps the device epoch)
     const consentIdentity = permissionScopeHash({ authority, deviceId, projectPath });
-    const scopeRevision = permissionScopeHash({
-      identity: consentIdentity,
-      orgHosts: this.config.get().sandbox.limits.orgHosts,
-      sandbox: consentReach,
-    });
+    const scopeRevision = permissionScopeHash(
+      owner
+        ? { identity: consentIdentity, owner: true, sandbox: consentReach }
+        : {
+            identity: consentIdentity,
+            orgHosts: this.config.get().sandbox.limits.orgHosts,
+            sandbox: consentReach,
+          },
+    );
     return {
       deviceId,
       project,
@@ -643,6 +619,7 @@ export class PermissionFacts {
       consentReach,
       availability,
       sandbox,
+      owner,
       outsideSandboxCeiling: sandbox.outsideSandbox,
     };
   }

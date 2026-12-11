@@ -587,9 +587,11 @@ const pathMissing = (path: string): ApiError =>
   );
 
 /**
- * What a failed `list(path)` becomes. A provider's `ProjectPathRefusedError` is
- * `device.project_refused` with its reason; the owner browse scope refusing the path is the
- * device refusing it (`device.project_outside_mode`, the browse scope gives no reason). Any other
+ * What a failed `list(path)` becomes. The kernel narrows no browse (reads are machine-wide on a
+ * device with an owner, the whole instance on one without: core#1543), so every refusal is the
+ * device's own, `device.project_refused`: a provider's `ProjectPathRefusedError` with its reason
+ * (en + zh), the owner browse scope refusing the path with the kernel's reason (the scope gives
+ * none the person may read). Any other
  * error alone cannot tell a file or an unreadable directory from a failure on the device, so the
  * device is asked `stat(path)`: a file or a directory it cannot list is the path's problem (422 `device.project_path_unreadable`), a
  * missing path `device.project_path_missing`, and a `stat` that fails too means the device could
@@ -611,12 +613,14 @@ export async function listFailure(
   if (isProjectPathRefusedError(e)) {
     return new ApiError("device.project_refused", e.reason.en, [{ reason: e.reason }]);
   }
-  // the owner browse scope refusing the path is the device refusing it
+  // the owner browse scope refusing the path is the device refusing it, without a reason of its
+  // own the person may read: the kernel's
   if (isSandboxScopeDeniedError(e)) {
-    return new ApiError(
-      "device.project_outside_mode",
-      `The device refused ${clipped(label)}: it is outside what the device lets a project reach`,
-    );
+    const reason = {
+      en: `The device refused ${clipped(label)}: it does not serve this directory`,
+      zh: `设备拒绝了 ${clipped(label)}：它不提供这个目录`,
+    };
+    return new ApiError("device.project_refused", reason.en, [{ reason }]);
   }
   let st: { size: number; isDir: boolean } | null;
   try {

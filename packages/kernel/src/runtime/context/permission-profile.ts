@@ -152,6 +152,57 @@ function approverLines(p: PermissionContextV2, box: PermissionContextSandbox): s
 }
 
 /**
+ * The approver of a crossing on a device with an owner, in the words of the approver lines.
+ */
+function ownerApprover(p: PermissionContextV2): string {
+  return p.effectiveProfile === "request-approval"
+    ? "the person approves"
+    : p.effectiveProfile === "approve-for-me"
+      ? "a separate reviewer approves; uncertainty asks the person"
+      : "approved automatically";
+}
+
+/**
+ * The sandbox of a device with an owner (device model simplification design, §5.2): what it
+ * writes, reads and reaches, then who approves each crossing. Its directories are the scope's.
+ */
+function ownerLines(
+  p: PermissionContextV2,
+  s: NonNullable<PermissionContextV2["scope"]>,
+  box: PermissionContextSandbox,
+): string[] {
+  const writable = s.filesystem.kind === "scoped" ? s.filesystem.writeDirectories : [];
+  const lines = [
+    "Sandbox: the same under every profile; new commands run in the OS sandbox of the owner's own computer.",
+    `Working directory: ${permissionQuote(s.workingRoot)}.`,
+    `Writable directories: ${arrayText(writable)}.`,
+    "Readable files: the whole machine except secrets and credentials.",
+    "Network: the internet and localhost are open; a private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7) is asked for when a command first reaches it; cloud metadata addresses are always closed.",
+  ];
+  if (p.execution === "scheduled")
+    return [
+      ...lines,
+      "Scheduled run: only the unattended policy and explicit task grants apply; interactive approvals and chat Full access do not apply.",
+    ];
+  const approver = ownerApprover(p);
+  lines.push(
+    `Writing outside the writable directories: ${approver}.`,
+    `A private address: ${approver}.`,
+  );
+  if (box.outsideSandbox) {
+    lines.push(`Running a command outside the sandbox: per call, ${approver}; ${ESCALATE}.`);
+    if (p.effectiveProfile === "full-access")
+      lines.push(
+        p.inherited
+          ? "In this sub-agent, a separate reviewer decides each escalation; uncertainty asks the person."
+          : "An escalation that reads, prints or links credentials goes to a separate reviewer instead; uncertainty asks the person.",
+      );
+  }
+  if (p.effectiveProfile !== "full-access") lines.push(`Sensitive commands: ${approver}.`);
+  return lines;
+}
+
+/**
  * The policy line of a supported context that records no sandbox block: only a stored version 1
  * context read as version 2 (the producer always records the block). It renders the bytes that
  * context rendered as version 1, so replaying a stored log never drifts.
@@ -184,7 +235,8 @@ export function permissionContextText(payload: PermissionContextV2): string {
     lines.push(
       `Permission profiles available in this organization: ${p.allowedProfiles.map((profile) => labels[profile]).join(", ")}.`,
     );
-  if (s !== null) {
+  if (s !== null && box?.owner === true) lines.push(...ownerLines(p, s, box));
+  else if (s !== null) {
     if (box !== null)
       lines.push(
         box.boundary === "instance"
@@ -230,6 +282,16 @@ export function managedDevicePathsText(payload: ManagedDevicePathsV1): string {
 /** Parse a recorded payload with the current schema. */
 export function readRecordedPermissionContext(payload: unknown): PermissionContextV2 {
   return PermissionContextV2Schema.parse(payload);
+}
+/**
+ * The canonical hash of an owner device's recorded rules (request metadata `rules`): the writable
+ * directories of a context whose sandbox block carries the `owner` marker; undefined otherwise.
+ */
+export function permissionRulesHash(payload: PermissionContextV2): string | undefined {
+  if (payload.sandbox?.owner !== true || payload.scope === null) return undefined;
+  const writable =
+    payload.scope.filesystem.kind === "scoped" ? payload.scope.filesystem.writeDirectories : [];
+  return hash(["permission_rules", 1, writable]);
 }
 /** The canonical hash of a recorded device sandbox block (request metadata `sandbox`). */
 export const permissionSandboxHash = (sandbox: PermissionContextSandbox): string =>
@@ -290,11 +352,13 @@ export function permissionContextMeta(
   if (contributions.length === 0) return undefined;
   const located = permissionContextAt(events, Number.POSITIVE_INFINITY);
   const sandbox = located?.payload.sandbox ?? null;
+  const rules = located === undefined ? undefined : permissionRulesHash(located.payload);
   return {
     version: 1,
     contextSeq: located?.seq ?? null,
     hash: hash([1, contributions.map(({ type, text }) => [type, text])]),
     ...(sandbox !== null && { sandbox: permissionSandboxHash(sandbox) }),
+    ...(rules !== undefined && { rules }),
   };
 }
 

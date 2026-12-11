@@ -401,6 +401,61 @@ describe("device projects", () => {
     ]);
   });
 
+  it("add-project accepts a directory under the home on an owner device", async () => {
+    // core#1543: the org caps project reach at the workspace, which once dropped the reported
+    // home and refused every directory under it; no platform or org setting reaches a device
+    // with an owner (device model simplification design, §6.2), so the picker starts from the
+    // home and the machine alone refuses what it will not serve
+    const before = await db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("orgs")
+      .set({
+        settings: JSON.stringify({
+          ...(before.settings as Record<string, unknown>),
+          projectReach: "workspace",
+          outsideSandbox: "off",
+        }),
+      })
+      .where("id", "=", orgId)
+      .execute();
+    try {
+      const d = await owned();
+      const machine = await connect(
+        d,
+        HOME,
+        answering([{ path: `${HOME}/src`, suggestedName: "src" }]),
+      );
+      expect(await listOf(d.req, d.deviceId)).toMatchObject({ base: HOME, supported: true });
+      const candidates = await d.req({ method: "GET", url: `${base(d.deviceId)}/candidates` });
+      expect(candidates.statusCode, candidates.body).toBe(200);
+      expect(candidates.json()).toMatchObject({
+        base: HOME,
+        candidates: [{ path: `${HOME}/src`, relativePath: "src" }],
+      });
+      const res = await add(d.req, d.deviceId, { path: "src/capybara" });
+      expect(res.statusCode, res.body).toBe(201);
+      expect(reqsOf(machine, "list").map((r) => r.args)).toEqual([
+        { path: `${HOME}/src/capybara`, limit: 1, scope: browsed(d.deviceId) },
+      ]);
+      expect(reqsOf(machine, "scan").map((r) => r.args)).toEqual([
+        { base: HOME, scope: browsed(d.deviceId) },
+      ]);
+      expect(await storedOf(d.deviceId)).toEqual([
+        { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
+      ]);
+    } finally {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(before.settings ?? {}) })
+        .where("id", "=", orgId)
+        .execute();
+    }
+  });
+
   it("refuses a root above the owner's home, without using the device; the home itself is fine", async () => {
     const d = await owned();
     const machine = await connect(d);
@@ -571,7 +626,7 @@ describe("device projects", () => {
     expect(r.projects.map((p) => p.name)).toEqual(["a", "b"]);
   });
 
-  it("a provider refusal is 422 device.project_refused with its localized reason", async () => {
+  it("machine refusal carries its reason", async () => {
     const d = await owned();
     await connect(d);
     const res = await add(d.req, d.deviceId, { path: "claimed" });
@@ -798,12 +853,13 @@ describe("device projects", () => {
     // applied auto mode
     expect(scopes.map((x) => x.readRoots)).toEqual([[workspace], [workspace]]);
     // auto mode (the platform allows it) widens the ceiling, never the scope: still the workspace;
-    // the kernel no longer narrows the path itself, the device's browse scope refuses it
+    // the kernel no longer narrows the path itself, the device's browse scope refuses it, with
+    // the kernel's reason (the scope gives none the person may read)
     await db.updateTable("devices").set({ mode: null }).where("id", "=", id).execute();
     const outside = withOrgScope(orgId, () =>
       service.add(orgId, d.accountId, id, { path: "../etc" }),
     );
-    await expect(outside).rejects.toMatchObject({ code: "device.project_outside_mode" });
+    await expect(outside).rejects.toMatchObject({ code: "device.project_refused" });
     // the device's own text never reaches the person
     await expect(outside).rejects.not.toMatchObject({
       message: expect.stringContaining("outside the browse scope"),

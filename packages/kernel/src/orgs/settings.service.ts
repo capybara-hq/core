@@ -1,8 +1,4 @@
-import {
-  narrowerProjectReach,
-  type SandboxLimits,
-  UI_CONTRIBUTION_KEY_RE,
-} from "@capybara-hq/plugin-sdk";
+import { type SandboxLimits, UI_CONTRIBUTION_KEY_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import { z } from "zod";
@@ -60,6 +56,7 @@ import {
   type DeviceNetworkMode,
   hostGrantable,
   hostGrantCeiling,
+  narrowerProjectReach,
 } from "../sandbox/device-sandbox.js";
 import {
   AllowedProfilesSchema,

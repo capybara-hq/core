@@ -1,9 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  narrowerProjectReach,
-  SandboxScopeDeniedError,
-  validateAllowHost,
-} from "@capybara-hq/plugin-sdk";
+import { SandboxScopeDeniedError, validateAllowHost } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
@@ -14,7 +10,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { hostGrantable, hostGrantCeiling } from "./device-sandbox.js";
+import { hostGrantable, hostGrantCeiling, narrowerProjectReach } from "./device-sandbox.js";
 import {
   AllowedProfilesSchema,
   type ConfiguredDeviceSandbox,

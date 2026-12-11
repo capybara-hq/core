@@ -157,10 +157,16 @@ describe("device projects (owner browse)", () => {
     expect(sb.browse.list).toHaveBeenCalledWith(`${WS}/app`, expect.objectContaining({ limit: 1 }));
   });
 
-  it("a browse scope denial of the path is the device refusing it in its mode", async () => {
+  it("a browse scope denial of the path is the device refusing it, with the kernel's reason", async () => {
     sb.browse.list.mockRejectedValueOnce(new SandboxScopeDeniedError("outside"));
-    await expect(projects().add(ORG, ACC, DEV, { path: "app" })).rejects.toMatchObject({
-      code: "device.project_outside_mode",
+    const refused = projects().add(ORG, ACC, DEV, { path: "app" });
+    await expect(refused).rejects.toMatchObject({
+      code: "device.project_refused",
+      details: [{ reason: { en: expect.stringContaining("does not serve") } }],
+    });
+    // the device's own text never reaches the person
+    await expect(refused).rejects.not.toMatchObject({
+      message: expect.stringContaining("outside"),
     });
   });
 });

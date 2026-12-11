@@ -345,8 +345,9 @@ export class HostServiceAccess {
         deviceId: d.id,
         name: d.name ?? "Personal",
         online: d.online === true,
-        hostServices: d.dialIn && d.available ? null : false,
-        outsideSandbox: await this.gate.known(args.orgId, d.id),
+        // interim until the machine's consent is stored (core#1556 phase 1, the host gate task):
+        // unknown on every device
+        hostServices: null,
       })),
     );
   }
@@ -974,8 +975,10 @@ function notPersonal(cause?: unknown): DeviceAccessError {
 }
 
 function gateClosed(why: "outside_sandbox_off" | "reach_capped"): DeviceAccessError {
+  // interim until the host gate follows the machine's consent (core#1556 phase 1): the code the
+  // SDK keeps for a host service the device does not allow
   return new DeviceAccessError(
-    "host_gate_closed",
+    "host_consent_missing",
     why === "outside_sandbox_off"
       ? "Host services need running outside the sandbox, which is off for this device: the platform, the organization or the machine's owner keeps it off. A super admin, an org admin or the device's owner can allow it."
       : "Host services need the whole machine in reach, which the platform or the organization caps for this device: its project reach is below machine. A super admin or an org admin can set project reach to machine.",

@@ -178,11 +178,27 @@ export const PermissionContextSandboxSchema = z
      * such a block renders the text it rendered, so replay never drifts.
      */
     perCallHosts: z.boolean().optional(),
+    /**
+     * A device with an owner (device model simplification design, §5.2): the owner rules apply
+     * (writes in the scope's directories, machine-wide reads, the internet and localhost open, a
+     * private address asked for), never a platform or org setting. Absent for a device without
+     * an owner and in a block recorded before it existed.
+     */
+    owner: z.literal(true).optional(),
   })
   .strict()
   .refine((b) => !(b.boundary === "instance" && b.perCallHosts === true), {
     message: "An instance-boundary sandbox grants no host per call",
-  });
+  })
+  .refine(
+    (b) =>
+      b.owner === undefined ||
+      (b.boundary === "operation" &&
+        b.network.kind === "open-public" &&
+        b.projectReach === undefined &&
+        b.perCallHosts === false),
+    { message: "An owner device's sandbox is an operation boundary with the internet open" },
+  );
 export type PermissionContextSandbox = z.infer<typeof PermissionContextSandboxSchema>;
 
 /**
@@ -343,6 +359,15 @@ export const PermissionContextMetaV1Schema = z
      * recording reports `device_sandbox_changed`.
      */
     sandbox: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    /**
+     * The canonical hash of the located context's owner rules (its sandbox block's `owner` marker
+     * with the scope's writable directories), present only for a device with an owner: a replay
+     * that rebuilds other rules than the recording reports `device_rules_changed`.
+     */
+    rules: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),

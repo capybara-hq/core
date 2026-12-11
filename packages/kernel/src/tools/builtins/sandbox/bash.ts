@@ -7,6 +7,7 @@ import {
   isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   isSandboxWorkUnsettledError,
+  type NetworkBlockedHost,
   ToolError,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
@@ -526,6 +527,13 @@ const closedAddress = (host: string): boolean => {
 const AUTH_FAILURE_RE =
   /Permission denied \(publickey|Host key verification failed|Authentication failed|authentication required|could not read (?:Username|Password)|Bad credentials|invalid credentials|remote: Permission to \S+ denied|The requested URL returned error: 40[13]|\b401 Unauthorized\b/i;
 /**
+ * The hosts a device without an owner refused a command (`network.blocked`). A device with an
+ * owner reports its private-network asks instead (`ExecNetworkReport`), which are no refusal of
+ * the public network and no host list here.
+ */
+export const blockedHostsOf = (r: ExecResult): NetworkBlockedHost[] =>
+  r.network !== undefined && "blocked" in r.network ? r.network.blocked : [];
+/**
  * How a finished command failed in a way the OS sandbox may have caused: `network` for a host the
  * device refused (`network.blocked`), the proxy's refusal or a direct connect to a closed address;
  * `other` for a sandbox-specific message; null when neither, or on a credential or auth failure.
@@ -535,7 +543,7 @@ export const sandboxDenial = (r: ExecResult): "network" | "other" | null => {
   const out = `${r.stdout}\n${r.stderr}`;
   if (AUTH_FAILURE_RE.test(out)) return null;
   if (
-    (r.network?.blocked.length ?? 0) > 0 ||
+    blockedHostsOf(r).length > 0 ||
     SANDBOX_PROXY_REFUSED_RE.test(out) ||
     [...out.matchAll(DIRECT_CONNECT_FAILED_RE)].some((m) => closedAddress(m[1] as string))
   )
@@ -643,7 +651,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
           });
         }),
       );
-      const blocked = r.network?.blocked ?? [];
+      const blocked = blockedHostsOf(r);
       // kernel-internal (auto mode spec §6, P-D13): `gh auth login --web`'s device code, which the
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
