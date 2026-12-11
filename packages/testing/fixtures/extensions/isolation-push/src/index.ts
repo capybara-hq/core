@@ -12,19 +12,17 @@ import { z } from "zod";
 /**
  * Fixture of `@capybara-hq/testing/isolation`: the smallest brokered push provider
  * (`push-provider@1`, admitted isolated with the harness's `pushProviderFixture`). Two reviewed
- * endpoints, both `POST /send/<device token>` with the bearer credential from the secret
- * deployment field `credential`: `deliver` on `push.isolation.test:47443` (the test maps that
- * hostname to its HTTPS fake with the net seam) and `unmapped` on `unmapped.isolation.test:47443`
- * (never mapped), used for a message titled `unmapped`. A 200 answer is `delivered`, anything else
- * a transient failure. The plugin never sees the device token or the credential: the kernel's push
- * broker places them.
+ * endpoints on port 443, both `POST /send/<device token>` with the bearer credential from the
+ * secret deployment field `credential`: `deliver` on `https://push.isolation.test` (a test maps
+ * that origin to its HTTPS fake's random port with the net seam) and `unmapped` on
+ * `https://unmapped.isolation.test` (never mapped), used for a message whose title or body contains
+ * `unmapped`. A 200 answer is `delivered`, anything else a transient failure. The plugin never sees
+ * the device token or the credential: the kernel's push broker places them.
  */
-
-const PORT = 47443;
 
 const endpoint = (id: string, host: string): PushDeliveryEndpoint => ({
   id,
-  origin: `https://${host}:${PORT}`,
+  origin: `https://${host}`,
   method: "POST",
   path: `/send/${PUSH_TOKEN_PLACEHOLDER}`,
   token: { kind: "path-segment" },
@@ -66,9 +64,8 @@ const DeploymentConfig = platformOnly(
 const brokered: BrokeredPushProvider = {
   apps: ({ publicConfig }) => (publicConfig.apps as string[] | undefined) ?? [],
   template: ({ message }) => {
-    const target = (
-      message.title === "unmapped" ? ENDPOINTS[1] : ENDPOINTS[0]
-    ) as PushDeliveryEndpoint;
+    const unmapped = message.title.includes("unmapped") || message.body.includes("unmapped");
+    const target = (unmapped ? ENDPOINTS[1] : ENDPOINTS[0]) as PushDeliveryEndpoint;
     return {
       endpointId: target.id,
       origin: target.origin,

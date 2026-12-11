@@ -1,10 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asPlatform, createDb, kernelDb } from "@capybara-hq/kernel";
+import { createDb, kernelDb } from "@capybara-hq/kernel";
+import { Redis } from "ioredis";
 import { afterAll, describe, expect, it } from "vitest";
-import { PushDelivery } from "../../kernel/src/push/delivery.js";
 import { selfSigned } from "../../kernel/test/net/self-signed.js";
 import { fakeExtensionDir } from "../src/fixtures.js";
 import {
@@ -16,14 +17,22 @@ import {
   startIsolationStack,
 } from "../src/isolation/index.js";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
-import { createLocalAccount, login } from "../src/kernel-helpers.js";
+import {
+  createLocalAccount,
+  createOrg,
+  enableOrgExtension,
+  login,
+  waitFor,
+} from "../src/kernel-helpers.js";
 
 // `@capybara-hq/testing/isolation` slice 2 for real (isolation profile only, like
 // isolation.container.test.ts): two isolated replicas where a revocation on replica 0 makes
 // replica 1 stop serving the plugin with its hints dropped (the grant epoch alone), and a brokered
-// push provider admitted with `pushProviderFixture` whose reviewed endpoint hostname the net seam
-// maps to a local HTTPS fake with a test CA: the delivery reaches it with the kernel-placed
-// credential, and an unmapped reviewed host reaches nothing.
+// push provider admitted with `pushProviderFixture` whose reviewed origin (port 443) the net seam
+// maps to a local HTTPS fake on a random port with a test CA. The push comes from a real event made
+// through the public API (an inbox item posted by an isolated plugin's UI action): its delivery
+// reaches the fake with the kernel-placed credential, and an unmapped reviewed origin reaches
+// nothing.
 
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
@@ -86,48 +95,65 @@ describe.skipIf(skip !== null)(
       }
     });
 
-    it("delivers a brokered push through the net seam with the kernel-placed credential", async () => {
-      const plugin = "isolation-push";
+    it("pushes an inbox item made through the public API to the net seam's fake, with the kernel-placed credential", async () => {
+      const push = "isolation-push";
+      const notifier = "isolation-trigger-source";
       const host = "push.isolation.test";
       const credential = "isolation-bearer-credential";
       const token = "device-token-0123456789abcdef";
       const { cert, key } = selfSigned([host], ["127.0.0.1"]);
-      const seen: { path: string; authorization: string | undefined }[] = [];
+      const seen: { host: string | undefined; path: string; authorization: string | undefined }[] =
+        [];
       const fake: Server = createServer({ cert, key }, (req, res) => {
-        seen.push({ path: req.url ?? "", authorization: req.headers.authorization });
+        seen.push({
+          host: req.headers.host,
+          path: req.url ?? "",
+          authorization: req.headers.authorization,
+        });
         req.resume();
         req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
       });
-      // the fixture's reviewed endpoints name port 47443
-      await new Promise<void>((r) => fake.listen(47443, "127.0.0.1", r));
+      // a random port: the seam maps the reviewed origin https://push.isolation.test (443) to it
+      await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+      const { port } = fake.address() as AddressInfo;
+      const work = await workDir();
       try {
-        const archive = await packPluginArchive(fakeExtensionDir(plugin), await workDir());
+        const archives = await Promise.all(
+          ([push, notifier] as const).map((name) =>
+            packPluginArchive(fakeExtensionDir(name), work),
+          ),
+        );
         const kernel = await startIsolatedTestKernel({
           stack: await sharedStack(),
-          extensions: [archive.file],
-          admission: { [plugin]: { pushProviderFixture: true } },
-          net: { hosts: { [host]: ["127.0.0.1"] }, ca: cert },
+          extensions: archives.map((a) => a.file),
+          admission: { [push]: { pushProviderFixture: true } },
+          net: { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
           config: {
             roles: ["api", "worker"],
-            extensionConfig: { [plugin]: { credential } },
+            // the push origin, and inbox titles in the body (`unmapped` picks the other endpoint)
+            http: { port: 0, publicUrl: "https://cap.example" },
+            push: { previews: "titles" },
+            extensionConfig: { [push]: { credential } },
           },
         });
         try {
           const raw = createDb(kernel.db.config.url, 2);
-          let accountId: string;
           try {
-            accountId = await createLocalAccount(kernelDb(raw), "pusher");
+            await createLocalAccount(kernelDb(raw), "pusher");
           } finally {
             await raw.destroy();
           }
+          // everything below is the public HTTP API: sign in, an org, the device, a UI action
           const req = await login(kernel, "pusher");
+          const orgId = await createOrg(req, "Push");
+          await enableOrgExtension(req, orgId, notifier);
           const registered = await req({
             method: "POST",
             url: "/api/v1/me/push-registrations",
             payload: {
               platform: "ios",
               appId: "com.example.app",
-              provider: plugin,
+              provider: push,
               token,
               locale: "en",
               deviceName: "Phone",
@@ -135,32 +161,54 @@ describe.skipIf(skip !== null)(
           });
           expect(registered.statusCode, registered.body).toBe(201);
           const registrationId = (registered.json() as { id: string }).id;
-          const delivery = kernel.app.get(PushDelivery, { strict: false });
-          const message = (title: string) => ({
-            title,
-            body: "",
-            path: "/c/1",
-            threadId: "t-1",
-            collapseId: `c-${title}`,
-            origin: "https://app.example.com",
-          });
-          const deliver = (title: string) =>
-            asPlatform("isolated harness push delivery", () =>
-              delivery.deliver({
-                eventId: `isolation-push-${title}`,
-                registrationId,
-                accountId,
-                message: message(title),
-              }),
+          const ping = async (nonce: string, title: string) => {
+            const res = await req({
+              method: "POST",
+              url: `/api/v1/orgs/${orgId}/ui/actions/${notifier}/notify`,
+              payload: { actionId: "ping", payload: { nonce, title }, locale: "en" },
+            });
+            expect(res.statusCode, res.body).toBe(200);
+          };
+          // the inbox item owes a push fanout, whose delivery job the worker runs
+          await ping("1", "Hello");
+          await waitFor(async () => seen.length > 0, 60_000, "the push delivery at the fake");
+          expect(seen).toEqual([
+            { host, path: `/send/${token}`, authorization: `Bearer ${credential}` },
+          ]);
+          // an unmapped reviewed origin gets no test resolution: its delivery attempt fails (the
+          // queue retries it) and never reaches the fake
+          await ping("2", "unmapped");
+          const db = kernelDb(createDb(kernel.db.adminUrl, 1));
+          const redis = new Redis(kernel.redisUrl);
+          try {
+            const itemId = await waitFor(
+              async () =>
+                (
+                  await db
+                    .selectFrom("inbox_items")
+                    .select("id")
+                    .where("title", "=", "unmapped")
+                    .executeTakeFirst()
+                )?.id,
+              30_000,
+              "the unmapped inbox item",
             );
-          expect(await deliver("hello")).toBe("delivered");
-          expect(seen).toEqual([{ path: `/send/${token}`, authorization: `Bearer ${credential}` }]);
-          // an unmapped reviewed host gets no test resolution: the delivery fails, nothing arrives
-          const unmapped = await deliver("unmapped").then(
-            (outcome) => outcome,
-            (error: unknown) => `threw: ${String(error)}`,
-          );
-          expect(unmapped).not.toBe("delivered");
+            // the delivery job (`push-inbox-<item>-<registration>` on `cap-push-deliver`) records
+            // a failed attempt
+            const job = `bull:cap-push-deliver:push-inbox-${itemId}-${registrationId}`;
+            const failure = await waitFor(
+              async () => {
+                const [atm, failedReason] = await redis.hmget(job, "atm", "failedReason");
+                return Number(atm ?? 0) >= 1 || failedReason ? (failedReason ?? "failed") : null;
+              },
+              60_000,
+              "a failed attempt of the unmapped delivery",
+            );
+            expect(failure).not.toBe("");
+          } finally {
+            redis.disconnect();
+            await db.destroy();
+          }
           expect(seen).toHaveLength(1);
         } finally {
           await kernel.close();

@@ -27,6 +27,7 @@ import {
   pushDeliveryRequest,
 } from "../../src/extensions/isolated/codecs/push-provider.js";
 import { PushBroker, PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import {
   type GrantSurface,
   leaseStateOf,
@@ -35,6 +36,7 @@ import {
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import type { LookupFn } from "../../src/net/public-address.js";
+import { testResolutionOf } from "../../src/net/safe-fetch.js";
 import { pushCredentialPaths } from "../../src/push/credential-mask.js";
 import { BROKERED_PUSH_SEND, type KernelPushProvider } from "../../src/push/isolated-delivery.js";
 import { selfSigned } from "../net/self-signed.js";
@@ -136,7 +138,7 @@ let configAtSetup: unknown;
 /** What the plugin's brokered implementation received (to prove no token or credential). */
 const pluginSaw: unknown[] = [];
 
-function brokered(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
+function brokered(endpoint: PushDeliveryEndpoint, templateOrigin?: string): BrokeredPushProvider {
   return {
     apps: (args) => {
       pluginSaw.push(args);
@@ -146,7 +148,7 @@ function brokered(endpoint: PushDeliveryEndpoint): BrokeredPushProvider {
       pluginSaw.push(args);
       return {
         endpointId: endpoint.id,
-        origin: endpoint.origin,
+        origin: templateOrigin ?? endpoint.origin,
         method: "POST",
         path: endpoint.path,
         headers: [["content-type", "application/json"]],
@@ -207,6 +209,10 @@ function inProcess(o: {
   schema?: z.ZodTypeAny;
   config?: LiveConfig;
   send?: PushProvider["send"];
+  /** The net seams instead of the test's lookup and dispatcher (the isolation test resolution). */
+  seams?: Record<string, unknown>;
+  /** The origin the plugin's template names instead of the endpoint's. */
+  templateOrigin?: string;
 }) {
   const provides = `provides:${PUSH_PROVIDER_EXTENSION_POINT}`;
   const keys = [provides, pushDeliveryKey(o.endpoint)];
@@ -247,7 +253,9 @@ function inProcess(o: {
         apps: () => ["com.example.app"],
         send,
         ...(o.withBrokered !== false && {
-          brokered: o.brokeredClass ? brokeredInstance(o.endpoint) : brokered(o.endpoint),
+          brokered: o.brokeredClass
+            ? brokeredInstance(o.endpoint)
+            : brokered(o.endpoint, o.templateOrigin),
         }),
       });
     },
@@ -257,7 +265,7 @@ function inProcess(o: {
     net: {
       config: config as unknown as KernelConfigService,
       allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
-      seams: { lookup, dispatcherFor: () => toLocalServer() },
+      seams: o.seams ?? { lookup, dispatcherFor: () => toLocalServer() },
     },
     locks: { lease: async () => false },
     leases,
@@ -582,6 +590,52 @@ describe("in-process brokered push", () => {
     } finally {
       codec.close();
       life.abort();
+    }
+  });
+});
+
+describe("brokered push with the isolation test resolution (KERNEL_ISOLATION_TEST_SEAMS.net)", () => {
+  // the reviewed origin is https://push.example.com (port 443); the fake listens on a random port
+  const resolution = (extra: Record<string, readonly string[]> = {}) => ({
+    testResolution: testResolutionOf(
+      { "push.example.com:443": { address: "127.0.0.1", port }, ...extra },
+      cert,
+    ),
+  });
+
+  it("delivers the reviewed origin to the fake's random port; Host stays the reviewed host", async () => {
+    const h = inProcess({ endpoint: bearerEndpoint(), credential: SECRET, seams: resolution() });
+    try {
+      const provider = await h.setup();
+      expect(await deliver(provider)).toEqual([{ registrationId: "reg-1", status: "delivered" }]);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.host).toBe("push.example.com");
+      expect(seen[0]?.path).toBe(`/send/${DEVICE}`);
+      expect(seen[0]?.headers.authorization).toBe(`Bearer ${SECRET}`);
+    } finally {
+      await h.ctx.close();
+    }
+  });
+
+  it("refuses a destination the manifest does not declare, even when the seam maps it to the fake", async () => {
+    const h = inProcess({
+      endpoint: bearerEndpoint(),
+      credential: SECRET,
+      // the undeclared host resolves to the fake too: only the declared-destination check stops it
+      seams: resolution({ "undeclared.example.com": ["127.0.0.1"] }),
+      templateOrigin: "https://undeclared.example.com",
+    });
+    try {
+      const provider = await h.setup();
+      const error = await deliver(provider).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(IsolatedRpcError);
+      expect((error as IsolatedRpcError).code).toBe("refused");
+      expect(seen).toHaveLength(0);
+    } finally {
+      await h.ctx.close();
     }
   });
 });

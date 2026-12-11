@@ -48,11 +48,20 @@ export interface IsolationSeamsInput {
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
-   * Reviewed hostnames the kernel's extension egress resolves to local fakes (`hosts`: hostname to
-   * IP literals), with the PEM CA their TLS certificates chain to (`ca`). Every other destination
-   * follows the ordinary checks.
+   * Reviewed destinations the kernel's extension egress sends to local fakes, with the PEM CA their
+   * TLS certificates chain to (`ca`). A `hostname` key maps every port of that hostname to IP
+   * literals; a `hostname:port` key maps that origin only to one `{ address, port }`, e.g.
+   * `{ "push.vendor.example:443": { address: "127.0.0.1", port: fake.port } }` for a fake on a
+   * random port. The URL, the Host header and TLS SNI keep the reviewed hostname. Every other
+   * destination follows the ordinary checks.
    */
-  net?: { hosts: Record<string, string[]>; ca?: string };
+  net?: { hosts: Record<string, string[] | IsolationNetTarget>; ca?: string };
+}
+
+/** A `hostname:port` entry of {@link IsolationSeamsInput.net}: where that origin connects. */
+export interface IsolationNetTarget {
+  address: string;
+  port: number;
 }
 
 type Seams = NonNullable<KernelAppOptions[typeof KERNEL_ISOLATION_TEST_SEAMS]>;
@@ -93,15 +102,36 @@ export function isolationTestSeams(
   }
   let net: Seams["net"];
   if (input.net !== undefined) {
-    const hosts: Record<string, string[]> = {};
-    for (const [host, ips] of Object.entries(input.net.hosts)) {
+    const hosts: Record<string, string[] | IsolationNetTarget> = {};
+    const validPort = (n: unknown) =>
+      typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 65_535;
+    for (const [key, target] of Object.entries(input.net.hosts)) {
+      const byPort = /^(.+):([0-9]{1,5})$/.exec(key);
+      const host = byPort?.[1] ?? key;
       if (!HOSTNAME.test(host) || isIP(host) !== 0) {
-        throw new Error(`isolation net host ${host} must be a hostname (not an IP literal)`);
+        throw new Error(`isolation net host ${key} must be a hostname (not an IP literal)`);
       }
-      if (ips.length === 0 || ips.some((ip) => isIP(ip) === 0)) {
-        throw new Error(`isolation net host ${host} must map to one or more IP literals`);
+      if (Array.isArray(target)) {
+        if (byPort !== null) {
+          throw new Error(
+            `isolation net host ${key}: a port-specific key maps to { address, port }`,
+          );
+        }
+        if (target.length === 0 || target.some((ip) => isIP(ip) === 0)) {
+          throw new Error(`isolation net host ${key} must map to one or more IP literals`);
+        }
+        hosts[key] = [...target];
+        continue;
       }
-      hosts[host] = [...ips];
+      if (byPort === null || !validPort(Number(byPort[2]))) {
+        throw new Error(
+          `isolation net host ${key}: an { address, port } target needs a hostname:port key`,
+        );
+      }
+      if (isIP(target.address) === 0 || !validPort(target.port)) {
+        throw new Error(`isolation net host ${key} must map to an IP literal and a port 1-65535`);
+      }
+      hosts[key] = { address: target.address, port: target.port };
     }
     if (Object.keys(hosts).length === 0) throw new Error("isolation net needs at least one host");
     net = { hosts, ...(input.net.ca !== undefined && { ca: input.net.ca }) };

@@ -4,7 +4,13 @@ import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
 import { type NetPolicy, normalizeHost } from "./public-address.js";
-import { pinnedAgent, type SafeFetchOptions, safeFetch } from "./safe-fetch.js";
+import {
+  pinnedAgent,
+  type SafeFetchOptions,
+  safeFetch,
+  testResolvedRoute,
+  urlPort,
+} from "./safe-fetch.js";
 
 const MAX_CLIENTS = 64;
 const MAX_CLIENTS_PER_TENANT = 16;
@@ -191,11 +197,11 @@ export class PinnedClientPool {
       if (this.closed) throw new Error("Egress client retired");
       const response = await safeFetch(url, { ...init, signal }, policy, {
         ...options,
-        acquireDispatcher: ({ ips, proxyUrl }) => {
+        acquireDispatcher: ({ ips, proxyUrl, port }) => {
           signal.throwIfAborted();
           const route =
             proxyUrl === undefined
-              ? JSON.stringify([...new Set(ips)].sort())
+              ? JSON.stringify([[...new Set(ips)].sort(), port ?? null])
               : createHmac("sha256", this.routeKey).update(proxyUrl).digest("hex");
           let entry = this.entries.get(key);
           if (
@@ -211,9 +217,14 @@ export class PinnedClientPool {
           if (!entry) {
             const pooled = this.canPool(tenant);
             const stop = new AbortController();
+            const target = new URL(url);
             const testCa =
               options.testResolution?.ca !== undefined &&
-              options.testResolution.hosts.has(normalizeHost(new URL(url).hostname))
+              testResolvedRoute(
+                options.testResolution,
+                normalizeHost(target.hostname),
+                urlPort(target),
+              ) !== undefined
                 ? options.testResolution.ca
                 : undefined;
             const transport = {
@@ -221,6 +232,7 @@ export class PinnedClientPool {
               connections: pooled ? this.connections : 1,
               signal: stop.signal,
               ...(testCa !== undefined && { ca: testCa }),
+              ...(port !== undefined && proxyUrl === undefined && { port }),
             };
             const agent =
               proxyUrl === undefined

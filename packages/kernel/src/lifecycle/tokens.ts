@@ -23,6 +23,11 @@ export interface IsolationTestAdmission {
   pushProviderFixture?: true;
 }
 
+/** One entry of the isolation test seam's `net.hosts` (see {@link KernelIsolationTestSeams}). */
+export type TestResolutionTarget =
+  | readonly string[]
+  | { readonly address: string; readonly port: number };
+
 /**
  * Internal switch for the isolated plugin test harness (`@capybara-hq/testing/isolation`): admit
  * config-declared archives to the isolated tier with the grants of {@link IsolationTestAdmission},
@@ -41,7 +46,12 @@ export type KernelIsolationTestSeams = {
      * every other destination follows the ordinary rules.
      */
     readonly net?: {
-      readonly hosts: Readonly<Record<string, readonly string[]>>;
+      /**
+       * `hostname` -> its addresses, for every port of that hostname; or `hostname:port` -> one
+       * `{ address, port }`, for that origin only: the connection goes to the fake's address and
+       * (random) port while the URL, the Host header and TLS SNI keep the reviewed origin.
+       */
+      readonly hosts: Readonly<Record<string, TestResolutionTarget>>;
       readonly ca?: string;
     };
   };

@@ -121,14 +121,24 @@ await harness.stop();
 
 ## Push and the net seam
 
+`net.hosts` takes two kinds of entries: `hostname -> [ips]` (every port of that hostname) and
+`hostname:port -> { address, port }` (that origin only), so a reviewed origin on 443 can reach a fake
+on a random port; the URL, the Host header and TLS SNI keep the reviewed hostname, and another port
+of the same hostname is not redirected.
+
 `isolation-push` (in `fixtures/extensions`) is a brokered push provider with two reviewed bearer
-endpoints on port 47443: `push.isolation.test` and `unmapped.isolation.test`. Admitted with
+endpoints on port 443: `https://push.isolation.test` and `https://unmapped.isolation.test` (chosen
+when the message's title or body contains `unmapped`). Admitted with
 `admission: { "isolation-push": { pushProviderFixture: true } }` and
-`net: { hosts: { "push.isolation.test": ["127.0.0.1"] }, ca }`, its deliveries reach an HTTPS fake
-on `127.0.0.1:47443` serving a certificate for that name, with the device token and the bearer
-credential placed by the kernel's push broker; the unmapped host gets no test resolution and
-reaches nothing. Core's `isolation-replicas.container.test.ts` drives a delivery through the
-kernel's own push delivery job code.
+`net: { hosts: { "push.isolation.test:443": { address: "127.0.0.1", port } }, ca }`, its deliveries
+reach an HTTPS fake on that random port, with the device token and the bearer credential placed by
+the kernel's push broker; the unmapped origin gets no test resolution and reaches nothing.
+
+`isolation-trigger-source`'s UI action (`POST /api/v1/orgs/:orgId/ui/actions/isolation-trigger-source/notify`,
+`{ actionId: "ping", payload: { nonce, title } }`) posts an inbox item to the caller, a real event
+that pushes. Core's `isolation-replicas.container.test.ts` drives the whole path through the public
+API: sign-in, an org, the device registration, the UI action, then the kernel's own fanout and
+delivery jobs.
 
 ## Host setup (a CI job)
 

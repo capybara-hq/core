@@ -72,6 +72,33 @@ describe("isolationTestSeams", () => {
     ).toThrow("pushProviderFixture must be a known flag set to true");
   });
 
+  it("maps a reviewed origin (hostname:port) to a fake's address and random port", () => {
+    expect(
+      isolationTestSeams(
+        { net: { hosts: { "push.example.test:443": { address: "127.0.0.1", port: 41234 } } } },
+        [],
+      ),
+    ).toEqual({
+      net: { hosts: { "push.example.test:443": { address: "127.0.0.1", port: 41234 } } },
+    });
+    const origin = (key: string, address: string, port: number) =>
+      isolationTestSeams({ net: { hosts: { [key]: { address, port } } } }, []);
+    expect(() => origin("push.example.test", "127.0.0.1", 1)).toThrow("needs a hostname:port key");
+    expect(() => origin("push.example.test:0", "127.0.0.1", 1)).toThrow(
+      "needs a hostname:port key",
+    );
+    expect(() => origin("push.example.test:443", "fake.test", 1)).toThrow(
+      "an IP literal and a port",
+    );
+    expect(() => origin("push.example.test:443", "127.0.0.1", 70_000)).toThrow(
+      "an IP literal and a port",
+    );
+    expect(() => origin("10.0.0.1:443", "127.0.0.1", 1)).toThrow("must be a hostname");
+    expect(() =>
+      isolationTestSeams({ net: { hosts: { "push.example.test:443": ["127.0.0.1"] } } }, []),
+    ).toThrow("a port-specific key maps to { address, port }");
+  });
+
   it("refuses IP-literal hosts, hosts without addresses and non-IP addresses", () => {
     expect(() => isolationTestSeams({ net: { hosts: { "10.0.0.1": ["10.0.0.1"] } } }, [])).toThrow(
       "must be a hostname",

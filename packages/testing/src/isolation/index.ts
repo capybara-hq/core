@@ -14,6 +14,7 @@ export {
   type IsolatedKernelConfigOptions,
   type IsolatedTestKernel,
   type IsolatedTestKernelInput,
+  type IsolationNetTarget,
   type IsolationSeamsInput,
   type IsolationTestAdmission,
   isolatedKernelConfig,
