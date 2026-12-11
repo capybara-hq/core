@@ -25,6 +25,10 @@ npm install --save-dev @capybara-hq/testing
   `openSse`, `truncateTables`, `pidOwningLocalPort`, and the kernel's `createDb` / `kernelDb`. With
   these a plugin's tests import only the SDK and this package (plus model-fake, the scripted model
   provider, to drive agent runs).
+- Every kernel these helpers start (`startTestKernel` with `testKernelConfig`, the dual-replica
+  replicas, the isolation-load replicas) listens on loopback only (`http.host` 127.0.0.1). A test
+  that reaches a kernel from elsewhere, such as a container, sets `http: { host: "0.0.0.0" }` (or
+  `config: { http: { host } }` for the dual-replica harness).
 - `createDualReplicaHarness` starts each replica as a plain `node` child process. When an entry of
   `extensions` is a TypeScript file (the plugin under test's `src/index.ts`, whose imports say
   `./x.js`, or `fakeExtensionEntry(name)`), the replicas run under tsx, a dependency of this

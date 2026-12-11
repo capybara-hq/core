@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sql } from "kysely";
@@ -97,6 +97,13 @@ describe("双副本测试工具", { timeout: 60_000 }, () => {
     expect(r.replica).toBe(1);
     expect(((await r.json()) as { pid: number }).pid).toBe(b.pid);
     await expect(h.requestTo(2, "/healthz")).rejects.toThrow(/no replica 2/);
+    // replicas listen on loopback only (http.host 127.0.0.1)
+    const external = Object.values(networkInterfaces())
+      .flat()
+      .find((x) => x?.family === "IPv4" && !x.internal)?.address;
+    if (external !== undefined) {
+      await expect(fetch(`http://${external}:${a.port}/healthz`)).rejects.toThrow();
+    }
   });
 
   it("stoppedCrons stops a named cron on the replicas that run it and refuses an unknown name", async () => {

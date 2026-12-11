@@ -490,15 +490,17 @@ export class KernelLifecycle
   }
 
   /**
-   * Listens on `port` (0.0.0.0; every role listens: worker-only serves only `/healthz` and
-   * `/readyz`) after the start sequence; returns the actual port.
+   * Listens on `port` at `http.host` (0.0.0.0 by default; every role listens: worker-only serves
+   * only `/healthz` and `/readyz`) after the start sequence; returns the actual port.
    */
   async listen(port: number): Promise<number> {
     // A shutdown already past the http phase must never open the port afterwards
     this.checkpoint();
     this.listenStarted = true;
     // In flight for the stop: closing HTTP while it listens would leave the port open
-    this.listening = await this.shutdown.trackInFlight(this.http.listen(port));
+    this.listening = await this.shutdown.trackInFlight(
+      this.http.listen(port, this.config.http.host),
+    );
     this.checkpoint();
     this.log.info("kernel started", { roles: this.config.roles, port: this.listening });
     const insecure = insecurePublicUrlWarning(this.config);

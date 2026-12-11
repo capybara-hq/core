@@ -47,8 +47,8 @@ export interface KernelHttpApp extends KernelHttp {
    * replaced takes effect right away), and a revoked extension answers 503 `extension.unavailable`.
    */
   mountPlugins(routes: Route[] | PluginRouteTable): void;
-  /** 监听 0.0.0.0，返回实际端口。 */
-  listen(port: number): Promise<number>;
+  /** Listens on `host` (default 0.0.0.0, every IPv4 interface); returns the actual port. */
+  listen(port: number, host?: string): Promise<number>;
   close(): Promise<void>;
   /** 中止进行中（及此后到达）的插件请求的 `req.signal`：停机开始时调用，插件长连接据此收尾。 */
   abortPluginRequests(): void;
@@ -302,8 +302,8 @@ export async function createHttpApp(
       // abort its in-progress requests whose route is no longer served (SSE included)
       unwatch = t.onChange?.((plugin, change) => dispatch?.refresh(plugin, change ?? "instance"));
     },
-    async listen(port) {
-      await app.listen(port, "0.0.0.0");
+    async listen(port, host = "0.0.0.0") {
+      await app.listen(port, host);
       const addr = fastify.server.address();
       return addr && typeof addr === "object" ? addr.port : port;
     },
