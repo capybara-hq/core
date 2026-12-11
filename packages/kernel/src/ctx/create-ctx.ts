@@ -100,6 +100,7 @@ import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
 import { assertIsolatedToolSchema } from "../extensions/isolated/admission.js";
+import { inheritIsolatedPoint } from "../extensions/isolated/cold-start.js";
 import { PushBroker } from "../extensions/isolated/push-broker.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { platformAllowsCapability } from "../extensions/platform-capability-policy.js";
@@ -2441,6 +2442,16 @@ export function createExtensionContext(
       // every call into the provider passes the gate of its provides key
       const gated = gateProvider(checked, extensionPoint);
       const served = extensionPoint === PUSH_PROVIDER_EXTENSION_POINT ? brokeredPush(gated) : gated;
+      // the gate and the push broker serve other objects than `impl` (gateProvider's shell is an
+      // Object.create of it): they keep its isolated mark, so callers get the lane start budget
+      if (
+        typeof impl === "object" &&
+        impl !== null &&
+        typeof served === "object" &&
+        served !== null
+      ) {
+        inheritIsolatedPoint(impl, served);
+      }
       provided.set(extensionPoint, served);
       ledger.add({
         kind: "provide",
