@@ -3,6 +3,7 @@ import {
   identityExchangeKey,
   identityPolicySchema,
   permissionKeys,
+  platformOnly as platformOnlyRoot,
   secret,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
@@ -83,6 +84,26 @@ async function sign(override: Record<string, unknown> = {}, kid = "key") {
     .setExpirationTime("2m")
     .sign(signing.privateKey);
 }
+
+it("reads a platformOnly root as marking every field, and refuses unmarked fields", () => {
+  // the SDK's documented form for a deployment config: one mark on the root object
+  const rooted = platformOnlyRoot(
+    z.object({
+      clientId: z.string(),
+      credential: secret(z.string()),
+      tenant: z.string(),
+      ignored: z.string(),
+    }),
+  );
+  expect(identityConfig(rooted, config, policy).projection).toEqual({ clientId: "client" });
+  const unmarked = z.object({
+    clientId: z.string(),
+    credential: secret(z.string()),
+    tenant: z.string(),
+    ignored: z.string(),
+  });
+  expect(() => identityConfig(unmarked, config, policy)).toThrow();
+});
 
 it("binds the exact reviewed policy to a sensitive exchange key", () => {
   const key = identityExchangeKey(policy);
