@@ -24,12 +24,19 @@ export const CAP_FLOOR = 2;
 const MIN_FACTOR = 0.25;
 /** Control stops once utilization falls below this fraction of the target. */
 const RELEASE_FRACTION = 0.6;
+/** Principals remembered per window; beyond it, others count as using the extension. */
+export const RECENT_PRINCIPALS = 64;
 
 export class AdaptivePrincipalCap {
   /** 1 while the loop is below its target: no principal is capped. */
   private factor = 1;
   /** The last window through which each principal counts as dominant. */
   private readonly dominantUntil = new Map<string, number>();
+  /** Principals admitted on the extension in the current and the previous window (bounded). */
+  private current = new Set<string>();
+  private previous = new Set<string>();
+  private currentOverflow = false;
+  private previousOverflow = false;
 
   constructor(private readonly saturation: LoopSaturation) {
     saturation.onWindow((utilization, target) => this.closeWindow(utilization, target));
@@ -46,12 +53,15 @@ export class AdaptivePrincipalCap {
    */
   limit(principal: string, base: number, reserved: number, totalReserved: number): number {
     this.saturation.advance();
+    this.remember(principal);
     if (this.factor >= 1) return base;
     const window = this.saturation.window;
-    // Dominant: at least half of the extension's reserved calls, and others are using it too. A
-    // principal alone on the extension has no one here to protect; saturation from elsewhere is
-    // left to each extension's own dominant principal.
-    if (reserved >= CAP_FLOOR && totalReserved > reserved && reserved * 2 >= totalReserved) {
+    // Dominant: at least half of the extension's reserved calls, while other principals used the
+    // extension in this or the previous window. Members' calls are short and sparse, so "others
+    // reserved right now" would rarely hold; a principal truly alone on the extension has no one
+    // here to protect, and saturation from elsewhere is left to each extension's own dominant
+    // principal (#1800 review L1).
+    if (reserved >= CAP_FLOOR && reserved * 2 >= totalReserved && this.othersRecently(principal)) {
       this.dominantUntil.set(principal, window + 1);
     }
     const until = this.dominantUntil.get(principal);
@@ -59,7 +69,23 @@ export class AdaptivePrincipalCap {
     return Math.min(base, Math.max(CAP_FLOOR, Math.round(base * this.factor)));
   }
 
+  private remember(principal: string): void {
+    if (this.current.has(principal)) return;
+    if (this.current.size >= RECENT_PRINCIPALS) this.currentOverflow = true;
+    else this.current.add(principal);
+  }
+
+  private othersRecently(principal: string): boolean {
+    if (this.currentOverflow || this.previousOverflow) return true;
+    const others = (set: Set<string>) => set.size > (set.has(principal) ? 1 : 0);
+    return others(this.current) || others(this.previous);
+  }
+
   private closeWindow(utilization: number, target: number): void {
+    this.previous = this.current;
+    this.current = new Set();
+    this.previousOverflow = this.currentOverflow;
+    this.currentOverflow = false;
     if (utilization > target) {
       this.factor = Math.max(MIN_FACTOR, this.factor * CAP_DECREASE);
     } else if (utilization < target * RELEASE_FRACTION) {
