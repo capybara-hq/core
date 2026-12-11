@@ -9,7 +9,7 @@ import { type DialogQuestion, type DialogService, isSafeText } from "./texts.js"
 /** The queue's file name in a connection's directory. */
 export const PROMPTS_FILE = "prompts.json";
 
-/** The most prompts kept; the oldest goes first. */
+/** The most prompts kept; past it a new question is refused ({@link PromptsFullError}). */
 export const PROMPTS_MAX = 64;
 
 /**
@@ -19,6 +19,16 @@ export const PROMPTS_MAX = 64;
 export type QueuedPrompt = { id: string; createdAt: string } & DialogQuestion;
 
 export const PROMPT_ID_RE = /^[0-9a-f]{8}$/;
+
+/** The queue holds {@link PROMPTS_MAX} prompts: a new one is refused, older ones are kept. */
+export class PromptsFullError extends Error {
+  constructor() {
+    super(
+      `At most ${PROMPTS_MAX} questions wait on this machine; answer some with capybara-device prompts list`,
+    );
+    this.name = "PromptsFullError";
+  }
+}
 
 /** The prompts file cannot be trusted or read. */
 export class PromptsFileError extends Error {
@@ -63,7 +73,8 @@ export class PromptsQueue {
 
   /**
    * Queues `q` (or finds it queued) and returns its id, replacing an older question about the same
-   * subject; a question it could not show is refused.
+   * subject; a question it could not show is refused, and so is a new one past
+   * {@link PROMPTS_MAX} ({@link PromptsFullError}: the waiting ones are never evicted).
    */
   enqueue(q: DialogQuestion): string {
     if (q.kind !== "outside-sandbox" && !parseService(q.service))
@@ -78,11 +89,9 @@ export class PromptsQueue {
       }
       do id = randomBytes(4).toString("hex");
       while (prompts.some((p) => p.id === id));
-      const next = [
-        ...prompts.filter((p) => !sameSubject(p, q)),
-        { ...q, id, createdAt: this.now().toISOString() } as QueuedPrompt,
-      ];
-      this.write(next.slice(-PROMPTS_MAX));
+      const kept = prompts.filter((p) => !sameSubject(p, q));
+      if (kept.length >= PROMPTS_MAX) throw new PromptsFullError();
+      this.write([...kept, { ...q, id, createdAt: this.now().toISOString() } as QueuedPrompt]);
     });
     return id;
   }
@@ -98,6 +107,19 @@ export class PromptsQueue {
     withStateLock(this.dir, () => {
       const prompts = this.list();
       const kept = prompts.filter((p) => !sameSubject(p, q));
+      dropped = prompts.length - kept.length;
+      if (dropped > 0) this.write(kept);
+    });
+    return dropped;
+  }
+
+  /** Drops every queued host-service prompt (host services were set to never) and returns how many. */
+  dropServices(): number {
+    if (!this.list().some((p) => p.kind !== "outside-sandbox")) return 0;
+    let dropped = 0;
+    withStateLock(this.dir, () => {
+      const prompts = this.list();
+      const kept = prompts.filter((p) => p.kind === "outside-sandbox");
       dropped = prompts.length - kept.length;
       if (dropped > 0) this.write(kept);
     });

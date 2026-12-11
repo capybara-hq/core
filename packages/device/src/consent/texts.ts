@@ -169,6 +169,12 @@ export const OUTSIDE_SANDBOX_QUESTION: Record<ConsentLanguage, string> = {
   zh: "允许 Capybara 在这台电脑的沙箱外运行你在会话中批准的命令？[y/N]",
 };
 
+/** The question `prompts allow` asks on the terminal for a host service (default No). */
+export const SERVICE_ALLOW_QUESTION: Record<ConsentLanguage, string> = {
+  en: "Allow it with these files? [y/N]",
+  zh: "允许它以这些文件运行？[y/N]",
+};
+
 /** The digest of the consent text in both languages, stored as `textDigest`. */
 export const CONSENT_TEXT_DIGEST = `sha256:${createHash("sha256")
   .update(JSON.stringify({ en: CONSENT_TEXT.en, zh: CONSENT_TEXT.zh }))

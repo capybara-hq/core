@@ -44,7 +44,7 @@ function outsideMessage(reason: OutsideSandboxReason, prompt: string | undefined
   if (reason === "rate_limited")
     return `${head}: the machine showed as many consent dialogs as it may for now; try again in a few minutes`;
   if (reason === "timeout")
-    return `${head}: nobody answered the dialog on the machine before the call's deadline; retry the call after answering it (a dialog left unanswered waits in capybara-device prompts list on the machine)`;
+    return `${head}: nobody answered the dialog on the machine before the call's deadline; retry the call after answering it (its owner sees the questions waiting there with capybara-device prompts list)`;
   if (reason === "unreadable") return `${head}: its consent file cannot be read`;
   return `${head}: they answered Not now in the dialog on the machine`;
 }

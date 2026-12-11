@@ -105,6 +105,14 @@ describe("parseCommandLine", () => {
       action: "deny",
       id: "0a1b2c3d",
     });
+    expect(parseCommandLine(["prompts", "allow", "0a1b2c3d", "--yes"])).toEqual({
+      command: "prompts",
+      action: "allow",
+      id: "0a1b2c3d",
+      yes: true,
+    });
+    expect(() => parseCommandLine(["prompts", "deny", "0a1b2c3d", "--yes"])).toThrow(/only for/);
+    expect(() => parseCommandLine(["prompts", "list", "--yes"])).toThrow(UsageError);
     expect(() => parseCommandLine(["prompts", "allow"])).toThrow(UsageError);
     expect(() => parseCommandLine(["prompts", "allow", "../x"])).toThrow(/not a prompt id/);
     expect(() => parseCommandLine(["prompts"])).toThrow(UsageError);

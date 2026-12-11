@@ -7,6 +7,7 @@ import {
   OUTSIDE_SANDBOX_QUESTION,
   OUTSIDE_SANDBOX_TEXT,
 } from "../consent/texts.js";
+import { confirmOnTerminal } from "./confirm.js";
 
 export interface OutsideSandboxDeps {
   /** The connection's directory: consent is per device registration. */
@@ -48,19 +49,14 @@ export async function outsideSandboxCommand(
     if (cmd.action === "on") {
       const lang = deps.lang ?? consentLanguage();
       out(OUTSIDE_SANDBOX_TEXT[lang]);
-      if (cmd.yes !== true) {
-        if (deps.ask === undefined) {
-          err(
-            "Not changed: confirm on a terminal, or pass --yes to turn it on without a question.",
-          );
-          return 1;
-        }
-        const answer = (await deps.ask(`${OUTSIDE_SANDBOX_QUESTION[lang]} `)).trim().toLowerCase();
-        if (answer !== "y" && answer !== "yes") {
-          out("Not changed.");
-          return 1;
-        }
-      }
+      const confirmed = await confirmOnTerminal({
+        yes: cmd.yes,
+        ask: deps.ask,
+        question: OUTSIDE_SANDBOX_QUESTION[lang],
+        out,
+        err,
+      });
+      if (!confirmed) return 1;
       store.set("outsideSandbox", "on");
       dropQueued(deps.stateDir);
       out(

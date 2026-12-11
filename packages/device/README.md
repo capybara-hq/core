@@ -179,15 +179,19 @@ Not now, Don't ask again); after Don't ask again requests are refused without a 
 `services enable`. Each service's first start shows a dialog naming the plugin, the service and
 the program, and the approval is bound to the digest of its files (an upgrade that changes them
 asks again, worded "updated"; so does another entry). After Not now or no answer, that service
-is refused without a dialog for five minutes. The machine shows at most five consent dialogs per
+with the same files is refused without a dialog for five minutes. The machine shows at most five
+consent dialogs per
 ten minutes, and at most three per plugin; past that a request is refused `rate_limited` without a
 dialog. kdialog offers only Not now (the default) and Allow. A host service's file and entry paths
 use only letters, digits and `. _ - / @ +` (at most 200 characters, no empty, `.` or `..` part).
 The dialog is `osascript` on macOS and `zenity` or `kdialog` on Linux with a display; a machine
 without one queues the question for `prompts list` and `prompts allow|deny <id>`; so does a dialog
 nobody answered in time (the request is refused `timeout` naming the prompt), so the owner can
-answer it over ssh. One question waits per service: a newer one (other files) replaces it, and
-allowing a prompt approves exactly the files it names. `services list`
+answer it over ssh. One question waits per service: a newer one (other files) replaces it; a full
+queue (64) keeps the waiting ones and refuses the new one (plain `timeout`). `prompts allow <id>`
+shows what it grants and asks to confirm (without a terminal it needs `--yes`), approves exactly
+the files it names, and never turns on a switch set to never (`outside-sandbox on` and
+`services enable` do that); Don't ask again drops every queued host-service question. `services list`
 shows the consent, `services revoke <extension>.<service>` removes one approval and
 `services revoke --all` turns host services off: the running program stops what no longer holds at
 once (it watches the file, connected or not). A host service takes no environment from the

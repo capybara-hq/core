@@ -458,27 +458,29 @@ it("a digest-only start without stored files answers files_needed before asking"
   expect(asked).toEqual([]);
 });
 
-it("Not now is remembered per service for five minutes, whatever files or entry it names", async () => {
+it("Not now is remembered per service and files for five minutes", async () => {
   let now = 1_000_000;
   const { supervisor, asked } = await fixture({ now: () => now });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
     error: { kind: "consent_needed", reason: "not-now" },
   });
-  // the same service with one byte of other files, or another entry: no fresh dialog
-  expect(await serveServiceOp(supervisor, hostEnsure(files("// v2")), signal())).toMatchObject({
+  // the same service with the same files: no fresh dialog
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     error: { kind: "consent_needed", reason: "declined" },
   });
-  expect(
-    await serveServiceOp(supervisor, hostEnsure({ "other.js": "// x" }), signal()),
-  ).toMatchObject({ error: { reason: "declined" } });
   expect(asked).toHaveLength(1);
+  // other files are another question: asked (the plugin's dialog budget bounds how often)
+  expect(await serveServiceOp(supervisor, hostEnsure(files("// v2")), signal())).toMatchObject({
+    error: { reason: "not-now" },
+  });
+  expect(asked).toHaveLength(2);
   // five minutes later the owner is asked again
   now += 5 * 60_000;
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     error: { reason: "not-now" },
   });
-  expect(asked).toHaveLength(2);
+  expect(asked).toHaveLength(3);
 });
 
 it("a plugin gets at most three dialogs per ten minutes", async () => {
@@ -699,7 +701,7 @@ it("prompts allow admits exactly the queued digest", async () => {
   const { promptsCommand } = await import("../src/commands/prompts.js");
   expect(
     await promptsCommand(
-      { command: "prompts", action: "allow", id: prompt },
+      { command: "prompts", action: "allow", id: prompt, yes: true },
       { stateDir: connDir, out: (l) => lines.push(l), err: (l) => lines.push(l) },
     ),
   ).toBe(0);
@@ -763,7 +765,7 @@ it("a macOS dialog nobody answered queues the question for prompts allow over ss
   const { promptsCommand } = await import("../src/commands/prompts.js");
   expect(
     await promptsCommand(
-      { command: "prompts", action: "allow", id: prompt },
+      { command: "prompts", action: "allow", id: prompt, yes: true },
       { stateDir: connDir, out: () => {}, err: () => {} },
     ),
   ).toBe(0);
@@ -773,6 +775,43 @@ it("a macOS dialog nobody answered queues the question for prompts allow over ss
   });
   expect(host.calls).toHaveLength(1);
   expect(shown).toHaveLength(1);
+});
+
+it("a refusal naming a prompt stands only for the files that prompt names", async () => {
+  const { supervisor, queue } = await fixture({ dialog: (q) => new HeadlessDialog(q) });
+  const v1 = await serveServiceOp(supervisor, hostEnsure(), signal());
+  const p1 = (v1 as { error: { prompt?: string } }).error.prompt as string;
+  expect(v1).toMatchObject({ error: { reason: "timeout", prompt: p1 } });
+  // other files: never refused naming the prompt for the first ones; asked, and queued instead
+  const v2files = files("// v2");
+  const v2 = await serveServiceOp(supervisor, hostEnsure(v2files), signal());
+  const p2 = (v2 as { error: { prompt?: string } }).error.prompt as string;
+  expect(v2).toMatchObject({ error: { reason: "timeout", digest: digestOf(v2files) } });
+  expect(p2).not.toBe(p1);
+  expect(queue.list()).toMatchObject([{ id: p2, service: { digest: digestOf(v2files) } }]);
+  // the same files again: refused naming their own prompt
+  expect(await serveServiceOp(supervisor, hostEnsure(v2files), signal())).toMatchObject({
+    error: { reason: "declined", prompt: p2, digest: digestOf(v2files) },
+  });
+});
+
+it("Don't ask again drops every queued host-service question", async () => {
+  const { supervisor, queue, consent } = await fixture({ answers: ["never"] });
+  const other = {
+    id: "ext.other",
+    plugin: "ext",
+    name: "other",
+    program: "/d/svc-files/ext.other/main.js",
+    entry: "main.js",
+    digest: `sha256:${"3".repeat(64)}`,
+  };
+  queue.enqueue({ kind: "host-services", service: other });
+  const outside = queue.enqueue({ kind: "outside-sandbox" });
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    error: { reason: "never" },
+  });
+  expect(consent.readFile().hostServices).toBe("never");
+  expect(queue.list().map((p) => p.id)).toEqual([outside]);
 });
 
 it("consent survives a supervisor restart", async () => {

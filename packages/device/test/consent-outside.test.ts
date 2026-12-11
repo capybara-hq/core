@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxOperationScope } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { promptsCommand } from "../src/commands/prompts.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import type { DialogResult } from "../src/consent/dialog.js";
 import { DialogBudget } from "../src/consent/dialog-budget.js";
@@ -86,17 +87,24 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
 
   it("a dialog nobody answered names its queued prompt, to answer over ssh", async () => {
     const consent = new ConsentStore(dir);
+    const queue = new PromptsQueue(dir);
     const ask = vi.fn(
-      async (): Promise<DialogResult> => ({ answer: "timeout", prompt: "0a1b2c3d" }),
+      async (): Promise<DialogResult> => ({
+        answer: "timeout",
+        prompt: queue.enqueue({ kind: "outside-sandbox" }),
+      }),
     );
     const gate = outsideSandboxGate({
       consent,
       dialog: () => ({ ask }),
       budget: new DialogBudget(),
+      queue,
     });
     const error = await gate({ admitBeforeMs: Date.now() + 60_000 }).catch((e: unknown) => e);
-    expect(error).toMatchObject({ reason: "timeout", prompt: "0a1b2c3d", code: "consent_needed" });
-    expect((error as Error).message).toContain("capybara-device prompts allow 0a1b2c3d");
+    const prompt = queue.list()[0]?.id as string;
+    expect(prompt).toMatch(/^[0-9a-f]{8}$/);
+    expect(error).toMatchObject({ reason: "timeout", prompt, code: "consent_needed" });
+    expect((error as Error).message).toContain(`capybara-device prompts allow ${prompt}`);
     expect((error as Error).message).toContain("over ssh");
     expect(consent.readFile().outsideSandbox).toBe("off");
   });
@@ -136,7 +144,14 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
     expect(await call()).toMatchObject({ reason: "timeout" });
     expect(ask).toHaveBeenCalledTimes(3);
     // answered with prompts allow: the switch is on, the call runs
-    consent.set("outsideSandbox", "on");
+    const again = queue.list()[0]?.id as string;
+    expect(
+      await promptsCommand(
+        { command: "prompts", action: "allow", id: again },
+        { stateDir: dir, out: () => {}, err: () => {}, lang: "en", ask: async () => "y" },
+      ),
+    ).toBe(0);
+    expect(consent.readFile().outsideSandbox).toBe("on");
     await expect(gate({ admitBeforeMs: clock + 60_000 })).resolves.toBeUndefined();
     expect(ask).toHaveBeenCalledTimes(3);
   });

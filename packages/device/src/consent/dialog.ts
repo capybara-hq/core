@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import type { PromptsQueue } from "./prompts-queue.js";
+import { PromptsFullError, type PromptsQueue } from "./prompts-queue.js";
 import {
   type ConsentLanguage,
   consentLanguage,
@@ -253,13 +253,19 @@ export const kdialogProgram: DialogProgram = {
 
 /**
  * A machine without a display session: the question is queued for `capybara-device prompts
- * allow|deny <id>` and answered `timeout` at once, naming the prompt.
+ * allow|deny <id>` and answered `timeout` at once, naming the prompt; a full queue keeps the
+ * questions waiting there and answers a plain `timeout`.
  */
 export class HeadlessDialog implements Dialog {
   constructor(private readonly queue: PromptsQueue) {}
 
   async ask(q: DialogQuestion): Promise<DialogResult> {
-    return { answer: "timeout", prompt: this.queue.enqueue(q) };
+    try {
+      return { answer: "timeout", prompt: this.queue.enqueue(q) };
+    } catch (error) {
+      if (error instanceof PromptsFullError) return { answer: "timeout" };
+      throw error;
+    }
   }
 }
 

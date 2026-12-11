@@ -313,6 +313,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         out,
         err,
         lang: consentLanguage({ env: io.env ?? process.env, platform }),
+        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
       });
     }
     case "service": {

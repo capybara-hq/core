@@ -459,8 +459,11 @@ plugin **(decided)**.
     refused with `timeout` naming the prompt id, so an owner away from the screen answers it over
     ssh **(amended 2026-12-12, #1556)**. One prompt waits per subject (the outside-sandbox switch, or
     one service): a newer question about the same service replaces the older one, an answer in a
-    dialog drops it, and allowing a prompt records exactly what it named (a digest that changed
-    since is not approved). The dialog caps still bound the dialogs shown. Remote approval from the
+    dialog drops it, and a full queue refuses a new question rather than evicting a waiting one.
+    `prompts allow` shows what it grants and asks to confirm like `outside-sandbox on` (`--yes`
+    without a terminal), records exactly what the prompt named (a digest that changed since is not
+    approved), and never turns on a switch set to never; Don't ask again drops every queued
+    host-service question. A refusal naming a prompt stands only for the files that prompt names. The dialog caps still bound the dialogs shown. Remote approval from the
     web comes in phase 2 as a passkey-signed statement the machine verifies.
   - The approval is remembered per service and bound to the files digest. A changed digest asks
     again, worded "updated" **(designer's call)**.
@@ -477,7 +480,7 @@ person who wants a clean, uniform environment uses a device whose provider suppl
 - `service install|uninstall|start|stop|restart|status`;
 - `services list|enable|revoke`;
 - `outside-sandbox status|on|off|never` **(amended 2026-12-12, #1556)**;
-- `prompts list|allow|deny`, for headless machines and dialogs nobody answered in time;
+- `prompts list|allow [--yes]|deny`, for headless machines and dialogs nobody answered in time;
 - from phase 2, `keys list|add|remove`.
 
 `status` shows the consent, the host-service approvals, the remembered private hosts and the

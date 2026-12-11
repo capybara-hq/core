@@ -1,7 +1,15 @@
 import type { Command } from "../args.js";
 import { ConsentStore } from "../consent/consent-store.js";
 import { PromptsQueue, type QueuedPrompt } from "../consent/prompts-queue.js";
-import { type ConsentLanguage, consentLanguage, dialogMessage } from "../consent/texts.js";
+import {
+  type ConsentLanguage,
+  consentLanguage,
+  dialogMessage,
+  OUTSIDE_SANDBOX_QUESTION,
+  OUTSIDE_SANDBOX_TEXT,
+  SERVICE_ALLOW_QUESTION,
+} from "../consent/texts.js";
+import { confirmOnTerminal } from "./confirm.js";
 
 export interface PromptsDeps {
   /** The connection's directory: its consent and its queued prompts. */
@@ -10,6 +18,23 @@ export interface PromptsDeps {
   err: (line: string) => void;
   /** The language the questions are shown in (default: the environment's). */
   lang?: ConsentLanguage;
+  /** Asks one question on the terminal; absent when standard input is not a terminal. */
+  ask?: (question: string) => Promise<string>;
+}
+
+/**
+ * Why `prompt` cannot be allowed now: its switch is `never`, which only its own command turns
+ * back on, explicitly. Undefined when it can.
+ */
+function blocked(store: ConsentStore, p: QueuedPrompt): string | undefined {
+  const f = store.readFile();
+  if (p.kind === "outside-sandbox")
+    return f.outsideSandbox === "never"
+      ? "Running outside the sandbox is set to never on this computer, so this question cannot allow it; turn it on explicitly with capybara-device outside-sandbox on."
+      : undefined;
+  return f.hostServices === "never"
+    ? "Host services are set to never on this computer, so this question cannot allow one; turn them on explicitly with capybara-device services enable, then start the service again."
+    : undefined;
 }
 
 /** Records exactly what a prompt named: its switch, and for a service its id and files digest. */
@@ -24,11 +49,25 @@ function apply(store: ConsentStore, p: QueuedPrompt): string {
   return `Allowed ${p.service.id} with files ${p.service.digest}; its next start runs it.`;
 }
 
+/** Shows what allowing `p` grants, as `outside-sandbox on` and the dialog do, and the question. */
+function describe(p: QueuedPrompt, lang: ConsentLanguage, out: (line: string) => void): string {
+  out(dialogMessage(p, lang));
+  if (p.kind === "outside-sandbox") {
+    out(OUTSIDE_SANDBOX_TEXT[lang]);
+    return OUTSIDE_SANDBOX_QUESTION[lang];
+  }
+  out(`  service ${p.service.id}`);
+  out(`  files ${p.service.digest}`);
+  return SERVICE_ALLOW_QUESTION[lang];
+}
+
 /**
  * `prompts list | allow <id> | deny <id>`: the questions queued for the machine's owner, by a
  * machine without a display session instead of showing a dialog, or after a dialog nobody
  * answered in time (device model spec §6.1); it needs no display, so it works over ssh. `allow`
- * records exactly what the prompt named; `deny` drops it (Not now).
+ * shows what it grants and asks to confirm on the terminal (without one it needs `--yes`), then
+ * records exactly what the prompt named; a switch set to never is not turned on by it. `deny`
+ * drops it (Not now).
  */
 export async function promptsCommand(
   cmd: Extract<Command, { command: "prompts" }>,
@@ -58,11 +97,23 @@ export async function promptsCommand(
       err(`No question ${cmd.id} is waiting on this machine (see capybara-device prompts list).`);
       return 1;
     }
+    if (cmd.action === "deny") {
+      queue.take(cmd.id);
+      out(`Denied ${cmd.id}; nothing changed. The next request asks again.`);
+      return 0;
+    }
+    const store = new ConsentStore(deps.stateDir);
+    const why = blocked(store, p);
+    if (why !== undefined) {
+      err(why);
+      return 1;
+    }
+    // the person reads what it grants and confirms, like outside-sandbox on
+    const question = describe(p, deps.lang ?? consentLanguage(), out);
+    const confirmed = await confirmOnTerminal({ yes: cmd.yes, ask: deps.ask, question, out, err });
+    if (!confirmed) return 1;
     // recorded before the prompt goes, so a failed write leaves the question to answer again
-    const done =
-      cmd.action === "allow"
-        ? apply(new ConsentStore(deps.stateDir), p)
-        : `Denied ${cmd.id}; nothing changed. The next request asks again.`;
+    const done = apply(store, p);
     queue.take(cmd.id);
     out(done);
     return 0;

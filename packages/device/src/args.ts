@@ -52,7 +52,14 @@ export type Command =
     }
   /** The questions queued for the machine's owner (headless, or a dialog nobody answered). */
   | { command: "prompts"; action: "list"; connection?: string }
-  | { command: "prompts"; action: "allow" | "deny"; id: string; connection?: string }
+  | {
+      command: "prompts";
+      action: "allow" | "deny";
+      id: string;
+      /** `allow --yes`: no confirmation on the terminal (a script, or no terminal). */
+      yes?: true;
+      connection?: string;
+    }
   | { command: "help" };
 
 export const USAGE = `Usage:
@@ -100,8 +107,11 @@ export const USAGE = `Usage:
   capybara-device prompts list [-c <connection>]
                                   Show the questions waiting on this machine (no display to ask
                                   in, or a dialog nobody answered in time)
-  capybara-device prompts allow|deny <id> [-c <connection>]
-                                  Answer a waiting question; allow records exactly what it names`;
+  capybara-device prompts allow <id> [--yes] [-c <connection>]
+                                  Allow a waiting question: shows what it grants and asks to
+                                  confirm (--yes without a terminal); records exactly what it names
+  capybara-device prompts deny <id> [-c <connection>]
+                                  Drop a waiting question; nothing changes`;
 
 /** Thrown for a bad command line; the message is shown with the usage. */
 export class UsageError extends Error {}
@@ -256,19 +266,30 @@ export function parseCommandLine(argv: string[]): Command {
       throw new UsageError(usage);
     }
     case "prompts": {
-      const { values, positionals } = parse(rest, { ...CONNECTION_OPTION });
+      const { values, positionals } = parse(rest, {
+        yes: { type: "boolean" },
+        ...CONNECTION_OPTION,
+      });
       const connection = connectionOf(values.connection);
-      const usage = "usage: prompts list | prompts allow <id> | prompts deny <id>";
+      const usage = "usage: prompts list | prompts allow <id> [--yes] | prompts deny <id>";
       const [action, id, ...extra] = positionals;
       if (extra.length > 0) throw new UsageError(usage);
-      if (action === "list" && id === undefined)
+      if (action === "list" && id === undefined && values.yes !== true)
         return { command: "prompts", action: "list", ...connection };
       if ((action === "allow" || action === "deny") && id !== undefined) {
         if (!PROMPT_ID_RE.test(id))
           throw new UsageError(
             `${JSON.stringify(id)} is not a prompt id (see prompts list). ${usage}`,
           );
-        return { command: "prompts", action, id, ...connection };
+        if (values.yes === true && action !== "allow")
+          throw new UsageError("--yes is only for prompts allow");
+        return {
+          command: "prompts",
+          action,
+          id,
+          ...(values.yes === true && { yes: true as const }),
+          ...connection,
+        };
       }
       throw new UsageError(usage);
     }
