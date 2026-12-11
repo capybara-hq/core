@@ -137,6 +137,8 @@ export interface MacWorkerRequest {
   background?: boolean;
   /** Linux: test seams of the overlay merge. Never set in production. */
   overlaySeams?: OverlaySeams;
+  /** Linux: the connection's case-folding answers per write root (`ignoresCase`, probed once). */
+  caseFolding?: Map<string, boolean>;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -597,6 +599,7 @@ export async function startMacOperationWorker(
               ...(request.pythonPath ? { pythonPath: request.pythonPath } : {}),
               ...(request.onDiagnostic ? { onDiagnostic: request.onDiagnostic } : {}),
               ...(request.overlaySeams ? { seams: request.overlaySeams } : {}),
+              ...(request.caseFolding ? { caseFolding: request.caseFolding } : {}),
             });
             Object.assign(config.filesystem, { linuxOverlays: overlay.mounts });
           }

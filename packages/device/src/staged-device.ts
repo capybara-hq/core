@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -21,6 +21,7 @@ import { DialogBudget } from "./consent/dialog-budget.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
 import { PromptsQueue } from "./consent/prompts-queue.js";
 import { credentialIdentity, InstanceBinder, type StoredBinding } from "./exec/instance-binding.js";
+import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.js";
@@ -138,6 +139,13 @@ export interface StagedDeviceOptions {
   consentDialog?: Dialog;
   /** Test seams of every generation's backend: its clock and housekeeping tick. */
   backendDependencies?: Pick<MacBackendDependencies, "now" | "watch">;
+  /**
+   * Linux: whether the OS sandbox can run here (default: `sandboxAvailability`), and the
+   * connection's network namespace (default: one per connection, run directory in the connection
+   * directory). Test seams.
+   */
+  sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
+  netns?: ConnectionNetns;
 }
 
 /** What `start` serves a staged connection with: one per process and machine credential. */
@@ -203,6 +211,40 @@ const closedConsent = (epoch: string): MachineConsent =>
     services: [],
   }) as MachineConsent;
 
+/** File systems an overlay upper directory cannot live on (overlayfs itself, NFS). */
+const NO_OVERLAY_UPPER: Readonly<Record<number, string>> = Object.freeze({
+  2035054128: "overlayfs",
+  26985: "NFS",
+});
+
+/** Why `dir` cannot hold the overlay upper directories of sandboxed commands, or undefined. */
+export function overlayUpperProblem(dir: string): string | undefined {
+  try {
+    const name = NO_OVERLAY_UPPER[statfsSync(dir).type];
+    return name
+      ? `the connection directory ${dir} is on ${name}, which cannot hold a command's overlay; move ~/.capybara to a local disk`
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Removes the overlays a previous run of this connection left in `overlayDir` (a crash, or a
+ * merge that failed closed and kept its overlay on purpose); returns their names. Said once, in
+ * the device's log, by the caller.
+ */
+export function removeLeftoverOverlays(overlayDir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(overlayDir);
+  } catch {
+    return [];
+  }
+  for (const name of names) rmSync(join(overlayDir, name), { recursive: true, force: true });
+  return names;
+}
+
 /** A directory's real path, or the path itself while it does not exist. */
 function real(dir: string): string {
   try {
@@ -218,10 +260,10 @@ function real(dir: string): string {
  * and a real worker self-check at bind), the per-credential session states, the consent with its
  * dialogs, and the device services.
  *
- * Linux (bubblewrap with one network namespace per connection) is wired once its backend lands:
- * there the backend is built with the connection's namespace (`createRuntimeBackend({ netns })`,
- * run directory in the connection directory, stopped on every terminal end), and service launches
- * carry its pid. Until then Linux binds with sandboxed execution unavailable.
+ * Linux: bubblewrap, with one network namespace per connection (run directory in the connection
+ * directory, stopped on every terminal end) that every sandboxed command and service joins, and
+ * each command's writes vetted from its overlay (`<connection dir>/overlay`) before they reach
+ * the machine.
  */
 export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const { cred, stateDir } = o;
@@ -286,6 +328,28 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     return verifyInstalledRuntime(environment, undefined, { stageIn: stateDir });
   };
 
+  // Linux: one network namespace for the connection's sandboxed commands and services, and the
+  // directory their overlays wait in (both in the connection directory, which every sandboxed
+  // command is denied); what a previous run left there is removed now, and said once
+  const linux =
+    platform === "linux"
+      ? {
+          netns:
+            o.netns ??
+            new ConnectionNetns({
+              runDir: join(stateDir, "netns"),
+              ...(o.log && { onDiagnostic: o.log }),
+            }),
+          overlayDir: join(stateDir, "overlay"),
+        }
+      : undefined;
+  if (linux) {
+    const left = removeLeftoverOverlays(linux.overlayDir);
+    if (left.length > 0)
+      (o.log ?? ((line: string) => console.error(line)))(
+        `Removed ${left.length} overlay(s) a previous run left in ${linux.overlayDir} (a command's writes that were never merged: a crash, or a merge that failed closed)`,
+      );
+  }
   const consent = new ConsentStore(stateDir);
   const prompts = new PromptsQueue(stateDir);
   const dialog = o.consentDialog ?? pickDialog({ queue: prompts, platform });
@@ -316,15 +380,29 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       runtimeHash,
       onOperationEnded: (operationId: string) => running.endOperation(operationId),
       ...(o.log && { onDiagnostic: o.log }),
+      ...(linux && { linux }),
     };
-    if (platform !== "darwin")
+    if (platform !== "darwin") {
+      // Linux: bubblewrap in the connection's namespace, each command's writes vetted from its
+      // overlay; sandboxed commands run only while the sandbox's dependencies are here
+      const check = o.sandboxCheck
+        ? o.sandboxCheck()
+        : (await import("./exec/sandbox-check.js")).sandboxAvailability();
+      const upper = linux ? overlayUpperProblem(stateDir) : undefined;
+      const startWorker =
+        o.startWorker ?? (await import("./exec/operation-worker.js")).startMacOperationWorker;
       return createMacOperationBackend(options, {
         ...o.backendDependencies,
         platform,
-        restrictedSupported: false,
-        unavailableReason:
-          "Sandboxed commands on Linux arrive with the bubblewrap backend; update capybara-device",
+        startWorker,
+        restrictedSupported: check.ok && upper === undefined,
+        ...(!check.ok
+          ? { unavailableReason: check.reason }
+          : upper !== undefined
+            ? { unavailableReason: upper }
+            : {}),
       });
+    }
     // macOS: sandbox support only once a real worker on the verified, sealed runtime proved it
     // here (the binder verified the manifest just before building this backend)
     const startWorker =
@@ -365,6 +443,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     stateDir,
     runtimeHash: () => binder.current()?.binding.runtimeIdentity.runtimeHash,
     fixed: () => rulesNow(true),
+    ...(linux && { netns: linux.netns }),
     startWorker: async (request, signal) =>
       (o.startWorker ?? (await import("./exec/operation-worker.js")).startMacOperationWorker)(
         request,
@@ -391,7 +470,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const services = new ServiceSupervisor({
     deviceDir,
     workspace: roots.workspace,
-    launcher: () => (platform === "darwin" ? serviceLauncher : undefined),
+    launcher: () => (platform === "darwin" || platform === "linux" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     // host services depend only on the consent's hostServices switch and per-service approvals
     hostConsent: new HostConsent(consent, { dialog: () => dialog, queue: prompts, budget }),
@@ -491,8 +570,10 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       });
     },
     async dispose() {
-      // this program ends: every service ends with it, host services included
+      // this program ends: every service ends with it, host services included, and the
+      // connection's network namespace
       await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
+      await linux?.netns.stop();
       await o.dispose?.();
     },
   };

@@ -255,6 +255,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...(io.env && { env: io.env }),
         ...(io.kill && { kill: io.kill }),
         ...(io.ps && { ps: io.ps }),
+        ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
       });
     }
     case "stop": {

@@ -19,6 +19,7 @@ import {
 import { MachineFiles } from "../files/ops.js";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
+import type { ConnectionNetns } from "./linux-netns.js";
 import type { OrphanProcesses } from "./mac-orphans.js";
 import {
   MacOperationSupervisor,
@@ -57,6 +58,17 @@ export interface MacOperationBackendOptions {
   onOperationEnded?: (operationId: string) => void;
   /** A diagnostic line for the device's log (a refused write root). */
   onDiagnostic?: (text: string) => void;
+  /**
+   * Linux: the connection's network namespace (every sandboxed command joins it; started here
+   * before the first one, stopped by the staged device on every terminal end) and its overlay
+   * directory (`<connection dir>/overlay`, where each command's writes wait to be vetted).
+   */
+  linux?: {
+    netns: ConnectionNetns;
+    overlayDir: string;
+    /** The interpreter of the overlay lister (default `/usr/bin/python3`). */
+    pythonPath?: string;
+  };
 }
 
 /** What one platform contributes: its worker and its proven support. */
@@ -70,6 +82,8 @@ export interface MacBackendDependencies {
   /** Sandboxed operations run only while this proof holds (the macOS worker self-check). */
   restrictedProof?: RestrictedProof;
   now?: () => number;
+  /** Linux: the overlay merge's test seams. Never set in production. */
+  overlaySeams?: MacWorkerRequest["overlaySeams"];
   /** The supervisor's housekeeping tick while work is live (default: every second). */
   watch?: (tick: () => Promise<void>) => () => void;
   /** The process table unknown work with a launch identity is settled against (macOS). */
@@ -149,6 +163,8 @@ export async function createMacOperationBackend(
   };
   let stopWatch: (() => void) | undefined;
   let ticking = false;
+  // whether each write root ignores case, probed once per root for this connection (Linux)
+  const caseFolding = new Map<string, boolean>();
   const supervisor: MacOperationSupervisor = new MacOperationSupervisor({
     stateDir: options.stateDir,
     deviceId: options.deviceId,
@@ -247,6 +263,19 @@ export async function createMacOperationBackend(
       for (const r of refused)
         options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);
     signal.throwIfAborted();
+    // Linux: a sandboxed command joins the connection's network namespace, whose only way out
+    // is still the proxy
+    let linuxNetnsPid: number | undefined;
+    if (platform === "linux" && !outside) {
+      if (!options.linux)
+        throw new SandboxPermissionUnsupportedError(
+          "Sandboxed commands on Linux need the connection's network namespace",
+        );
+      await options.linux.netns.start();
+      await options.linux.netns.checkEgressInvariant();
+      signal.throwIfAborted();
+      linuxNetnsPid = options.linux.netns.pid;
+    }
     const request: MacWorkerRequest = {
       kind: "exec",
       scope,
@@ -259,6 +288,16 @@ export async function createMacOperationBackend(
       ...(options.tempDir ? { tempDir: options.tempDir } : {}),
       ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
       ...(managedOutput ? { managedOutput } : {}),
+      ...(background ? { background: true } : {}),
+      ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
+      ...(options.linux
+        ? {
+            overlayDir: options.linux.overlayDir,
+            caseFolding,
+            ...(options.linux.pythonPath ? { pythonPath: options.linux.pythonPath } : {}),
+          }
+        : {}),
+      ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
       beforeLaunch: async () => signal.throwIfAborted(),
       onLaunch: async () => {},
     };
