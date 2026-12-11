@@ -50,7 +50,7 @@ type PinnedLookup = (
 ) => void;
 
 /** A `net.connect` lookup that answers only the checked addresses, whatever the hostname. */
-function pinnedLookup(ips: string[]): PinnedLookup {
+export function pinnedLookup(ips: readonly string[]): PinnedLookup {
   const all: LookupAddress[] = ips.map((address) => ({
     address,
     family: isIP(address) === 6 ? 6 : 4,
@@ -370,12 +370,30 @@ export async function retryTransient(
   }
 }
 
-async function safeFetchOnce(
+/** A URL that passed the scheme, proxy, DNS and address checks, with where to connect. */
+export type CheckedEgress = {
+  target: URL;
+  /** The normalized hostname (Host header and TLS SNI keep it). */
+  host: string;
+  route: CheckedFetchRoute;
+  /** The test seam mapped this origin (its CA applies; never proxied). */
+  mapped: boolean;
+};
+
+/**
+ * The checks every guarded egress runs before any I/O to the destination, shared by
+ * {@link safeFetch} and the upgrade connector (`upgrade.ts`): the URL and its scheme (https; plain
+ * http only for an alias origin, an allowed loopback host or an exact trusted origin), the egress
+ * proxy decision, then (unless proxied) one resolution of the host by {@link resolvePublic} with
+ * every address checked. The caller connects only to `route.ips` (or through `route.proxyUrl`).
+ * `signal` stops the wait for DNS.
+ */
+export async function checkEgress(
   url: string,
-  init: RequestInit & { signal: AbortSignal },
   policy: NetPolicy,
-  opts: SafeFetchOptions,
-): Promise<Response> {
+  opts: Pick<SafeFetchOptions, "lookup" | "testResolution">,
+  signal: AbortSignal,
+): Promise<CheckedEgress> {
   let target: URL;
   try {
     target = new URL(url);
@@ -414,11 +432,11 @@ async function safeFetchOnce(
     !isLoopbackHost(host) &&
     !bypassesProxy(host, proxy.noProxy);
   // getaddrinfo cannot be cancelled: stop waiting for it when the caller gives up
-  init.signal.throwIfAborted();
+  signal.throwIfAborted();
   let onAbort = () => {};
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(init.signal.reason);
-    init.signal.addEventListener("abort", onAbort, { once: true });
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
   let ips: string[] = [];
   try {
@@ -429,23 +447,35 @@ async function safeFetchOnce(
       ips = await Promise.race([resolvePublic(host, policy, opts.lookup, target.origin), aborted]);
     }
   } finally {
-    init.signal.removeEventListener("abort", onAbort);
+    signal.removeEventListener("abort", onAbort);
   }
   const route: CheckedFetchRoute =
     proxied && proxy !== undefined
       ? { ips, proxyUrl: proxy.url }
       : { ips, ...(testRoute?.port !== undefined && { port: testRoute.port }) };
+  return { target, host, route, mapped: mapped !== undefined };
+}
+
+async function safeFetchOnce(
+  url: string,
+  init: RequestInit & { signal: AbortSignal },
+  policy: NetPolicy,
+  opts: SafeFetchOptions,
+): Promise<Response> {
+  const { target, host, route, mapped } = await checkEgress(url, policy, opts, init.signal);
+  const { ips } = route;
+  const proxied = route.proxyUrl !== undefined;
+  const testPort = route.port;
   const owned = opts.acquireDispatcher === undefined;
   init.signal.throwIfAborted();
   const agent =
     opts.acquireDispatcher?.(route) ??
-    (proxied && proxy !== undefined
-      ? (opts.proxyDispatcherFor ?? proxyAgent)(proxy.url)
-      : mapped !== undefined &&
-          (opts.testResolution?.ca !== undefined || testRoute?.port !== undefined)
+    (proxied && route.proxyUrl !== undefined
+      ? (opts.proxyDispatcherFor ?? proxyAgent)(route.proxyUrl)
+      : mapped && (opts.testResolution?.ca !== undefined || testPort !== undefined)
         ? pinnedAgent(ips, {
             ...(opts.testResolution?.ca !== undefined && { ca: opts.testResolution.ca }),
-            ...(testRoute?.port !== undefined && { port: testRoute.port }),
+            ...(testPort !== undefined && { port: testPort }),
           })
         : (opts.dispatcherFor ?? pinnedAgent)(ips));
   let res: Awaited<ReturnType<typeof undiciFetch>>;

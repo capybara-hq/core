@@ -166,6 +166,22 @@ it("builds no zod schema while serving callbacks (2.7c(a))", async () => {
   expect(increment).toHaveBeenCalledWith("org-a:count", { ttlSeconds: 10 });
 });
 
+it("refuses upgraded connections from an isolated child in every scope", async () => {
+  network.mockResolvedValue(true);
+  for (const scope of [
+    org,
+    { mode: "deployment" } as Invocation,
+    { ...org, mode: "setupCheck" } as Invocation,
+  ]) {
+    for (const method of ["broker.net.websocket", "broker.net.upgrade"]) {
+      await expect(
+        broker(method, ["wss://socket.example/feed", {}], scope, current.signal),
+      ).rejects.toMatchObject({ code: "refused" });
+    }
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("keeps keys scoped to the admitted organization", async () => {
   await broker("broker.kv.set", ["key", "value", { ttlSeconds: 10 }], org, current.signal);
   expect(put).toHaveBeenCalledWith("org-a:key", "value", { ttlSeconds: 10 });

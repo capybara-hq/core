@@ -1,5 +1,12 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
+import type { Socket } from "node:net";
+import type {
+  CredentialPlacementDeclaration,
+  ExtensionUpgradeInit,
+  ExtensionUpgradeResult,
+  ExtensionWebSocket,
+  ExtensionWebSocketOptions,
+} from "@capybara-hq/plugin-sdk";
 import {
   type ExtensionNet,
   type Logger,
@@ -8,14 +15,24 @@ import {
 import type { Agent } from "undici";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { currentScope } from "../infra/database/org-scope.js";
+import {
+  recordExtensionNetBytes,
+  recordUpgradeClosed,
+  recordUpgradeOpened,
+  type UpgradeCloseReason,
+  type UpgradeKind,
+} from "../infra/metrics/kernel-metrics.js";
 import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
   aliasNetPolicy,
+  httpForm,
   matchPrivateEndpoints,
   type PrivateEndpointMatch,
+  type PrivateEndpointUpgrade,
   UndeclaredPrivateEndpointError,
+  UPGRADE_TOKEN_RE,
 } from "../net/private-endpoints.js";
 import {
   type LookupFn,
@@ -23,7 +40,29 @@ import {
   type NetPolicy,
   normalizeHost,
 } from "../net/public-address.js";
-import { type SafeFetchOptions, safeFetch, type TestResolution } from "../net/safe-fetch.js";
+import {
+  checkEgress,
+  type SafeFetchOptions,
+  safeFetch,
+  type TestResolution,
+} from "../net/safe-fetch.js";
+import {
+  ConnectionGuard,
+  type ConnectionPolicy,
+  dialChecked,
+  type HandshakeOutcome,
+  type KernelClose,
+  UPGRADE_BODY_MAX,
+  type UpgradeSeams,
+  upgradeDuplex,
+  upgradeHandshake,
+} from "../net/upgrade.js";
+import {
+  UPGRADE_LIMIT_DEFAULTS,
+  UpgradeLimiter,
+  type UpgradeLimitsConfig,
+} from "../net/upgrade-limits.js";
+import { KernelWebSocket, websocketHandshake } from "../net/websocket.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 import {
   bearerValue,
@@ -38,6 +77,8 @@ export type ExtensionNetSeams = {
   lookup?: LookupFn;
   dispatcherFor?: (ips: string[]) => Agent;
   proxyDispatcherFor?: (proxyUrl: string) => Agent;
+  /** The upgrade connector's seams (`ctx.net.websocket` / `ctx.net.upgrade`). */
+  upgrade?: Pick<UpgradeSeams, "dial" | "ca" | "proxyCa">;
 };
 
 /**
@@ -53,7 +94,45 @@ export type ExtensionNetServices = {
   allowances: Pick<OrgNetworkAllowances, "policyFor">;
   /** Tests only: `safeFetch`'s DNS and dispatcher seams. */
   seams?: ExtensionNetSeams;
+  /**
+   * The replica's caps on upgraded connections, shared by every instance the host loads (one
+   * limiter per host). A net built without one (the CLI, unit tests) counts on its own.
+   */
+  upgrades?: UpgradeLimiter;
+  /** The capacity override `maxUpgrades` of (plugin, org), when a super admin set one. */
+  upgradeOverride?(plugin: string, orgId: string): Promise<number | undefined>;
+  /**
+   * Usage metering of an in-process extension's egress made for an org (fetch bodies and
+   * upgraded connections): the `net_bytes_in` / `net_bytes_out` counters per (org, plugin).
+   * Egress without an org is measured by the metrics only (`capybara.extension.net.bytes`), as
+   * the usage counters record no deployment work.
+   */
+  usage?(orgId: string, plugin: string, direction: "in" | "out", bytes: number): void;
 };
+
+/** A `ctx.net` operation (logs, refusals and the private endpoint operation). */
+type NetOperation = "fetch" | "websocket" | "upgrade";
+
+/** Why an isolated extension cannot open an upgraded connection (plan rows 3.1c and 4.2b). */
+export const ISOLATED_UPGRADE_MESSAGE =
+  "Isolated extensions cannot open WebSocket or upgraded connections yet: run the extension in process (a super admin's choice) or use ctx.net.fetch";
+
+/** Handshake headers the kernel owns. */
+const KERNEL_HANDSHAKE_HEADERS = new Set([
+  "host",
+  "connection",
+  "upgrade",
+  "content-length",
+  "transfer-encoding",
+  "te",
+  "trailer",
+  "keep-alive",
+  "forwarded",
+  "x-forwarded-host",
+]);
+
+/** At most this many redirects of an upgrade handshake are followed. */
+export const UPGRADE_MAX_REDIRECTS = 3;
 
 /** What a refused private address tells the reader of an org-bound request. */
 export const ORG_PRIVATE_HINT =
@@ -134,7 +213,38 @@ export type KernelExtensionNet = {
       authoritySignal?: AbortSignal,
     ]
   ): Promise<Response>;
+  /**
+   * `ctx.net.websocket`; the host may add a credential and an authority signal. Optional like the
+   * SDK's (a context without the network service, test doubles); `createExtensionNet` provides it.
+   */
+  websocket?(
+    url: string,
+    opts?: ExtensionWebSocketOptions,
+    credential?: KernelNetCredential,
+    authoritySignal?: AbortSignal,
+  ): Promise<ExtensionWebSocket>;
+  /** `ctx.net.upgrade`; the host may add a credential and an authority signal. Optional likewise. */
+  upgrade?(
+    url: string,
+    init: ExtensionUpgradeInit,
+    credential?: KernelNetCredential,
+    authoritySignal?: AbortSignal,
+  ): Promise<ExtensionUpgradeResult>;
 };
+
+/** A `ctx.net` whose upgraded connections are refused (a context without the network service). */
+export function unavailableUpgrades(
+  error: () => Error,
+): Pick<KernelExtensionNet, "websocket" | "upgrade"> {
+  return {
+    async websocket() {
+      throw error();
+    },
+    async upgrade() {
+      throw error();
+    },
+  };
+}
 
 const networkFences = new WeakMap<KernelExtensionNet, (org?: string) => void>();
 
@@ -222,6 +332,40 @@ export function createPushEgress(
   };
 }
 
+/** An open upgraded connection of an instance: the orgs a revocation matches, and its close. */
+type OpenUpgrade = {
+  orgs: readonly (string | undefined)[];
+  close(close: KernelClose): void;
+};
+
+/** The bytes of a request body whose size is known up front; a stream is counted as it is read. */
+function requestBytes(body: RequestInit["body"] | undefined): number {
+  if (body == null) return 0;
+  if (typeof body === "string") return Buffer.byteLength(body);
+  if (body instanceof ArrayBuffer) return body.byteLength;
+  if (ArrayBuffer.isView(body)) return body.byteLength;
+  if (body instanceof Blob) return body.size;
+  if (body instanceof URLSearchParams) return Buffer.byteLength(body.toString());
+  return 0;
+}
+
+/** Validates extension-supplied handshake headers: the kernel owns the framing ones. */
+function handshakeHeaders(init: RequestInit["headers"] | undefined, websocket: boolean): Headers {
+  const headers = new Headers(init);
+  for (const name of headers.keys()) {
+    if (KERNEL_HANDSHAKE_HEADERS.has(name) || (websocket && name.startsWith("sec-websocket-"))) {
+      throw new TypeError(`The handshake header ${name} is set by the kernel`);
+    }
+  }
+  return headers;
+}
+
+/** The `net.upgrades` in force (the defaults for a config built without them, e.g. tests). */
+function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsConfig {
+  const configured = (config.get().net as { upgrades?: Partial<UpgradeLimitsConfig> }).upgrades;
+  return { ...UPGRADE_LIMIT_DEFAULTS, ...configured };
+}
+
 /**
  * `ctx.net` (plugin safe fetch spec): the kernel's guarded client (`safeFetch`) for URLs a person
  * supplied. Per call:
@@ -243,7 +387,16 @@ export function createPushEgress(
  * - no body size cap (bodies stream); `init.signal` is combined with `ctx.signal` and the alias
  *   lease signal when present;
  * - a refusal rejects with the SDK's `NetDeniedError` and is logged at `warn` with the plugin, org,
- *   host and code (never the URL's path, query or headers).
+ *   host and code (never the URL's path, query or headers);
+ * - `websocket` / `upgrade` (plan task 3.1c) authorize each hop the same way (an alias must allow
+ *   the operation), check it with `checkEgress` and dial only the checked addresses (`upgrade.ts`),
+ *   follow same-origin handshake redirects only on request (a cross-origin one is refused), and keep
+ *   the in-flight handshake and the open connection on this instance:
+ *   `fenceExtensionNet` aborts the handshakes and closes (1008) the connections a revocation
+ *   covers, `ctx.signal` closes all of them (1001).
+ *   The `net.upgrades` caps (`upgrade-limits.ts`) apply to these connections only, never to fetch;
+ * - an in-process instance's egress is metered (`usage` per org, metrics always); an isolated
+ *   instance's is metered by its broker.
  */
 export function createExtensionNet(
   deps: ExtensionNetServices & {
@@ -265,7 +418,7 @@ export function createExtensionNet(
      */
     isolated?: boolean;
   },
-): KernelExtensionNet {
+): Required<KernelExtensionNet> {
   // Serving destinations include HTTP/1.1, where overlapping bodies need independent sockets.
   // Eight sockets per origin let a small burst make progress while bounding idle H1 sockets and
   // the number of H2 sessions Undici can open before ALPN completes.
@@ -279,17 +432,40 @@ export function createExtensionNet(
     partitionKey && createHmac("sha256", partitionKey).update(JSON.stringify(values)).digest("hex");
 
   const pending = new Map<AbortController, readonly (string | undefined)[]>();
-  const api: KernelExtensionNet = {
+  const limiter = deps.upgrades ?? new UpgradeLimiter();
+  /** This instance's open upgraded connections. */
+  const open = new Set<OpenUpgrade>();
+  /** Open or opening upgraded connections per org key (`""`: none), for `perInstancePerOrg`. */
+  const perOrg = new Map<string, number>();
+  const api: Required<KernelExtensionNet> = {
     async fetch(url, init, opts, authorizeWithoutAlias, credential, authoritySignal) {
       const ambient = currentScope();
       const orgs = [opts?.orgId, ambient?.kind === "org" ? ambient.orgId : undefined] as const;
+      // An isolated instance's bytes are metered by its broker; an in-process one's here.
+      const metered = deps.isolated !== true;
+      const owner = orgs[0] ?? orgs[1];
+      // counted once the request was admitted and answered (a refusal sends nothing)
+      const served = (response: Response) => {
+        if (!metered || credential !== undefined) return response;
+        meter(owner, "out", requestBytes(init?.body));
+        return meteredResponse(response, owner);
+      };
       if (!pool) {
-        return fetch(url, init, opts, authorizeWithoutAlias, credential, authoritySignal, orgs);
+        const response = await fetch(
+          url,
+          init,
+          opts,
+          authorizeWithoutAlias,
+          credential,
+          authoritySignal,
+          orgs,
+        );
+        return served(response);
       }
       const guard = new AbortController();
       pending.set(guard, orgs);
       try {
-        return await fetch(
+        const response = await fetch(
           url,
           init,
           opts,
@@ -299,20 +475,32 @@ export function createExtensionNet(
           orgs,
           guard.signal,
         );
+        return served(response);
       } finally {
         pending.delete(guard);
       }
     },
+    websocket(url, opts = {}, credential, authoritySignal) {
+      return openWebSocket(url, opts, credential, authoritySignal);
+    },
+    upgrade(url, init, credential, authoritySignal) {
+      return openUpgrade(url, init, credential, authoritySignal);
+    },
   };
-  if (pool) {
-    networkFences.set(api, (org) => {
-      for (const [controller, orgs] of pending) {
-        if (org === undefined || orgs.includes(org)) controller.abort();
+  networkFences.set(api, (org) => {
+    for (const [controller, orgs] of pending) {
+      if (org === undefined || orgs.includes(org)) controller.abort();
+    }
+    // a revocation closes the instance's upgraded connections it covers, never waiting for them
+    for (const connection of [...open]) {
+      if (org === undefined || connection.orgs.includes(org)) {
+        connection.close({ code: 1008, reason: "permission revoked", why: "revoked" });
       }
-      if (org === undefined) pool.reset();
-      else pool.revokeOrg(org);
-    });
-  }
+    }
+    if (!pool) return;
+    if (org === undefined) pool.reset();
+    else pool.revokeOrg(org);
+  });
   return api;
 
   /**
@@ -368,13 +556,6 @@ export function createExtensionNet(
     }
     const [orgId, tenant] = orgs;
     const authorities = authoritySignal ? [authoritySignal] : [];
-    const cfg = deps.config.get();
-    const net = cfg.net;
-    const exemptions = orgId
-      ? await deps.allowances.policyFor(orgId)
-      : { allowPrivateHosts: [], trustedOrigins: [] };
-    let match: PrivateEndpointMatch | undefined;
-    let privateEndpoint: NetPolicy["privateEndpoint"];
     // abort-any(rare): only without a client pool (no current caller): one composite per request on
     // that path
     let signal =
@@ -393,77 +574,19 @@ export function createExtensionNet(
       // on that path
       else signal = AbortSignal.any([signal, source]);
     };
-    // The caller's and the call's own signals stop the request here. The instance's retirement
-    // (ctx.signal) does not: a request made after a revocation unloaded the instance is decided
-    // by the grant first, so it gets the refusal rather than a bare abort.
-    for (const own of [init?.signal, preflight, ...authorities]) own?.throwIfAborted();
-    try {
-      const matches =
-        orgId === undefined
-          ? matchPrivateEndpoints(
-              net.privateEndpoints ?? {},
-              deps.plugin,
-              url,
-              init?.method ?? "GET",
-              init?.headers,
-              deps.privateEndpointDeclared,
-            )
-          : [];
-      let denied: { match: PrivateEndpointMatch; reason: PrivateEndpointRefusal } | undefined;
-      for (const candidate of matches) {
-        const grant = await deps.privateEndpointGranted(candidate.alias);
-        if (!grant.allowed) {
-          denied ??= { match: candidate, reason: grant.reason };
-          continue;
-        }
-        match = candidate;
-        if (grant.signal) {
-          authorities.push(grant.signal);
-          follow(grant.signal);
-        }
-        privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
-        break;
-      }
-      if (match === undefined) {
-        if (denied !== undefined) {
-          // a closed instance's lease confirms nothing: only a recorded revocation is news
-          if (deps.signal.aborted && denied.reason !== "revoked") throw closedError();
-          match = denied.match;
-          deps.privateEndpointDenied?.(match.alias, denied.reason);
-          const host = normalizeHost(new URL(match.origin).hostname);
-          throw new NetDeniedError(
-            "net.private_address",
-            host,
-            `Access to ${host} through the private endpoint alias ${match.alias} is refused: ${PRIVATE_ENDPOINT_REFUSAL[denied.reason]}.`,
-          );
-        }
-        await authorizeWithoutAlias?.();
-      }
-    } catch (e) {
-      throw refusal(
-        e,
-        orgId,
-        match?.alias ??
-          (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
-      );
+    const { policy, match, grantSignal } = await authorize(
+      url,
+      init?.method ?? "GET",
+      init?.headers,
+      orgId,
+      [init?.signal, preflight, ...authorities],
+      authorizeWithoutAlias,
+      "fetch",
+    );
+    if (grantSignal) {
+      authorities.push(grantSignal);
+      follow(grantSignal);
     }
-    // authorized, but the instance is gone: nothing may leave on its behalf
-    if (deps.signal.aborted) throw closedError();
-    const policy: NetPolicy = {
-      allowInsecureLoopback: deps.isolated !== true && net.allowInsecureLoopback,
-      allowPrivateHosts: exemptions.allowPrivateHosts,
-      trustedOrigins: exemptions.trustedOrigins,
-      ...(net.httpsProxy !== undefined && {
-        proxy: { url: net.httpsProxy, noProxy: net.noProxy },
-      }),
-      extension: orgId
-        ? { privateHint: ORG_PRIVATE_HINT }
-        : {
-            privateHint: noOrgPrivateHint(url, deps.plugin),
-            insecureHint: noOrgPrivateHint(url, deps.plugin),
-          },
-      ...(privateEndpoint !== undefined && { privateEndpoint }),
-    };
     const dispatch = (
       request: RequestInit,
       redirects: SafeFetchOptions["redirects"],
@@ -567,14 +690,658 @@ export function createExtensionNet(
     }
   }
 
-  /** A kernel refusal logged and turned into the SDK's error; anything else passes through. */
-  function closedError(): Error {
-    return new Error(`plugin ${deps.plugin}: ctx is closed; net.fetch is not allowed after close`);
+  /**
+   * The destination authorization every `ctx.net` operation runs before any I/O: the org's
+   * allowances with `orgId`; without it, a `net.privateEndpoints` alias granted to this plugin
+   * that admits the request (its origin, path, method and operation), else public addresses only.
+   * `own` are the call's own signals, checked once the allowances are read. Returns the policy
+   * the connection is checked against, the alias match and the alias grant's revocation signal.
+   */
+  async function authorize(
+    url: string,
+    method: string,
+    headers: RequestInit["headers"] | undefined,
+    orgId: string | undefined,
+    own: readonly (AbortSignal | null | undefined)[],
+    authorizeWithoutAlias: (() => Promise<void>) | undefined,
+    operation: NetOperation,
+    upgrade?: PrivateEndpointUpgrade,
+  ): Promise<{ policy: NetPolicy; match?: PrivateEndpointMatch; grantSignal?: AbortSignal }> {
+    const cfg = deps.config.get();
+    const net = cfg.net;
+    const exemptions = orgId
+      ? await deps.allowances.policyFor(orgId)
+      : { allowPrivateHosts: [], trustedOrigins: [] };
+    let match: PrivateEndpointMatch | undefined;
+    let privateEndpoint: NetPolicy["privateEndpoint"];
+    let grantSignal: AbortSignal | undefined;
+    // The caller's and the call's own signals stop the request here. The instance's retirement
+    // (ctx.signal) does not: a request made after a revocation unloaded the instance is decided
+    // by the grant first, so it gets the refusal rather than a bare abort.
+    for (const signal of own) signal?.throwIfAborted();
+    try {
+      const matches =
+        orgId === undefined
+          ? matchPrivateEndpoints(
+              net.privateEndpoints ?? {},
+              deps.plugin,
+              url,
+              method,
+              headers,
+              deps.privateEndpointDeclared,
+              upgrade,
+            )
+          : [];
+      let denied: { match: PrivateEndpointMatch; reason: PrivateEndpointRefusal } | undefined;
+      for (const candidate of matches) {
+        const grant = await deps.privateEndpointGranted(candidate.alias);
+        if (!grant.allowed) {
+          denied ??= { match: candidate, reason: grant.reason };
+          continue;
+        }
+        match = candidate;
+        grantSignal = grant.signal;
+        privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
+        break;
+      }
+      if (match === undefined) {
+        if (denied !== undefined) {
+          // a closed instance's lease confirms nothing: only a recorded revocation is news
+          if (deps.signal.aborted && denied.reason !== "revoked") throw closedError(operation);
+          match = denied.match;
+          deps.privateEndpointDenied?.(match.alias, denied.reason);
+          const host = normalizeHost(new URL(match.origin).hostname);
+          throw new NetDeniedError(
+            "net.private_address",
+            host,
+            `Access to ${host} through the private endpoint alias ${match.alias} is refused: ${PRIVATE_ENDPOINT_REFUSAL[denied.reason]}.`,
+          );
+        }
+        await authorizeWithoutAlias?.();
+      }
+    } catch (e) {
+      throw refusal(
+        e,
+        orgId,
+        match?.alias ??
+          (e instanceof UndeclaredPrivateEndpointError ? e.aliases.join(", ") : undefined),
+        operation,
+      );
+    }
+    // authorized, but the instance is gone: nothing may leave on its behalf
+    if (deps.signal.aborted) throw closedError(operation);
+    const policy: NetPolicy = {
+      allowInsecureLoopback: deps.isolated !== true && net.allowInsecureLoopback,
+      allowPrivateHosts: exemptions.allowPrivateHosts,
+      trustedOrigins: exemptions.trustedOrigins,
+      ...(net.httpsProxy !== undefined && {
+        proxy: { url: net.httpsProxy, noProxy: net.noProxy },
+      }),
+      extension: orgId
+        ? { privateHint: ORG_PRIVATE_HINT }
+        : {
+            privateHint: noOrgPrivateHint(url, deps.plugin),
+            insecureHint: noOrgPrivateHint(url, deps.plugin),
+          },
+      ...(privateEndpoint !== undefined && { privateEndpoint }),
+    };
+    return {
+      policy,
+      ...(match !== undefined && { match }),
+      ...(grantSignal !== undefined && { grantSignal }),
+    };
   }
 
-  function refusal(e: unknown, orgId: string | undefined, alias?: string): unknown {
+  /** Meters egress bytes: metrics always, the usage counters for an org's work. */
+  function meter(owner: string | undefined, direction: "in" | "out", bytes: number): void {
+    if (bytes <= 0) return;
+    recordExtensionNetBytes(deps.plugin, direction, bytes);
+    if (owner !== undefined) deps.usage?.(owner, deps.plugin, direction, bytes);
+  }
+
+  /** The response with its body counted as the extension reads it. */
+  function meteredResponse(response: Response, owner: string | undefined): Response {
+    if (response.body === null) return response;
+    const counted = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          meter(owner, "in", chunk.byteLength);
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(counted, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+
+  function refuseIsolated(url: string, operation: NetOperation): never {
+    let host = "";
+    try {
+      host = normalizeHost(new URL(url).hostname);
+    } catch {
+      // the URL is not even valid: the refusal still applies
+    }
+    throw refusal(
+      new NetDeniedError("egress.upgrade_isolated_unsupported", host, ISOLATED_UPGRADE_MESSAGE),
+      undefined,
+      undefined,
+      operation,
+    );
+  }
+
+  async function openWebSocket(
+    url: string,
+    opts: ExtensionWebSocketOptions,
+    credential: KernelNetCredential | undefined,
+    authoritySignal: AbortSignal | undefined,
+  ): Promise<ExtensionWebSocket> {
+    if (deps.isolated === true) refuseIsolated(url, "websocket");
+    const protocols =
+      opts.protocols === undefined
+        ? []
+        : typeof opts.protocols === "string"
+          ? [opts.protocols]
+          : [...opts.protocols];
+    const cfg = upgradeConfig(deps.config);
+    const opened = await openUpgraded(
+      "websocket",
+      url,
+      {
+        method: "GET",
+        headers: handshakeHeaders(opts.headers, true),
+        orgId: opts.orgId,
+        secretRef: opts.secretRef,
+        signal: opts.signal,
+        redirect: opts.redirect ?? "error",
+      },
+      credential,
+      authoritySignal,
+      cfg,
+      (socket, target, headers, signal) =>
+        websocketHandshake(
+          socket,
+          target,
+          { protocols, headers, maxPayload: cfg.maxMessageBytes },
+          signal,
+        ),
+    );
+    const ws = new KernelWebSocket(
+      opened.value,
+      opened.url,
+      (close, ping) => new ConnectionGuard(opened.policy, close, ping),
+      (why) => opened.closed(why),
+    );
+    opened.track((close) => ws.closeByKernel(close));
+    return ws;
+  }
+
+  async function openUpgrade(
+    url: string,
+    init: ExtensionUpgradeInit,
+    credential: KernelNetCredential | undefined,
+    authoritySignal: AbortSignal | undefined,
+  ): Promise<ExtensionUpgradeResult> {
+    if (deps.isolated === true) refuseIsolated(url, "upgrade");
+    const token = init?.protocol;
+    if (typeof token !== "string" || !UPGRADE_TOKEN_RE.test(token)) {
+      throw new TypeError("init.protocol must be an HTTP token such as tcp");
+    }
+    if (token.toLowerCase() === "websocket") {
+      throw new TypeError("Use ctx.net.websocket for WebSockets");
+    }
+    const method = (init.method ?? "GET").toUpperCase();
+    if (!/^[A-Z]{1,16}$/.test(method)) throw new TypeError("init.method must be an HTTP method");
+    const body = typeof init.body === "string" ? new TextEncoder().encode(init.body) : init.body;
+    if (body !== undefined && !(body instanceof Uint8Array)) {
+      throw new TypeError("init.body must be a string or bytes");
+    }
+    if (body !== undefined && body.byteLength > UPGRADE_BODY_MAX) {
+      throw new TypeError("init.body exceeds 64 KiB");
+    }
+    const cfg = upgradeConfig(deps.config);
+    const opened = await openUpgraded(
+      "upgrade",
+      url,
+      {
+        method,
+        headers: handshakeHeaders(init.headers, false),
+        orgId: init.orgId,
+        secretRef: init.secretRef,
+        signal: init.signal,
+        redirect: init.redirect ?? "error",
+        token,
+      },
+      credential,
+      authoritySignal,
+      cfg,
+      (socket, target, headers, signal) =>
+        upgradeHandshake(socket, target, { method, headers, body, token }, signal),
+    );
+    const answer = opened.value;
+    const headers = new Headers();
+    for (const [name, value] of answer.headers) {
+      if (opened.secret !== undefined && (AUTH_HEADERS.has(name) || value.includes(opened.secret)))
+        continue;
+      headers.append(name, value);
+    }
+    const socket = answer.socket;
+    if (socket === undefined) {
+      opened.release();
+      return { status: answer.status, headers };
+    }
+    const { duplex, kernelClose } = upgradeDuplex(
+      socket,
+      (close) => new ConnectionGuard(opened.policy, close),
+      ({ why }) => opened.closed(why),
+    );
+    opened.track(kernelClose);
+    return { status: answer.status, headers, socket: duplex };
+  }
+
+  /**
+   * Authorizes, connects and completes an upgrade handshake, hop by hop. Each hop (the request
+   * and every followed same-origin redirect; a cross-origin one is refused) is authorized again
+   * (a hop under another alias moves the limiter reservation to it), checked (`checkEgress`: scheme,
+   * proxy, one DNS resolution, every address), dialed to the checked addresses only and given its
+   * own handshake deadline. The concurrency caps are counted before the first byte leaves; the
+   * returned handle registers the open connection for revocation and the instance's retirement,
+   * or releases the counts when there is no connection to keep.
+   */
+  async function openUpgraded<T>(
+    kind: UpgradeKind,
+    rawUrl: string,
+    req: {
+      method: string;
+      headers: Headers;
+      orgId: string | undefined;
+      secretRef: unknown;
+      signal: AbortSignal | undefined;
+      redirect: "follow" | "error";
+      token?: string;
+    },
+    credential: KernelNetCredential | undefined,
+    authoritySignal: AbortSignal | undefined,
+    cfg: UpgradeLimitsConfig,
+    handshake: (
+      socket: Socket,
+      target: URL,
+      headers: Headers,
+      signal: AbortSignal,
+    ) => Promise<HandshakeOutcome<T>>,
+  ): Promise<{
+    value: T;
+    url: string;
+    policy: ConnectionPolicy;
+    secret?: string;
+    release(): void;
+    closed(why: UpgradeCloseReason): void;
+    track(close: (close: KernelClose) => void): void;
+  }> {
+    if (req.secretRef !== undefined && credential === undefined) {
+      throw new Error("The request secret reference is unavailable");
+    }
+    const ambient = currentScope();
+    const orgs = [req.orgId, ambient?.kind === "org" ? ambient.orgId : undefined] as const;
+    const [orgId] = orgs;
+    const owner = orgs[0] ?? orgs[1];
+    let url = upgradeUrl(rawUrl, kind, orgId);
+    const firstHost = normalizeHost(url.hostname);
+    if (deps.signal.aborted) throw closedError(kind);
+    req.signal?.throwIfAborted();
+    authoritySignal?.throwIfAborted();
+    const orgKey = owner ?? "";
+    if ((perOrg.get(orgKey) ?? 0) >= cfg.perInstancePerOrg) {
+      throw refusal(
+        new NetDeniedError(
+          "egress.upgrade_limit",
+          firstHost,
+          `Too many upgraded connections: this extension instance holds ${cfg.perInstancePerOrg} for ${owner === undefined ? "the deployment" : "this organization"} (net.upgrades.perInstancePerOrg). Close an open connection and retry, or ask a super admin to raise net.upgrades.`,
+        ),
+        orgId,
+        undefined,
+        kind,
+      );
+    }
+    perOrg.set(orgKey, (perOrg.get(orgKey) ?? 0) + 1);
+    let releaseLimiter: (() => void) | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      releaseLimiter?.();
+      const left = (perOrg.get(orgKey) ?? 1) - 1;
+      if (left <= 0) perOrg.delete(orgKey);
+      else perOrg.set(orgKey, left);
+    };
+    const headers = req.headers;
+    let alias: string | undefined;
+    let resolved: Awaited<ReturnType<KernelNetCredential["resolve"]>> | undefined;
+    // In flight, a handshake is pending like a fetch: a revocation hint (fenceExtensionNet) for
+    // its orgs aborts it, so nothing opens after the fence.
+    const inFlight = new AbortController();
+    pending.set(inFlight, orgs);
+    let orgOverride: number | undefined;
+    /** The alias the limiter reservation counts (a same-origin hop may land under another). */
+    let reservedAlias: string | undefined;
+    try {
+      for (let hop = 0; ; hop++) {
+        const target = httpForm(url);
+        const host = normalizeHost(target.hostname);
+        const auth = await authorize(
+          target.href,
+          req.method,
+          headers,
+          orgId,
+          [req.signal, authoritySignal],
+          undefined,
+          kind,
+          kind === "websocket"
+            ? { operation: "websocket" }
+            : { operation: "upgrade", ...(req.token !== undefined && { token: req.token }) },
+        );
+        alias = auth.match?.alias;
+        if (hop === 0) {
+          orgOverride =
+            owner === undefined ? undefined : await deps.upgradeOverride?.(deps.plugin, owner);
+        }
+        if (hop === 0 || alias !== reservedAlias) {
+          // the first hop, or a same-origin hop under another alias: count against that alias
+          // (released first, so the move never counts the connection twice)
+          releaseLimiter?.();
+          releaseLimiter = undefined;
+          try {
+            releaseLimiter = limiter.reserve(
+              {
+                plugin: deps.plugin,
+                orgId: owner,
+                alias,
+                aliasMax: auth.match?.limits?.maxConnections,
+                orgOverride,
+                host,
+              },
+              cfg,
+            );
+          } catch (e) {
+            throw refusal(e, orgId, alias, kind);
+          }
+          reservedAlias = alias;
+        }
+        const link = linkSignals([
+          deps.signal,
+          req.signal,
+          authoritySignal,
+          auth.grantSignal,
+          inFlight.signal,
+        ]);
+        link.deadline(cfg.handshakeTimeoutMs);
+        try {
+          let hopHeaders = headers;
+          if (credential !== undefined) {
+            hopHeaders = new Headers(headers);
+            if (
+              orgId === undefined ||
+              target.protocol !== "https:" ||
+              target.origin !== credential.origin ||
+              target.username !== "" ||
+              target.password !== "" ||
+              ["forwarded", "x-forwarded-host", ...AUTH_HEADERS].some((name) =>
+                hopHeaders.has(name),
+              )
+            ) {
+              throw new Error("The request secret reference is unavailable");
+            }
+            resolved ??= await credential.resolve();
+            for (const source of resolved.sources) link.follow(source);
+            if (credential.placement === undefined) {
+              hopHeaders.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
+            } else {
+              const apply = prepareCredentialPlacement(credential.placement, {
+                method: req.method,
+                headers: hopHeaders,
+              });
+              hopHeaders = new Headers(apply(resolved.value).headers);
+            }
+          }
+          const checked = await checkEgress(
+            target.href,
+            auth.policy,
+            {
+              ...(deps.seams?.lookup !== undefined && { lookup: deps.seams.lookup }),
+              ...(deps.seams?.testResolution !== undefined && {
+                testResolution: deps.seams.testResolution,
+              }),
+            },
+            link.signal,
+          );
+          const socket = await dialChecked(
+            checked,
+            {
+              ...deps.seams?.upgrade,
+              ...(deps.seams?.testResolution !== undefined && {
+                testResolution: deps.seams.testResolution,
+              }),
+            },
+            link.signal,
+            cfg.handshakeTimeoutMs,
+          );
+          const outcome = await handshake(socket, url, hopHeaders, link.signal);
+          if (outcome.kind === "done") {
+            const grants = [
+              authoritySignal,
+              auth.grantSignal,
+              ...(resolved?.sources ?? []),
+              resolved?.authoritySignal,
+            ].filter((signal): signal is AbortSignal => signal !== undefined);
+            return connection(outcome.value, url.href, auth.match, grants);
+          }
+          if (req.redirect !== "follow") {
+            throw new NetDeniedError(
+              "net.redirect",
+              host,
+              `${host} answered the ${kind} handshake with a redirect (${outcome.status}); pass redirect: "follow" to follow it.`,
+              outcome.status,
+            );
+          }
+          if (hop >= UPGRADE_MAX_REDIRECTS) {
+            throw new NetDeniedError(
+              "net.redirect",
+              host,
+              `${host} redirected the ${kind} handshake more than ${UPGRADE_MAX_REDIRECTS} times.`,
+              outcome.status,
+            );
+          }
+          let next: URL;
+          try {
+            next = new URL(outcome.location, target);
+          } catch {
+            throw new NetDeniedError(
+              "net.redirect",
+              host,
+              `${host} redirected the ${kind} handshake to an invalid location.`,
+              outcome.status,
+            );
+          }
+          next = upgradeUrl(next.href, kind, orgId);
+          const nextOrigin = httpForm(next).origin;
+          if (nextOrigin !== target.origin) {
+            // RFC 6455 clients do not follow handshake redirects; a cross-origin hop would carry
+            // the extension's headers, subprotocols and credential to another server and leave
+            // the first origin's caps, so it is never followed
+            throw new NetDeniedError(
+              "net.redirect",
+              host,
+              `${host} redirected the ${kind} handshake to another origin (${nextOrigin}); cross-origin redirects of a WebSocket or upgrade handshake are not followed. Connect to ${nextOrigin} directly if it is the intended endpoint.`,
+              outcome.status,
+            );
+          }
+          url = next;
+        } catch (e) {
+          if (inFlight.signal.aborted && !req.signal?.aborted && !deps.signal.aborted) {
+            throw new Error(
+              `The ${kind} handshake to ${host} was stopped: the extension's network permission was revoked`,
+            );
+          }
+          if (
+            link.signal.aborted &&
+            (link.signal.reason as { name?: unknown } | undefined)?.name === "TimeoutError" &&
+            !req.signal?.aborted &&
+            !deps.signal.aborted
+          ) {
+            throw new Error(
+              `The ${kind} handshake to ${host} did not complete within ${cfg.handshakeTimeoutMs} ms (net.upgrades.handshakeTimeoutMs)`,
+            );
+          }
+          throw e;
+        } finally {
+          link.dispose();
+        }
+      }
+    } catch (e) {
+      release();
+      if (deps.signal.aborted && !(e instanceof SdkNetDeniedError)) throw closedError(kind);
+      if (e instanceof NetDeniedError) {
+        throw refusal(
+          credential !== undefined
+            ? new NetDeniedError(e.code, e.host, "The credentialed request was refused.", e.status)
+            : e,
+          orgId,
+          alias,
+          kind,
+        );
+      }
+      if (credential !== undefined && !(e instanceof SdkNetDeniedError)) {
+        // transport errors may carry outgoing header values or upstream text
+        throw new Error("The credentialed request failed.");
+      }
+      throw e;
+    } finally {
+      pending.delete(inFlight);
+    }
+
+    function connection(
+      value: T,
+      href: string,
+      match: PrivateEndpointMatch | undefined,
+      grants: AbortSignal[],
+    ) {
+      const limits = match?.limits;
+      const policy: ConnectionPolicy = {
+        plugin: deps.plugin,
+        kind,
+        maxMessageBytes: cfg.maxMessageBytes,
+        maxBytesIn: limits?.maxBytesIn,
+        maxBytesOut: limits?.maxBytesOut,
+        idleMs: Math.min(cfg.idleSeconds, limits?.idleSeconds ?? Number.POSITIVE_INFINITY) * 1000,
+        ...(kind === "websocket" && { pingMs: cfg.pingSeconds * 1000 }),
+        ...(limits?.maxDurationSeconds !== undefined && {
+          maxDurationMs: limits.maxDurationSeconds * 1000,
+        }),
+        bucket: limiter.bucket(deps.plugin, cfg),
+        meter: (direction, bytes) => meter(owner, direction, bytes),
+      };
+      let detach = () => {};
+      let entry: OpenUpgrade | undefined;
+      let ended = false;
+      return {
+        value,
+        url: href,
+        policy,
+        ...(resolved !== undefined && { secret: resolved.value }),
+        release,
+        closed(why: UpgradeCloseReason) {
+          if (ended) return;
+          ended = true;
+          detach();
+          if (entry) open.delete(entry);
+          release();
+          recordUpgradeClosed(deps.plugin, kind, why);
+        },
+        track(close: (close: KernelClose) => void) {
+          entry = { orgs, close };
+          open.add(entry);
+          recordUpgradeOpened(deps.plugin, kind);
+          const listeners: [AbortSignal, () => void][] = [
+            [deps.signal, () => close({ code: 1001, reason: "going away", why: "retired" })],
+            ...grants.map(
+              (signal) =>
+                [
+                  signal,
+                  () => close({ code: 1008, reason: "permission revoked", why: "revoked" }),
+                ] as [AbortSignal, () => void],
+            ),
+          ];
+          const callerSignal = req.signal;
+          if (callerSignal !== undefined) {
+            listeners.push([callerSignal, () => close({ code: 1000, reason: "", why: "caller" })]);
+          }
+          for (const [signal, listener] of listeners) {
+            signal.addEventListener("abort", listener, { once: true });
+          }
+          detach = () => {
+            for (const [signal, listener] of listeners) {
+              signal.removeEventListener("abort", listener);
+            }
+          };
+          // a source that ended while the handshake completed
+          for (const [signal, listener] of listeners) {
+            if (signal.aborted) {
+              listener();
+              break;
+            }
+          }
+        },
+      };
+    }
+  }
+
+  /** The URL of an upgrade as given, with its scheme checked for the operation. */
+  function upgradeUrl(raw: string, kind: UpgradeKind, orgId: string | undefined): URL {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw refusal(
+        new NetDeniedError("net.insecure_url", "", "The URL is not valid."),
+        orgId,
+        undefined,
+        kind,
+      );
+    }
+    const allowed = kind === "websocket" ? ["wss:", "ws:", "https:", "http:"] : ["https:", "http:"];
+    if (!allowed.includes(url.protocol) || url.hash !== "") {
+      const host = normalizeHost(url.hostname);
+      throw refusal(
+        new NetDeniedError(
+          "net.insecure_url",
+          host,
+          `The URL must use ${kind === "websocket" ? "wss" : "https"} and carry no fragment (${host}).`,
+        ),
+        orgId,
+        undefined,
+        kind,
+      );
+    }
+    return url;
+  }
+
+  /** A kernel refusal logged and turned into the SDK's error; anything else passes through. */
+  function closedError(operation: NetOperation = "fetch"): Error {
+    return new Error(
+      `plugin ${deps.plugin}: ctx is closed; net.${operation} is not allowed after close`,
+    );
+  }
+
+  function refusal(
+    e: unknown,
+    orgId: string | undefined,
+    alias?: string,
+    operation: NetOperation = "fetch",
+  ): unknown {
     if (!(e instanceof NetDeniedError)) return e;
-    deps.log.warn("ctx.net.fetch refused a request", {
+    deps.log.warn(`ctx.net.${operation} refused a request`, {
       plugin: deps.plugin,
       orgId: orgId ?? null,
       host: e.host,

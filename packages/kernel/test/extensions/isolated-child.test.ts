@@ -936,3 +936,57 @@ it("refuses an isolated counter with a custom method, and one with neither metho
     code: "setup_failed",
   });
 });
+
+it("refuses ctx.net.websocket and ctx.net.upgrade in the child without a broker call", async () => {
+  const { handle, broker } = await fixture(`
+    export default {
+      name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["connect"] },
+      setup(ctx) {
+        ctx.tools.register({name: "connect", description: "Connect", inputSchema: {}},
+          async () => {
+            const outcomes = [];
+            for (const open of [
+              () => ctx.net.websocket("wss://socket.example/feed"),
+              () => ctx.net.upgrade("https://engine.example/attach", { protocol: "tcp" }),
+            ]) {
+              try {
+                await open();
+                outcomes.push("opened");
+              } catch (e) {
+                outcomes.push({ name: e.name, code: e.code, host: e.host, message: e.message });
+              }
+            }
+            return outcomes;
+          });
+      },
+    };
+  `);
+  await handle("initialize", initialize, signal);
+  await prepareFixtureConfig(handle);
+  const outcomes = await handle(
+    "invoke",
+    {
+      callback: "tool:connect",
+      invocation: "connect",
+      configVersion: fixtureConfigVersion,
+      args: [null, {}],
+    },
+    signal,
+  );
+  expect(outcomes).toEqual([
+    {
+      name: "NetDeniedError",
+      code: "egress.upgrade_isolated_unsupported",
+      host: "socket.example",
+      message: expect.stringMatching(/Isolated extensions cannot open WebSocket/),
+    },
+    {
+      name: "NetDeniedError",
+      code: "egress.upgrade_isolated_unsupported",
+      host: "engine.example",
+      message: expect.stringMatching(/run the extension in process/),
+    },
+  ]);
+  expect(broker).not.toHaveBeenCalled();
+});

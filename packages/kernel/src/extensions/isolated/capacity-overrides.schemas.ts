@@ -18,6 +18,12 @@ const maxShare = z.number().positive().max(1);
 const deploymentMode = z.enum(["dedicated", "auto", "pooled"]);
 const orgMode = z.enum(["dedicated", "inherit"]);
 const narrowingMode = z.literal("dedicated").nullable().optional();
+/**
+ * Lowers the concurrent upgraded connections (ctx.net.websocket / ctx.net.upgrade) the extension
+ * holds for the organization on a replica. It never raises the cap: the kernel applies the lower
+ * of it and `net.upgrades.perOrg` (and the other `net.upgrades` caps).
+ */
+const maxUpgrades = z.number().int().min(0).max(4_096);
 
 export const DeploymentCapacityOverride = z.strictObject({
   laneClass: laneClass.optional(),
@@ -29,6 +35,7 @@ export const OrgCapacityOverride = z.strictObject({
   weight: weight.optional(),
   maxShare: maxShare.optional(),
   mode: orgMode.optional(),
+  maxUpgrades: maxUpgrades.optional(),
 });
 
 export const DeploymentCapacityPatch = z.strictObject({
@@ -41,6 +48,7 @@ export const OrgCapacityPatch = z.strictObject({
   weight: weight.nullable().optional(),
   maxShare: maxShare.nullable().optional(),
   mode: narrowingMode,
+  maxUpgrades: maxUpgrades.nullable().optional(),
 });
 export const DeploymentCapacityModeBody = z.strictObject({ mode: deploymentMode.nullable() });
 export const OrgCapacityModeBody = z.strictObject({ mode: orgMode.nullable() });

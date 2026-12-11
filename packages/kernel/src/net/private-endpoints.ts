@@ -25,6 +25,23 @@ import {
  * is the platform's grant for the platform's own endpoints, not for a URL an org configured.
  */
 
+/** What an alias admits: plain requests (`fetch`), WebSockets, HTTP/1.1 upgrades. */
+export const PRIVATE_ENDPOINT_OPERATIONS = ["fetch", "websocket", "upgrade"] as const;
+export type PrivateEndpointOperation = (typeof PRIVATE_ENDPOINT_OPERATIONS)[number];
+
+/**
+ * An alias's ceilings on each upgraded connection it admits (they only tighten `net.upgrades`):
+ * concurrent connections through the alias on a replica, bytes in and out per connection, the
+ * longest a connection may stay open and its idle timeout.
+ */
+export type PrivateEndpointLimits = {
+  maxConnections?: number | undefined;
+  maxBytesIn?: number | undefined;
+  maxBytesOut?: number | undefined;
+  maxDurationSeconds?: number | undefined;
+  idleSeconds?: number | undefined;
+};
+
 /** One configured alias (the parsed form of a `net.privateEndpoints` entry). */
 export type PrivateEndpoint = {
   origin: string;
@@ -32,7 +49,15 @@ export type PrivateEndpoint = {
   methods?: string[] | undefined;
   plugins: string[];
   allowLoopback: boolean;
+  /** Default `["fetch"]`. */
+  operations?: readonly PrivateEndpointOperation[] | undefined;
+  /** The `Upgrade` tokens an `upgrade` alias admits (lower case). */
+  upgradeTokens?: readonly string[] | undefined;
+  limits?: PrivateEndpointLimits | undefined;
 };
+
+/** An HTTP token (RFC 9110), the shape of an `Upgrade` protocol name. */
+export const UPGRADE_TOKEN_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
 
 /** The alias rule, shared with the SDK's `permissions.net.privateEndpoints` declarations. */
 export { PRIVATE_ENDPOINT_ALIAS_RE };
@@ -119,7 +144,20 @@ function ambiguousPath(pathname: string): boolean {
 const METHOD_OVERRIDE_HEADERS = ["x-http-method-override", "x-http-method", "x-method-override"];
 
 /** The alias that admits a request, as the `NetPolicy.privateEndpoint` it needs. */
-export type PrivateEndpointMatch = { alias: string; origin: string; allowLoopback: boolean };
+export type PrivateEndpointMatch = {
+  alias: string;
+  origin: string;
+  allowLoopback: boolean;
+  /** The alias's ceilings (upgraded connections only). */
+  limits?: PrivateEndpointLimits | undefined;
+};
+
+/** What an upgraded connection asks of an alias besides its origin, path and method. */
+export type PrivateEndpointUpgrade = {
+  operation: Exclude<PrivateEndpointOperation, "fetch">;
+  /** The `Upgrade` token of an `upgrade` (absent for a WebSocket). */
+  token?: string;
+};
 
 export class UndeclaredPrivateEndpointError extends NetDeniedError {
   constructor(
@@ -138,7 +176,9 @@ export class UndeclaredPrivateEndpointError extends NetDeniedError {
  * Configured aliases matching `plugin`'s request to `url`, ordered as configured. Returns an empty list when no alias listing
  * the plugin has the URL's origin. The caller must check the revision grant before using the
  * match. Throws `net.private_address` when the plugin is listed for the origin but no declared
- * alias admits the path or method.
+ * alias admits the path, the method or the operation (`upgrade` absent: a plain request, which needs
+ * `fetch` among the alias's operations; a WebSocket needs `websocket`; an upgrade needs `upgrade`
+ * and its token among `upgradeTokens`). A `ws:`/`wss:` URL is matched as its `http:`/`https:` form.
  */
 export function matchPrivateEndpoints(
   endpoints: Readonly<Record<string, PrivateEndpoint>>,
@@ -147,10 +187,11 @@ export function matchPrivateEndpoints(
   method: string,
   headers?: RequestInit["headers"],
   declared?: (alias: string) => boolean,
+  upgrade?: PrivateEndpointUpgrade,
 ): PrivateEndpointMatch[] {
   let target: URL;
   try {
-    target = new URL(url);
+    target = httpForm(new URL(url));
   } catch {
     return [];
   }
@@ -173,22 +214,58 @@ export function matchPrivateEndpoints(
   const overridden =
     METHOD_OVERRIDE_HEADERS.some((name) => h.has(name)) ||
     [...target.searchParams.keys()].some((k) => k.toLowerCase() === "_method");
+  const operation: PrivateEndpointOperation = upgrade?.operation ?? "fetch";
+  const token = upgrade?.token?.toLowerCase();
   const matches: PrivateEndpointMatch[] = [];
+  let operationRefused = false;
   for (const [alias, e] of granted) {
     const prefixed = e.pathPrefix.replace(/\/+$/, "") !== "";
     if (prefixed && ambiguous) continue;
     if (!underPrefix(target.pathname, e.pathPrefix)) continue;
     if (e.methods !== undefined && (!e.methods.includes(m) || overridden)) continue;
-    matches.push({ alias, origin: target.origin, allowLoopback: e.allowLoopback });
+    if (
+      !(e.operations ?? ["fetch"]).includes(operation) ||
+      (operation === "upgrade" &&
+        (token === undefined || !(e.upgradeTokens ?? []).some((t) => t.toLowerCase() === token)))
+    ) {
+      operationRefused = true;
+      continue;
+    }
+    matches.push({
+      alias,
+      origin: target.origin,
+      allowLoopback: e.allowLoopback,
+      ...(e.limits !== undefined && { limits: e.limits }),
+    });
   }
   if (matches.length > 0) return matches;
   const host = normalizeHost(target.hostname);
   const names = granted.map(([alias]) => alias).join(", ");
+  if (operationRefused) {
+    const what =
+      operation === "fetch"
+        ? "plain requests (add fetch to its operations)"
+        : operation === "websocket"
+          ? "WebSockets (add websocket to its operations)"
+          : `the upgrade token ${token ?? "(none)"} (add upgrade to its operations and the token to its upgradeTokens)`;
+    throw new NetDeniedError(
+      "net.private_address",
+      host,
+      `Access to ${host} is refused: the private endpoint ${names} does not allow ${what}.`,
+    );
+  }
   throw new NetDeniedError(
     "net.private_address",
     host,
     `Access to ${host} is refused: the private endpoint ${names} does not allow this method (${m}) or path.`,
   );
+}
+
+/** A `ws:`/`wss:` URL as the `http:`/`https:` URL its handshake requests; others unchanged. */
+export function httpForm(url: URL): URL {
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") return url;
+  const copy = new URL(url.href.replace(/^ws/, "http"));
+  return copy;
 }
 
 /**

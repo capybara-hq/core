@@ -336,7 +336,10 @@ existing route matching and access semantics. [Existing route contract](../../..
 ## Egress, configuration and secret custody
 
 Broker fetch, WebSocket and HTTP upgrades through `ctx.net` with destination checks at DNS and
-connection time, validated redirects and byte/concurrency caps. A broker plan is the
+connection time and byte/concurrency caps. The upgrade handshake follows same-origin redirects
+only (on request, at most 3, each hop authorized and checked); a cross-origin redirect is refused.
+Fetch returns or refuses 3xx, and a plugin following a redirect makes a new fetch that is
+authorized and checked again. A broker plan is the
 kernel-resolved combination of approved destination or endpoint, allowed operations, credential
 use and transfer ceilings attached to an invocation. Cap each plan, each invocation and each
 extension across concurrent plans. Configure named private endpoints in platform-only kernel

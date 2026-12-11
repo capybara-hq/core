@@ -2196,6 +2196,17 @@ export interface ExtensionDefinition extends Omit<ExtensionManifest, "provides" 
 export function extensionDefinitionOf(manifest: ExtensionManifest): ExtensionDefinition;
 
 // @public
+export interface ExtensionDuplex {
+    close(): void;
+    readonly closed: Promise<{
+        code: number;
+        reason: string;
+    }>;
+    readonly readable: ReadableStream<Uint8Array>;
+    readonly writable: WritableStream<Uint8Array>;
+}
+
+// @public
 export interface ExtensionEmbedRequest {
     dimensions?: number;
     input: string[];
@@ -2294,6 +2305,8 @@ export interface ExtensionNet {
         secretRef?: SecretReference;
     }): Promise<Response>;
     probeIdentityPolicy?(): Promise<IdentityPolicyProbe>;
+    upgrade?(url: string, init: ExtensionUpgradeInit): Promise<ExtensionUpgradeResult>;
+    websocket?(url: string, opts?: ExtensionWebSocketOptions): Promise<ExtensionWebSocket>;
 }
 
 // @public
@@ -2500,6 +2513,97 @@ export function extensionToolKey(plugin: string, tool: string): string;
 
 // @public
 export type ExtensionTransaction = Transaction<any>;
+
+// @public
+export interface ExtensionUpgradeInit {
+    body?: string | Uint8Array;
+    headers?: RequestInit["headers"];
+    method?: string;
+    orgId?: string;
+    protocol: string;
+    redirect?: "follow" | "error";
+    secretRef?: SecretReference;
+    signal?: AbortSignal;
+}
+
+// @public
+export interface ExtensionUpgradeResult {
+    headers: Headers;
+    socket?: ExtensionDuplex;
+    status: number;
+}
+
+// @public
+export interface ExtensionWebSocket extends AsyncIterable<ExtensionWebSocketData> {
+    addEventListener<K extends keyof ExtensionWebSocketEventMap>(type: K, listener: (event: ExtensionWebSocketEventMap[K]) => void, options?: {
+        once?: boolean;
+    }): void;
+    binaryType: "arraybuffer" | "nodebuffer" | "blob";
+    readonly bufferedAmount: number;
+    close(code?: number, reason?: string): void;
+    readonly CLOSED: 3;
+    readonly CLOSING: 2;
+    readonly CONNECTING: 0;
+    drain(): Promise<void>;
+    readonly extensions: string;
+    onclose: ((event: ExtensionWebSocketCloseEvent) => void) | null;
+    onerror: ((event: ExtensionWebSocketErrorEvent) => void) | null;
+    onmessage: ((event: ExtensionWebSocketMessageEvent) => void) | null;
+    onopen: ((event: ExtensionWebSocketOpenEvent) => void) | null;
+    readonly OPEN: 1;
+    readonly protocol: string;
+    readonly readyState: 0 | 1 | 2 | 3;
+    removeEventListener<K extends keyof ExtensionWebSocketEventMap>(type: K, listener: (event: ExtensionWebSocketEventMap[K]) => void): void;
+    send(data: string | ArrayBuffer | ArrayBufferView | Blob): void;
+    readonly url: string;
+}
+
+// @public
+export interface ExtensionWebSocketCloseEvent {
+    readonly code: number;
+    readonly reason: string;
+    readonly type: "close";
+    readonly wasClean: boolean;
+}
+
+// @public
+export type ExtensionWebSocketData = string | Uint8Array;
+
+// @public
+export interface ExtensionWebSocketErrorEvent {
+    readonly error: Error;
+    readonly message: string;
+    readonly type: "error";
+}
+
+// @public
+export interface ExtensionWebSocketEventMap {
+    close: ExtensionWebSocketCloseEvent;
+    error: ExtensionWebSocketErrorEvent;
+    message: ExtensionWebSocketMessageEvent;
+    open: ExtensionWebSocketOpenEvent;
+}
+
+// @public
+export interface ExtensionWebSocketMessageEvent {
+    readonly data: string | ArrayBuffer | Uint8Array;
+    readonly type: "message";
+}
+
+// @public
+export interface ExtensionWebSocketOpenEvent {
+    readonly type: "open";
+}
+
+// @public
+export interface ExtensionWebSocketOptions {
+    headers?: RequestInit["headers"];
+    orgId?: string;
+    protocols?: string | string[];
+    redirect?: "follow" | "error";
+    secretRef?: SecretReference;
+    signal?: AbortSignal;
+}
 
 // @public
 export const EXTERNAL_EVENT_ID_RE: RegExp;
@@ -3310,6 +3414,9 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | {
 };
 
 // @public
+export type KernelCloseCode = 1001 | 1008 | 1009 | 1011;
+
+// @public
 export interface Lease {
     release(): Promise<void>;
     renew(): Promise<boolean>;
@@ -3860,7 +3967,7 @@ export interface NavStateV1 {
 }
 
 // @public
-export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused";
+export type NetDeniedCode = "net.insecure_url" | "net.private_address" | "net.dns_failed" | "net.redirect" | "egress.proxy_unsupported" | "net.proxy_refused" | "egress.upgrade_limit" | "egress.upgrade_isolated_unsupported";
 
 // @public
 export class NetDeniedError extends Error {
