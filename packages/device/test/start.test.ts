@@ -96,6 +96,26 @@ describe("start: the credential", () => {
   });
 });
 
+describe("start: the OS sandbox check", () => {
+  it("says what to install when the sandbox cannot run here, and serves on", async () => {
+    writeCredential(dir, cred);
+    const err: string[] = [];
+    const code = await start({
+      stateDir: dir,
+      out: () => {},
+      err: (l) => err.push(l),
+      proc: Object.assign(new EventEmitter(), { pid: 4262 }) as never,
+      sandboxAvailable: () => ({ ok: false, reason: "bubblewrap is missing" }),
+      createStaged: () => stagedParts(),
+      connectStaged: () => ({ done: Promise.resolve(0), drain: () => {}, stop: () => {} }),
+    });
+    expect(code).toBe(0);
+    expect(err.join("\n")).toMatch(
+      /Sandboxed commands cannot run here yet \(bubblewrap is missing\)/,
+    );
+  });
+});
+
 describe("start, stop, drain", () => {
   it("start writes the pid file, maps signals, and removes the pid file at the end", async () => {
     writeCredential(dir, cred);

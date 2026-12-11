@@ -4,14 +4,17 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices, NO_DEVICE } from "../../src/devices/conversation-devices.js";
 import type { DeviceList, DeviceView } from "../../src/devices/devices.service.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { DeviceSettingsPush } from "../../src/dial-in/device-settings.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionDisplayNames } from "../../src/extensions/display-name.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -21,10 +24,12 @@ import {
   withOrderedLocks,
 } from "../../src/infra/database/transaction-host.js";
 import { deviceDestroyJobId } from "../../src/sandbox/jobs.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { fakeFileSystems, removeFakeFileSystem } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { managedUseOn } from "../helpers/managed-calls.js";
 import { testMembers } from "../helpers/members.js";
@@ -75,7 +80,8 @@ beforeAll(async () => {
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
-        roles: ["api", "worker"],
+        // the gateway: the keep-awake tests connect a machine
+        roles: ["api", "worker", "gateway"],
         extensions: [fixture("device-fake"), fixture("device-fake-b"), fixture("fake-dial-in")],
         extensionConfig: { "device-fake": { root }, "device-fake-b": { root: rootB } },
         devices: { maxPersonal: MAX },
@@ -1449,5 +1455,108 @@ describe("setImDefault", () => {
     });
     expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);
     expect(await imDefaultRows(otherOrg, ownerId)).toHaveLength(0);
+  });
+});
+
+/**
+ * Keep awake as a device setting (device model simplification design, §6.1): `PATCH
+ * /devices/:id` with `keepAwake` stores it for a device with an owner (a dial-in device) and sends
+ * it to the connected machine as a `settings` request, best effort; a device without an owner
+ * refuses it. After a `capybara-device` hello the stored value is sent again.
+ */
+describe("keep awake", () => {
+  const machines: EnvelopeMachine[] = [];
+  afterEach(async () => {
+    for (const m of machines.splice(0)) m.close();
+    await setEnabled("fake-dial-in", false);
+  });
+
+  /** A dial-in device of the owner (a device with an owner) with its machine connected. */
+  async function connectedDevice(name: string) {
+    await setEnabled("fake-dial-in", true);
+    await waitFor(async () => k.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
+    const issued = await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const { id: deviceId } = await k.app
+          .get(DevicesService)
+          .createDialIn(orgId, ownerId, "fake-dial-in", name);
+        const machine = await k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId,
+          accountId: ownerId,
+          name: name.toLowerCase(),
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.1.0",
+        });
+        return { deviceId, ...machine };
+      }),
+    );
+    const machine = new EnvelopeMachine(
+      `ws://127.0.0.1:${k.port}/device/connect`,
+      issued.credential,
+      () => null,
+    );
+    machines.push(machine);
+    await machine.ready;
+    return { deviceId: issued.deviceId, machine };
+  }
+
+  it("PATCH keepAwake on an owner device is sent to the machine", async () => {
+    const { deviceId, machine } = await connectedDevice("Laptop");
+    const before = await owner({ method: "GET", url: `${base()}/${deviceId}` });
+    expect((before.json() as { device: DeviceView }).device.keepAwake).toBe("while-busy");
+    const res = await owner({
+      method: "PATCH",
+      url: `${base()}/${deviceId}`,
+      payload: { keepAwake: "connected" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((res.json() as { device: DeviceView }).device.keepAwake).toBe("connected");
+    const frame = await machine.next((f) => f.type === "req" && f.op === "settings");
+    expect(frame).toMatchObject({ op: "settings", args: { keepAwake: "connected" } });
+    const row = await db
+      .selectFrom("devices")
+      .select("keep_awake")
+      .where("id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    expect(row.keep_awake).toBe("connected");
+    // a capybara-device hello gets the stored value again; another program's protocol does not
+    const push = k.app.get(DeviceSettingsPush);
+    expect(
+      await withOrgScope(orgId, () => push.sendCurrent(orgId, deviceId, "fake-dial-in/1")),
+    ).toBe(false);
+    expect(
+      await withOrgScope(orgId, () => push.sendCurrent(orgId, deviceId, DEVICE_DIAL_IN_PROTOCOL)),
+    ).toBe(true);
+    const again = await machine.next((f) => f.type === "req" && f.op === "settings" && f !== frame);
+    expect(again).toMatchObject({ args: { keepAwake: "connected" } });
+  });
+
+  it("PATCH keepAwake is refused on a device without an owner", async () => {
+    const created = await owner({
+      method: "POST",
+      url: base(),
+      payload: { name: `Cloud ${randomUUID().slice(0, 6)}`, provider: "device-fake" },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const deviceId = (created.json() as { device: { id: string } }).device.id;
+    const res = await owner({
+      method: "PATCH",
+      url: `${base()}/${deviceId}`,
+      payload: { keepAwake: "off" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(errCode(res)).toBe("device.setting_not_allowed");
+    const view = await owner({ method: "GET", url: `${base()}/${deviceId}` });
+    expect((view.json() as { device: DeviceView }).device.keepAwake).toBeNull();
+    // an unknown value is a validation error
+    const bad = await owner({
+      method: "PATCH",
+      url: `${base()}/${deviceId}`,
+      payload: { keepAwake: "always" },
+    });
+    expect(bad.statusCode).toBe(400);
+    await owner({ method: "DELETE", url: `${base()}/${deviceId}` });
   });
 });

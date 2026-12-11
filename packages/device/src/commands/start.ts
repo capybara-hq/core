@@ -79,15 +79,21 @@ export async function start(deps: StartDeps): Promise<number> {
     return 1;
   }
   // the program still serves without the OS sandbox (host services, approved calls outside it):
-  // it reports sandboxed commands unavailable, and says here what to install
-  try {
-    const available =
-      deps.sandboxAvailable?.() ?? (await import("../exec/sandbox-check.js")).sandboxAvailability();
-    if (!available.ok)
-      err(`Sandboxed commands cannot run here yet (${available.reason}): ${SANDBOX_INSTALL_HINT}.`);
-  } catch (e) {
-    err(`The OS sandbox check failed: ${(e as Error).message}`);
-  }
+  // it reports sandboxed commands unavailable, and says here what to install (in the background:
+  // the check never delays serving)
+  void (async () => {
+    try {
+      const available =
+        deps.sandboxAvailable?.() ??
+        (await import("../exec/sandbox-check.js")).sandboxAvailability();
+      if (!available.ok)
+        err(
+          `Sandboxed commands cannot run here yet (${available.reason}): ${SANDBOX_INSTALL_HINT}.`,
+        );
+    } catch (e) {
+      err(`The OS sandbox check failed: ${(e as Error).message}`);
+    }
+  })();
   const where = deps.service ?? { home: homedir(), platform: process.platform };
   if (
     DEVICE_ID_PATTERN.test(cred.deviceId) &&

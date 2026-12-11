@@ -13,6 +13,7 @@ import {
   outdatedMessage,
   REPLACED_MESSAGE,
 } from "./client.js";
+import { type ConsentLanguage, consentLanguage } from "./consent/texts.js";
 import type { LiveStatus } from "./control/protocol.js";
 import { type OwnedStop, type StagedDevice, unconfirmedStops } from "./staged-device.js";
 import {
@@ -38,9 +39,14 @@ export const KERNEL_STOPPED_MESSAGE =
  */
 export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
 
-/** Printed when the deployment turned off the provider serving this machine. */
-export const PROVIDER_OFF_MESSAGE =
-  "The deployment turned off connecting this computer (the device provider is off for the organization or the deployment); host services were stopped.";
+/**
+ * Said when the deployment turned off the provider serving this machine (close code 4004): on
+ * stderr, in `commands.log` and as the offline reason `status` shows, in the owner's language.
+ */
+export const PROVIDER_OFF_MESSAGE: Record<ConsentLanguage, string> = {
+  en: "The organization has turned off the plugin that connects this computer (device-local). Host services were stopped. Ask an org admin to turn it back on; this computer reconnects by itself.",
+  zh: "组织关闭了连接这台电脑的插件（device-local），主机服务已停止。请联系组织管理员重新打开；这台电脑会自动重连。",
+};
 
 /** How long a stop (`capybara-device stop`, a signal) waits for the owned work to be stopped. */
 export const STOP_CANCEL_TIMEOUT_MS = 10_000;
@@ -58,6 +64,8 @@ export interface StagedConnectOptions {
   closeTimeoutMs?: number;
   /** How often the consent file is read besides its change notifications (default 2 s). */
   consentPollMs?: number;
+  /** The language of the lines said to the owner (default: the environment's). */
+  lang?: ConsentLanguage;
   /** Applies the settings the deployment sends (`settings`: keep awake). */
   onSettings?: (settings: DeviceSettings) => void;
   /**
@@ -108,6 +116,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   const livenessMs = opts.livenessMs ?? 60_000;
   const closeTimeoutMs = opts.closeTimeoutMs ?? 2000;
   const consentPollMs = opts.consentPollMs ?? 2000;
+  const lang = opts.lang ?? consentLanguage();
   const bootId = opts.bootId === undefined ? currentBootId() : (opts.bootId ?? undefined);
   const started = device.cred;
   const identity = stagedSessionIdentity(started);
@@ -355,7 +364,21 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         // never a network loss); the program then reconnects with backoff, and the kernel sends
         // the stops it owes once the provider is on again (answered ok: they already stopped)
         if (code === DEVICE_CLOSE_PROVIDER_OFF) {
-          reportFailure(PROVIDER_OFF_MESSAGE);
+          const message = PROVIDER_OFF_MESSAGE[lang];
+          setState("offline", message);
+          err(message);
+          try {
+            device.owner.log?.append({
+              time: new Date().toISOString(),
+              op: "provider-off",
+              tag: null,
+              actor: null,
+              exitCode: null,
+              detail: message,
+            });
+          } catch {
+            // the local log never affects the connection
+          }
           void device.services
             .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
             .catch((error: unknown) => err(`Stopping host services failed: ${String(error)}`))
