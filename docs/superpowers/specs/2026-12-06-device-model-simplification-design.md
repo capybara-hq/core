@@ -139,7 +139,7 @@ Rules marked *fixed* cannot be changed by the deployment at all.
 | Read files | The whole machine except the deny list | The whole instance | *Fixed* deny list |
 | Deny list (read and write) | Secrets and credentials (`DEVICE_DENIED_SECRET_PATHS`), capybara-device's own state, every other connection's state and working directory | The provider's own secrets, if any | *Fixed* on the machine |
 | Write files: a conversation with a project | The project directory, the workspace, temp | The whole instance **(decided)** | A directory approved in the conversation |
-| Write files: a conversation without a project (free mode) | `~/.capybara/workspace/<deviceId>` (created by the machine), the workspace and temp **(decided 2026-12-11; was the whole home)** | The whole instance | A directory approved in the conversation |
+| Write files: a conversation without a project (free mode) | The device workspace `~/.capybara/workspace/<deviceId>` (created by the machine) and temp **(decided 2026-12-11; was the whole home)** | The whole instance | A directory approved in the conversation |
 | Protected paths (never writable inside the sandbox) | Shell startup files (`~/.zshrc`, `~/.bashrc`, `~/.profile`, …), `~/.ssh`, git hooks and config, capybara-device's own state, the deny list, the rest of `sandbox-write-denies.ts` | — | *Fixed* |
 | Extra writable directory | Asked in the conversation. Valid for **that conversation only**, like Claude Code's `/add-dir`. Never becomes a project and is never remembered on the device **(decided)**. Signed (§5.4). | Not needed | — |
 | Public internet | Open, unrestricted, as in Claude Code **(decided)** | Open, or an allowlist: platform default, org may narrow **(decided)** | Allowlist hosts: the org admin |
@@ -324,8 +324,8 @@ phase:
 
 **Sandbox runtime.** All sandboxing goes through `@anthropic-ai/sandbox-runtime` **(decided)**:
 Seatbelt on macOS, bubblewrap on Linux and WSL2. Native Windows is refused at `login` and `start`
-with a message pointing to WSL2 **(decided)**. On Linux, `login` checks for `bwrap` and `socat` and
-says how to install them.
+with a message pointing to WSL2 **(decided)**. On Linux, `login` checks for `bwrap`, `socat`, `pasta` and `python3`, and for Linux ≥ 5.11, and
+says how to install or upgrade them.
 
 Our own sandbox code is deleted:
 
@@ -482,7 +482,7 @@ replaced by `operationRules(conversation, device)`. The layers being replaced:
 `operationRules` returns:
 
 - `writeRoots`:
-  - with an owner: the project directory and the workspace, or in free mode `~/.capybara/workspace/<deviceId>` and the workspace; plus the
+  - with an owner: the project directory and the workspace, or in free mode the device workspace `~/.capybara/workspace/<deviceId>` and temp; plus the
     conversation's approved directories;
   - without an owner: the whole instance.
 - `privateHosts`: the device's remembered hosts plus the run's grants (empty when the provider does
@@ -578,7 +578,7 @@ Admission checks, in order:
 
 1. the plugin is platform-trusted and enabled;
 2. the device is the person's own and its provider declares `hostServices`;
-3. the machine reports host services on;
+3. the machine has not set host services to `never` (`off` asks on the machine);
 4. the service's consent;
 5. from phase 2, a signature or delegation for the start.
 
@@ -1147,6 +1147,12 @@ plans can cite them:
     genuine ones count.
   - Costs: other sandboxed commands see a command's writes only after a merge, and setuid bits and
     a new repository's `.git` are not merged.
+- **The home itself is refused as a write root; `MachineFiles` refuses new `.git` nodes
+  (2026-12-11, final review).** `machineWriteRootRefusal` returns `home` for the home directory
+  itself, on the machine and in the kernel (the kernel never proposes it and refuses approving it),
+  consistent with free mode having moved off the home. In-process writes refuse to create a new
+  `.git` node (file or directory), or `HEAD` outside an existing gitdir, matching Seatbelt and the
+  Linux overlay.
 - **In-process file operations pin the checked directory** (§6.1 corrected): the earlier sentence
   that a rename race "only lets a process redirect a write within its reach" was false (review
   reproduced writes outside the root). Each operation runs in one synchronous block that changes
