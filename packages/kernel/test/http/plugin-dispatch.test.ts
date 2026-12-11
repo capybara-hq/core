@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import type { RouteCaller } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 import type { Route } from "../../src/ctx/create-ctx.js";
 import { ApiError } from "../../src/errors.js";
 import { createPluginRouter } from "../../src/extensions/routes/table.js";
@@ -9,6 +10,7 @@ import {
   type PluginRouteTable,
   type RouteAccessResolver,
   type RouteChange,
+  type StreamLimits,
   stripKernelAuthorization,
 } from "../../src/http/plugin-dispatch.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
@@ -983,7 +985,12 @@ describe("streamed responses: slots and deadlines (plan task 3.2b)", () => {
     async resolve() {
       return caller;
     },
-    streamLimits: () => ({ key: "p:GET /s:ip", ...limits }),
+    streamLimits: () => ({
+      key: "p:GET /s:ip",
+      messageBytes: 1024,
+      messagesPerSecond: 50,
+      ...limits,
+    }),
   });
 
   it("ends a stream at an embed token's expiry and aborts its handler", async () => {
@@ -1037,5 +1044,145 @@ describe("streamed responses: slots and deadlines (plan task 3.2b)", () => {
       await again.body?.cancel();
     }
     expect(status).toBe(200);
+  });
+});
+
+describe("websocket routes (plan task 3.2b)", () => {
+  /** A `websocket` route bound to `socket` (no HTTP handler). */
+  const wsRoute = (path: string, socket: Route["socket"]): Route => ({
+    plugin: "p",
+    method: "GET",
+    path,
+    access: "public",
+    declaration: {
+      method: "GET",
+      path: path.replace(/^\/plugins\/p/, ""),
+      access: "public",
+      response: "websocket",
+    },
+    handler: undefined,
+    ...(socket !== undefined && { socket }),
+    verifyEmbed: async () => null,
+  });
+
+  /** Echoes each message back; `closed` resolves with the close code the handler saw. */
+  function echoSocket() {
+    let resolveClosed!: (code: number) => void;
+    const closed = new Promise<number>((r) => {
+      resolveClosed = r;
+    });
+    const socket: Route["socket"] = (s, req) => {
+      s.onMessage((m) =>
+        s.send(typeof m === "string" ? `echo ${m} ${new URL(req.url).pathname}` : m),
+      );
+      s.onClose((code) => resolveClosed(code));
+    };
+    return { socket, closed };
+  }
+
+  const limitedTo = (limits: Partial<StreamLimits>): RouteAccessResolver => ({
+    async resolve() {
+      return { access: "public" } as RouteCaller;
+    },
+    streamLimits: () => ({
+      key: "p:GET /ws:ip",
+      concurrent: 4,
+      streamSeconds: 3600,
+      messageBytes: 1024,
+      messagesPerSecond: 50,
+      ...limits,
+    }),
+  });
+
+  /** Opens a client socket; resolves once open, or rejects with the refusal's status. */
+  function connect(port: number, path: string): Promise<WebSocket> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+      ws.once("open", () => resolve(ws));
+      ws.once("unexpected-response", (_req, res) => reject(new Error(`status ${res.statusCode}`)));
+      ws.once("error", reject);
+    });
+  }
+  const closeOf = (ws: WebSocket) =>
+    new Promise<number>((r) => ws.once("close", (code) => r(code)));
+  const nextMessage = (ws: WebSocket) =>
+    new Promise<string>((r) => ws.once("message", (data) => r(String(data))));
+
+  it("upgrades, passes messages both ways and tells the handler of the close", async () => {
+    const echo = echoSocket();
+    const a = await app(undefined, limitedTo({}));
+    a.mountPlugins([wsRoute("/plugins/p/ws", echo.socket)]);
+    const port = await a.listen(0);
+    const ws = await connect(port, "/plugins/p/ws");
+    const reply = nextMessage(ws);
+    ws.send("hi");
+    expect(await reply).toBe("echo hi /plugins/p/ws");
+    ws.close(1000);
+    expect(await echo.closed).toBe(1000);
+  });
+
+  it("answers a plain request 426 and an upgrade to another route 404, before any upgrade", async () => {
+    const a = await app(undefined, limitedTo({}));
+    a.mountPlugins([
+      wsRoute("/plugins/p/ws", echoSocket().socket),
+      route("GET", "/plugins/p/plain", async () => Response.json({ ok: true })),
+    ]);
+    const plain = await a.inject({ method: "GET", url: "/plugins/p/ws" });
+    expect(plain.statusCode).toBe(426);
+    expect(plain.json().error.code).toBe("extension.upgrade_required");
+    const port = await a.listen(0);
+    await expect(connect(port, "/plugins/p/plain")).rejects.toThrow("status 404");
+  });
+
+  it("answers an unbound websocket route 501 before the upgrade", async () => {
+    const a = await app(undefined, limitedTo({}));
+    a.mountPlugins([wsRoute("/plugins/p/ws", undefined)]);
+    const port = await a.listen(0);
+    await expect(connect(port, "/plugins/p/ws")).rejects.toThrow("status 501");
+  });
+
+  it("refuses an upgrade over the open-socket limit with 429 and frees the slot on close", async () => {
+    const echo = echoSocket();
+    const a = await app(undefined, limitedTo({ concurrent: 1 }));
+    a.mountPlugins([wsRoute("/plugins/p/ws", echo.socket)]);
+    const port = await a.listen(0);
+    const first = await connect(port, "/plugins/p/ws");
+    await expect(connect(port, "/plugins/p/ws")).rejects.toThrow("status 429");
+    first.close(1000);
+    await echo.closed;
+    const again = await connect(port, "/plugins/p/ws");
+    again.close(1000);
+  });
+
+  it("closes a socket that sends a message over messageBytes with 1009", async () => {
+    const echo = echoSocket();
+    const a = await app(undefined, limitedTo({ messageBytes: 8 }));
+    a.mountPlugins([wsRoute("/plugins/p/ws", echo.socket)]);
+    const port = await a.listen(0);
+    const ws = await connect(port, "/plugins/p/ws");
+    const closed = closeOf(ws);
+    ws.send("x".repeat(9));
+    expect(await closed).toBe(1009);
+  });
+
+  it("closes a socket at its longest life with 1001", async () => {
+    const echo = echoSocket();
+    const a = await app(undefined, limitedTo({ streamSeconds: 1 }));
+    a.mountPlugins([wsRoute("/plugins/p/ws", echo.socket)]);
+    const port = await a.listen(0);
+    const ws = await connect(port, "/plugins/p/ws");
+    expect(await closeOf(ws)).toBe(1001);
+    expect(await echo.closed).toBe(1001);
+  });
+
+  it("closes open sockets with 1001 at shutdown", async () => {
+    const echo = echoSocket();
+    const a = await app(undefined, limitedTo({}));
+    a.mountPlugins([wsRoute("/plugins/p/ws", echo.socket)]);
+    const port = await a.listen(0);
+    const ws = await connect(port, "/plugins/p/ws");
+    const closed = closeOf(ws);
+    a.abortPluginRequests();
+    expect(await closed).toBe(1001);
   });
 });

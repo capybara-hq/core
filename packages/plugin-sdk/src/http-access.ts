@@ -146,6 +146,47 @@ export type RouteHandler = (
   input: RouteInput,
 ) => Promise<Response>;
 
+/** A WebSocket message: text, or binary bytes. */
+export type RouteSocketMessage = string | Uint8Array;
+
+/**
+ * The socket of a `websocket` route, owned by the kernel. The kernel enforces the route's
+ * `messageBytes` and `messagesPerSecond` both ways, pings the client and closes the socket at its
+ * longest life (`streamSeconds`, or an embed token's expiry), when the route stops being served or
+ * at shutdown. Close codes the kernel sends: 1009 (a message over `messageBytes`), 1008 (over
+ * `messagesPerSecond`, or a client that does not read), 1001 (life over, route withdrawn,
+ * shutdown), 1011 (the handler failed).
+ */
+export interface RouteSocket {
+  /** Sends a message; one over the route's `messageBytes` closes the socket (1009) instead. */
+  send(message: RouteSocketMessage): void;
+  /** Closes the socket: `code` 1000 (default) or 3000–4999. */
+  close(code?: number, reason?: string): void;
+  /** Called for each client message, in order. */
+  onMessage(listener: (message: RouteSocketMessage) => void): void;
+  /** Called once when the socket has closed, by either side. */
+  onClose(listener: (code: number, reason: string) => void): void;
+  /** Aborted when the socket closes. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * The handler of a `websocket` route: called once the kernel accepted the upgrade (the access,
+ * rate and concurrency checks ran before it), with the socket, the Web request, the verified
+ * caller and the validated input. The socket stays open until either side closes it.
+ */
+export type SocketHandler = (
+  socket: RouteSocket,
+  req: Request,
+  caller: RouteCaller,
+  input: RouteInput,
+) => void | Promise<void>;
+
+/** What `ctx.http.registerRouter` binds to a `websocket` route. */
+export interface RouteSocketHandler {
+  websocket: SocketHandler;
+}
+
 const PARAM_SEGMENT = /^:[A-Za-z_][A-Za-z0-9_]*$/;
 const STATIC_SEGMENT = /^[A-Za-z0-9._~-]*$/;
 const ROUTE_KEYS = new Set([

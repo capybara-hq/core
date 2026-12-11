@@ -1,11 +1,11 @@
 import { type RouteCaller, routeKey } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { getStorageToken, type ThrottlerStorage } from "@nestjs/throttler";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { currentOrgRole, type Route } from "../../ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { ApiError } from "../../errors.js";
-import type { RouteAccessResolver } from "../../http/plugin-dispatch.js";
+import type { RouteAccessResolver, StreamLimits } from "../../http/plugin-dispatch.js";
 import { AccountsService } from "../../identity/accounts.js";
 import { ApiTokenService } from "../../identity/api-tokens.js";
 import { authenticatePersonalToken } from "../../identity/auth.guard.js";
@@ -13,7 +13,6 @@ import { IdentityModule } from "../../identity/identity.module.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
-import { NAMED_THROTTLERS, throttlerKey } from "../../infra/throttler/named-throttlers.js";
 import { type OrgRole, roleAtLeast } from "../../orgs/roles.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../effective-config.js";
 import { ExtensionStateModule } from "../state.module.js";
@@ -90,11 +89,7 @@ export class PluginRouteAccess implements RouteAccessResolver {
     return caller;
   }
 
-  streamLimits(
-    route: Route,
-    caller: RouteCaller,
-    ip: string,
-  ): { key: string; concurrent: number; streamSeconds: number } {
+  streamLimits(route: Route, caller: RouteCaller, ip: string): StreamLimits {
     const identity = rateIdentity(caller, ip);
     const limits = effectiveRouteLimits(
       route.declaration,
@@ -105,6 +100,8 @@ export class PluginRouteAccess implements RouteAccessResolver {
       key: routeRateKey(route.plugin, routeKey(route.declaration), identity),
       concurrent: limits.concurrent,
       streamSeconds: limits.streamSeconds,
+      messageBytes: limits.messageBytes,
+      messagesPerSecond: limits.messagesPerSecond,
     };
   }
 

@@ -1,9 +1,10 @@
 import "reflect-metadata";
-import type { Logger } from "@capybara-hq/plugin-sdk";
+import { HTTP_REQUEST_BYTES_MAX, type Logger } from "@capybara-hq/plugin-sdk";
 import fastifyCookie from "@fastify/cookie";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { FastifyInstance, FastifyReply, InjectOptions, LightMyRequestResponse } from "fastify";
 import type { Route } from "../ctx/create-ctx.js";
+import { DEVICE_UPGRADE_ROUTES } from "../dial-in/routes.js";
 import { ApiError, errorBody } from "../errors.js";
 import { PluginRouteAccess } from "../extensions/routes/auth.js";
 import { createPluginRouter } from "../extensions/routes/table.js";
@@ -24,11 +25,13 @@ import { authorizeOrgAction } from "../orgs/org.guard.js";
 import { redactPath } from "./error.filter.js";
 import { type GatewayRoutes, registerGatewayRoutes } from "./gateway-routes.js";
 import {
+  PLUGIN_DISPATCH_ROUTE,
   type PluginRouteTable,
   type RouteAccessResolver,
   registerPluginDispatch,
   staticRouteTable,
 } from "./plugin-dispatch.js";
+import { registerWebSocketScope } from "./upgrades.js";
 
 /** 内核 HTTP 的只读视图：进程内注入请求与列出路由（测试与元测试用）。 */
 export interface KernelHttp {
@@ -275,6 +278,8 @@ export async function createHttpApp(
     key: "",
     concurrent: Number.POSITIVE_INFINITY,
     streamSeconds: Number.POSITIVE_INFINITY,
+    messageBytes: HTTP_REQUEST_BYTES_MAX,
+    messagesPerSecond: Number.POSITIVE_INFINITY,
   };
   let table: PluginRouteTable | undefined;
   let unwatch: (() => void) | undefined;
@@ -288,10 +293,30 @@ export async function createHttpApp(
     // every method of the resolver is forwarded (a dropped one would silently lift its limits)
     streamLimits: (...args) => resolver().streamLimits?.(...args) ?? unboundedStreams,
   };
-  const dispatch = opts.servePlugins
-    ? await registerPluginDispatch(fastify, () => table, opts.log, lazyRouteAccess)
-    : undefined;
-  if (opts.gateway) await registerGatewayRoutes(fastify, opts.gateway, opts.log);
+  // one WebSocket scope for the server (`@fastify/websocket` serves one upgrade listener): the
+  // extension routes (`response: "websocket"`) and the gateway role's device routes live in it
+  let dispatch: Awaited<ReturnType<typeof registerPluginDispatch>> | undefined;
+  const gateway = opts.gateway;
+  if (opts.servePlugins || gateway) {
+    await registerWebSocketScope(
+      fastify,
+      {
+        maxPayload: Math.max(
+          opts.servePlugins ? HTTP_REQUEST_BYTES_MAX : 0,
+          gateway ? gateway.devices.maxFrameBytes : 0,
+        ),
+        accepts: (url) =>
+          (opts.servePlugins === true && url === PLUGIN_DISPATCH_ROUTE) ||
+          (gateway !== undefined && DEVICE_UPGRADE_ROUTES.has(url)),
+      },
+      async (scope) => {
+        if (opts.servePlugins) {
+          dispatch = await registerPluginDispatch(scope, () => table, opts.log, lazyRouteAccess);
+        }
+        if (gateway) await registerGatewayRoutes(scope, gateway, opts.log);
+      },
+    );
+  }
   if (opts.git) await registerGitGatewayRoute(fastify, opts.git, opts.log);
 
   return {

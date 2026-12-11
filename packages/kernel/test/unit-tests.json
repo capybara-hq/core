@@ -120,6 +120,7 @@
   "extensions/revision-decisions.test.ts",
   "extensions/revision-review.test.ts",
   "extensions/revocation-leases.test.ts",
+  "extensions/route-limits.test.ts",
   "extensions/routes-policy.test.ts",
   "extensions/secret-wrappers.test.ts",
   "extensions/sync.test.ts",

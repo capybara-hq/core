@@ -144,6 +144,7 @@ export const ERROR_CODES = {
   "extension.unavailable": 503,
   /** A route `permissions.http` declares that the extension bound no handler to (plan task 3.2a). */
   "extension.route_unbound": 501,
+  "extension.upgrade_required": 426,
   /** An extension route's response broke the kernel's response policy (size, redirect). */
   "extension.bad_response": 502,
   "extension.config_invalid": 400,

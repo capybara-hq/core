@@ -65,6 +65,7 @@ import {
   type SetupCheckDefinition,
   type SetupGuidePlace,
   SILENT_TOOL_KEY_PREFIX,
+  type SocketHandler,
   ToolError,
   type ToolHandler,
   type ToolSpec,
@@ -456,6 +457,8 @@ export type Route = {
   /** Served by an isolated instance: a caller without an account is rate limited fail-closed. */
   isolated?: boolean;
   handler: RouteHandler | undefined;
+  /** A `websocket` route's handler (`{ websocket }` bound by `registerRouter`). */
+  socket?: SocketHandler;
   verifyEmbed: (token: string) => Promise<VerifiedEmbedClaims | null>;
 };
 
@@ -2169,13 +2172,33 @@ export function createExtensionContext(
             deny(`permissions.http ${key}`);
             continue;
           }
-          if (typeof handler !== "function") {
-            throw new Error(`plugin ${name}: route "${key}" handler must be a function`);
-          }
-          if (route.handler !== undefined) {
+          if (route.handler !== undefined || route.socket !== undefined) {
             throw new Error(`plugin ${name}: duplicate route ${key}`);
           }
           const permission = `permissions.http.${route.access}:${key}`;
+          if (route.declaration.response === "websocket") {
+            const socketHandler =
+              typeof handler === "object" && handler !== null && "websocket" in handler
+                ? handler.websocket
+                : undefined;
+            if (typeof socketHandler !== "function") {
+              throw new Error(
+                `plugin ${name}: websocket route "${key}" binds { websocket: handler }`,
+              );
+            }
+            route.socket = !lease
+              ? socketHandler
+              : async (socket, req, caller, input) => {
+                  if (!(await dispatchable([permission]))) {
+                    throw new Error(`The ${name} route's permission is not confirmed`);
+                  }
+                  return socketHandler(socket, req, caller, input);
+                };
+            continue;
+          }
+          if (typeof handler !== "function") {
+            throw new Error(`plugin ${name}: route "${key}" handler must be a function`);
+          }
           route.handler = !lease
             ? handler
             : async (req, caller, input) => {
