@@ -11,9 +11,9 @@ import {
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { ENV_NAME_RE } from "../exec/shared.js";
+import { HostConsentNeededError, type HostConsentReason } from "./host-consent.js";
 import {
   FILES_DIGEST_RE,
-  HostConsentNeededError,
   type LocalServiceSpec,
   ServiceFilesNeededError,
   ServiceSpecError,
@@ -45,12 +45,14 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   (`<device dir>/svc-files/<name>`) when they were written under the same digest, and otherwise
  *   answers `files_needed` (send again with the files). A start with neither files nor a digest
  *   answers `files_needed` too. `host: true` starts a host service (outside the device sandbox, as
- *   the machine's user) and only while the owner allowed its files on the machine: otherwise it
- *   answers `consent_needed` with `{ key, digest }` (the service id and the SDK digest of the
- *   files), noted as pending for `capybara-device services allow <key>`; a host `filesDigest` must
+ *   the machine's user) and only while the owner's consent on the machine holds for its files (the
+ *   start may ask in a dialog there): otherwise it answers `consent_needed` with `{ key, digest,
+ *   reason, prompt? }` (the service id, the SDK digest of the files, why, and the prompt a
+ *   headless machine queued for `capybara-device prompts allow <id>`); a host `filesDigest` must
  *   be that SDK digest.
  * - `{ op: "service.consent", name }` answers `{ allowed, pendingDigest? }`: whether the owner
- *   allowed any files of the host service, and the digest a start asked for that waits for consent.
+ *   approved the host service while host services are on, and the digest a queued prompt waits
+ *   with.
  * - `{ op: "service.stop", name }` answers null.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
  * - `{ op: "service.request", name, body, timeoutMs }` answers `{ body }` (base64 both ways).
@@ -79,7 +81,14 @@ export type ServiceOpAnswer =
   | { ok: true; result: unknown; projectReach?: ProjectReachAuthority }
   | {
       ok: false;
-      error: { kind: "consent_needed"; message: string; key: string; digest: string };
+      error: {
+        kind: "consent_needed";
+        message: string;
+        key: string;
+        digest: string;
+        reason: HostConsentReason;
+        prompt?: string;
+      };
     }
   | {
       ok: false;
@@ -315,7 +324,14 @@ export async function serveServiceOp(
     if (error instanceof HostConsentNeededError)
       return {
         ok: false,
-        error: { kind: "consent_needed", message, key: error.key, digest: error.digest },
+        error: {
+          kind: "consent_needed",
+          message,
+          key: error.key,
+          digest: error.digest,
+          reason: error.reason,
+          ...(error.prompt !== undefined && { prompt: error.prompt }),
+        },
       };
     return {
       ok: false,

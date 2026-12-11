@@ -17,6 +17,9 @@ import type {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { RunningOperations } from "./activity.js";
 import { CommandLog } from "./command-log.js";
+import { ConsentStore } from "./consent/consent-store.js";
+import { type Dialog, pickDialog } from "./consent/dialog.js";
+import { PromptsQueue } from "./consent/prompts-queue.js";
 import { HOST_PYTHON } from "./docker-host.js";
 import type { OperationContainerHost } from "./exec/docker-operations.js";
 import { credentialIdentity, InstanceBinder, type StoredBinding } from "./exec/instance-binding.js";
@@ -34,7 +37,7 @@ import { issueOwnerReport } from "./owner-report.js";
 import type { PolicyStore } from "./policy-store.js";
 import { recordProjectRoot, reportedSharedProjectRoots } from "./project-roots.js";
 import { policySummary, type StagedOwnerPolicy } from "./server-ops.js";
-import { HostConsentStore } from "./services/host-consent.js";
+import { HostConsent } from "./services/host-consent.js";
 import {
   hostServiceLauncher,
   loginEnvironment,
@@ -158,6 +161,8 @@ export interface StagedDeviceOptions {
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
   /** The owner's login environment host services start with (default: {@link loginEnvironment}). */
   hostLoginEnv?: () => Promise<Record<string, string>>;
+  /** The consent dialog of this machine (default: {@link pickDialog} for it). */
+  consentDialog?: Dialog;
   linux?: LinuxBackendDependencies;
   backendDependencies?: Pick<LinuxBackendDependencies, "now" | "watch">;
 }
@@ -177,6 +182,14 @@ export interface StagedDevice {
    * local sandbox; elsewhere `service.ensure` answers unsupported. Stopped with the instance.
    */
   readonly services: ServiceSupervisor;
+  /** The owner's consent on this machine for this connection (`consent.json`). */
+  readonly consent: ConsentStore;
+  /**
+   * The consent dialog of this machine (a system dialog, or the prompts queue on a headless
+   * machine): host service starts ask through it, and so does the first approved
+   * outside-sandbox call.
+   */
+  readonly dialog: Dialog;
   /** The local policy summary a hello and an owner change event carry, read now. */
   policySummary(): DeviceLocalPolicySummary;
   /** The bound generation's backend, or the refusing placeholder while unbound. */
@@ -405,8 +418,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   });
   // a host service runs outside the sandbox as the machine's user with the owner's login
   // environment, only with the owner's consent kept in this connection's directory (consent is
-  // per device registration; macOS host devices)
-  const hostServices = mode === "os" && platform === "darwin";
+  // per device registration); every machine but native Windows has the host launcher
+  const hostServices = platform !== "win32";
+  const consent = new ConsentStore(stateDir);
+  const prompts = new PromptsQueue(stateDir);
+  const dialog = o.consentDialog ?? pickDialog({ queue: prompts, platform });
   // each running host process is recorded in the connection's directory; what a previous run of
   // this program left running (it died without stopping them) is killed now, before anything starts
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
@@ -426,11 +442,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     workspace: hostRoots.workspace,
     launcher: () => (mode === "os" && platform === "darwin" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
-    hostConsent: new HostConsentStore(stateDir),
-    // a host service is whole-machine work: the owner's outside-sandbox ceiling bounds it too
-    // (read fresh: the policy store re-reads a changed file; an unreadable one throws, which the
-    // supervisor takes as no)
-    hostAllowed: () => policy.current().ownerCeiling.outsideSandbox,
+    // host services depend only on the consent's hostServices switch and per-service approvals
+    hostConsent: new HostConsent(consent, { dialog: () => dialog, queue: prompts }),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
@@ -479,6 +492,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     binder,
     owner,
     services,
+    consent,
+    dialog,
     backend,
     policySummary: summary,
     drainTarget: () => binder.current()?.backend ?? { lifecycle: IDLE_LIFECYCLE },

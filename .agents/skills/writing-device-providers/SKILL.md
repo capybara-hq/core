@@ -42,7 +42,8 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   under the host gate (outside-sandbox work allowed for the device and project reach `machine`
   under the platform and org caps: `host_gate_closed` otherwise) and
   after the owner's on-machine consent to the exact files digest
-  (`capybara-device services allow <ext>.<service>`), never the command review; each new process
+  (a dialog on the machine, or `capybara-device prompts allow <id>` on a headless one), never
+  the command review; each new process
   is audited `device.host_service.started`; only the host methods reach them (the ordinary
   service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
   for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
@@ -617,8 +618,9 @@ treats a dial-in device like any other (its provider, report and permission supp
   `personalDevices` reports `hostServices` and `outsideSandbox` as `null` while not known. What a
   provider must do: forward `host: true` on `service.ensure` (with `filesDigest` the SDK
   `deviceServiceFilesDigest` of the files) and throw `DeviceAccessError("host_consent_missing",
-  …)` for the machine's `consent_needed` (the kernel replaces the message with `Allow it on the
-  machine: capybara-device services allow <extension>.<service>`); an `ifRunning` ensure finds a
+  …)` for the machine's `consent_needed` (`{ key, digest, reason, prompt? }`: the owner answered
+  Not now or Don't ask again in the machine's dialog, nobody answered, or a headless machine queued
+  `prompt` for `capybara-device prompts allow <id>`); an `ifRunning` ensure finds a
   running host service by its id. A host service's lifetime is not the sandbox's: suspension,
   `create` and the instance's other lifecycle steps leave it running; it ends on
   `capybara-device` exit, consent revocation, the owner's ceiling turning outside-sandbox work

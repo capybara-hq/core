@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEVICE_SERVICE_SOCKET_ENV,
+  deviceServiceFilesDigest,
   FileSystemGoneError,
   parseDialInMachineFrame,
   type SandboxOperationScope,
@@ -26,6 +27,7 @@ import {
 } from "../src/client.js";
 import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
 import { SANDBOX_IMAGE_PIN } from "../src/exec/docker-image.js";
 import type { OperationContainerHost } from "../src/exec/docker-operations.js";
 import { hostHelperLauncher } from "../src/exec/helper-launcher.js";
@@ -35,7 +37,6 @@ import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { PolicyStore } from "../src/policy-store.js";
 import { readProjectRoots, recordProjectRoot } from "../src/project-roots.js";
-import { HostConsentStore } from "../src/services/host-consent.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import {
   CREDENTIAL_CHANGED_MESSAGE,
@@ -196,6 +197,8 @@ function staged(
     startWorker: w.startWorker,
     // host services start with this environment, never the login shell's
     hostLoginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+    // never a real system dialog in tests: the owner answers Not now
+    consentDialog: { ask: async () => ({ answer: "not-now" as const }) },
     ...(o.container && { container: o.container }),
     ...(o.dispose && { dispose: o.dispose }),
     selfCheckRetryMs: o.clock ? 100 : 0,
@@ -1253,9 +1256,13 @@ process.on("SIGTERM", () => process.exit(0));
     writeCredential(state, cred);
     const s = staged({ cred });
     mkdirSync(join(root, "device", "workspace"), { recursive: true });
-    // the first ensure asks for the owner's consent; the owner allows it on the machine
-    await serveServiceOp(s.device.services, hostEnsure(), signal());
-    new HostConsentStore(state).allow(HOST_KEY);
+    // the owner allowed host services and these files on the machine
+    const consent = new ConsentStore(state);
+    consent.set("hostServices", "on");
+    consent.allowService(
+      HOST_KEY,
+      deviceServiceFilesDigest({ "main.cjs": new Uint8Array(Buffer.from(HOST_MAIN, "utf8")) }),
+    );
     expect(await serveServiceOp(s.device.services, hostEnsure(), signal())).toMatchObject({
       ok: true,
       result: { state: "running" },

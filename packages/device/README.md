@@ -79,14 +79,20 @@ Commands: `login --url <url> [--no-browser] [--dir <path>] [--mode os|docker]`, 
 widening prints the risk text and asks for confirmation unless `--yes` is given. The old daily
 `mode auto|sandbox` command is gone.
 
-Host services (macOS host devices) are plugin services that run outside the device sandbox as
-you, with your login environment, for platform plugins that declare them. One starts only after
-you allowed it on this machine: a start that is not allowed is noted as waiting, `services list`
-shows it with the digest of its files, and `services allow <extension>.<service>` allows exactly
-those files (an upgrade that changes them asks again). Consent is per connection (device
-registration): it lives in the connection directory (`host-services.json`, 0600), and the
-`services` commands take `-c` like the others. `services revoke` removes it: the running program
-stops the service at once (it watches the file, connected or not). A host service takes no
+Host services (macOS and Linux) are plugin services that run outside the device sandbox as
+you, with your login environment, for platform plugins that declare them. `login` asks once
+whether trusted platform plugins may run programs on this computer as you (default No). After a
+No, the first request shows one system dialog combining that question and the service (Allow,
+Not now, Don't ask again); after Don't ask again requests are refused without a dialog until
+`services enable`. Each service's first start shows a dialog naming the plugin, the service and
+the program, and the approval is bound to the digest of its files (an upgrade that changes them
+asks again, worded "updated"). The dialog is `osascript` on macOS and `zenity` or `kdialog` on
+Linux with a display; a machine without one queues the question for `prompts list` and
+`prompts allow|deny <id>`. Consent is per connection (device registration): it lives in the
+connection directory (`consent.json`, 0600), and the `services` and `prompts` commands take `-c`
+like the others. `services list` shows it, `services revoke <extension>.<service>` removes one
+approval and `services revoke --all` turns host services off: the running program stops what no
+longer holds at once (it watches the file, connected or not). A host service takes no
 environment from the deployment (only your login environment) and keeps its state and installs
 in `svc-host/` and `svc-host-install/` of the working directory, apart from sandboxed services and
 the shared install cache. Host services keep running through idle suspensions and new instances,

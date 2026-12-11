@@ -17,6 +17,13 @@ import {
   listConnections,
   unreadableConnections,
 } from "../connections.js";
+import { ConsentStore } from "../consent/consent-store.js";
+import {
+  CONSENT_TEXT,
+  type ConsentLanguage,
+  consentLanguage,
+  LOGIN_QUESTION,
+} from "../consent/texts.js";
 import { dockerHostProblem, type HostProbes } from "../docker-host.js";
 import { withCanonicalForms, within } from "../exec/operation-types.js";
 import type { ProjectReach } from "../exec/read-model.js";
@@ -167,6 +174,57 @@ export interface LoginDeps {
   sandboxAvailable?: SandboxCheck;
   /** Whether a path is an executable file (default: the file system); for the docker-mode check. */
   hostProbes?: HostProbes;
+  /** Asks one question on the terminal; absent when standard input is not one. */
+  ask?: (question: string) => Promise<string>;
+  /** Reads one line of standard input, undefined at its end: the `--json` answer. */
+  readLine?: () => Promise<string | undefined>;
+  /** The language of the consent text and the question (default: the environment's). */
+  lang?: ConsentLanguage;
+}
+
+/** The login question without its terminal answer hint, for a client that draws its own. */
+const questionText = (lang: ConsentLanguage) => LOGIN_QUESTION[lang].replace(/\s*\[y\/N\]$/, "");
+
+/** Reads the first line of standard input (the `--json` answer). */
+async function readStdinLine(): Promise<string | undefined> {
+  const { createInterface } = await import("node:readline");
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  try {
+    for await (const line of rl) return line;
+    return undefined;
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * The login question (device model spec §6.1), default No: whether trusted platform plugins may
+ * run programs on this computer as the owner. With `--json` it is a `question` event answered by
+ * one line `{ "answer": "yes" | "no" }`; without a terminal it is not asked (No).
+ */
+async function askHostServices(o: {
+  json: boolean;
+  lang: ConsentLanguage;
+  emit: (event: Record<string, unknown>) => void;
+  ask: ((question: string) => Promise<string>) | undefined;
+  readLine: () => Promise<string | undefined>;
+}): Promise<boolean> {
+  if (o.json) {
+    o.emit({
+      event: "question",
+      id: "host-services",
+      text: { zh: questionText("zh"), en: questionText("en") },
+    });
+    const line = await o.readLine();
+    try {
+      return (JSON.parse(line ?? "") as { answer?: unknown }).answer === "yes";
+    } catch {
+      return false;
+    }
+  }
+  if (o.ask === undefined) return false;
+  const answer = (await o.ask(`${LOGIN_QUESTION[o.lang]} `)).trim().toLowerCase();
+  return answer === "y" || answer === "yes";
 }
 
 const SLOW_DOWN_STEP_SECONDS = 5;
@@ -538,6 +596,38 @@ export async function login(
           err(
             `Cannot reset the owner report sequence in ${connDir}: ${(e as Error).message}; ` +
               `run capybara-device login again once no capybara-device of ${deviceId} runs`,
+          );
+        }
+        // the consent text says what the deployment can do here; the question is asked once per
+        // connection (a connection that already has its consent keeps it)
+        const lang = deps.lang ?? consentLanguage({ platform });
+        out(CONSENT_TEXT[lang]);
+        const consent = new ConsentStore(connDir);
+        let consentKnown = false;
+        try {
+          consent.readFile();
+          consentKnown = existsSync(consent.file);
+        } catch (e) {
+          err(`Cannot read the consent in ${connDir}: ${(e as Error).message}`);
+          consentKnown = true;
+        }
+        if (!consentKnown) {
+          const yes = await askHostServices({
+            json,
+            lang,
+            emit,
+            ask: deps.ask,
+            readLine: deps.readLine ?? readStdinLine,
+          });
+          try {
+            consent.initialize(yes ? "on" : "off");
+          } catch (e) {
+            err(`Cannot store the consent in ${connDir}: ${(e as Error).message}`);
+          }
+          out(
+            yes
+              ? "Trusted platform plugins may run programs on this computer as you; each service still asks in a dialog the first time. `capybara-device services revoke --all` takes it back."
+              : "Trusted platform plugins do not run programs here: the first request asks in a dialog on this computer, or `capybara-device services enable` turns it on.",
           );
         }
         writeCredential(connDir, {
