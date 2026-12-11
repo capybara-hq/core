@@ -269,7 +269,10 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       },
       kernelDbFor(raw),
       { refresh: async (d) => void calls.push(["loopback-refresh", d]) },
-      { deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]) },
+      {
+        deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]),
+        announceProviderOff: async (d) => void calls.push(["device-provider-off", d]),
+      },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
       { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
       {
@@ -321,6 +324,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("device-loopback-refresh", loopback));
     const hostStop = { orgId: "o", extension: "local-agents" };
     await processor.process(job("device-host-services-stop", hostStop));
+    const providerOff = { orgId: "o", provider: "device-local" };
+    await processor.process(job("device-provider-off", providerOff));
     await processor.process(job("git-fetch-audit", { runId: run }));
     const kill = { plugin: "p", version: "1.0.0", sha512: "f".repeat(128), generation: 2 };
     await processor.process(job("client-kill", kill));
@@ -361,6 +366,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["idle-compaction", { ...idle, orgId: seed.orgId }, { kind: "org", orgId: seed.orgId }],
       ["loopback-refresh", loopback],
       ["host-services-stop", hostStop],
+      ["device-provider-off", providerOff],
       // in the run's org scope, read from the run
       ["git-fetch-audit", run, { kind: "org", orgId: seed.orgId }],
       ["client-kill", kill],

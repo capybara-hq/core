@@ -227,18 +227,19 @@ describe("GET /device/connect routes by the device's provider", () => {
     expect(e.message).toContain(FAKE_DIAL_IN_PROTOCOL);
   });
 
-  it("answers 403 device.provider_unavailable when the device's provider is off in the org", async () => {
+  it("closes 4004 when the device's provider is off in the org", async () => {
     const d = await device();
     await sql`UPDATE capybara.component_org_switches SET enabled = false
       WHERE kind = 'extension' AND component_id = 'fake-dial-in' AND org_id = ${orgId}`.execute(
       raw,
     );
     try {
+      // terminal (DEVICE_CLOSE_PROVIDER_OFF), not an HTTP refusal the program retries
       const e = (await rejection(
         FakeDialInMachine.connect({ url, credential: d.credential, hello: {} }),
       )) as Error;
-      expect(e.message).toContain("HTTP 403");
-      expect(e.message).toContain("device.provider_unavailable");
+      expect(e.message).toContain(`closed before ready: ${DEVICE_CLOSE.providerOff}`);
+      expect(e.message).toContain("switched off");
     } finally {
       await enableExtensions(raw, orgId, "fake-dial-in");
     }
