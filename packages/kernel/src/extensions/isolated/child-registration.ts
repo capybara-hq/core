@@ -18,7 +18,13 @@ import {
   validateToolSpec,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
-import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
+import {
+  type ChildCallback,
+  ISOLATED_MAX_CALLBACKS,
+  ISOLATED_STREAM_CHUNK,
+} from "./child-protocol.js";
+import type { InvokeBroker } from "./child-streams.js";
 import { contextReply, contextRequest } from "./codecs/context.js";
 import { counterReadRequest, counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
@@ -57,6 +63,8 @@ export class ChildRegistrationLedger {
       handle: string,
       template: PushDeliveryTemplate,
     ) => Promise<PushDeliveryResponse>,
+    /** The `http.*` broker calls of an HTTP route invocation (plan task 3.2b). */
+    private readonly httpBroker?: InvokeBroker,
   ) {}
 
   get declarations(): ChildCallback[] {
@@ -111,21 +119,50 @@ export class ChildRegistrationLedger {
         registerRouter: (handlers) => {
           if (typeof handlers !== "object" || handlers === null)
             throw new Error("The isolated route registration is invalid");
-          for (const [route, handler] of Object.entries(handlers)) {
-            if (typeof handler !== "function" || route.length > 300)
+          const broker = this.httpBroker;
+          for (const [route, bound] of Object.entries(handlers)) {
+            const socketHandler =
+              typeof bound === "object" && bound !== null && "websocket" in bound
+                ? bound.websocket
+                : undefined;
+            if (
+              (typeof bound !== "function" && typeof socketHandler !== "function") ||
+              route.length > 300
+            )
               throw new Error("The isolated route registration is invalid");
             // The kernel binds the route by its declared key; the id only names the callback.
             const id = `http:${this.nextOrdinal++}`;
             this.add({ kind: "http.route", id, route }, [
               [
                 id,
-                async ([frame, caller], signal, config) => {
-                  const { req, input } = decodeHttpRequest(frame, signal);
+                async ([value, caller], signal, config) => {
+                  if (!broker) throw new Error("The isolated route has no kernel exchange");
+                  const { frame, req, input } = await decodeHttpRequest(
+                    value,
+                    signal,
+                    bodyPuller(broker),
+                  );
                   if (typeof caller !== "object" || caller === null || Array.isArray(caller))
                     throw new Error("The isolated route caller is invalid");
                   // the effective config of an org caller arrives with the call, as in-process
-                  const verified = "orgId" in caller ? { ...caller, config } : caller;
-                  return encodeHttpResponse(await handler(req, verified as never, input));
+                  const verified = ("orgId" in caller ? { ...caller, config } : caller) as never;
+                  if (frame.mode === "socket") {
+                    if (typeof socketHandler !== "function")
+                      throw new Error("The isolated route is not a websocket route");
+                    const { socket, closed } = childRouteSocket(broker);
+                    await socketHandler(socket, req, verified, input);
+                    // the invocation lives as long as the socket
+                    await closed;
+                    return { written: true };
+                  }
+                  if (typeof bound !== "function")
+                    throw new Error("The isolated route is a websocket route");
+                  return encodeHttpResponse(
+                    await bound(req, verified, input),
+                    frame.mode,
+                    responseWriter(broker),
+                    ISOLATED_STREAM_CHUNK,
+                  );
                 },
               ],
             ]);

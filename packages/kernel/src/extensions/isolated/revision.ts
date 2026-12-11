@@ -15,6 +15,7 @@ import {
   type PluginExtensionSection,
   type RouteCaller,
   type RouteHandler,
+  type RouteInput,
   routeKey,
   type SetupCheckArgs,
   type SetupCheckResult,
@@ -56,6 +57,7 @@ import {
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { untilAborted } from "../../until-aborted.js";
+import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
@@ -86,7 +88,7 @@ import {
   decodeHttpResponse,
   encodeHttpRequest,
   type HttpRequestFrame,
-  ISOLATED_HTTP_BODY_MAX,
+  httpWrittenReply,
   IsolatedHttpBodyTooLarge,
 } from "./codecs/http.js";
 import {
@@ -123,6 +125,7 @@ import { LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
+import { HttpExchange } from "./http-exchange.js";
 import {
   type Invocation,
   type IsolatedExtensionQuota,
@@ -135,7 +138,7 @@ import type { IsolationObserver } from "./metrics.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import type { PgUpstreamRefusal } from "./pg-upstream.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
-import { IsolatedRpcError } from "./rpc.js";
+import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
 const codecRegistry = new CodecRegistry();
@@ -283,6 +286,11 @@ function descriptorLabel(value: unknown, index: number): string {
   return `#${index} ${typeof kind === "string" && KINDS.has(kind) ? kind : "unknown"}`;
 }
 
+/** The SDK's bound on a route's `limits.streamSeconds`: a stream invocation's longest lease. */
+const ROUTE_STREAM_SECONDS_MAX = 86_400;
+/** How long a socket's invocation may run on after its socket closed. */
+const SOCKET_SETTLE_MS = 5_000;
+
 /**
  * Validates the callback list a registration lane returned, in the shape the bindings use.
  *
@@ -325,9 +333,6 @@ export function registeredCallbacks(
     if (endpoint.kind === "http.route") {
       const declared = routes.find((r) => routeKey(r) === endpoint.route);
       if (!declared) throw refuse(label, "route not in permissions.http");
-      // a streamed response or a socket needs credit-framed bodies and handles (plan task 3.2b)
-      if (declared.response === "stream" || declared.response === "websocket")
-        throw refuse(label, `${declared.response} route not isolatable yet`);
       if (boundRoutes.has(endpoint.route)) throw refuse(label, "route bound twice");
       boundRoutes.add(endpoint.route);
     }
@@ -801,6 +806,7 @@ async function bind(
       orgIngress = false,
       codecCall,
       finish,
+      exchange,
     }: {
       setupCheck?: boolean;
       toolCall?: ToolCallContext;
@@ -808,6 +814,8 @@ async function bind(
       orgIngress?: boolean;
       codecCall?: CodecCall;
       finish?: (value: unknown) => T | Promise<T>;
+      /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
+      exchange?: Pick<Invocation, "http" | "lease" | "work">;
     } = {},
   ): Promise<T> => {
     const ambient = currentScope();
@@ -976,6 +984,7 @@ async function bind(
           ...(codec && { codec }),
           ...(codecCall?.providerProbe && { providerProbe: true }),
           ...(codecCall?.privateSearch && { privateSearch: true }),
+          ...exchange,
         };
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
@@ -1007,32 +1016,107 @@ async function bind(
   const id = descriptor.id;
   switch (descriptor.kind) {
     case "http.route": {
-      // The kernel already resolved the caller and validated the request (dispatch); the child
-      // gets one frame and answers one, within the isolated body limit; the response policy runs
-      // on the kernel side afterwards.
-      const handler: RouteHandler = async (req, caller, input) => {
-        let frame: HttpRequestFrame;
-        try {
-          frame = await encodeHttpRequest(req, input);
-        } catch (error) {
-          if (error instanceof IsolatedHttpBodyTooLarge) {
-            throw new ApiError(
-              "payload_too_large",
-              `An isolated route accepts at most ${ISOLATED_HTTP_BODY_MAX} bytes`,
-            );
-          }
-          throw error;
-        }
+      // The kernel already resolved the caller and validated the request (dispatch). The child
+      // gets one frame; a body over the frame limit it pulls (`http.read`), a large or streamed
+      // response it writes (`http.respond` / `write` / `end`), a socket it drives (`http.ws.*`),
+      // all through this invocation's exchange, which its end fences. A stream or socket is a
+      // leased invocation in a stream slot of the lane, bounded by the route's longest life (the
+      // dispatch ends it sooner at the effective limit). The response policy runs on the kernel.
+      const declared = (manifest.permissions?.http ?? []).find(
+        (r) => routeKey(r) === descriptor.route,
+      );
+      const response = declared?.response ?? "unary";
+      const leaseFor = () => ({
+        work: "stream" as const,
+        lease: {
+          hardMs: Math.min(
+            (declared?.limits?.streamSeconds ?? ROUTE_STREAM_SECONDS_MAX) * 1000,
+            MAX_RPC_LEASE_MS,
+          ),
+        },
+      });
+      const invoke = (
+        caller: RouteCaller,
+        frame: HttpRequestFrame,
+        http: HttpExchange,
+        signal: AbortSignal,
+      ) => {
         const orgId = "orgId" in caller ? caller.orgId : undefined;
         // the caller without its config: the child gets the effective config only through the
         // invocation's config versions (never a second copy in the arguments)
         const { config: _config, ...publicCaller } = caller as RouteCaller & { config?: unknown };
-        const reply = await send<unknown>(id, [frame, serializable(publicCaller as Meta)], {
-          ...(orgId !== undefined && { orgId }),
-          ...("config" in caller && { config: caller.config }),
-          signal: req.signal,
+        return send<unknown>(
+          id,
+          [frame, serializable(publicCaller as Meta)],
+          {
+            ...(orgId !== undefined && { orgId }),
+            ...("config" in caller && { config: caller.config }),
+            signal,
+          },
+          { exchange: { http, ...(response !== "unary" && leaseFor()) } },
+        );
+      };
+      const encode = async (req: Request, input: RouteInput, mode: HttpRequestFrame["mode"]) => {
+        try {
+          return await encodeHttpRequest(req, input, mode);
+        } catch (error) {
+          if (error instanceof IsolatedHttpBodyTooLarge) {
+            throw new ApiError("payload_too_large", "The request body is too large");
+          }
+          throw error;
+        }
+      };
+      if (response === "websocket") {
+        ctx.http.registerRouter({
+          [descriptor.route]: {
+            websocket: async (socket, req, caller, input) => {
+              const { frame } = await encode(req, input, "socket");
+              const http = new HttpExchange(undefined, socket);
+              // the child answers once the socket closed; a child that does not is ended
+              // shortly after (its lease would hold the stream slot until its hard limit)
+              const settle = new AbortController();
+              let grace: NodeJS.Timeout | undefined;
+              socket.signal.addEventListener("abort", () => {
+                grace = setTimeout(() => settle.abort(), SOCKET_SETTLE_MS);
+              });
+              try {
+                httpWrittenReply.parse(await invoke(caller, frame, http, settle.signal));
+              } finally {
+                clearTimeout(grace);
+                http.finish();
+                closeByKernel(socket, ROUTE_SOCKET_CLOSE.goingAway, "handler ended");
+              }
+            },
+          },
         });
-        return decodeHttpResponse(reply);
+        break;
+      }
+      const handler: RouteHandler = async (req, caller, input) => {
+        const { frame, pulled } = await encode(req, input, response);
+        const http = new HttpExchange(pulled);
+        const reply = invoke(caller, frame, http, req.signal);
+        reply.then(
+          () => http.finish(),
+          (error: unknown) => http.finish(error),
+        );
+        const first = await Promise.race([
+          reply.then((value) => ({ value })),
+          http.head.then((head) => ({ head })),
+        ]);
+        if ("head" in first) {
+          const nullBody = [204, 205, 304].includes(first.head.status);
+          if (nullBody) await http.body.cancel().catch(() => {});
+          return new Response(nullBody ? null : http.body, {
+            status: first.head.status,
+            headers: first.head.headers,
+          });
+        }
+        if (!httpWrittenReply.safeParse(first.value).success)
+          return decodeHttpResponse(first.value);
+        // written (its head settled first, but the reply's handler ran before it)
+        if (!http.responded) throw new IsolatedRpcError("refused");
+        const head = await http.head;
+        return new Response(http.body, { status: head.status, headers: head.headers });
       };
       ctx.http.registerRouter({ [descriptor.route]: handler });
       break;

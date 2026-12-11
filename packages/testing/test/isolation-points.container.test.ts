@@ -12,6 +12,7 @@ import type {
   WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 // the kernel's render entry point attaches the file's read source to the args it passes; the
 // harness's kernel runs from source, so this is the module instance its isolated adapter reads
 import { previewSources } from "../../kernel/src/extensions/isolated/codecs/file-preview.js";
@@ -362,6 +363,58 @@ describe.skipIf(skip !== null)(
           });
           expect(away.statusCode).toBe(502);
           expect(away.json().error.code).toBe("extension.bad_response");
+        },
+        { httpRoutesFixture: true },
+      );
+    });
+    it("declared routes (3.2b, test seam): pulled bodies, written responses, streams and sockets", async () => {
+      await withIsolatedPoint(
+        "isolation-http",
+        async (kernel) => {
+          // a 1 MiB body the child pulls through the credit stream
+          const body = Buffer.alloc(1024 * 1024, 3);
+          const size = await kernel.http.inject({
+            method: "POST",
+            url: "/plugins/isolation-http/size",
+            headers: { "content-type": "application/octet-stream" },
+            payload: body,
+          });
+          expect(size.statusCode, size.body).toBe(200);
+          expect(size.json()).toEqual({
+            length: body.byteLength,
+            sum: (3 * body.byteLength) % 65_521,
+          });
+          // a 4 MiB unary response the child writes chunk by chunk
+          const large = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-http/large",
+          });
+          expect(large.statusCode).toBe(200);
+          expect(large.rawPayload.byteLength).toBe(4 * 1024 * 1024);
+          expect(large.rawPayload.every((b) => b === 7)).toBe(true);
+          // a streamed response, passed on as the child writes it
+          const events = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-http/events",
+          });
+          expect(events.statusCode).toBe(200);
+          expect(events.body).toBe("data: 0\n\ndata: 1\n\ndata: 2\n\n");
+          // a WebSocket echoed by the sandboxed child through the kernel's socket
+          const ws = new WebSocket(`ws://127.0.0.1:${kernel.port}/plugins/isolation-http/live`);
+          await new Promise<void>((resolve, reject) => {
+            ws.once("open", () => resolve());
+            ws.once("error", reject);
+          });
+          const reply = new Promise<string>((resolve) =>
+            ws.once("message", (data) => resolve(String(data))),
+          );
+          ws.send("hi");
+          expect(await reply).toBe("echo hi");
+          const closed = new Promise<number>((resolve) =>
+            ws.once("close", (code) => resolve(code)),
+          );
+          ws.close(1000);
+          expect(await closed).toBe(1000);
         },
         { httpRoutesFixture: true },
       );

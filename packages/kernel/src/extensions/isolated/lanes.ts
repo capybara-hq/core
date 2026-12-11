@@ -44,7 +44,13 @@ import {
   fairnessKey,
   type OrgAdmissionPolicy,
 } from "./fair-queue.js";
-import { ISOLATED_CALL_TIMEOUT_MS, IsolatedLaneConfig, remainingCallMs } from "./lane-config.js";
+import type { HttpExchange } from "./http-exchange.js";
+import {
+  ISOLATED_CALL_TIMEOUT_MS,
+  IsolatedLaneConfig,
+  leaseRemainingMs,
+  remainingCallMs,
+} from "./lane-config.js";
 import {
   LaneGroup,
   type LanePressure,
@@ -89,6 +95,7 @@ import {
   IsolatedRpcError,
   type IsolatedRpcErrorCode,
   IsolatedRpcPeer,
+  MAX_RPC_LEASE_MS,
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
@@ -115,6 +122,13 @@ export interface Invocation {
   role?: ServingRole;
   /** Kernel-selected reservation type. Invocations without an explicit type are unary. */
   work?: WorkKind;
+  /**
+   * A leased invocation (plan task 3.2b): it may outlive the unary ceiling up to `hardMs`, in
+   * terms the kernel renews while it is open (`RpcCallOptions.lease`). Kernel-selected only.
+   */
+  lease?: { hardMs: number };
+  /** The kernel side of an HTTP route invocation (`http.*` broker methods; plan task 3.2b). */
+  http?: HttpExchange;
   /** Scheduling metadata supplied only by the kernel dispatcher. */
   admission?: AdmissionIdentity | undefined;
   diagnosticCallId?: string | undefined;
@@ -237,6 +251,22 @@ const REGISTRATION_WAIT_MS = 2_000;
 const SERVING_CALLBACKS_PER_EXTENSION = 32;
 const CONTROL_SERVICES_PER_LANE = 6;
 const CANCELLATION_GRACE_MS = 250;
+/**
+ * The broker methods of an HTTP route invocation that wait (for write credit or a socket
+ * message, at most `HTTP_EXCHANGE_WAIT_MS` per call; plan task 3.2b).
+ */
+const HTTP_WAIT_METHODS: ReadonlySet<string> = new Set([
+  "broker.http.write",
+  "broker.http.wait",
+  "broker.http.ws.receive",
+]);
+/** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
+const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
+  "broker.storage.write",
+  // an isolated route's written response and binary socket messages (plan task 3.2b)
+  "broker.http.write",
+  "broker.http.ws.send",
+]);
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
 /**
@@ -1060,7 +1090,10 @@ export class IsolatedLanes {
     // A codec owns the deadline of its call: before the lane its lane start budget (or, for a codec
     // built without one, its method limit), then the method limit from the ready lane (see below).
     const requestedDeadline = codec ? codec.deadline : scope.deadline;
-    const callCap = now + ISOLATED_CALL_TIMEOUT_MS;
+    const leased = scope.lease !== undefined && !codec;
+    const callCap =
+      now +
+      (leased ? Math.min(scope.lease?.hardMs ?? 0, MAX_RPC_LEASE_MS) : ISOLATED_CALL_TIMEOUT_MS);
     let deadlineAt = Math.min(requestedDeadline ?? Infinity, callCap);
     if (requestedDeadline !== undefined) remainingCallMs(deadlineAt);
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
@@ -1087,7 +1120,7 @@ export class IsolatedLanes {
     const call = linkSignals([this.lifetime, scope.codec?.signal, scope.signal]);
     try {
       if (!scope.codec || scope.codec.deadline > deadlineAt) {
-        call.deadline(remainingCallMs(deadlineAt));
+        call.deadline(leased ? leaseRemainingMs(deadlineAt) : remainingCallMs(deadlineAt));
       }
       const callSignal = call.signal;
       let cold = scope.grantChecked === true;
@@ -1164,6 +1197,7 @@ export class IsolatedLanes {
         scope.config,
         callSignal,
         deadlineAt,
+        leased,
         () => {
           if (scope.receivedAt !== undefined) {
             observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
@@ -1224,12 +1258,15 @@ export class IsolatedLanes {
     config: unknown,
     signal: AbortSignal,
     deadlineAt: number,
+    leased: boolean,
     onDispatch: () => void,
   ): Promise<unknown> {
     const dispatch = (configVersion?: string) => {
       remainingCallMs(deadlineAt);
       const payload = typeof args === "function" ? args() : args;
+      // a leased call's term is at most the unary ceiling; the kernel renews it up to the deadline
       const timeoutMs = remainingCallMs(deadlineAt);
+      const lease = leased ? { hardMs: leaseRemainingMs(deadlineAt) } : undefined;
       onDispatch();
       return lane.rpc.call(
         "invoke",
@@ -1239,7 +1276,7 @@ export class IsolatedLanes {
           args: payload,
           ...(configVersion !== undefined && { configVersion }),
         },
-        { signal, timeoutMs, cancelGraceMs: CANCELLATION_GRACE_MS },
+        { signal, timeoutMs, cancelGraceMs: CANCELLATION_GRACE_MS, ...(lease && { lease }) },
       );
     };
     return invocationUsesConfig(callback)
@@ -2148,6 +2185,9 @@ export class IsolatedLanes {
         lease: "grant",
         ...(kind === "serving" && {
           limits: { inFlight: slots.unary + slots.stream },
+          // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
+          // for write credit, one for a socket message; counted apart from the other requests
+          waits: { methods: HTTP_WAIT_METHODS, inFlight: 2 * slots.stream },
         }),
         budget: lease.budget,
         requestBudget: lease.requestBudget,
@@ -2172,7 +2212,7 @@ export class IsolatedLanes {
             !Object.hasOwn(frame, "args") ||
             !Array.isArray(frame.args) ||
             scope.signal?.aborted ||
-            (binary && method !== "broker.storage.write")
+            (binary && !BINARY_BROKER_METHODS.has(method))
           ) {
             throw new IsolatedRpcError("refused");
           }
@@ -2200,7 +2240,12 @@ export class IsolatedLanes {
           const traced = traceCallback(scope.diagnosticCallId, method);
           let releaseService: () => void;
           try {
-            if (kind === "serving") {
+            if (scope.http && HTTP_WAIT_METHODS.has(method)) {
+              // an HTTP route's waits (write credit, socket messages) hold no loop work while
+              // they wait, and the exchange allows one of each per invocation, itself bounded by
+              // the lane's stream slots: they do not take the serving callback allowance
+              releaseService = () => {};
+            } else if (kind === "serving") {
               const { org, principal } = fairnessKey(scope.orgId, scope.admission);
               const pending = this.options.quota.servingCallback(
                 `${org ?? ""}\u0000${principal}`,

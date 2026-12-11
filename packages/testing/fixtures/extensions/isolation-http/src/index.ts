@@ -12,7 +12,12 @@ const purpose = {
  *   `set-cookie` the kernel must strip;
  * - `POST /echo/:id`: a schema-checked JSON route echoing the validated input, the path and the
  *   `host` it saw (the child's canonical origin, never the request's);
- * - `GET /away`: a redirect outside the extension, which the kernel refuses.
+ * - `GET /away`: a redirect outside the extension, which the kernel refuses;
+ * - `POST /size` (plan task 3.2b): a raw body up to 1 MiB the child pulls in chunks, answered with
+ *   its length and a checksum;
+ * - `GET /large`: a 4 MiB unary response the child writes in chunks;
+ * - `GET /events`: a streamed response (three server-sent events);
+ * - `GET /live`: a WebSocket echoing each message.
  */
 export default defineExtension({
   name: "isolation-http",
@@ -42,6 +47,17 @@ export default defineExtension({
         purpose,
       },
       { method: "GET", path: "/away", access: "public", purpose },
+      {
+        method: "POST",
+        path: "/size",
+        access: "public",
+        body: "raw",
+        limits: { requestBytes: 1024 * 1024 },
+        purpose,
+      },
+      { method: "GET", path: "/large", access: "public", purpose },
+      { method: "GET", path: "/events", access: "public", response: "stream", purpose },
+      { method: "GET", path: "/live", access: "public", response: "websocket", purpose },
     ],
   },
   setup(ctx) {
@@ -57,6 +73,31 @@ export default defineExtension({
         }),
       "GET /away": async () =>
         new Response(null, { status: 302, headers: { location: "https://evil.example/" } }),
+      "POST /size": async (_req, _caller, input) => {
+        const bytes = input.body as Uint8Array;
+        let sum = 0;
+        for (const b of bytes) sum = (sum + b) % 65_521;
+        return Response.json({ length: bytes.byteLength, sum });
+      },
+      "GET /large": async () =>
+        new Response(new Uint8Array(4 * 1024 * 1024).fill(7), {
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      "GET /events": async () => {
+        let i = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (i === 3) controller.close();
+            else controller.enqueue(new TextEncoder().encode(`data: ${i++}\n\n`));
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      },
+      "GET /live": {
+        websocket: (socket) => {
+          socket.onMessage((m) => socket.send(typeof m === "string" ? `echo ${m}` : m));
+        },
+      },
     });
   },
 });

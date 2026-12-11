@@ -113,7 +113,13 @@ const DEFAULTS: RpcLimits = {
 
 /** Ceiling for the largest configured lane (256 unary calls plus 1,024 streams). */
 export const MAX_ISOLATED_RPC_IN_FLIGHT = 1_280;
-const CEILINGS: RpcLimits = { ...DEFAULTS, inFlight: MAX_ISOLATED_RPC_IN_FLIGHT };
+/** Ceiling of the waits counted apart (`IsolatedRpcOptions.waits`): two per stream of the largest lane. */
+export const MAX_ISOLATED_RPC_WAITS = 2_048;
+const CEILINGS: RpcLimits = {
+  ...DEFAULTS,
+  // a child's outgoing calls include its waits
+  inFlight: MAX_ISOLATED_RPC_IN_FLIGHT + MAX_ISOLATED_RPC_WAITS,
+};
 
 export type RpcHandler = (
   method: string,
@@ -146,6 +152,13 @@ export interface IsolatedRpcOptions {
    * request ingress budget was spent (for the rejection metrics).
    */
   onOverloaded?: (cause: "in_flight" | "budget") => void;
+  /**
+   * Incoming requests that may wait long without work (an HTTP route invocation's write credit and
+   * socket messages, plan task 3.2b): counted on their own, at most `inFlight` of them, never
+   * against `limits.inFlight`, so waiting streams never take the slots of other calls' requests
+   * (#1859 L2).
+   */
+  waits?: { methods: ReadonlySet<string>; inFlight: number };
 }
 
 export interface RpcCallOptions {
@@ -182,6 +195,8 @@ export class IsolatedRpcPeer {
   private readonly budget: RpcBudget;
   private readonly outgoing = new Map<number, Pending>();
   private readonly incoming = new Map<number, AbortController>();
+  /** The ids of incoming requests counted as waits (`IsolatedRpcOptions.waits`). */
+  private readonly waiting = new Set<number>();
   /** The deadline timer of each incoming request (reset by a renewal under `lease: "accept"`). */
   private readonly incomingTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly header = Buffer.alloc(HEADER_BYTES);
@@ -205,6 +220,10 @@ export class IsolatedRpcPeer {
       if (!isId(this.limits[key]) || this.limits[key] > CEILINGS[key]) {
         throw new IsolatedRpcError("invalid");
       }
+    }
+    const waits = options.waits;
+    if (waits && (!isId(waits.inFlight) || waits.inFlight > MAX_ISOLATED_RPC_WAITS)) {
+      throw new IsolatedRpcError("invalid");
     }
     this.budget = options.budget ?? createRpcBudget();
     input.on("data", (bytes: unknown) => this.read(bytes));
@@ -426,7 +445,11 @@ export class IsolatedRpcPeer {
       case "request":
         if (frame.id <= this.lastReceived) throw new IsolatedRpcError("invalid");
         this.lastReceived = frame.id;
-        if (this.incoming.size >= this.limits.inFlight) {
+        if (
+          this.options.waits?.methods.has(frame.method)
+            ? this.waiting.size >= this.options.waits.inFlight
+            : this.incoming.size - this.waiting.size >= this.limits.inFlight
+        ) {
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
           this.options.onOverloaded?.("in_flight");
           return;
@@ -482,6 +505,7 @@ export class IsolatedRpcPeer {
     };
     ctrl.signal.addEventListener("abort", clear, { once: true });
     this.incoming.set(frame.id, ctrl);
+    if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
     try {
       if (!this.options.handle) throw new IsolatedRpcError("refused");
@@ -492,6 +516,7 @@ export class IsolatedRpcPeer {
     } finally {
       clear();
       this.incoming.delete(frame.id);
+      this.waiting.delete(frame.id);
     }
     if (this.closed) return;
     if (ctrl.signal.aborted) {

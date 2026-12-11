@@ -3,7 +3,12 @@ import { createChildIngress } from "./child-ingress.js";
 import { ISOLATED_PACKAGE_ROOT } from "./child-protocol.js";
 import { createChildSession } from "./child-session.js";
 import { SANDBOX_RPC_SOCKET } from "./engine-policy.js";
-import { IsolatedRpcPeer, MAX_ISOLATED_RPC_IN_FLIGHT, readRpcCredential } from "./rpc.js";
+import {
+  IsolatedRpcPeer,
+  MAX_ISOLATED_RPC_IN_FLIGHT,
+  MAX_ISOLATED_RPC_WAITS,
+  readRpcCredential,
+} from "./rpc.js";
 
 async function run() {
   const credential = await readRpcCredential(process.stdin, AbortSignal.timeout(5_000)).finally(
@@ -22,7 +27,8 @@ async function run() {
     // the kernel's leased calls (streams, sockets) are renewed by the kernel; this side only
     // honours renewals and can never lease or extend anything itself
     lease: "accept",
-    limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
+    // its own calls, and the waits of its HTTP route invocations, which the kernel counts apart
+    limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT + MAX_ISOLATED_RPC_WAITS },
     handle: session.handle,
     onClose: () => {
       void session.close().catch(() => {});
