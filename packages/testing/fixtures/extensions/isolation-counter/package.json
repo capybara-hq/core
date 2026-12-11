@@ -1,0 +1,11 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-counter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fixture: the smallest usage counter (counter@1), for the isolated plugin harness",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

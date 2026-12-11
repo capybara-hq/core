@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
 import type {
   ContextProvider,
+  CounterProvider,
   Directory,
   FilePreviewArgs,
   FilePreviewProvider,
@@ -186,6 +187,62 @@ describe.skipIf(skip !== null)(
         ]);
         expect(answeringProcess(results[0]?.title ?? "")).not.toBe(process.pid);
       });
+    });
+
+    it("counter@1: the sandboxed counter reads its observations", async () => {
+      await withIsolatedPoint("isolation-counter", async (kernel, orgId) => {
+        const counter = provided<CounterProvider>(kernel, "isolation-counter", "counter@1");
+        const read = counter.readUsageCounters;
+        if (!read) throw new Error("the counter offers no readUsageCounters");
+        const day = {
+          day: "2026-12-10",
+          from: "2026-12-10T00:00:00.000Z",
+          to: "2026-12-11T00:00:00.000Z",
+        };
+        const observations = await read({
+          orgId,
+          tz: "UTC",
+          days: [day],
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(observations).toEqual([
+          {
+            day: day.day,
+            metric: expect.stringMatching(/^process-\d+$/),
+            unit: "count",
+            count: 1,
+            observedAt: day.from,
+          },
+        ]);
+        expect(Number(observations[0]?.metric.slice("process-".length))).not.toBe(process.pid);
+        // only the SDK's methods crossed
+        expect(counter.report).toBeUndefined();
+      });
+    });
+
+    it("counter@1: a custom method is refused on the isolated tier", async () => {
+      const work = await mkdtemp(join(tmpdir(), "isolation-points-legacy-counter-"));
+      dirs.push(work);
+      const legacy = "isolation-load-legacy-counter";
+      const archive = await packPluginArchive(fakeExtensionDir(legacy), work);
+      const lines: string[] = [];
+      await expect(
+        startIsolatedTestKernel({
+          stack: await sharedStack(),
+          extensions: [archive.file],
+          config: { roles: ["api", "worker"] },
+          log: { level: "warn", write: (line) => lines.push(line) },
+        }),
+      ).rejects.toThrow(
+        `expected ${legacy} to run isolated, but the kernel serves no instance of it`,
+      );
+      // the closed refusal, never the extension's method name
+      const logged = lines.join("\n");
+      expect(logged).toMatch(
+        /contract_refused|setup refused a provider method its extension point does not define/,
+      );
+      expect(logged).not.toContain("custom method: get");
     });
 
     it("file-preview@1: the sandboxed previewer reads the file through its grant", async () => {

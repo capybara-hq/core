@@ -2,9 +2,10 @@
   "manifestSha256": "59442eb525fe7931c00ecafab0d675616334332db93b492a13cca3a9e25c88aa",
   "batchContract": 1,
   "reviewContract": 1,
-  "catalog": 10,
+  "catalog": 11,
   "isolatedSince": {
     "context@1": 10,
+    "counter@1": 11,
     "directory@1": 10,
     "file-preview@1": 10,
     "push-provider@1": 10,
@@ -12,7 +13,7 @@
     "web-search@1": 10
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:a23dd7d48a205a0a266bbb47330e2eefa852180258b8e23945acdaf267cf6b4b",
-    "available": "bootstrap:v1:f1df74e691d479fba704ed36ee3866fef89890392f7d2207f40c4d6f1ec3f9a2"
+    "not_configured": "bootstrap:v1:7ff4a8c88a75bad3a17513add0247e099b14901f6e3594e4438c4ae708035c81",
+    "available": "bootstrap:v1:24eb273f9e823fd39f1d80801458700e416d8467bc26031916b4b4dfbcd35586"
   }
 }
