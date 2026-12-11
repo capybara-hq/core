@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
-import type { ContextProvider, Directory } from "@capybara-hq/plugin-sdk";
+import type { ContextProvider, Directory, WebSearchProvider } from "@capybara-hq/plugin-sdk";
 import { afterAll, describe, expect, it } from "vitest";
 import { type FakeExtensionName, fakeExtensionDir } from "../src/fixtures.js";
 import {
@@ -155,6 +155,27 @@ describe.skipIf(skip !== null)(
           },
         ]);
         expect(answeringProcess(page.members[0]?.displayName ?? "")).not.toBe(process.pid);
+      });
+    });
+
+    it("web-search@1: the sandboxed provider searches, its results filtered", async () => {
+      await withIsolatedPoint("isolation-web-search", async (kernel, orgId) => {
+        const search = provided<WebSearchProvider>(kernel, "isolation-web-search", "web-search@1");
+        const { results } = await search.search({
+          query: "capybara points",
+          blockedDomains: ["blocked.example"],
+          maxResults: 5,
+          orgId,
+          config: {},
+          signal: AbortSignal.timeout(30_000),
+        });
+        expect(results).toEqual([
+          {
+            title: expect.stringMatching(/^capybara points from process \d+$/),
+            url: "https://points.example/search?q=capybara%20points",
+          },
+        ]);
+        expect(answeringProcess(results[0]?.title ?? "")).not.toBe(process.pid);
       });
     });
   },

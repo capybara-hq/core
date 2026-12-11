@@ -103,6 +103,7 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "isolation-push": { provides: ["push-provider@1"] },
   "isolation-context": { provides: ["context@1"] },
   "isolation-directory": { provides: ["directory@1"] },
+  "isolation-web-search": { provides: ["web-search@1"] },
 };
 
 let out: string;

@@ -7,10 +7,11 @@
     "context@1": 10,
     "directory@1": 10,
     "push-provider@1": 10,
-    "trigger-source@1": 2
+    "trigger-source@1": 2,
+    "web-search@1": 10
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:9b070a76daa93a98c5bdde98f382eee7a998ce8924134a22e133aec070e7df53",
-    "available": "bootstrap:v1:6533924c1d6ce9e1084970a3dacc6bc60fa423455a58b27a7a49c03b813580c9"
+    "not_configured": "bootstrap:v1:30169e75906c52d89fc0b2a68250b283005cffd0b4754e073664d9a1ca313650",
+    "available": "bootstrap:v1:3fa35ed460da4e19a4c231b4fd75cd08009e7393992c7c549459e4821af4c22c"
   }
 }

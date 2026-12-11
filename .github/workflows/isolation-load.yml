@@ -61,6 +61,7 @@ on:
       - 'packages/testing/fixtures/extensions/isolation-push/**'
       - 'packages/testing/fixtures/extensions/isolation-context/**'
       - 'packages/testing/fixtures/extensions/isolation-directory/**'
+      - 'packages/testing/fixtures/extensions/isolation-web-search/**'
       - 'packages/testing/test/isolation-points.container.test.ts'
       - 'packages/plugin-sdk/src/permission-catalog.ts'
       - 'packages/testing/src/replica-runner.ts'

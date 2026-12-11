@@ -610,6 +610,10 @@ export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   // 2.5b: the isolated directory codec and the credential broker of 2.3g (Slack, Lark); the
   // isolation-directory fixture lists from the sandboxed child (isolation-points.container.test.ts)
   "directory@1": 10,
+  // 2.5b: the isolated web search codec, the credential broker of 2.3g and Jina's platform-only
+  // search URL; the isolation-web-search fixture searches from the sandboxed child
+  // (isolation-points.container.test.ts)
+  "web-search@1": 10,
 });
 
 /**
