@@ -35,7 +35,6 @@ import {
   runConfig,
   runsOf,
   session,
-  sleep,
   startKernel,
   type TestKernel,
   waitFor,

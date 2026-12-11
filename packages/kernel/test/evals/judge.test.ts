@@ -18,7 +18,7 @@ import type { EvalReplayHooks } from "../../src/evals/run-replay.js";
 import type { EvalEstimate, EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
 import type { EvalSetView } from "../../src/evals/sets.service.js";
 import type { CaseSnapshot } from "../../src/evals/snapshot.js";
-import { EVAL_REPLAY_HOOKS } from "../../src/evals/worker.js";
+import { EVAL_REPLAY_HOOKS, EvalWorker } from "../../src/evals/worker.js";
 import { ExtensionUnloadedError } from "../../src/extensions/inflight.js";
 import { PurposeAttemptError } from "../../src/models/purposes.js";
 import { evalModelState, resetEvalModel } from "../fixtures/plugins/model-eval/index.js";
@@ -628,9 +628,11 @@ describe("评委与运行停下（T6 补测）", () => {
       "judge settled",
       50,
     );
+  /** The judge request is done and the job that sent it has returned (its late write landed or was refused). */
   const drained = async () => {
     await waitFor(async () => evalModelState().inflight === 0, 5_000, "judge done", 25);
-    await new Promise((x) => setTimeout(x, 200));
+    const worker = k.app.get(EvalWorker) as unknown as { active: Set<AbortController> };
+    await waitFor(async () => worker.active.size === 0, 5_000, "eval job returned", 25);
   };
 
   it("persists the member token refusal when the judge is denied", async () => {
