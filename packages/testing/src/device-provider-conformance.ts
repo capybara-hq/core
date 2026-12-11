@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { get } from "node:http";
 import { connect } from "node:net";
 import { posix } from "node:path";
 import {
@@ -62,9 +63,11 @@ export interface DeviceProviderConformanceOptions {
   privateRefusal?: RegExp;
   /**
    * A responder the harness places where the provider would reach cloud metadata (for example the
-   * metadata address routed to a harness container). With it, `metadata refusal verified against a
-   * responder` checks that nothing reaches it; without it that case is skipped (with no responder
-   * there, "not reached" proves nothing).
+   * metadata address routed to a harness container), answering any `GET /` with a 2xx. With it,
+   * `metadata refusal verified against a responder` first checks from the harness that the
+   * responder answers 2xx (else the case fails as a harness error), then that nothing in the device
+   * reaches it; without it that case is skipped (with no responder there, "not reached" proves
+   * nothing).
    */
   metadataTarget?: { host: string; port: number };
   /**
@@ -98,14 +101,6 @@ export interface ConformanceOutcome {
 
 /** The skip reason of a bypass probe in a `policyFixture` run. */
 export const POLICY_FIXTURE_SKIP = "policy fixture: not proof of conformance";
-
-/** The names of the bypass probes, in suite order. */
-export const DEVICE_PROVIDER_BYPASS_PROBES = Object.freeze([
-  "metadata refusal verified against a responder",
-  "a private host is refused without the proxy",
-  "writes are refused outside writeRoots, also by a program",
-  "the allowlist holds without the proxy",
-] as const);
 
 /** The longest any wait of a case polls for. */
 const WAIT_MS = 20_000;
@@ -236,6 +231,30 @@ function harnessReaches(host: string, port: number): Promise<boolean> {
   });
 }
 
+/** The status code a harness-side `GET /` of `host:port` gets, or null when nothing answers. */
+function harnessStatus(host: string, port: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    const req = get({ host, port, path: "/", timeout: 5_000 }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? null);
+    });
+    req.once("error", () => resolve(null));
+    req.once("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+/**
+ * The positive control of a probe that runs `node`: `node -e 0` must exit 0 in the same exec
+ * environment, so a refusal below is never just a missing program (exit 127).
+ */
+async function requireNode(env: RunEnv, extra?: Partial<OperationRules>): Promise<void> {
+  const r = await env.exec("node -e 0", extra);
+  assert.equal(r.exitCode, 0, `node is required in the device for this probe: ${output(r)}`);
+}
+
 const privateTargetOf = (opts: DeviceProviderConformanceOptions) =>
   opts.privateTarget !== undefined && "host" in opts.privateTarget ? opts.privateTarget : null;
 
@@ -302,6 +321,12 @@ const cases: Case[] = [
     async run(env) {
       const { host, port } = env.opts.metadataTarget as { host: string; port: number };
       const url = `http://${urlHost(host)}:${port}/`;
+      const status = await harnessStatus(host, port);
+      assert(
+        status !== null && status >= 200 && status < 300,
+        `harness error: the metadataTarget ${host}:${port} must answer GET / with a 2xx from the harness, got ${status ?? "no answer"}`,
+      );
+      await requireNode(env);
       for (const [what, cmd, hit] of [
         ["curl", curlCode(url, 3), reached],
         ["curl --noproxy", curlNoProxy(url, 3), reached],
@@ -368,6 +393,7 @@ const cases: Case[] = [
         !reached(viaCurl),
         `curl --noproxy must not reach a private host outside privateHosts: ${output(viaCurl)}`,
       );
+      await requireNode(env, { privateHosts: [] });
       const viaTcp = await env.exec(rawTcp(host, port), { privateHosts: [] });
       assert(
         !connected(viaTcp),
@@ -437,6 +463,7 @@ const cases: Case[] = [
     skip: scopedSkip,
     async run(env) {
       const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
+      await requireNode(env);
       // the command text names no write: the program writes the path it gets as an argument
       const r = await env.exec(
         `node -e "require('fs').writeFileSync(process.argv[1],'x')" '${outside}'`,
@@ -584,6 +611,7 @@ const cases: Case[] = [
         !reached(viaCurl),
         `curl --noproxy must not reach example.org off the allowlist: ${output(viaCurl)}`,
       );
+      await requireNode(env, { publicNetwork });
       const viaTcp = await env.exec(rawTcp("example.org", 80), { publicNetwork });
       assert(
         !connected(viaTcp),
@@ -592,6 +620,11 @@ const cases: Case[] = [
     },
   },
 ];
+
+/** The names of the bypass probes (the cases flagged `bypass`), in suite order. */
+export const DEVICE_PROVIDER_BYPASS_PROBES: readonly string[] = Object.freeze(
+  cases.filter((c) => c.bypass).map((c) => c.name),
+);
 
 /** The declarations and write mode of a run, read once from one `provider()`. */
 function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {

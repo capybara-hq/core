@@ -153,6 +153,15 @@ const NON_BYPASS = [
 const PRIVATE_CASE = "a private host is refused, then admitted";
 const hasPrivateTarget = "host" in privateTarget;
 
+it("the bypass probes are exactly the cases flagged bypass", () => {
+  expect(DEVICE_PROVIDER_BYPASS_PROBES).toEqual([
+    "metadata refusal verified against a responder",
+    "a private host is refused without the proxy",
+    "writes are refused outside writeRoots, also by a program",
+    "the allowlist holds without the proxy",
+  ]);
+});
+
 describe("device-fake without policyFixture", () => {
   let outcome: ConformanceOutcome;
   beforeAll(async () => {
