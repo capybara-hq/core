@@ -109,7 +109,7 @@ export default defineExtension(
           return { content: [{ type: "text", text: "polite done" }] };
         },
       );
-      ctx.http.route("GET", "/hello", async () => new Response("hello"));
+      ctx.http.registerRouter({ "GET /hello": async () => new Response("hello") });
       ctx.queue.define("jobs", async (data: unknown) => {
         probe.jobs.push(data);
       });

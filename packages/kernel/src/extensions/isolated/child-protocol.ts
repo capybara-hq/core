@@ -98,6 +98,8 @@ export type ChildInvoke = z.infer<typeof childInvokeSchema>;
 
 export type ChildCallback =
   | { kind: "tool"; id: string; spec: ToolSpec; watchId?: string }
+  /** A declared route (`route` is its `METHOD path` key) bound with `ctx.http.registerRouter`. */
+  | { kind: "http.route"; id: string; route: string }
   | { kind: "ui.view" | "ui.action" | "ui.query"; id: string; target: string }
   | { kind: "setup.check"; id: string; target: string; place: SetupGuidePlace }
   | { kind: "queue"; id: string; name: string; concurrency?: number }

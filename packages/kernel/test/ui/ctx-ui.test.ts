@@ -184,7 +184,11 @@ describe("ctx.ui 注册", () => {
     const ctx = createExtensionContext(deps, m, {});
     ctx.ui.query("deck", async () => null);
     ctx.sealTools();
-    expect(ctx.ledger.list().map((x) => `${x.kind}:${x.key}`)).toEqual(["ui.query:deck"]);
+    // the declared embed route has its row from the declaration (3.2a), bound or not
+    expect(ctx.ledger.list().map((x) => `${x.kind}:${x.key}`)).toEqual([
+      "route:GET /ui/board",
+      "ui.query:deck",
+    ]);
     expect(() => ctx.ui.query("deck", async () => null)).toThrow(/only allowed during setup/);
     await ctx.close();
     expect(ctx.uiQueries.size).toBe(0);

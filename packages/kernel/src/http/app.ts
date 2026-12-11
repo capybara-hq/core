@@ -5,6 +5,8 @@ import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { FastifyInstance, FastifyReply, InjectOptions, LightMyRequestResponse } from "fastify";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, errorBody } from "../errors.js";
+import { PluginRouteAccess } from "../extensions/routes/auth.js";
+import { createPluginRouter } from "../extensions/routes/table.js";
 import type { GitGateway } from "../git/gateway.js";
 import { registerGitGatewayRoute } from "../git/gateway.route.js";
 import { AccountsService } from "../identity/accounts.js";
@@ -22,13 +24,11 @@ import { authorizeOrgAction } from "../orgs/org.guard.js";
 import { redactPath } from "./error.filter.js";
 import { type GatewayRoutes, registerGatewayRoutes } from "./gateway-routes.js";
 import {
-  createPluginRouter,
   type PluginRouteTable,
   type RouteAccessResolver,
   registerPluginDispatch,
   staticRouteTable,
 } from "./plugin-dispatch.js";
-import { PluginRouteAccess } from "./plugin-route-access.js";
 
 /** 内核 HTTP 的只读视图：进程内注入请求与列出路由（测试与元测试用）。 */
 export interface KernelHttp {

@@ -5,7 +5,7 @@ import {
 import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./device-provider.js";
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
-import { HTTP_ACCESS, type HttpPermission } from "./http-access.js";
+import { HTTP_ACCESS, type HttpPermission, httpRouteProblems } from "./http-access.js";
 import { type IdentityPolicy, identityPolicySchema } from "./identity.js";
 import { PRIVATE_ENDPOINT_ALIAS_RE, PRIVATE_ENDPOINT_DECLARATIONS_MAX } from "./net.js";
 import {
@@ -74,7 +74,10 @@ export interface ExtensionPermissions {
   bus?: boolean;
   queue?: boolean;
   outbox?: boolean;
-  /** Routes registered with ctx.http.route; each declares who may call it (`access`). */
+  /**
+   * Routes bound with `ctx.http.registerRouter`; each declares who may call it (`access`) and what
+   * the kernel validates (`schema`, `body`, `headers`, `limits`, `response`).
+   */
   http?: HttpPermission[];
   /** Tool names for ctx.tools.register. */
   tools?: string[];
@@ -530,6 +533,7 @@ function validateNormalizedPermissions(
   if (p.http !== undefined) {
     if (!Array.isArray(p.http)) errs.push("permissions.http must be an array");
     else {
+      const shapeErrors = errs.length;
       const seen = new Set<string>();
       for (const r of p.http) {
         if (
@@ -568,6 +572,8 @@ function validateNormalizedPermissions(
           );
         }
       }
+      // the pattern, header, limit and schema rules, once every entry has a valid shape
+      if (errs.length === shapeErrors) errs.push(...httpRouteProblems(p.http as HttpPermission[]));
     }
   }
   if (p.ui !== undefined) {

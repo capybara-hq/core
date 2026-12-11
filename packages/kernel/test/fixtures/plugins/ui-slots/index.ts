@@ -101,24 +101,32 @@ export default defineExtension(
         ctx.ui.view(id, named(id));
         ctx.ui.action(id, async () => ({ toast: t("好", "OK") }));
       }
-      ctx.http.route("GET", "/ui/platform", async () => new Response("platform"));
-      ctx.http.route("GET", "/ui/platform-data", async (req) => {
-        const token = new URL(req.url).searchParams.get("token") ?? "";
-        const claims = await ctx.ui.verifyEmbedToken(token);
-        if (claims === null) return new Response(null, { status: 401 });
-        return Response.json(claims);
+      ctx.http.registerRouter({ "GET /ui/platform": async () => new Response("platform") });
+      ctx.http.registerRouter({
+        "GET /ui/platform-data": async (req) => {
+          const token = new URL(req.url).searchParams.get("token") ?? "";
+          const claims = await ctx.ui.verifyEmbedToken(token);
+          if (claims === null) return new Response(null, { status: 401 });
+          return Response.json(claims);
+        },
       });
       // an embed route: the kernel verifies the token and hands over the caller it resolved
-      ctx.http.route("GET", "/ui/caller", async (_req, caller) => Response.json(caller));
-      ctx.http.route("POST", "/invalidate", async (req) => {
-        try {
-          await ctx.ui.invalidate(
-            (await req.json()) as { orgId?: string; conversationId?: string; contribution: string },
-          );
-        } catch (e) {
-          return new Response((e as Error).message, { status: 400 });
-        }
-        return new Response(null, { status: 204 });
+      ctx.http.registerRouter({ "GET /ui/caller": async (_req, caller) => Response.json(caller) });
+      ctx.http.registerRouter({
+        "POST /invalidate": async (req) => {
+          try {
+            await ctx.ui.invalidate(
+              (await req.json()) as {
+                orgId?: string;
+                conversationId?: string;
+                contribution: string;
+              },
+            );
+          } catch (e) {
+            return new Response((e as Error).message, { status: 400 });
+          }
+          return new Response(null, { status: 204 });
+        },
       });
     },
   }),

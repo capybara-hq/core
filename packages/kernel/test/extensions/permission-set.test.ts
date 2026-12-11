@@ -809,7 +809,7 @@ describe("versioned permission catalog", () => {
       permissions: {
         http: [
           { method: "POST", path: "/events", access: "public" },
-          { method: "GET", path: "/a:b", access: "member", purpose },
+          { method: "GET", path: "/a/:b", access: "member", purpose },
         ],
       },
     });
@@ -824,7 +824,7 @@ describe("versioned permission catalog", () => {
     ]);
     expect(result.purposes).toEqual(
       new Map([
-        ["permissions.http.member:GET /a:b", purpose],
+        ["permissions.http.member:GET /a/:b", purpose],
         ["provides:channel@1", purpose],
         ["provides:identity-source@1", purpose],
       ]),
@@ -1054,6 +1054,6 @@ describe("versioned permission catalog", () => {
       expect([...errors, ...warnings], directory).toEqual([]);
     }
     expect(manifests).toContain(resolve(root, "plugins/model-fake"));
-    expect(manifests).toHaveLength(37);
+    expect(manifests).toHaveLength(38);
   });
 });

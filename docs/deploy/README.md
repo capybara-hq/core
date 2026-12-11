@@ -227,6 +227,13 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   OAuth redirects, sign-in callbacks and links in IM cards. It also sets the object-store extension's
   `publicEndpoint` and the web object-storage proxy's public host. The default is
   `http://localhost:<CAPYBARA_WEB_PORT>`.
+- **Never serve the kernel's extension routes on the app origin.** `web` forwards only `/api/*` and
+  the sandboxed `/plugin-ui/*` to the kernel; extension routes (`/plugins/<name>/…` on the kernel)
+  must stay on the kernel's own address, never on the origin browsers sign in to (a proxy rule
+  sending the app origin's `/plugins/` to the kernel is wrong: `/plugins` there is the web app's
+  own pages). The kernel sandboxes the HTML its extension routes return outside `/ui/` (a
+  content security policy `sandbox` without `allow-same-origin`) as a second line of defence;
+  embed pages (`/ui/`) are sandboxed by the `/plugin-ui` proxy.
 - **A TLS proxy on the same host:** set `CAPYBARA_WEB_BIND=127.0.0.1`, so plain http isn't exposed on
   other interfaces, and point the proxy at `127.0.0.1:3000`.
 - **The proxy must forward the original `Host`** (nginx: `proxy_set_header Host $host;`). `web`'s

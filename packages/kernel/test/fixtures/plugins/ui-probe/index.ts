@@ -192,15 +192,17 @@ export default defineExtension(
         state().lastAction = rest as Record<string, unknown>;
         return { toast: t("好了", "Done") };
       });
-      ctx.http.route("GET", "/ui/board", async () => new Response("board"));
-      ctx.http.route("POST", "/invalidate", async (req) => {
-        const body = (await req.json()) as {
-          orgId: string;
-          conversationId?: string;
-          contribution: string;
-        };
-        await ctx.ui.invalidate(body);
-        return new Response(null, { status: 204 });
+      ctx.http.registerRouter({ "GET /ui/board": async () => new Response("board") });
+      ctx.http.registerRouter({
+        "POST /invalidate": async (req) => {
+          const body = (await req.json()) as {
+            orgId: string;
+            conversationId?: string;
+            contribution: string;
+          };
+          await ctx.ui.invalidate(body);
+          return new Response(null, { status: 204 });
+        },
       });
     },
   }),

@@ -25,7 +25,7 @@ export default defineExtension(
       ui: { embeds: ["page"] },
     },
     setup(ctx) {
-      ctx.http.route("GET", "/ui/page", async () => new Response("page"));
+      ctx.http.registerRouter({ "GET /ui/page": async () => new Response("page") });
     },
   }),
 );

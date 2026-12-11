@@ -31,6 +31,8 @@ export default defineExtension({
     ],
   },
   setup(ctx) {
-    ctx.http.route("GET", "/ping", async () => new Response("pong from fake-dep-requirer"));
+    ctx.http.registerRouter({
+      "GET /ping": async () => new Response("pong from fake-dep-requirer"),
+    });
   },
 });

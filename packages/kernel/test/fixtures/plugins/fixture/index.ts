@@ -13,7 +13,7 @@ export default defineExtension(
     permissions: { http: [{ method: "GET", path: "/hello", access: "public" }] },
     async setup(ctx) {
       await ctx.db.insertInto("items").values({ label: "seed" }).execute();
-      ctx.http.route("GET", "/hello", async () => new Response("hello"));
+      ctx.http.registerRouter({ "GET /hello": async () => new Response("hello") });
       ctx.provide("counter@1", { kind: "fixture", config: ctx.config });
     },
   }),

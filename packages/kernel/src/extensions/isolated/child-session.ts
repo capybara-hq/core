@@ -336,9 +336,6 @@ export function createChildSession(
       },
       // Captured in setup like the in-process handle; resolved on each use inside a call.
       db: deferredDb,
-      get http() {
-        return noGroup();
-      },
       get dialIn() {
         return noGroup();
       },

@@ -37,6 +37,7 @@ import {
   type FilePreviewProvider,
   type HookHandler,
   type HttpAccess,
+  type HttpPermission,
   IDENTITY_SOURCE_EXTENSION_POINT,
   INBOX_KEY,
   type InboxCtx,
@@ -54,8 +55,9 @@ import {
   PUSH_PROVIDER_EXTENSION_POINT,
   type PushProvider,
   permissionKeys,
-  type RouteCaller,
+  type RouteHandler,
   resolveUiSlots,
+  routeKey,
   SETUP_CHECK_ID_RE,
   SETUP_CHECK_KEY_PREFIX,
   SETUP_GUIDE_PLACES,
@@ -97,6 +99,7 @@ import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
+import { assertIsolatedToolSchema } from "../extensions/isolated/admission.js";
 import { PushBroker } from "../extensions/isolated/push-broker.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { platformAllowsCapability } from "../extensions/platform-capability-policy.js";
@@ -437,17 +440,20 @@ export function snapshotTriggerEvent(event: TriggerEvent): TriggerEvent {
 export type VerifiedEmbedClaims = EmbedClaims;
 
 /**
- * An extension HTTP route as registered through `ctx.http.route`. `path` is the full mounted path:
- * `/plugins/<name>/orgs/:orgId<path>` for `member` / `admin`, `/plugins/<name><path>` for `public`
- * / `embed`. `verifyEmbed` is the extension's own `ctx.ui.verifyEmbedToken` (the dispatch checks
- * an `embed` route's token with it).
+ * An extension HTTP route row, one per `permissions.http` declaration (plan task 3.2a). `path` is
+ * the full mounted path: `/plugins/<name>/orgs/:orgId<path>` for `member` / `admin`,
+ * `/plugins/<name><path>` for `public` / `embed`. `declaration` is the reviewed entry (its own
+ * `path` relative to the mount). `handler` is what `ctx.http.registerRouter` bound, undefined
+ * while the route is unbound (the dispatch answers 501). `verifyEmbed` is the extension's own
+ * `ctx.ui.verifyEmbedToken` (the dispatch checks an `embed` route's token with it).
  */
 export type Route = {
   plugin: string;
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: HttpPermission["method"];
   path: string;
   access: HttpAccess;
-  handler: (req: Request, caller: RouteCaller) => Promise<Response>;
+  declaration: HttpPermission;
+  handler: RouteHandler | undefined;
   verifyEmbed: (token: string) => Promise<VerifiedEmbedClaims | null>;
 };
 
@@ -495,7 +501,7 @@ const embedCutoffSecond = sql<Date>`date_trunc('second', accounts.credentials_no
  * One query for a person's live org role on behalf of an extension: the extension enabled in the
  * org, the org not deleted, the account active and still a member; returns the role now, or
  * undefined when any of that fails. An embed token's verification and the `member` / `admin`
- * route check (plugin-route-access.ts) both use it.
+ * route check (extensions/routes/auth.ts) both use it.
  */
 export async function currentOrgRole(
   db: KernelDeps["db"],
@@ -1746,9 +1752,9 @@ export function createExtensionContext(
         deny: (key) => refuse(key, key, "undeclared"),
       })
     : undefined;
-  // "METHOD path" -> the access the manifest declares for it (the approved manifest)
-  const declaredRoutes = new Map<string, HttpAccess>(
-    (perms.http ?? []).map((r) => [`${r.method} ${r.path}`, r.access]),
+  // "METHOD path" (the handler ID) -> the route the approved manifest declares
+  const declaredRoutes = new Map<string, HttpPermission>(
+    (perms.http ?? []).map((r) => [routeKey(r), r]),
   );
   const declaredTools = new Set(perms.tools ?? []);
   const declaredHooks = new Set<string>(perms.hooks ?? []);
@@ -1871,7 +1877,7 @@ export function createExtensionContext(
       const http = /^permissions\.http(?:\.[a-z]+)?:(\S+) (.+)$/.exec(key);
       if (http) {
         const [, method, path] = http;
-        const access = declaredRoutes.get(`${method} ${path}`);
+        const access = declaredRoutes.get(`${method} ${path}`)?.access;
         const full =
           access === "member" || access === "admin"
             ? `/plugins/${name}/orgs/:orgId${path}`
@@ -1987,6 +1993,48 @@ export function createExtensionContext(
       brokered,
     });
   };
+
+  // One row per declared route (plan task 3.2a): the kernel table is built from the reviewed
+  // declarations; `ctx.http.registerRouter` binds handlers to them. An unbound row answers 501.
+  // A route schema must stay within the isolated schema subset (the kernel validates requests
+  // with it): one outside refuses the extension's load.
+  const routeRows = new Map<string, Route>();
+  for (const [key, declaration] of declaredRoutes) {
+    for (const part of ["params", "query", "body"] as const) {
+      const schema = declaration.schema?.[part];
+      if (schema === undefined) continue;
+      try {
+        assertIsolatedToolSchema(schema);
+      } catch {
+        throw new Error(
+          `plugin ${name}: permissions.http route "${key}" schema.${part} is outside the supported JSON Schema subset`,
+        );
+      }
+    }
+    const { access } = declaration;
+    const route: Route = {
+      plugin: name,
+      method: declaration.method,
+      path:
+        access === "member" || access === "admin"
+          ? `/plugins/${name}/orgs/:orgId${declaration.path}`
+          : `/plugins/${name}${declaration.path}`,
+      access,
+      declaration,
+      handler: undefined,
+      verifyEmbed: verifyEmbedToken,
+    };
+    routeRows.set(key, route);
+    routes.push(route);
+    ledger.add({
+      kind: "route",
+      key,
+      dispose: async () => {
+        const i = routes.indexOf(route);
+        if (i >= 0) routes.splice(i, 1);
+      },
+    });
+  }
 
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
@@ -2108,29 +2156,27 @@ export function createExtensionContext(
     dispatchEffectQueue: queue.dispatchEffect,
     outbox: { add: addOutbox },
     http: {
-      route(method, path, handler) {
-        if (typeof path !== "string" || !path.startsWith("/")) {
-          throw new Error(`plugin ${name}: route path "${path}" must start with "/"`);
+      registerRouter(handlers) {
+        if (typeof handlers !== "object" || handlers === null) {
+          throw new Error(`plugin ${name}: http.registerRouter takes an object of handlers`);
         }
-        const access = declaredRoutes.get(`${method} ${path}`);
-        if (access === undefined) return deny(`permissions.http ${method} ${path}`);
-        const full =
-          access === "member" || access === "admin"
-            ? `/plugins/${name}/orgs/:orgId${path}`
-            : `/plugins/${name}${path}`;
-        if (routes.some((r) => r.method === method && r.path === full)) {
-          throw new Error(`plugin ${name}: duplicate route ${method} ${path}`);
-        }
-        const routeKey = `permissions.http.${access}:${method} ${path}`;
-        const route: Route = {
-          plugin: name,
-          method,
-          path: full,
-          access,
-          handler: !lease
+        for (const [key, handler] of Object.entries(handlers)) {
+          const route = routeRows.get(key);
+          if (route === undefined) {
+            deny(`permissions.http ${key}`);
+            continue;
+          }
+          if (typeof handler !== "function") {
+            throw new Error(`plugin ${name}: route "${key}" handler must be a function`);
+          }
+          if (route.handler !== undefined) {
+            throw new Error(`plugin ${name}: duplicate route ${key}`);
+          }
+          const permission = `permissions.http.${route.access}:${key}`;
+          route.handler = !lease
             ? handler
-            : async (req, caller) => {
-                if (!(await dispatchable([routeKey]))) {
+            : async (req, caller, input) => {
+                if (!(await dispatchable([permission]))) {
                   return Response.json(
                     {
                       error: {
@@ -2141,19 +2187,9 @@ export function createExtensionContext(
                     { status: 503 },
                   );
                 }
-                return handler(req, caller);
-              },
-          verifyEmbed: verifyEmbedToken,
-        };
-        routes.push(route);
-        ledger.add({
-          kind: "route",
-          key: `${method} ${path}`,
-          dispose: async () => {
-            const i = routes.indexOf(route);
-            if (i >= 0) routes.splice(i, 1);
-          },
-        });
+                return handler(req, caller, input);
+              };
+        }
       },
     },
     tools: {

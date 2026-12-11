@@ -466,7 +466,7 @@ describe("createExtensionContext rules", () => {
     await ctx.close();
   });
 
-  it("http.route：路径必须以 / 开头、拒绝重复、带前缀", async () => {
+  it("http.registerRouter binds declared keys only, once each, under the plugin prefix (3.2a)", async () => {
     const ctx = createExtensionContext(
       deps,
       mf({
@@ -480,10 +480,13 @@ describe("createExtensionContext rules", () => {
       {},
     );
     const h = async () => new Response("ok");
-    expect(() => ctx.http.route("GET", "x", h)).toThrow(/start with/);
-    ctx.http.route("GET", "/a", h);
-    ctx.http.route("POST", "/a", h);
-    expect(() => ctx.http.route("GET", "/a", h)).toThrow(/duplicate/);
+    // an undeclared key is a permission error
+    expect(() => ctx.http.registerRouter({ "GET x": h })).toThrow(/not allowed/);
+    // every declared route has its row before binding (the table comes from the declarations)
+    expect(ctx.routes.map((r) => r.handler)).toEqual([undefined, undefined]);
+    ctx.http.registerRouter({ "GET /a": h });
+    ctx.http.registerRouter({ "POST /a": h });
+    expect(() => ctx.http.registerRouter({ "GET /a": h })).toThrow(/duplicate/);
     expect(ctx.routes.map((r) => r.path)).toEqual(["/plugins/ctx-test/a", "/plugins/ctx-test/a"]);
     await ctx.close();
   });

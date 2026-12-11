@@ -15,9 +15,9 @@ import { ExtensionDeviceAccessModule } from "./device-access/device-access.modul
 import { DeviceServiceEventsModule } from "./device-access/service-events.js";
 import { BootstrapDefaultsService } from "./extensions/bootstrap-defaults.js";
 import { ExtensionsModule } from "./extensions/extensions.module.js";
+import { PluginRouteAccessModule } from "./extensions/routes/auth.js";
 import { ApiModule } from "./http/api.module.js";
 import { ErrorFilterModule } from "./http/error-filter.module.js";
-import { PluginRouteAccessModule } from "./http/plugin-route-access.js";
 import { IdentityModule } from "./identity/identity.module.js";
 import { InboxItemsModule } from "./inbox/inbox-items.service.js";
 import { CacheModule } from "./infra/cache/cache.module.js";

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Route } from "../../src/ctx/create-ctx.js";
 import { ApiError } from "../../src/errors.js";
 import type { EffectiveConfig } from "../../src/extensions/effective-config.js";
-import { PluginRouteAccess } from "../../src/http/plugin-route-access.js";
+import { PluginRouteAccess } from "../../src/extensions/routes/auth.js";
 import type { AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -38,6 +38,7 @@ const route: Route = {
   method: "GET",
   path: "/plugins/p/ui/data",
   access: "embed",
+  declaration: { method: "GET", path: "/ui/data", access: "embed" },
   handler: async () => new Response(null),
   verifyEmbed: async () => ({
     plugin: "p",

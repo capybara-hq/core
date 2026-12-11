@@ -9,9 +9,13 @@ import {
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
+  type HttpPermission,
   type IdentitySource,
   identityExchangeKey,
   type PluginExtensionSection,
+  type RouteCaller,
+  type RouteHandler,
+  routeKey,
   type SetupCheckArgs,
   type SetupCheckResult,
   type ToolCallContext,
@@ -37,6 +41,7 @@ import {
 } from "../../db/extension-db.js";
 import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
+import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
 import { linkSignals } from "../../linked-signal.js";
@@ -77,6 +82,13 @@ import {
   previewReply,
   previewSources,
 } from "./codecs/file-preview.js";
+import {
+  decodeHttpResponse,
+  encodeHttpRequest,
+  type HttpRequestFrame,
+  ISOLATED_HTTP_BODY_MAX,
+  IsolatedHttpBodyTooLarge,
+} from "./codecs/http.js";
 import {
   checkIdentityAuthorizeUrl,
   IdentityJwks,
@@ -156,6 +168,11 @@ const toolSpec = z.looseObject({
   defaultPolicy: z.enum(["ask", "allow"]).optional(),
 });
 const endpoints = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("http.route"),
+    id: key,
+    route: z.string().min(1).max(300),
+  }),
   z.strictObject({
     kind: z.literal("tool"),
     id: key,
@@ -238,6 +255,7 @@ export interface RegistrationReport {
 }
 
 const KINDS = new Set([
+  "http.route",
   "tool",
   "ui.view",
   "ui.action",
@@ -274,6 +292,8 @@ export function registeredCallbacks(
   value: unknown,
   tools: readonly string[],
   report: RegistrationReport,
+  /** The routes `permissions.http` declares (plan task 3.2a); `http.route` must bind one of them. */
+  routes: readonly HttpPermission[] = [],
 ): ChildCallback[] {
   const refuse = (descriptor: string, rule: string, code: "refused" | "overloaded" = "refused") => {
     report.refused(descriptor, rule);
@@ -299,8 +319,17 @@ export function registeredCallbacks(
   if (checked.data.filter((endpoint) => endpoint.kind === "bus").length > 16)
     throw refuse("list", "more than 16 bus subscriptions", "overloaded");
   const ids = new Set<string>();
+  const boundRoutes = new Set<string>();
   for (const [index, endpoint] of checked.data.entries()) {
     const label = descriptorLabel(endpoint, index);
+    if (endpoint.kind === "http.route") {
+      const declared = routes.find((r) => routeKey(r) === endpoint.route);
+      if (!declared) throw refuse(label, "route not in permissions.http");
+      // a streamed response needs credit-framed bodies (plan task 3.2b)
+      if (declared.response === "stream") throw refuse(label, "streamed route not isolatable yet");
+      if (boundRoutes.has(endpoint.route)) throw refuse(label, "route bound twice");
+      boundRoutes.add(endpoint.route);
+    }
     if (endpoint.kind === "tool") {
       if (!tools.includes(endpoint.spec.name)) throw refuse(label, "tool not in permissions.tools");
       try {
@@ -621,6 +650,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
               rule,
             }),
         },
+        manifest.permissions?.http ?? [],
       );
       // An identity source registers its one identity source and, beside it, only setup checks of
       // the platform's extension page: no other place hands a check a target with config.
@@ -965,6 +995,37 @@ async function bind(
   };
   const id = descriptor.id;
   switch (descriptor.kind) {
+    case "http.route": {
+      // The kernel already resolved the caller and validated the request (dispatch); the child
+      // gets one frame and answers one, within the isolated body limit; the response policy runs
+      // on the kernel side afterwards.
+      const handler: RouteHandler = async (req, caller, input) => {
+        let frame: HttpRequestFrame;
+        try {
+          frame = await encodeHttpRequest(req, input);
+        } catch (error) {
+          if (error instanceof IsolatedHttpBodyTooLarge) {
+            throw new ApiError(
+              "payload_too_large",
+              `An isolated route accepts at most ${ISOLATED_HTTP_BODY_MAX} bytes`,
+            );
+          }
+          throw error;
+        }
+        const orgId = "orgId" in caller ? caller.orgId : undefined;
+        // the caller without its config: the child gets the effective config only through the
+        // invocation's config versions (never a second copy in the arguments)
+        const { config: _config, ...publicCaller } = caller as RouteCaller & { config?: unknown };
+        const reply = await send<unknown>(id, [frame, serializable(publicCaller as Meta)], {
+          ...(orgId !== undefined && { orgId }),
+          ...("config" in caller && { config: caller.config }),
+          signal: req.signal,
+        });
+        return decodeHttpResponse(reply);
+      };
+      ctx.http.registerRouter({ [descriptor.route]: handler });
+      break;
+    }
     case "tool": {
       const handler: ToolHandler = (input, meta) =>
         send(id, [input, serializable(meta)], meta, { toolCall: meta });

@@ -526,14 +526,16 @@ describe("ctx 按权限清单构造", () => {
       {},
     );
     const h = async () => new Response("ok");
-    ctx.http.route("GET", "/items", h);
-    ctx.http.route("PUT", "/settings", h);
-    ctx.http.route("POST", "/hook", h);
-    ctx.http.route("GET", "/ui/data", h);
+    ctx.http.registerRouter({ "GET /items": h });
+    ctx.http.registerRouter({ "PUT /settings": h });
+    ctx.http.registerRouter({ "POST /hook": h });
+    ctx.http.registerRouter({ "GET /ui/data": h });
     // declared only as GET: POST is refused; undeclared paths too
-    expect(() => ctx.http.route("POST", "/items", h)).toThrow(ExtensionPermissionError);
-    expect(() => ctx.http.route("GET", "/b", h)).toThrow(/permissions\.http.*GET \/b/);
-    expect(() => ctx.http.route("GET", "/items", h)).toThrow(/duplicate route GET \/items/);
+    expect(() => ctx.http.registerRouter({ "POST /items": h })).toThrow(ExtensionPermissionError);
+    expect(() => ctx.http.registerRouter({ "GET /b": h })).toThrow(/permissions\.http.*GET \/b/);
+    expect(() => ctx.http.registerRouter({ "GET /items": h })).toThrow(
+      /duplicate route GET \/items/,
+    );
     expect(ctx.routes.map((r) => [r.plugin, r.method, r.path, r.access])).toEqual([
       ["perm-test", "GET", "/plugins/perm-test/orgs/:orgId/items", "member"],
       ["perm-test", "PUT", "/plugins/perm-test/orgs/:orgId/settings", "admin"],
@@ -554,7 +556,7 @@ describe("ctx 按权限清单构造", () => {
 
   it("没有 permissions.http：任何路由都被拒绝", async () => {
     const ctx = createExtensionContext(deps, mf(), {});
-    expect(() => ctx.http.route("GET", "/a", async () => new Response())).toThrow(
+    expect(() => ctx.http.registerRouter({ "GET /a": async () => new Response() })).toThrow(
       ExtensionPermissionError,
     );
     await ctx.close();

@@ -16,7 +16,7 @@ export default defineExtension(
       ui: { views: ["tasks"] },
     },
     setup(ctx) {
-      ctx.http.route("GET", "/ui/board", async () => new Response("board"));
+      ctx.http.registerRouter({ "GET /ui/board": async () => new Response("board") });
       ctx.ui.view("tasks", async () => ({ blocks: [{ type: "heading", text: "Tasks" }] }));
     },
   }),

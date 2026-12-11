@@ -67,16 +67,18 @@ export default defineExtension(
           return { content: [{ type: "text", text }] };
         },
       );
-      ctx.http.route("POST", "/embed", async (req, caller) => {
-        // the org comes only from the kernel-resolved caller, never from the body
-        if (caller.access !== "member") return new Response(null, { status: 403 });
-        const { input } = (await req.json()) as { input: string[] };
-        const out = await ctx.models.embed({
-          orgId: caller.orgId,
-          purpose: "embed-consumer.memory",
-          input,
-        });
-        return Response.json({ count: out.vectors.length });
+      ctx.http.registerRouter({
+        "POST /embed": async (req, caller) => {
+          // the org comes only from the kernel-resolved caller, never from the body
+          if (caller.access !== "member") return new Response(null, { status: 403 });
+          const { input } = (await req.json()) as { input: string[] };
+          const out = await ctx.models.embed({
+            orgId: caller.orgId,
+            purpose: "embed-consumer.memory",
+            input,
+          });
+          return Response.json({ count: out.vectors.length });
+        },
       });
     },
   }),

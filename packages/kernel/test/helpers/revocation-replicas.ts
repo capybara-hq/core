@@ -78,8 +78,8 @@ const PERMISSIONS: ExtensionPermissionDeclarations = {
 const INFLIGHT_PERMISSIONS: ExtensionPermissionDeclarations = {
   tools: ["blocked_revoked", "blocked_kept"],
   http: [
-    { method: "GET", path: "/stream-revoked", access: "public" },
-    { method: "GET", path: "/stream-kept", access: "public" },
+    { method: "GET", path: "/stream-revoked", access: "public", response: "stream" },
+    { method: "GET", path: "/stream-kept", access: "public", response: "stream" },
   ],
 };
 const CALL_PERMISSIONS: ExtensionPermissionDeclarations = {
@@ -230,7 +230,7 @@ const inflightSetup = (silentTool: boolean) => `
       );
     }
     for (const path of ["/stream-revoked", "/stream-kept"]) {
-      ctx.http.route("GET", path, async (req) => {
+      ctx.http.registerRouter({ ["GET " + path]: async (req) => {
         globalThis.__revocationInflight.streaming(path, req.signal);
         let timer;
         // ignores req.signal: it streams until the kernel closes the response
@@ -245,7 +245,7 @@ const inflightSetup = (silentTool: boolean) => `
           },
         });
         return new Response(body, { headers: { "content-type": "text/event-stream" } });
-      });
+      } });
     }
 `;
 

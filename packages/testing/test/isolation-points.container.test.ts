@@ -21,6 +21,7 @@ import {
   expectIsolated,
   type IsolatedTestKernel,
   type IsolationStack,
+  type IsolationTestAdmission,
   packPluginArchive,
   startIsolatedTestKernel,
   startIsolationStack,
@@ -70,6 +71,8 @@ async function sharedStack(): Promise<IsolationStack> {
 async function withIsolatedPoint(
   fixture: FakeExtensionName,
   use: (kernel: IsolatedTestKernel, orgId: string) => Promise<void>,
+  /** The test seam's admission flags for the fixture (e.g. `httpRoutesFixture`). */
+  flags?: IsolationTestAdmission,
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), `isolation-points-${fixture}-`));
   dirs.push(work);
@@ -78,6 +81,7 @@ async function withIsolatedPoint(
     stack: await sharedStack(),
     extensions: [archive.file],
     config: { roles: ["api", "worker"] },
+    ...(flags && { admission: { [fixture]: flags } }),
   });
   try {
     await expectIsolated(kernel, fixture);
@@ -292,6 +296,51 @@ describe.skipIf(skip !== null)(
           process.pid,
         );
       });
+    });
+    it("declared routes (3.2a, test seam): the sandboxed child answers through the kernel's policy", async () => {
+      await withIsolatedPoint(
+        "isolation-http",
+        async (kernel) => {
+          const pid = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-http/pid",
+          });
+          expect(pid.statusCode, pid.body).toBe(200);
+          // answered by the child, and the kernel stripped its cookie and added its own headers
+          expect((pid.json() as { pid: number }).pid).not.toBe(process.pid);
+          expect(pid.headers).not.toHaveProperty("set-cookie");
+          expect(pid.headers["x-frame-options"]).toBe("DENY");
+          expect(pid.headers["x-content-type-options"]).toBe("nosniff");
+          // the kernel validates before the child is called
+          const bad = await kernel.http.inject({
+            method: "POST",
+            url: "/plugins/isolation-http/echo/c1",
+            headers: { "content-type": "application/json" },
+            payload: { text: 1 },
+          });
+          expect(bad.statusCode).toBe(400);
+          const echo = await kernel.http.inject({
+            method: "POST",
+            url: "/plugins/isolation-http/echo/c1?x=1",
+            headers: { "content-type": "application/json", host: "attacker.example" },
+            payload: { text: "hi" },
+          });
+          expect(echo.statusCode, echo.body).toBe(200);
+          expect(echo.json()).toEqual({
+            params: { id: "c1" },
+            body: { text: "hi" },
+            path: "/plugins/isolation-http/echo/c1",
+            origin: "https://extension.invalid",
+          });
+          const away = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-http/away",
+          });
+          expect(away.statusCode).toBe(502);
+          expect(away.json().error.code).toBe("extension.bad_response");
+        },
+        { httpRoutesFixture: true },
+      );
     });
   },
 );

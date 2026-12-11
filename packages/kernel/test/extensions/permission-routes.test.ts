@@ -1324,7 +1324,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
             sdk: "^0.1.0-rc.0", provides: [],
             permissions: ${JSON.stringify(permissions)}, ui: ${JSON.stringify(ui)},
             setup(ctx) {
-              ctx.http.route("GET", "/ping", async () => new Response("pong"));
+              ctx.http.registerRouter({ "GET /ping": async () => new Response("pong") });
               ctx.ui.view("scope", async () => ({ blocks: [{ type: "heading", text: "Scope" }] }));
               ctx.tools.register({
                 name: "ping", description: "Replies with pong.", inputSchema: { type: "object" },

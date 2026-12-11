@@ -41,6 +41,7 @@ import { fileURLToPath } from "node:url";
  * | `isolation-web-search` | a `web-search@1` provider (isolatable since catalog 10): for a query, a result on `https://points.example/search?q=<query>` titled `<query> from process <pid>` and one on `https://blocked.example/`; no config or permissions; for `@capybara-hq/testing/isolation` |
  * | `isolation-file-preview` | a `file-preview@1` provider (isolatable since catalog 10): view previewer `text` for `text/plain` up to 1 KiB, reading the file through its grant and rendering one text block `<file text> from process <pid>`; no config or permissions; for `@capybara-hq/testing/isolation` |
  * | `isolation-counter` | a `counter@1` provider (isolatable since catalog 11): `readUsageCounters` answers one observation for the first requested day, metric `process-<pid>`, unit `count`, count 1; `configured` always true; no other method, config or permissions; for `@capybara-hq/testing/isolation` |
+ * | `isolation-http` | declared HTTP routes (plan task 3.2a; isolated only under the test seam's `httpRoutesFixture`): `GET /pid` answers the process id with a `set-cookie` the kernel strips, `POST /echo/:id` (schema-checked) echoes the validated input, path and origin, `GET /away` redirects outside the extension; for `@capybara-hq/testing/isolation` |
  * | `isolation-push` | a brokered `push-provider@1` (isolatable since catalog 10): one reviewed bearer endpoint `deliver` (`https://push.isolation.test/send/<token>`); for a message whose title or body contains `undeclared` the template names the undeclared origin `https://undeclared.isolation.test`, which the broker refuses, credential from the secret deployment field `credential`, `apps` default `["com.example.app"]`; 200 is delivered, else transient |
  */
 export const FAKE_EXTENSIONS = [
@@ -80,6 +81,7 @@ export const FAKE_EXTENSIONS = [
   "isolation-web-search",
   "isolation-file-preview",
   "isolation-counter",
+  "isolation-http",
 ] as const;
 
 /**

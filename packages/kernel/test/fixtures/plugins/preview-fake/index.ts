@@ -65,7 +65,7 @@ export default defineExtension(
         { method: "GET", path: "/ui/docx", access: "public" },
         { method: "GET", path: "/ui/panel", access: "public" },
         { method: "GET", path: "/ui/claims", access: "embed" },
-        { method: "GET", path: "/ui/verify", access: "public" },
+        { method: "GET", path: "/ui/verify", access: "public", headers: ["x-token"] },
       ],
       ui: { embeds: ["docx-embed", "panel-embed"] },
     },
@@ -139,12 +139,15 @@ export default defineExtension(
         ],
       };
       ctx.provide(FILE_PREVIEW_EXTENSION_POINT, provider);
-      ctx.http.route("GET", "/ui/docx", async () => new Response("docx page"));
-      ctx.http.route("GET", "/ui/panel", async () => new Response("panel page"));
-      ctx.http.route("GET", "/ui/claims", async (_req, caller) => Response.json(caller));
-      ctx.http.route("GET", "/ui/verify", async (req) =>
-        Response.json({ claims: await ctx.ui.verifyEmbedToken(req.headers.get("x-token") ?? "") }),
-      );
+      ctx.http.registerRouter({ "GET /ui/docx": async () => new Response("docx page") });
+      ctx.http.registerRouter({ "GET /ui/panel": async () => new Response("panel page") });
+      ctx.http.registerRouter({ "GET /ui/claims": async (_req, caller) => Response.json(caller) });
+      ctx.http.registerRouter({
+        "GET /ui/verify": async (req) =>
+          Response.json({
+            claims: await ctx.ui.verifyEmbedToken(req.headers.get("x-token") ?? ""),
+          }),
+      });
     },
   }),
 );

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-http",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture: declared HTTP routes served by an isolated extension, for the isolated plugin harness"
+}

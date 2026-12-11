@@ -21,9 +21,11 @@ export default defineExtension(
         },
         { mode: "observe" },
       );
-      ctx.http.route("GET", "/seen", async (req) => {
-        const id = new URL(req.url).searchParams.get("eventId") ?? "";
-        return Response.json({ calls: Number((await ctx.kv.get(`seen:${id}`)) ?? 0) });
+      ctx.http.registerRouter({
+        "GET /seen": async (req) => {
+          const id = new URL(req.url).searchParams.get("eventId") ?? "";
+          return Response.json({ calls: Number((await ctx.kv.get(`seen:${id}`)) ?? 0) });
+        },
       });
     },
   }),

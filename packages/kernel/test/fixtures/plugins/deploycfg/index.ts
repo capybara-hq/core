@@ -59,14 +59,16 @@ export default defineExtension(
       const setupsAtLoad = probe.setups;
       // the secret is only for the redaction test: its value must be redacted in the log
       ctx.log.info("deploycfg setup", { token: (ctx.config as { token?: string }).token });
-      ctx.http.route("GET", "/state", async () => {
-        const { token, ...rest } = ctx.config as z.infer<typeof DeploycfgSchema>;
-        return Response.json({
-          setups: probe.setups,
-          generation: setupsAtLoad,
-          config: rest,
-          tokenSet: token !== undefined,
-        });
+      ctx.http.registerRouter({
+        "GET /state": async () => {
+          const { token, ...rest } = ctx.config as z.infer<typeof DeploycfgSchema>;
+          return Response.json({
+            setups: probe.setups,
+            generation: setupsAtLoad,
+            config: rest,
+            tokenSet: token !== undefined,
+          });
+        },
       });
     },
   }),

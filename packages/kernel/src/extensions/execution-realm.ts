@@ -115,6 +115,9 @@ function forcedRealm(
     case "server":
     case "browser":
     case "device":
+      // tests only (the isolation test seam, plan task 3.2a): declared routes treated as isolatable
+      if (match.family === "permissions.http" && testIsolatedPoints?.includes("permissions.http"))
+        return undefined;
       return { realm: fit, forcingKey: key };
     case "point": {
       const point = match.declaration;

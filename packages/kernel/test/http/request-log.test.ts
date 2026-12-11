@@ -15,7 +15,13 @@ import { testHttpApp } from "../helpers/http-app.js";
 const apps: KernelHttpApp[] = [];
 
 /** The record fields every test route shares: a public route of plugin `p`. */
-const publicRoute = { plugin: "p", access: "public", verifyEmbed: async () => null } as const;
+const publicRoute = {
+  plugin: "p",
+  access: "public",
+  verifyEmbed: async () => null,
+  // streamed, as these handlers' responses were before declared routes
+  declaration: { method: "GET", path: "/", access: "public", response: "stream" },
+} as const;
 
 async function app(pg: () => Promise<void> = async () => {}) {
   const lines: string[] = [];
