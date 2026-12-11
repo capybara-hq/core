@@ -57,6 +57,7 @@ import {
   searchRequest,
   webSearchCodec,
 } from "../../src/extensions/isolated/codecs/web-search.js";
+import { IsolatedLaneColdStart } from "../../src/extensions/isolated/cold-start.js";
 import { PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
 import {
   decodeFrame,
@@ -275,6 +276,70 @@ describe("isolated codec invocation", () => {
     const reason = new IsolatedRpcError("deadline");
     failed.failColdStart(reason);
     expect(failed.signal.reason).toBe(reason);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("starts the method limit at the ready lane with a lane start budget, never banking time", async () => {
+    const { lane, ...beforeAdmission } = scope;
+    const budget = { parentDeadline: performance.now() + 1_000, maxTimeoutMs: 100 };
+    const owned = invocation({ ...budget, laneStartBudgetMs: 400 }, beforeAdmission);
+    // Before the lane: the lane start budget from construction, not the method limit.
+    expect(owned.deadline).toBe(performance.now() + 400);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(owned.signal.aborted).toBe(false);
+    // A cold wait changes nothing: the invocation is already before its lane.
+    owned.suspendForColdStart();
+    expect(owned.deadline).toBe(performance.now() + 100);
+    owned.laneReady();
+    // The extension gets exactly its method limit from the ready lane.
+    expect(owned.remainingMs()).toBe(100);
+    owned.bindLane({ ...beforeAdmission, lane });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(owned.signal.reason).toMatchObject({ code: "deadline" });
+    expect(owned.signal.reason).not.toBeInstanceOf(IsolatedLaneColdStart);
+
+    // A fast pre-lane phase does not lend the extension its unused budget either.
+    const fast = invocation({ ...budget, laneStartBudgetMs: 400 }, beforeAdmission);
+    fast.laneReady();
+    expect(fast.remainingMs()).toBe(100);
+    fast.close();
+
+    // Running out of the lane start budget is a cold start, not the extension's timeout.
+    const cold = invocation({ ...budget, laneStartBudgetMs: 400 }, beforeAdmission);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(cold.signal.reason).toBeInstanceOf(IsolatedLaneColdStart);
+    expect(() => cold.laneReady()).toThrow(IsolatedLaneColdStart);
+    expect(() => cold.remainingMs()).toThrow(IsolatedLaneColdStart);
+
+    // The parent deadline still caps the pre-lane phase, and its expiry is a plain deadline.
+    const parent = invocation(
+      { parentDeadline: performance.now() + 200, maxTimeoutMs: 100, laneStartBudgetMs: 400 },
+      beforeAdmission,
+    );
+    expect(parent.deadline).toBe(performance.now() + 200);
+    await vi.advanceTimersByTimeAsync(150);
+    parent.laneReady();
+    expect(parent.remainingMs()).toBe(50);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(parent.signal.reason).toMatchObject({ code: "deadline" });
+    expect(parent.signal.reason).not.toBeInstanceOf(IsolatedLaneColdStart);
+
+    // The caller's abort still ends it at once, before the lane.
+    const caller = new AbortController();
+    const aborted = invocation(
+      {
+        parentDeadline: performance.now() + 1_000,
+        maxTimeoutMs: 100,
+        laneStartBudgetMs: 400,
+        signal: caller.signal,
+      },
+      beforeAdmission,
+    );
+    caller.abort();
+    expect(aborted.signal.reason).toMatchObject({ code: "cancelled" });
+    expect(() => invocation({ ...budget, laneStartBudgetMs: 0 }, beforeAdmission)).toThrow(
+      IsolatedRpcError,
+    );
     expect(vi.getTimerCount()).toBe(0);
   });
 

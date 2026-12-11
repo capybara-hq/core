@@ -1,11 +1,12 @@
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 /**
- * How long an isolated call may wait for its lane to start (after a deploy or an idle reap) before
- * it fails with {@link IsolatedLaneColdStart}. The wait does not count against the method's own
- * budget (`maxTimeoutMs`): once the lane is ready, the codec deadline is re-based on that moment
- * (lanes.ts). Lane starts reach the 5 s bucket at p95 on a CI runner (isolation-load's
- * `lane_start_seconds`).
+ * How long an isolated call may take to reach a ready lane before it fails with
+ * {@link IsolatedLaneColdStart}: the kernel's work ahead of the lane (preflight slot, grant check,
+ * admission queue) and the lane's start after a deploy or an idle reap. None of it counts against
+ * the method's own budget (`maxTimeoutMs`), which starts at the ready lane (codecs/index.ts
+ * `laneStartBudgetMs`, lanes.ts). Lane starts reach the 5 s bucket at p95 on a CI runner
+ * (isolation-load's `lane_start_seconds`).
  */
 export const LANE_COLD_START_BUDGET_MS = 10_000;
 
@@ -22,6 +23,19 @@ export function markIsolatedPoint<T extends object>(impl: T): T {
   return impl;
 }
 
+/** Whether `impl` is an isolated extension point implementation (or a kernel wrapper of one). */
+export function isIsolatedPoint(impl: unknown): boolean {
+  return typeof impl === "object" && impl !== null && isolatedPoints.has(impl);
+}
+
+/**
+ * Records `wrapper` as isolated when `impl` is: the kernel hands callers wrappers of point
+ * implementations (the in-flight tracker's Proxy), which are other objects than the one marked.
+ */
+export function inheritIsolatedPoint(impl: object, wrapper: object): void {
+  if (isolatedPoints.has(impl)) isolatedPoints.add(wrapper);
+}
+
 /**
  * A caller's time limit for one call to `impl`: `timeoutMs` (the SDK contract) for an in-process
  * implementation; for an isolated one, `timeoutMs` plus {@link LANE_COLD_START_BUDGET_MS}, the
@@ -29,12 +43,11 @@ export function markIsolatedPoint<T extends object>(impl: T): T {
  * the method's `maxTimeoutMs` once its lane is ready.
  */
 export function isolatedCallBudget(impl: unknown, timeoutMs: number): number {
-  const isolated = typeof impl === "object" && impl !== null && isolatedPoints.has(impl);
-  return isolated ? timeoutMs + LANE_COLD_START_BUDGET_MS : timeoutMs;
+  return isIsolatedPoint(impl) ? timeoutMs + LANE_COLD_START_BUDGET_MS : timeoutMs;
 }
 
 /**
- * The lane of an isolated call did not start within {@link LANE_COLD_START_BUDGET_MS}. Host-only:
+ * An isolated call did not reach a ready lane within {@link LANE_COLD_START_BUDGET_MS}. Host-only:
  * thrown by kernel code, never decoded from a child's frame (its code is a plain `deadline`, so
  * callers that only read `code` see a deadline). Callers that log it tell it from the extension's
  * own timeout by `instanceof` or {@link IsolatedLaneColdStart.reason}.

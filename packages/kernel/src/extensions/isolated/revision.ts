@@ -119,7 +119,7 @@ import {
   triggerVisible,
 } from "./codecs/trigger-source.js";
 import { searchReply, searchRequest, webSearchCodec } from "./codecs/web-search.js";
-import { markIsolatedPoint } from "./cold-start.js";
+import { LANE_COLD_START_BUDGET_MS, markIsolatedPoint } from "./cold-start.js";
 import { ConfigCredentialBroker, type CredentialConfig } from "./credential-broker.js";
 import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.js";
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
@@ -837,6 +837,15 @@ async function bind(
       throw new IsolatedRpcError("refused");
     }
     const facts = dispatchCall && callScopeOf(dispatchCall)?.facts;
+    // The method limit (maxTimeoutMs) starts at the ready lane (#1519). Everything before it (the
+    // preflight slot, the config and grant checks, the admission queue, a lane start) shares one
+    // budget, LANE_COLD_START_BUDGET_MS from here, capped by the parent deadline: the room
+    // `isolatedCallBudget` gives a caller on top of the method limit, so the whole call fits the
+    // caller's own limit (at most that budget plus maxTimeoutMs).
+    // The preflight and admission queues wait at most that long (admission also at most
+    // maxQueueWaitMs), the bound every other isolated call already queues under; their entry and
+    // per-principal limits are unchanged, so a queued codec call holds no more than one entry for
+    // no longer than any other call. The extension's own work still gets only maxTimeoutMs.
     const codec = method
       ? new CodecInvocation<unknown, unknown>(
           { invocation: randomUUID(), mode, orgId, role, revision },
@@ -848,6 +857,7 @@ async function bind(
               receivedAt + CODEC_RPC_CEILING_MS,
             ),
             maxReferences: codecCall?.credentialOperation ? 16 : 1,
+            laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
             ...(meta.signal && { signal: meta.signal }),
           },
         )

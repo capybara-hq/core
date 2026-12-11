@@ -1,5 +1,6 @@
 import { POLICY_HOOK_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { type LinkedSignal, linkSignals } from "../linked-signal.js";
+import { inheritIsolatedPoint } from "./isolated/cold-start.js";
 
 /**
  * 模型看到的工具结果：调用进行中提供它的插件实例被撤销（停用 / 卸载 / 升级），排空时限到了仍未结束而被中止。
@@ -321,6 +322,8 @@ export function trackCalls<T extends object>(
     }
     return settle(abort, entry, result);
   });
+  // the Proxy is what callers get from the registry: it keeps the isolated mark of `impl`
+  inheritIsolatedPoint(impl, proxy);
   if (byKeys === undefined) {
     byKeys = new Map();
     tracker.tracked.set(impl, byKeys);

@@ -2913,12 +2913,17 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
   const METHOD_MS = 2_000;
   let sequence = 0;
 
-  /** As revision.ts: the codec starts its limit before admission and follows the caller. */
+  /**
+   * A codec call that follows the caller. `preLane`: as revision.ts builds it, the method limit
+   * starts at the lane and the time before it has the lane start budget; otherwise the limit
+   * starts at construction.
+   */
   function codecCall(
     lanes: IsolatedLanes,
     orgId: string,
     args: unknown[],
     signal?: AbortSignal,
+    preLane = false,
   ): Promise<unknown> {
     const codec = new CodecInvocation(
       {
@@ -2932,6 +2937,7 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
         parentDeadline: performance.now() + CODEC_RPC_CEILING_MS,
         maxTimeoutMs: METHOD_MS,
         maxReferences: 0,
+        ...(preLane && { laneStartBudgetMs: LANE_COLD_START_BUDGET_MS }),
         ...(signal && { signal }),
       },
     );
@@ -3062,6 +3068,80 @@ describe("a cold lane start does not spend the codec's method limit (#1519)", ()
     lane.release();
     await expect(codecCall(lanes, "cold", ["next"])).resolves.toBe("next");
     expect(created.filter(({ org }) => org === "cold")).toHaveLength(1);
+  });
+
+  /** One serving lane per replica: a second org's call waits in admission for the process slot. */
+  const oneLane = () =>
+    new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 1 }));
+
+  /** Another org's call holds the only lane until released. */
+  async function busyLane(lanes: IsolatedLanes) {
+    const held = gate();
+    const entered = gate();
+    handleInvocation = (_method, payload) => {
+      const [arg] = (payload as Request).args;
+      if (arg !== "hold") return arg;
+      entered.resolve();
+      return held.promise.then(() => "held");
+    };
+    const holding = lanes.invoke("run", ["hold"], org("busy"));
+    await entered.promise;
+    return { holding, release: held.resolve };
+  }
+
+  it("answers a call that waits in admission longer than its method limit (preLane)", async () => {
+    const lanes = supervisor(oneLane());
+    await lanes.register();
+    const busy = await busyLane(lanes);
+    const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+    const pending = codecCall(lanes, "cold", ["answer"], undefined, true);
+    // No process slot for a lane of this org: the call waits in admission, before any lane.
+    await vi.advanceTimersByTimeAsync(METHOD_MS + 1);
+    busy.release();
+    await expect(busy.holding).resolves.toBe("held");
+    await expect(pending).resolves.toBe("answer");
+    // The extension gets its method limit from the ready lane, nothing banked from the wait.
+    const timeoutMs = calls.mock.calls.findLast(([method]) => method === "invoke")?.[2]?.timeoutMs;
+    expect(timeoutMs).toBe(METHOD_MS);
+  });
+
+  it("ends an admission wait at the lane start budget with a cold start error (preLane)", async () => {
+    const lanes = supervisor(
+      new IsolatedExtensionQuota(() => ({
+        ...STANDARD_CAPACITY,
+        servingLanes: 1,
+        maxQueueWaitMs: 30_000,
+      })),
+    );
+    await lanes.register();
+    const busy = await busyLane(lanes);
+    let settled = false;
+    const pending = codecCall(lanes, "cold", ["never sent"], undefined, true)
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.advanceTimersByTimeAsync(LANE_COLD_START_BUDGET_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await pending;
+    expect(error).toBeInstanceOf(IsolatedLaneColdStart);
+    expect(error).toMatchObject({ code: "deadline", reason: "lane_cold_start" });
+    busy.release();
+    await expect(busy.holding).resolves.toBe("held");
+  });
+
+  it("keeps the admission wait inside the method limit for a codec built without preLane", async () => {
+    const lanes = supervisor(oneLane());
+    await lanes.register();
+    const busy = await busyLane(lanes);
+    const pending = codecCall(lanes, "cold", ["late"]).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(METHOD_MS + 1);
+    const error = await pending;
+    expect(error).toMatchObject({ code: "deadline" });
+    expect(error).not.toBeInstanceOf(IsolatedLaneColdStart);
+    busy.release();
+    await expect(busy.holding).resolves.toBe("held");
   });
 
   it("shares one lane start among concurrent cold calls of the same org", async () => {

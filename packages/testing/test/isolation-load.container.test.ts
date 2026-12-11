@@ -26,6 +26,10 @@ import {
 } from "@capybara-hq/kernel";
 import { packPlugin } from "@capybara-hq/plugin-tools/pack";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import {
+  isolatedCallBudget,
+  LANE_COLD_START_BUDGET_MS,
+} from "../../kernel/src/extensions/isolated/cold-start.js";
 import { IsolatedLanes } from "../../kernel/src/extensions/isolated/lanes.js";
 import { fakeExtensionDir, packFixture } from "../src/fixtures.js";
 import { startArm } from "../src/isolation-load/arm.js";
@@ -464,7 +468,22 @@ describe.skipIf(isolationSkip !== null)(
             },
           },
         );
-        const app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
+        // the kernel's warnings (a left-out source's closed code, stage, budget and elapsed time),
+        // shown with a failed overview
+        const warnings: string[] = [];
+        const app = await startKernelApp(
+          config,
+          {
+            env: {},
+            logger: createLogger("warn", {
+              write: (line) => {
+                warnings.push(line.slice(0, 600));
+                if (warnings.length > 50) warnings.shift();
+              },
+            }),
+          },
+          { signals: new EventEmitter() },
+        );
         try {
           // Configured archives require isolation. Stage ordinary installs to exercise tier selection.
           const installs = app.get(ExtensionInstalls);
@@ -488,6 +507,9 @@ describe.skipIf(isolationSkip !== null)(
           const registry = app.get(ExtensionRegistry);
           // catalog 11 marks counter@1: the SDK contract runs isolated
           expect(registry.current(extension)?.isolated).toBe(true);
+          // the object the overview reads (the registry's entry) keeps the lane start budget
+          const listed = registry.list("counter").find((entry) => entry.plugin === extension)?.impl;
+          expect(isolatedCallBudget(listed, 1)).toBe(1 + LANE_COLD_START_BUDGET_MS);
           // a counter that offers a custom method is refused there, with the closed reason
           expect(registry.current(legacy)).toBeUndefined();
           const statusDb = createDb(db.url, 1);
@@ -529,12 +551,14 @@ describe.skipIf(isolationSkip !== null)(
             [b, 55],
             [a, 9],
           ] as const) {
+            const started = performance.now();
             const report = await admin({
               method: "GET",
               url: `/api/v1/admin/overview/usage-counters?orgId=${orgId}&tz=UTC`,
             });
-            expect(report.statusCode, report.body).toBe(200);
-            expect(report.json()).toMatchObject({
+            const context = `overview answered after ${Math.round(performance.now() - started)} ms: ${report.body}; kernel warnings:\n${warnings.join("\n")}`;
+            expect(report.statusCode, context).toBe(200);
+            expect(report.json(), context).toMatchObject({
               orgId,
               // the refused counter serves nothing, so the overview lists only the other one
               sources: [

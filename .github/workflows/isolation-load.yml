@@ -42,7 +42,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     # Includes the kernel net files the isolation test seam's resolution goes through, the seam
-    # itself and push delivery (the brokered push end-to-end test).
+    # itself, push delivery (the brokered push end-to-end test) and the sign-in flow (the isolated
+    # identity source's cold start test).
     paths:
       - '.github/workflows/isolation-load.yml'
       - 'packages/kernel/src/extensions/isolated/**'
@@ -51,6 +52,7 @@ on:
       - 'packages/kernel/src/net/public-address.ts'
       - 'packages/kernel/src/lifecycle/tokens.ts'
       - 'packages/kernel/src/push/**'
+      - 'packages/kernel/src/identity/sso.ts'
       - 'packages/testing/src/kernel-helpers.ts'
       - 'packages/testing/src/isolation-load/**'
       - 'packages/testing/src/isolation/**'
@@ -64,6 +66,7 @@ on:
       - 'packages/testing/fixtures/extensions/isolation-web-search/**'
       - 'packages/testing/fixtures/extensions/isolation-file-preview/**'
       - 'packages/testing/fixtures/extensions/isolation-counter/**'
+      - 'packages/testing/fixtures/extensions/isolation-identity/**'
       - 'packages/testing/test/isolation-points.container.test.ts'
       - 'packages/plugin-sdk/src/permission-catalog.ts'
       - 'packages/testing/src/replica-runner.ts'

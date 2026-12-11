@@ -15,6 +15,11 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import {
+  IsolatedLaneColdStart,
+  markIsolatedPoint,
+} from "../../src/extensions/isolated/cold-start.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import type { Account } from "../../src/identity/accounts.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -224,6 +229,42 @@ describe("push delivery", () => {
       expect(dispatch).toHaveBeenCalledOnce();
       expect(await registrationExists(id)).toBe(true);
       expect(lines.some((line) => line.includes("egress.proxy_unsupported"))).toBe(true);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it("logs an isolated provider's failed send by closed fields, never its message", async () => {
+    const id = await register("isolated-token-Rb40");
+    const host = k.app.get(PushProviderHost);
+    const provider = host.provider("fake-push");
+    if (!provider) throw new Error("Expected a push provider");
+    const failures = [new IsolatedLaneColdStart(), new Error("isolated provider text")];
+    const send = vi.fn(async () => {
+      throw failures.shift() ?? new IsolatedRpcError("failed");
+    });
+    const isolated = markIsolatedPoint({ apps: provider.apps.bind(provider), send });
+    const select = vi.spyOn(host, "provider").mockReturnValue(isolated);
+    try {
+      lines.length = 0;
+      const job = await settled((await owe(id)).jobId);
+      expect(await job.getState()).toBe("failed");
+      const logged = lines
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((record) => record.msg === "isolated push provider send failed");
+      expect(logged.slice(0, 3)).toEqual([
+        expect.objectContaining({
+          plugin: "fake-push",
+          registrationId: id,
+          code: "deadline",
+          reason: "lane_cold_start",
+          elapsedMs: expect.any(Number),
+        }),
+        expect.objectContaining({ code: "other", elapsedMs: expect.any(Number) }),
+        expect.objectContaining({ code: "failed", elapsedMs: expect.any(Number) }),
+      ]);
+      expect(lines.join("\n")).not.toContain("isolated provider text");
+      expect(lines.join("\n")).not.toContain("isolated-token-Rb40");
     } finally {
       select.mockRestore();
     }

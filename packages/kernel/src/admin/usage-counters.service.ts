@@ -7,8 +7,9 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
-import { COUNTER_READ_TIMEOUT_MS } from "../extensions/isolated/codecs/counter.js";
-import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { COUNTER_READ_TIMEOUT_MS, counterCodec } from "../extensions/isolated/codecs/counter.js";
+import { isIsolatedPoint, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isolatedFailureFields } from "../extensions/isolated/failure-fields.js";
 import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { ExtensionPointServing } from "../extensions/point-serving.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
@@ -20,6 +21,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { untilAborted } from "../until-aborted.js";
 import { addDays, dateIn, USAGE_WINDOW_DAYS } from "./usage.service.js";
@@ -28,6 +30,15 @@ const MAX_SOURCES = 16;
 const CONCURRENT_SOURCES = 4;
 /** Per source: one slow or failing provider never holds or fails the report. */
 const SOURCE_TIMEOUT_MS = COUNTER_READ_TIMEOUT_MS;
+/**
+ * An isolated source answers `configured()` and the read as two isolated calls, each with its own
+ * method limit from its ready lane; its lane may have to start once (`isolatedCallBudget`). The
+ * in-process budget alone ({@link SOURCE_TIMEOUT_MS}) left the read only what the first call's lane
+ * start and `configured()` had not used (#1519: `timed_out` on a slow cold start).
+ */
+const ISOLATED_SOURCE_METHODS_MS =
+  counterCodec.methods.configured.maxTimeoutMs +
+  counterCodec.methods.readUsageCounters.maxTimeoutMs;
 
 export interface UsageCounterSource {
   extension: string;
@@ -133,7 +144,15 @@ export class UsageCountersService {
       observations: [],
     });
     // the source's configured() and read; an isolated source's first call may start its lane
-    const signal = AbortSignal.timeout(isolatedCallBudget(impl, SOURCE_TIMEOUT_MS));
+    const isolated = isIsolatedPoint(impl);
+    const budgetMs = isolated
+      ? isolatedCallBudget(impl, ISOLATED_SOURCE_METHODS_MS)
+      : SOURCE_TIMEOUT_MS;
+    const bounded = linkSignals([]);
+    bounded.deadline(budgetMs);
+    const { signal } = bounded;
+    const startedAt = performance.now();
+    let stage: "configured" | "read" = "configured";
     try {
       if (!isUsageCounterProvider(impl)) return absent("unsupported");
       const source = await untilAborted(
@@ -142,6 +161,7 @@ export class UsageCountersService {
       );
       if (!source) return absent("unavailable");
       signal.throwIfAborted();
+      stage = "read";
       const result = await untilAborted(
         inflight.run(signal, (callSignal) =>
           impl.readUsageCounters({
@@ -182,8 +202,18 @@ export class UsageCountersService {
         status,
         error: err instanceof Error ? err.name : typeof err,
         ...(err instanceof IsolatedRpcError && { code: err.code }),
+        // an isolated source: the closed code (`caller_timeout` when this budget ran out, else
+        // the isolated call's own: `deadline`, with `lane_cold_start` when it never reached a
+        // ready lane), the elapsed time, the budget and the call it was in
+        ...(isolated && {
+          ...isolatedFailureFields(err, startedAt, { callerTimedOut: signal.aborted }),
+          budgetMs,
+          stage,
+        }),
       });
       return absent(status);
+    } finally {
+      bounded.dispose();
     }
   }
 }

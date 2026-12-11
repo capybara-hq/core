@@ -7,7 +7,8 @@ import {
   IsolatedIdentityRefused,
   isolatedIdentityRevision,
 } from "../extensions/isolated/codecs/identity-source.js";
-import { IsolatedLaneColdStart, isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
+import { isolatedFailureFields } from "../extensions/isolated/failure-fields.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { type HandoffRecord, handoffDonePath } from "../handoff/handoff-paths.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -263,6 +264,7 @@ export class SsoFlow {
       this.log.warn("Isolated identity request refused", { stage: "binding" });
       return fail("sso.unavailable");
     }
+    const startedAt = performance.now();
     try {
       const signal = AbortSignal.timeout(isolatedCallBudget(src, SSO_AUTHORIZE_TIMEOUT_MS));
       url = await src.authorizeUrl({
@@ -279,9 +281,10 @@ export class SsoFlow {
       if (proto !== "https:" && proto !== "http:") throw new Error("authorize URL must be http(s)");
     } catch (err) {
       if (isolatedIdentityRevision in src) {
+        // Closed fields only (the code, a lane cold start, the elapsed time), never a message
         this.log.warn("Isolated identity request refused", {
           stage: "authorize",
-          ...(err instanceof IsolatedLaneColdStart && { reason: err.reason }),
+          ...isolatedFailureFields(err, startedAt),
         });
       } else {
         this.log.warn("identity source authorizeUrl failed", { plugin, err });
@@ -369,6 +372,7 @@ export class SsoFlow {
     const entry = await this.entry(plugin);
     if (!entry) return fail("sso.unavailable");
     let identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>;
+    const startedAt = performance.now();
     try {
       if (this.isolatedBinding(plugin, entry.source) !== rec.isolatedBinding) {
         this.log.warn("Isolated identity request refused", { stage: "binding" });
@@ -399,6 +403,10 @@ export class SsoFlow {
           this.log.warn("isolated identity source refused the account", { plugin, by: err.by });
           return fail("sso.account_not_allowed");
         }
+        this.log.warn("Isolated identity request refused", {
+          stage: "callback",
+          ...isolatedFailureFields(err, startedAt),
+        });
         return fail("sso.provider_error");
       }
       // A deliberate refusal gets its own code; its message goes to the log only, never the URL
