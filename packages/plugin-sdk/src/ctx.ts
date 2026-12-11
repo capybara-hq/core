@@ -5,6 +5,7 @@ import type {
   DeviceServiceStatus,
   ServiceBlockedHost,
 } from "./device-provider.js";
+import type { ConsentState } from "./device-rules.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
@@ -227,17 +228,12 @@ export interface PersonalDeviceView {
   name: string;
   online: boolean;
   /**
-   * The device can run host services: false when it cannot (not a machine of the person's, or its
-   * provider is off), null otherwise (the machine's announced features do not reach the kernel, so
-   * the kernel never reports true today; a start answers the rest), never false for unknown.
+   * The machine owner's consent to host services ({@link ConsentState}, from the machine's last
+   * report): `on` allowed, `off` the machine asks its owner on the next start, `never` refused
+   * (`host_consent_missing`). Null while the machine has not reported its consent yet, or when the
+   * device runs no host services.
    */
-  hostServices: boolean | null;
-  /**
-   * Running outside the sandbox is allowed for the device (all ceilings and the owner's setting):
-   * false when a ceiling or the owner's known setting keeps it off, null while the machine's own
-   * setting is not known yet (it is read once the device has run).
-   */
-  outsideSandbox: boolean | null;
+  hostServices: ConsentState | null;
 }
 
 /**
@@ -271,7 +267,7 @@ export interface DeviceAccessCtx {
    * {@link DevicePersonScope} in a page action or query. Refuses with `host_not_declared`,
    * `capability_missing` (the extension is not enabled in the org, or the device's provider cannot
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
-   * `provider_unavailable`, `host_gate_closed`, `host_consent_missing` or `invalid_request` (a
+   * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
    * scope the kernel did not issue).
    */
   ensureHostService(
@@ -445,11 +441,9 @@ export type DeviceAccessErrorCode =
   /** A host service call for a service the extension did not list in `hostServices`. */
   | "host_not_declared"
   /**
-   * The host gate is closed for the device: a platform or org project reach cap is below
-   * `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+   * The machine's owner has not consented to host services on this device (`hostServices` is
+   * `never`), or not to this service.
    */
-  | "host_gate_closed"
-  /** The device owner has not consented to host services on this device. */
   | "host_consent_missing"
   /** A host service call for a device that is not the person's own personal device. */
   | "not_personal_device";
