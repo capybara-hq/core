@@ -8,7 +8,7 @@ import {
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
-import { PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
+import { ISOLATED_SINCE, PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
 import type { Finding } from "./source.js";
 
 /** The preseed record and the compose file that carries it (tools/release/src/bootstrap-preseed.ts). */
@@ -23,8 +23,10 @@ const FIX =
 /**
  * Rule `bootstrap-preseed` (offline, plan task 1.3f): the Compose quickstart's preseed was computed
  * for this tree. `docker/bootstrap-preseed.json` names the sha256 of `packages/kernel/bootstrap.json`
- * and the kernel's batch and review contracts and permission catalog version it was computed with;
- * any change to one of them needs the hashes recomputed. `docker/compose.yaml` must carry exactly
+ * and the kernel's batch and review contracts, permission catalog version and isolated extension
+ * points (`ISOLATED_SINCE`) it was computed with; any change to one of them needs the hashes
+ * recomputed. Marking a point isolatable changes the review of a pin that provides it (it no longer
+ * forces full access) without a catalog bump, so the points are compared, not just the version. `docker/compose.yaml` must carry exactly
  * the recorded hashes as the default of `CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS`. Whether the hashes
  * match the archives is proven by the compose smoke test, which needs the network.
  */
@@ -40,6 +42,7 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
     batchContract?: unknown;
     reviewContract?: unknown;
     catalog?: unknown;
+    isolatedSince?: unknown;
     reviews?: Record<string, unknown>;
   };
   try {
@@ -66,6 +69,15 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
         ),
       );
     }
+  }
+  if (canonicalPoints(preseed.isolatedSince) !== canonicalPoints(ISOLATED_SINCE)) {
+    findings.push(
+      at(
+        PRESEED_FILE,
+        1,
+        `computed with isolatedSince ${canonicalPoints(preseed.isolatedSince)}, the kernel marks ${canonicalPoints(ISOLATED_SINCE)}; ${FIX}`,
+      ),
+    );
   }
   const hashes = HOSTS.map((h) => preseed.reviews?.[h]);
   if (!hashes.every((h) => typeof h === "string" && HASH.test(h))) {
@@ -128,4 +140,12 @@ export async function checkBootstrapPreseedHashes(
     }
   }
   return findings;
+}
+
+/** A points record as JSON with its keys sorted ("none" when it is not an object). */
+function canonicalPoints(value: unknown): string {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return "none";
+  return JSON.stringify(
+    Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+  );
 }
