@@ -139,8 +139,9 @@ export const CONFIG_SCHEMA_UNSUPPORTED_KEY = "execution.config.unsupported";
 
 /**
  * The kernel's forcing key of an identity source outside the isolated sign-in slice
- * ({@link identitySourceShapeFits}): it runs in process under a server full-access grant instead of
- * being placed isolated and then refused by the admission.
+ * ({@link identitySourceShapeFits}) that nothing else forces into the server realm: it runs in
+ * process under a server full-access grant instead of being placed isolated and then refused by
+ * the admission. A server another key forces never gets it.
  */
 export const IDENTITY_SHAPE_UNSUPPORTED_KEY = "execution.identity.unsupported";
 
@@ -203,8 +204,6 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
   const unknownKeys: string[] = [];
   // a schema outside the subset forces full access, whether or not it declares a field
   if (input.configSchemaIsolatable === false) forcing.server.push(CONFIG_SCHEMA_UNSUPPORTED_KEY);
-  // an identity source outside the sign-in slice runs in process, never placed isolated and refused
-  if (!identitySourceShapeFits(input.keys)) forcing.server.push(IDENTITY_SHAPE_UNSUPPORTED_KEY);
   for (const key of input.keys) {
     const forced = forcedRealm(key, input.testIsolatedPoints);
     if (forced === "unknown") {
@@ -220,6 +219,17 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
   const hostServices = forcing.device.filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX));
   if (input.host !== "not_configured" && forcing.server.length === 0 && hostServices.length > 0) {
     forcing.server.push(...hostServices);
+  }
+  // An identity source outside the sign-in slice would be placed isolated and then refused by the
+  // admission (the same predicate): it runs in process instead. Only then: a server another key
+  // already forces keeps its keys, so a channel that also signs people in (Lark, Slack) keeps the
+  // grant it was reviewed under.
+  if (
+    input.host !== "not_configured" &&
+    forcing.server.length === 0 &&
+    !identitySourceShapeFits(input.keys)
+  ) {
+    forcing.server.push(IDENTITY_SHAPE_UNSUPPORTED_KEY);
   }
   if (!input.server && input.client === undefined) {
     return {

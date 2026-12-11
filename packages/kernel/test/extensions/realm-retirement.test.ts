@@ -499,6 +499,26 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
   });
 
+  it("retires only the identity and directory keys of a Lark-shaped grant: the channel keeps the realm", async () => {
+    await clearReplicas();
+    await replica("new", { catalog: 11, status: true });
+    const CHANNEL = "execution.provider.unsupported:channel@1";
+    const DIRECTORY = "execution.provider.unsupported:directory@1";
+    const IDENTITY = "execution.provider.unsupported:identity-source@1";
+    const rev = revision("lark-shaped");
+    // reviewed on catalog 10: every provider key forced the server, no shape key
+    await record(rev, { server: [CHANNEL, DIRECTORY, IDENTITY] });
+    const out = await retirement.retireIsolatedPoints();
+    expect(out.find((r) => r.revision.plugin === rev.plugin)).toMatchObject({
+      retired: [DIRECTORY, IDENTITY],
+      realmRetired: false,
+      remaining: [CHANNEL],
+    });
+    const after = await grants.live(rev);
+    expect(after?.retiredKeys).toEqual([]);
+    if (after) expect(leaseStateOf(after).realmsRevoked).toEqual([]);
+  });
+
   it("retires nothing without a marked point", async () => {
     await clearReplicas();
     await replica("new", { catalog: 10, status: true });

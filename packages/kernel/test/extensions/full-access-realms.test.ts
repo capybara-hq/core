@@ -452,3 +452,78 @@ describe("one placement check for the host and the install path (plan task 1.5a)
     expect(fits(section, host, g)).toBe(expected);
   });
 });
+
+describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)", () => {
+  const IDENTITY = "execution.provider.unsupported:identity-source@1";
+  const DIRECTORY = "execution.provider.unsupported:directory@1";
+  const CHANNEL = "execution.provider.unsupported:channel@1";
+  const SHAPE = "execution.identity.unsupported";
+  const purpose = { en: "Fixture", zh: "测试" };
+  const policy = {
+    label: purpose,
+    authorizeUrl: "https://identity.example/authorize",
+    tokenUrl: "https://identity.example/token",
+    body: "form",
+    clientIdField: "clientId",
+    clientSecretField: "clientSecret",
+    publicFields: [],
+    pkce: true,
+    purpose,
+    verification: {
+      kind: "oidc",
+      issuers: ["https://identity.example"],
+      jwksUrl: "https://identity.example/jwks",
+      algorithms: ["RS256"],
+      requiredClaims: [],
+    },
+    mapping: { subject: "sub", tenant: { kind: "claim", field: "hd" } },
+  };
+  const point = (value: string) => ({ value, purpose });
+  // Lark and Slack: a channel that also signs people in and syncs the directory
+  const larkShaped = sectionOf({
+    provides: [point("channel@1"), point("identity-source@1"), point("directory@1")],
+    permissions: { identityPolicy: policy },
+  });
+  // only an identity source, outside the slice (it also declares kv)
+  const identityPlusKv = sectionOf({
+    provides: [point("identity-source@1")],
+    permissions: { identityPolicy: policy, kv: true },
+  });
+
+  it("adds no shape key where another key already forces the server", () => {
+    const placement = revisionPlacementOf(install(larkShaped), "available", undefined);
+    expect(placement.decision.fullAccess).toEqual({ server: [CHANNEL] });
+  });
+
+  it("keeps a Lark-shaped revision in process under its catalog 10 grant, before and after retirement", () => {
+    // the grant a review on catalog 10 recorded: every provider key forced the server
+    const old = grant({ server: [CHANNEL, DIRECTORY, IDENTITY] });
+    const before = revisionPlacementOf(install(larkShaped), "available", old);
+    expect(before).toMatchObject({ placement: "in_process", uncovered: {} });
+    // ForcingKeyRetirement retires the marked points' keys; the channel's keeps the realm
+    const retired = grant(
+      { server: [CHANNEL, DIRECTORY, IDENTITY] },
+      { retiredForcing: { server: [DIRECTORY, IDENTITY] } },
+    );
+    const after = revisionPlacementOf(install(larkShaped), "available", retired);
+    expect(after).toMatchObject({ placement: "in_process", uncovered: {} });
+    expect(after.decision.server).toEqual({ mode: "full-access", forcingKeys: [CHANNEL] });
+  });
+
+  it("sends an identity-only revision outside the slice back to review under its old grant", () => {
+    const placement = revisionPlacementOf(
+      install(identityPlusKv),
+      "available",
+      grant({ server: [IDENTITY] }),
+    );
+    expect(placement.decision.fullAccess).toEqual({ server: [SHAPE] });
+    expect(placement).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [SHAPE] },
+    });
+    // a review on catalog 11 grants the shape key: in process again
+    expect(
+      revisionPlacementOf(install(identityPlusKv), "available", grant({ server: [SHAPE] })),
+    ).toMatchObject({ placement: "in_process", uncovered: {} });
+  });
+});
