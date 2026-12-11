@@ -42,7 +42,9 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   under the host gate (the machine's reported consent: `hostServices: "never"` is refused
   `host_consent_missing` without calling the provider; no platform or org setting takes part) and
   after the owner's on-machine consent to the exact files digest
-  (a dialog on the machine, or `capybara-device prompts allow <id>` on a headless one), never
+  (a dialog on the machine, or `capybara-device prompts allow <id>` on a headless one; a start
+  may wait up to 90 s for the dialog, so a tool that starts host services declares `timeoutMs` of
+  at least 120 s and the provider's start request allows at least that), never
   the command review; each new process
   is audited `device.host_service.started`; only the host methods reach them (the ordinary
   service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
