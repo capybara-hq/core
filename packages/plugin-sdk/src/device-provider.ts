@@ -364,10 +364,15 @@ export function parseExecResult(x: unknown): ExecResult {
 export interface ExecStatus {
   /**
    * `running`; `exited` (it ended: finished, timed out, killed or aborted); `unknown` (the provider
-   * has no record of the tag, which on a live instance means it never ran there).
+   * can prove the tag never started on this instance). On a suspended or paused instance a provider
+   * that cannot tell may answer `exited` without an exit code (`exitCode: null`): the outcome is
+   * unknown, and the call must not be run again.
    */
   state: "running" | "exited" | "unknown";
-  /** With `exited`: the exit code, null when it was killed, timed out or aborted. */
+  /**
+   * With `exited`: the exit code, null when it was killed, timed out or aborted, or when its
+   * outcome is unknown (a suspended or paused instance).
+   */
   exitCode?: number | null;
   /** What the command met on the private network so far ({@link ExecResult.network}). */
   network?: ExecNetworkReport;
@@ -960,10 +965,15 @@ export interface DeviceStream {
  * its {@link OperationRules}, and the provider enforces them: writes only under
  * `rules.writeRoots` (or anywhere in the instance for `"instance"`), the private hosts named in
  * `rules.privateHosts` and no other private address, the public network as `rules.publicNetwork`
- * says. It may apply the union of the private hosts it was sent to the whole instance or
- * connection (design §6.2). Whatever the rules say, it closes cloud metadata
- * (`DEVICE_METADATA_CIDRS` and the metadata host names) for the whole instance and keeps loopback
- * open inside the instance, so a listener one command starts is reached from the next.
+ * says. Whatever the rules say, it closes cloud metadata (`DEVICE_METADATA_CIDRS` and the
+ * metadata host names) for the whole instance and keeps loopback open inside the instance, so a
+ * listener one command starts is reached from the next. A platform that serves metadata the
+ * provider cannot close is an explicit residual the provider documents (for example device-e2b
+ * and E2B's MMDS: design §6.5, the documented residual of `denyOut`).
+ *
+ * Reads are not governed by rules: a device without an owner is readable instance-wide, an owner
+ * device as far as the machine's fixed deny list allows. Among the file calls only `readFile`,
+ * `writeFile` and `stat` carry rules; `list` and `scan` carry none.
  *
  * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
  * work call. The public network a provider applies to the whole instance (an egress proxy, a
@@ -975,12 +985,16 @@ export interface DeviceStream {
  *   provider's own process, until it receives new rules, it must not widen the network beyond the
  *   last rules it received. Provider review and the provider's own tests prove the restart
  *   behaviour; the conformance suite does not.
- * - Narrowing cuts open connections: when the call carrying narrower rules returns, new
- *   connections to destinations no longer allowed are refused, and established connections to such
- *   destinations have been terminated within that same call. Terminated means both endpoints
- *   observe the connection closed (FIN or RST) before the call returns; silently dropping its
- *   packets does not count. This holds for everything already running in the instance, background
- *   commands and device services included.
+ * - Narrowing the public network cuts open connections: when the call carrying a narrower
+ *   `rules.publicNetwork` returns, new connections to destinations no longer allowed are refused,
+ *   and established connections to such destinations have been terminated within that same call.
+ *   Terminated means both endpoints observe the connection closed (FIN or RST) before the call
+ *   returns; silently dropping its packets does not count. This holds for everything already
+ *   running in the instance, background commands and device services included.
+ * - Private hosts: a provider may apply the union of the `rules.privateHosts` it was sent per tag
+ *   or to the whole instance or connection (design §6.2). When a private host is revoked, the
+ *   kernel enforces it by `kill({ tags })` of the tags that hold it, so the provider need not cut
+ *   connections to it one by one.
  *
  * **File systems and instances.** `createFileSystem` makes a device's files; they live until
  * `destroyFileSystem` (the device is deleted). `create` makes an instance attached to an
@@ -1123,9 +1137,11 @@ export interface DeviceProvider {
    * aborted command ended and to settle a call whose outcome it lost.
    *
    * The provider **must** keep the record of every tag it ran for as long as the instance exists
-   * (across suspend and resume), so `unknown` on a live instance means the tag never ran there:
-   * the kernel relies on it to settle a lost call as not run, and never runs a call twice. A gone
-   * instance throws {@link SandboxGoneError}. A read only: it never starts or resumes the
+   * (across suspend and resume), and answers `unknown` only when it can prove the tag never started
+   * there: the kernel settles a lost call by this answer, as not run on `unknown`, and never runs a
+   * call twice. On a suspended or paused instance it may answer
+   * `{ state: "exited", exitCode: null }` when it cannot tell more: outcome unknown, never re-run.
+   * A gone instance throws {@link SandboxGoneError}. A read only: it never starts or resumes the
    * instance.
    */
   backgroundStatus(
@@ -1192,6 +1208,8 @@ export interface DeviceProvider {
    * `false`, and so is a link whose target the device cannot reach). Returns null only when the
    * path does not exist and the device could reach it; a path it cannot reach throws (a policy
    * refusal), as does a path that is a file or a directory that cannot be read.
+   *
+   * It carries no rules: reads are not governed by rules (see "Rules" above).
    *
    * Optional: a provider without it (or without {@link DeviceProvider.scan}) offers no projects,
    * and its conversations stay in free mode.
