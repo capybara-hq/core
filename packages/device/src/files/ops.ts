@@ -7,18 +7,50 @@
  * 2. refuse what the deny list covers, for reads and writes;
  * 3. for a write, require the resolved path to lie under a write root and outside the protected
  *    paths, and refuse a final component that is a link;
- * 4. write `<dir>/.capybara-tmp-<random>` opened with `O_NOFOLLOW`, `fsync` it, rename it into
- *    place;
- * 5. before the rename, check that the parent's `realpath` is still the checked one, else remove
- *    the temporary file and refuse.
+ * 4. pin the checked directory and work relative to it: a read opens the final name with
+ *    `O_NOFOLLOW`; a write creates missing directories one by one, writes
+ *    `.capybara-tmp-<random>` (`O_CREAT|O_EXCL|O_NOFOLLOW`), `fsync`s it and renames it onto the
+ *    final name;
+ * 5. before the rename, check that the pinned directory still is the checked one, else remove the
+ *    temporary file and refuse.
  *
- * A remaining rename race only lets a process that can already write inside a write root redirect
- * a write within its reach. The results have the shapes of the former native helper's methods.
+ * Why the pin is the working directory: checking a path and then opening it by path again lets a
+ * concurrent process swap an intermediate component for a link between the two, and `O_NOFOLLOW`
+ * guards only the last component. That would let a sandboxed command read a denied secret or
+ * place a write (or a temporary file with its bytes) in a protected directory, outside every root.
+ * Node has no `openat` / `mkdirat` / `renameat`, but the working directory is a reference to an
+ * inode: after `process.chdir(dir)`, `getcwd` tells where that inode really is, and relative names
+ * resolve inside it however the path is swapped afterwards. Each operation therefore runs in ONE
+ * synchronous block (no `await`, so no other JavaScript of this process runs meanwhile):
+ * `chdir`, refuse unless the real working directory equals the checked one, operate on relative
+ * names, `chdir` back in `finally`. The device uses absolute paths everywhere else, and the
+ * libuv threadpool work it starts uses absolute paths too, so the brief change of the working
+ * directory affects nothing else. The blocks block the event loop for one bounded transfer (at
+ * most 16 MiB, one `fsync`), and `process.chdir` needs the main thread.
+ *
+ * What remains: a process that can move the pinned directory itself can move it only to places it
+ * can write, which the sandbox never makes protected or denied. The results have the shapes of the
+ * former native helper's methods.
  */
 
 import { randomBytes } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, stat, unlink } from "node:fs/promises";
+import {
+  closeSync,
+  constants,
+  type Dirent,
+  fchmodSync,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  renameSync,
+  type Stats,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
 import {
   DEVICE_SCAN_SKIPPED_BASE_DIRS,
@@ -32,6 +64,7 @@ import {
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
+import { writeRootRefusal } from "../rules/write-roots.js";
 
 /** The prefix of the temporary file a write renames into place. */
 export const MACHINE_WRITE_TEMP_PREFIX = ".capybara-tmp-";
@@ -41,8 +74,13 @@ const MAX_TRANSFER_BYTES = 16 * 1024 * 1024;
 
 /** Test seams of {@link MachineFiles}. Never set in production. */
 export interface MachineFilesOptions {
-  /** Runs after the temporary file is written and synced, before the parent check and rename. */
-  beforeRename?: (step: { path: string; parent: string; tempPath: string }) => void | Promise<void>;
+  /** Runs after the path checks, right before the checked directory is pinned. */
+  beforePin?: (step: { dir: string }) => void;
+  /**
+   * Runs synchronously inside the pinned block, after the temporary file is written and synced,
+   * before the pinned directory is checked again and the rename.
+   */
+  beforeRename?: (step: { path: string; parent: string; tempName: string }) => void;
 }
 
 const errnoOf = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
@@ -74,16 +112,76 @@ function checkedBound(v: unknown, what: string, max: number): number {
   return v;
 }
 
+/**
+ * Where the working directory's inode is now. `process.cwd()` caches its answer until the next
+ * `process.chdir`, so `chdir(".")` (which stays on the same inode) drops the cache first.
+ */
+function currentDirectory(): string {
+  process.chdir(".");
+  return process.cwd();
+}
+
+/**
+ * Runs `fn` with the working directory pinned to `dir`, refused (`changed`) unless the pinned inode
+ * really is at `dir`. Synchronous by design (see the file header); `fn` must not await.
+ */
+function pinned<T>(
+  dir: string,
+  changed: () => Error,
+  fn: () => T,
+  beforePin?: MachineFilesOptions["beforePin"],
+): T {
+  let saved: string;
+  try {
+    saved = process.cwd();
+  } catch {
+    saved = "/";
+  }
+  try {
+    beforePin?.({ dir });
+    process.chdir(dir);
+    if (currentDirectory() !== dir) throw changed();
+    return fn();
+  } finally {
+    try {
+      process.chdir(saved);
+    } catch {
+      process.chdir("/");
+    }
+  }
+}
+
+/** The directory and name an operation on the resolved path `p` pins and uses. */
+const split = (p: string) =>
+  p === "/" ? { dir: "/", name: "." } : { dir: dirname(p), name: basename(p) };
+
 /** The fixed rules and write roots of one operation, applied to its file operations. */
 export class MachineFiles {
   private readonly roots: readonly string[];
 
+  /**
+   * `roots` are the operation's effective write roots; each is resolved and checked again
+   * ({@link writeRootRefusal}), and a refused one is dropped.
+   */
   constructor(
     private readonly f: FixedRules,
     roots: string[],
     private readonly options: MachineFilesOptions = {},
   ) {
-    this.roots = roots.map(resolveMachinePath);
+    const kept: string[] = [];
+    for (const root of roots) {
+      try {
+        const resolved = resolveMachinePath(root);
+        if (writeRootRefusal(resolved, f) === null) kept.push(resolved);
+      } catch {
+        // an invalid or unresolvable root is no root
+      }
+    }
+    this.roots = kept;
+  }
+
+  private pin<T>(dir: string, changed: () => Error, fn: () => T): T {
+    return pinned(dir, changed, fn, this.options.beforePin);
   }
 
   /** The resolved path of a read, refused when the deny list covers it. */
@@ -96,11 +194,11 @@ export class MachineFiles {
   }
 
   /** The resolved path of a write, refused unless the rules admit it. */
-  private async writeTarget(p: unknown): Promise<string> {
+  private writeTarget(p: unknown): string {
     const path = checkedPath(p);
     let link: Stats | undefined;
     try {
-      link = await lstat(path);
+      link = lstatSync(path);
     } catch (e) {
       if (!isMissing(e)) throw e;
     }
@@ -122,34 +220,6 @@ export class MachineFiles {
     return resolved;
   }
 
-  /** Creates the missing directories of `dir` one by one, each checked to stay where it was made. */
-  private async ensureDirectory(dir: string, path: string): Promise<void> {
-    const missing: string[] = [];
-    let current = dir;
-    for (;;) {
-      try {
-        const s = await lstat(current);
-        if (!s.isDirectory()) throw denied("write", path, "a parent is not a directory");
-        break;
-      } catch (e) {
-        if (!isMissing(e)) throw e;
-        missing.unshift(basename(current));
-        current = dirname(current);
-      }
-    }
-    for (const name of missing) {
-      const next = join(current, name);
-      try {
-        await mkdir(next, 0o755);
-      } catch (e) {
-        if (errnoOf(e) !== "EEXIST") throw e;
-      }
-      if ((await realpath(next)) !== next)
-        throw denied("write", path, "a parent directory changed while it was created");
-      current = next;
-    }
-  }
-
   async readFile(
     p: string,
     opts: { maxBytes: number; signal?: AbortSignal },
@@ -157,29 +227,38 @@ export class MachineFiles {
     opts.signal?.throwIfAborted();
     const maxBytes = checkedBound(opts.maxBytes, "byte limit", MAX_TRANSFER_BYTES);
     const target = this.readTarget(p);
-    let fh: Awaited<ReturnType<typeof open>>;
+    const { dir, name } = split(target);
+    const changed = () => denied("read", target, "a directory on the path changed");
     try {
-      fh = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      return this.pin(dir, changed, () => {
+        let fd: number;
+        try {
+          fd = openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        } catch (e) {
+          if (isMissing(e) || errnoOf(e) === "EISDIR") return null;
+          if (errnoOf(e) === "ELOOP") throw denied("read", target, "the path changed to a link");
+          throw e;
+        }
+        try {
+          const info = fstatSync(fd);
+          if (info.isDirectory()) return null;
+          if (!info.isFile()) throw new Error("Reads require a regular file");
+          const want = Math.min(info.size, maxBytes);
+          const data = Buffer.alloc(want);
+          let read = 0;
+          while (read < want) {
+            const n = readSync(fd, data, read, want - read, read);
+            if (n === 0) break;
+            read += n;
+          }
+          return { data: data.subarray(0, read), truncated: info.size > maxBytes };
+        } finally {
+          closeSync(fd);
+        }
+      });
     } catch (e) {
-      if (isMissing(e) || errnoOf(e) === "EISDIR") return null;
-      if (errnoOf(e) === "ELOOP") throw denied("read", target, "the path changed to a link");
+      if (isMissing(e)) return null;
       throw e;
-    }
-    try {
-      const info = await fh.stat();
-      if (info.isDirectory()) return null;
-      if (!info.isFile()) throw new Error("Reads require a regular file");
-      const want = Math.min(info.size, maxBytes);
-      const data = Buffer.alloc(want);
-      let read = 0;
-      while (read < want) {
-        const { bytesRead } = await fh.read(data, read, want - read, read);
-        if (bytesRead === 0) break;
-        read += bytesRead;
-      }
-      return { data: data.subarray(0, read), truncated: info.size > maxBytes };
-    } finally {
-      await fh.close();
     }
   }
 
@@ -187,71 +266,121 @@ export class MachineFiles {
     signal?.throwIfAborted();
     if (data.byteLength > MAX_TRANSFER_BYTES)
       throw new SandboxScopeDeniedError("Write exceeds the bounded transport");
-    const target = await this.writeTarget(p);
+    const target = this.writeTarget(p);
     const parent = dirname(target);
-    await this.ensureDirectory(parent, target);
-    const checkedParent = await realpath(parent);
-    if (checkedParent !== parent)
-      throw denied("write", target, "the parent directory changed during the check");
-    let existing: Stats | undefined;
-    try {
-      existing = await lstat(target);
-    } catch (e) {
-      if (!isMissing(e)) throw e;
-    }
-    if (existing && !existing.isFile())
-      throw existing.isSymbolicLink()
-        ? denied("write", target, "the path is a symbolic link")
-        : new Error("Writes require a regular file");
-    const tempPath = join(parent, `${MACHINE_WRITE_TEMP_PREFIX}${randomBytes(8).toString("hex")}`);
-    const fh = await open(
-      tempPath,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      existing ? existing.mode & 0o7777 : 0o666,
-    );
-    let identity: { dev: number; ino: number } | undefined;
-    try {
+    const name = basename(target);
+    // the deepest existing ancestor of the parent: the resolved path is its realpath plus the rest
+    const missing: string[] = [];
+    let anchor = parent;
+    for (;;) {
       try {
-        const info = await fh.stat();
-        identity = { dev: info.dev, ino: info.ino };
-        if (existing) await fh.chmod(existing.mode & 0o7777);
-        let written = 0;
-        while (written < data.byteLength) {
-          const { bytesWritten } = await fh.write(data, written, data.byteLength - written);
-          if (bytesWritten === 0) throw new Error("Write made no progress");
-          written += bytesWritten;
-        }
-        await fh.sync();
-      } finally {
-        await fh.close();
+        lstatSync(anchor);
+        break;
+      } catch (e) {
+        if (!isMissing(e)) throw e;
+        missing.unshift(basename(anchor));
+        anchor = dirname(anchor);
       }
-      await this.options.beforeRename?.({ path: target, parent, tempPath });
-      signal?.throwIfAborted();
-      if ((await realpath(parent)) !== checkedParent)
-        throw denied("write", target, "the parent directory changed before the rename");
-      await rename(tempPath, target);
-    } catch (e) {
-      await removeTemp(tempPath, identity);
-      throw e;
     }
+    const changed = () => denied("write", target, "a parent directory changed during the write");
+    this.pin(anchor, changed, () => {
+      let current = anchor;
+      for (const part of missing) {
+        try {
+          mkdirSync(part, 0o755);
+        } catch (e) {
+          if (errnoOf(e) !== "EEXIST") throw e;
+        }
+        current = join(current, part);
+        process.chdir(part);
+        if (currentDirectory() !== current) throw changed();
+      }
+      let existing: Stats | undefined;
+      try {
+        existing = lstatSync(name);
+      } catch (e) {
+        if (!isMissing(e)) throw e;
+      }
+      if (existing && !existing.isFile())
+        throw existing.isSymbolicLink()
+          ? denied("write", target, "the path is a symbolic link")
+          : new Error("Writes require a regular file");
+      const mode = existing ? existing.mode & 0o777 : 0o666;
+      const tempName = `${MACHINE_WRITE_TEMP_PREFIX}${randomBytes(8).toString("hex")}`;
+      const fd = openSync(
+        tempName,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        mode,
+      );
+      try {
+        try {
+          if (existing) fchmodSync(fd, mode);
+          let written = 0;
+          while (written < data.byteLength) {
+            const n = writeSync(fd, data, written, data.byteLength - written);
+            if (n === 0) throw new Error("Write made no progress");
+            written += n;
+          }
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        this.options.beforeRename?.({ path: target, parent, tempName });
+        signal?.throwIfAborted();
+        if (currentDirectory() !== parent)
+          throw denied("write", target, "the parent directory changed before the rename");
+        let now: Stats | undefined;
+        try {
+          now = lstatSync(name);
+        } catch (e) {
+          if (!isMissing(e)) throw e;
+        }
+        if (now && !now.isFile())
+          throw denied("write", target, "the path changed before the rename");
+        renameSync(tempName, name);
+      } catch (e) {
+        try {
+          unlinkSync(tempName); // relative: inside the pinned directory, wherever it moved
+        } catch {
+          // already gone
+        }
+        throw e;
+      }
+    });
   }
 
   async stat(p: string, signal?: AbortSignal): Promise<{ size: number; isDir: boolean } | null> {
     signal?.throwIfAborted();
     const target = this.readTarget(p);
+    return this.statResolved(target);
+  }
+
+  /** `lstat` of a resolved, checked path through its pinned directory; null when missing. */
+  private statResolved(target: string): { size: number; isDir: boolean } | null {
+    const { dir, name } = split(target);
     try {
-      const info = await lstat(target);
-      if (info.isSymbolicLink()) return null; // a dangling link
-      return { size: info.size, isDir: info.isDirectory() };
+      return this.pin(
+        dir,
+        () => denied("read", target, "a directory on the path changed"),
+        () => {
+          const info = lstatSync(name);
+          if (info.isSymbolicLink()) return null; // a dangling or swapped link
+          return { size: info.size, isDir: info.isDirectory() };
+        },
+      );
     } catch (e) {
       if (isMissing(e)) return null;
       throw e;
     }
   }
 
-  /** Names and directory flags in code-unit order, a link reported by what it reaches. */
-  private async entries(dir: string): Promise<{ name: string; isDir: boolean; isLink: boolean }[]> {
-    const dirents = await readdir(dir, { withFileTypes: true });
+  /** Names and directory flags of a resolved, checked directory, in code-unit order. */
+  private entries(dir: string): { name: string; isDir: boolean; isLink: boolean }[] {
+    const dirents: Dirent[] = this.pin(
+      dir,
+      () => denied("read", dir, "a directory on the path changed"),
+      () => readdirSync(".", { withFileTypes: true }),
+    );
     return dirents
       .map((d) => ({ name: d.name, isDir: d.isDirectory(), isLink: d.isSymbolicLink() }))
       .sort((a, b) => byUnits(a.name, b.name));
@@ -264,9 +393,9 @@ export class MachineFiles {
     opts.signal?.throwIfAborted();
     const limit = checkedBound(opts.limit, "entry limit", Number.MAX_SAFE_INTEGER);
     const target = this.readTarget(p);
-    let all: Awaited<ReturnType<MachineFiles["entries"]>>;
+    let all: { name: string; isDir: boolean; isLink: boolean }[];
     try {
-      all = await this.entries(target);
+      all = this.entries(target);
     } catch (e) {
       if (errnoOf(e) === "ENOENT") return null;
       throw e;
@@ -276,8 +405,7 @@ export class MachineFiles {
       let dir = isDir;
       if (isLink)
         try {
-          const reached = this.readTarget(join(target, name));
-          dir = (await stat(reached)).isDirectory();
+          dir = this.statResolved(this.readTarget(join(target, name)))?.isDir ?? false;
         } catch {
           dir = false;
         }
@@ -307,9 +435,9 @@ export class MachineFiles {
         opts.signal?.throwIfAborted();
         if (visits >= MAX_DEVICE_SCAN_DIRS) break;
         visits++;
-        let entries: Awaited<ReturnType<MachineFiles["entries"]>>;
+        let entries: { name: string; isDir: boolean; isLink: boolean }[];
         try {
-          entries = await this.entries(this.readTarget(path));
+          entries = this.entries(this.readTarget(path));
         } catch (e) {
           if (depth === 0) {
             if (errnoOf(e) === "ENOENT") return [];
@@ -338,18 +466,5 @@ export class MachineFiles {
       .filter((p) => isDeviceProjectName(basename(p)) && validateSandboxPathShape(p).length === 0)
       .slice(0, MAX_DEVICE_SCAN_RESULTS)
       .map((path) => ({ path, suggestedName: basename(path) }));
-  }
-}
-
-/** Removes a temporary file this write made, only while the name still holds that file. */
-async function removeTemp(
-  tempPath: string,
-  identity: { dev: number; ino: number } | undefined,
-): Promise<void> {
-  try {
-    const s = await lstat(tempPath);
-    if (identity && s.dev === identity.dev && s.ino === identity.ino) await unlink(tempPath);
-  } catch {
-    // gone or moved with its swapped parent: nothing to remove here
   }
 }
