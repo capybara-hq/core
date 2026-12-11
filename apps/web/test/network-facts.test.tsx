@@ -127,10 +127,34 @@ describe("devices with an owner (device model simplification §6.8)", () => {
       expect(calls.some((c) => c.url.endsWith("/conversations/c1/device"))).toBe(true),
     );
     // the address fact stays; the org host, its request and its settings link are gone
-    await vi.waitFor(() => expect(container.textContent).not.toContain("files.slack.com"));
-    expect(container.textContent).toContain("10.0.0.2");
+    await vi.waitFor(() => expect(container.textContent).toContain("10.0.0.2"));
+    expect(container.textContent).not.toContain("files.slack.com");
     expect(screen.queryByRole("button", { name: N.ask })).toBeNull();
     expect(screen.queryByRole("link", { name: N.openSettings })).toBeNull();
     expect(calls.some((c) => c.url.endsWith(`${ORG}/settings`))).toBe(false);
+  });
+
+  it("a device without an owner keeps the org layer once its read answers", async () => {
+    stubApi({
+      [`GET ${ORG}/conversations/c1/device`]: () =>
+        json(200, { device: { id: "d1", name: "Build box", dialIn: false } }),
+      [`GET ${ORG}/settings`]: () => json(200, settings(false)),
+    });
+    const { container } = renderFacts();
+    expect(await screen.findByRole("button", { name: N.ask })).toBeTruthy();
+    expect(container.textContent).toContain("files.slack.com");
+    expect(container.textContent).toContain("10.0.0.2");
+  });
+
+  it("while the device read is pending it shows a loading line, never either form", async () => {
+    stubApi({
+      [`GET ${ORG}/conversations/c1/device`]: () => new Promise<Response>(() => {}),
+      [`GET ${ORG}/settings`]: () => json(200, settings(false)),
+    });
+    const { container } = renderFacts();
+    expect(await screen.findByRole("status", { name: en.common.loading })).toBeTruthy();
+    expect(container.textContent).not.toContain("files.slack.com");
+    expect(container.textContent).not.toContain("10.0.0.2");
+    expect(screen.queryByRole("button", { name: N.ask })).toBeNull();
   });
 });
