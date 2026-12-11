@@ -23,6 +23,7 @@
  */
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, readlink, rm } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
@@ -152,6 +153,15 @@ export function egressViolation(files: {
     if (address && !address.startsWith("127.")) return `the IPv4 address ${address}`;
   }
   return undefined;
+}
+
+/** Whether process `pid` exists (a zombie counts as gone). */
+function alive(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return false;
+  }
 }
 
 const exited = (c: ChildProcess) => c.exitCode !== null || c.signalCode !== null;
@@ -336,7 +346,10 @@ export class ConnectionNetns {
     bridge.stdout?.resume();
     bridge.stderr?.resume();
     bridge.once("exit", () => {
-      if (!this.stopped) this.o.onDiagnostic?.("The reverse forwarder stopped");
+      if (!this.stopped)
+        this.fail(
+          "The reverse forwarder of the connection's network namespace stopped; reconnect the device",
+        );
     });
   }
 
@@ -387,6 +400,13 @@ export class ConnectionNetns {
 
   private async refreshForwards(): Promise<void> {
     if (this.polling || this.stopped || this.failure) return;
+    // pasta gone: the host's loopback no longer reaches the namespace (egress stays closed)
+    if (this.pastaPid && !alive(this.pastaPid)) {
+      this.fail(
+        "pasta, which brings the host's loopback into the connection's network namespace, ended; reconnect the device",
+      );
+      return;
+    }
     this.polling = true;
     try {
       const now = await this.listeners();

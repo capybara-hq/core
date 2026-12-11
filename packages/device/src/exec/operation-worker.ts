@@ -14,7 +14,7 @@ import { linuxQuarantine, type QuarantineLease } from "./linux-quarantine.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import {
   linuxDenyWrite,
-  linuxGitRules,
+  linuxIndexRules,
   linuxPlaceholders,
   linuxServiceDenyWrite,
 } from "./linux-write-denies.js";
@@ -131,6 +131,11 @@ export interface MacWorkerRequest {
    * (for `commands.log`; the exec result lists it in `quarantined`).
    */
   onQuarantine?: (path: string, moved: string) => void;
+  /**
+   * Linux: the longest the index of the write roots may take before the command is refused, and a
+   * post-command sweep before it is reported unfinished (default `PROTECT_BUDGET_MS`; a test seam).
+   */
+  protectBudgetMs?: number;
 }
 export interface MacWorkerHandle {
   ready: Promise<void>;
@@ -475,6 +480,8 @@ export async function startMacOperationWorker(
   // Linux: this command holds the process's placeholders until its worker ended
   let placeholdersHeld = false;
   let quarantine: QuarantineLease | undefined;
+  let linuxRoots: string[] = [];
+  let linuxDenied: string[] = [];
   const completion = (async (): Promise<ExecResult> => {
     try {
       // Sandboxed workers import only the sealed private copy of the verified runtime closure the
@@ -548,10 +555,11 @@ export async function startMacOperationWorker(
         if (process.platform === "linux") {
           // join the connection's namespace instead of one per command (shared loopback)
           Object.assign(config.network, { linuxNetworkNamespacePid: request.linuxNetnsPid });
-          // bubblewrap holds no `**` pattern: name every `.git` in the write roots literally
-          const git = linuxGitRules(
-            config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
-          );
+          // bubblewrap holds no pattern: what the index holds under the write roots is named
+          // literally (a root whose index is not complete within the budget refuses the command)
+          linuxRoots = effectiveWriteRoots(request.rules, request.fixed).roots;
+          const prepared = await linuxQuarantine.prepare(linuxRoots, request.protectBudgetMs);
+          const git = linuxIndexRules(prepared.matches, prepared.folded);
           config.filesystem.allowWrite.push(...git.allowWrite);
           // no placeholder inside a write root: only what exists, and the fixed home locations
           const home = request.fixed.home;
@@ -563,17 +571,22 @@ export async function startMacOperationWorker(
             // a service listens on its own unix socket (seccomp off for it), with the host's
             // sockets masked; an agent command keeps unix sockets closed
             config.network.allowAllUnixSockets = true;
-            config.filesystem.denyRead.push(...linuxHostSocketMasks(process.env));
+            config.filesystem.denyRead.push(
+              ...linuxHostSocketMasks({
+                env: process.env,
+                home: request.fixed.home,
+                own: [request.service.tmpDir, ...request.service.writeRoots],
+              }),
+            );
             config.filesystem.denyWrite = linuxServiceDenyWrite(
               config.filesystem.denyWrite,
               [request.service.tmpDir, ...request.service.writeRoots],
               config.filesystem.allowWrite.map((p) => (typeof p === "string" ? p : p.path)),
             );
           }
-          if (git.truncated)
-            request.onDiagnostic?.(
-              `Stopped looking for git repositories to protect at ${git.truncated}: too many directories in the write roots`,
-            );
+          linuxDenied = config.filesystem.denyWrite.map((p) =>
+            typeof p === "string" ? p : p.path,
+          );
         }
       }
       const initialized = message(runtime, "ready");
@@ -615,7 +628,8 @@ export async function startMacOperationWorker(
         placeholdersHeld = true;
         // new git metadata and protected names in the write roots are moved aside
         quarantine = linuxQuarantine.begin(
-          effectiveWriteRoots(request.rules, request.fixed).roots,
+          linuxRoots,
+          linuxDenied,
           (path, moved) => {
             request.onDiagnostic?.(
               `Moved aside ${path} (now ${moved}): new git metadata or a protected name`,
@@ -724,8 +738,9 @@ export async function startMacOperationWorker(
         // the private hosts the operation's proxy refused (asks) and admitted (privateAccess)
         const network = full ? undefined : networkReport(result.network);
         // a last sweep of the write roots before the result returns
-        quarantine?.end();
+        await quarantine?.end(request.protectBudgetMs);
         const quarantined = quarantine?.quarantined ?? [];
+        const quarantineIncomplete = quarantine?.incomplete === true;
         return {
           exitCode: result.killed || result.timedOut ? null : (result.code as number | null),
           stdout: cap.text("stdout"),
@@ -734,6 +749,7 @@ export async function startMacOperationWorker(
           timedOut: result.timedOut === true,
           ...(network ? { network } : {}),
           ...(quarantined.length ? { quarantined: [...quarantined] } : {}),
+          ...(quarantineIncomplete ? { quarantineIncomplete: true } : {}),
         };
       } finally {
         worker.off("message", onOutput);
@@ -766,7 +782,7 @@ export async function startMacOperationWorker(
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }
-      quarantine?.end();
+      await quarantine?.end(request.protectBudgetMs);
       if (placeholdersHeld) linuxPlaceholders.end();
       // the sandbox keeps git from removing `.git/sequencer`: once the command is gone, the
       // trusted process removes it where empty

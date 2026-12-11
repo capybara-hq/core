@@ -199,6 +199,12 @@ export interface ExecResult {
    * `EXEC_NETWORK_REPORT_MAX` entries; absent when none.
    */
   quarantined?: string[];
+  /**
+   * True when the device could not finish checking the command's write roots for new git metadata
+   * and protected names within its time bound after the command (more may have been made than
+   * `quarantined` lists; the device keeps checking while commands run).
+   */
+  quarantineIncomplete?: boolean;
 }
 
 /**
