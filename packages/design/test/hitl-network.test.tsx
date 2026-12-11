@@ -323,7 +323,7 @@ describe("ApprovalBlock, private network variant (device model simplification §
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "This command reached a private network address, which needs your approval: Read the dashboard",
+        "This command was stopped at a private network address, which needs your approval: Read the dashboard",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow on this device" })).toBeTruthy();
