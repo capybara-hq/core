@@ -345,8 +345,6 @@ describe("planFromFiles: by diff", () => {
     expect(planAll("push").bootstrapNetwork).toBe(true);
   });
 
-
-
   it("packages without a test dir are not passed to vitest", () => {
     expect(plan("tools/no-tests/src/x.ts")).toMatchObject({ testDirs: ["tools/checks"] });
   });
