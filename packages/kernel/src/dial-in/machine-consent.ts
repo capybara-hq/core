@@ -33,28 +33,49 @@ export async function storedMachineConsent(
 }
 
 /**
- * Which host services a newer consent report withdraws, given the report it replaces (null: the
- * first one): `all` when host services are set to `never`, or leave `on` (the machine keeps a
- * service running only while they are on); otherwise the ids that left `services`. A service whose
- * approval moved to other files is not withdrawn: that is the owner allowing the files a start
- * asked for, and the machine itself refuses a process on files it no longer allows.
+ * Which placed host services a newer consent report withdraws, given the report it replaces (null:
+ * none stored, or one the kernel cannot read): `all` when host services are `never`, when they
+ * leave `on` within one consent file, or when they are not `on` in a new consent file (a first
+ * report, a new sign-in, a consent file created again: the machine runs no host service while they
+ * are off); otherwise every placed service the report does not list (`keep`), compared with the
+ * device's placements, not only with the previous report. A service whose approval moved to other
+ * files is kept: that is the owner allowing the files a start asked for, and the machine itself
+ * refuses a process on files it no longer allows.
  */
 export function withdrawnHostServices(
   before: MachineConsent | null,
   after: MachineConsent,
-): "all" | string[] {
+): "all" | { keep: string[] } {
   if (after.hostServices === "never") return "all";
-  if (before === null) return [];
-  if (before.hostServices === "on" && after.hostServices !== "on") return "all";
-  const kept = new Set(after.services.map((s) => s.id));
-  return before.services.filter((s) => !kept.has(s.id)).map((s) => s.id);
+  const sameFile = before !== null && before.epoch === after.epoch;
+  if (after.hostServices !== "on" && (!sameFile || before.hostServices === "on")) return "all";
+  return { keep: after.services.map((s) => s.id) };
+}
+
+/**
+ * Whether a report replaces the stored consent: none is stored, it comes from another consent file
+ * (`epoch`: the machine's counting restarted), or its revision is higher.
+ */
+export function replacesConsent(stored: MachineConsent | null, report: MachineConsent): boolean {
+  return stored === null || stored.epoch !== report.epoch || report.revision > stored.revision;
+}
+
+/** A stored consent, or null when none is stored or it no longer parses (a report replaces it). */
+function readStored(value: unknown): MachineConsent | null {
+  if (value == null) return null;
+  try {
+    return parseMachineConsent(value);
+  } catch {
+    return null;
+  }
 }
 
 /**
  * The consent of a machine's owner as the kernel records it (device model design §6.2, §6.9): the
  * machine reports it in its hello and in a `consent` event whenever its owner changes it. A report
- * is stored on the machine's row only when its revision is higher than the stored one, so a stale
- * or replayed report (a reconnect, a second replica, a late frame) changes nothing. A recorded
+ * is stored on the machine's row only when it comes from another consent file (`epoch`) or its
+ * revision is higher than the stored one, so a stale or replayed report (a reconnect, a second
+ * replica, a late frame) changes nothing. A recorded
  * report is audited ({@link DEVICE_CONSENT_REPORTED_ACTION}), moves the device authority epoch
  * (owner devices bind only their device and root epochs, `authorityVectorFor`), and owes the stop
  * of every host service it withdraws ({@link withdrawnHostServices}), all in one transaction under
@@ -74,7 +95,9 @@ export class MachineConsents {
 
   /**
    * Records `consent` for the machine `machineId` (unrevoked); whether it was stored (false for a
-   * revoked machine or a revision no higher than the stored one).
+   * revoked machine or a report that does not replace the stored one, {@link replacesConsent}).
+   * Takes the device's exclusive authority lock before any row lock of the machine: a caller must
+   * not hold the machine's row lock (lock order: authority, then `device_machines`).
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
@@ -82,11 +105,12 @@ export class MachineConsents {
     const db = this.kdb.db;
     const machine = await db
       .selectFrom("device_machines")
-      .select(["org_id", "device_id", "consent_revision"])
+      .select(["org_id", "device_id", "consent"])
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
       .executeTakeFirst();
-    if (machine === undefined || !newer(machine.consent_revision, consent.revision)) return false;
+    if (machine === undefined || !replacesConsent(readStored(machine.consent), consent))
+      return false;
     const subject = { orgId: machine.org_id, deviceId: machine.device_id };
     // the authority lock before the row lock, as every device writer takes them
     await this.ceilings.lock(subject, "device");
@@ -97,8 +121,8 @@ export class MachineConsents {
       .where("revoked_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
-    if (row === undefined || !newer(row.consent_revision, consent.revision)) return false;
-    const before = row.consent == null ? null : parseMachineConsent(row.consent);
+    const before = readStored(row?.consent);
+    if (row === undefined || !replacesConsent(before, consent)) return false;
     await db
       .updateTable("device_machines")
       .set({ consent: JSON.stringify(consent), consent_revision: consent.revision })
@@ -112,7 +136,9 @@ export class MachineConsents {
       detail: {
         deviceId: machine.device_id,
         machineId,
+        epoch: consent.epoch,
         revision: consent.revision,
+        previousEpoch: before?.epoch ?? null,
         previousRevision: row.consent_revision,
         outsideSandbox: consent.outsideSandbox,
         hostServices: consent.hostServices,
@@ -125,11 +151,8 @@ export class MachineConsents {
     const withdrawn = withdrawnHostServices(before, consent);
     await oweHostServicesStopOnDevice(db, this.outbox, {
       ...subject,
-      ...(withdrawn !== "all" && { serviceIds: withdrawn }),
+      ...(withdrawn !== "all" && { keepServiceIds: withdrawn.keep }),
     });
     return true;
   }
 }
-
-const newer = (stored: number | null, reported: number): boolean =>
-  stored === null || reported > stored;

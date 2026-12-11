@@ -164,6 +164,47 @@ export function grantHostServices(
     .map((key) => key.slice(DEVICE_HOST_KEY_PREFIX.length));
 }
 
+/**
+ * Whether the live grant of the revision an instance runs still serves `key`, read with the grant
+ * row locked `FOR SHARE` in the caller's transaction (it waits for a revocation holding the row,
+ * `ExtensionRevocations.lockLive` / `requireLive`, and then reads its outcome). The revision is the
+ * instance's package (`sha256`) or its config-declared revision; neither (an extension with no
+ * revision record): undefined, no grant governs it. A known revision without a live grant: false.
+ */
+export async function liveGrantServesLocked(
+  db: KernelSchemaDb,
+  plugin: string,
+  instance: { sha256?: string | null; revision?: { version: string; sha512: string } },
+  key: string,
+): Promise<boolean | undefined> {
+  let revision: RevisionIdentity | undefined;
+  if (instance.revision !== undefined) revision = { plugin, ...instance.revision };
+  else if (instance.sha256 != null) {
+    const pkg = await db
+      .selectFrom("extension_packages")
+      .select(["version", "sha512"])
+      .where("sha256", "=", instance.sha256)
+      .where("name", "=", plugin)
+      .executeTakeFirst();
+    if (pkg === undefined || pkg.sha512 === null) return false;
+    revision = { plugin, version: pkg.version, sha512: pkg.sha512 };
+  }
+  if (revision === undefined) return undefined;
+  const row = await db
+    .selectFrom("extension_revision_grants")
+    .select(["state", "keys", "disabled_keys", "retired_keys"])
+    .where(revisionIs(revision))
+    .where("state", "in", LIVE_STATES)
+    .forShare()
+    .executeTakeFirst();
+  if (row === undefined) return false;
+  return effectiveKeys({
+    keys: row.keys as string[],
+    disabledKeys: row.disabled_keys,
+    retiredKeys: row.retired_keys,
+  }).includes(key);
+}
+
 /** Whether `orgId` lies in an approval scope (an org opts in or out of `all` / `optional` itself). */
 const inScope = (scope: ApprovalScope, orgId: string): boolean =>
   scope.mode !== "named" || scope.orgs.includes(orgId);
@@ -424,7 +465,11 @@ const sortedUnion = (a: readonly string[], b: readonly string[]) =>
  * ({@link grantHostServices}) and owes the stop of those it lost, in every org. A generation
  * superseded by the next one (a scope replacement, a review replacing an automatic grant) is
  * compared once the successor is written instead, with the successor's narrowed approval scope
- * too, so a service the successor keeps is not stopped.
+ * too, so a service the successor keeps is not stopped. Stops are keyed by plugin while grants are
+ * per revision, so a grant change owes them only for a revision the plugin may be running
+ * ({@link mayRun}: the install's approved or candidate revision, one a replica serves, or any
+ * revision of a plugin without an install record), and a promotion owes those the newly approved
+ * revision's grant no longer covers ({@link promote}).
  */
 @Injectable()
 export class ExtensionRevisionGrants {
@@ -990,6 +1035,7 @@ export class ExtensionRevisionGrants {
   @Transactional()
   async promote(revision: RevisionIdentity): Promise<void> {
     const row = await this.requireLive(revision);
+    const previous = await this.installRevisions(revision.plugin).catch(() => undefined);
     const isThis = sql<boolean>`candidate_version = ${revision.version}
       AND candidate_sha512 = ${revision.sha512}`;
     const result = await this.db
@@ -1010,6 +1056,48 @@ export class ExtensionRevisionGrants {
     if (result.numUpdatedRows === 0n) {
       throw new RevisionGrantError("not_found", `No install record for ${revision.plugin}`);
     }
+    // the plugin now runs this revision: the host services the previous approved revision's grant
+    // covered and this one does not are owed a stop
+    const old = previous?.approved;
+    if (old !== undefined && (old.version !== revision.version || old.sha512 !== revision.sha512)) {
+      const before = await this.get(old);
+      if (before !== undefined)
+        await this.oweLostHostServices(
+          before,
+          await this.withOrgs(row),
+          "a revision promoted over another",
+        );
+    }
+  }
+
+  /**
+   * Whether the plugin may be running `revision` now: it is the install's approved or candidate
+   * revision, or a replica reports serving it; a plugin with no install record (config-declared)
+   * may run any revision it has a grant for. Host service stops are keyed by plugin, so a grant
+   * change owes them only for a revision that may run: revoking another revision's grant leaves
+   * the running one's services alone.
+   */
+  private async mayRun(revision: RevisionIdentity): Promise<boolean> {
+    const install = await this.db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "approved_sha512", "candidate_version", "candidate_sha512"])
+      .where("name", "=", revision.plugin)
+      .executeTakeFirst();
+    if (install === undefined) return true;
+    if (
+      (install.approved_version === revision.version &&
+        install.approved_sha512 === revision.sha512) ||
+      (install.candidate_version === revision.version &&
+        install.candidate_sha512 === revision.sha512)
+    )
+      return true;
+    const serving = await this.db
+      .selectFrom("extension_replica_status")
+      .select("replica_id")
+      .where("plugin", "=", revision.plugin)
+      .where("serving_sha512", "=", revision.sha512)
+      .executeTakeFirst();
+    return serving !== undefined;
   }
 
   private sameReview(live: GrantRow, reviewHash: string): Promise<RevisionGrant> {
@@ -1084,7 +1172,8 @@ export class ExtensionRevisionGrants {
   }
 
   /**
-   * Owes the stop of the host services `before` covered and `after` does not, in every org, and,
+   * Owes the stop of the host services `before` covered and `after` does not, in every org (only
+   * when the plugin may be running `after`'s revision, {@link mayRun}), and,
    * when `after` narrowed its approval scope to named orgs, of those it still covers in the orgs
    * that left it (each org that runs one of the plugin's host services); in the caller's
    * transaction. Called with the plugin's grant row locked, so concurrent changes of one grant
@@ -1100,7 +1189,7 @@ export class ExtensionRevisionGrants {
   ): Promise<void> {
     const plugin = after.revision.plugin;
     const had = grantHostServices(before);
-    if (had.length === 0) return;
+    if (had.length === 0 || !(await this.mayRun(after.revision))) return;
     const kept = new Set(grantHostServices(after));
     const lost = had.filter((service) => !kept.has(service));
     if (lost.length > 0)

@@ -105,6 +105,8 @@ export interface DeviceAccessCaller {
   services: readonly string[];
   /** The package the calling instance was loaded from (null or absent: not an install record). */
   sha256?: string | null;
+  /** A config-declared instance's revision (no package): its grant is keyed by it. */
+  revision?: { version: string; sha512: string };
   /** True once the calling instance is being replaced or unloaded (it drains its calls). */
   superseded?: () => boolean;
   /**
