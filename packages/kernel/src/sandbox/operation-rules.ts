@@ -1,4 +1,5 @@
 import {
+  machineWriteRootRefusal,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
   type OperationRules,
@@ -18,7 +19,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { liveConversationDirectories } from "./conversation-directories.js";
-import { machineWriteRootRefusalFor } from "./machine-write-roots.js";
+import { ownerRefusalOpts } from "./machine-write-roots.js";
 import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
@@ -54,10 +55,10 @@ const plainRoot = (path: string): boolean =>
   !path.split("/").includes(".");
 
 /**
- * Why the machine refuses `path` as a write root whatever the kernel sends
- * ({@link machineWriteRootRefusalFor}: `/`, a system directory, an ancestor of the home, the deny
- * list, a protected path, capybara-device's own tree outside `workspace`), or null. `workspace`
- * is the device's reported workspace. A path the check cannot read counts as refused.
+ * Why the machine refuses `path` as a write root whatever the kernel sends (`machineWriteRootRefusal`
+ * with the device's own free root, `ownerRefusalOpts`: `/`, a system directory, an ancestor of the
+ * home, the deny list, a protected path, capybara-device's own tree outside `workspace`), or null.
+ * `workspace` is the device's reported workspace. A path the check cannot read counts as refused.
  */
 export function ownerRootRefusal(
   path: string,
@@ -65,7 +66,7 @@ export function ownerRootRefusal(
   workspace: string | null | undefined,
 ): string | null {
   try {
-    return machineWriteRootRefusalFor(path, home, workspace);
+    return machineWriteRootRefusal(path, home, ownerRefusalOpts(home, workspace));
   } catch {
     return "invalid";
   }

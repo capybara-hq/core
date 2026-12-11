@@ -211,7 +211,7 @@ describe("owner operation rules", () => {
   });
 
   it("capybara-device's own tree is refused outside the reported workspace", () => {
-    // TODO(1556 T6): these hold through the SDK's opts.ownFreeRoot after the rebase
+    // the SDK refuses the tree outside the own free root the kernel passes (ownerRefusalOpts)
     expect(ownerRootRefusal(WORKSPACE, HOME, WORKSPACE)).toBeNull();
     expect(ownerRootRefusal(`${WORKSPACE}/notes`, HOME, WORKSPACE)).toBeNull();
     for (const path of [
@@ -242,5 +242,16 @@ describe("owner operation rules", () => {
     };
     const directories = [{ path: "/srv/lib", expiresAt: new Date(NOW.getTime() + 60_000) }];
     expect(ownerWriteRoots(project("/srv/app", { place, directories }))).toEqual([WORKSPACE]);
+  });
+
+  it("passes an own free root only for one connection's directory under ~/.capybara/workspace", () => {
+    // a reported workspace anywhere else never opens the tree (fail closed)
+    expect(ownerRootRefusal(`${HOME}/.capybara/device`, HOME, `${HOME}/.capybara`)).toBe("denied");
+    expect(ownerRootRefusal(`${HOME}/.capybara/x`, HOME, `${HOME}/.capybara/workspace`)).toBe(
+      "denied",
+    );
+    expect(
+      ownerRootRefusal(`${HOME}/.capybara/workspace/a/b`, HOME, `${HOME}/.capybara/workspace/a/b`),
+    ).toBe("denied");
   });
 });
