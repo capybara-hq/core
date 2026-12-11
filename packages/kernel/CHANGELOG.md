@@ -1,5 +1,33 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.164
+
+### Patch Changes
+
+- 2996a5c: `capybara bootstrap approve` (and a matching preseed or `autoApprove`) now makes a granted pin the install already runs its approved revision and clears its candidate, as an approval in the admin console does. The permission inventory no longer reports a pending candidate equal to the running revision. Migration 0256 repairs installs an earlier approval left that way.
+- 08b960d: Revoking `push-provider@1` now also refuses an in-process revision's brokered callbacks (`brokered.apps`, `template`, `classify`), including when `brokered` is a class instance.
+- 3803ea3: Add `ctx.net.probeIdentityPolicy()` for an isolated identity source's setup checks. The kernel
+  checks the reviewed identity policy with the client credentials it holds, under the sign-in
+  exchange's review key (no new review key): it posts a fixed invalid code with a fixed `.invalid`
+  redirect URI to the policy's `tokenUrl`, so no token can be issued, and for an OpenID Connect policy
+  compares `<first issuer>/.well-known/openid-configuration` with the policy's issuers, `authorizeUrl`,
+  `tokenUrl` and `jwksUrl`. It takes no argument, is rate limited per revision (`rate_limited`), and
+  answers only statuses, closed codes and the names of mismatched fields, never a body, header,
+  token or message.
+- 2075648: An isolated identity source may also declare reviewed outbound hosts (`permissions.network`) and
+  setup checks (`permissions.setupChecks`) beside its identity policy. Its setup checks receive only
+  the policy's projection of the deployment config (the client ID and the reviewed public fields),
+  never a secret field, so the client secret stays with the kernel. Outside an organization its
+  requests reach only the hosts it declares. Every other capability is still refused.
+- 89ab23d: An in-process push provider with a brokered implementation and reviewed push endpoints delivers
+  through the kernel's push broker, as an isolated one does: the plugin builds the template and
+  classifies the response, and the device token and credential stay with the kernel.
+- b823e05: Isolated extensions: when a replica's event loop is saturated, brokered callbacks are rate limited and split fairly between principals (`extensionHost.capacity.callbackLoopTargetPercent`, default 60). One principal can hold at most three quarters of an org's preflight slots.
+- 26ffdc0: Tool calls, held sandbox operations, push deliveries, credentialed requests, dial-in streams and the isolated child's invocations and callbacks follow their long-lived signals through listeners that end with the call. A resolved request credential now names its bounds as `sources` with a `timeoutMs` instead of returning a composite signal. The AbortSignal.any baseline is empty.
+- fcc2d55: Extension calls, ctx.models and ctx.dialIn requests, isolated invocations, cron runs, external conversation and service event deliveries, title and suggestion calls, channel file reads, blob puts, review and vision calls follow their long-lived signals through listeners that end with the call instead of AbortSignal.any composites, which kept weak references and finalizers on those signals until a major collection.
+- Updated dependencies [3803ea3]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.115
+
 ## 0.1.0-rc.163
 
 ### Patch Changes
