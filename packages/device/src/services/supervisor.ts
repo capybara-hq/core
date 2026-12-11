@@ -194,8 +194,8 @@ export interface ServiceLaunch {
   /** A temporary directory inside the state directory (TMPDIR). */
   tmpDir: string;
   /**
-   * The device's network as the deployment holds it (the provider's limits), intersected by the
-   * launcher with the owner's ceiling; absent, the service gets no network (fail closed).
+   * The device's network as the deployment holds it (the provider's limits), applied by the
+   * launcher; absent, the service gets no network (fail closed).
    */
   network?: DeviceServiceNetwork;
 }
@@ -214,8 +214,8 @@ export interface ServiceProcess {
 export interface ServiceLauncher {
   launch(req: ServiceLaunch, signal: AbortSignal): Promise<ServiceProcess>;
   /**
-   * The network a launch with `network` would get now, as a comparable key (after the owner's
-   * ceiling): a running service whose key differs is restarted. Absent: {@link networkKey}.
+   * The network a launch with `network` would get now, as a comparable key: a running service
+   * whose key differs is restarted. Absent: {@link networkKey}.
    */
   networkKey?(network: DeviceServiceNetwork | undefined): Promise<string>;
   /**
@@ -256,7 +256,7 @@ interface Running {
   proc: ServiceProcess;
   /** The effective network it was started with ({@link ServiceLauncher.networkKey}). */
   network: string;
-  /** The device's network as the launch was asked for (before the owner's ceiling). */
+  /** The device's network as the launch was asked for. */
   launchNetwork: DeviceServiceNetwork | undefined;
   /** The spec it was launched with, its files left out: a restart runs exactly this again. */
   spec: Omit<LocalServiceSpec, "files">;
@@ -583,7 +583,7 @@ export class ServiceSupervisor {
       const current = this.running.get(name);
       // an ifRunning ensure reads only the name: a running host service stays one
       const host = opts.ifRunning ? current?.spec.host === true : spec.host === true;
-      // the effective network now (the owner's ceiling may have narrowed since the start)
+      // the effective network now (the device's network may have changed since the start)
       const key = await this.keyOf(host, network);
       // a host start runs only files the owner allowed: refused before anything is stopped or
       // written, and checked again on the files themselves right before the launch
@@ -1477,7 +1477,7 @@ export class ServiceSupervisor {
 
 /**
  * The directory holding the Node runtime the service runs with (`process.execPath` resolved):
- * the narrowest read root that reaches it. The launcher checks it against the owner's ceiling.
+ * the narrowest read root that reaches it.
  */
 function nodeDirectory(): string {
   return dirname(realpathSync(process.execPath));

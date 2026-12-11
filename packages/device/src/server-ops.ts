@@ -13,7 +13,6 @@ import type { RunningOperations } from "./activity.js";
 import type { CommandLog, CommandLogEntry } from "./command-log.js";
 import type { InstanceBinder } from "./exec/instance-binding.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
-import { DeviceProjectRefusedError } from "./exec/types.js";
 
 /** A deployment-supplied string fit for the local log: no control or format characters. */
 function clean(s: unknown, max: number): string {
@@ -295,7 +294,6 @@ export async function serveOperationV3(
       error: {
         kind,
         message: error instanceof Error ? error.message : String(error),
-        ...(error instanceof DeviceProjectRefusedError && { refusal: error.refusal }),
       },
     };
   }
@@ -327,17 +325,7 @@ async function keepIfStillRunning(
 function errorKind(
   sdk: typeof import("@capybara-hq/plugin-sdk"),
   error: unknown,
-):
-  | "project_refused"
-  | "denied"
-  | "unsupported"
-  | "unsettled"
-  | "unknown"
-  | "invalid"
-  | "gone"
-  | "fs_gone"
-  | "error" {
-  if (error instanceof DeviceProjectRefusedError) return "project_refused";
+): "denied" | "unsupported" | "unsettled" | "unknown" | "invalid" | "gone" | "fs_gone" | "error" {
   return sdk.isSandboxScopeDeniedError(error)
     ? "denied"
     : sdk.isSandboxScopeValidationError(error)

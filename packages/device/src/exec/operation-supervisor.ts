@@ -1518,7 +1518,7 @@ export class MacOperationSupervisor {
       const live = this.live.get(ref.operationId);
       if (!live) {
         // Nothing of it can run: it never launched (no launch identity, the same proof `prunable`
-        // takes) or it completed. Its stop is final, so it never stays owed: the owner ceiling's
+        // takes) or it completed. Its stop is final, so it never stays owed: a revocation's
         // reconcile asks again every few seconds, and an owed stop was journaled at every ask.
         if (e.identity === undefined || e.state === "completed") {
           e.revoked = true;

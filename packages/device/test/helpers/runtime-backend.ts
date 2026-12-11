@@ -4,6 +4,9 @@
  * (Seatbelt on macOS; bubblewrap on Linux and WSL2, in the connection's one network namespace,
  * {@link ConnectionNetns}) under `runtimeConfig`, and file operations run in this process
  * ({@link MachineFiles}). Shared by the platforms.
+ *
+ * Test-only: the program runs operations through `createMacOperationBackend`; the backend tests
+ * drive the same worker and rules directly through this smaller surface.
  */
 
 import {
@@ -14,11 +17,11 @@ import {
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
-import { MachineFiles } from "../files/ops.js";
-import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
-import { effectiveWriteRoots } from "../rules/write-roots.js";
-import type { ConnectionNetns } from "./linux-netns.js";
-import type { MacWorkerHandle, MacWorkerRequest } from "./operation-worker.js";
+import type { ConnectionNetns } from "../../src/exec/linux-netns.js";
+import type { MacWorkerHandle, MacWorkerRequest } from "../../src/exec/operation-worker.js";
+import { MachineFiles } from "../../src/files/ops.js";
+import { coveredBy, type FixedRules, resolveMachinePath } from "../../src/rules/fixed.js";
+import { effectiveWriteRoots } from "../../src/rules/write-roots.js";
 
 /** One command of an operation. */
 export interface RuntimeExecOp {
@@ -83,7 +86,7 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
       throw new SandboxPermissionUnsupportedError(
         "Sandboxed commands are not available on this platform; on Windows run capybara-device inside WSL2",
       );
-    const { startMacOperationWorker } = await import("./operation-worker.js");
+    const { startMacOperationWorker } = await import("../../src/exec/operation-worker.js");
     return startMacOperationWorker(request, signal);
   };
   return {

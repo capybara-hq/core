@@ -22,14 +22,14 @@ import { ConnectionNetns } from "../src/exec/linux-netns.js";
 import { CONFLICT_MARK, OVERLAY_MAX_BYTES } from "../src/exec/linux-overlay.js";
 import { boundSocketPaths } from "../src/exec/linux-service-sockets.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
+import { linuxNamespaceProblems, sandboxAvailability } from "../src/exec/sandbox-check.js";
+import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
 import {
   createRuntimeBackend,
   type RuntimeBackend,
   type RuntimeBackendOptions,
-} from "../src/exec/runtime-backend.js";
-import { SANDBOX_NO_PROXY } from "../src/exec/runtime-config.js";
-import { linuxNamespaceProblems, sandboxAvailability } from "../src/exec/sandbox-check.js";
-import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+} from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 

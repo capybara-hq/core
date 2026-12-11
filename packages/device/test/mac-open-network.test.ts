@@ -11,8 +11,8 @@ import type {
   SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createRuntimeBackend } from "../src/exec/runtime-backend.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { createRuntimeBackend } from "./helpers/runtime-backend.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
