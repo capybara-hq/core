@@ -1,6 +1,11 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import {
+  oweWhereProviderWentOff,
+  type ProviderOrg,
+  providerOrgsOfItem,
+} from "../device-access/provider-intent.js";
 import { ApiError } from "../errors.js";
 import { PluginInstallLock } from "../extensions/locks.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
@@ -196,6 +201,26 @@ export class ScopeWriter {
     return change.apply();
   }
 
+  /**
+   * The orgs where the extensions of catalog item `itemId` serve live devices as their provider
+   * (only `orgId` when given), each with whether it is on there now; read before a write that may
+   * switch them off, in the caller's transaction ({@link oweProvidersWentOff} after it).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async providerOrgsOf(itemId: string, orgId?: string): Promise<ProviderOrg[]> {
+    return providerOrgsOfItem(this.kdb.db, itemId, orgId);
+  }
+
+  /**
+   * After the write, in its transaction: owes the stops of the host services on the devices of
+   * each provider of `before` that was on and is off now, and their machines' close
+   * (`oweWhereProviderWentOff`).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async oweProvidersWentOff(before: readonly ProviderOrg[], reason: string): Promise<void> {
+    await oweWhereProviderWentOff(this.kdb.db, this.outbox, before, reason);
+  }
+
   /** Persist the scope and its named list together after platform confirmation. */
   @Transactional({ propagation: "mandatory" })
   async replaceScope(change: ScopeListChange): Promise<void> {
@@ -230,11 +255,15 @@ export class ScopeWriter {
   @Transactional({ propagation: "mandatory" })
   async setDisabled(subject: ScopeSubject, disabled: boolean): Promise<void> {
     const table = subject.kind === "plugin" ? "catalog_items" : COMPONENT_SCOPE_TABLE[subject.kind];
+    // a device provider among its extensions goes off where it was on (device model §5.2)
+    const providers =
+      subject.kind === "plugin" && disabled ? await this.providerOrgsOf(subject.id) : [];
     await this.kdb.db
       .updateTable(table)
       .set({ disabled, updated_at: sql<Date>`now()` })
       .where("id", "=", subject.id)
       .execute();
+    await this.oweProvidersWentOff(providers, "a plugin disabled on the deployment");
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
     await reconcileEnableRequestsOf(this.kdb.db, this.hints, subject, null);
     if ((subject.kind === "plugin" && disabled) || subject.kind === "connector_template") {
@@ -267,6 +296,8 @@ export class ScopeWriter {
     const values = { org_id: orgId, enabled, updated_by: actor };
     const update = { enabled, updated_by: actor, updated_at: sql<Date>`now()` };
     if (subject.kind === "plugin") {
+      // a device provider among its extensions goes off in the org where it was on (§5.2)
+      const providers = enabled ? [] : await this.providerOrgsOf(subject.id, orgId);
       const sources = enabled
         ? []
         : await db
@@ -294,6 +325,7 @@ export class ScopeWriter {
           .execute();
       }
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
+      await this.oweProvidersWentOff(providers, "a plugin switched off in an org");
       if (enabled) {
         await settleEnableRequests(
           db,

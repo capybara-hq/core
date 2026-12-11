@@ -13,6 +13,8 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
+import { OrgCatalogService } from "../../src/catalog/org-catalog.service.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -26,9 +28,11 @@ import {
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInGateway, PING_INTERVAL_MS } from "../../src/dial-in/gateway.js";
+import { DialInHandlers } from "../../src/dial-in/handlers.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -234,6 +238,17 @@ async function stopDelivered(deviceId: string, machine: FakeDialInMachine) {
   expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
 }
 
+/** The catalog item of the provider's plugin. */
+async function providerItem(): Promise<string> {
+  const row = await db
+    .selectFrom("extension_installs")
+    .select("catalog_item_id")
+    .where("name", "=", PROVIDER)
+    .executeTakeFirstOrThrow();
+  if (row.catalog_item_id === null) throw new Error("the provider has no catalog item");
+  return row.catalog_item_id;
+}
+
 describe("a device provider switched off", () => {
   it("switching the device provider off in an org owes stops for its devices' host services and closes their machines with 4004", async () => {
     const m = await placed();
@@ -377,8 +392,233 @@ describe("a device provider switched off", () => {
       k.app.get(ExtensionRevocations).revoke(revision, { accountId: ownerId }),
     );
     for (const id of deviceIds) expect(await owed(id)).toBe(true);
+    // each org where nothing serves the provider now (no org switched it on)
     expect(seen).toEqual(
-      expect.arrayContaining([{ name: DEVICE_PROVIDER_OFF_JOB, data: { provider: plugin } }]),
+      expect.arrayContaining([
+        { name: DEVICE_PROVIDER_OFF_JOB, data: { provider: plugin, orgId } },
+        { name: DEVICE_PROVIDER_OFF_JOB, data: { provider: plugin, orgId: otherOrgId } },
+      ]),
+    );
+  });
+
+  it("a switch-off notice reads the switch once per org and closes each of its machines", async () => {
+    const a = await placed();
+    const b = await placed();
+    const switchedOff = vi.spyOn(k.app.get(DialInHandlers), "switchedOff");
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND component_id = ${PROVIDER} AND org_id = ${orgId}`.execute(raw);
+    try {
+      await k.app.get(DialInGateway).providerOff({ provider: PROVIDER, orgId });
+      expect(switchedOff).toHaveBeenCalledTimes(1);
+      expect((await a.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+      expect((await b.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+    } finally {
+      await enableExtensions(raw, orgId, PROVIDER);
+    }
+  });
+
+  it("a connection owes its backstop stops once, however many checks find the provider off meanwhile", async () => {
+    const gw = k.app.get(DialInGateway);
+    gw.pingIntervalMs = 500;
+    gw.reauthEveryMs = 0;
+    const m = await placed();
+    const machines = k.app.get(DialInMachines);
+    const original = machines.oweProviderOffStops.bind(machines);
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const owe = vi.spyOn(machines, "oweProviderOffStops").mockImplementation(async (o, d) => {
+      await held;
+      return original(o, d);
+    });
+    const handlers = k.app.get(DialInHandlers);
+    const switched = handlers.switchedOff.bind(handlers);
+    let checks = 0;
+    vi.spyOn(handlers, "switchedOff").mockImplementation((o, p) =>
+      switched(o, p).finally(() => {
+        checks++;
+      }),
+    );
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND component_id = ${PROVIDER} AND org_id = ${orgId}`.execute(raw);
+    try {
+      await waitFor(async () => owe.mock.calls.length > 0, 10_000, "backstop started");
+      // more periodic checks find it off while the first backstop is still running
+      const seen = checks;
+      await waitFor(async () => checks >= seen + 2, 10_000, "more checks ran");
+      release();
+      expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+      expect(owe).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await enableExtensions(raw, orgId, PROVIDER);
+    }
+  });
+
+  it("a provider whose config cannot be read or is not valid closes nothing and owes nothing", async () => {
+    const gw = k.app.get(DialInGateway);
+    // every ping runs the periodic check, on the connection made next
+    gw.pingIntervalMs = 500;
+    gw.reauthEveryMs = 0;
+    const m = await placed();
+    let closed = false;
+    void m.machine.closed.then(() => {
+      closed = true;
+    });
+    const effective = k.app.get(EffectiveConfigs);
+    const get = effective.get.bind(effective);
+    let configFails: "throw" | "invalid" = "throw";
+    vi.spyOn(effective, "get").mockImplementation(async (org, plugin) => {
+      if (plugin !== PROVIDER) return get(org, plugin);
+      if (configFails === "throw") throw new Error("config read failed");
+      return { ok: false, error: "invalid", source: "platform" } as never;
+    });
+    const owe = vi.spyOn(k.app.get(DialInMachines), "oweProviderOffStops");
+    const handlers = k.app.get(DialInHandlers);
+    const settled = { forDevice: 0, switchedOff: 0 };
+    for (const name of ["forDevice", "switchedOff"] as const) {
+      const original = handlers[name].bind(handlers) as (...a: unknown[]) => Promise<unknown>;
+      vi.spyOn(handlers, name).mockImplementation(((...a: unknown[]) =>
+        original(...a).finally(() => {
+          settled[name]++;
+        })) as never);
+    }
+    // an event: the provider is read (on, but it does not serve the org now)
+    await m.machine.send({ type: "noop" });
+    await waitFor(async () => settled.forDevice > 0, 10_000, "event handled");
+    // two periodic checks read the switch: on
+    await waitFor(async () => settled.switchedOff >= 2, 10_000, "periodic checks ran");
+    // a connect while the config is not valid: refused as before (403), never 4004
+    configFails = "invalid";
+    const refused = await FakeDialInMachine.connect({
+      url: wsUrl,
+      credential: m.credential,
+      hello: { revision: "r1", outsideSandbox: true },
+    }).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(refused?.message).toContain("HTTP 403");
+    expect(closed).toBe(false);
+    expect(owe).not.toHaveBeenCalled();
+    expect(await placements(m.deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+  });
+
+  it("the org's catalog switch of the provider's plugin owes the stops in its transaction", async () => {
+    const m = await placed();
+    const item = await providerItem();
+    const catalog = k.app.get(OrgCatalogService);
+    const off = (confirm?: string) =>
+      withOrgScope(orgId, () =>
+        catalog.setSwitch(orgId, ownerId, item, {
+          enabled: false,
+          ...(confirm !== undefined && { confirm }),
+        }),
+      );
+    try {
+      const first = await off();
+      if (first.kind === "preview") await off(first.confirm);
+      expect(await owed(m.deviceId)).toBe(true);
+      expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+    } finally {
+      await enableExtensions(raw, orgId, PROVIDER);
+    }
+  });
+
+  it("disabling the provider's catalog plugin owes the stops in its transaction", async () => {
+    const m = await placed();
+    const other = await placed(otherOrgId);
+    const item = await providerItem();
+    const admin = (
+      await accountsFor(db).createLocal({
+        login: `sa-${randomUUID().slice(0, 6)}`,
+        password: PW,
+        displayName: "SA",
+      })
+    ).id;
+    await sql`UPDATE capybara.accounts SET is_super_admin = true WHERE id = ${admin}`.execute(raw);
+    const scope = k.app.get(CatalogScopeService);
+    const preview = await asPlatform("preview the disable", () =>
+      scope.preview(item, { disabled: true }),
+    );
+    try {
+      await asPlatform("disable the plugin", () =>
+        scope.setDisabled(admin, item, { disabled: true, scopeHash: preview.scopeHash }),
+      );
+      expect(await owed(m.deviceId)).toBe(true);
+      expect(await owed(other.deviceId)).toBe(true);
+      expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+      expect((await other.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+    } finally {
+      await asPlatform("enable the plugin again", () =>
+        scope.setDisabled(admin, item, { disabled: false }),
+      );
+      await enableExtensions(raw, orgId, PROVIDER);
+      await enableExtensions(raw, otherOrgId, PROVIDER);
+    }
+  });
+
+  it("a rejected candidate's grant owes nothing while the approved revision serves", async () => {
+    const plugin = `prov-${randomUUID().slice(0, 8)}`;
+    const revision = (version: string) => ({
+      plugin,
+      version,
+      sha512: createHash("sha512").update(`${plugin}-${version}`).digest("hex"),
+    });
+    const approved = revision("1.0.0");
+    const candidate = revision("2.0.0");
+    const grants = k.app.get(ExtensionRevisionGrants);
+    const generations: number[] = [];
+    for (const r of [approved, candidate]) {
+      const grant = await asPlatform("grant a test provider revision", () =>
+        grants.record({
+          revision: r,
+          purposes: [{ key: "permissions.kv", zh: "缓存", en: "Caches" }],
+          realms: {},
+          reviewHash: `review-${plugin}-${r.version}`,
+          approvalScope: { mode: "all" },
+          source: "review",
+          publisher: { evidence: "none" },
+          approvedBy: ownerId,
+        }),
+      );
+      generations.push(grant.generation);
+    }
+    // installed and approved on 1.0.0, 2.0.0 the candidate under review
+    const sha256 = createHash("sha256").update(approved.sha512).digest("hex");
+    await sql`INSERT INTO capybara.extension_packages
+        (sha256, name, package_name, version, size, section, blob_store, source, source_ref, sha512)
+      VALUES (${sha256}, ${plugin}, ${`@acme/${plugin}`}, '1.0.0', 1, '{}', 'pg', 'file', 'upload',
+        ${approved.sha512})`.execute(raw);
+    await sql`INSERT INTO capybara.extension_installs
+        (name, sha256, version, source, desired_state, approved_version, approved_sha512,
+         approved_generation, candidate_version, candidate_sha512)
+      VALUES (${plugin}, ${sha256}, '1.0.0', 'file', 'enabled', '1.0.0', ${approved.sha512},
+        ${generations[0]}, '2.0.0', ${candidate.sha512})`.execute(raw);
+    const id = randomUUID();
+    await sql`INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, name, provider)
+      VALUES (${id}, ${orgId}, 'personal', ${ownerId}, ${`Box ${id.slice(0, 8)}`}, ${plugin})`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_host_services (org_id, device_id, extension, service)
+      VALUES (${orgId}, ${id}, ${EXT}, 'echo-host')`.execute(raw);
+    await enableExtensions(raw, orgId, plugin);
+    const seen = spyOnOutbox();
+    await asPlatform("revoke the candidate's grant", () =>
+      k.app.get(ExtensionRevocations).revoke(candidate, { accountId: ownerId }),
+    );
+    expect(await placements(id)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+    expect(seen.filter((j) => j.name === DEVICE_PROVIDER_OFF_JOB)).toEqual([]);
+    // the approved revision's grant revoked: nothing serves the org any more
+    await asPlatform("revoke the approved grant", () =>
+      k.app.get(ExtensionRevocations).revoke(approved, { accountId: ownerId }),
+    );
+    expect(await owed(id)).toBe(true);
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        { name: DEVICE_PROVIDER_OFF_JOB, data: { provider: plugin, orgId } },
+      ]),
     );
   });
 
@@ -393,5 +633,23 @@ describe("a device provider switched off", () => {
     expect(await owed(other.deviceId)).toBe(true);
     expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
     expect((await other.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
+    // uninstalled from the deployment: a machine that connects again still gets the terminal 4004
+    await asPlatform("the super admin uninstalls the provider", () =>
+      k.app.get(ExtensionAdminOps).uninstall(PROVIDER, null),
+    );
+    await waitFor(
+      async () => k.app.get(DeviceProviders).forDevice(PROVIDER) === undefined,
+      15_000,
+      "provider unloaded",
+    );
+    const refused = await FakeDialInMachine.connect({
+      url: wsUrl,
+      credential: m.credential,
+      hello: { revision: "r1", outsideSandbox: true },
+    }).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(refused?.message).toContain(`closed before ready: ${DEVICE_CLOSE_PROVIDER_OFF}`);
   });
 });

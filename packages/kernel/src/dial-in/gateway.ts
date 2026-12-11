@@ -46,7 +46,7 @@ import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from
 import { LIST_TTL_MARGIN_MS } from "./relay.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
-/** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
+/** WebSocket close codes the gateway uses (the program reads 4002 and 4003; 4004 is owed). */
 export const DEVICE_CLOSE = {
   /** The kernel is shutting down: reconnect (another gateway replica takes over). */
   shutdown: 1001,
@@ -61,9 +61,9 @@ export const DEVICE_CLOSE = {
   /** The machine's credential was revoked: the program exits. */
   revoked: 4003,
   /**
-   * The device's provider is switched off for its org or the deployment: terminal, the program
-   * stops its host services (their stops are owed) and may connect again later
-   * (`DEVICE_CLOSE_PROVIDER_OFF`).
+   * The device's provider is switched off for its org or the deployment
+   * (`DEVICE_CLOSE_PROVIDER_OFF`): the program must stop every host service (their stops are
+   * owed) and keep reconnecting with backoff, without exiting, to confirm the owed stops later.
    */
   providerOff: DEVICE_CLOSE_PROVIDER_OFF,
   /**
@@ -257,6 +257,8 @@ class DeviceConnection {
   private consentWrites: Promise<void> = Promise.resolve();
   /** Why the connection closed, for the provider's `onClose` (offline unless set). */
   private closeReason: CloseReason = "offline";
+  /** {@link closeProviderOff} began (it owes and closes once). */
+  private closingProviderOff = false;
 
   constructor(
     private readonly gw: DialInGateway,
@@ -267,6 +269,8 @@ class DeviceConnection {
     private readonly protocol: string,
     /** The local port the socket arrived on (the holder address's default port when unset). */
     private readonly localPort: number | undefined,
+    /** The device's provider when the route admitted it (a device keeps its provider for life). */
+    readonly provider: string,
   ) {
     this.streams = new DialInStreams(
       identity.deviceId,
@@ -350,11 +354,6 @@ class DeviceConnection {
 
   get deviceId(): string {
     return this.identity.deviceId;
-  }
-
-  /** The provider whose `onHello` accepted this connection (undefined before, or after close). */
-  get servedBy(): string | undefined {
-    return this.accepted?.plugin;
   }
 
   /**
@@ -997,28 +996,28 @@ class DeviceConnection {
   }
 
   /**
-   * Reads the device's provider again and closes the machine with
-   * {@link DEVICE_CLOSE.providerOff} when it is switched off ({@link closeProviderOff}). Called by
-   * the switch-off notice ({@link DialInGateway.providerOff}) and the periodic check; a read that
-   * fails keeps the connection (the next check reads again).
+   * The periodic check of the device's provider: reads only its switch state
+   * (`DialInHandlers.switchedOff`) and closes the machine with {@link DEVICE_CLOSE.providerOff}
+   * when it is switched off ({@link closeProviderOff}). A read that fails throws, and the caller
+   * keeps the connection (the next check reads again).
    */
-  checkProvider(): Promise<void> {
-    return this.inOrg(async () => {
-      if (this.state !== "holding") return;
-      const serving = await this.gw.handlers.forDevice(this.deviceId);
-      if ("unavailable" in serving && serving.unavailable === "off") await this.closeProviderOff();
-    });
+  private async checkProvider(): Promise<void> {
+    if (this.state !== "holding") return;
+    if (await this.gw.handlers.switchedOff(this.identity.orgId, this.provider))
+      await this.closeProviderOff();
   }
 
   /**
-   * The device's provider is switched off: owes the stop of the host services on the device not
-   * owed yet (`DialInMachines.oweProviderOffStops`; a failure is logged, the switch-off's own
-   * transaction owed them on every extension path), then closes with
-   * {@link DEVICE_CLOSE.providerOff}, on which the program stops every host service it runs.
+   * The device's provider is switched off: unless `owe` is false (the switch-off notice, whose
+   * transaction owed them), owes the stop of the host services on the device not owed yet
+   * (`DialInMachines.oweProviderOffStops`; a failure is logged), then closes with
+   * {@link DEVICE_CLOSE.providerOff}. Runs once per connection: frames arriving meanwhile start
+   * no second backstop transaction.
    */
-  private async closeProviderOff(): Promise<void> {
-    if (this.state === "closed") return;
-    await this.gw.oweProviderOffStops(this.identity);
+  async closeProviderOff(owe = true): Promise<void> {
+    if (this.state === "closed" || this.closingProviderOff) return;
+    this.closingProviderOff = true;
+    if (owe) await this.inOrg(() => this.gw.oweProviderOffStops(this.identity));
     this.gw.log.info("device provider switched off; closing its machine", {
       deviceId: this.deviceId,
       machineId: this.identity.machineId,
@@ -1177,7 +1176,7 @@ export class DialInGateway {
       DialInMachines,
       "authenticate" | "isDeviceDeleted" | "recordConnect" | "touch" | "oweProviderOffStops"
     >,
-    @Inject(DialInHandlers) readonly handlers: Pick<DialInHandlers, "forDevice">,
+    @Inject(DialInHandlers) readonly handlers: Pick<DialInHandlers, "forDevice" | "switchedOff">,
     @Inject(LockService) readonly locks: Pick<LockService, "hold">,
     @Inject(KERNEL_BUS) readonly bus: ExtensionContext["bus"],
     @Inject(REDIS) readonly redis: Redis,
@@ -1331,6 +1330,7 @@ export class DialInGateway {
         credential,
         protocol,
         localPort,
+        admission.serving.plugin,
       );
       this.connections.add(conn);
       conn.start();
@@ -1355,28 +1355,37 @@ export class DialInGateway {
 
   /**
    * The switch-off notice (`device.provider-off`, published by the `device-provider-off` job the
-   * switch-off's transaction owed): every connection this replica holds of a device of
-   * `provider` (in `orgId`, every org when null) reads its provider again and closes with
-   * {@link DEVICE_CLOSE.providerOff} when it is off (a notice that raced a switch-on closes
-   * nothing).
+   * switch-off's transaction owed): the provider's switch state is read once per org among the
+   * connections this replica holds of its devices (in `orgId`, every org when null), and those of
+   * an org where it is off are closed with {@link DEVICE_CLOSE.providerOff} (a notice that raced
+   * a switch-on closes nothing; a read that fails leaves the org to its connections' own checks).
    */
   async providerOff(notice: DeviceProviderOffNotice): Promise<void> {
-    // a connection whose hello the provider is still answering is checked too
-    const targets = [...this.connections].filter(
-      (c) =>
-        (c.servedBy === notice.provider || c.servedBy === undefined) &&
-        (notice.orgId === null || c.identity.orgId === notice.orgId),
-    );
-    await Promise.all(
-      targets.map((c) =>
-        c.checkProvider().catch((e: unknown) =>
-          this.log.warn("could not check a device's provider", {
-            deviceId: c.deviceId,
-            error: errMsg(e),
-          }),
-        ),
-      ),
-    );
+    // one switch-state read per org, then a close of each of its connections (no DB work each:
+    // the switch-off's transaction owed their stops)
+    const byOrg = new Map<string, DeviceConnection[]>();
+    for (const c of this.connections) {
+      if (c.state === "closed" || c.provider !== notice.provider) continue;
+      if (notice.orgId !== null && c.identity.orgId !== notice.orgId) continue;
+      const list = byOrg.get(c.identity.orgId) ?? [];
+      list.push(c);
+      byOrg.set(c.identity.orgId, list);
+    }
+    for (const [orgId, conns] of byOrg) {
+      let off: boolean;
+      try {
+        off = await withOrgScope(orgId, () => this.handlers.switchedOff(orgId, notice.provider));
+      } catch (e) {
+        // the connections' own checks read again
+        this.log.warn("could not read a device provider's switch", {
+          orgId,
+          plugin: notice.provider,
+          error: errMsg(e),
+        });
+        continue;
+      }
+      if (off) await Promise.all(conns.map((c) => c.closeProviderOff(false)));
+    }
   }
 
   /** @internal owes a device's host service stops (logged on failure, never thrown). */
