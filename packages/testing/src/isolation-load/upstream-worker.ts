@@ -4,7 +4,19 @@ import { startFakeModelServer } from "../fake-model-server.js";
 
 import type { UpstreamObservations } from "./process-protocol.js";
 
-export async function startUpstreams(diagnostics = false) {
+/**
+ * The URL of a server listening on every address, on `host` (loopback when undefined): the fakes
+ * serve both arms from one process, the control arm on loopback and the isolated arm on `host`.
+ */
+const onHost = (url: string, host: string | undefined) =>
+  url.replace("//0.0.0.0:", `//${host ?? "127.0.0.1"}:`);
+
+/**
+ * `host`: a host address the isolated arm reaches; the fakes then listen on every address and
+ * report their URLs on loopback and on `host`. Without it they listen on loopback only.
+ */
+export async function startUpstreams(diagnostics = false, host?: string) {
+  const listen = host === undefined ? {} : { host: "0.0.0.0" };
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
     for (const close of stops.reverse()) await close().catch(() => {});
@@ -22,11 +34,11 @@ export async function startUpstreams(diagnostics = false) {
         })),
         intervalMs: typeof body.intervalMs === "number" ? body.intervalMs : 0,
       };
-    });
+    }, listen);
     stops.push(() => model.stop());
-    const channel = await startFakeChannelServer();
+    const channel = await startFakeChannelServer(listen);
     stops.push(() => channel.stop());
-    const mcp = await startMcpUpstream(diagnostics);
+    const mcp = await startMcpUpstream(diagnostics, host);
     stops.push(mcp.stop);
     // A load run does not need the fake servers' assertion history.
     const trim = setInterval(() => {
@@ -36,8 +48,14 @@ export async function startUpstreams(diagnostics = false) {
     }, 5_000).unref();
     stops.push(async () => clearInterval(trim));
 
+    const urls = (on: string | undefined) => ({
+      model: onHost(model.url, on),
+      channel: onHost(channel.url, on),
+      // startMcpUpstream reports both of its URLs itself
+      mcp: on === undefined ? mcp.url : (mcp.isolatedUrl ?? mcp.url),
+    });
     return {
-      urls: { model: model.url, channel: channel.url, mcp: mcp.url },
+      urls: { ...urls(undefined), ...(host !== undefined && { isolated: urls(host) }) },
       stop,
       takeObservations: mcp.takeObservations,
     };
@@ -47,9 +65,11 @@ export async function startUpstreams(diagnostics = false) {
   }
 }
 
-export async function startMcpUpstream(diagnostics = false) {
+export async function startMcpUpstream(diagnostics = false, host?: string) {
+  const listen = host === undefined ? {} : { host: "0.0.0.0" };
   let observations: UpstreamObservations = { visits: [], dropped: 0 };
   const mcp = await startFakeMcpServer({
+    ...listen,
     ...(diagnostics && {
       onRequestComplete(observation) {
         const id = observation.headers["x-capybara-load-call"];
@@ -88,7 +108,8 @@ export async function startMcpUpstream(diagnostics = false) {
     mcp.requests.length = 0;
   }, 5_000).unref();
   return {
-    url: mcp.url,
+    url: onHost(mcp.url, undefined),
+    ...(host !== undefined && { isolatedUrl: onHost(mcp.url, host) }),
     takeObservations() {
       const batch = observations;
       observations = { visits: [], dropped: 0 };

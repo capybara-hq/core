@@ -13,7 +13,7 @@ import { fakeExtensionEntry } from "../fixtures.js";
 import { createLocalAccount, testKernelConfig } from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
 import type { MetricPoint } from "./host-metrics.js";
-import { FIXTURE_NAMES, type Infra, type Workload } from "./infra.js";
+import { FIXTURE_NAMES, type Infra, upstreamUrls, type Workload } from "./infra.js";
 import type { LoadWorker } from "./process-group.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
 import type { CallResult } from "./process-protocol.js";
@@ -45,10 +45,11 @@ export interface Arm {
 
 /**
  * An isolated fixture's `ctx.net` request is approved by a domain in its manifest or by one of the
- * org's internal endpoint allowances. The fake servers listen on loopback, which neither the
- * manifest nor the super admin route accepts, so their exact origins are seeded as allowances
- * directly (test setup; the kernel only reads these rows). Requests to them then go through the
- * same broker check as any approved origin. `net.allowInsecureLoopback` lets them connect.
+ * org's internal endpoint allowances. With isolation the fake servers listen on a private host
+ * address (the Engine's bridge gateway, `infra.ts`), since an isolated extension never reaches
+ * loopback; their exact origins are seeded as allowances directly (test setup; the kernel only
+ * reads these rows), and requests to them go through the same broker check as any approved
+ * internal origin. Without isolation they stay on loopback (in-process `net.allowInsecureLoopback`).
  */
 async function allowFakeOrigins(adminUrl: string, orgId: string, urls: string[]): Promise<void> {
   const client = new pg.Client({ connectionString: adminUrl });
@@ -142,11 +143,12 @@ export async function startArm(opts: {
       await raw.destroy();
     }
     const orgId = await workerFor(0).request("createOrg", { login: ownerLogin });
+    const urls = upstreamUrls(infra, kind);
     await allowFakeOrigins(fresh.url, orgId, [
-      infra.model.url,
-      infra.channel.url,
-      infra.mcp.url,
-      ...(infra.heavyUpstream ? [infra.heavyUpstream.ready.mcp] : []),
+      urls.model,
+      urls.channel,
+      urls.mcp,
+      ...(urls.heavyMcp !== undefined ? [urls.heavyMcp] : []),
     ]);
 
     return {

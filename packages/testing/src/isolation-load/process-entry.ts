@@ -12,7 +12,7 @@ type Incoming = { config: WorkerStart } | Request;
 async function start(config: WorkerStart) {
   if (config.role === "upstream") {
     const { startUpstreams } = await import("./upstream-worker.js");
-    const upstream = await startUpstreams(config.diagnostics);
+    const upstream = await startUpstreams(config.diagnostics, config.host);
     return {
       replica: null,
       ready: upstream.urls,
@@ -22,10 +22,13 @@ async function start(config: WorkerStart) {
   }
   if (config.role === "heavy-upstream") {
     const { startMcpUpstream } = await import("./upstream-worker.js");
-    const upstream = await startMcpUpstream(config.diagnostics);
+    const upstream = await startMcpUpstream(config.diagnostics, config.host);
     return {
       replica: null,
-      ready: { mcp: upstream.url },
+      ready: {
+        mcp: upstream.url,
+        ...(upstream.isolatedUrl !== undefined && { isolatedMcp: upstream.isolatedUrl }),
+      },
       stop: upstream.stop,
       observations: upstream.takeObservations,
     };

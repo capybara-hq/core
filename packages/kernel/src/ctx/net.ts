@@ -178,7 +178,12 @@ const PRIVATE_ENDPOINT_REFUSAL: Record<PrivateEndpointRefusal, string> = {
 };
 
 /** Deployment push egress uses the configured proxy and no org or private-endpoint exemptions. */
-export function createPushEgress(deps: ExtensionNetServices, retired: AbortSignal) {
+export function createPushEgress(
+  deps: ExtensionNetServices,
+  retired: AbortSignal,
+  /** An isolated revision's egress: `net.allowInsecureLoopback` never applies to it. */
+  opts: { isolated?: boolean } = {},
+) {
   const pool = new PinnedClientPool();
   let onConfigChange: (() => void) | undefined;
   retired.addEventListener("abort", () => pool.close(), { once: true });
@@ -202,7 +207,7 @@ export function createPushEgress(deps: ExtensionNetServices, retired: AbortSigna
         url,
         init,
         {
-          allowInsecureLoopback: net.allowInsecureLoopback,
+          allowInsecureLoopback: opts.isolated !== true && net.allowInsecureLoopback,
           allowPrivateHosts: [],
           trustedOrigins: [],
           extension: { privateHint: "Push egress requires a public destination." },
@@ -220,7 +225,8 @@ export function createPushEgress(deps: ExtensionNetServices, retired: AbortSigna
 /**
  * `ctx.net` (plugin safe fetch spec): the kernel's guarded client (`safeFetch`) for URLs a person
  * supplied. Per call:
- * - the policy is built fresh: `net.allowInsecureLoopback` (tests), the org's allowances read from
+ * - the policy is built fresh: `net.allowInsecureLoopback` (local development and tests, in-process
+ *   instances only; never an isolated one), the org's allowances read from
  *   PG when `opts.orgId` is given (no cache: a removal applies to the next request on every
  *   replica; another org's allowances never apply), public addresses only without an org, and the
  *   deployment's egress proxy (`net.httpsProxy` / `net.noProxy`: a proxied https request is
@@ -253,6 +259,11 @@ export function createExtensionNet(
     signal: AbortSignal;
     /** Serving instances own their dispatchers. CLI callers retain one dispatcher per request. */
     reuseConnections?: boolean;
+    /**
+     * An isolated instance: `net.allowInsecureLoopback` never applies to it (only an in-process
+     * instance, with the setting on, reaches loopback over plain http).
+     */
+    isolated?: boolean;
   },
 ): KernelExtensionNet {
   // Serving destinations include HTTP/1.1, where overlapping bodies need independent sockets.
@@ -439,7 +450,7 @@ export function createExtensionNet(
     // authorized, but the instance is gone: nothing may leave on its behalf
     if (deps.signal.aborted) throw closedError();
     const policy: NetPolicy = {
-      allowInsecureLoopback: net.allowInsecureLoopback,
+      allowInsecureLoopback: deps.isolated !== true && net.allowInsecureLoopback,
       allowPrivateHosts: exemptions.allowPrivateHosts,
       trustedOrigins: exemptions.trustedOrigins,
       ...(net.httpsProxy !== undefined && {

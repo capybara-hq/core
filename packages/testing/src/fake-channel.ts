@@ -139,6 +139,11 @@ export interface FakeChannelServerOptions {
    * 断言「内核自己就不重发」的测试传 false：每次发送都记进 `sent`，重发即可见。
    */
   dedupeSends?: boolean;
+  /**
+   * The address to listen on (default `127.0.0.1`), e.g. a host address an isolated extension's
+   * requests may reach (loopback never is for them).
+   */
+  host?: string;
 }
 
 export interface FakeChannelServer {
@@ -529,8 +534,9 @@ export async function startFakeChannelServer(
       res.end();
     });
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const host = opts.host ?? "127.0.0.1";
+  await new Promise<void>((r) => server.listen(0, host, r));
+  base = `http://${host.includes(":") ? `[${host}]` : host}:${(server.address() as AddressInfo).port}`;
 
   return {
     url: base,

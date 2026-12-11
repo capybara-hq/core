@@ -43,8 +43,8 @@ export interface RemoteError {
 }
 
 export type WorkerStart =
-  | { role: "upstream"; diagnostics?: true }
-  | { role: "heavy-upstream"; diagnostics?: true }
+  | { role: "upstream"; diagnostics?: true; host?: string }
+  | { role: "heavy-upstream"; diagnostics?: true; host?: string }
   | {
       role: "replica";
       kind: "control" | "isolated";
@@ -55,10 +55,15 @@ export type WorkerStart =
     };
 
 export type UpstreamUrls = { model: string; channel: string; mcp: string };
+/**
+ * The fakes' URLs: on loopback (the in-process control arm), and, when started with a host, the
+ * same servers on that host address (the isolated arm: an isolated extension never reaches
+ * loopback).
+ */
 export type StartResult<T extends WorkerStart> = T extends { role: "upstream" }
-  ? UpstreamUrls
+  ? UpstreamUrls & { isolated?: UpstreamUrls }
   : T extends { role: "heavy-upstream" }
-    ? Pick<UpstreamUrls, "mcp">
+    ? Pick<UpstreamUrls, "mcp"> & { isolatedMcp?: string }
     : null;
 
 export interface UpstreamObservation {
