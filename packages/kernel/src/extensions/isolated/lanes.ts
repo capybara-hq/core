@@ -1688,6 +1688,8 @@ export class IsolatedLanes {
     }
     const lease = this.options.quota.process("serving", this.laneClass);
     if (!lease) return;
+    // the lane's slots as configured now: its RPC peer is built for them, admission stays within
+    const slots = laneSlots(this.limits, this.laneClass);
     const stop = new AbortController();
     // abort-any(cached): built once per lane process start; lives as long as the lane
     const end = AbortSignal.any([this.lifetime, stop.signal]);
@@ -1713,6 +1715,7 @@ export class IsolatedLanes {
         {
           reason,
           role: "none",
+          slots,
           onPressure: (sample, at) => {
             if (!slot.ready || slot.closing) return;
             lastPressure = { sample, at };
@@ -1757,6 +1760,7 @@ export class IsolatedLanes {
       ready: false,
       closing: false,
       calls: { unary: 0, stream: 0 },
+      slots,
       unaryByPrincipal: new Map(),
       pressure: (now) =>
         lastPressure && now - lastPressure.at <= 3_000 ? lastPressure.sample : undefined,
@@ -2108,6 +2112,8 @@ export class IsolatedLanes {
     measure: {
       reason: LaneStartReason;
       role: string;
+      /** A serving lane's slots, fixed at its creation (its RPC peer's limits). */
+      slots?: Record<WorkKind, number>;
       onUnexpectedExit?: () => void;
       onPressure?: (pressure: LanePressure, receivedAt: number) => void;
     },
@@ -2182,7 +2188,7 @@ export class IsolatedLanes {
         priority: launchPriority(measure.reason),
         signal: admission,
       });
-      const slots = laneSlots(this.limits, this.laneClass);
+      const slots = measure.slots ?? laneSlots(this.limits, this.laneClass);
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
         // the kernel grants leases (calls beyond the unary ceiling) and enforces their hard limit
         lease: "grant",

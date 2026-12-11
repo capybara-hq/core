@@ -2302,6 +2302,55 @@ describe("lane groups and classes", () => {
     }
   });
 
+  it("keeps an existing lane within the slots it was created for when the capacity grows (#1859 follow-up L1)", async () => {
+    const capacity = {
+      ...STANDARD_CAPACITY,
+      maxLanesPerGroup: 1,
+      standardStreamsPerLane: 1,
+    };
+    const quota = new IsolatedExtensionQuota(() => capacity);
+    const lanes = supervisor(quota);
+    await lanes.register();
+    const release = gate();
+    handleInvocation = async (_method, payload) => {
+      const [name] = (payload as Request).args;
+      if (String(name).startsWith("hold")) await release.promise;
+      return name;
+    };
+    const stream = (name: string) => lanes.invoke("run", [name], { ...org("a"), work: "stream" });
+    type SlotState = {
+      calls: Record<"unary" | "stream", number>;
+      slots?: Record<"unary" | "stream", number>;
+    };
+    const slotStates = (): SlotState[] => {
+      const groups = (lanes as unknown as { groups: Map<string, { slots: Set<SlotState> }> })
+        .groups;
+      return [...groups.values()].flatMap((group) => [...group.slots]);
+    };
+    const invoked = () => created.flatMap((lane) => lane.invoked);
+    const held = [stream("hold-1")];
+    try {
+      await vi.waitFor(() => expect(invoked()).toContain("hold-1"));
+      const [old] = slotStates();
+      // the hot capacity grows (two streams a lane, two lanes): the existing lane keeps the one
+      // stream its RPC peer was built for, so both new streams go to a new lane
+      capacity.standardStreamsPerLane = 2;
+      capacity.maxLanesPerGroup = 2;
+      held.push(stream("hold-2"), stream("hold-3"));
+      await vi.waitFor(() =>
+        expect(invoked()).toEqual(expect.arrayContaining(["hold-2", "hold-3"])),
+      );
+      const states = slotStates();
+      expect(states).toHaveLength(2);
+      expect(old).toMatchObject({ calls: { stream: 1 }, slots: { stream: 1 } });
+      const added = states.find((state) => state !== old);
+      expect(added).toMatchObject({ calls: { stream: 2 }, slots: { stream: 2 } });
+    } finally {
+      release.resolve();
+      await Promise.all(held);
+    }
+  });
+
   it("admits a stream with every unary slot busy", async () => {
     const quota = new IsolatedExtensionQuota(() => ({
       ...STANDARD_CAPACITY,

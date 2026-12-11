@@ -313,10 +313,10 @@ export class HttpExchange {
     }
   }
 
-  /** Dispatches a `http.*` broker method of this invocation. */
-  /** The invocation ended ({@link finish}). */
+  /** The invocation ended ({@link finish}): every later call is refused. */
   private finished = false;
 
+  /** Dispatches a `http.*` broker method of this invocation. */
   dispatch(
     name: string,
     args: unknown[],
