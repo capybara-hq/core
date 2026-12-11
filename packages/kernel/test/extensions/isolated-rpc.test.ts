@@ -343,3 +343,106 @@ describe("isolated extension RPC", () => {
     await expect(caller.call("test.later", null)).resolves.toBe(true);
   });
 });
+
+describe("call leases (plan task 3.2b; a general capability)", () => {
+  function leasePair(handle: RpcHandler) {
+    const one = new PassThrough();
+    const two = new PassThrough();
+    const kernel = new IsolatedRpcPeer(one, two, { lease: "grant" });
+    const child = new IsolatedRpcPeer(two, one, { handle, lease: "accept" });
+    peers.push(kernel, child);
+    return { kernel, child, one, two };
+  }
+
+  it("keeps a leased call alive past the unary ceiling, renewed until it ends", async () => {
+    vi.useFakeTimers();
+    let signal!: AbortSignal;
+    const finish = gate();
+    const { kernel } = leasePair(async (_method, _payload, s) => {
+      signal = s;
+      await finish.done;
+      return "streamed";
+    });
+    const call = kernel.call("http.stream", null, { timeoutMs: 1_000, lease: { hardMs: 600_000 } });
+    // ten terms later, neither side has timed out
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(signal.aborted).toBe(false);
+    finish.open();
+    await expect(call).resolves.toBe("streamed");
+  });
+
+  it("ends a leased call at its hard limit on both peers, whatever the child does", async () => {
+    vi.useFakeTimers();
+    let signal!: AbortSignal;
+    const { kernel } = leasePair(async (_method, _payload, s) => {
+      signal = s;
+      await new Promise(() => {});
+    });
+    const call = kernel.call("http.stream", null, { timeoutMs: 1_000, lease: { hardMs: 5_000 } });
+    const settled = expect(call).rejects.toMatchObject({ code: "deadline" });
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    await settled;
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("ends a leased call at once when its signal aborts", async () => {
+    vi.useFakeTimers();
+    let signal!: AbortSignal;
+    const started = gate();
+    const { kernel } = leasePair(async (_method, _payload, s) => {
+      signal = s;
+      started.open();
+      await new Promise(() => {});
+    });
+    const ac = new AbortController();
+    const call = kernel.call("http.stream", null, {
+      signal: ac.signal,
+      timeoutMs: 1_000,
+      lease: { hardMs: 600_000 },
+    });
+    await started.done;
+    ac.abort();
+    await expect(call).rejects.toMatchObject({ code: "cancelled" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("is refused by a peer that does not grant leases, and above the longest lease", async () => {
+    const { caller } = pair(async () => "x");
+    await expect(caller.call("m", null, { lease: { hardMs: 120_000 } })).rejects.toMatchObject({
+      code: "invalid",
+    });
+    const { kernel } = leasePair(async () => "x");
+    await expect(
+      kernel.call("m", null, { lease: { hardMs: 25 * 60 * 60 * 1000 } }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("treats a renewal sent to a peer that does not accept leases as a protocol violation", async () => {
+    // the child renewing the kernel's incoming request: the kernel peer never accepts renewals
+    const one = new PassThrough();
+    const two = new PassThrough();
+    const closed = gate();
+    let cause: string | undefined;
+    const kernel = new IsolatedRpcPeer(one, two, {
+      lease: "grant",
+      handle: async () => new Promise(() => {}),
+      onClose: (_error, why) => {
+        cause = why;
+        closed.open();
+      },
+    });
+    const child = new IsolatedRpcPeer(two, one, { lease: "accept" });
+    peers.push(kernel, child);
+    void child.call("broker.read", null).catch(() => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    // `one` is what the kernel peer reads: the child's renewal of the kernel's request 1
+    one.write(
+      framing.encodeFrame({ v: 1, t: "renew", id: 1, timeoutMs: 60_000 }, 256 * 1024, 256 * 1024),
+    );
+    await closed.done;
+    expect(cause).toBe("protocol");
+  });
+});

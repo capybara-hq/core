@@ -2126,6 +2126,8 @@ export class IsolatedLanes {
       });
       const slots = laneSlots(this.limits, this.laneClass);
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
+        // the kernel grants leases (calls beyond the unary ceiling) and enforces their hard limit
+        lease: "grant",
         ...(kind === "serving" && {
           limits: { inFlight: slots.unary + slots.stream },
         }),

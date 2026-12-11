@@ -51,7 +51,12 @@ export type RpcFrame =
   | RpcRequest
   | (Message & { t: "reply"; payload: unknown })
   | (Message & { t: "error"; code: IsolatedRpcErrorCode })
-  | (Message & { t: "cancel" });
+  | (Message & { t: "cancel" })
+  /**
+   * A lease renewal (see `IsolatedRpcPeer`): the granting peer extends its leased outgoing
+   * request `id` by `timeoutMs` (at most the unary ceiling) from now.
+   */
+  | (Message & { t: "renew"; timeoutMs: number });
 
 export const isId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -124,6 +129,11 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
       break;
     case "cancel":
       if (!binary && count === 3) return { ...common, t: "cancel" };
+      break;
+    case "renew":
+      if (!binary && count === 4 && isId(value.timeoutMs) && value.timeoutMs <= timeoutMs) {
+        return { ...common, t: "renew", timeoutMs: value.timeoutMs };
+      }
       break;
   }
   throw new IsolatedRpcError("invalid");

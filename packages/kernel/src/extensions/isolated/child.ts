@@ -19,6 +19,9 @@ async function run() {
   const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
     // The kernel peer enforces the shared ingress ledger. This peer protects one lane.
     budget: ingress.budget,
+    // the kernel's leased calls (streams, sockets) are renewed by the kernel; this side only
+    // honours renewals and can never lease or extend anything itself
+    lease: "accept",
     limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
     handle: session.handle,
     onClose: () => {
