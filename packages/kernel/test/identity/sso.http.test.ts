@@ -444,6 +444,42 @@ describe("SSO 发起", () => {
       expect(res.headers.location).toBe(`${PUBLIC}/login?error=sso.unavailable`);
     }
   });
+
+  it("limits starts per client address (sso-start-ip): GET and POST share the count", async () => {
+    // a signed-in session, from the default address (its own count)
+    const { jar } = await sso({ sub: "throttled", emailVerified: false });
+    expect(await me(jar)).not.toBeNull();
+    const from = (remoteAddress: string) => ({
+      method: "GET" as const,
+      url: "/api/v1/auth/sso/fake-idp/start",
+      remoteAddress,
+    });
+    for (let i = 0; i < 120; i++) {
+      const res = await k.http.inject(from("10.9.0.1"));
+      expect(res.statusCode, `start ${i + 1}`).toBe(302);
+    }
+    const states = (await redis.keys("capk:sso-state:*")).length;
+    const over = await k.http.inject(from("10.9.0.1"));
+    expect(over.statusCode).toBe(429);
+    expect(errCode(over)).toBe("auth.rate_limited");
+    expect(Number(over.headers["retry-after"])).toBeGreaterThan(0);
+    // the 429 comes before the handler: no sign-in state was written for it
+    expect(await redis.keys("capk:sso-state:*")).toHaveLength(states);
+    // another address is counted on its own
+    expect((await k.http.inject(from("10.9.0.2"))).statusCode).toBe(302);
+    // the signed-in POST start counts against the same address
+    const linked = await asUser(
+      k.http,
+      jar,
+    )({
+      method: "POST",
+      url: "/api/v1/auth/sso/fake-idp/start",
+      payload: { intent: "link" },
+      remoteAddress: "10.9.0.1",
+    });
+    expect(linked.statusCode).toBe(429);
+    expect(errCode(linked)).toBe("auth.rate_limited");
+  });
 });
 
 describe("SSO 回调", () => {

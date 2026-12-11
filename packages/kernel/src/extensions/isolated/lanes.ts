@@ -1337,6 +1337,9 @@ export class IsolatedLanes {
     signal: AbortSignal,
     codec: CodecInvocation<unknown, unknown>,
   ): Promise<Lane> {
+    // Binds only a codec built without a lane start budget (its cold wait is capped by the parent
+    // deadline alone). A codec built with one (every isolated adapter call) arrives with
+    // `hardDeadline` at its own budget's end, which started before admission: never later than this.
     const budgetEnd = performance.now() + LANE_COLD_START_BUDGET_MS;
     try {
       return await this.waitForServingLane(

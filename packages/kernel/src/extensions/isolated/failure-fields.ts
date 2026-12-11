@@ -23,10 +23,6 @@ export interface IsolatedFailureFields {
 }
 
 /**
- * `callerTimedOut`: the caller's own time limit ended the call (whatever error that left behind,
- * e.g. a caller's own timeout error type).
- */
-/**
  * The admission refusals (`IsolatedRejection`, lanes.ts, a host-only `overloaded` error). Read by
  * value against this closed list, not by importing lanes.ts: the services that log these fields
  * sit below the extension host's module graph.
@@ -49,6 +45,10 @@ function rejection(error: IsolatedRpcError): RejectionReason | undefined {
     : undefined;
 }
 
+/**
+ * The fields for `error`. `callerTimedOut`: the caller's own time limit ended the call, whatever
+ * error that left behind (an abort turned into `cancelled`, say), so it is `caller_timeout`.
+ */
 export function isolatedFailureFields(
   error: unknown,
   startedAt: number,

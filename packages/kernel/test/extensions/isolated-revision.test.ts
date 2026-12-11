@@ -36,7 +36,11 @@ import {
   isolatedCallBudget,
   LANE_COLD_START_BUDGET_MS,
 } from "../../src/extensions/isolated/cold-start.js";
-import type { OrgAdmissionPolicy } from "../../src/extensions/isolated/fair-queue.js";
+import {
+  ANONYMOUS_IDENTITY_PRINCIPAL,
+  fairnessKey,
+  type OrgAdmissionPolicy,
+} from "../../src/extensions/isolated/fair-queue.js";
 import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import type {
   BrokerCall,
@@ -1587,6 +1591,8 @@ it.each([
       const deadline = scope.deadline;
       expect(deadline).toBe(codec.deadline);
       expect(scope.config).toBeUndefined();
+      // start and callback queue under the sign-in principal, never the deployment's service one
+      expect(fairnessKey(undefined, scope.admission).principal).toBe(ANONYMOUS_IDENTITY_PRINCIPAL);
       codec.bindLane({ ...codec.scope, lane: "test-api-lane" });
       bound = scope;
       try {

@@ -303,6 +303,7 @@ describe("named throttler table", () => {
       ["device-token-ip", 600, 900_000],
       ["device-stream-ip", 120, 60_000],
       ["app-auth-token-ip", 60, 900_000],
+      ["sso-start-ip", 120, 60_000],
       ["device-code-account", 10, 900_000],
       ["client-reports", 20, 60_000],
       ["setup-check", 30, 60_000],

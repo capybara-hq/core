@@ -162,6 +162,39 @@ describe("context provider budgets at run start", () => {
     expect(local.warn.mock.calls[0]?.[1]).not.toHaveProperty("isolated");
   });
 
+  it("logs the service's own time limit as caller_timeout and a run abort as caller_aborted", async () => {
+    // An isolated call ended by its caller's signal answers `cancelled`, whichever signal it was.
+    const cancelled: Provide = ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new IsolatedRpcError("cancelled")), {
+          once: true,
+        });
+      });
+    const timedOut = service(cancelled, true);
+    const recorded = timedOut.svc.record(input());
+    await vi.advanceTimersByTimeAsync(CONTEXT_LIMITS.timeoutMs + LANE_COLD_START_BUDGET_MS);
+    await expect(recorded).resolves.toBe(true);
+    expect(timedOut.warn).toHaveBeenCalledWith(
+      "context provider skipped for this run",
+      expect.objectContaining({
+        reason: "timed out",
+        isolated: { code: "caller_timeout", elapsedMs: expect.any(Number) },
+      }),
+    );
+    const aborted = service(cancelled, true);
+    const run = new AbortController();
+    const stopped = aborted.svc.record(input(run.signal));
+    run.abort();
+    await expect(stopped).resolves.toBe(true);
+    expect(aborted.warn).toHaveBeenCalledWith(
+      "context provider skipped for this run",
+      expect.objectContaining({
+        reason: "run aborted",
+        isolated: { code: "caller_aborted", elapsedMs: expect.any(Number) },
+      }),
+    );
+  });
+
   it("stops waiting for an isolated provider at once when the run aborts", async () => {
     const seen: AbortSignal[] = [];
     const { svc, warn } = service(hanging(seen), true);

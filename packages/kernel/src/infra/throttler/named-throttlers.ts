@@ -72,6 +72,8 @@ const LOGIN_MSG = "Too many failed login attempts; try again later";
  * and `device-token-ip` with `@Throttled` (every request counts; neither checks a guessable
  * credential: the device code is 32 random bytes). `POST /api/v1/app-auth/token` opts in to
  * `app-auth-token-ip` the same way (the one-time code is 32 random bytes).
+ * `GET /api/v1/auth/sso/:plugin/start` (public) and `POST /api/v1/auth/sso/:plugin/start` opt in to
+ * `sso-start-ip` the same way (every start costs an identity extension call and a Redis state).
  * `POST /api/v1/orgs/:orgId/files/:id/finalize` opts in to `file-finalize` (60 per minute per
  * account: each finalize reads a whole upload and copies it).
  * `POST …/guides/:guideId/checks/:checkId/run` opts in to `setup-check` (setup guides v2 §10.3: each run may call a third party).
@@ -212,6 +214,19 @@ export const NAMED_THROTTLERS: readonly NamedThrottler[] = [
     limit: 60,
     ttl: CREDENTIAL_WINDOW_MS,
     message: "Too many app sign-in attempts; try again later",
+    getTracker: ip,
+  },
+  // third-party sign-in starts per client address (@Throttled on GET and POST `sso/:plugin/start`):
+  // 120 a minute. Each start writes a sign-in state to Redis and asks the identity extension for
+  // its authorize URL (an isolated call when the extension is isolated), and the GET is public;
+  // a person starts a sign-in a few times at most, so many people behind one NAT address fit
+  {
+    name: "sso-start-ip",
+    group: "sso-start",
+    onSuccess: "clear",
+    limit: 120,
+    ttl: 60_000,
+    message: "Too many sign-in attempts; try again in a minute",
     getTracker: ip,
   },
   // user codes tried per signed-in person (guessing another machine's code): 10, refunded on success

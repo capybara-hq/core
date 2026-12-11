@@ -2724,6 +2724,52 @@ it("dispatches a queued codec with only its remaining budget and drops an expire
   expect(sent[0]?.[2]?.timeoutMs).toBe(60);
 });
 
+it("keeps a flood of anonymous sign-in calls from filling the deployment's service principal", async () => {
+  const quota = new IsolatedExtensionQuota(() => ({
+    ...STANDARD_CAPACITY,
+    callsPerLane: 1,
+    maxLanesPerGroup: 1,
+    maxQueuedPerPrincipal: 2,
+  }));
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const entered = gate();
+  const release = gate();
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args as [string];
+    if (name === "held") {
+      entered.resolve();
+      await release.promise;
+    }
+    return name;
+  };
+  // identity-source start and callback (revision.ts): deployment calls with the sign-in identity
+  const signIn: Invocation = { mode: "deployment", role: "api", admission: { signIn: true } };
+  // a push provider's deployment call: no identity, the deployment's service principal
+  const service: Invocation = { mode: "deployment", role: "api" };
+  const held = lanes.invoke("run", ["held"], signIn);
+  await entered.promise;
+  const queued = [lanes.invoke("run", ["q1"], signIn), lanes.invoke("run", ["q2"], signIn)];
+  try {
+    // the sign-in principal is full: one more anonymous start is refused with queue_full
+    await expect(lanes.invoke("run", ["over"], signIn)).rejects.toMatchObject({
+      code: "overloaded",
+      reason: "queue_full",
+    });
+    // the service principal still queues and runs once the lane frees
+    const push = lanes.invoke("run", ["push"], service);
+    // an org's own calls (a counter source's) never shared the deployment queue
+    const counter = lanes.invoke("run", ["counter"], org("a"));
+    release.resolve();
+    await expect(push).resolves.toBe("push");
+    await expect(counter).resolves.toBe("counter");
+    await expect(Promise.all(queued)).resolves.toEqual(["q1", "q2"]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([held, ...queued]);
+  }
+});
+
 it("preserves provider and search flags through fair queue admission", async () => {
   const quota = new IsolatedExtensionQuota(() => ({
     ...STANDARD_CAPACITY,

@@ -197,7 +197,12 @@ export class PluginContextService {
       );
     } catch (err) {
       const isolated = isIsolatedPoint(p.impl)
-        ? { isolated: isolatedFailureFields(err, startedAt) }
+        ? {
+            isolated: isolatedFailureFields(err, startedAt, {
+              // this service's own time limit, not the run's abort (that stays caller_aborted)
+              callerTimedOut: signal.aborted && !input.signal?.aborted,
+            }),
+          }
         : undefined;
       if (signal.aborted) {
         return {

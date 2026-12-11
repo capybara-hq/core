@@ -461,11 +461,13 @@ it("uses the same reviewed silent invocation policy for isolated registrations",
     expect(confirmed).toEqual([true, true]);
     stale.mockRestore();
     read.mockRestore();
-    expect(await resolved(siblingRegistry)).toMatchObject({
-      defaultPolicy: "allow",
-      untrustedSchema: true,
-    });
-    expect(await resolved(primaryRegistry)).toMatchObject({ defaultPolicy: "allow" });
+    // What the pipeline decides by (pipeline.ts: silentDefault.confirm(), which reads the grant
+    // epoch afresh), not the listing's defaultPolicy: that is a snapshot of the epoch a replica
+    // last polled, "ask" whenever that poll is behind, as on a loaded runner
+    const listed = await resolved(siblingRegistry);
+    expect(listed).toMatchObject({ untrustedSchema: true });
+    expect(await listed.silentDefault?.confirm()).toBe(true);
+    expect(await (await resolved(primaryRegistry)).silentDefault?.confirm()).toBe(true);
 
     const toolKey = `plugin__${name}__read`;
     const step = await seedTwoToolCalls(sibling, r.db, r.orgId, toolKey);
