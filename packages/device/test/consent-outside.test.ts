@@ -11,7 +11,7 @@ import {
   OutsideSandboxRefusedError,
   outsideSandboxGate,
 } from "../src/consent/outside-sandbox.js";
-import { createRuntimeBackend } from "../src/exec/runtime-backend.js";
+import { createRuntimeBackend } from "./helpers/runtime-backend.js";
 
 let dir: string;
 beforeEach(() => {
@@ -67,11 +67,12 @@ describe("the outside-sandbox dialog is bounded by the call's admission deadline
       budget: new DialogBudget(),
     });
     const admitBeforeMs = Date.now() + OUTSIDE_DIALOG_MARGIN_MS + 50;
-    const first = gate({ admitBeforeMs });
-    // a second call while the dialog is open waits for the same answer
-    const second = gate({ admitBeforeMs });
-    for (const call of [first, second]) {
-      const error = await call.catch((e: unknown) => e);
+    // a second call while the dialog is open waits for the same answer; both are settled
+    // together, so neither rejection goes unhandled while the other is awaited
+    const settled = await Promise.allSettled([gate({ admitBeforeMs }), gate({ admitBeforeMs })]);
+    for (const outcome of settled) {
+      expect(outcome.status).toBe("rejected");
+      const error = outcome.status === "rejected" ? outcome.reason : undefined;
       expect((error as OutsideSandboxRefusedError).reason).toBe("timeout");
       expect((error as Error).message).toMatch(/^consent_needed: .*before the call's deadline/);
     }
