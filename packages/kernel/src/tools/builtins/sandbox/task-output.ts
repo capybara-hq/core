@@ -35,6 +35,7 @@ import {
 } from "./common.js";
 import { type DeviceCode, parseDeviceCode } from "./device-code.js";
 import { assertDeviceOfRunAccount } from "./device-owner.js";
+import { mergeNotes } from "./merge-notes.js";
 
 /** How long `TaskOutput` waits with `block` when `timeout` is not given (ms). */
 export const TASK_OUTPUT_DEFAULT_TIMEOUT_MS = 30_000;
@@ -452,7 +453,7 @@ async function managedTaskOutput(
     if (summary !== null) {
       lines.push(`Last lines recorded when the task finished (not new output):\n${summary}`);
     }
-    return result(task, lines);
+    return result(task, [...lines, ...(await finishedMergeNotes(deps, task))]);
   }
   const used = read.delivered.length;
   if (used > 0) await env.store.advanceOffset(task.id, read.nextOffset);
@@ -466,7 +467,17 @@ async function managedTaskOutput(
   parts.push(used === 0 ? "[No new output.]" : read.text);
   // the parser sees the re-read history plus the new bytes, so a prompt split across reads matches
   const loginCode = used > 0 ? parseDeviceCode(read.parserText) : null;
-  return result(task, [statusLine(task), ...parts], loginCode);
+  return result(
+    task,
+    [statusLine(task), ...parts, ...(await finishedMergeNotes(deps, task))],
+    loginCode,
+  );
+}
+
+/** The task's finished event, or undefined when there is none (or no event log). */
+async function finishedEvent(deps: SandboxToolDeps, task: BackgroundTaskRow) {
+  const ev = await deps.eventLog.findByIdem?.(task.conversationId, finishedEventKey(task.id));
+  return ev?.type === "background_task_finished" ? ev : undefined;
 }
 
 /** The last lines the task's finished event kept; null when there is none (or no event log). */
@@ -474,9 +485,22 @@ async function finishSummary(
   deps: SandboxToolDeps,
   task: BackgroundTaskRow,
 ): Promise<string | null> {
-  const ev = await deps.eventLog.findByIdem?.(task.conversationId, finishedEventKey(task.id));
-  if (ev?.type !== "background_task_finished") return null;
-  return ev.payload.lastLines.replace(/\n$/, "") || "(none)";
+  const ev = await finishedEvent(deps, task);
+  return ev === undefined ? null : ev.payload.lastLines.replace(/\n$/, "") || "(none)";
+}
+
+/**
+ * What an ended task's writes became on the machine, as its finish logged them (`mergeNotes`, the
+ * notes a `Bash` result ends with): empty while it runs, or when its device reported nothing.
+ * Shared with `TaskStop`.
+ */
+export async function finishedMergeNotes(
+  deps: SandboxToolDeps,
+  task: BackgroundTaskRow,
+): Promise<string[]> {
+  if (task.status === "running") return [];
+  const merge = (await finishedEvent(deps, task))?.payload.merge;
+  return merge === undefined ? [] : mergeNotes(merge);
 }
 
 function result(task: BackgroundTaskRow, lines: string[], loginCode: DeviceCode | null = null) {

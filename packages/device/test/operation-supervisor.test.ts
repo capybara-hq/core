@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSandboxScopeDeniedError, SandboxWorkUnsettledError } from "@capybara-hq/plugin-sdk";
+import { parseOperationResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   LEGACY_MARGIN_MS,
@@ -103,6 +104,7 @@ async function fixture(
     starts: () => starts,
     cancelled: () => cancelled,
     finish: () => finish(result),
+    finishWith: (v: typeof result) => finish(v),
   };
 }
 const request = (stateDir: string) => ({
@@ -116,6 +118,28 @@ const request = (stateDir: string) => ({
   runtimeHash: workspace.runtimeHash,
   beforeLaunch: async () => {},
   onLaunch: async () => {},
+});
+it("reports a background command's merge with its exit, in its status and its stop", async () => {
+  const f = await fixture();
+  const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
+  // the worker's result carries the overlay's report (Linux): a dropped `.git`, a conflict and
+  // a failed merge's explanation
+  const merge = {
+    dropped: ["/work/.git"],
+    droppedCount: 2,
+    conflicts: ["/work/a.txt"],
+    conflictCount: 1,
+    mergeError: "the overlay is over its size limit; kept in its overlay directory",
+  };
+  f.finishWith({ ...result, exitCode: 3, ...merge } as typeof result);
+  await f.supervisor.settled("op");
+  const status = await f.supervisor.status(ref, signal);
+  expect(status).toEqual({ state: "exited", exitCode: 3, timedOut: false, ...merge });
+  // what the session sends the deployment passes the protocol's strict parse unchanged
+  expect(parseOperationResult("backgroundStatus", status)).toEqual(status);
+  const stop = await f.supervisor.stop(ref, { graceMs: 0, signal });
+  expect(stop).toEqual({ outcome: "already-exited", exitCode: 3, timedOut: false, ...merge });
+  expect(parseOperationResult("backgroundStop", stop)).toEqual(stop);
 });
 it("consumes before launch, retains reference on retry, rejects changed input and expires tail", async () => {
   const f = await fixture();

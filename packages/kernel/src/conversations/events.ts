@@ -2201,6 +2201,21 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
        * ended (a fork's run, or a stopped background sub-agent; agent map spec §5.3).
        */
       stoppedBy: z.enum(["person", "deletion", "subagent_end"]).optional(),
+      /**
+       * What the command's writes became on the machine, as its device reported it with the exit
+       * (#1556: the overlay merge's protected paths not kept, the paths not merged and a failed
+       * merge; `ExecWriteMerge`, validated by `parseExecWriteMerge`). Rendered after the summary
+       * (`mergeNotes`) and shown by `TaskOutput`; absent when there is nothing to say.
+       */
+      merge: z
+        .object({
+          dropped: z.array(z.string()).max(20).optional(),
+          droppedCount: count.optional(),
+          conflicts: z.array(z.string()).max(20).optional(),
+          conflictCount: count.optional(),
+          mergeError: z.string().max(4096).optional(),
+        })
+        .optional(),
     }),
   ),
   ev(

@@ -6,10 +6,12 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
 import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
+import { renderBackgroundFinished } from "../../src/background/render.js";
 import { BACKGROUND_STOP_ATTEMPT_MS, BackgroundTaskStopper } from "../../src/background/stop.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
+import type { EventPayload } from "../../src/conversations/events.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
@@ -335,6 +337,80 @@ describe("TaskOutput on managed output", () => {
     f.provider.exit(0);
     const done = textOf(await f.taskOutput({ block: true, timeout: 60_000 }));
     expect(done).toContain("Status: completed, exit code 0");
+  });
+});
+
+describe("what a background command's writes became on the machine (#1556)", () => {
+  /** A device's merge report: a protected path dropped, a conflict, and an entry it must not send. */
+  const merge = {
+    dropped: ["/work/repo/.git", "relative/.git"],
+    droppedCount: 3,
+    conflicts: ["/work/notes.txt"],
+    conflictCount: 1,
+  };
+  const dropped =
+    "[Not kept on the computer (protected paths): /work/repo/.git … and 2 more. They existed only inside the sandbox while the command ran; create them outside the sandbox if they are needed.]";
+  const conflict =
+    "[Not merged, changed on the computer meanwhile: /work/notes.txt. The computer's version was kept; the command's version of each file is beside it as <name>.capybara-conflict-<random>.]";
+
+  it("the poller logs the report with the finish; the completion notice and TaskOutput show it", async () => {
+    const f = await fixture();
+    f.provider.write("Initialized empty Git repository\n");
+    f.provider.exit(0, false, merge);
+    expect(await poller().pollOnce()).toBe(1);
+    const [event] = await f.finishedEvents();
+    const payload = event?.payload as EventPayload<"background_task_finished">;
+    // validated as a report: the relative entry is dropped, the count stays
+    expect(payload.merge).toEqual({
+      dropped: ["/work/repo/.git"],
+      droppedCount: 3,
+      conflicts: ["/work/notes.txt"],
+      conflictCount: 1,
+    });
+    expect(payload.reported).toBe(false);
+    const notice = renderBackgroundFinished(payload);
+    expect(notice).toContain("completed with exit code 0");
+    expect(notice.endsWith(`Full output: ${payload.outputPath}\n${dropped}\n${conflict}`)).toBe(
+      true,
+    );
+    const r = textOf(await f.taskOutput({}));
+    expect(r).toContain("Status: completed, exit code 0");
+    expect(r).toContain("Initialized empty Git repository");
+    expect(r.endsWith(`${dropped}\n${conflict}`)).toBe(true);
+  });
+
+  it("TaskOutput that settles the exit itself shows the report; the reported notice stays one line", async () => {
+    const f = await fixture();
+    f.provider.exit(1, false, { mergeError: "the overlay is over its size limit; kept in /o/1" });
+    const r = textOf(await f.taskOutput({}));
+    expect(r).toContain("Status: failed, exit code 1");
+    expect(r).toContain(
+      "[None of this command's file changes were kept on the computer: the overlay is over its size limit; kept in /o/1. What the command saw inside the sandbox is not the computer's state; check before relying on it.]",
+    );
+    const [event] = await f.finishedEvents();
+    const payload = event?.payload as EventPayload<"background_task_finished">;
+    expect(payload).toMatchObject({
+      reported: true,
+      merge: { mergeError: "the overlay is over its size limit; kept in /o/1" },
+    });
+    expect(renderBackgroundFinished(payload)).not.toContain("file changes");
+  });
+
+  it("TaskStop on a task that had exited shows the report its stop carried", async () => {
+    const f = await fixture();
+    f.provider.exit(0, false, merge);
+    const r = textOf(await f.taskStop());
+    expect(r).toContain("had already finished");
+    expect(r.endsWith(`${dropped}\n${conflict}`)).toBe(true);
+  });
+
+  it("an exit without a report logs no merge and adds no note", async () => {
+    const f = await fixture();
+    f.provider.exit(0, false, { dropped: [], mergeError: "" });
+    await poller().pollOnce();
+    const [event] = await f.finishedEvents();
+    expect(event?.payload).not.toHaveProperty("merge");
+    expect(textOf(await f.taskOutput({}))).not.toContain("on the computer");
   });
 });
 

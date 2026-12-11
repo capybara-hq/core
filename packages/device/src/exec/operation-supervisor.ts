@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   type ExecResult,
+  type ExecWriteMerge,
   parseSandboxExecutionRef,
   parseSandboxOperationRef,
   type SandboxExecutionRef,
@@ -65,6 +66,26 @@ interface Entry {
     interruptedCancellation: boolean;
     expired?: boolean;
     cleaned?: boolean;
+  };
+}
+/**
+ * A completed command's exit as its background status and already-exited stop report it: the exit
+ * code, the time-out and what its writes became on the machine (Linux: the overlay merge's dropped
+ * and conflicting paths and a failed merge), so the deployment can tell the model, as it does for
+ * an exec's result. Fields the result lacks stay absent.
+ */
+function exitOf(r: ExecResult): {
+  exitCode: number | null;
+  timedOut: boolean;
+} & ExecWriteMerge {
+  return {
+    exitCode: r.exitCode,
+    timedOut: r.timedOut,
+    ...(r.dropped !== undefined && { dropped: r.dropped }),
+    ...(r.droppedCount !== undefined && { droppedCount: r.droppedCount }),
+    ...(r.conflicts !== undefined && { conflicts: r.conflicts }),
+    ...(r.conflictCount !== undefined && { conflictCount: r.conflictCount }),
+    ...(r.mergeError !== undefined && { mergeError: r.mergeError }),
   };
 }
 /** A completed read's bytes, kept for an in-process retry (journals written by earlier runs). */
@@ -836,11 +857,7 @@ export class MacOperationSupervisor {
                   value &&
                   "exitCode" in value
                 )
-                  entry.stop = {
-                    outcome: "already-exited",
-                    exitCode: value.exitCode,
-                    timedOut: value.timedOut,
-                  };
+                  entry.stop = { outcome: "already-exited", ...exitOf(value) };
                 try {
                   this.persist();
                 } catch (error) {
@@ -1400,7 +1417,7 @@ export class MacOperationSupervisor {
     )
       return { state: "lost" };
     if (e.state === "completed" && e.result && "exitCode" in e.result)
-      return { state: "exited", exitCode: e.result.exitCode, timedOut: e.result.timedOut };
+      return { state: "exited", ...exitOf(e.result) };
     return { state: this.live.has(ref.operationId) ? "running" : "lost" };
   }
   async tail(
@@ -1506,11 +1523,7 @@ export class MacOperationSupervisor {
         return;
       }
       if (e.state === "completed" && e.result && "exitCode" in e.result) {
-        e.stop = {
-          outcome: "already-exited",
-          exitCode: e.result.exitCode,
-          timedOut: e.result.timedOut,
-        };
+        e.stop = { outcome: "already-exited", ...exitOf(e.result) };
         outcome = e.stop;
         if (!this.journalBlocked) this.persist();
         return;
@@ -1583,11 +1596,7 @@ export class MacOperationSupervisor {
               e.result &&
               "exitCode" in e.result
             ) {
-              e.stop = {
-                outcome: "already-exited",
-                exitCode: e.result.exitCode,
-                timedOut: e.result.timedOut,
-              };
+              e.stop = { outcome: "already-exited", ...exitOf(e.result) };
               this.persist();
             }
           });

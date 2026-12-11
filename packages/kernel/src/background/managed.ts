@@ -1,4 +1,5 @@
 import {
+  parseExecWriteMerge,
   parseSandboxExecutionRef,
   type SandboxBackground,
   type SandboxExecutionRef,
@@ -118,17 +119,28 @@ export const SUPERVISION_LOST: BackgroundFinish = {
   lostReason: "supervision_lost",
 };
 
-function exitedEnd(exitCode: number | null, timedOut: boolean): BackgroundFinish {
-  if (timedOut) return { status: "timed_out", exitCode };
-  if (exitCode === 0) return { status: "completed", exitCode: 0 };
-  return { status: "failed", exitCode };
+/**
+ * A reported exit as a finish, with the merge report it carried: validated again here (any
+ * provider answers `status` and `stop`, not only the device protocol's parser), kept only when it
+ * says something.
+ */
+function exitedEnd(r: {
+  exitCode: number | null;
+  timedOut: boolean;
+  [field: string]: unknown;
+}): BackgroundFinish {
+  const merge = parseExecWriteMerge(r);
+  const reported = Object.keys(merge).length > 0 ? { merge } : {};
+  if (r.timedOut) return { status: "timed_out", exitCode: r.exitCode, ...reported };
+  if (r.exitCode === 0) return { status: "completed", exitCode: 0, ...reported };
+  return { status: "failed", exitCode: r.exitCode, ...reported };
 }
 
 /** How an exact status ends the task, or null while it runs. */
 export function statusEnd(s: SandboxExecutionStatus): BackgroundFinish | null {
   if (s.state === "running") return null;
   if (s.state === "lost") return SUPERVISION_LOST;
-  return exitedEnd(s.exitCode, s.timedOut);
+  return exitedEnd(s);
 }
 
 /**
@@ -136,7 +148,7 @@ export function statusEnd(s: SandboxExecutionStatus): BackgroundFinish | null {
  * `lost` is lost; null for `cancel-pending` (recorded, not applied: no finish yet).
  */
 export function stopEnd(r: SandboxStopResult): BackgroundFinish | null {
-  if (r.outcome === "already-exited") return exitedEnd(r.exitCode, r.timedOut);
+  if (r.outcome === "already-exited") return exitedEnd(r);
   if (r.outcome === "stopped") return { status: "stopped" };
   if (r.outcome === "lost") return SUPERVISION_LOST;
   return null;

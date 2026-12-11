@@ -2094,6 +2094,9 @@ export interface EventFilterClause {
 export const EXEC_DROPPED_MAX = 20;
 
 // @public
+export const EXEC_MERGE_ERROR_MAX = 4096;
+
+// @public
 export const EXEC_NETWORK_REPORT_MAX = 20;
 
 // @public
@@ -2118,6 +2121,9 @@ export interface ExecResult {
     timedOut: boolean;
     truncated: boolean;
 }
+
+// @public
+export type ExecWriteMerge = Pick<ExecResult, "dropped" | "droppedCount" | "conflicts" | "conflictCount" | "mergeError">;
 
 // @public
 export const EXTENSION_NAME_RE: RegExp;
@@ -4337,6 +4343,9 @@ export function parseEmbedChildMessage(m: unknown): EmbedChildMessage | null;
 export function parseExecNetworkReport(x: unknown): ExecNetworkReport;
 
 // @public
+export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecWriteMerge;
+
+// @public
 export function parseExtensionPoint(ref: string): {
     name: string;
     major: number;
@@ -5592,11 +5601,11 @@ export interface SandboxExecutionRef {
 // @public
 export type SandboxExecutionStatus = {
     state: "running";
-} | {
+} | ({
     state: "exited";
     exitCode: number | null;
     timedOut: boolean;
-} | {
+} & ExecWriteMerge) | {
     state: "lost";
 };
 
@@ -5796,11 +5805,11 @@ export class SandboxScopeValidationError extends Error {
 }
 
 // @public
-export type SandboxStopResult = {
+export type SandboxStopResult = ({
     outcome: "already-exited";
     exitCode: number | null;
     timedOut: boolean;
-} | {
+} & ExecWriteMerge) | {
     outcome: "stopped";
 } | {
     outcome: "cancel-pending";

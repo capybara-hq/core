@@ -1,3 +1,4 @@
+import type { ExecWriteMerge } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { EventLog } from "../conversations/event-log.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -11,8 +12,14 @@ import { OPERATION_REVOKE } from "../sandbox/operation-intents.js";
 import { LAST_LINES_MAX_CHARS } from "./session.js";
 import { type BackgroundTaskRow, BackgroundTaskStore, type CancelRequester } from "./store.js";
 
-/** Where a task ends (as {@link BackgroundTaskStore.finish} takes it). */
-export type BackgroundFinish = Parameters<BackgroundTaskStore["finish"]>[1];
+/**
+ * Where a task ends (as {@link BackgroundTaskStore.finish} takes it), with what the command's
+ * writes became on the machine when its device reported it with the exit (logged with the
+ * finish, never stored on the task's row).
+ */
+export type BackgroundFinish = Parameters<BackgroundTaskStore["finish"]>[1] & {
+  merge?: ExecWriteMerge;
+};
 
 /**
  * Who stopped a task, when its finish must never wake the conversation: a person (who is looking at
@@ -145,6 +152,7 @@ export class BackgroundTaskFinisher {
           reported,
           ...(to.lostReason !== undefined && { lostReason: to.lostReason }),
           ...(stoppedBy !== undefined && { stoppedBy }),
+          ...(to.merge !== undefined && { merge: to.merge }),
         },
       },
     ]);

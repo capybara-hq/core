@@ -17,13 +17,13 @@ import {
   type SandboxPermissionSupport,
 } from "./device-operation.js";
 import {
-  EXEC_DROPPED_MAX,
   type ExecResult,
   isDeviceProjectName,
   MAX_DEVICE_LIST_ENTRIES,
   MAX_DEVICE_PROJECT_NAME_LENGTH,
   MAX_DEVICE_SCAN_DEPTH,
   MAX_DEVICE_SCAN_RESULTS,
+  parseExecWriteMerge,
   type SandboxActor,
   type SandboxLimits,
   type SandboxRoots,
@@ -490,30 +490,9 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
           // dropped
         }
       }
-      // the paths a device kept from the machine, and the ones the merge left as they were: a
-      // report, so one bad entry is dropped, never failing the command's result; the counts stay
-      // as reported (never below the paths listed)
-      for (const [list, count] of [
-        ["dropped", "droppedCount"],
-        ["conflicts", "conflictCount"],
-      ] as const) {
-        if (Array.isArray(r[list])) {
-          const paths = (r[list] as unknown[])
-            .filter(
-              (p): p is string => typeof p === "string" && !validateSandboxPathShape(p).length,
-            )
-            .slice(0, EXEC_DROPPED_MAX);
-          if (paths.length > 0) out[list] = paths;
-        }
-        const n = r[count];
-        const listed = out[list]?.length ?? 0;
-        const reported = typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
-        if (Math.max(reported, listed) > 0) out[count] = Math.max(reported, listed);
-      }
-      // a longer explanation is clipped; an empty one is none
-      if (typeof r.mergeError === "string" && r.mergeError.length > 0)
-        out.mergeError = r.mergeError.slice(0, 4096);
-      return out;
+      // the paths a device kept from the machine, the ones the merge left as they were and a
+      // merge that failed: a report, so one bad entry is dropped, never failing the result
+      return { ...out, ...parseExecWriteMerge(r) };
     }
     case "readFile": {
       if (result === null) return null;
@@ -691,6 +670,14 @@ const object = (value: unknown): Record<string, unknown> => {
     throw new DeviceProtocolError("Expected an object");
   return value as Record<string, unknown>;
 };
+/** The merge report fields ({@link parseExecWriteMerge}) an exited background status may carry. */
+const WRITE_MERGE_FIELDS = [
+  "dropped",
+  "droppedCount",
+  "conflicts",
+  "conflictCount",
+  "mergeError",
+] as const;
 function keys(value: Record<string, unknown>, allowed: readonly string[]): void {
   for (const key of Object.keys(value))
     if (!allowed.includes(key)) throw new DeviceProtocolError(`Unknown field ${key}`);
@@ -1190,7 +1177,7 @@ export function parseOperationResult(
   if (op === "backgroundStart") return parseSandboxExecutionRef(result);
   if (op === "backgroundStatus") {
     const o = object(result);
-    keys(o, ["state", "exitCode", "timedOut"]);
+    keys(o, ["state", "exitCode", "timedOut", ...WRITE_MERGE_FIELDS]);
     if (o.state === "running" || o.state === "lost") return freeze({ state: o.state });
     if (
       o.state !== "exited" ||
@@ -1198,7 +1185,14 @@ export function parseOperationResult(
       typeof o.timedOut !== "boolean"
     )
       throw new DeviceProtocolError("Invalid execution status");
-    return freeze(o);
+    // a background command's merge report, as an exec result carries it (a report: bad entries
+    // dropped, never failing the status)
+    return freeze({
+      state: o.state,
+      exitCode: o.exitCode,
+      timedOut: o.timedOut,
+      ...parseExecWriteMerge(o),
+    });
   }
   if (op === "backgroundTail") {
     if (result && typeof result === "object" && "unavailable" in result) {
@@ -1212,15 +1206,23 @@ export function parseOperationResult(
   }
   if (op === "backgroundStop") {
     const o = object(result);
-    keys(o, ["outcome", "exitCode", "timedOut"]);
+    keys(o, ["outcome", "exitCode", "timedOut", ...WRITE_MERGE_FIELDS]);
     if (!["already-exited", "stopped", "cancel-pending", "lost"].includes(String(o.outcome)))
       throw new DeviceProtocolError("Invalid stop outcome");
-    if (
-      o.outcome === "already-exited" &&
-      ((o.exitCode !== null && !Number.isInteger(o.exitCode)) || typeof o.timedOut !== "boolean")
-    )
+    if (o.outcome !== "already-exited") {
+      // only a natural exit reports its merge
+      const rest = { ...o };
+      for (const f of WRITE_MERGE_FIELDS) delete rest[f];
+      return freeze(rest);
+    }
+    if ((o.exitCode !== null && !Number.isInteger(o.exitCode)) || typeof o.timedOut !== "boolean")
       throw new DeviceProtocolError("Invalid stopped execution status");
-    return freeze(o);
+    return freeze({
+      outcome: o.outcome,
+      exitCode: o.exitCode,
+      timedOut: o.timedOut,
+      ...parseExecWriteMerge(o),
+    });
   }
   if (op === "revokeOperation" || op === "settings") {
     if (result !== null) throw new DeviceProtocolError(`${op} result must be null`);
