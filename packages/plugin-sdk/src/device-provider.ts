@@ -192,6 +192,13 @@ export interface ExecResult {
    * org allows a host.
    */
   network?: ExecNetworkReport | { blocked: NetworkBlockedHost[] };
+  /**
+   * The paths a device with an owner moved aside while the command ran (Linux: new git metadata,
+   * such as a `.git` or a `HEAD` outside git's own places, and new files under the names the
+   * sandbox protects, renamed to `<name>.capybara-quarantine-<time>`). At most
+   * `EXEC_NETWORK_REPORT_MAX` entries; absent when none.
+   */
+  quarantined?: string[];
 }
 
 /**

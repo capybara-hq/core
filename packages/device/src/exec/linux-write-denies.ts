@@ -7,30 +7,24 @@
  * - every `.git` directory, and every gitdir under its `modules/` and `worktrees/`, is bound onto
  *   itself writable (an `allowWrite` entry inside a write root): a mount point cannot be renamed
  *   or removed, so a repository's `.git` is never moved away (to plant a hook and move it back),
- *   while git still writes beneath it; its internals that run or redirect code
- *   (`SANDBOX_GIT_DENIED_INTERNALS`) are denied (an absent `commondir` excepted, below);
+ *   while git still writes beneath it; its existing internals that run or redirect code
+ *   (`SANDBOX_GIT_DENIED_INTERNALS`) are denied;
  * - every existing directory under those that holds git's `HEAD` files (`logs`, `refs`,
  *   `refs/remotes/<remote>`, `sequencer`, `modules`, `worktrees` and the gitdirs under them) is
- *   bound onto itself the same way: never moved out of `.git` to make a lookalike repository;
+ *   bound onto itself the same way: never moved out of `.git` by rename(2);
  * - a `.git` file (a linked worktree's or submodule's `gitdir:` pointer) is denied: never
  *   rewritten or moved;
- * - a write root without a `.git`, and inside no repository, gets its `.git` denied: no repository
- *   is made there, no prepared directory moved in under the name (the runtime holds the place
- *   with an empty file, which inside a parent repository would break git there);
  * - an existing bare repository (or lookalike) in the walk, a directory with `HEAD`, `objects/`
- *   and `refs/`, gets its `HEAD` and internals denied.
+ *   and `refs/`, gets its `HEAD` and existing internals denied.
  *
- * What bubblewrap cannot express (Seatbelt's patterns can): a name created during the command
- * where nothing existed at its start: a `.git` below the write root's top level (a fresh
- * `sub/.git` directory or gitdir file) or at a top level inside a parent repository, a new `HEAD`
- * beside new `objects/` and `refs/`, a new `HEAD` inside `.git`, an absent `.git/commondir` (git
- * fails on the placeholder's empty file); and anything below the walk's depth or past its
- * directory bound (reported). The proposed closing mechanism is the trusted process's check after each command
- * (see the Task 5 report).
+ * What is created during the command where nothing existed at its start (a new `.git`, a `HEAD`
+ * outside git's places, a `commondir`, an absent internal, a protected name) is not refused but
+ * moved aside by the quarantine (`linux-quarantine.ts`). No placeholder is made inside a write
+ * root ({@link linuxDenyWrite}).
  */
 
-import { type Dirent, existsSync, lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { type Dirent, lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { SANDBOX_GIT_DENIED_INTERNALS } from "@capybara-hq/plugin-sdk";
 
 /** How deep below a write root `.git` entries are looked for. */
@@ -89,22 +83,19 @@ function protectGitdir(gitdir: string, allow: Set<string>, deny: Set<string>, de
   }
 }
 
-/**
- * The code-running internals of a gitdir, denied; an absent one gets the runtime's placeholder
- * (an empty read-only file for as long as the command runs), which git reads like the absent
- * file. Except an absent `commondir`: git fails on an empty one, so it is left out (a residual).
- */
+/** The code-running internals of a gitdir that exist, denied (an absent one is quarantined). */
 function denyInternals(gitdir: string, deny: Set<string>): void {
   for (const internal of SANDBOX_GIT_DENIED_INTERNALS)
-    if (internal !== "commondir" || existsSync(join(gitdir, internal)))
-      deny.add(join(gitdir, internal));
+    if (exists(join(gitdir, internal))) deny.add(join(gitdir, internal));
 }
 
-/** Whether a directory above `root` holds a `.git` (git run in `root` would find that one). */
-function insideRepository(root: string): boolean {
-  for (let dir = dirname(root); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return true;
-    if (dir === dirname(dir)) return false;
+/** Whether `path` names anything, a dangling link included (never followed). */
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -127,7 +118,6 @@ export function linuxGitRules(
   let dirs = 0;
   let truncated: string | undefined;
   for (const root of roots) {
-    let hasGit = false;
     const queue: { dir: string; level: number }[] = [{ dir: root, level: 0 }];
     while (queue.length > 0) {
       const { dir, level } = queue.shift() as { dir: string; level: number };
@@ -144,7 +134,6 @@ export function linuxGitRules(
       for (const e of entries) {
         const path = join(dir, e.name);
         if (e.name === ".git") {
-          if (dir === root) hasGit = true;
           if (e.isDirectory()) protectGitdir(path, allowWrite, denyWrite, 0);
           else denyWrite.add(path);
           continue;
@@ -153,7 +142,6 @@ export function linuxGitRules(
           queue.push({ dir: path, level: level + 1 });
       }
     }
-    if (!hasGit && !insideRepository(root)) denyWrite.add(join(root, ".git"));
   }
   return {
     allowWrite: [...allowWrite],
@@ -163,16 +151,41 @@ export function linuxGitRules(
 }
 
 /**
- * `denyWrite` for bubblewrap: an absent `commondir` left out, whoever listed it (`runtimeConfig`
- * names `<root>/.git/commondir` and `<root>/.git/commondir/**` for every write root): the runtime would hold its place with an
- * empty file, and git fails on an empty `commondir`, so git would fail in every repository that
- * is a write root.
+ * `denyWrite` for bubblewrap: what exists, and the absent paths among `keepAbsent` (the fixed home
+ * locations, which a command in free mode must not create). For any other absent path the runtime
+ * would make a placeholder inside the write root, an empty file or directory in the person's
+ * project for as long as commands run; creating such a name is moved aside by the quarantine
+ * instead. Patterns stay (the runtime drops them on Linux), except `<dir>/**`, which it takes as
+ * the literal `<dir>`.
  */
-export function linuxDenyWrite<T extends string | { path: string }>(list: readonly T[]): T[] {
+export function linuxDenyWrite<T extends string | { path: string }>(
+  list: readonly T[],
+  keepAbsent: readonly string[],
+): T[] {
+  const kept = (path: string) => keepAbsent.some((k) => path === k || path.startsWith(`${k}/`));
   return list.filter((entry) => {
-    // `<dir>/**` is taken as the literal `<dir>` by the runtime
     const path = (typeof entry === "string" ? entry : entry.path).replace(/\/\*\*$/, "");
-    return !(path.endsWith("/commondir") && !/[*?[]/.test(path) && !existsSync(path));
+    if (/[*?[]/.test(path)) return true;
+    return exists(path) || (kept(path) && !path.endsWith("/commondir"));
+  });
+}
+
+/**
+ * `denyWrite` for a device service on bubblewrap: a deny of a directory that holds one of the
+ * service's own write roots (this program's state directory) is dropped when that directory lies
+ * in no other writable place. bubblewrap's read-only bind of it would cover the service's writable
+ * bind beneath; and outside the service's roots nothing under it is writable anyway.
+ */
+export function linuxServiceDenyWrite<T extends string | { path: string }>(
+  list: readonly T[],
+  serviceRoots: readonly string[],
+  writable: readonly string[],
+): T[] {
+  const under = (p: string, d: string) => p.startsWith(`${d}/`);
+  return list.filter((entry) => {
+    const d = (typeof entry === "string" ? entry : entry.path).replace(/\/\*\*$/, "");
+    if (!serviceRoots.some((r) => under(r, d))) return true;
+    return writable.some((w) => !serviceRoots.includes(w) && (w === d || under(d, w)));
   });
 }
 
