@@ -116,8 +116,8 @@ const SERVICES = {
 /**
  * What a device with an owner may do (device model simplification §5.2, the owner column): one row
  * per subject with a line per rule (lines wrap, so a phone reads them whole), and who agreed to
- * them; the host-services line follows the computer's answer. Free mode writes the device workspace `~/.capybara/workspace/<deviceId>`, which the machine
- * creates.
+ * them; the host-services line follows the computer's answer. Free mode writes the device
+ * workspace `~/.capybara/workspace/<deviceId>`, which the machine creates.
  */
 function OwnerRules({
   deviceId,

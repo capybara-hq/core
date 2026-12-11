@@ -30,8 +30,8 @@ import { FormError } from "./form-error";
  * Revoke (typing the host; the kernel stops the device's running commands). A read the kernel
  * refuses draws nothing; another failure draws the error and Retry.
  *
- * Then the host services the computer allows (read only: they are revoked on the computer), each
- * with its files' digest abbreviated.
+ * Then, while the owner allows host services, the ones the computer allows (read only: they are
+ * revoked on the computer), each with its files' digest abbreviated.
  */
 export function DeviceApprovalsSection({ orgId, device }: { orgId: string; device: Device }) {
   const t = useTranslations("devices.approvals");
@@ -94,8 +94,8 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
           />
         </Subsection>
       )}
-      {/* none reported yet (the rules say so): nothing to list or revoke */}
-      {device.hostServices !== null && device.hostServices.state !== null && (
+      {/* only while the owner allows them: off, never or not reported, the rules line says it */}
+      {device.hostServices?.state === "on" && (
         <HostServices services={device.hostServices.services} />
       )}
       <DangerConfirm
@@ -126,7 +126,7 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
 const refused = (error: unknown): boolean =>
   error instanceof ApiClientError && (error.status === 404 || error.status === 403);
 
-/** `sha256:` and the first 12 hex digits of a service's files digest (enough to tell versions apart). */
+/** `sha256:` and the first 12 hex digits of a service's files digest (enough to tell them apart). */
 const shortDigest = (d: string): string => {
   const [algo, hex] = d.includes(":") ? (d.split(":", 2) as [string, string]) : ["", d];
   const head = hex.length > 12 ? `${hex.slice(0, 12)}…` : hex;

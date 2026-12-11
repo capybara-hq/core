@@ -225,7 +225,23 @@ describe("host services (device model simplification §6.8)", () => {
       cleanup();
     }
     expect(R.servicesNever).toContain("capybara-device services enable");
+    // spec §6.1: allowed services still ask on their first start; off asks when a plugin first asks
+    expect(R.servicesOn).toBe("Allowed by the owner; each service still asks on its first start");
+    expect(R.servicesOff).toBe(
+      "The computer asks its owner when a plugin first asks to run a program",
+    );
   });
+
+  it.each(["off", "never", null] as const)(
+    "no services list unless the owner allows them (%s)",
+    async (state) => {
+      await render(
+        dev(true, { hostServices: { state, services: [{ id: "browser", digest: DIGEST }] } }),
+      );
+      await screen.findByRole("region", { name: E.approvals.title });
+      expect(screen.queryByRole("list", { name: E.approvals.services })).toBeNull();
+    },
+  );
 
   it("a device without an owner lists no host services", async () => {
     await render(dev(false));
