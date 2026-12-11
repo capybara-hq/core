@@ -1054,6 +1054,6 @@ describe("versioned permission catalog", () => {
       expect([...errors, ...warnings], directory).toEqual([]);
     }
     expect(manifests).toContain(resolve(root, "plugins/model-fake"));
-    expect(manifests).toHaveLength(38);
+    expect(manifests).toHaveLength(39);
   });
 });
