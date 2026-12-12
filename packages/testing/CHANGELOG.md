@@ -1,5 +1,44 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.76
+
+### Minor Changes
+
+- fff72ad: Connector credentials become one-use kernel references: connector code never holds a token or key.
+  
+  - SDK: `ConnectorOpenArgs.auth()` returns a `ConnectorCredential` (`{ secretRef? }`) to pass to `ctx.net.fetch(url, init, { orgId, secretRef })`; `AuthInjection` is gone from the SDK. `onToolsChanged` returns a promise. `credentialOrigin()` marks the endpoint fields whose origin may receive credentials; `connectorEndpointJsonSchema`, `credentialOrigins` and `credentialOriginFields` read the mark.
+  - Kernel: every connector session's `auth()` (tool calls, tool listings and drift checks, prompts and resources) issues references bound to the connector's plugin, the org, the operation and the exact origins of the marked endpoint fields, claimable once until the operation's deadline (at most 60 s). `ctx.net` claims them for in-process connectors and the isolated broker for isolated ones: an org is required, the origin must match exactly, the plugin's own authorization, cookie and forwarding headers are refused, https is required unless the org allows the http origin (or loopback under `net.allowInsecureLoopback`, in process), redirects are refused and a reflected credential is removed from the response. A connection with credentials whose endpoint sets no credential origin gets an error naming the field to set. The reflected-credential filter of credentialed responses now holds back only a tail that may start a credential, so a streamed response (server-sent events awaiting an answer) is no longer stalled.
+  - Kernel: an adapter runs `connector@1` on the isolated tier (not yet marked isolatable; tests admit it through the isolation test seam's `connectorFixture`): a session is pinned to the lane that opened it by a session lease (one slot until the operation's deadline, at most 60 s; revocation, lane death and retirement fail it `closed` at once), each call is its own invocation, the child keeps sessions under 32-byte handles bound to its lane and org, the session's callbacks (`auth`, `onUnauthorized`, `onElicit`, `onToolsChanged`) are kernel-issued IDs usable only within a live call of their session, lists are paged per handle under catalog caps, and large results are read in chunks.
+  - Testing: `fake-connector` and `fake-openapi` pass the reference and mark `url` / `baseUrl` as their credential origin; `startFakeMcpServer` records each request's `url` (path and query). `fake-connector`'s `kind` config field is a refinement instead of a regex, so its config schema fits the isolated subset; the isolation harness accepts the `connectorFixture` admission.
+- f98ac76: The `web-fetch@1` codec for isolated providers (plan task 3.2e). The point stays unmarked until
+  3.3a; tests reach it through the isolation test seam's new `webFetchFixture` flag.
+  
+  - A codec method may declare `lease: true`: its call takes a stream slot and runs past the 60 s
+    unary ceiling under an RPC lease the kernel renews: the lane start budget first, then the method
+    limit from the ready lane, always capped by the caller's deadline. A unary method above 60 s is
+    refused at registration.
+  - A codec invocation may carry a bounded result sink (`codec.write`, chunks of at most 64 KiB, an
+    absolute cap of 8 MiB). `web-fetch.fetch` sends the page's markdown through it, at most
+    `min(web.fetch.maxPageChars, 2,097,152)` characters; the kernel checks it is valid UTF-8 of the
+    length the reply states.
+  - One `web-fetch.fetch` may make at most 10 `net.fetch` requests, redirect hops included. The
+    eleventh is refused and logged with the plugin, org and hop count (never the URL), and the call
+    fails with an actionable tool error.
+  - `@capybara-hq/testing`: the `isolation-web-fetch` fixture, and the `webFetchFixture` admission
+    flag.
+
+### Patch Changes
+
+- Updated dependencies [fff72ad]
+- Updated dependencies [8299b71]
+- Updated dependencies [80fe32c]
+- Updated dependencies [80fe32c]
+- Updated dependencies [b9312bd]
+- Updated dependencies [f98ac76]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.118
+  - @capybara-hq/kernel@0.1.0-rc.170
+  - @capybara-hq/plugin-tools@0.1.0-rc.44
+
 ## 0.1.0-rc.75
 
 ### Patch Changes

@@ -1,5 +1,56 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.170
+
+### Minor Changes
+
+- fff72ad: Connector credentials become one-use kernel references: connector code never holds a token or key.
+  
+  - SDK: `ConnectorOpenArgs.auth()` returns a `ConnectorCredential` (`{ secretRef? }`) to pass to `ctx.net.fetch(url, init, { orgId, secretRef })`; `AuthInjection` is gone from the SDK. `onToolsChanged` returns a promise. `credentialOrigin()` marks the endpoint fields whose origin may receive credentials; `connectorEndpointJsonSchema`, `credentialOrigins` and `credentialOriginFields` read the mark.
+  - Kernel: every connector session's `auth()` (tool calls, tool listings and drift checks, prompts and resources) issues references bound to the connector's plugin, the org, the operation and the exact origins of the marked endpoint fields, claimable once until the operation's deadline (at most 60 s). `ctx.net` claims them for in-process connectors and the isolated broker for isolated ones: an org is required, the origin must match exactly, the plugin's own authorization, cookie and forwarding headers are refused, https is required unless the org allows the http origin (or loopback under `net.allowInsecureLoopback`, in process), redirects are refused and a reflected credential is removed from the response. A connection with credentials whose endpoint sets no credential origin gets an error naming the field to set. The reflected-credential filter of credentialed responses now holds back only a tail that may start a credential, so a streamed response (server-sent events awaiting an answer) is no longer stalled.
+  - Kernel: an adapter runs `connector@1` on the isolated tier (not yet marked isolatable; tests admit it through the isolation test seam's `connectorFixture`): a session is pinned to the lane that opened it by a session lease (one slot until the operation's deadline, at most 60 s; revocation, lane death and retirement fail it `closed` at once), each call is its own invocation, the child keeps sessions under 32-byte handles bound to its lane and org, the session's callbacks (`auth`, `onUnauthorized`, `onElicit`, `onToolsChanged`) are kernel-issued IDs usable only within a live call of their session, lists are paged per handle under catalog caps, and large results are read in chunks.
+  - Testing: `fake-connector` and `fake-openapi` pass the reference and mark `url` / `baseUrl` as their credential origin; `startFakeMcpServer` records each request's `url` (path and query). `fake-connector`'s `kind` config field is a refinement instead of a regex, so its config schema fits the isolated subset; the isolation harness accepts the `connectorFixture` admission.
+- f98ac76: The `web-fetch@1` codec for isolated providers (plan task 3.2e). The point stays unmarked until
+  3.3a; tests reach it through the isolation test seam's new `webFetchFixture` flag.
+  
+  - A codec method may declare `lease: true`: its call takes a stream slot and runs past the 60 s
+    unary ceiling under an RPC lease the kernel renews: the lane start budget first, then the method
+    limit from the ready lane, always capped by the caller's deadline. A unary method above 60 s is
+    refused at registration.
+  - A codec invocation may carry a bounded result sink (`codec.write`, chunks of at most 64 KiB, an
+    absolute cap of 8 MiB). `web-fetch.fetch` sends the page's markdown through it, at most
+    `min(web.fetch.maxPageChars, 2,097,152)` characters; the kernel checks it is valid UTF-8 of the
+    length the reply states.
+  - One `web-fetch.fetch` may make at most 10 `net.fetch` requests, redirect hops included. The
+    eleventh is refused and logged with the plugin, org and hop count (never the URL), and the call
+    fails with an actionable tool error.
+  - `@capybara-hq/testing`: the `isolation-web-fetch` fixture, and the `webFetchFixture` admission
+    flag.
+
+### Patch Changes
+
+- 8299b71: Truthful device write results and clearer consent text (device model acceptance #1556).
+  
+  - Kernel: a `Bash` result on a device that merges a command's writes from an overlay ends with notes for the paths the computer did not keep (protected paths such as a new `.git`), the ones it did not merge because they changed there meanwhile, and a merge that failed closed; long lists are clipped with "… and N more" and keep their counts. The notes are part of the logged tool result (no `DriftReason`).
+  - SDK: `outsideSandboxConsentMessage` and `outsideSandboxConsentOf` give a device's outside-sandbox consent refusal a machine-readable head (`consent_needed[timeout prompt=0a1b2c3d]: …`) on an ordinary scope denial; `OutsideSandboxConsentReason` and `OutsideSandboxConsentRefusal` name its parts.
+  - Device: an outside-sandbox consent refusal now crosses the wire as a scope denial (`denied`) with that head, instead of a generic error. Kernel: the model gets a text per reason (never, not now, no answer with or without a queued prompt id, dialog budget spent, consent file unreadable, allowed after the deadline) saying what happened, what the owner can do on the computer and not to retry in a loop; host service consent refusals say the same per reason.
+  - Device: the `outside-sandbox on` text reads in plain English (and its Chinese text matches).
+  - `capybara-device logout` gives its credential up at the deployment (`POST /api/v1/device/logout`): the machine is revoked and the device is shown as logged out (已登出), not offline, until a machine signed in to the same device connects; its owner can delete it. An unreachable deployment is said, with how to remove the device there. Migration 0262 adds `devices.logged_out_at`.
+  - Kernel: a machine whose hello names another program run than its last one (the program ended, and stopped its host services) has the device's host service placements no stop is owed for forgotten, so the kernel no longer takes a service of the old run for running; the next ensure starts it again. Migration 0263 adds `device_machines.program_run_id`. Device: while the start-up sweep of a previous run's host services cannot read the process table, host services stay off (each launch tries the sweep again first).
+- 80fe32c: A forced OAuth refresh after a 401 is skipped while the stored token is the refused one and was
+  obtained less than 60 s ago, on every replica: the call fails with an actionable error (reconnect
+  the account if it persists) and one warning, instead of refreshing again. Expiry-driven renewal is
+  unchanged. A connector's `onUnauthorized` without a 401 now warns once per operation.
+- 80fe32c: An OpenAPI connection with credentials must set its API base URL (`baseUrl`): since connector
+  credentials became kernel references, the credential is sent only to the `baseUrl` origin, never to
+  the document URL or the document's `servers`. An existing OpenAPI connection with credentials and no
+  `baseUrl` now fails with an error asking to set `baseUrl`; set it in the connection's endpoint. MCP
+  connections are unaffected (their `url` is the credential origin).
+- b9312bd: Remove `extensionHost.capacity.adaptiveCapQueuedWeightPercent`. Plan task 2.7b measured it on prod: judging the adaptive cap's dominance on demand (reserved plus queued calls) served members worse than judging it on reserved calls, so the cap keeps the reserved rule and the setting is gone. Its default was 0, so nothing changes for deployments that never set it; a value set in config is now an unknown key.
+- Updated dependencies [fff72ad]
+- Updated dependencies [8299b71]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.118
+
 ## 0.1.0-rc.169
 
 ### Minor Changes
