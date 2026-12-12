@@ -419,7 +419,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       // HOME of a sandboxed command: the device's own, next to its roots
       sandboxHome: deviceSandboxHome(deviceDir),
       runtimeHash,
-      onOperationEnded: (operationId: string) => running.endOperation(operationId),
+      onOperationEnded: (operationId: string) => {
+        running.endOperation(operationId);
+        // a background task's end: nothing to stop for it when its signer is revoked
+        signatures.untrack(operationId);
+      },
       ...(o.log && { onDiagnostic: o.log }),
       ...(linux && { linux }),
     };

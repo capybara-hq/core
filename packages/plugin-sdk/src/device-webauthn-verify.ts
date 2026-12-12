@@ -69,10 +69,13 @@ export interface VerifyContext {
   seen?: (nonce: string) => boolean;
   /**
    * The latest revocation time of the statement's subject or key, if any: a statement issued
-   * before it is `revoked`.
+   * before it, or within {@link CLOCK_SKEW_MS} after it, is `revoked`.
    */
   revokedBefore?: (s: SignedStatement) => number | undefined;
-  /** The keys' enrollment time: every statement issued before it is `revoked`. */
+  /**
+   * The keys' enrollment time: every statement issued before it, or within
+   * {@link CLOCK_SKEW_MS} after it, is `revoked`.
+   */
   enrolledAt?: number;
 }
 
@@ -347,9 +350,12 @@ export async function verifySignedApproval(
   if (s.issuedAt > opts.now + CLOCK_SKEW_MS) return refuse("not_yet_valid");
   if (delegation && delegation.notBefore > opts.now + CLOCK_SKEW_MS) return refuse("not_yet_valid");
   if (opts.now >= s.expiresAt) return refuse("expired");
-  if (opts.enrolledAt !== undefined && s.issuedAt < opts.enrolledAt) return refuse("revoked");
+  // a cutoff refuses what was issued up to the clock skew after it: a statement may carry an
+  // `issuedAt` up to CLOCK_SKEW_MS ahead, so one signed before the cutoff could otherwise pass
+  if (opts.enrolledAt !== undefined && s.issuedAt < opts.enrolledAt + CLOCK_SKEW_MS)
+    return refuse("revoked");
   const revokedAt = opts.revokedBefore?.(s);
-  if (revokedAt !== undefined && s.issuedAt < revokedAt) return refuse("revoked");
+  if (revokedAt !== undefined && s.issuedAt < revokedAt + CLOCK_SKEW_MS) return refuse("revoked");
   if (opts.seen?.(s.nonce)) return refuse("replayed");
   return {
     valid: true,

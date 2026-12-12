@@ -146,7 +146,7 @@ describe("signatures before anything runs", () => {
     const { backend } = gatedBackend();
     const host = await m.passkey.sign(statement("private-host", "db.lan:5432", "device", T0));
     const d = await m.passkey.sign(
-      delegation({ kinds: ["directory"], directories: ["/home/me/src"] }, T0),
+      delegation({ kinds: ["directory"], directories: ["/srv/me/src"] }, T0),
     );
     const res = await serveOperationV3(
       backend,
@@ -154,7 +154,7 @@ describe("signatures before anything runs", () => {
       req(
         scopeWith(
           rules({
-            writeRoots: [WORKSPACE, "/home/me/src/app"],
+            writeRoots: [WORKSPACE, "/srv/me/src/app"],
             privateHosts: ["db.lan:5432"],
             approvals: [host, d],
           }),

@@ -8,6 +8,7 @@
 
 import {
   type ApprovalKind,
+  CLOCK_SKEW_MS,
   type DelegationBody,
   type DeviceSignedOp,
   type DeviceSignedResult,
@@ -32,6 +33,8 @@ import {
 import type { CommandLog, CommandLogEntry } from "../command-log.js";
 import type { ConsentStore, SignedBy } from "../consent/consent-store.js";
 import type { PromptsQueue } from "../consent/prompts-queue.js";
+import { resolveMachinePath } from "../rules/fixed.js";
+import { withStateLock } from "../state.js";
 import { KeyStore, type RetiredKey } from "./key-store.js";
 import { ReplayStore, type SpentNonce } from "./replay-store.js";
 import { Revocations, revocationSubjects } from "./revocations.js";
@@ -110,11 +113,24 @@ interface Verified {
   newSignCount: number;
   /** First verification (no remembered count used): its count is stored. */
   fresh: boolean;
+  /** The enrollment it was verified under (`keys.json` epoch). */
+  epoch: string;
+  /** Verified by a retired key (a remembered approval it had verified before its removal). */
+  retired: boolean;
 }
 
 type VerifyOutcome =
   | { ok: true; v: Verified }
   | { ok: false; reason: VerifyReason; digest?: string };
+
+/** The most signature verifications one operation may ask for; past it the operation is refused. */
+export const VERIFICATIONS_PER_OP_MAX = 64;
+
+/**
+ * The most running operations admitted by delegations this machine follows (to stop them when the
+ * key or the delegation is revoked); past it a new one is refused rather than one forgotten.
+ */
+export const DELEGATED_OPERATIONS_MAX = 1024;
 
 const within = (path: string, root: string) =>
   path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
@@ -158,6 +174,11 @@ export class MachineSignatures {
       prompts?: PromptsQueue;
       log?: CommandLog;
       now?: () => number;
+      /**
+       * Test seam: runs between a recorded statement's verification and its application, to force
+       * an interleaving (a revocation on the machine meanwhile). Never set in production.
+       */
+      beforeApply?: () => void | Promise<void>;
     },
   ) {
     this.keys = new KeyStore(o.dir);
@@ -186,29 +207,51 @@ export class MachineSignatures {
     rules: OperationRules | undefined,
     now: number = this.now(),
   ): Promise<AdmitResult> {
-    const parts = await this.partsOf(op, rules);
+    const found = await this.partsOf(op, rules);
+    if ("link" in found)
+      return this.refusal(
+        "missing",
+        "directory",
+        undefined,
+        false,
+        `The write root ${found.link} is reached through a link on this machine; a signature names the directory itself.`,
+      );
+    const { parts } = found;
     if (parts.length === 0) return { ok: true, admitted: [] };
     const file = this.keys.readSafe();
     const keys = file?.keys ?? [];
-    if (keys.length === 0) {
+    if (!file || keys.length === 0) {
       const kind = (parts[0] as Part).kind;
       return this.refusal("missing", kind, undefined, true);
     }
-    const approvals = rules?.approvals ?? [];
+    // the same approval sent twice is verified once
+    const seenApprovals = new Set<string>();
+    const approvals = (rules?.approvals ?? []).filter((a) => {
+      const key = JSON.stringify(a);
+      if (seenApprovals.has(key)) return false;
+      seenApprovals.add(key);
+      return true;
+    });
     const ctx = {
       ...this.o.context(),
       keys,
-      retired: file?.retired ?? [],
+      retired: file.retired,
+      epoch: file.epoch,
       now,
-      enrolledAt: file?.enrolledAt,
+      enrolledAt: file.enrolledAt,
     };
+    let verifications = 0;
+    const budget = () => ++verifications <= VERIFICATIONS_PER_OP_MAX;
     // each delegation verified at most once per operation
-    const delegations: { a: SignedApproval; out: Promise<VerifyOutcome> }[] = approvals
-      .filter((a) => a.statement.kind === "delegation")
-      .map((a) => ({
+    const delegations: { a: SignedApproval; out: Promise<VerifyOutcome> }[] = [];
+    for (const a of approvals) {
+      if (a.statement.kind !== "delegation") continue;
+      if (!budget()) return this.refusal("malformed", "delegation");
+      delegations.push({
         a,
         out: this.verify(a, { expect: { kind: "delegation" } }, ctx, op.operationId),
-      }));
+      });
+    }
     const used = new Map<string, Verified>();
     const admitted: Admission[] = [];
     for (const part of parts) {
@@ -217,9 +260,10 @@ export class MachineSignatures {
       for (const a of approvals) {
         const lifetime = expectedLifetime(part, a);
         if (lifetime === undefined) continue;
+        if (!budget()) return this.refusal("malformed", part.kind);
         const subject = part.kind === "host-service" ? part.digest : subjectOf(part);
         // a remembered approval (a private host, a conversation's directory) still verifies with
-        // a key retired after it was signed; a call never does
+        // a key retired after the machine verified it; a call never does
         const out = await this.verify(
           a,
           { expect: { kind: part.kind, subject, lifetime } },
@@ -234,8 +278,7 @@ export class MachineSignatures {
         }
         firstFailure ??= out;
       }
-      if (!ok && part.kind === "directory")
-        ok = this.recordedDirectory(part.path, file?.enrolledAt);
+      if (!ok && part.kind === "directory") ok = this.recordedDirectory(part.path, file.enrolledAt);
       if (!ok)
         for (const d of delegations) {
           const out = await d.out;
@@ -253,7 +296,21 @@ export class MachineSignatures {
         return this.refusal(firstFailure?.reason ?? "missing", part.kind, firstFailure?.digest);
       admitted.push(ok);
     }
-    // commit: the call nonces spent (refused when spent meanwhile or the store is full), the
+    if (
+      admitted.some((a) => a.via === "delegation") &&
+      op.operationId !== undefined &&
+      !this.delegated.has(op.operationId) &&
+      this.delegated.size >= DELEGATED_OPERATIONS_MAX
+    )
+      return this.refusal(
+        "missing",
+        (admitted.find((a) => a.via === "delegation") as Admission).kind,
+        undefined,
+        false,
+        `This machine already follows ${DELEGATED_OPERATIONS_MAX} running operations admitted by delegations; wait for one to end.`,
+      );
+    // commit, under the state lock: every statement checked again against the stores as they
+    // are now (a revocation on the machine meanwhile refuses it), then the call nonces spent, the
     // fresh sign counts and the remembered verifications stored
     const spend: SpentNonce[] = [];
     const remember: VerifiedStatement[] = [];
@@ -271,18 +328,36 @@ export class MachineSignatures {
           keyId: v.keyId,
           signCount: v.newSignCount,
           expiresAt: s.lifetime === "device" && s.kind !== "delegation" ? null : s.expiresAt,
+          verifiedAt: now,
         });
     }
-    if (!this.replay.spend(spend, now)) {
-      const first = [...used.values()].find((v) => v.approval.statement.lifetime === "call");
-      return this.refusal(
-        "replayed",
-        first?.approval.statement.kind ?? "outside-sandbox",
-        first?.digest,
-      );
-    }
-    this.commitCounts([...used.values()], remember, now);
-    return { ok: true, admitted };
+    return withStateLock(this.o.dir, (): AdmitResult => {
+      for (const v of used.values()) {
+        const why = this.stillValid(v);
+        if (why) return this.refusal(why, v.approval.statement.kind, v.digest);
+      }
+      if (!this.signed.fits(remember, now)) {
+        const first = remember[0] as VerifiedStatement;
+        const kind = (used.get(first.digest) as Verified).approval.statement.kind;
+        return this.refusal(
+          "replayed",
+          kind,
+          first.digest,
+          false,
+          "This machine remembers as many signed approvals as it can; revoke some on the device page, then try again.",
+        );
+      }
+      if (!this.replay.spend(spend, now)) {
+        const first = [...used.values()].find((v) => v.approval.statement.lifetime === "call");
+        return this.refusal(
+          "replayed",
+          first?.approval.statement.kind ?? "outside-sandbox",
+          first?.digest,
+        );
+      }
+      this.commitCounts([...used.values()], remember, now);
+      return { ok: true, admitted };
+    });
   }
 
   /**
@@ -297,12 +372,8 @@ export class MachineSignatures {
       keyIds: new Set(by.map((a) => a.keyId)),
       digests: new Set(by.map((a) => a.digest)),
     });
-    // bounded: the oldest admissions go first (stopping an ended operation is harmless anyway)
-    while (this.delegated.size > 1024) {
-      const oldest = this.delegated.keys().next();
-      if (oldest.done) break;
-      this.delegated.delete(oldest.value);
-    }
+    // never evicted: admission refuses a new one past DELEGATED_OPERATIONS_MAX instead, and
+    // every end (an exec's answer, a background task's end) untracks it
   }
 
   /** The operation ended: nothing to stop for it any more. */
@@ -341,10 +412,18 @@ export class MachineSignatures {
    * the operations its delegations admitted. The caller closes it.
    */
   watchKeys(o: { pollMs?: number } = {}): { close(): void } {
-    let known = new Set(this.keys.keys().map((k) => k.keyId));
+    const snapshot = () => {
+      const f = this.keys.readSafe();
+      return { epoch: f?.epoch, ids: new Set((f?.keys ?? []).map((k) => k.keyId)) };
+    };
+    let known = snapshot();
     return this.keys.watch(() => {
-      const now = new Set(this.keys.keys().map((k) => k.keyId));
-      const gone = [...known].filter((k) => !now.has(k));
+      const now = snapshot();
+      // a new enrollment (or no keys at all) is a clean slate: every delegation is gone
+      const reenrolled = now.epoch !== known.epoch;
+      const gone = reenrolled
+        ? [...this.delegated.values()].flatMap((t) => [...t.keyIds])
+        : [...known.ids].filter((k) => !now.ids.has(k));
       known = now;
       if (gone.length > 0) this.revokeAdmitted({ keyIds: gone });
     }, o);
@@ -357,10 +436,9 @@ export class MachineSignatures {
    */
   async applySigned(op: DeviceSignedOp, now: number = this.now()): Promise<DeviceSignedResult> {
     if (op.type === "revocations") {
-      const entries = op.digests.map((digest) => {
-        const known = this.knownExpiry(digest);
-        return { digest, until: known };
-      });
+      // a digest of a statement this machine has a record of is kept until it expires; one it
+      // never saw is kept apart and capped, so the revocations cannot crowd out the known ones
+      const entries = op.digests.map((digest) => this.revokedEntry(digest));
       this.revocations.revokeDigests(entries, now);
       this.note({
         op: "signed.revocations",
@@ -372,7 +450,14 @@ export class MachineSignatures {
     const a = op.approval;
     const file = this.keys.readSafe();
     const keys = file?.keys ?? [];
-    const ctx = { ...this.o.context(), keys, retired: [], now, enrolledAt: file?.enrolledAt };
+    const ctx = {
+      ...this.o.context(),
+      keys,
+      retired: [],
+      epoch: file?.epoch ?? "none",
+      now,
+      enrolledAt: file?.enrolledAt,
+    };
     let digest: string | undefined;
     try {
       digest = await statementDigestId(a.statement);
@@ -386,23 +471,30 @@ export class MachineSignatures {
       return { applied: false, reason: out.reason };
     }
     const v = out.v;
-    if (
-      !this.replay.spend(
-        [{ nonce: a.statement.nonce, expiresAt: null, operationId: `record:${v.digest}` }],
-        now,
-      )
-    ) {
-      this.noteRefused(a.statement.kind, "replayed", v.digest);
-      return { applied: false, reason: "replayed" };
-    }
-    this.commitCounts([v], [], now);
     const key = keys.find((k) => k.keyId === v.keyId) as PinnedKey;
     const signer: SignedBy = {
       keyId: key.keyId,
       clientName: key.clientName,
       fingerprint: await keyFingerprint(key.publicKeySpki),
     };
-    const result = this.applyRecorded(v, signer, now);
+    await this.o.beforeApply?.();
+    // checked again and applied under one state lock: a revocation, a never or a new enrollment
+    // on the machine after the verification is seen here, and nothing lands in between
+    const result = withStateLock(this.o.dir, (): DeviceSignedResult => {
+      const why = this.stillValid(v);
+      if (why) return { applied: false, reason: why };
+      if (
+        !this.replay.spend(
+          [{ nonce: a.statement.nonce, expiresAt: null, operationId: `record:${v.digest}` }],
+          now,
+        )
+      )
+        return { applied: false, reason: "replayed" };
+      this.commitCounts([v], [], now);
+      return this.applyRecorded(v, signer, now);
+    });
+    if (result.applied === false && result.reason !== "never")
+      this.noteRefused(a.statement.kind, result.reason, v.digest);
     this.note({
       op: "signed.record",
       detail:
@@ -413,6 +505,25 @@ export class MachineSignatures {
       signedBy: signer,
     });
     return result;
+  }
+
+  /**
+   * Why a verified statement no longer holds against the stores as they are now (under the
+   * state lock, just before it is used), or null: another enrollment, its key gone, its digest
+   * revoked, or a revocation of its subject or key since (with the clock-skew margin).
+   */
+  private stillValid(v: Verified): VerifyReason | null {
+    const file = this.keys.readSafe();
+    if (!file || file.epoch !== v.epoch) return "revoked";
+    const held = v.retired
+      ? file.retired.some((r) => r.key.keyId === v.keyId)
+      : file.keys.some((k) => k.keyId === v.keyId);
+    if (!held) return "unknown_key";
+    if (this.revocations.isRevoked(v.digest)) return "revoked";
+    const s = v.approval.statement;
+    const at = this.revocations.revokedBefore(s, v.retired ? undefined : v.keyId);
+    if (at !== undefined && s.issuedAt < at + CLOCK_SKEW_MS) return "revoked";
+    return null;
   }
 
   private applyRecorded(v: Verified, signer: SignedBy, now: number): DeviceSignedResult {
@@ -432,9 +543,10 @@ export class MachineSignatures {
         }
         const svc = q as { service: string; digest: string; entry: string };
         if (f.hostServices === "never") return { applied: false, reason: "never" };
-        // the approval first: past the limit it writes nothing and the switch stays as it was
-        consent.allowService(svc.service, svc.digest, svc.entry, signer);
-        if ("switch" in q) consent.set("hostServices", "on", signer);
+        // the combined form: the approval and the switch in one write
+        if ("switch" in q)
+          consent.allowServiceWithSwitch(svc.service, svc.digest, svc.entry, signer);
+        else consent.allowService(svc.service, svc.digest, svc.entry, signer);
         this.dropPrompt({ serviceId: svc.service, digest: svc.digest, entry: svc.entry });
         return { applied: true };
       }
@@ -499,6 +611,7 @@ export class MachineSignatures {
     ctx: SignatureContext & {
       keys: PinnedKey[];
       retired: readonly RetiredKey[];
+      epoch: string;
       now: number;
       enrolledAt: number | undefined;
     },
@@ -517,11 +630,18 @@ export class MachineSignatures {
       a.statement.lifetime !== "call" && !isRecordedStatement(a.statement)
         ? this.signed.verified(digest, a.keyId)
         : undefined;
-    // a retired key verifies only what it signed before its removal; its removal time then
-    // refuses nothing it signed earlier (it is the point of retiring it), the subjects' times do
+    // a retired key verifies only a remembered approval this machine had already verified with it
+    // before its removal: never a statement first seen afterwards, whatever date it carries (a
+    // backdated one included); its removal time then refuses nothing it approved earlier (the
+    // point of retiring it), the subjects' times still do
     const retired =
-      allowRetired && !ctx.keys.some((k) => k.keyId === a.keyId)
-        ? ctx.retired.find((r) => r.key.keyId === a.keyId && a.statement.issuedAt < r.removedAt)
+      allowRetired && remembered && !ctx.keys.some((k) => k.keyId === a.keyId)
+        ? ctx.retired.find(
+            (r) =>
+              r.key.keyId === a.keyId &&
+              remembered.verifiedAt < r.removedAt &&
+              a.statement.issuedAt < r.removedAt,
+          )
         : undefined;
     const candidates = retired ? [...ctx.keys, retired.key] : ctx.keys;
     const keys = remembered
@@ -554,6 +674,8 @@ export class MachineSignatures {
         keyId: r.keyId,
         newSignCount: r.newSignCount,
         fresh: remembered === undefined,
+        epoch: ctx.epoch,
+        retired: retired !== undefined,
       },
     };
   }
@@ -562,44 +684,73 @@ export class MachineSignatures {
   private recordedDirectory(root: string, enrolledAt: number | undefined): Admission | undefined {
     const d = this.signed.directories().find((x) => x.root === root);
     if (!d) return undefined;
-    if (enrolledAt === undefined || d.issuedAt < enrolledAt) return undefined;
+    if (enrolledAt === undefined || d.issuedAt < enrolledAt + CLOCK_SKEW_MS) return undefined;
     if (this.revocations.isRevoked(d.digest)) return undefined;
     // its key's removal does not refuse it: a remembered approval stays until revoked (§5.4)
     const revokedAt = this.revocations.revokedBefore(
       { kind: "directory", subject: root },
       undefined,
     );
-    if (revokedAt !== undefined && d.issuedAt < revokedAt) return undefined;
+    if (revokedAt !== undefined && d.issuedAt < revokedAt + CLOCK_SKEW_MS) return undefined;
     return { keyId: d.keyId, kind: "directory", digest: d.digest, via: "recorded" };
   }
 
   private commitCounts(used: Verified[], remember: VerifiedStatement[], now: number): void {
-    for (const v of used) if (v.fresh) this.keys.setSignCount(v.keyId, v.newSignCount);
+    for (const v of used)
+      if (v.fresh && !v.retired) this.keys.setSignCount(v.keyId, v.newSignCount);
     try {
+      // checked to fit just before, under the same lock
       this.signed.remember(remember, now);
     } catch {
-      // not remembered: the next use verifies against the key's latest count
+      // an unwritable file: the next use verifies against the key's latest count
     }
   }
 
-  /** The expiry of a statement this machine verified (`null`: device lifetime, or unknown). */
-  private knownExpiry(digest: string): number | null {
+  /** How a revoked `digest` is kept: until its known expiry, or apart when the machine never saw it. */
+  private revokedEntry(digest: string): {
+    digest: string;
+    until: number | null;
+    unknown?: true;
+  } {
+    let f: ReturnType<SignedStore["read"]>;
     try {
-      return this.signed.read().verified.find((v) => v.digest === digest)?.expiresAt ?? null;
+      f = this.signed.read();
     } catch {
-      return null;
+      return { digest, until: null };
     }
+    const verified = f.verified.find((v) => v.digest === digest);
+    if (verified) return { digest, until: verified.expiresAt };
+    if (f.directories.some((d) => d.digest === digest)) return { digest, until: null };
+    return { digest, until: null, unknown: true };
   }
 
-  private async partsOf(op: WideningOp, rules: OperationRules | undefined): Promise<Part[]> {
+  /**
+   * The widening parts of an operation, each write root deduplicated and resolved exactly as the
+   * backend resolves it (`resolveMachinePath`). A root reached through a link, or one that cannot
+   * be resolved, is refused (`link`): a signature, a delegation root and the base name the
+   * directory itself, and the backend refuses such a root too (`effectiveWriteRoots`), so
+   * nothing admitted here is written elsewhere.
+   */
+  private async partsOf(
+    op: WideningOp,
+    rules: OperationRules | undefined,
+  ): Promise<{ parts: Part[] } | { link: string }> {
     const parts: Part[] = [];
     if (rules) {
       if (rules.writeRoots !== "instance") {
         const base = this.o.baseRoots();
-        for (const path of rules.writeRoots)
+        for (const path of new Set(rules.writeRoots)) {
+          let resolved: string;
+          try {
+            resolved = resolveMachinePath(path);
+          } catch {
+            return { link: path };
+          }
+          if (resolved !== path) return { link: path };
           if (!base.some((b) => within(path, b))) parts.push({ kind: "directory", path });
+        }
       }
-      for (const host of rules.privateHosts) parts.push({ kind: "private-host", host });
+      for (const host of new Set(rules.privateHosts)) parts.push({ kind: "private-host", host });
       if (rules.outsideSandbox === true) {
         if (!op.exec)
           // nothing but an exec runs outside the sandbox: a file operation stays inside
@@ -608,7 +759,7 @@ export class MachineSignatures {
       }
     }
     if (op.hostStart) parts.push({ kind: "host-service", ...op.hostStart });
-    return parts;
+    return { parts };
   }
 
   private refusal(
@@ -616,6 +767,7 @@ export class MachineSignatures {
     kind: ApprovalKind,
     digest?: string,
     noKeys = false,
+    text?: string,
   ): AdmitResult {
     this.noteRefused(kind, reason, digest);
     return {
@@ -623,7 +775,10 @@ export class MachineSignatures {
       reason,
       kind,
       ...(digest !== undefined && { digest }),
-      message: signedApprovalRefusalMessage({ reason, kind }, refusalText(reason, kind, noKeys)),
+      message: signedApprovalRefusalMessage(
+        { reason, kind },
+        text ?? refusalText(reason, kind, noKeys),
+      ),
     };
   }
 

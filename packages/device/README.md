@@ -226,6 +226,13 @@ link flow again, without the sandbox check or the consent question) replaces the
 the keys, the answers signed statements gave in the consent, and the replay, revocation and
 recorded-project lists.
 
+A write root reached through a link is refused, by the checks and by the backend alike: a
+signature, a delegation root and the workspace name the directory itself. A removed key is kept
+as retired: it still verifies the remembered approvals (private hosts, a conversation's
+directories) this machine verified with it before its removal, never anything else; `status`
+lists it, and a new enrollment or `logout` drops it. A cutoff (a revocation, the enrollment)
+refuses what was issued up to two minutes after it, the clock skew a statement may carry.
+
 The program checks every signature itself, before an operation reaches a consent dialog or a
 worker: against a pinned key, this deployment's origin, this device, the exact operation (the
 outside-sandbox subject covers the command, its directory, its environment, its time limit and a

@@ -279,12 +279,19 @@ function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void 
  * process); a held one is retried for about 2 s, then this throws. The lock is removed at the end only while it is still this
  * holder's file.
  */
+/** The state locks this process holds now (only during a synchronous {@link withStateLock}). */
+const heldLocks = new Set<string>();
+
 export function withStateLock<T>(
   dir: string,
   fn: () => T,
   opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
 ): T {
   const lock = stateLockPath(dir);
+  // re-entrant within one synchronous call: `fn` runs to its end before anything else in this
+  // process does, so a nested lock of the same directory is already held (several stores
+  // written under one lock: a consent switch and its revocation time, a check and its apply)
+  if (heldLocks.has(lock)) return fn();
   const now = opts.now ?? Date.now;
   const bootTime = opts.bootTime ?? bootTimeMs;
   const deadline = Date.now() + (opts.waitMs ?? STATE_LOCK_WAIT_MS);
@@ -325,9 +332,11 @@ export function withStateLock<T>(
       rmSync(lock, { force: true });
       throw e;
     }
+    heldLocks.add(lock);
     try {
       return fn();
     } finally {
+      heldLocks.delete(lock);
       try {
         // Another process may have taken the lock over meanwhile: leave its file alone.
         if (statSync(lock).ino === ino) rmSync(lock, { force: true });

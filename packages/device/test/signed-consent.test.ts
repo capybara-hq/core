@@ -12,7 +12,7 @@ const service = (digest: string): DialogService => ({
   id: "agents.claude",
   plugin: "agents",
   name: "claude",
-  program: "/home/me/.capybara/devices/dev-1/svc-host/agents.claude/main.js",
+  program: "/srv/me/.capybara/devices/dev-1/svc-host/agents.claude/main.js",
   entry: "main.js",
   digest,
 });

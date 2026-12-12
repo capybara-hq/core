@@ -5,20 +5,19 @@ import {
   STATEMENT_DIGEST_ID_RE,
 } from "@capybara-hq/plugin-sdk";
 import { withStateLock, writePrivate } from "../state.js";
-import {
-  isCount,
-  isRecord,
-  readPrivateJson,
-  removeFile,
-  SignedStateFileError,
-  storeFile,
-} from "./private-file.js";
+import { isCount, isRecord, readStoreFile, removeFile, storeFile } from "./private-file.js";
 
 /** The revocations' file in a connection's directory (0600). */
 export const REVOKED_FILE = "revoked.json";
 
 /** The most revoked digests kept; past it a revocation is refused rather than another dropped. */
 export const REVOKED_MAX = 10_000;
+/**
+ * The most revoked digests of statements this machine never saw (no record of them: a statement
+ * revoked before it was delivered), kept apart and evicted oldest first past this many, so a
+ * deployment cannot fill the list of the ones the machine knows.
+ */
+export const REVOKED_UNKNOWN_MAX = 1024;
 /** The most revocation times kept per subject and per key. */
 export const REVOCATION_TIMES_MAX = 10_000;
 
@@ -72,6 +71,8 @@ export function revocationSubjects(s: Pick<SignedStatement, "kind" | "subject">)
 export interface RevokedDigest {
   digest: string;
   until: number | null;
+  /** A statement this machine has no record of ({@link REVOKED_UNKNOWN_MAX}). */
+  unknown?: true;
 }
 
 interface RevokedFile {
@@ -81,7 +82,36 @@ interface RevokedFile {
   keys: Record<string, number>;
 }
 
-const EMPTY: RevokedFile = { version: 1, digests: [], subjects: {}, keys: {} };
+const EMPTY: RevokedFile = Object.freeze({
+  version: 1,
+  digests: Object.freeze([]) as unknown as RevokedDigest[],
+  subjects: Object.freeze({}),
+  keys: Object.freeze({}),
+}) as RevokedFile;
+
+function parseRevoked(raw: unknown): RevokedFile {
+  const bad = (why: string) => new Error(why);
+  if (!isRecord(raw) || raw.version !== 1) throw bad("it is not a revocations file of format 1");
+  if (!Array.isArray(raw.digests) || raw.digests.length > REVOKED_MAX + REVOKED_UNKNOWN_MAX)
+    throw bad("digests is malformed");
+  const digests = raw.digests.map((d): RevokedDigest => {
+    if (
+      !isRecord(d) ||
+      typeof d.digest !== "string" ||
+      !STATEMENT_DIGEST_ID_RE.test(d.digest) ||
+      !(d.until === null || isCount(d.until)) ||
+      !(d.unknown === undefined || d.unknown === true)
+    )
+      throw bad("a revoked digest is malformed");
+    return { digest: d.digest, until: d.until, ...(d.unknown === true && { unknown: true }) };
+  });
+  return {
+    version: 1,
+    digests,
+    subjects: times(raw.subjects, bad, "subjects"),
+    keys: times(raw.keys, bad, "keys"),
+  };
+}
 
 function times(v: unknown, bad: (why: string) => Error, what: string): Record<string, number> {
   if (!isRecord(v)) throw bad(`${what} must be an object`);
@@ -108,30 +138,9 @@ export class Revocations {
     this.file = storeFile(dir, REVOKED_FILE);
   }
 
-  /** The file's content; throws `SignedStateFileError`. */
+  /** The file's content (shared, frozen); throws `SignedStateFileError`. */
   read(): RevokedFile {
-    const raw = readPrivateJson(this.file);
-    if (raw === undefined) return { ...EMPTY, digests: [], subjects: {}, keys: {} };
-    const bad = (why: string) => new SignedStateFileError(this.file, why);
-    if (!isRecord(raw) || raw.version !== 1) throw bad("it is not a revocations file of format 1");
-    if (!Array.isArray(raw.digests) || raw.digests.length > REVOKED_MAX)
-      throw bad("digests is malformed");
-    const digests = raw.digests.map((d): RevokedDigest => {
-      if (
-        !isRecord(d) ||
-        typeof d.digest !== "string" ||
-        !STATEMENT_DIGEST_ID_RE.test(d.digest) ||
-        !(d.until === null || isCount(d.until))
-      )
-        throw bad("a revoked digest is malformed");
-      return { digest: d.digest, until: d.until };
-    });
-    return {
-      version: 1,
-      digests,
-      subjects: times(raw.subjects, bad, "subjects"),
-      keys: times(raw.keys, bad, "keys"),
-    };
+    return readStoreFile(this.file, parseRevoked) ?? EMPTY;
   }
 
   /** Whether the statement `digest` was revoked (true when the file cannot be trusted). */
@@ -166,27 +175,33 @@ export class Revocations {
   }
 
   /**
-   * Revokes statement digests, each kept until its `until`; expired entries are pruned. Throws
-   * when the store would exceed {@link REVOKED_MAX} (nothing written: the kernel retries).
+   * Revokes statement digests, each kept until its `until`; expired entries are pruned. A digest
+   * of a statement the machine knows counts against {@link REVOKED_MAX} (past it, nothing is
+   * written and this throws: the kernel retries); one it has no record of (`unknown`) is kept
+   * apart, the oldest evicted past {@link REVOKED_UNKNOWN_MAX}.
    */
   revokeDigests(entries: RevokedDigest[], now: number): void {
     this.update((f) => {
       const live = f.digests.filter((d) => d.until === null || d.until > now);
       for (const e of entries) {
         const at = live.findIndex((d) => d.digest === e.digest);
-        if (at < 0) live.push(e);
-        else {
-          const old = live[at] as RevokedDigest;
-          // the longer of the two holds
-          live[at] = {
-            digest: e.digest,
-            until: old.until === null || e.until === null ? null : Math.max(old.until, e.until),
-          };
+        if (at < 0) {
+          live.push(e);
+          continue;
         }
+        const old = live[at] as RevokedDigest;
+        // the longer of the two holds; known once is known
+        live[at] = {
+          digest: e.digest,
+          until: old.until === null || e.until === null ? null : Math.max(old.until, e.until),
+          ...(old.unknown && e.unknown && { unknown: true as const }),
+        };
       }
-      if (live.length > REVOKED_MAX)
+      const known = live.filter((d) => !d.unknown);
+      if (known.length > REVOKED_MAX)
         throw new Error(`At most ${REVOKED_MAX} revoked statements are kept on this machine`);
-      return { ...f, digests: live };
+      const unknown = live.filter((d) => d.unknown).slice(-REVOKED_UNKNOWN_MAX);
+      return { ...f, digests: [...known, ...unknown] };
     });
   }
 

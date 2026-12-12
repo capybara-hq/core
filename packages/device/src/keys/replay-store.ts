@@ -1,12 +1,5 @@
 import { withStateLock, writePrivate } from "../state.js";
-import {
-  isCount,
-  isRecord,
-  readPrivateJson,
-  removeFile,
-  SignedStateFileError,
-  storeFile,
-} from "./private-file.js";
+import { isCount, isRecord, readStoreFile, removeFile, storeFile } from "./private-file.js";
 
 /** The replay store's file in a connection's directory (0600). */
 export const REPLAY_FILE = "replay.json";
@@ -28,6 +21,27 @@ export interface SpentNonce {
 
 const NONCE_RE = /^[A-Za-z0-9_-]{22}$/;
 
+function parseReplay(raw: unknown): SpentNonce[] {
+  const bad = (why: string) => new Error(why);
+  if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.nonces))
+    throw bad("it is not a replay file of format 1");
+  return raw.nonces.map((n): SpentNonce => {
+    if (
+      !isRecord(n) ||
+      typeof n.nonce !== "string" ||
+      !NONCE_RE.test(n.nonce) ||
+      !(n.expiresAt === null || isCount(n.expiresAt)) ||
+      !(n.operationId === undefined || typeof n.operationId === "string")
+    )
+      throw bad("a nonce is malformed");
+    return {
+      nonce: n.nonce,
+      expiresAt: n.expiresAt,
+      ...(n.operationId !== undefined && { operationId: n.operationId }),
+    };
+  });
+}
+
 /**
  * The nonces of the statements this machine used (`call` approvals and recorded statements),
  * kept in `connections/<deviceId>/replay.json`. Expired entries are pruned on every write. At most
@@ -41,28 +55,9 @@ export class ReplayStore {
     this.file = storeFile(dir, REPLAY_FILE);
   }
 
-  /** The spent nonces; throws `SignedStateFileError`. */
-  list(): SpentNonce[] {
-    const raw = readPrivateJson(this.file);
-    if (raw === undefined) return [];
-    const bad = (why: string) => new SignedStateFileError(this.file, why);
-    if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.nonces))
-      throw bad("it is not a replay file of format 1");
-    return raw.nonces.map((n): SpentNonce => {
-      if (
-        !isRecord(n) ||
-        typeof n.nonce !== "string" ||
-        !NONCE_RE.test(n.nonce) ||
-        !(n.expiresAt === null || isCount(n.expiresAt)) ||
-        !(n.operationId === undefined || typeof n.operationId === "string")
-      )
-        throw bad("a nonce is malformed");
-      return {
-        nonce: n.nonce,
-        expiresAt: n.expiresAt,
-        ...(n.operationId !== undefined && { operationId: n.operationId }),
-      };
-    });
+  /** The spent nonces (shared, frozen); throws `SignedStateFileError`. */
+  list(): readonly SpentNonce[] {
+    return readStoreFile(this.file, parseReplay) ?? [];
   }
 
   /**
@@ -86,7 +81,7 @@ export class ReplayStore {
   spend(spend: SpentNonce[], now: number): boolean {
     if (spend.length === 0) return true;
     return withStateLock(this.dir, () => {
-      let current: SpentNonce[];
+      let current: readonly SpentNonce[];
       try {
         current = this.list();
       } catch {

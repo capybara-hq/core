@@ -194,45 +194,89 @@ export class ConsentStore {
    */
   set(kind: "outsideSandbox" | "hostServices", state: ConsentState, signedBy?: SignedBy): void {
     if (!STATES.includes(state)) throw new Error(`Invalid consent state ${String(state)}`);
-    this.update((f) => {
-      const was = f.signedBy?.[kind];
-      const same =
-        f[kind] === state && JSON.stringify(was ?? null) === JSON.stringify(signedBy ?? null);
-      return same ? undefined : withSwitchSigner({ ...f, [kind]: state }, kind, signedBy);
+    // the switch and its revocation time under one lock: no signed statement is checked between
+    withStateLock(this.dir, () => {
+      this.update((f) => {
+        const was = f.signedBy?.[kind];
+        const same =
+          f[kind] === state && JSON.stringify(was ?? null) === JSON.stringify(signedBy ?? null);
+        return same ? undefined : withSwitchSigner({ ...f, [kind]: state }, kind, signedBy);
+      });
+      if (state !== "on")
+        this.revoked(kind === "outsideSandbox" ? "switch:outside-sandbox" : "switch:host-services");
     });
-    if (state !== "on")
-      this.revoked(kind === "outsideSandbox" ? "switch:outside-sandbox" : "switch:host-services");
   }
 
-  /** Records a revocation time for `subject` now; best effort (an untrusted file refuses all). */
+  /**
+   * Records a revocation time for `subject` now, retried once. A failure throws (loudly: the
+   * caller's command fails) after the consent itself was written, so the switch stays off.
+   */
   private revoked(subject: RevocationSubject): void {
+    const write = () => new Revocations(this.dir).revokeSubject(subject, this.now().getTime());
     try {
-      new Revocations(this.dir).revokeSubject(subject, this.now().getTime());
+      write();
     } catch {
-      // an untrusted revocations file already refuses every signed statement
+      try {
+        write();
+      } catch (error) {
+        throw new Error(
+          `The consent was changed, but the time of this revocation could not be recorded (${(error as Error).message}); fix the file and run the command again`,
+        );
+      }
     }
   }
 
   /**
-   * `logout`'s clean slate (ruling 1): every answer a signed statement gave is taken back (a
-   * signed switch goes off, a signed service approval goes); what the owner set on the machine
-   * stays. True when something changed.
+   * A signed `machine-consent` for the host-services switch with a service's first start (the
+   * combined form): the approval and the switch in one write.
    */
-  clearSigned(): boolean {
-    let changed = false;
+  allowServiceWithSwitch(id: string, digest: string, entry: string, signedBy: SignedBy): void {
+    checkId(id);
+    if (!SERVICE_DIGEST_RE.test(digest)) throw new Error(`Invalid files digest ${digest}`);
+    if (!validServiceEntry(entry))
+      throw new Error(`Invalid service entry ${JSON.stringify(entry)}`);
     this.update((f) => {
-      const services = f.services.filter((s) => s.signedBy === undefined);
-      const outside = f.signedBy?.outsideSandbox !== undefined;
-      const host = f.signedBy?.hostServices !== undefined;
+      const others = f.services.filter((x) => x.id !== id);
+      if (others.length >= MACHINE_CONSENT_MAX_SERVICES) throw new ConsentFullError();
+      return withSwitchSigner(
+        {
+          ...f,
+          hostServices: "on",
+          services: [
+            ...others,
+            { id, digest, entry, allowedAt: this.now().toISOString(), signedBy },
+          ],
+        },
+        "hostServices",
+        signedBy,
+      );
+    });
+  }
+
+  /**
+   * The clean slate (ruling 1): every answer a signed statement gave is taken back (a signed
+   * switch goes off, a signed service approval goes), unless `keep` says its signer is still
+   * pinned (a re-enrollment keeps what the keys it pins again signed; `logout` keeps nothing).
+   * What the owner set on the machine stays. True when something changed.
+   */
+  clearSigned(keep: (keyId: string) => boolean = () => false): boolean {
+    let changed = false;
+    const gone = (s: SignedBy | undefined) => s !== undefined && !keep(s.keyId);
+    this.update((f) => {
+      const services = f.services.filter((s) => !gone(s.signedBy));
+      const outside = gone(f.signedBy?.outsideSandbox);
+      const host = gone(f.signedBy?.hostServices);
       if (services.length === f.services.length && !outside && !host) return undefined;
       changed = true;
-      const { signedBy: _s, ...rest } = f;
-      return {
-        ...rest,
+      let next: ConsentFile = {
+        ...f,
         services,
         ...(outside && f.outsideSandbox === "on" && { outsideSandbox: "off" as const }),
         ...(host && f.hostServices === "on" && { hostServices: "off" as const }),
       };
+      if (outside) next = withSwitchSigner(next, "outsideSandbox");
+      if (host) next = withSwitchSigner(next, "hostServices");
+      return next;
     });
     return changed;
   }
@@ -300,22 +344,26 @@ export class ConsentStore {
   revokeService(id: string): boolean {
     checkId(id);
     let was = false;
-    this.update((f) => {
-      was = f.services.some((s) => s.id === id);
-      return was ? { ...f, services: f.services.filter((s) => s.id !== id) } : undefined;
+    withStateLock(this.dir, () => {
+      this.update((f) => {
+        was = f.services.some((s) => s.id === id);
+        return was ? { ...f, services: f.services.filter((s) => s.id !== id) } : undefined;
+      });
+      this.revoked(`service:${id}`);
     });
-    this.revoked(`service:${id}`);
     return was;
   }
 
   /** `services revoke --all`: host services off (asked on the next request), no approvals. */
   revokeAllServices(): void {
-    this.update((f) =>
-      f.hostServices === "off" && f.services.length === 0
-        ? undefined
-        : withSwitchSigner({ ...f, hostServices: "off", services: [] }, "hostServices"),
-    );
-    this.revoked("switch:host-services");
+    withStateLock(this.dir, () => {
+      this.update((f) =>
+        f.hostServices === "off" && f.services.length === 0
+          ? undefined
+          : withSwitchSigner({ ...f, hostServices: "off", services: [] }, "hostServices"),
+      );
+      this.revoked("switch:host-services");
+    });
   }
 
   /**

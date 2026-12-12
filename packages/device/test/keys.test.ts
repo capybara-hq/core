@@ -264,6 +264,8 @@ describe("retired keys", () => {
     });
     const host = await phone.sign(statement("private-host", "db.lan:5432", "device", T0));
     const r = rules({ privateHosts: ["db.lan:5432"], approvals: [host] });
+    // remembered: the machine verified it while the key was pinned
+    expect((await m.signatures.admitWidening({ operationId: "first" }, r)).ok).toBe(true);
     expect(
       await keysCommand(
         {

@@ -201,16 +201,31 @@ describe("verifySignedApproval", () => {
   it("issued before revokedBefore → revoked", async () => {
     const auth = await createFakePasskey({ rpId, origin });
     const a = await auth.sign(statement());
-    expect(await reasonOf(auth, a, { revokedBefore: () => now - 500 })).toBe("revoked");
-    expect(await reasonOf(auth, a, { revokedBefore: () => now - 2000 })).toBe("valid");
+    const at = a.statement.issuedAt;
+    expect(await reasonOf(auth, a, { revokedBefore: () => at + 500 })).toBe("revoked");
+    // within the clock skew after the revocation still counts as before it
+    expect(await reasonOf(auth, a, { revokedBefore: () => at - CLOCK_SKEW_MS + 1 })).toBe(
+      "revoked",
+    );
+    expect(await reasonOf(auth, a, { revokedBefore: () => at - CLOCK_SKEW_MS })).toBe("valid");
     expect(await reasonOf(auth, a, { revokedBefore: () => undefined })).toBe("valid");
+  });
+
+  it("a statement dated up to the skew ahead, signed before a revocation, is revoked", async () => {
+    // issued 119 s in the future (accepted by the skew), the revocation 30 s from now
+    const auth = await createFakePasskey({ rpId, origin });
+    const a = await auth.sign(statement({ issuedAt: now + 119_000, expiresAt: now + 600_000 }));
+    expect(await reasonOf(auth, a, { revokedBefore: () => now + 30_000 })).toBe("revoked");
+    expect(await reasonOf(auth, a, { enrolledAt: now + 30_000 })).toBe("revoked");
   });
 
   it("issued before enrolledAt → revoked", async () => {
     const auth = await createFakePasskey({ rpId, origin });
     const a = await auth.sign(statement());
-    expect(await reasonOf(auth, a, { enrolledAt: now })).toBe("revoked");
-    expect(await reasonOf(auth, a, { enrolledAt: now - 1000 })).toBe("valid");
+    const at = a.statement.issuedAt;
+    expect(await reasonOf(auth, a, { enrolledAt: at + 1 })).toBe("revoked");
+    expect(await reasonOf(auth, a, { enrolledAt: at - CLOCK_SKEW_MS + 1 })).toBe("revoked");
+    expect(await reasonOf(auth, a, { enrolledAt: at - CLOCK_SKEW_MS })).toBe("valid");
   });
 
   it("a spent nonce → replayed; a foreign service → wrong_service", async () => {

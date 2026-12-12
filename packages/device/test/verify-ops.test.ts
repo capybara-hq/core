@@ -21,7 +21,7 @@ import {
 let m: Machine;
 afterEach(() => m?.cleanup());
 
-const exec = { command: "make deploy", cwd: "/home/me/src/app", timeoutMs: 60_000 };
+const exec = { command: "make deploy", cwd: "/srv/me/src/app", timeoutMs: 60_000 };
 
 describe("the machine admits widening parts only by signatures", () => {
   it("call nonce is spent once", async () => {
@@ -46,14 +46,14 @@ describe("the machine admits widening parts only by signatures", () => {
   it("delegation roots enforced", async () => {
     m = await machine();
     const d = await m.passkey.sign(
-      delegation({ kinds: ["directory"], directories: ["/home/me/src/app"] }, T0),
+      delegation({ kinds: ["directory"], directories: ["/srv/me/src/app"] }, T0),
     );
-    const inside = rules({ writeRoots: [WORKSPACE, "/home/me/src/app/web"], approvals: [d] });
+    const inside = rules({ writeRoots: [WORKSPACE, "/srv/me/src/app/web"], approvals: [d] });
     expect(await m.signatures.admitWidening({}, inside)).toMatchObject({
       ok: true,
       admitted: [{ kind: "directory", via: "delegation" }],
     });
-    for (const outside of ["/home/me/src/other", "/home/me/src/app-2", "/home/me/src"])
+    for (const outside of ["/srv/me/src/other", "/srv/me/src/app-2", "/srv/me/src"])
       expect(
         await m.signatures.admitWidening(
           {},
@@ -100,8 +100,12 @@ describe("the machine admits widening parts only by signatures", () => {
       admitted: [],
     });
     expect(
-      (await m.signatures.admitWidening({}, rules({ writeRoots: [`${WORKSPACE}/proj`, "/tmp/x"] })))
-        .ok,
+      (
+        await m.signatures.admitWidening(
+          {},
+          rules({ writeRoots: [`${WORKSPACE}/proj`, `${WORKSPACE}/x`] }),
+        )
+      ).ok,
     ).toBe(true);
     // even without any pinned key
     m.cleanup();

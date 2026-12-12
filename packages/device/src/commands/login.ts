@@ -183,6 +183,14 @@ async function pinLinkedKeys(
   }
   const store = new KeyStore(connDir);
   store.enroll(keys, enrolledAt);
+  // the clean slate (ruling 1): what a key no longer pinned answered in the consent goes; what
+  // the owner set on the machine stays
+  const pinned = new Set(keys.map((k) => k.keyId));
+  try {
+    new ConsentStore(connDir).clearSigned((keyId) => pinned.has(keyId));
+  } catch (e) {
+    err(`Cannot take back the consent answered by the earlier keys: ${(e as Error).message}`);
+  }
   const shown = await Promise.all(
     keys.map(async (k) => ({
       keyId: k.keyId,

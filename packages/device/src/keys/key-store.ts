@@ -16,9 +16,8 @@ import { withStateLock, writePrivate } from "../state.js";
 import {
   isCount,
   isRecord,
-  readPrivateJson,
+  readStoreFile,
   removeFile,
-  SignedStateFileError,
   storeFile,
   watchFile,
 } from "./private-file.js";
@@ -82,8 +81,8 @@ export async function checkedPinnedKey(x: unknown): Promise<PinnedKey> {
 
 const newEpoch = () => randomBytes(16).toString("base64url");
 
-function parseKeysFile(raw: unknown, file: string): KeysFile {
-  const bad = (why: string) => new SignedStateFileError(file, why);
+function parseKeysFile(raw: unknown): KeysFile {
+  const bad = (why: string) => new Error(why);
   if (!isRecord(raw)) throw bad("not an object");
   for (const k of Object.keys(raw))
     if (!["version", "epoch", "enrolledAt", "revision", "keys", "retired"].includes(k))
@@ -149,8 +148,7 @@ export class KeyStore {
 
   /** The file, or undefined without one; throws `SignedStateFileError`. */
   read(): KeysFile | undefined {
-    const raw = readPrivateJson(this.file);
-    return raw === undefined ? undefined : parseKeysFile(raw, this.file);
+    return readStoreFile(this.file, parseKeysFile);
   }
 
   /** The file, or undefined when absent or untrusted (fail closed). */

@@ -18,7 +18,16 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KeyStore } from "../src/keys/key-store.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
-import { createFakePasskey, DEVICE, ORG, ORIGIN, RP_ID, statement, T0 } from "./helpers/signing.js";
+import {
+  createFakePasskey,
+  DEVICE,
+  ENROLLED_AT,
+  ORG,
+  ORIGIN,
+  RP_ID,
+  statement,
+  T0,
+} from "./helpers/signing.js";
 
 // The published tarball must install exactly the bytes its manifest names (B4 fix round 1, I3):
 // pack it as the release does (pnpm pack: prepack bundles the runtime closure and writes the
@@ -274,7 +283,7 @@ it("a signed approval verifies with the installed package's own code", async () 
   const state = join(dir, "signed-state");
   await mkdir(state, { mode: 0o700 });
   const passkey = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
-  new KeyStore(state).enroll([passkey.key], T0 - 1000);
+  new KeyStore(state).enroll([passkey.key], ENROLLED_AT);
   const signed = await passkey.sign(statement("directory", "/srv/data", "conversation", T0));
   const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
   const forged = await stranger.sign(statement("directory", "/srv/data", "conversation", T0));

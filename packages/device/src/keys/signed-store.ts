@@ -1,20 +1,16 @@
 import { STATEMENT_DIGEST_ID_RE } from "@capybara-hq/plugin-sdk";
 import { withStateLock, writePrivate } from "../state.js";
-import {
-  isCount,
-  isRecord,
-  readPrivateJson,
-  removeFile,
-  SignedStateFileError,
-  storeFile,
-} from "./private-file.js";
+import { isCount, isRecord, readStoreFile, removeFile, storeFile } from "./private-file.js";
 
 /** The signed records' file in a connection's directory (0600). */
 export const SIGNED_FILE = "signed.json";
 
 /** The most recorded project directories. */
 export const SIGNED_DIRECTORIES_MAX = 256;
-/** The most remembered verifications kept; the soonest-expiring goes first past it. */
+/**
+ * The most remembered verifications kept. Past it a new remembered approval is refused; a live
+ * one is never evicted ({@link SignedStore.remember}).
+ */
 export const VERIFIED_MAX = 4096;
 
 /** A project directory recorded from a signed `directory` statement (`lifetime: device`). */
@@ -36,12 +32,62 @@ export interface VerifiedStatement {
   signCount: number;
   /** Its statement's expiry; `null` for a `device` lifetime (until revoked or `logout`). */
   expiresAt: number | null;
+  /**
+   * When this machine first verified it (epoch milliseconds): a retired key verifies only what
+   * was verified before its removal, never a statement first seen afterwards.
+   */
+  verifiedAt: number;
 }
 
 interface SignedFile {
   version: 1;
   directories: RecordedDirectory[];
   verified: VerifiedStatement[];
+}
+
+const EMPTY: SignedFile = Object.freeze({
+  version: 1,
+  directories: Object.freeze([]) as unknown as RecordedDirectory[],
+  verified: Object.freeze([]) as unknown as VerifiedStatement[],
+}) as SignedFile;
+
+function parseSigned(raw: unknown): SignedFile {
+  const bad = (why: string) => new Error(why);
+  if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.directories))
+    throw bad("it is not a signed file of format 1");
+  if (!Array.isArray(raw.verified)) throw bad("verified is malformed");
+  const directories = raw.directories.map((d): RecordedDirectory => {
+    if (
+      !isRecord(d) ||
+      typeof d.root !== "string" ||
+      !d.root.startsWith("/") ||
+      typeof d.digest !== "string" ||
+      !STATEMENT_DIGEST_ID_RE.test(d.digest) ||
+      typeof d.keyId !== "string" ||
+      !isCount(d.issuedAt)
+    )
+      throw bad("a recorded directory is malformed");
+    return { root: d.root, digest: d.digest, keyId: d.keyId, issuedAt: d.issuedAt };
+  });
+  const verified = raw.verified.map((v): VerifiedStatement => {
+    if (
+      !isRecord(v) ||
+      typeof v.digest !== "string" ||
+      typeof v.keyId !== "string" ||
+      !isCount(v.signCount) ||
+      !(v.expiresAt === null || isCount(v.expiresAt)) ||
+      !isCount(v.verifiedAt)
+    )
+      throw bad("a verified statement is malformed");
+    return {
+      digest: v.digest,
+      keyId: v.keyId,
+      signCount: v.signCount,
+      expiresAt: v.expiresAt,
+      verifiedAt: v.verifiedAt,
+    };
+  });
+  return { version: 1, directories, verified };
 }
 
 /**
@@ -55,39 +101,9 @@ export class SignedStore {
     this.file = storeFile(dir, SIGNED_FILE);
   }
 
-  /** The file's content; throws `SignedStateFileError`. */
+  /** The file's content (shared, frozen); throws `SignedStateFileError`. */
   read(): SignedFile {
-    const raw = readPrivateJson(this.file);
-    if (raw === undefined) return { version: 1, directories: [], verified: [] };
-    const bad = (why: string) => new SignedStateFileError(this.file, why);
-    if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.directories))
-      throw bad("it is not a signed file of format 1");
-    if (!Array.isArray(raw.verified)) throw bad("verified is malformed");
-    const directories = raw.directories.map((d): RecordedDirectory => {
-      if (
-        !isRecord(d) ||
-        typeof d.root !== "string" ||
-        !d.root.startsWith("/") ||
-        typeof d.digest !== "string" ||
-        !STATEMENT_DIGEST_ID_RE.test(d.digest) ||
-        typeof d.keyId !== "string" ||
-        !isCount(d.issuedAt)
-      )
-        throw bad("a recorded directory is malformed");
-      return { root: d.root, digest: d.digest, keyId: d.keyId, issuedAt: d.issuedAt };
-    });
-    const verified = raw.verified.map((v): VerifiedStatement => {
-      if (
-        !isRecord(v) ||
-        typeof v.digest !== "string" ||
-        typeof v.keyId !== "string" ||
-        !isCount(v.signCount) ||
-        !(v.expiresAt === null || isCount(v.expiresAt))
-      )
-        throw bad("a verified statement is malformed");
-      return { digest: v.digest, keyId: v.keyId, signCount: v.signCount, expiresAt: v.expiresAt };
-    });
-    return { version: 1, directories, verified };
+    return readStoreFile(this.file, parseSigned) ?? EMPTY;
   }
 
   /** The recorded project directories ([] when the file cannot be trusted: fail closed). */
@@ -118,21 +134,44 @@ export class SignedStore {
     });
   }
 
-  /** Remembers verifications; expired ones are pruned, the soonest-expiring dropped past the cap. */
-  remember(entries: VerifiedStatement[], now: number): void {
-    if (entries.length === 0) return;
+  /**
+   * Remembers verifications, expired ones pruned. Past {@link VERIFIED_MAX} live entries it
+   * writes nothing and answers false: a live remembered approval is never evicted (its next use
+   * would fail against a newer sign count), so a new one is refused instead.
+   */
+  remember(entries: VerifiedStatement[], now: number): boolean {
+    if (entries.length === 0) return true;
+    let ok = true;
     this.update((f) => {
       const keep = f.verified.filter(
         (v) =>
           (v.expiresAt === null || v.expiresAt > now) &&
           !entries.some((e) => e.digest === v.digest && e.keyId === v.keyId),
       );
-      const all = [...keep, ...entries].sort(
-        (a, b) =>
-          (b.expiresAt ?? Number.MAX_SAFE_INTEGER) - (a.expiresAt ?? Number.MAX_SAFE_INTEGER),
-      );
-      return { ...f, verified: all.slice(0, VERIFIED_MAX) };
+      if (keep.length + entries.length > VERIFIED_MAX) {
+        ok = false;
+        return undefined;
+      }
+      return { ...f, verified: [...keep, ...entries] };
     });
+    return ok;
+  }
+
+  /** Whether `entries` would fit ({@link remember}) at `now`. */
+  fits(entries: readonly VerifiedStatement[], now: number): boolean {
+    if (entries.length === 0) return true;
+    let f: SignedFile;
+    try {
+      f = this.read();
+    } catch {
+      return false;
+    }
+    const keep = f.verified.filter(
+      (v) =>
+        (v.expiresAt === null || v.expiresAt > now) &&
+        !entries.some((e) => e.digest === v.digest && e.keyId === v.keyId),
+    );
+    return keep.length + entries.length <= VERIFIED_MAX;
   }
 
   /** `logout`: every record forgotten. */
@@ -140,8 +179,11 @@ export class SignedStore {
     withStateLock(this.dir, () => removeFile(this.file));
   }
 
-  private update(fn: (f: SignedFile) => SignedFile): void {
+  private update(fn: (f: SignedFile) => SignedFile | undefined): void {
     // an untrusted file throws here and is never overwritten
-    withStateLock(this.dir, () => writePrivate(this.file, `${JSON.stringify(fn(this.read()))}\n`));
+    withStateLock(this.dir, () => {
+      const next = fn(this.read());
+      if (next) writePrivate(this.file, `${JSON.stringify(next)}\n`);
+    });
   }
 }

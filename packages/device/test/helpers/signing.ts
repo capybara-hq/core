@@ -10,7 +10,12 @@ import type {
   SignedApproval,
   SignedStatement,
 } from "@capybara-hq/plugin-sdk";
-import { delegationSubject, type PinnedKey, statementDigest } from "@capybara-hq/plugin-sdk";
+import {
+  CLOCK_SKEW_MS,
+  delegationSubject,
+  type PinnedKey,
+  statementDigest,
+} from "@capybara-hq/plugin-sdk";
 import { CommandLog } from "../../src/command-log.js";
 import { ConsentStore } from "../../src/consent/consent-store.js";
 import { PromptsQueue } from "../../src/consent/prompts-queue.js";
@@ -21,12 +26,17 @@ export const RP_ID = "cap.example.com";
 export const ORG = "org-1";
 export const DEVICE = "dev-1";
 /** The machine's free-mode root in these tests. */
-export const WORKSPACE = "/home/me/.capybara/workspace/dev-1";
+export const WORKSPACE = "/srv/me/.capybara/workspace/dev-1";
 /**
  * The tests' time: five minutes ago (the CLI commands record revocations at the real time, so a
  * statement issued at T0 lies before them).
  */
 export const T0 = Math.floor(Date.now() / 1000) * 1000 - 300_000;
+/**
+ * When the helper's keys were enrolled: a statement issued up to the clock skew after a cutoff
+ * counts as before it, so the keys are enrolled that much (and a second) before {@link T0}.
+ */
+export const ENROLLED_AT = T0 - CLOCK_SKEW_MS - 1000;
 
 // A software signing key of the device's own tests: `check:deps` keeps packages/device from
 // importing anything outside its package, the testing package's fake authenticator included.
@@ -219,13 +229,21 @@ export interface Machine {
   log: CommandLog;
   /** The command log's entries. */
   logged(): Array<Record<string, unknown>>;
-  /** A pinned passkey (enrolled at {@link T0} - 1 s). */
+  /** A pinned passkey (enrolled at {@link ENROLLED_AT}). */
   passkey: FakeAuthenticator;
   cleanup(): void;
 }
 
 /** A machine with one enrolled passkey (or none: `keys: []`). */
-export async function machine(o: { keys?: FakeAuthenticator[] } = {}): Promise<Machine> {
+export async function machine(
+  o: {
+    keys?: FakeAuthenticator[];
+    /** The base write roots (default: {@link WORKSPACE}). */
+    base?: string[];
+    /** Runs between a recorded statement's verification and its application. */
+    beforeApply?: () => void | Promise<void>;
+  } = {},
+): Promise<Machine> {
   const dir = mkdtempSync(join(tmpdir(), "cap-sig-"));
   const clock = { now: T0 };
   const passkey = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN, clientName: "Laptop" });
@@ -236,17 +254,18 @@ export async function machine(o: { keys?: FakeAuthenticator[] } = {}): Promise<M
   const signatures = new MachineSignatures({
     dir,
     context: () => ({ origin: ORIGIN, rpId: RP_ID, orgId: ORG, deviceId: DEVICE }),
-    baseRoots: () => [WORKSPACE, "/tmp"],
+    baseRoots: () => o.base ?? [WORKSPACE],
     consent,
     prompts,
     log,
     now: () => clock.now,
+    ...(o.beforeApply && { beforeApply: o.beforeApply }),
   });
   const keys = o.keys ?? [passkey];
   if (keys.length > 0)
     signatures.keys.enroll(
       keys.map((k) => k.key),
-      T0 - 1000,
+      ENROLLED_AT,
     );
   return {
     dir,

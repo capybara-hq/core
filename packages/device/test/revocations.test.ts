@@ -1,4 +1,4 @@
-import { machineConsentSubject, statementDigestId } from "@capybara-hq/plugin-sdk";
+import { CLOCK_SKEW_MS, machineConsentSubject, statementDigestId } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { outsideSandboxCommand } from "../src/commands/outside-sandbox.js";
 import { servicesCommand } from "../src/commands/services.js";
@@ -54,7 +54,7 @@ describe("revocations on the machine", () => {
       });
     expect(m.consent.readFile().outsideSandbox).toBe("off");
     // a statement signed after the revocation (recorded at the real time) is answered again
-    m.clock.now = Date.now() + 1000;
+    m.clock.now = Date.now() + CLOCK_SKEW_MS + 1000;
     const fresh = await m.passkey.sign(
       statement("machine-consent", outside, "device", m.clock.now),
     );
