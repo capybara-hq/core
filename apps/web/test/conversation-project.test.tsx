@@ -21,7 +21,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
-import { preloadRoute, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
 
 /**
@@ -106,6 +106,41 @@ afterEach(() => {
 });
 
 describe("binding a new conversation to a project (the top strip)", () => {
+  it("keeps the same strip while devices and then projects load", async () => {
+    resetNavigation("/");
+    let answerDevices!: (response: Response) => void;
+    let answerProjects!: (response: Response) => void;
+    const devices = new Promise<Response>((resolve) => {
+      answerDevices = resolve;
+    });
+    const projects = new Promise<Response>((resolve) => {
+      answerProjects = resolve;
+    });
+    const { container } = await renderRouteEmptyCache("/", {
+      ...newRoutes(),
+      [`GET ${ORG}/devices`]: () => devices,
+      [`GET ${ORG}/devices/e1/projects`]: () => projects,
+    });
+    await screen.findByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+    const place = strip(container);
+    expect(place).toBeTruthy();
+    expect(place.textContent).toContain(en.common.loading);
+    expect(devicePicker().hasAttribute("disabled")).toBe(true);
+    expect(projectPicker()).toBeNull();
+
+    answerDevices(json(200, DEVICES));
+    await vi.waitFor(() => expect(devicePicker().textContent).toContain(en.devices.personal));
+    expect(strip(container)).toBe(place);
+    expect(devicePicker().hasAttribute("disabled")).toBe(false);
+    expect(projectPicker()?.textContent).toBe(en.chat.freeMode);
+    expect(projectPicker()?.hasAttribute("disabled")).toBe(true);
+
+    answerProjects(json(200, projectsOf()));
+    await vi.waitFor(() => expect(projectPicker()?.hasAttribute("disabled")).toBe(false));
+    expect(strip(container)).toBe(place);
+    expect(place.textContent).not.toContain(en.common.loading);
+  });
+
   it("offers 自由模式 and the chosen device's projects; the first paint reads nothing", async () => {
     resetNavigation("/");
     expectNoFirstPaintFetch();

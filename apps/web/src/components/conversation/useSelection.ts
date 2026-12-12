@@ -258,12 +258,8 @@ export type DeviceChoice = {
    * uses the personal device).
    */
   unavailable?: string;
-  /**
-   * Undefined when the person has no device and cannot create one (no device provider is on in
-   * the org): the composer then has no top strip. With no device but a provider, the picker
-   * reads "No device" and offers only "New device".
-   */
-  picker: PickerProps | undefined;
+  /** Disabled while loading, read-only when there is no device or provider. */
+  picker: PickerProps;
   /**
    * The chosen device's project picker (project root §4.3, composer menus spec §6): free mode and
    * the projects its current mode can read; undefined when the device offers none.
@@ -302,7 +298,7 @@ const PROJECT_ITEM = "project:";
  */
 export function useDeviceChoice(
   orgId: string,
-  fullList: DeviceList | undefined,
+  { data: fullList, isPending }: { data: DeviceList | undefined; isPending: boolean },
   /**
    * A local agent is chosen: only the devices it is on are listed, one where it is not ready is
    * shown disabled with the readiness hint, and the single device left is locked.
@@ -311,6 +307,7 @@ export function useDeviceChoice(
 ): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
+  const common = useTranslations("common");
   const nameOf = useDeviceName();
   const [picked, setPicked] = useState<string | null>(null);
   /** The project picked, with the device it belongs to. */
@@ -337,7 +334,18 @@ export function useDeviceChoice(
   // does not pop in later; it is absent only once the read found none (or failed)
   const projectsLoading = id !== undefined && projectsRead.isPending;
   if (list === undefined || !deviceChoiceShown(list)) {
-    return { deviceId: undefined, project: undefined, picker: undefined };
+    // Keep the tray at its final height even when there will be nothing to choose.
+    return {
+      deviceId: undefined,
+      project: undefined,
+      picker: {
+        label: t("pickDevice"),
+        value: isPending ? common("loading") : t("noDevice"),
+        ...(isPending ? { disabled: true } : { locked: { hint: t("deviceNote") } }),
+        groups: [],
+        onPick: () => {},
+      },
+    };
   }
   if (list.items.length === 0) {
     // nothing to pick: say what happens and offer the one next step (deviceChoiceShown: a

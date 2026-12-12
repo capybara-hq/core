@@ -922,6 +922,9 @@ describe("the device picker (environments design §4.1)", () => {
       }),
     );
     expect(picker()).toBeNull();
+    expect(document.querySelector('[data-part="composer-place-full"]')?.textContent).toBe(
+      en.chat.noDevice,
+    );
     await send("go");
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     const body = bodyOf(calls.find((c) => c.method === "POST")) as Record<string, unknown>;

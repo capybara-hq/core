@@ -226,11 +226,12 @@ export function useNewConversationPage(
     invalidates: (v) => (v.files ? [keys.org(v.orgId).filesAll()] : []),
   });
   const devicesQ = devicesQuery(orgId);
-  const devices = useQuery({
+  const devicesRead = useQuery({
     ...devicesQ,
     retryOnMount: retryOnMountOf(devicesQ.queryKey),
-  }).data;
-  const device = useDeviceChoice(orgId, devices, pickedTarget?.target.devices);
+  });
+  const devices = devicesRead.data;
+  const device = useDeviceChoice(orgId, devicesRead, pickedTarget?.target.devices);
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const ask = useEnableAsk(orgId);
@@ -602,14 +603,10 @@ export function useNewConversationPage(
           {...(device.deviceId !== undefined && device.project !== undefined
             ? { project: { deviceId: device.deviceId, name: device.project } }
             : {})}
-          {...(device.picker
-            ? {
-                place: {
-                  device: device.picker,
-                  ...(device.projectPicker ? { project: device.projectPicker } : {}),
-                },
-              }
-            : {})}
+          place={{
+            device: device.picker,
+            ...(device.projectPicker ? { project: device.projectPicker } : {}),
+          }}
           pickers={
             pickedTarget !== undefined
               ? {
