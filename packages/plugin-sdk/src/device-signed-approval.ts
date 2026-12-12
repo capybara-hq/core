@@ -144,6 +144,8 @@ export type AppKeySignature = { type: "app"; signature: string };
 
 /** A signed statement with the id of the pinned key that signed it. */
 export interface SignedApproval {
+  /** Transport only. Verify and remember before dispatch, never use as authority for this operation. */
+  rememberOnly?: true;
   statement: SignedStatement;
   keyId: string;
   signature: WebAuthnSignature | AppKeySignature;
@@ -210,22 +212,25 @@ const ADMISSION_REASONS: readonly string[] = SIGNED_ADMISSION_REASONS;
 
 /**
  * An owed signed operation the kernel delivers to a machine (the `signed` device operation):
- * statement digests to revoke ({@link statementDigestId}), or one recorded statement to apply
+ * statement digests to revoke ({@link statementDigestId}), a deferred approval to verify without
+ * spending its nonce, or one recorded statement to apply
  * ({@link isRecordedStatement}: `machine-consent`, `machine-consent-remove`, `key-add`,
  * `key-remove`, a project's `directory`).
  */
 export type DeviceSignedOp =
   | { type: "revocations"; digests: string[] }
+  | { type: "remember"; approval: SignedApproval }
   | { type: "record"; approval: SignedApproval };
 
 /**
- * The machine's answer to a {@link DeviceSignedOp}: applied, or refused with a verify reason, or
+ * The machine's answer to a {@link DeviceSignedOp}: applied, or refused with a verify reason,
+ * `full` (no room to remember a verification), or
  * `never` (a machine consent the owner answered `never` on the machine; only the machine changes
  * it).
  */
 export type DeviceSignedResult =
   | { applied: true }
-  | { applied: false; reason: VerifyReason | "never" };
+  | { applied: false; reason: VerifyReason | "never" | "full" };
 
 /** Lifetimes in milliseconds: `call` 15 minutes, `conversation` 24 hours. */
 export const LIFETIME_MS = Object.freeze({ call: 900_000, conversation: 86_400_000 });
@@ -899,7 +904,7 @@ export function statementIssue(s: SignedStatement): string | null {
  * fields); the rules of its kind and the signature are the verifier's.
  */
 export function parseSignedApproval(x: unknown): SignedApproval {
-  const o = fields(x, ["statement", "keyId", "signature"], "approval");
+  const o = fields(x, ["statement", "keyId", "signature", "rememberOnly"], "approval");
   const statement = statementFields(o.statement);
   const keyId = str(o.keyId, "approval.keyId");
   if (!SIGNING_KEY_ID_RE.test(keyId)) throw new TypeError("approval.keyId is malformed");
@@ -927,11 +932,22 @@ export function parseSignedApproval(x: unknown): SignedApproval {
     const a = fields(sig, ["type", "signature"], "approval.signature");
     signature = { type: "app", signature: b64(a.signature, "approval.signature.signature", 1024) };
   } else throw new TypeError("approval.signature.type must be webauthn or app");
+  if (o.rememberOnly !== undefined) {
+    if (o.rememberOnly !== true || !isDeferredStatement(statement))
+      throw new TypeError("Only deferred approvals may be bundled");
+    return deepFreeze({ statement, keyId, signature, rememberOnly: true });
+  }
   return deepFreeze({ statement, keyId, signature });
+}
+
+/** A delegation or extension approval whose first use can follow another assertion. */
+export function isDeferredStatement(s: Pick<SignedStatement, "kind">): boolean {
+  return s.kind === "delegation" || s.kind === "host-call" || s.kind === "host-service";
 }
 
 /**
  * Strictly parses a {@link DeviceSignedOp} and returns a deeply frozen copy; throws a `TypeError`.
+ * A `remember` carries a deferred approval only ({@link isDeferredStatement}).
  * A `record` carries a recorded statement only ({@link isRecordedStatement}); `revocations` 1 to
  * 256 statement digests ({@link STATEMENT_DIGEST_ID_RE}).
  */
@@ -947,14 +963,20 @@ export function parseDeviceSignedOp(x: unknown): DeviceSignedOp {
     if (digests.length === 0) throw new TypeError("digests must not be empty");
     return deepFreeze({ type: "revocations", digests });
   }
-  if (t === "record") {
+  if (t === "record" || t === "remember") {
     const o = fields(x, ["type", "approval"], "signed operation");
     const approval = parseSignedApproval(o.approval);
+    if (approval.rememberOnly) throw new TypeError("Unexpected bundled approval");
+    if (t === "remember") {
+      if (!isDeferredStatement(approval.statement))
+        throw new TypeError("remember requires a deferred approval");
+      return deepFreeze({ type: "remember", approval });
+    }
     if (!isRecordedStatement(approval.statement))
       throw new TypeError("a record carries a recorded statement only");
     return deepFreeze({ type: "record", approval });
   }
-  throw new TypeError("signed operation type must be revocations or record");
+  throw new TypeError("signed operation type must be revocations, remember or record");
 }
 
 /** Strictly parses a {@link DeviceSignedResult}; throws a `TypeError`. */
@@ -966,7 +988,11 @@ export function parseDeviceSignedResult(x: unknown): DeviceSignedResult {
   }
   if (o.applied !== false) throw new TypeError("signed result applied must be a boolean");
   const f = fields(o, ["applied", "reason"], "signed result");
-  const reason = oneOf(f.reason, [...VERIFY_REASONS, "never"] as const, "signed result reason");
+  const reason = oneOf(
+    f.reason,
+    [...VERIFY_REASONS, "never", "full"] as const,
+    "signed result reason",
+  );
   return Object.freeze({ applied: false, reason });
 }
 

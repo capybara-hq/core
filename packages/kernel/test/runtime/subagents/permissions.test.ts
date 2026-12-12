@@ -426,6 +426,7 @@ describe("policies and approvals of a sub-agent", () => {
     const item = (inbox.json() as Inbox).items.find((i) => i.approval?.id === approval.id);
     expect(item?.approval).toMatchObject({
       parentConversationId: conv,
+      rootConversationId: conv,
       conversationPath: `/chat/${conv}?subagent=${child}`,
     });
     // never to the agent's owner

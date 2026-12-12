@@ -897,7 +897,7 @@ Baseline: `local-agents` 0.1.0-rc.7 shows a text per consent reason (plugins#510
 The spec allows passkeys first. This task ships when the app team takes it, and is not a phase 2
 gate.
 
-- Kernel side, already in Task 3's design: `kind: "app"` keys are enrolled by a `key-add`
+- Kernel enrollment is deferred to Task 12. There is no kernel producer yet for the `key-add`
   statement signed by an existing passkey (approve on the web), with the app showing its own
   locally computed fingerprint.
 - App: generate a P-256 key in the Secure Enclave or Keystore, unlocked by biometrics. Sign

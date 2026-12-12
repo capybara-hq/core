@@ -795,6 +795,12 @@ it("the first project write offers signing and a record must be applied before a
   expect(card.payload.reason).toBe("missing");
   projectRecord = undefined;
   const signed = await assertRequest(card.payload.signingRequest as unknown as SigningRequest);
+  expect(await eventsOf(db, conversationId)).toContainEqual(
+    expect.objectContaining({
+      type: "project_signature_completed",
+      payload: { signingRequestId: card.payload.signingRequest.id },
+    }),
+  );
   const delivery = await machine.next((f) => f.type === "req" && f.op === "signed");
   if (delivery.type !== "req") throw new Error("Expected a delivery");
   const status = (now?: number) =>

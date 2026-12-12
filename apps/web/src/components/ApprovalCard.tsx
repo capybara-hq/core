@@ -641,7 +641,11 @@ export function ApprovalCard({
           key={next.id}
           request={next}
           orgId={orgId}
-          conversationId={conversationId ?? view?.conversationId}
+          conversationId={
+            next.statement.kind === "delegation" && view?.parentConversationId
+              ? view.rootConversationId
+              : (conversationId ?? view?.conversationId)
+          }
           exec={view?.command?.outsideExec}
           onDecline={() => void onDecide("deny", "once")}
           onSigned={() => {
