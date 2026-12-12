@@ -1,5 +1,32 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.204
+
+### Patch Changes
+
+- 76df73c: Include pending revision reviews in the super admin plugin counts and show each plugin awaiting approval once.
+- dd54dad: Permission catalog 12 admits connector@1, web-fetch@1, declared HTTP routes and UI embeds
+  to isolation. Other server full-access reasons still apply. Pause approvals of affected
+  revisions while replicas run different catalogs. After all replicas upgrade, the kernel
+  retires obsolete server full-access reasons. Rolling back may require a new review.
+  
+  Before upgrading the kernel, upgrade and review any independently managed Jina installation
+  at 0.1.0-rc.16 or earlier, including extra pins, to 0.1.0-rc.17 or later. Without its reader
+  credential placement, isolated web fetch fails with an authentication error. The shipped
+  bootstrap already pins rc.17.
+- c0a98a4: Keep the new conversation composer at a stable height while devices and projects load.
+- 48ccbbc: Suppress unfiltered Engine metadata on non-200 responses from the isolation guard's info endpoint.
+- 471b38b: Review and revoke named device Engine grants independently in permission catalog 13.
+  Review hashes change even for existing manifests. Regenerate pending reviews after the
+  rollout. Device Engine transport remains disabled pending backend identity verification.
+  Do not migrate providers or remove their existing egress permissions.
+- Updated dependencies [dd54dad]
+- Updated dependencies [81c3457]
+- Updated dependencies [48ccbbc]
+- Updated dependencies [7387b83]
+- Updated dependencies [471b38b]
+  - @capybara-hq/kernel@0.1.0-rc.176
+
 ## 0.1.0-rc.203
 
 ### Patch Changes
