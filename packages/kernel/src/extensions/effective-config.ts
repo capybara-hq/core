@@ -260,8 +260,9 @@ export class EffectiveConfigs {
   async copyOf(orgId: string, plugin: string): Promise<StoredCopy | undefined> {
     // RLS would otherwise hide a copy and silently select the platform credentials.
     const scope = currentScope();
-    if (scope?.kind !== "org" || scope.orgId !== orgId)
-      throw new Error("Expected the matching org scope for effective config");
+    // Platform catalog previews span orgs. Both reads filter by org_id even when RLS allows all.
+    if (scope?.kind !== "platform" && (scope?.kind !== "org" || scope.orgId !== orgId))
+      throw new Error("Expected the matching org scope or platform scope for effective config");
     // inside a transaction: no Redis, read what the transaction sees
     if (currentStore()) return (await this.readCopy(orgId, plugin)) ?? undefined;
     // Check existence too. Creating a copy can withdraw access to platform credentials.

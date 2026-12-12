@@ -306,7 +306,6 @@ describe("org copies of overridable config", () => {
     const read = () => effective().get(orgA, "orglevels");
     await expect(read()).rejects.toThrow("matching org scope");
     await expect(withOrgScope(orgB, read)).rejects.toThrow("matching org scope");
-    await expect(asPlatform("Test an unbound lookup", read)).rejects.toThrow("matching org scope");
     expect(await withOrgScope(orgA, read)).toMatchObject({
       source: "platform",
       config: { apiKey: PK },
@@ -491,7 +490,7 @@ describe("org copies of overridable config", () => {
     }
   });
 
-  it("an extension the org is not offered under plugin scope answers 404 on every override route", async () => {
+  async function catalogItem(scope: "named" | "optional", version: string) {
     const itemId = randomUUID();
     await db
       .insertInto("catalog_items")
@@ -501,14 +500,19 @@ describe("org copies of overridable config", () => {
         package_name: "@test/plugin-orglevels",
         publisher: "Test",
         description: "Test",
-        latest_version: "0.1.0",
-        scope: "named",
+        latest_version: version,
+        scope,
       })
       .execute();
     await db
       .insertInto("extension_catalog_sources")
       .values({ plugin: "orglevels", item_id: itemId })
       .execute();
+    return itemId;
+  }
+
+  it("an extension the org is not offered under plugin scope answers 404 on every override route", async () => {
+    const itemId = await catalogItem("named", "0.1.0");
     await db
       .insertInto("catalog_item_scope_orgs")
       .values({ item_id: itemId, org_id: orgA })
@@ -1019,6 +1023,56 @@ describe("org copies of overridable config", () => {
     expect(both.statusCode, both.body).toBe(200);
     expect((both.json() as OverrideView).valid).toBe(true);
     expect(await orgRow(orgF)).toMatchObject({ needsConfig: false });
+  });
+
+  it("a super admin can preview and apply all with a loaded extension and distinct org copies", async () => {
+    const incomplete = await createOrg(owner, "Incomplete");
+    const saved = await save(incomplete, { baseUrl: "https://incomplete.example" });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json()).toMatchObject({ valid: false });
+    const version = host().current("orglevels")?.manifest.version;
+    if (!version) throw new Error("orglevels is not loaded");
+    const itemId = await catalogItem("optional", version);
+    const name = "orglevels";
+    await db
+      .insertInto("catalog_item_versions")
+      .values({
+        item_id: itemId,
+        version,
+        manifest: JSON.stringify({
+          schemaVersion: 1,
+          name,
+          version,
+          publisher: "Test",
+          description: "Test",
+          extension: { entry: "./dist/index.mjs", manifest: { name, version } },
+        }),
+        source: "file",
+        source_ref: "upload",
+        files: "[]",
+        size: 1000,
+      })
+      .execute();
+    const url = `/api/v1/admin/catalog/items/${itemId}/scope`;
+    const preview = await root({
+      method: "POST",
+      url: `${url}/preview`,
+      payload: { scope: "all" },
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const { needsConfig, scopeHash } = preview.json();
+    expect(needsConfig).toContain(incomplete);
+    expect(needsConfig).not.toContain(orgA);
+    const applied = await root({ method: "PUT", url, payload: { scope: "all", scopeHash } });
+    expect(applied.statusCode, applied.body).toBe(200);
+    secretBodies.push(preview.body, applied.body);
+    expect(
+      await db
+        .selectFrom("catalog_items")
+        .select("scope")
+        .where("id", "=", itemId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ scope: "all" });
   });
 
   it("no org or admin response carried a secret value", () => {
