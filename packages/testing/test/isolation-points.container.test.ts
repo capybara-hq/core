@@ -756,7 +756,7 @@ describe.skipIf(skip !== null)(
       );
     });
 
-    it("web-fetch@1 (3.2e, test seam): each hop brokered and bounded, the page through the sink", async () => {
+    it("web-fetch@1 (catalog 12, Jina rc.17 reader placement): each hop brokered and bounded, the page through the sink", async () => {
       const host = "fetch.isolation.test";
       const { cert, key } = selfSigned([host], ["127.0.0.1"]);
       const seen: string[] = [];
@@ -771,7 +771,7 @@ describe.skipIf(skip !== null)(
         authorization.set(path, req.headers.authorization);
         const loop = /^\/loop\/(\d+)$/.exec(path);
         if (path === "/start") res.writeHead(302, { location: "/page" }).end();
-        else if (path === "/keyed/page") res.writeHead(200).end("keyed page");
+        else if (path === "/keyed/page" && req.method === "POST") res.writeHead(200).end("keyed page");
         else if (path === "/page") res.writeHead(200, { "content-type": "text/plain" }).end(page);
         else if (loop) res.writeHead(302, { location: `/loop/${Number(loop[1]) + 1}` }).end();
         // a hop to the metadata address: the broker refuses that request itself
@@ -822,9 +822,9 @@ describe.skipIf(skip !== null)(
             for (const [path, value] of authorization)
               if (path !== "/keyed/page") expect(value, path).toBeUndefined();
           },
-          { webFetchFixture: true },
+          undefined,
           { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
-          { apiKey: canary },
+          { apiKey: canary, readerUrl: `https://${host}` },
           (line) => lines.push(line),
         ).catch((error: unknown) => {
           // the kernel's warnings and errors, for the diagnosis of a failure on the real tier

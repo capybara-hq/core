@@ -37,11 +37,7 @@ export interface IsolationTestAdmission {
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;
-  /**
-   * `web-fetch@1` runs isolated through its codec (plan task 3.2e: a leased fetch, its result
-   * sink and its request bound) before the catalog marks the point isolatable (3.3a, after the
-   * plugin evidence). Tests only; nothing in production sets it.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   webFetchFixture?: true;
   /**
    * Its UI embeds (`ui` entries of kind `embed`, `permissions.ui.embeds`) are admitted beside an

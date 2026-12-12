@@ -615,6 +615,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
  */
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
   "connector@1": 12,
+  "web-fetch@1": 12,
   "trigger-source@1": 2,
   // 2.5b: the brokered send path (2.3f); push-apns, push-fcm and push-jpush run on the real
   // isolated tier (plugins#491, run 48726139379)

@@ -118,7 +118,7 @@ describe("revision placements by execution decision", () => {
   });
 
   it("a secret no broker names surfaces once another forcing reason is retired: review, never isolation (#1880 L2)", () => {
-    // a web-fetch provider whose key no placement names, in full access for its point today
+    // a web-fetch provider whose key no placement names, reviewed on catalog 11
     const deployment = z.object({ apiKey: secret(z.string()) });
     const section = sectionOf(
       { provides: ["web-fetch@1"], config: { deployment } },
@@ -126,15 +126,8 @@ describe("revision placements by execution decision", () => {
     );
     const provider = "execution.provider.unsupported:web-fetch@1";
     const reviewed = grant({ server: [provider] });
-    // today: the point's own key forces full access; the secret adds nothing (the grant fits)
-    expect(revisionPlacementOf(install(section), "available", reviewed)).toMatchObject({
-      placement: "in_process",
-      uncovered: {},
-    });
-    // the point becomes isolatable (the seam stands in for the catalog marking it, 3.3a): the
-    // provider key is gone, the unbrokered secret now forces full access, which the grant never
-    // reviewed: the revision waits for a review instead of running isolated with its key
-    const marked = revisionPlacementOf(install(section), "available", reviewed, ["web-fetch@1"]);
+    // Catalog 12 removes the point reason. The previous grant never covered this secret.
+    const marked = revisionPlacementOf(install(section), "available", reviewed);
     expect(marked).toMatchObject({
       placement: "pending_review",
       uncovered: { server: [`${SECRET_UNBROKERED_KEY_PREFIX}apiKey`] },
