@@ -68,7 +68,7 @@ export const HOST_NOT_OWNER_TEXT =
  * (`hostServices: "never"` in the consent the machine reported, or the machine's own `never`).
  */
 export const HOST_CONSENT_NEVER_TEXT =
-  "The owner of this computer has not allowed trusted plugins to run programs on it.";
+  "The owner of this computer chose never to be asked to allow trusted plugins to run programs on it. Only the owner can change this on the computer with capybara-device services enable. Do not try again until the owner enables host services.";
 
 /** Never retry a consent refusal in a loop: the same line ends each reason's text. */
 const HOST_CONSENT_NO_LOOP =
@@ -85,6 +85,7 @@ const CONSENT_REASONS: ReadonlySet<string> = new Set<DeviceConsentRefusalReason>
   "never",
   "not-now",
   "timeout",
+  "pending",
   "declined",
   "changed",
   "revoked",
@@ -118,17 +119,22 @@ export function hostConsentText(
   serviceId: string,
 ): string {
   if (details === undefined) return HOST_CONSENT_GENERIC_TEXT;
-  if (details.prompt !== undefined)
+  if (
+    details.prompt !== undefined &&
+    (details.reason === "timeout" || details.reason === "declined")
+  )
     return `Nobody answered the question to allow ${serviceId} on the computer in time, so it did not start. It waits there as prompt ${details.prompt}: the owner can answer it with capybara-device prompts allow ${details.prompt}, on the computer or over ssh. Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
   switch (details.reason) {
     case "never":
-      return `${HOST_CONSENT_NEVER_TEXT} They chose never to be asked, so ${serviceId} did not start; only they can change that, on the computer, with capybara-device services enable. Do not try again; tell the user, or continue without the service.`;
+      return `${HOST_CONSENT_NEVER_TEXT} ${serviceId} did not start.`;
     case "timeout":
-      return `Nobody answered the question to allow ${serviceId} on the computer in time, so it did not start. The owner can answer it on the computer (capybara-device prompts list shows the questions waiting there). Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
+      return `The computer did not get a consent answer for ${serviceId}, so it did not start. If a question was queued on the computer, the owner can find it with capybara-device prompts list and answer it with capybara-device prompts allow <id>. Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
     case "not-now":
-      return `The owner of this computer answered Not now to ${serviceId}, so it did not start. Ask the user whether they want to allow it (the next start asks again on the computer). ${HOST_CONSENT_NO_LOOP}`;
+      return `The owner of this computer chose Not now for ${serviceId}, so it did not start. The computer will wait about five minutes before asking again. ${HOST_CONSENT_NO_LOOP}`;
+    case "pending":
+      return `A consent question is still open on the computer. This request to start ${serviceId} ran out of time waiting for an answer. Ask the owner to answer the open question on the computer before trying again. ${HOST_CONSENT_NO_LOOP}`;
     case "declined":
-      return `The owner of this computer refused ${serviceId} a moment ago, so it did not start and no dialog was shown; the computer asks again in a few minutes. Ask the user first. ${HOST_CONSENT_NO_LOOP}`;
+      return `The previous question to allow ${serviceId} was declined or went unanswered, so it did not start. The computer asks again in a few minutes. Ask the user first. ${HOST_CONSENT_NO_LOOP}`;
     case "changed":
       return `The owner's approval of ${serviceId} on this computer covers other files: the service's files changed, so it did not start. The next start asks the owner on the computer to allow the new files; tell the user to expect it. ${HOST_CONSENT_NO_LOOP}`;
     case "revoked":
@@ -972,14 +978,25 @@ export class HostServiceAccess {
       );
     } catch (e) {
       // the kernel's own refusal (step 5), told apart from a provider's of the same class
-      if (e instanceof HostConsentNever)
-        throw new DeviceAccessError("host_consent_missing", HOST_CONSENT_NEVER_TEXT);
-      if (isProviderRefusal(e, "host_consent_missing"))
+      const gateClosed = e instanceof HostConsentNever;
+      if (gateClosed || isProviderRefusal(e, "host_consent_missing")) {
+        const id = deviceServiceId(caller.extension, service);
+        const details: DeviceConsentRefusalDetails | undefined = gateClosed
+          ? { reason: "never" }
+          : consentDetailsOf(e);
+        this.log.info("Host service refused for consent", {
+          orgId: a.orgId,
+          deviceId: a.deviceId,
+          service: id,
+          reason: details?.reason ?? "unknown",
+          ...(details?.prompt !== undefined && { prompt: details.prompt }),
+        });
         throw new DeviceAccessError(
           "host_consent_missing",
-          hostConsentText(consentDetailsOf(e), deviceServiceId(caller.extension, service)),
-          { cause: e },
+          gateClosed ? HOST_CONSENT_NEVER_TEXT : hostConsentText(details, id),
+          { cause: e, ...(details !== undefined && { details }) },
         );
+      }
       if (e instanceof DeviceAccessError) throw e;
       // a provider that cannot run device services, refused with its own SDK copy's class
       if (isProviderRefusal(e, "capability_missing"))

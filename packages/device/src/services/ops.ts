@@ -248,7 +248,7 @@ export async function serveServiceOp(
   services: ServiceSupervisor | undefined,
   body: unknown,
   signal: AbortSignal,
-  /** The request envelope's deadline: a `service.request` wait ends before it, with an answer. */
+  /** Waits that can outlast the request envelope end early enough to send a response. */
   opts: { deadlineMs?: number; instanceGeneration?: () => string | null | undefined } = {},
 ): Promise<ServiceOpAnswer> {
   try {
@@ -260,7 +260,14 @@ export async function serveServiceOp(
       };
     switch (parsed.op) {
       case "service.ensure": {
-        const result = await services.ensure(parsed.spec, parsed.network, signal, {
+        const wait =
+          parsed.host && !parsed.ifRunning && opts.deadlineMs !== undefined
+            ? AbortSignal.any([
+                signal,
+                AbortSignal.timeout(Math.max(1, opts.deadlineMs - DEADLINE_MARGIN_MS)),
+              ])
+            : signal;
+        const result = await services.ensure(parsed.spec, parsed.network, wait, {
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
         });
