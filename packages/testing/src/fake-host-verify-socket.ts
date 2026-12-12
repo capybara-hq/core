@@ -42,7 +42,8 @@ export interface FakeHostVerifySocket {
  * `{ valid: false, reason: "unknown_key" }`); past {@link HOST_SERVICE_VERIFY_LIMITS}
  * `verifiesPerSecond` in a second the answer is `rate_limited`; a verify request whose approval
  * cannot be read is answered `malformed` under its id; a frame past the size cap, or neither an
- * event nor a verify request, ends its connection.
+ * event nor a verify request, ends its connection. Five consecutive windows over the rate
+ * close the offending connection.
  */
 export async function fakeHostVerifySocket(
   o: {
@@ -62,31 +63,43 @@ export async function fakeHostVerifySocket(
   const events: ServiceEventFrame[] = [];
   const conns = new Set<Socket>();
   const answer = o.answer ?? ((): ServiceVerifyResult => ({ valid: false, reason: "unknown_key" }));
-  let window = { since: 0, count: 0 };
-  /** Whether one more verify fits this second's rate. */
-  const allowed = () => {
-    const now = (o.now ?? Date.now)();
-    if (now - window.since >= 1000) window = { since: now, count: 0 };
-    window.count++;
-    return window.count <= HOST_SERVICE_VERIFY_LIMITS.verifiesPerSecond;
-  };
-  const reply = (
-    conn: Socket,
-    id: string,
-    result: ServiceVerifyResult | Promise<ServiceVerifyResult>,
-  ) =>
-    void Promise.resolve(result).then((r) => {
-      if (!conn.destroyed)
-        conn.write(encodeServiceVerifiedFrame({ op: "verified", id, result: r }));
-    });
+  let window: { since: number; count: number } | undefined;
   const server = createServer((conn) => {
+    const send = verifiedWriter(conn);
+    let lastOver: number | undefined;
+    let streak = 0;
+    // The service shares a budget across connections. Only the abusive connection closes.
+    function allowed() {
+      const now = (o.now ?? Date.now)();
+      if (!window || now - window.since >= 1000) window = { since: now, count: 0 };
+      if (++window.count <= HOST_SERVICE_VERIFY_LIMITS.verifiesPerSecond) return true;
+      if (lastOver !== window.since) {
+        streak = lastOver !== undefined && window.since - lastOver < 2000 ? streak + 1 : 1;
+        lastOver = window.since;
+        if (streak >= 5) conn.destroy();
+      }
+      return false;
+    }
+    function reply(id: string, result: ServiceVerifyResult | Promise<ServiceVerifyResult>) {
+      void Promise.resolve(result)
+        .then((r) => send(encodeServiceVerifiedFrame({ op: "verified", id, result: r })))
+        .catch(() =>
+          send(
+            encodeServiceVerifiedFrame({
+              op: "verified",
+              id,
+              result: { valid: false, reason: "malformed" },
+            }),
+          ),
+        );
+    }
     conns.add(conn);
     conn.on("close", () => conns.delete(conn));
     conn.on("error", () => {});
     let buf = Buffer.alloc(0);
     conn.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
-      while (buf.byteLength >= 4) {
+      while (!conn.destroyed && buf.byteLength >= 4) {
         const total = 4 + buf.readUInt32BE(0);
         if (total > MAX_FRAME_BYTES) {
           conn.destroy();
@@ -102,7 +115,7 @@ export async function fakeHostVerifySocket(
             conn.destroy();
             return;
           }
-          reply(conn, id, {
+          reply(id, {
             valid: false,
             reason: allowed() ? "malformed" : "rate_limited",
           });
@@ -114,9 +127,10 @@ export async function fakeHostVerifySocket(
         }
         verifies.push(frame);
         reply(
-          conn,
           frame.id,
-          allowed() ? answer(frame.approval, service) : { valid: false, reason: "rate_limited" },
+          allowed()
+            ? Promise.resolve().then(() => answer(frame.approval, service))
+            : { valid: false, reason: "rate_limited" },
         );
       }
     });
@@ -153,4 +167,30 @@ function verifyRequestId(frame: Uint8Array): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Already decoded requests may finish while reads are paused. Only drain restarts writes. */
+function verifiedWriter(conn: Socket) {
+  const pending: Uint8Array[] = [];
+  let blocked = false;
+  function flush() {
+    while (!conn.destroyed && pending.length) {
+      const frame = pending.shift();
+      if (frame && !conn.write(frame)) {
+        blocked = true;
+        conn.pause();
+        conn.once("drain", () => {
+          blocked = false;
+          flush();
+          if (!blocked && !conn.destroyed) conn.resume();
+        });
+        return;
+      }
+    }
+  }
+  return (frame: Uint8Array) => {
+    if (conn.destroyed) return;
+    pending.push(frame);
+    if (!blocked) flush();
+  };
 }

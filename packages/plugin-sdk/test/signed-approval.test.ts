@@ -328,3 +328,13 @@ describe("vectors", () => {
     }
   });
 });
+
+it.each([false, true])("service consent requires argsDigest (combined %s)", (combined) => {
+  const subject = JSON.stringify({
+    digest: NO_ARGS_DIGEST,
+    entry: "main.js",
+    service: "ext.agents",
+    ...(combined && { switch: "host-services" }),
+  });
+  expect(() => parseMachineConsentSubject(subject)).toThrow(/argsDigest/);
+});

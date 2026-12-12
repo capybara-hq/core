@@ -532,7 +532,9 @@ export class MachineSignatures {
               .list()
               .some(
                 (n) =>
-                  n.nonce === v.approval.statement.nonce && n.operationId === `record:${v.digest}`,
+                  n.applied === true &&
+                  n.nonce === v.approval.statement.nonce &&
+                  n.operationId === `record:${v.digest}`,
               );
             if (!applied)
               return this.reported(
@@ -569,9 +571,10 @@ export class MachineSignatures {
     this.report({ kind: "host-call", reason: "rate_limited" });
   }
 
-  /** The keys epoch now (undefined without a trusted keys file): a revive needs the same one. */
+  /** The keys epoch now (undefined without a live pinned key): a revive needs the same one. */
   keysEpoch(): string | undefined {
-    return this.keys.readSafe()?.epoch;
+    const file = this.keys.readSafe();
+    return file?.keys.length ? file.epoch : undefined;
   }
 
   /**
@@ -838,7 +841,10 @@ export class MachineSignatures {
       )
         return { applied: false, reason: "replayed" };
       this.commitCounts([v], [], now);
-      return this.applyRecorded(v, signer, now);
+      const result = this.applyRecorded(v, signer, now);
+      if (result.applied && a.statement.kind === "machine-consent")
+        this.replay.markConsentApplied(a.statement.nonce, v.digest);
+      return result;
     });
     if (result.applied === false && result.reason !== "never")
       this.noteRefused(a.statement.kind, result.reason, v.digest);

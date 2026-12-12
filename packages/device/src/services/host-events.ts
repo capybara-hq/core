@@ -583,6 +583,7 @@ export class HostServiceEvents {
   /** Reads one connection's frames in order; a malformed one ends the connection. */
   private serve(name: string, conn: Socket): void {
     let buf = Buffer.alloc(0);
+    const send = verifiedWriter(conn);
     // this connection's run of seconds over the verify rate
     const abuse: { lastOver: number | undefined; streak: number } = {
       lastOver: undefined,
@@ -591,7 +592,7 @@ export class HostServiceEvents {
     conn.on("error", () => {});
     conn.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
-      while (buf.byteLength >= 4) {
+      while (!conn.destroyed && buf.byteLength >= 4) {
         const total = 4 + buf.readUInt32BE(0);
         if (total > MAX_FRAME_BYTES) {
           this.warn?.(`The host service ${name} wrote an event frame that is too large; closed`);
@@ -608,7 +609,7 @@ export class HostServiceEvents {
           const id = verifyRequestId(raw);
           if (id !== undefined) {
             // counted against the rate too: a flood of malformed requests is one as well
-            this.answer(name, conn, id, this.verifyFor(name, conn, abuse, undefined));
+            this.answer(name, send, id, this.verifyFor(name, conn, abuse, undefined));
             continue;
           }
           this.warn?.(`The host service ${name} wrote a malformed event frame; closed`);
@@ -616,7 +617,7 @@ export class HostServiceEvents {
           return;
         }
         if ("op" in frame) {
-          this.answer(name, conn, frame.id, this.verifyFor(name, conn, abuse, frame.approval));
+          this.answer(name, send, frame.id, this.verifyFor(name, conn, abuse, frame.approval));
           continue;
         }
         const prev = this.accepting.get(name) ?? Promise.resolve();
@@ -680,12 +681,12 @@ export class HostServiceEvents {
   }
 
   /**
-   * Writes the `verified` answer to `id` on `conn` once `result` settles (failures: malformed).
+   * Writes the `verified` answer to `id` once `result` settles (failures: malformed).
    * Backpressure: while the service does not read its answers, its connection is not read either.
    */
   private answer(
     name: string,
-    conn: Socket,
+    send: (frame: Uint8Array) => void,
     id: string,
     result: Promise<ServiceVerifyResult>,
   ): void {
@@ -706,11 +707,7 @@ export class HostServiceEvents {
             result: { valid: false, reason: "malformed" },
           });
         }
-        if (conn.destroyed) return;
-        if (!conn.write(frame)) {
-          conn.pause();
-          conn.once("drain", () => conn.resume());
-        }
+        send(frame);
       });
   }
 
@@ -796,4 +793,30 @@ function verifyRequestId(frame: Uint8Array): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Already decoded requests may finish while reads are paused. Only drain restarts writes. */
+function verifiedWriter(conn: Socket) {
+  const pending: Uint8Array[] = [];
+  let blocked = false;
+  function flush() {
+    while (!conn.destroyed && pending.length) {
+      const frame = pending.shift();
+      if (frame && !conn.write(frame)) {
+        blocked = true;
+        conn.pause();
+        conn.once("drain", () => {
+          blocked = false;
+          flush();
+          if (!blocked && !conn.destroyed) conn.resume();
+        });
+        return;
+      }
+    }
+  }
+  return (frame: Uint8Array) => {
+    if (conn.destroyed) return;
+    pending.push(frame);
+    if (!blocked) flush();
+  };
 }

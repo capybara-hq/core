@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CLOCK_SKEW_MS,
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   deviceServiceFilesDigest,
   encodeServiceMessage,
@@ -18,7 +19,7 @@ import {
   signedApprovalRefusalOf,
 } from "@capybara-hq/plugin-sdk";
 import type { DeviceSignatureRefused } from "@capybara-hq/plugin-sdk/device-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Dialog } from "../src/consent/dialog.js";
 import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import type { DialogQuestion } from "../src/consent/texts.js";
@@ -213,6 +214,23 @@ describe("verify on the host service's event socket", () => {
     expect(await s.verify("v2", d)).toMatchObject({ valid: false, reason: "revoked" });
   });
 
+  it("malformed verifies share the service budget across connections", async () => {
+    const events = await eventsFor(await aMachine(), { now: () => T0 });
+    const first = await verifySocket(events);
+    const second = await verifySocket(events);
+    const malformed = (id: string) =>
+      encodeServiceMessage(
+        new TextEncoder().encode(JSON.stringify({ op: "verify", id, approval: {} })),
+      );
+    for (let i = 0; i < 20; i++) first.conn.write(malformed(String(i)));
+    expect(await first.answerOf("19")).toMatchObject({ reason: "malformed" });
+    second.conn.write(malformed("over"));
+    expect(await second.answerOf("over")).toMatchObject({ reason: "rate_limited" });
+    const other = await verifySocket(events, "ext.other");
+    other.conn.write(malformed("other"));
+    expect(await other.answerOf("other")).toMatchObject({ reason: "malformed" });
+  });
+
   it("more than 20 verifies per second answer rate_limited", async () => {
     const m = await aMachine();
     let now = T0;
@@ -340,7 +358,13 @@ const hostEnsure = (approvals?: SignedApproval[], f: Record<string, string> = fi
   ...(approvals && { approvals }),
 });
 
-async function hostFixture(o: { keys?: boolean; answers?: ("allow" | "not-now")[] } = {}) {
+async function hostFixture(
+  o: {
+    beforeLaunch?: (m: Machine) => Promise<void>;
+    keys?: boolean;
+    answers?: ("allow" | "not-now")[];
+  } = {},
+) {
   const m = await aMachine(o.keys === false ? { keys: [] } : {});
   const root = await scratch("cap-hs-");
   const deviceDir = join(root, "d");
@@ -355,6 +379,7 @@ async function hostFixture(o: { keys?: boolean; answers?: ("allow" | "not-now")[
       return { answer: answers.shift() ?? "not-now" };
     },
   };
+  const beforeLaunch = o.beforeLaunch;
   const supervisor = new ServiceSupervisor({
     deviceDir,
     workspace,
@@ -365,6 +390,7 @@ async function hostFixture(o: { keys?: boolean; answers?: ("allow" | "not-now")[
       queue: new PromptsQueue(m.dir),
     }),
     hostSignatures: m.signatures,
+    ...(beforeLaunch && { beforeLaunch: () => beforeLaunch(m) }),
     hostConsentWatch: false,
     socketAliasRoot: join(root, "a"),
   });
@@ -626,6 +652,75 @@ describe("fix round 1: start approvals are spent, bound and re-checked", () => {
       ),
     );
 
+  it("losing the last key between commit and launch prevents the start", async () => {
+    const { m, supervisor, host } = await hostFixture({
+      beforeLaunch: async (machine) => {
+        machine.signatures.keys.remove(machine.passkey.key.keyId, T0 + 1000);
+      },
+    });
+    const r = await serveServiceOp(supervisor, hostEnsure([await startStatement(m)]), signal());
+    expect(r).toMatchObject({ ok: false, error: { kind: "denied" } });
+    expect(host.calls).toHaveLength(0);
+  });
+
+  it("a failed consent write leaves no start authorization", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    const consent = await combinedFor(m);
+    const write = vi.spyOn(m.consent, "allowServiceWithSwitch").mockImplementationOnce(() => {
+      throw new Error("write failed");
+    });
+    await expect(m.signatures.applySigned({ type: "record", approval: consent })).rejects.toThrow(
+      "write failed",
+    );
+    write.mockRestore();
+    m.consent.set("hostServices", "on");
+    m.consent.allowService(SERVICE, digestOf(files()), "main.js");
+    const r = await serveServiceOp(supervisor, hostEnsure([consent]), signal());
+    expect(r).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("not applied") },
+    });
+    expect(host.calls).toHaveLength(0);
+  });
+
+  it("a refused record cannot authorize a start after local consent", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    m.clock.now = T0 - CLOCK_SKEW_MS - 1;
+    m.consent.set("hostServices", "never");
+    m.clock.now = T0;
+    const consent = await combinedFor(m);
+    expect(await m.signatures.applySigned({ type: "record", approval: consent })).toEqual({
+      applied: false,
+      reason: "never",
+    });
+    m.consent.set("hostServices", "on");
+    m.consent.allowService(SERVICE, digestOf(files()), "main.js");
+    const r = await serveServiceOp(supervisor, hostEnsure([consent]), signal());
+    expect(r).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("not applied") },
+    });
+    expect(host.calls).toHaveLength(0);
+  });
+
+  it("a retry with changed arguments cannot use the recorded consent", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    const consent = await combinedFor(m);
+    expect(await m.signatures.applySigned({ type: "record", approval: consent })).toEqual({
+      applied: true,
+    });
+    const retry = hostEnsure([consent]);
+    expect(
+      await serveServiceOp(
+        supervisor,
+        { ...retry, spec: { ...retry.spec, args: ["changed"] } },
+        signal(),
+      ),
+    ).toMatchObject({ ok: false, error: { kind: "denied" } });
+    expect(host.calls).toHaveLength(0);
+    expect(await serveServiceOp(supervisor, retry, signal())).toMatchObject({ ok: true });
+  });
+
   it("a machine consent starts the service once; a second start with it is replayed", async () => {
     const { m, supervisor, host } = await hostFixture();
     const consent = await combinedFor(m);
@@ -692,30 +787,33 @@ describe("fix round 1: start approvals are spent, bound and re-checked", () => {
     expect(supervisor.status(SERVICE)).toMatchObject({ state: "running" });
   });
 
-  it("a revival needs the enrollment of the last signed start", async () => {
-    const { m, supervisor, host } = await hostFixture();
-    expect(
-      await serveServiceOp(supervisor, hostEnsure([await startStatement(m)]), signal()),
-    ).toMatchObject({ ok: true });
-    const request = (body: string) =>
-      serveServiceOp(
-        supervisor,
-        { op: "service.request", name: SERVICE, body: b64(body), timeoutMs: 5000 },
-        signal(),
-      );
-    // the service removes its socket and lingers: the next request would relaunch it
-    expect(await request("retire-hold")).toMatchObject({ ok: true });
-    // the person logged in again meanwhile: a new enrollment
-    m.signatures.keys.enroll([m.passkey.key], T0 + 1000, "epoch-2");
-    const r = await request("ping");
-    expect(r).toMatchObject({ ok: false, error: { kind: "denied" } });
-    expect(
-      signedApprovalRefusalOf(
-        new SandboxScopeDeniedError((r as { error: { message: string } }).error.message),
-      ),
-    ).toEqual({ reason: "revoked", kind: "host-service" });
-    expect(host.calls).toHaveLength(1);
-  });
+  it.each(["new epoch", "last key removed"])(
+    "a revival requires a live key in the original enrollment (%s)",
+    async (change) => {
+      const { m, supervisor, host } = await hostFixture();
+      expect(
+        await serveServiceOp(supervisor, hostEnsure([await startStatement(m)]), signal()),
+      ).toMatchObject({ ok: true });
+      const request = (body: string) =>
+        serveServiceOp(
+          supervisor,
+          { op: "service.request", name: SERVICE, body: b64(body), timeoutMs: 5000 },
+          signal(),
+        );
+      // the service removes its socket and lingers: the next request would relaunch it
+      expect(await request("retire-hold")).toMatchObject({ ok: true });
+      if (change === "last key removed") m.signatures.keys.remove(m.passkey.key.keyId, T0 + 1000);
+      else m.signatures.keys.enroll([m.passkey.key], T0 + 1000, "epoch-2");
+      const r = await request("ping");
+      expect(r).toMatchObject({ ok: false, error: { kind: "denied" } });
+      expect(
+        signedApprovalRefusalOf(
+          new SandboxScopeDeniedError((r as { error: { message: string } }).error.message),
+        ),
+      ).toEqual({ reason: "revoked", kind: "host-service" });
+      expect(host.calls).toHaveLength(1);
+    },
+  );
 
   it("a revival under the same enrollment relaunches the same start", async () => {
     const { m, supervisor, host } = await hostFixture();
@@ -755,4 +853,56 @@ describe("fix round 1: start approvals are spent, bound and re-checked", () => {
     expect(m.signatures.signed.read().verified).toHaveLength(VERIFIED_MAX);
     expect(m.signatures.keys.keys()[0]?.signCount).toBe(0);
   });
+});
+
+it("queues verified answers behind a single drain listener", async () => {
+  const { conn, answerOf } = await verifySocket(await eventsFor(await aMachine()));
+  const write = Socket.prototype.write;
+  let onBlocked: (socket: Socket) => void;
+  const blocked = new Promise<Socket>((resolve) => {
+    onBlocked = resolve;
+  });
+  let writes = 0;
+  const spy = vi.spyOn(Socket.prototype, "write").mockImplementation(function (
+    this: Socket,
+    ...args: Parameters<Socket["write"]>
+  ) {
+    const chunk = args[0];
+    if (
+      chunk instanceof Uint8Array &&
+      parseServiceFrameFromMachine(chunk)?.id.startsWith("pressure")
+    ) {
+      writes++;
+      if (writes === 1) {
+        onBlocked(this);
+        return false;
+      }
+    }
+    return Reflect.apply(write, this, args);
+  });
+  try {
+    conn.write(
+      Buffer.concat(
+        [1, 2, 3].map((i) =>
+          encodeServiceMessage(
+            new TextEncoder().encode(
+              JSON.stringify({ op: "verify", id: `pressure${i}`, approval: {} }),
+            ),
+          ),
+        ),
+      ),
+    );
+    const server = await blocked;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(server.isPaused()).toBe(true);
+    expect(server.listenerCount("drain")).toBe(1);
+    expect(writes).toBe(1);
+    server.emit("drain");
+    expect(await answerOf("pressure3")).toMatchObject({ reason: "malformed" });
+    expect(writes).toBe(3);
+    expect(server.isPaused()).toBe(false);
+  } finally {
+    spy.mockRestore();
+    conn.destroy();
+  }
 });

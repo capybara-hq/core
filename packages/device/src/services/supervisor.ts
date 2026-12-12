@@ -718,9 +718,10 @@ export class ServiceSupervisor {
         // the signature is spent only now, with the start admitted (a start refused for the
         // owner's consent leaves it usable for the retry), and before a running service is
         // stopped: a refusal here leaves the old one running
+        const epoch = this.o.hostSignatures?.keysEpoch();
         const spent = signed.commit();
         if (!spent.ok) throw new SandboxScopeDeniedError(spent.message);
-        this.admittedEpochs.set(name, this.o.hostSignatures?.keysEpoch());
+        this.admittedEpochs.set(name, epoch);
       }
       if (current) {
         if (hostRequest) signal.throwIfAborted();
@@ -944,6 +945,18 @@ export class ServiceSupervisor {
     await r.gone;
   }
 
+  /** The last signed start is usable only in its enrollment with a live pinned key. */
+  private requireLiveEnrollment(name: string): void {
+    const epoch = this.o.hostSignatures?.keysEpoch();
+    if (epoch === undefined || this.admittedEpochs.get(name) !== epoch)
+      throw new SandboxScopeDeniedError(
+        signedApprovalRefusalMessage(
+          { reason: "revoked", kind: "host-service" },
+          `The last signed start for ${name} no longer holds. Start it again with a new signature.`,
+        ),
+      );
+  }
+
   /**
    * Starts again a service that a connection found without its socket (`was`, the record it
    * found): once the old process is gone, the spec it was launched with runs on the code already
@@ -958,21 +971,7 @@ export class ServiceSupervisor {
     const host = was.spec.host === true;
     // a host service relaunches on its own only with the spec and files of its last signed
     // start (`was`), under the same enrollment; anything else is a new start through the gate
-    if (host) {
-      const epoch = this.o.hostSignatures?.keysEpoch();
-      if (
-        !this.o.hostSignatures ||
-        epoch === undefined ||
-        !this.admittedEpochs.has(name) ||
-        this.admittedEpochs.get(name) !== epoch
-      )
-        throw new SandboxScopeDeniedError(
-          signedApprovalRefusalMessage(
-            { reason: "revoked", kind: "host-service" },
-            `The host service ${name} stopped and its last signed start no longer holds; start it again with a new signature.`,
-          ),
-        );
-    }
+    if (host) this.requireLiveEnrollment(name);
     const key = await this.keyOf(host, was.launchNetwork);
     await this.controlledStart(name, host, (startSignal) =>
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
@@ -1474,6 +1473,8 @@ export class ServiceSupervisor {
     let proc: ServiceProcess;
     try {
       signal.throwIfAborted();
+      // Setup and stopping the previous process can outlast the enrollment.
+      if (spec.host === true) this.requireLiveEnrollment(spec.name);
       proc = await launcher.launch(
         {
           name: spec.name,
