@@ -90,6 +90,7 @@ export const pluginScopeChangeKeys = (orgId: string | null): (readonly unknown[]
     d.catalog(),
     d.catalogItemsAll(),
     d.catalogPending(),
+    d.permissionInventory(),
     d.componentsAll(),
     d.extensions(),
     d.adminOverview(),

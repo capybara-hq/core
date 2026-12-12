@@ -2443,6 +2443,8 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
   ]);
   const routes = (items: ReturnType<typeof item>[], pending: ReturnType<typeof item>[] = []) => ({
     "GET /api/v1/admin/catalog/items": () => json(200, { items, nextOffset: null }),
+    "GET /api/v1/admin/extension-permissions": () =>
+      json(200, { entries: [], missingRequired: [] }),
     "GET /api/v1/admin/catalog/items?pending=true": () =>
       json(200, { items: pending, nextOffset: null }),
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),

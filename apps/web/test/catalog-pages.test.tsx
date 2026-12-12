@@ -4851,44 +4851,52 @@ describe("permission inventory views", () => {
   });
 });
 
-describe("/admin/plugins/pending: held-back revisions lead straight to the confirm page (#1512)", () => {
-  const entry = (
-    plugin: string,
-    status: PermissionInventoryEntry["status"],
-    decision: Partial<PermissionInventoryEntry["decision"]> = {},
-  ): PermissionInventoryEntry => ({
-    plugin,
-    revision: { version: "0.1.0-rc.27", sha512: "a".repeat(128) },
-    source: "catalog",
-    catalogItemId: ID,
-    required: false,
+const inventoryEntry = (
+  plugin: string,
+  status: PermissionInventoryEntry["status"],
+  decision: Partial<PermissionInventoryEntry["decision"]> = {},
+): PermissionInventoryEntry => ({
+  plugin,
+  revision: { version: "0.1.0-rc.27", sha512: "a".repeat(128) },
+  source: "catalog",
+  catalogItemId: ID,
+  required: false,
+  status,
+  decision: {
     status,
-    decision: {
-      status,
-      wouldServe: false,
-      missingPurposes: [],
-      ...decision,
-    },
-    grant: null,
-    approved: null,
-    candidate: null,
-    placements: [],
-  });
+    wouldServe: false,
+    missingPurposes: [],
+    ...decision,
+  },
+  grant: null,
+  approved: null,
+  candidate: null,
+  placements: [],
+});
 
+describe("/admin/plugins/pending: held-back revisions lead straight to the confirm page (#1512)", () => {
   it("a confirmable revision links to its confirm page; one missing purposes to the plugin", async () => {
     stubApi({
       "GET /api/v1/admin/extension-permissions": () =>
         json(200, {
           missingRequired: [],
           entries: [
-            entry("browser", "realm_uncovered", {
+            inventoryEntry("browser", "realm_uncovered", {
               uncoveredForcing: { server: ["permissions.http:GET /a"] },
             }),
-            entry("memo", "missing_purposes", { missingPurposes: ["a", "b", "c"] }),
+            inventoryEntry("memo", "missing_purposes", { missingPurposes: ["a", "b", "c"] }),
           ],
         }),
     });
     await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes(), { locale: "zh" });
+    const rows = within(
+      screen.getByRole("list", { name: zh.catalog.admin.pending.listLabel }),
+    ).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(
+      screen.getByRole("link", { name: new RegExp(`^${zh.catalog.admin.tabs.pending}`) })
+        .textContent,
+    ).toContain(String(rows.length));
     const need = zh.catalog.admin.permissionInventory.need;
     expect(await screen.findByText(fill(need.fullAccess, { realms: "服务器" }))).toBeTruthy();
     expect(screen.getByText(fill(need.republish, { count: 3 }))).toBeTruthy();
@@ -6379,6 +6387,51 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     window.history.replaceState(null, "", "/");
   });
 
+  const pendingTab = () =>
+    screen.getByRole("link", { name: new RegExp(`^${escapeRe(P.tabs.pending)}`) });
+
+  it("pending count includes all three sources and keeps only the revision for an overlapping plugin", async () => {
+    stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/catalog/items?pending=true": () =>
+        json(200, { items: [PENDING, item({ pending: true })], nextOffset: null }),
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [inventoryEntry("jina", "missing_grant")], missingRequired: [] }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+    const list = await screen.findByRole("list", { name: P.pending.listLabel });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(pendingTab().textContent).toContain(String(rows.length));
+    expect(
+      within(list)
+        .getByRole("link", { name: P.permissionInventory.need.confirm })
+        .getAttribute("href"),
+    ).toBe("/admin/plugins/extensions/jina/permissions");
+  });
+
+  it("pending count stays hidden until inventory arrives", async () => {
+    stubApi(listRoutes);
+    const { release } = await renderHeld(
+      "/admin/plugins",
+      lastStubRoutes(),
+      "GET /api/v1/admin/extension-permissions",
+    );
+    await screen.findByRole("table", { name: P.title });
+    expect(pendingTab().textContent).not.toMatch(/\d/);
+    await release();
+    await waitFor(() => expect(pendingTab().textContent).toContain("2"));
+  });
+
+  it("pending count stays hidden when inventory fails", async () => {
+    stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/extension-permissions": () => json(500, { code: "failed" }),
+    });
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    expect(pendingTab().textContent).not.toMatch(/\d/);
+  });
+
   it("list: installed and pending counts, inventory, upload and package states", async () => {
     stubApi(listRoutes);
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
@@ -6787,7 +6840,11 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
     await user.click(consent);
+    const inventoryReads = () =>
+      calls.filter((c) => c.url.endsWith("/extension-permissions")).length;
+    const before = inventoryReads();
     await user.click(confirm);
+    await waitFor(() => expect(inventoryReads()).toBeGreaterThan(before));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/confirm"))).toBe(true));
     expect(bodyOf(calls.find((c) => c.url.endsWith("/confirm")))).toEqual({
       revision: { version: "1.0.0", sha512: "s".repeat(128) },
