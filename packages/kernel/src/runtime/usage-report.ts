@@ -6,7 +6,14 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
-import { DelayedError, Job, type Queue, UnrecoverableError, type Worker } from "bullmq";
+import {
+  DelayedError,
+  Job,
+  type Queue,
+  UnrecoverableError,
+  WaitingError,
+  type Worker,
+} from "bullmq";
 import { sql } from "kysely";
 import { resolveConversationOrg } from "../conversations/job-org.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -235,7 +242,15 @@ export class UsageReporter {
 
   /** A job failed (the worker's `failed` event): logs retries and the final failure. */
   onFailed(j: Job<UsageReportJob> | undefined, err: Error): void {
-    if (!j || err instanceof DelayedError || err.name === "DelayedError") return;
+    if (
+      !j ||
+      err instanceof DelayedError ||
+      err.name === "DelayedError" ||
+      err instanceof WaitingError ||
+      err.name === "WaitingError"
+    ) {
+      return;
+    }
     // a definite drop (N-3) was already warned about (throttled); the failed job is the trace
     if (err instanceof UnrecoverableError || err.name === "UnrecoverableError") return;
     const final = j.attemptsMade >= (j.opts.attempts ?? 1);
@@ -573,9 +588,12 @@ export class UsageReporter {
     if (failed.length > 0) {
       await this.writePending(j, failed, allDropped);
       if (this.stopping.signal.aborted) {
-        // shutdown is not the plugin's fault: back to the queue without using up an attempt (m-3)
-        await j.moveToDelayed(Date.now(), token);
-        throw new DelayedError();
+        // shutdown is not the plugin's fault: back to the queue without using up an attempt (m-3).
+        // Straight to waiting, where any replica's worker takes it at once: a delayed job runs
+        // only after a worker promotes it, which another replica may not do until it polls again
+        // (up to about a minute in the dual-replica test).
+        await j.moveToWait(token);
+        throw new WaitingError();
       }
       throw new Error(`usage.report failed for: ${failed.join(", ")}${droppedNote(dropped)}`);
     }

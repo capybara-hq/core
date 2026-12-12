@@ -202,7 +202,8 @@ describe("usage.report across two replicas", () => {
     const victim = holder === idA ? a : b;
     const survivor = holder === idA ? reqB : reqA;
     await victim.close();
-    // the job is retried (2 s backoff) and finished by the surviving replica
+    // the stopping replica puts the job straight back to waiting (no attempt used), and the
+    // surviving replica finishes it
     const done = await waitFor(
       async () => {
         const d = (await usageOf(survivor, [id]))[id];
