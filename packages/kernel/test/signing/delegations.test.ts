@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { statementDigestId } from "@capybara-hq/plugin-sdk";
+import { type ModelRequest, statementDigestId } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -10,7 +10,10 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
-import type { SigningRequest } from "../../src/signing/signing-requests.service.js";
+import {
+  type SigningRequest,
+  SigningRequests,
+} from "../../src/signing/signing-requests.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
@@ -285,10 +288,7 @@ it("25 h conversation delegation refused", async () => {
       .statusCode,
   ).toBe(400);
 });
-it("automation delegation admits its steps until expiry", async () => {
-  await enroll();
-  // model-fake recognizes tool directives at the start of the prompt only. Let it
-  // see the directive after the scheduled-task header without changing recorded input.
+function scriptMessages(rewrite: (messages: ModelRequest["messages"]) => ModelRequest["messages"]) {
   const registry = kernel.app.get(ProviderRegistry);
   const resolve = registry.resolve.bind(registry);
   vi.spyOn(registry, "resolve").mockImplementation(async (...args) => {
@@ -299,26 +299,28 @@ it("automation delegation admits its steps until expiry", async () => {
       provider: {
         ...provider,
         stream(request, opts) {
-          return provider.stream(
-            {
-              ...request,
-              messages: request.messages.map((m) =>
-                m.role !== "user"
-                  ? m
-                  : {
-                      ...m,
-                      content: m.content.filter(
-                        (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
-                      ),
-                    },
-              ),
-            },
-            opts,
-          );
+          return provider.stream({ ...request, messages: rewrite(request.messages) }, opts);
         },
       },
     };
   });
+}
+it("automation delegation admits its steps until expiry", async () => {
+  await enroll();
+  // model-fake recognizes tool directives at the start of the prompt only. Let it
+  // see the directive after the scheduled-task header without changing recorded input.
+  scriptMessages((messages) =>
+    messages.map((m) =>
+      m.role !== "user"
+        ? m
+        : {
+            ...m,
+            content: m.content.filter(
+              (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
+            ),
+          },
+    ),
+  );
   const response = await req({
     method: "POST",
     url: orgPath("/automations"),
@@ -377,7 +379,28 @@ it("automation delegation admits its steps until expiry", async () => {
 });
 it("a delegated private address is granted only for this run", async () => {
   await enroll();
-  await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
+  const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
+  // Follow the grant with another command in this run.
+  scriptMessages((messages) => {
+    const last = messages.at(-1);
+    if (
+      last?.role !== "user" ||
+      !last.content.some((b) => b.type === "tool_result" && b.content.includes("db.corp"))
+    )
+      return messages;
+    return [
+      ...messages.slice(0, -1),
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: 'tool:Bash:{"command":"echo next","description":"Check next command"}',
+          },
+        ],
+      },
+    ];
+  });
   expect((await change()).statusCode).toBe(200);
   await run({ command: "curl db", description: "Fetch" });
   await waitForTerminal(db, conversationId, 2, 20000);
@@ -387,6 +410,9 @@ it("a delegated private address is granted only for this run", async () => {
     .where("conversation_id", "=", conversationId)
     .where("kind", "=", "network")
     .executeTakeFirstOrThrow();
+  expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
+    args: { command: "echo next", scope: { rules: { privateHosts: [host], approvals: [signed] } } },
+  });
   expect(row).toMatchObject({
     status: "approved",
     scope: "once",
@@ -416,6 +442,11 @@ it("replacing a delegation retires its digest and a repeated assertion cannot re
     payload: signed,
   });
   expect(retry.statusCode).toBe(204);
+  expect(
+    await withOrgScope(orgId, () =>
+      kernel.app.get(SigningRequests).result(orgId, accountId, first.id),
+    ),
+  ).toBeNull();
   expect(
     (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
   ).toEqual([{ id: expect.any(String), keyId: second.keyId, statement: second.statement }]);

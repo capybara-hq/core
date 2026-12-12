@@ -569,6 +569,21 @@ export class SigningRequests {
       machine.epoch !== request.epoch
     )
       return null;
+    // A verified response can outlive replacement or revocation in Redis. Callers
+    // consuming the answer must not recover the superseded authority.
+    if (request.statement.kind === "delegation") {
+      const current = await this.kdb.db
+        .selectFrom("device_delegations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("account_id", "=", accountId)
+        .where("id", "=", id)
+        .where("revoked_at", "is", null)
+        .where("expires_at", ">", new Date())
+        .executeTakeFirst();
+      if (!current) return null;
+    }
     const keys = await this.keys(orgId, accountId, machine.pinned_keys);
     return keys.some(({ key }) => key.keyId === request.approval?.keyId) ? request.approval : null;
   }

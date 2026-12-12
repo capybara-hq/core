@@ -57,6 +57,15 @@ CREATE TABLE IF NOT EXISTS device_delegations (
   FOREIGN KEY (org_id, task_id) REFERENCES automations(org_id, id) ON DELETE CASCADE
 );
 
+-- One current statement per device and target. Replacement retires the old statement
+-- in the same transaction, even when its signature has already expired.
+CREATE UNIQUE INDEX IF NOT EXISTS device_delegations_current_conversation_uidx
+  ON device_delegations (org_id, device_id, conversation_id)
+  WHERE conversation_id IS NOT NULL AND revoked_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS device_delegations_current_task_uidx
+  ON device_delegations (org_id, device_id, task_id)
+  WHERE task_id IS NOT NULL AND revoked_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS device_delegations_live_key_idx
   ON device_delegations (org_id, (signature->>'keyId')) WHERE revoked_at IS NULL;
 
