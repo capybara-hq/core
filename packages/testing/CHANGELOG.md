@@ -1,5 +1,18 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.81
+
+### Patch Changes
+
+- 6552901: `startIsolatedTestKernel` takes a `storage` option: a real object store (the `fake-object-store`
+  fixture on SeaweedFS, installed as an approved bootstrap pin) in the kernel process beside the
+  isolated plugins, so an isolated test kernel has a file library. `uploadLibraryFile`
+  uploads a library file through the kernel's upload routes and returns its `fileId`.
+- Updated dependencies [f14e5d4]
+  - @capybara-hq/kernel@0.1.0-rc.175
+  - @capybara-hq/plugin-sdk@0.1.0-rc.122
+  - @capybara-hq/plugin-tools@0.1.0-rc.45
+
 ## 0.1.0-rc.80
 
 ### Minor Changes

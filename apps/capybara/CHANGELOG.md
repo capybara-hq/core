@@ -1,5 +1,22 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.203
+
+### Patch Changes
+
+- f14e5d4: Concurrent host-service starts for the same files and entry share the on-machine consent
+  question. A request whose deadline elapses while the question is open reports `pending`.
+  The kernel explains the Not now cooldown and logs start refusals with the service key, reason,
+  and any queued prompt ID.
+- 6810b0f: Update the official marketplace and bootstrap pins to plugins commit 93610de1c (plugins#515): jina
+  0.1.0-rc.17 (the reader keeps the API key in the kernel when isolated, through a `web-fetch.fetch`
+  credential placement; `readerUrl` is platform-only), and connector-mcp 0.1.0-rc.19,
+  connector-openapi 0.1.0-rc.19 and device-local 0.1.0-rc.29, which the marketplace commit carries.
+  Regenerate the Compose bootstrap review preseeds: a deployment approved at the earlier pins approves
+  the new batch once.
+- Updated dependencies [f14e5d4]
+  - @capybara-hq/kernel@0.1.0-rc.175
+
 ## 0.1.0-rc.202
 
 ### Patch Changes
