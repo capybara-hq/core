@@ -31,12 +31,36 @@ export const OVERLAY_ROUTES = [
   "overlays/image-viewer",
 ] as const;
 
+/** Layout proposals for maintainer review, outside the visual baseline matrix. */
+export const SIGNING_ROUTES = [
+  "pages/signing-prompt-command",
+  "pages/signing-prompt-delegation-narrow",
+  "pages/signing-prompt-delegation-outside",
+  "pages/signing-prompt-delegation-replace",
+  "pages/signing-prompt-machine-outside",
+  "pages/signing-prompt-machine-combined",
+  "pages/signing-prompt-machine-updated",
+  "pages/signing-prompt-project-missing",
+  "pages/signing-prompt-project-failed",
+  "pages/signing-prompt-waiting",
+  "pages/signing-prompt-cancelled",
+  "pages/signing-prompt-error",
+  "pages/signing-prompt-signed",
+  "pages/signing-prompt-device",
+  "pages/signing-prompt-device-requests",
+  "pages/signing-prompt-logged-out",
+  "pages/signing-prompt-link",
+  "pages/signing-prompt-link-registered",
+] as const;
+export type SigningRoute = (typeof SIGNING_ROUTES)[number];
+
 /**
  * Real app pages drawn from a seeded query cache in the admin console's shell (`pages.tsx`): no
  * kernel behind them. Screenshotted by their own visual specs (`visual/admin-overview.spec.ts`,
  * `visual/schedules-calendar.spec.ts`), so they are not catalog routes.
  */
 export const PAGE_ROUTES = [
+  ...SIGNING_ROUTES,
   "pages/admin-overview",
   "pages/admin-overview-isolation-available",
   "pages/admin-overview-isolation-failing",
