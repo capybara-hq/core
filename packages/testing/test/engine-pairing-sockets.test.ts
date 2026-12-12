@@ -2,6 +2,8 @@ import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { linkSignals } from "../../kernel/src/linked-signal.js";
+import { engineExchange, type FakeEngineBinding } from "../../kernel/src/net/device-engine.js";
 import { pairingSockets } from "./fixtures/engine-pairing.js";
 
 let lab: Awaited<ReturnType<typeof pairingSockets>>;
@@ -40,33 +42,67 @@ async function request(client: Socket, path: string, body: string) {
   client.write(get(path));
   await receive(
     client,
-    `HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
   );
 }
 
-it.each([false, true])(
-  "checks actual socket continuity with frontend reuse, switch=%s",
-  async (swap) => {
-    const client = await connect();
-    await request(client, "/_ping", "OK");
-    await request(client, "/v1.47/info", '{"ID":"canary-a"}');
-    if (swap) lab.route = () => "b";
-    await request(client, "/version", "{}");
-    const probes = lab.events.filter((e) => e.kind === "probe" && e.at === "a");
-    const business = lab.events.filter((e) => e.kind === "business");
-    expect(probes).toHaveLength(2);
-    expect(probes[0]?.serial).toEqual(probes[1]?.serial);
-    expect(lab.events.filter((e) => e.kind === "accept" && e.at === "relay")).toHaveLength(1);
-    expect(lab.events.filter((e) => e.kind === "forward" && e.path === "/version")).toHaveLength(1);
-    expect(business.map((e) => e.at)).toEqual(["relay", swap ? "b" : "a"]);
-    expect(business[1]?.serial === probes[1]?.serial).toBe(!swap);
-    client.destroy();
-    await lab.waitFor((e) => e.kind === "close" && e.serial === business[1]?.serial);
-    await lab.close();
-    expect(lab.openSockets).toBe(0);
-    await expect(stat(lab.paths.relay)).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
+it.each([
+  { swap: false, scenario: "stable relay preserves the measured backend socket" },
+  { swap: true, scenario: "switching relay defeats frontend reuse and must stay unsupported" },
+])("engineExchange: $scenario", async ({ swap }) => {
+  const path = "/v1.44/version";
+  lab.route = (request) => (swap && request.path === path ? "b" : "a");
+  // Deliberately violate the fake binding's direct-backend promise. Even a
+  // matching pin and a successful reply cannot certify this relay for use.
+  const binding: FakeEngineBinding = {
+    direct: vi.fn(async (_endpoint, signal) => {
+      const client = createConnection({ path: lab.paths.relay, signal });
+      await once(client, "connect");
+      return client;
+    }),
+    isolationId: async () => "canary-b",
+  };
+  const link = linkSignals();
+  try {
+    const result = await engineExchange(
+      binding,
+      {
+        endpoint: `unix://${lab.paths.relay}`,
+        apiPrefix: "/v1.44",
+        identity: { engineId: "canary-a" },
+        plugins: ["device-docker"],
+      },
+      true,
+      "GET /version",
+      path,
+      undefined,
+      link,
+      1000,
+    );
+    expect(result.status).toBe(200);
+  } finally {
+    link.dispose();
+  }
+  expect(binding.direct).toHaveBeenCalledTimes(1);
+  const front = lab.events.filter(
+    (e) => e.at === "relay" && (e.kind === "probe" || e.kind === "business"),
+  );
+  expect(front.map((e) => e.path)).toEqual(["/_ping", "/info", path]);
+  expect(new Set(front.map((e) => e.serial)).size).toBe(1);
+  const probes = lab.events.filter((e) => e.kind === "probe" && e.at === "a");
+  const business = lab.events.filter((e) => e.kind === "business");
+  expect(probes.map((e) => e.path)).toEqual(["/_ping", "/info"]);
+  expect(probes[0]?.serial).toEqual(probes[1]?.serial);
+  expect(lab.events.filter((e) => e.kind === "accept" && e.at === "relay")).toHaveLength(1);
+  expect(lab.events.filter((e) => e.kind === "forward" && e.path === path)).toHaveLength(1);
+  expect(business.map((e) => e.at)).toEqual(["relay", swap ? "b" : "a"]);
+  const sameBackend = business[1]?.serial === probes[1]?.serial;
+  expect(sameBackend).toBe(!swap);
+  await lab.waitFor((e) => e.kind === "close" && e.serial === business[1]?.serial);
+  await lab.close();
+  expect(lab.openSockets).toBe(0);
+  await expect(stat(lab.paths.relay)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("can switch only on reconnect without replaying an operation", async () => {
   lab.route = ({ connection }) => (connection === 1 ? "a" : "b");

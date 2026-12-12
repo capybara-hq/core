@@ -178,16 +178,20 @@ export async function pairingSockets() {
         }
 
         const script = scripts[at].shift();
-        const body = !probe
-          ? "{}"
-          : route === "/_ping"
+        const body =
+          route === "/_ping"
             ? "OK"
-            : JSON.stringify({ ID: `canary-${at}` });
+            : route === "/info"
+              ? JSON.stringify({ ID: `canary-${at}` })
+              : route === "/version"
+                ? JSON.stringify({ Version: "fixture" })
+                : "{}";
+        const type = route === "/_ping" ? "" : "Content-Type: application/json\r\n";
         const reply =
           script?.raw ??
           (upgrade
             ? switching
-            : `HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+            : `HTTP/1.1 200 OK\r\n${type}Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
         function send() {
           if (socket.destroyed) return;
           record("reply", path);
