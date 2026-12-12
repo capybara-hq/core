@@ -410,7 +410,7 @@ export default defineExtension(
             return text(
               `Performed, approved by ${call.siteAccess.source}, hash ${call.siteAccess.detailSha256}.`,
             );
-          ctx.deviceAccess.requestSiteAccess(call, {
+          await ctx.deviceAccess.requestSiteAccess(call, {
             service: "echo",
             origin: moved && call.siteAccess !== undefined ? "https://moved.example.test" : origin,
             action: "evaluate",

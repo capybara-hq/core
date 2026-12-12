@@ -26,6 +26,7 @@ import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { ESCALATION_UNATTENDED_WHY } from "../../src/sandbox/review/permission-candidate.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
+import { isLiveCall } from "../../src/tools/call-scope.js";
 import {
   loopbackDeniedNote,
   loopbackExpiredNote,
@@ -51,6 +52,7 @@ import {
   createOrgWithProviders,
   enableExtensions,
   eventsOf,
+  gate,
   PW,
   postMessage,
   type Req,
@@ -363,6 +365,31 @@ describe("site action asks", () => {
   });
   const siteGrants = () =>
     withOrgScope(orgId, () => k.app.get(DeviceSiteGrants).liveForRoot(grantScope()));
+
+  it("keeps the tool call live until an asynchronous site report settles", async () => {
+    await profile("request-approval");
+    const access = k.app.get(DeviceAccessService);
+    const report = access.requestSiteAccess.bind(access);
+    const observed = gate();
+    let live = false;
+    const spy = vi.spyOn(access, "requestSiteAccess").mockImplementation(async (...args) => {
+      // Yield past synchronous tool completion without waiting on wall time.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      live = isLiveCall(args[1]);
+      observed.open();
+      report(...args);
+    });
+    try {
+      await callSite();
+      await observed.promise;
+      expect(live).toBe(true);
+      const ask = await nextAsk();
+      expect(ask.detail).toMatchObject({ kind: "site", action: "evaluate" });
+      await decide(ask.id, { decision: "deny" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it("allows the owner to approve exactly once, and never writes a grant for once", async () => {
     await profile("request-approval");

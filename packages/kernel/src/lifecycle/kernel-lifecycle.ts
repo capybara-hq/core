@@ -21,6 +21,7 @@ import type { KernelConfig } from "../config/schema.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import { TitleQueue } from "../conversations/titles.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
+import { DEVICES_STOP_MS } from "../dial-in/stop-budget.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import {
   type BootstrapEntryResult,
@@ -98,8 +99,6 @@ export const STOP_BUDGET_MS = {
 
 /** 停机时留给渠道长连接交还租约的最少时间（与 runs 阶段并行开始，runs 用尽预算时仍保底）。 */
 const CHANNELS_STOP_MIN_MS = 2_000;
-/** The time the device connections get to close and hand their leases back. */
-const DEVICES_STOP_MS = 2_000;
 
 /** runs 阶段里留给强制关闭 worker 的余量（预算的其余部分用于等运行到达步骤边界）。 */
 const RUNS_FORCE_CLOSE_MS = 500;

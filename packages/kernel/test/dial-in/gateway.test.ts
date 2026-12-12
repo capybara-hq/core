@@ -730,14 +730,31 @@ describe("GET /device/connect", () => {
     if (!handler?.onClose) throw new Error("the fixture has no close handler");
     const onClose = handler.onClose.bind(handler);
     const scopes: unknown[] = [];
-    const spy = vi.spyOn(handler, "onClose").mockImplementation((...args) => {
+    const entered = gate();
+    const finish = gate();
+    const spy = vi.spyOn(handler, "onClose").mockImplementation(async (...args) => {
+      entered.open();
+      await finish.promise;
       scopes.push(currentScope());
       return onClose(...args);
     });
     try {
-      await k.close();
+      const gw = k.app.get(DialInGateway);
+      const shutdown = k.close();
+      await entered.promise;
+      // A second drain must include the notification even after the socket is forgotten.
+      let stopped = false;
+      const stopping = gw.stop().then(() => {
+        stopped = true;
+      });
+      expect(await redis.get(deviceLeaseKey(m.deviceId))).toBeNull();
+      expect(stopped).toBe(false);
+      finish.open();
+      await Promise.all([stopping, shutdown]);
+      expect(spy).toHaveBeenCalledTimes(1);
       expect(scopes).toEqual([{ kind: "org", orgId }]);
     } finally {
+      finish.open();
       spy.mockRestore();
     }
     expect((await machine.closed).code).toBe(1001);

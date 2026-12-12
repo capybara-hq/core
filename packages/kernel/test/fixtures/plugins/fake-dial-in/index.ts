@@ -426,9 +426,9 @@ export default defineExtension(
             });
             await reportChanged(deviceId);
           },
-          onClose(deviceId, reason, connection) {
+          async onClose(deviceId, reason, connection) {
             // the connection first: a test that sees `closed:` finds its connection kept too
-            void keepConnection("closed", deviceId, connection).then(() =>
+            await keepConnection("closed", deviceId, connection).then(() =>
               ctx.kv.set(`closed:${deviceId}`, reason, { ttlSeconds: HELLO_TTL_SECONDS }),
             );
           },

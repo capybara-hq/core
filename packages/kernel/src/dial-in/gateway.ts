@@ -50,6 +50,7 @@ import {
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
 import { LIST_TTL_MARGIN_MS } from "./relay.js";
+import { DEVICES_STOP_MS } from "./stop-budget.js";
 import { DialInStreams, isStreamFrame, STREAM_OPEN_TIMEOUT_MS } from "./streams.js";
 
 /** WebSocket close codes the gateway uses (the program reads 4002, 4003 and 4004). */
@@ -1141,14 +1142,13 @@ class DeviceConnection {
         });
       }
       await Promise.all(this.unsubscribes.splice(0).map((u) => u().catch(() => {})));
-      this.gw.forget(this);
       if (lease) {
         this.gw.log.info("device disconnected", {
           deviceId: this.deviceId,
           machineId: this.identity.machineId,
         });
       }
-      this.tellClosed();
+      await this.gw.finish(this, () => this.tellClosed());
     })().catch((e: unknown) => {
       this.gw.forget(this);
       this.gw.log.warn("could not end a device connection", {
@@ -1169,26 +1169,24 @@ class DeviceConnection {
   }
 
   /** The provider's `onClose`, after the lease is handed back; its failure is only logged. */
-  private tellClosed(): void {
+  private async tellClosed(): Promise<void> {
     const accepted = this.accepted;
-    if (accepted === undefined) return;
     this.accepted = undefined;
+    const handler = accepted?.handler;
+    if (!handler?.onClose) return;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const r = this.inOrg(() =>
-        accepted.handler.onClose?.(this.deviceId, this.closeReason, this.info()),
-      ) as unknown;
-      if (r instanceof Promise)
-        r.catch((e: unknown) =>
-          this.gw.log.warn("device provider failed onClose", {
-            deviceId: this.deviceId,
-            error: errMsg(e),
-          }),
-        );
-    } catch (e) {
-      this.gw.log.warn("device provider failed onClose", {
-        deviceId: this.deviceId,
-        error: errMsg(e),
-      });
+      // The connection signal is already aborted. Bound cleanup independently, after release.
+      await Promise.race([
+        this.inOrg(() => handler.onClose?.(this.deviceId, this.closeReason, this.info())),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("close deadline")), DEVICES_STOP_MS);
+        }),
+      ]);
+    } catch {
+      this.gw.log.warn("device provider failed onClose", { deviceId: this.deviceId });
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
@@ -1224,6 +1222,7 @@ export type DialInAdmission =
 export class DialInGateway {
   /** This replica's open connections (the sockets cannot live anywhere else). */
   private readonly connections = new Set<DeviceConnection>();
+  private readonly closing = new Set<Promise<void>>();
   private stopping = false;
   /** How often connections are pinged ({@link PING_INTERVAL_MS}; a test seam). */
   pingIntervalMs = PING_INTERVAL_MS;
@@ -1471,6 +1470,18 @@ export class DialInGateway {
     }
   }
 
+  /** @internal Keep a bounded terminal notification visible to drain after dropping the socket. */
+  async finish(conn: DeviceConnection, notify: () => Promise<void>): Promise<void> {
+    this.forget(conn);
+    const notification = Promise.resolve().then(notify);
+    this.closing.add(notification);
+    try {
+      await notification;
+    } finally {
+      this.closing.delete(notification);
+    }
+  }
+
   /** @internal a connection that ended. */
   forget(conn: DeviceConnection): void {
     this.connections.delete(conn);
@@ -1480,7 +1491,9 @@ export class DialInGateway {
   async stop(): Promise<void> {
     this.stopping = true;
     await Promise.all(
-      [...this.connections].map((c) => c.close(DEVICE_CLOSE.shutdown, "shutting down")),
+      [...this.connections]
+        .map((c) => c.close(DEVICE_CLOSE.shutdown, "shutting down"))
+        .concat([...this.closing]),
     );
   }
 }
