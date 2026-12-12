@@ -41,6 +41,7 @@ import { fileURLToPath } from "node:url";
  * | `isolation-web-search` | a `web-search@1` provider (isolatable since catalog 10): for a query, a result on `https://points.example/search?q=<query>` titled `<query> from process <pid>` and one on `https://blocked.example/`; no config or permissions; for `@capybara-hq/testing/isolation` |
  * | `isolation-file-preview` | a `file-preview@1` provider (isolatable since catalog 10): view previewer `text` for `text/plain` up to 1 KiB, reading the file through its grant and rendering one text block `<file text> from process <pid>`; no config or permissions; for `@capybara-hq/testing/isolation` |
  * | `isolation-counter` | a `counter@1` provider (isolatable since catalog 11): `readUsageCounters` answers one observation for the first requested day, metric `process-<pid>`, unit `count`, count 1; `configured` always true; no other method, config or permissions; for `@capybara-hq/testing/isolation` |
+ * | `isolation-policy` | Isolated policy decisions on model requests and tool calls, including malformed replies and child exit. |
  * | `isolation-http` | declared HTTP routes (catalog 12): `GET /pid` answers the process id with a `set-cookie` the kernel strips, `POST /echo/:id` (schema-checked) echoes the validated input, path and origin, `GET /away` redirects outside the extension, `GET /events` streams, `GET /live` echoes on a WebSocket; member routes `GET /bus/events` (an SSE stream of topic `board`'s events through a request subscription, #1519 P3.2), `POST /bus/publish` (publishes its body on `board`) and `GET /bus/many?n=N` (subscribes N topics in one call: the per-call limit); for `@capybara-hq/testing/isolation` |
  * | `isolation-embed` | a UI embed (catalog 12): embed `board` on an org page at `/ui/board`, a `public` GET page naming the answering process, and `GET /ui/claims`, an `embed` route of surface `board` answering the caller the kernel resolved from the ticket and the process id; for `@capybara-hq/testing/isolation` |
  * | `isolation-web-fetch` | a `web-fetch@1` provider (catalog 12): fetches the URL through `ctx.net`, following up to 20 redirects by hand (`redirect: "manual"`), and answers the final body as markdown titled `page from process <pid>`; a refused hop or a non-2xx status is `unavailable`; network permission `fetch.isolation.test` only; optional secret deployment field `apiKey`, sent as a bearer to that origin's `/keyed/` pages only (isolated: one `web-fetch.fetch` credential placement reference, `page`, per request; the child never sees the key; redirecting pages get no key, since a credentialed request is never answered with a redirect); for `@capybara-hq/testing/isolation` |
@@ -85,6 +86,7 @@ export const FAKE_EXTENSIONS = [
   "isolation-web-search",
   "isolation-file-preview",
   "isolation-counter",
+  "isolation-policy",
   "isolation-http",
   "isolation-identity",
   "isolation-web-fetch",

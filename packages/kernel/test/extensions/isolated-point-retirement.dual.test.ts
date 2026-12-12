@@ -32,12 +32,16 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
 }));
 
 // Two current replicas compete for retirement. The previous replica reports either no
-// catalog (pre-reporting images) or catalog 11. Only the sandbox adapter is substituted.
+// catalog (pre-reporting images) or an earlier catalog. Only the sandbox adapter is substituted.
 it.each([
   { point: "push-provider@1", catalog: null },
   { point: "web-fetch@1", catalog: 11 },
+  { point: "policy", catalog: 13 },
 ])("retires $point once after the old replica drains", async ({ point, catalog }) => {
-  const forcing = `execution.provider.unsupported:${point}`;
+  const policy = point === "policy";
+  const forcing = policy
+    ? "permissions.hooks.policy:tool.preExecute"
+    : `execution.provider.unsupported:${point}`;
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-point-retirement-"));
   const raw = createDb(postgres.url, 2);
@@ -78,7 +82,8 @@ it.each([
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest }) => ({
     ...manifest,
     setup(ctx) {
-      if (point === "web-fetch@1") {
+      if (policy) ctx.hooks.on("tool.preExecute", () => ({ deny: "blocked" }), { mode: "policy" });
+      else if (point === "web-fetch@1") {
         ctx.provide("web-fetch@1", {
           fetch: async () => {
             throw new Error("not invoked");
@@ -94,7 +99,9 @@ it.each([
     const bytes = await pluginTgz({
       manifest: { name, version: "1.0.0" },
       extension: {
-        manifest: { provides: [point] } as never,
+        manifest: policy
+          ? { permissions: { hooks: ["tool.preExecute"], policyHooks: ["tool.preExecute"] } }
+          : ({ provides: [point] } as never),
         entry: "throw new Error('Unexpected host import')",
       },
     });
@@ -112,7 +119,9 @@ it.each([
       await cli.app.get(ExtensionRevisionGrants).record({
         revision,
         purposes: [
-          { key: `provides:${point}`, zh: "提供服务", en: "Serves the point" },
+          ...(policy ? [forcing, "permissions.hooks:tool.preExecute"] : [`provides:${point}`]).map(
+            (key) => ({ key, zh: "提供服务", en: "Serves the point" }),
+          ),
           { key: fullAccessKey("server"), zh: "完全访问", en: "Full access" },
         ],
         realms: { server: [forcing] },
@@ -169,6 +178,28 @@ it.each([
     const servesIsolated = async () => {
       for (const host of hosts) {
         expect(host.current(name)).toBeDefined();
+        if (policy)
+          expect(
+            await withOrgScope(orgId, () =>
+              host.hooks.run(
+                "tool.preExecute",
+                {
+                  orgId,
+                  accountId: "account",
+                  agentId: "agent",
+                  agentVersion: 1,
+                  conversationId: "conversation",
+                  runId: "run",
+                  step: 1,
+                  callId: "call",
+                  toolKey: "echo",
+                  specHash: "hash",
+                  input: {},
+                },
+                new AbortController().signal,
+              ),
+            ),
+          ).toMatchObject({ allowed: false, cause: "deny", reason: "blocked" });
         expect(host.replicaPlacements().find((p) => p.plugin === name)).toMatchObject({
           decision: { server: { mode: "isolated" }, fullAccess: {} },
           placement: "isolated",
@@ -187,7 +218,7 @@ it.each([
     expect((await grants.live(revision))?.retiredForcing).toEqual({});
     if (catalog !== null) {
       // A reused ID with a fresh heartbeat but a stale catalog report cannot release the gate.
-      await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 12,
+      await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 14,
         heartbeat_at = catalog_reported_at + interval '1 second'
         WHERE replica_id = 'previous-image'`.execute(raw);
       await Promise.all(lifecycles.map((l) => l.reconcile("periodic")));
@@ -201,6 +232,7 @@ it.each([
       WHERE replica_id = 'previous-image'`.execute(raw);
     await Promise.all(lifecycles.map((l) => l.reconcile("periodic")));
     const after = await grants.live(revision);
+    if (policy) expect(after?.keys).toContain(forcing);
     expect(after?.retiredForcing).toEqual({ server: [forcing] });
     expect(after?.retiredKeys).toEqual([fullAccessKey("server")]);
     expect(after && effectiveRealms(after)).toEqual({});

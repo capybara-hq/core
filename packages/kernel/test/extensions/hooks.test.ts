@@ -296,7 +296,7 @@ describe("HookRegistry.run: policy hooks", () => {
     expect(Object.isFrozen(original)).toBe(false);
   });
 
-  it("a hook cut off by revocation reruns once on the current generation", async () => {
+  it("denies a revoked decision even when a replacement generation is ready", async () => {
     const { r, plugin, current, remove } = setup();
     const old = plugin("alpha");
     old.on("tool.preExecute", () => new Promise<void>(() => {}), { mode: "policy" });
@@ -308,7 +308,7 @@ describe("HookRegistry.run: policy hooks", () => {
     next.on("tool.preExecute", () => ({ deny: "from the new generation" }), { mode: "policy" });
     expect(current.get("alpha")).toBe(next);
     old.inflight.abort();
-    expect(await running).toMatchObject({ reason: "from the new generation", cause: "deny" });
+    expect(await running).toMatchObject({ allowed: false, cause: "hook_error" });
   });
 
   it("a hook cut off by revocation with no current generation denies", async () => {
@@ -627,10 +627,13 @@ describe("HookRegistry.run: a policy plugin not loaded on this replica (M-1)", (
     expect(await r.run("tool.preExecute", toolPre(), signal())).toEqual({ allowed: true });
   });
 
-  it("once the plugin is loaded here its own hooks decide (no policy hook registered: allowed)", async () => {
+  it("a loaded observer cannot replace an expected policy", async () => {
     const { r, plugin } = setup({ expected: { beta: ["tool.preExecute"] } });
     plugin("beta").on("tool.preExecute", () => {}, { mode: "observe" });
-    expect(await r.run("tool.preExecute", toolPre(), signal())).toEqual({ allowed: true });
+    expect(await r.run("tool.preExecute", toolPre(), signal())).toMatchObject({
+      allowed: false,
+      notLoaded: true,
+    });
   });
 });
 
@@ -931,7 +934,7 @@ describe("plugin host", () => {
     expect([...s.calls].sort()).toEqual(["observe:2", "observe:2", "policy:1", "policy:2"]);
   });
 
-  it("a policy hook cut off at the end of the drain reruns on the new generation", async () => {
+  it("a policy hook cut off at the end of the drain denies without retrying", async () => {
     const { s, release } = drainState();
     const h = testHost(deps, {}, { registry: new ExtensionRegistry(), autoApprove: true });
     hosts.push(h);
@@ -940,8 +943,8 @@ describe("plugin host", () => {
     const a = h.hooks.run("tool.preExecute", toolPre({ hold: 1 }), signal());
     await vi.waitFor(() => expect(s.calls).toEqual(["policy:1"]));
     await h.reload("hooks-drain", { drainMs: 50 });
-    expect(await a).toMatchObject({ reason: "generation 2", cause: "deny" });
-    expect(s.calls.filter((c) => c.startsWith("policy"))).toEqual(["policy:1", "policy:2"]);
+    expect(await a).toMatchObject({ allowed: false, cause: "hook_error" });
+    expect(s.calls.filter((c) => c.startsWith("policy"))).toEqual(["policy:1"]);
     release();
   });
 });

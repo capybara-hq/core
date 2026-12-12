@@ -115,7 +115,7 @@ it("keeps bootstrap separate from invocation and rejects writable setup capabili
   await expect(handle("initialize", initialize, signal)).rejects.toThrow("already");
 });
 
-it("refuses policy hook registration and a database endpoint outside an org lane", async () => {
+it("registers isolated policy hooks and refuses a database endpoint outside an org lane", async () => {
   const first = await fixture(`
     export default {
       name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
@@ -124,8 +124,8 @@ it("refuses policy hook registration and a database endpoint outside an org lane
     }
   `);
   try {
-    await expect(first.handle("initialize", initialize, signal)).rejects.toMatchObject({
-      code: "initialization_failed",
+    await expect(first.handle("initialize", initialize, signal)).resolves.toMatchObject({
+      callbacks: [{ kind: "hook.policy", mount: "model.request" }],
     });
   } finally {
     if (root) await rm(root, { recursive: true, force: true });

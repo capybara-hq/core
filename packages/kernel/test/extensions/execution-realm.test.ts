@@ -292,6 +292,21 @@ describe("PERMISSION_REALM_FIT", () => {
     });
   });
 
+  it("isolates policy mounts from catalog 14 while keeping model providers privileged", () => {
+    const keys = ["permissions.hooks:tool.preExecute", "permissions.hooks.policy:tool.preExecute"];
+    expect(ISOLATED_SURFACE_SINCE["permissions.hooks.policy"]).toBe(14);
+    expect(executionDecision({ keys, server: true, host: "available" }).server).toEqual({
+      mode: "isolated",
+    });
+    expect(
+      executionDecision({
+        keys: [...keys, "provides:model-provider@2"],
+        server: true,
+        host: "available",
+      }).server,
+    ).toMatchObject({ mode: "full-access" });
+  });
+
   it("says where every catalog family runs", () => {
     for (const family of PERMISSION_FAMILIES)
       expect(PERMISSION_REALM_FIT[family], family).toBeDefined();
@@ -300,7 +315,6 @@ describe("PERMISSION_REALM_FIT", () => {
 
   it("matches today's isolated admission: trusted-only capabilities never fit isolation", () => {
     for (const family of [
-      "permissions.hooks.policy",
       "permissions.dialin",
       "permissions.deviceaccess",
       "permissions.fullaccess.rawegress",
@@ -575,7 +589,7 @@ describe("parity with today's isolated admission", () => {
           policyHooks: ["tool.preExecute"],
         },
       });
-      expect(() => assertIsolatedSection(hooked)).toThrow("requires trusted execution");
+      expect(() => assertIsolatedSection(hooked)).not.toThrow();
     });
   });
 

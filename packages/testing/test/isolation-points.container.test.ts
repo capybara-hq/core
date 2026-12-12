@@ -4,7 +4,13 @@ import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDb, ExtensionRegistry, kernelDb } from "@capybara-hq/kernel";
+import {
+  createDb,
+  ExtensionHost,
+  ExtensionRegistry,
+  kernelDb,
+  withOrgScope,
+} from "@capybara-hq/kernel";
 import type {
   ContextProvider,
   CounterProvider,
@@ -425,6 +431,42 @@ describe.skipIf(skip !== null)(
         );
       });
     });
+    it("runs policy hooks in the sandbox and denies failed decisions", async () => {
+      await withIsolatedPoint("isolation-policy", async (kernel, orgId) => {
+        const host = kernel.app.get(ExtensionHost);
+        const run = (input: Record<string, unknown>) =>
+          withOrgScope(orgId, () =>
+            host.hooks.run(
+              "tool.preExecute",
+              {
+                orgId,
+                accountId: "account",
+                agentId: "agent",
+                agentVersion: 1,
+                conversationId: "conversation",
+                runId: "run",
+                step: 1,
+                callId: "call",
+                toolKey: "echo",
+                specHash: "hash",
+                input,
+              },
+              new AbortController().signal,
+            ),
+          );
+        const result = await run({ action: "deny", data: "x".repeat(150000) });
+        expect(result).toMatchObject({
+          allowed: false,
+          cause: "deny",
+          reason: expect.stringMatching(/^process-\d+-150000$/),
+        });
+        expect(result).not.toMatchObject({ reason: `process-${process.pid}-150000` });
+        expect(await run({})).toEqual({ allowed: true });
+        for (const action of ["malformed", "exit"])
+          expect(await run({ action })).toMatchObject({ allowed: false, cause: "hook_error" });
+      });
+    });
+
     it("declared routes (catalog 12): the sandboxed child answers through the kernel's policy", async () => {
       await withIsolatedPoint("isolation-http", async (kernel) => {
         const pid = await kernel.http.inject({
