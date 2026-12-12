@@ -210,6 +210,17 @@ killed, and each running one is recorded in the connection directory (`host-serv
 next start stops any that were left. The program stops every host service and exits when its
 connection ends for good; a lost network connection keeps them running while it reconnects.
 
+With signing keys enrolled, a host service's start also needs the person's signature, checked
+before any dialog: a `host-service` call for exactly this service and files, the machine consent
+answering exactly this start, or a delegation listing the service (a forged one never shows a
+dialog). A running service keeps the files it was started with; another start of other files needs
+a new signature. A running host service has signed statements verified on its event socket
+(`CAPYBARA_SERVICE_EVENT_SOCKET`): it sends `{ op: "verify", id, approval }` and gets
+`{ op: "verified", id, result }`. Only a `host-call` of that service or a delegation listing it
+verifies (a delegation answers its scope for that service); a call is used once, a revocation
+refuses, and the result names the statement's digest. At most 20 verifies a second per service
+(more answer `malformed`). Request approvals reach the service unread in its request envelope.
+
 The consent file carries an `epoch` (random, made with the file; a removed file comes back with a
 new one) and a `revision` (at most 2^31−1). The hello reports it, and a change made on the machine
 is reported at once as a `consent` event.

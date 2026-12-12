@@ -4,7 +4,11 @@ import { join } from "node:path";
 import {
   DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_ID_RE,
+  encodeServiceVerifiedFrame,
+  HOST_SERVICE_VERIFY_LIMITS,
   parseServiceFrameFromService,
+  type ServiceVerifyResult,
+  type SignedApproval,
 } from "@capybara-hq/plugin-sdk";
 
 /** The event socket's file name, beside the service socket in its state directory. */
@@ -31,6 +35,15 @@ export type ServiceEventSink = (m: ServiceEventMessage) => boolean;
 
 /** Closes the current connection so the program reconnects (and the events go again). */
 export type ServiceEventRestart = () => void;
+
+/**
+ * Verifies a signed statement for the running host service `service` (spec §6.10): the machine's
+ * signature checks, in the program process (`MachineSignatures.verifyForService`).
+ */
+export type HostVerifier = (
+  service: string,
+  approval: SignedApproval,
+) => Promise<ServiceVerifyResult>;
 
 /** A pending event's file name: the seq, zero padded so names sort in seq order. */
 const fileOf = (seq: number) => String(seq).padStart(16, "0");
@@ -175,12 +188,21 @@ export class HostServiceEvents {
   /** A send happened while a timer pass was running and needs a wait armed after it. */
   private needsSchedule = false;
 
+  /** Verifies a statement for a service (the machine's signature checks); none refuses all. */
+  private readonly verifier: HostVerifier | undefined;
+  /** The clock of the verify rate (a test seam). */
+  private readonly now: () => number;
+  /** The recent verify attempts per service, for {@link HOST_SERVICE_VERIFY_LIMITS}. */
+  private readonly attempts = new Map<string, number[]>();
+
   constructor(
     private readonly root: string,
     private readonly warn?: (line: string) => void,
-    opts: { resendMs?: number } = {},
+    opts: { resendMs?: number; verify?: HostVerifier; now?: () => number } = {},
   ) {
     this.resendMs = opts.resendMs ?? SERVICE_EVENT_RESEND_MS;
+    this.verifier = opts.verify;
+    this.now = opts.now ?? Date.now;
   }
 
   /**
@@ -558,16 +580,25 @@ export class HostServiceEvents {
           return;
         }
         if (buf.byteLength < total) break;
-        const frame = parseServiceFrameFromService(new Uint8Array(buf.subarray(0, total)));
+        const raw = new Uint8Array(buf.subarray(0, total));
+        const frame = parseServiceFrameFromService(raw);
         buf = buf.subarray(total);
         if (!frame) {
+          // a verification request the SDK cannot read (a malformed approval, past the limits) is
+          // answered malformed under its id; anything else ends the connection
+          const id = verifyRequestId(raw);
+          if (id !== undefined) {
+            this.answer(name, conn, id, Promise.resolve({ valid: false, reason: "malformed" }));
+            continue;
+          }
           this.warn?.(`The host service ${name} wrote a malformed event frame; closed`);
           conn.destroy();
           return;
         }
-        // a verification request is answered by the machine's verify path (phase 2 Task 9);
-        // until then it is ignored, and the service's own deadline ends its wait
-        if ("op" in frame) continue;
+        if ("op" in frame) {
+          this.answer(name, conn, frame.id, this.verifyFor(name, frame.approval));
+          continue;
+        }
         const prev = this.accepting.get(name) ?? Promise.resolve();
         const next = prev
           .then(() => this.accept(name, frame.body))
@@ -577,6 +608,50 @@ export class HostServiceEvents {
         this.accepting.set(name, next);
       }
     });
+  }
+
+  /**
+   * The verdict on one `verify` of `name`: past {@link HOST_SERVICE_VERIFY_LIMITS}
+   * `verifiesPerSecond` attempts of this service in the last second, `malformed` without a check;
+   * otherwise the machine's checks (none configured: refused).
+   */
+  private verifyFor(name: string, approval: SignedApproval): Promise<ServiceVerifyResult> {
+    const now = this.now();
+    const recent = (this.attempts.get(name) ?? []).filter((t) => now - t < 1000);
+    recent.push(now);
+    this.attempts.set(name, recent);
+    if (recent.length > HOST_SERVICE_VERIFY_LIMITS.verifiesPerSecond)
+      return Promise.resolve({ valid: false, reason: "malformed" });
+    if (!this.verifier) return Promise.resolve({ valid: false, reason: "unknown_key" });
+    return this.verifier(name, approval);
+  }
+
+  /** Writes the `verified` answer to `id` on `conn` once `result` settles (failures: malformed). */
+  private answer(
+    name: string,
+    conn: Socket,
+    id: string,
+    result: Promise<ServiceVerifyResult>,
+  ): void {
+    void result
+      .catch((error: unknown): ServiceVerifyResult => {
+        this.warn?.(`Verifying a statement for ${name} failed: ${(error as Error).message}`);
+        return { valid: false, reason: "malformed" };
+      })
+      .then((r) => {
+        let frame: Uint8Array;
+        try {
+          frame = encodeServiceVerifiedFrame({ op: "verified", id, result: r });
+        } catch {
+          // claims the frame cannot carry (an id of another shape): refused, never half-sent
+          frame = encodeServiceVerifiedFrame({
+            op: "verified",
+            id,
+            result: { valid: false, reason: "malformed" },
+          });
+        }
+        if (!conn.destroyed) conn.write(frame);
+      });
   }
 
   /** The last seq given to the service: its record, or its highest kept event, or 0. */
@@ -643,5 +718,22 @@ export class HostServiceEvents {
       } else this.inFlight.set(key, { epoch: this.epoch, copies: [no] });
     }
     return ok;
+  }
+}
+
+/**
+ * The id of a `verify` request the SDK refused to read (`{ op: "verify", id, … }` with a valid
+ * id), so it can be answered `malformed`; undefined for anything else.
+ */
+function verifyRequestId(frame: Uint8Array): string | undefined {
+  try {
+    const msg = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frame.subarray(4)));
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return undefined;
+    const { op, id } = msg as { op?: unknown; id?: unknown };
+    return op === "verify" && typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)
+      ? id
+      : undefined;
+  } catch {
+    return undefined;
   }
 }

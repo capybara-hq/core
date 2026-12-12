@@ -270,9 +270,38 @@ describe("I3: a retired key", () => {
 });
 
 describe("I4: host-service starts", () => {
-  it.todo(
-    "a host-service start without a signature is refused before any dialog (Task 9: service.ensure carries approvals; the phase cannot ship without it)",
-  );
+  it("a host-service start without a valid signature is refused (dialogs: host-verify.test.ts)", async () => {
+    m = await machine();
+    const digest = `sha256:${"a".repeat(64)}`;
+    const start = { service: "ext.agents", digest, entry: "main.js" };
+    // the deployment starts a host service on the person's machine with no signature at all
+    expect(await m.signatures.admitHostStart(start)).toMatchObject({
+      ok: false,
+      reason: "missing",
+      kind: "host-service",
+    });
+    // or with one it made up
+    const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
+    const forged = await stranger.sign(
+      statement("host-service", digest, "call", T0, { service: "ext.agents" }),
+    );
+    expect(await m.signatures.admitHostStart({ ...start, approvals: [forged] })).toMatchObject({
+      ok: false,
+      reason: "unknown_key",
+    });
+    // or with the person's signature for other files
+    const other = await m.passkey.sign(
+      statement("host-service", `sha256:${"b".repeat(64)}`, "call", T0, { service: "ext.agents" }),
+    );
+    expect(await m.signatures.admitHostStart({ ...start, approvals: [other] })).toMatchObject({
+      ok: false,
+      reason: "missing",
+    });
+    const signed = await m.passkey.sign(
+      statement("host-service", digest, "call", T0, { service: "ext.agents" }),
+    );
+    expect((await m.signatures.admitHostStart({ ...start, approvals: [signed] })).ok).toBe(true);
+  });
 });
 
 describe("M1: delegated operations", () => {

@@ -267,6 +267,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       let stable: ReturnType<typeof setTimeout> | undefined;
       let consentWatch: { close(): void } | undefined;
       let keysWatch: { close(): void } | undefined;
+      // signatures refused outside an operation (a host start, a service's verify) are reported
+      // on this connection for the kernel's audit
+      let refusals: (() => void) | undefined;
       let served: ReturnType<typeof serveStagedSession> | undefined;
       let opened = false;
       let answered = false;
@@ -336,6 +339,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             },
             { pollMs: consentPollMs },
           );
+          refusals = device.signatures.onRefusal((e) => {
+            if (served?.ready()) served.event(e);
+          });
           // the pinned keys changed (a signed key added or removed, `keys remove` on the machine):
           // the deployment hears the new set and revision, as for the consent
           let reading = false;
@@ -389,6 +395,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         clearTimeout(stable);
         consentWatch?.close();
         keysWatch?.close();
+        refusals?.();
         if (ws === sock) ws = undefined;
         if (!stopping && !exitAfterStop) {
           const why = reason.toString("utf8");

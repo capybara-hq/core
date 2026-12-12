@@ -533,6 +533,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       budget,
       keysHint,
     }),
+    // a host start is admitted by a signature before any dialog; a running host service has
+    // statements verified on its event socket (spec §6.10)
+    hostSignatures: signatures,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });

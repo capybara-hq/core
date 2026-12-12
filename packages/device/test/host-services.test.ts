@@ -25,6 +25,7 @@ import { HeadlessDialog, pickDialog } from "../src/consent/dialog.js";
 import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import type { DialogQuestion } from "../src/consent/texts.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
+import { MachineSignatures } from "../src/keys/admit.js";
 import { fixedRules } from "../src/rules/fixed.js";
 import { effectiveWriteRoots } from "../src/rules/write-roots.js";
 import { HOST_CONSENT_REASONS, HostConsent } from "../src/services/host-consent.js";
@@ -118,6 +119,18 @@ async function fixture(
       dialog: () => (o.dialog === null ? undefined : dialog),
       queue,
       ...(o.now && { now: o.now }),
+    }),
+    // the machine's real checks with no key enrolled: host starts keep the phase 1 behaviour
+    // (their signature gate has its own tests, host-verify.test.ts)
+    hostSignatures: new MachineSignatures({
+      dir: o.consentDir ?? connDir,
+      context: () => ({
+        origin: "https://cap.example.com",
+        rpId: "cap.example.com",
+        orgId: "o",
+        deviceId: "d",
+      }),
+      baseRoots: () => [],
     }),
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),

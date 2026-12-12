@@ -6,7 +6,9 @@
  * keys, project directories) and revocations arrive as the `signed` operation.
  */
 
+import type { ServiceVerifyResult } from "@capybara-hq/plugin-sdk";
 import {
+  APPROVAL_KINDS,
   type ApprovalKind,
   CLOCK_SKEW_MS,
   type DelegationBody,
@@ -15,6 +17,8 @@ import {
   delegationAdmits,
   isRecordedStatement,
   keyFingerprint,
+  type Lifetime,
+  machineConsentSubject,
   type OperationRules,
   outsideSandboxSubject,
   type PinnedKey,
@@ -30,6 +34,7 @@ import {
   type VerifyReason,
   verifySignedApproval,
 } from "@capybara-hq/plugin-sdk";
+import type { DeviceSignatureRefused } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { CommandLog, CommandLogEntry } from "../command-log.js";
 import type { ConsentStore, SignedBy } from "../consent/consent-store.js";
 import type { PromptsQueue } from "../consent/prompts-queue.js";
@@ -79,7 +84,8 @@ export interface WideningOp {
     timeoutMs: number;
     background?: { outputPath: string; retainUntilMs: number };
   };
-  hostStart?: { service: string; digest: string };
+  /** A host start: the service, the SDK digest of its files and the entry it runs. */
+  hostStart?: { service: string; digest: string; entry?: string };
 }
 
 /** One signature that admitted a part, as `commands.log` records it. */
@@ -103,11 +109,19 @@ export type AdmitResult =
       message: string;
     };
 
+/**
+ * The check of a host start ({@link MachineSignatures.admitHostStart}): refused, or admissible
+ * with the `commit` to run when the start is admitted.
+ */
+export type HostStartCheck =
+  | Exclude<AdmitResult, { ok: true }>
+  | { ok: true; commit: () => AdmitResult };
+
 type Part =
   | { kind: "directory"; path: string }
   | { kind: "private-host"; host: string }
   | { kind: "outside-sandbox"; subject: string }
-  | { kind: "host-service"; service: string; digest: string };
+  | { kind: "host-service"; service: string; digest: string; entry?: string };
 
 /** A verified statement, not yet committed (nonce spent, sign count stored). */
 interface Verified {
@@ -166,6 +180,8 @@ export class MachineSignatures {
     { ref: SandboxOperationRef; keyIds: Set<string>; digests: Set<string> }
   >();
   private readonly revokedListeners = new Set<(refs: SandboxOperationRef[]) => void>();
+  /** Who reports a refused signature to the kernel (the connection's `signature.refused`). */
+  private readonly refusalListeners = new Set<(e: DeviceSignatureRefused) => void>();
 
   constructor(
     private readonly o: {
@@ -214,6 +230,26 @@ export class MachineSignatures {
     rules: OperationRules | undefined,
     now: number = this.now(),
   ): Promise<AdmitResult> {
+    const prepared = await this.prepareWidening(op, rules, now);
+    if (!prepared.ok) return prepared;
+    await this.o.beforeApply?.();
+    return prepared.commit();
+  }
+
+  /**
+   * {@link admitWidening} in two steps: every check, then `commit` (synchronous, under the state
+   * lock), which checks every statement again against the stores as they are then, spends the
+   * call nonces and stores the sign counts. Nothing is spent until `commit` runs, so a caller can
+   * commit only once the operation is admitted (a host start: after the owner's consent).
+   */
+  private async prepareWidening(
+    op: WideningOp,
+    rules: OperationRules | undefined,
+    now: number,
+  ): Promise<
+    | Exclude<AdmitResult, { ok: true }>
+    | { ok: true; commit: () => AdmitResult; verified?: Verified[] }
+  > {
     const found = await this.partsOf(op, rules);
     if ("link" in found)
       return this.refusal(
@@ -224,7 +260,7 @@ export class MachineSignatures {
         `The write root ${found.link} is reached through a link on this machine; a signature names the directory itself.`,
       );
     const { parts } = found;
-    if (parts.length === 0) return { ok: true, admitted: [] };
+    if (parts.length === 0) return { ok: true, commit: () => ({ ok: true, admitted: [] }) };
     const file = this.keys.readSafe();
     const keys = file?.keys ?? [];
     if (!file || keys.length === 0) {
@@ -268,18 +304,23 @@ export class MachineSignatures {
       let ok: Admission | undefined;
       let earlier = false;
       for (const a of approvals) {
-        const lifetime = expectedLifetime(part, a);
-        if (lifetime === undefined) continue;
+        const expect = candidate(part, a);
+        if (expect === undefined) continue;
         if (!budget()) return this.refusal("malformed", part.kind);
-        const subject = part.kind === "host-service" ? part.digest : subjectOf(part);
+        // a machine consent answering this start was delivered as a recorded statement first:
+        // its nonce is spent under its own digest, so only that same statement passes here
+        const useId =
+          expect.kind === "machine-consent"
+            ? (digest: string) => `record:${digest}`
+            : op.operationId;
         // a remembered approval (a private host, a conversation's directory) still verifies with
         // a key retired after the machine verified it; a call never does
         const out = await this.verify(
           a,
-          { expect: { kind: part.kind, subject, lifetime } },
+          { expect },
           ctx,
-          op.operationId,
-          lifetime !== "call",
+          useId,
+          expect.kind !== "machine-consent" && expect.lifetime !== "call",
         );
         if (out.ok) {
           used.set(out.v.digest, out.v);
@@ -348,7 +389,8 @@ export class MachineSignatures {
           expiresAt: s.expiresAt,
           ...(op.operationId !== undefined && { operationId: op.operationId }),
         });
-      else if (v.fresh)
+      // a recorded statement (a machine consent answering a start) is the consent's to keep
+      else if (v.fresh && !isRecordedStatement(s))
         remember.push({
           digest: v.digest,
           keyId: v.keyId,
@@ -357,40 +399,237 @@ export class MachineSignatures {
           verifiedAt: now,
         });
     }
-    await this.o.beforeApply?.();
-    return withStateLock(this.o.dir, (): AdmitResult => {
-      for (const v of used.values()) {
-        const why = this.stillValid(v);
-        if (why) return this.refusal(why, v.approval.statement.kind, v.digest);
-      }
-      // a recorded directory revoked or re-enrolled since it was found
-      for (const r of recorded) {
-        const current = this.recordedDirectory(r.root, this.keys.readSafe()?.epoch ?? "");
-        if (typeof current !== "object" || current.digest !== r.digest)
-          return this.refusal("revoked", "directory", r.digest);
-      }
-      if (!this.signed.fits(remember, now)) {
-        const first = remember[0] as VerifiedStatement;
-        const kind = (used.get(first.digest) as Verified).approval.statement.kind;
-        return this.refusal(
-          "full",
-          kind,
-          first.digest,
-          false,
-          "This computer has too many remembered approvals; revoke some on the device page.",
+    const commit = () =>
+      withStateLock(this.o.dir, (): AdmitResult => {
+        for (const v of used.values()) {
+          const why = this.stillValid(v);
+          if (why) return this.refusal(why, v.approval.statement.kind, v.digest);
+        }
+        // a recorded directory revoked or re-enrolled since it was found
+        for (const r of recorded) {
+          const current = this.recordedDirectory(r.root, this.keys.readSafe()?.epoch ?? "");
+          if (typeof current !== "object" || current.digest !== r.digest)
+            return this.refusal("revoked", "directory", r.digest);
+        }
+        if (!this.signed.fits(remember, now)) {
+          const first = remember[0] as VerifiedStatement;
+          const kind = (used.get(first.digest) as Verified).approval.statement.kind;
+          return this.refusal(
+            "full",
+            kind,
+            first.digest,
+            false,
+            "This computer has too many remembered approvals; revoke some on the device page.",
+          );
+        }
+        if (!this.replay.spend(spend, now)) {
+          const first = [...used.values()].find((v) => v.approval.statement.lifetime === "call");
+          return this.refusal(
+            "replayed",
+            first?.approval.statement.kind ?? "outside-sandbox",
+            first?.digest,
+          );
+        }
+        this.commitCounts([...used.values()], remember, now);
+        return { ok: true, admitted };
+      });
+    return { ok: true, commit, verified: [...used.values()] };
+  }
+
+  /**
+   * Checks a host service start (spec §6.1 phase 2, §6.10): on a machine with enrolled keys the
+   * start needs, among `approvals`, a `host-service` call for exactly this service and files, the
+   * machine consent answering exactly this start (alone or with the host-services switch), or a
+   * delegation listing the service. Checked before the owner's consent dialog, so a forged
+   * approval never shows one; nothing is spent here. `commit` (synchronous, under the state lock)
+   * checks the statements again and spends the call nonce: the caller runs it only when the start
+   * is admitted, in the same turn as the launch, so a start refused for the owner's consent leaves
+   * the approval usable for the retry. Without enrolled keys nothing is signed (phase 1
+   * behaviour). A refusal is logged and reported.
+   */
+  async admitHostStart(
+    o: { service: string; digest: string; entry: string; approvals?: readonly SignedApproval[] },
+    now: number = this.now(),
+  ): Promise<HostStartCheck> {
+    let file: ReturnType<KeyStore["read"]>;
+    try {
+      file = this.keys.read();
+    } catch {
+      // a keys file that cannot be trusted: fail closed, never the phase 1 behaviour
+      return this.reported(this.refusal("missing", "host-service"));
+    }
+    if (!file || file.keys.length === 0)
+      return { ok: true, commit: () => ({ ok: true, admitted: [] }) };
+    const prepared = await this.prepareWidening(
+      { hostStart: { service: o.service, digest: o.digest, entry: o.entry } },
+      {
+        writeRoots: [],
+        privateHosts: [],
+        publicNetwork: "open",
+        ...(o.approvals && o.approvals.length > 0 && { approvals: [...o.approvals] }),
+      },
+      now,
+    );
+    if (!prepared.ok) return this.reported(prepared);
+    // the sign count is checked at the first verification (the coordinator's ruling): a start
+    // statement checked now but refused for the owner's consent is remembered as verified, so the
+    // retry with the same statement (after the person signed the consent, a newer count) passes;
+    // its nonce stays unspent until the start is admitted
+    const fresh = (prepared.verified ?? []).filter(
+      (v) => v.fresh && v.approval.statement.lifetime === "call",
+    );
+    if (fresh.length > 0)
+      try {
+        withStateLock(this.o.dir, () =>
+          this.commitCounts(
+            fresh,
+            fresh.map((v) => ({
+              digest: v.digest,
+              keyId: v.keyId,
+              signCount: v.newSignCount,
+              expiresAt: v.approval.statement.expiresAt,
+              verifiedAt: now,
+            })),
+            now,
+          ),
         );
+      } catch {
+        // not remembered: a retry verifies against the key's latest count
       }
-      if (!this.replay.spend(spend, now)) {
-        const first = [...used.values()].find((v) => v.approval.statement.lifetime === "call");
-        return this.refusal(
-          "replayed",
-          first?.approval.statement.kind ?? "outside-sandbox",
-          first?.digest,
-        );
+    return {
+      ok: true,
+      commit: () => {
+        const r = prepared.commit();
+        return r.ok ? r : this.reported(r);
+      },
+    };
+  }
+
+  /**
+   * Verifies a signed statement for the running host service `service` (§6.10 `verify`): a
+   * `host-call` of this service or a delegation listing it, against the pinned keys, the
+   * enrollment, revocations and the replay store (a call is spent here, once). The result echoes
+   * the statement digest; a delegation answers its scope for this service. A refusal is logged and
+   * reported.
+   */
+  async verifyForService(
+    service: string,
+    approval: SignedApproval,
+    now: number = this.now(),
+  ): Promise<ServiceVerifyResult> {
+    const refuse = (
+      reason: VerifyReason,
+      kind: ApprovalKind,
+      digest?: string,
+    ): ServiceVerifyResult => {
+      this.noteRefused(kind, reason, digest);
+      this.report({ kind, reason, ...(digest !== undefined && { digest }) });
+      return { valid: false, reason, ...(digest !== undefined && { digest }) };
+    };
+    const kind = approvalKindOf(approval);
+    const file = this.keys.readSafe();
+    if (!file || file.keys.length === 0) {
+      let digest: string | undefined;
+      try {
+        digest = await statementDigestId(approval.statement);
+      } catch {
+        // malformed: no digest to name
       }
-      this.commitCounts([...used.values()], remember, now);
-      return { ok: true, admitted };
+      return refuse(digest === undefined ? "malformed" : "unknown_key", kind, digest);
+    }
+    const ctx = {
+      ...this.o.context(),
+      keys: file.keys,
+      retired: [],
+      epoch: file.epoch,
+      now,
+      enrolledAt: file.enrolledAt,
+    };
+    const out = await this.verify(approval, { service }, ctx, undefined);
+    if (!out.ok) return refuse(out.reason, kind, out.digest);
+    const v = out.v;
+    const s = v.approval.statement;
+    const committed = withStateLock(this.o.dir, (): VerifyReason | null => {
+      const why = this.stillValid(v);
+      if (why) return why;
+      if (s.lifetime === "call") {
+        // a host-call is used once: spent at its first verify
+        if (!this.replay.spend([{ nonce: s.nonce, expiresAt: s.expiresAt }], now))
+          return "replayed";
+        this.commitCounts([v], [], now);
+        return null;
+      }
+      const remember: VerifiedStatement[] = v.fresh
+        ? [
+            {
+              digest: v.digest,
+              keyId: v.keyId,
+              signCount: v.newSignCount,
+              expiresAt: s.expiresAt,
+              verifiedAt: now,
+            },
+          ]
+        : [];
+      // a delegation not remembered (the store is full) verifies now and against the key's
+      // latest count later
+      this.commitCounts([v], this.signed.fits(remember, now) ? remember : [], now);
+      return null;
     });
+    if (committed) return refuse(committed, s.kind, v.digest);
+    const key = file.keys.find((k) => k.keyId === v.keyId) as PinnedKey;
+    const claims = {
+      valid: true as const,
+      digest: v.digest,
+      service,
+      issuedAt: s.issuedAt,
+      expiresAt: s.expiresAt,
+      keyId: v.keyId,
+      clientName: key.clientName,
+    };
+    if (s.kind === "host-call")
+      return {
+        ...claims,
+        ...(s.conversationId !== undefined && { conversationId: s.conversationId }),
+        kind: "host-call",
+        scope: s.scope ?? null,
+        lifetime: "call",
+      };
+    const body = parseDelegationBody(s.subject);
+    const scope = body.serviceScopes?.[service];
+    return {
+      ...claims,
+      ...(body.conversationId !== undefined && { conversationId: body.conversationId }),
+      ...(body.taskId !== undefined && { taskId: body.taskId }),
+      kind: "delegation",
+      lifetime: s.lifetime === "device" ? "device" : "conversation",
+      ...(scope !== undefined && { scope }),
+    };
+  }
+
+  /** Calls `cb` with every signature refusal to report to the kernel (`signature.refused`). */
+  onRefusal(cb: (e: DeviceSignatureRefused) => void): () => void {
+    this.refusalListeners.add(cb);
+    return () => this.refusalListeners.delete(cb);
+  }
+
+  private report(e: Omit<DeviceSignatureRefused, "type">): void {
+    for (const cb of this.refusalListeners)
+      try {
+        cb({ type: "signature.refused", ...e });
+      } catch {
+        // a report never changes the refusal
+      }
+  }
+
+  /** `r` (a refusal), reported to the kernel. */
+  private reported<R extends AdmitResult>(r: R): R {
+    if (!r.ok)
+      this.report({
+        kind: r.kind,
+        reason: r.reason,
+        ...(r.digest !== undefined && { digest: r.digest }),
+      });
+    return r;
   }
 
   /**
@@ -655,7 +894,8 @@ export class MachineSignatures {
       now: number;
       enrolledAt: number | undefined;
     },
-    useId: string | undefined,
+    /** Who may use the statement's nonce again (the same operation), or a function of its digest. */
+    useIdOf: string | undefined | ((digest: string) => string),
     /** Whether a key retired after the statement was issued may verify it (remembered only). */
     allowRetired = false,
   ): Promise<VerifyOutcome> {
@@ -665,11 +905,13 @@ export class MachineSignatures {
     } catch {
       return { ok: false, reason: "malformed" };
     }
+    const useId = typeof useIdOf === "function" ? useIdOf(digest) : useIdOf;
     // a statement verified before keeps the count it was verified with (the sign-count ruling)
-    const remembered =
-      a.statement.lifetime !== "call" && !isRecordedStatement(a.statement)
-        ? this.signed.verified(digest, a.keyId)
-        : undefined;
+    // (a call is remembered only when its first verification did not use it: a host start
+    // refused for the owner's consent, retried with the same statement)
+    const remembered = !isRecordedStatement(a.statement)
+      ? this.signed.verified(digest, a.keyId)
+      : undefined;
     // a retired key verifies only a remembered approval this machine had already verified with it
     // before its removal: never a statement first seen afterwards, whatever date it carries (a
     // backdated one included); its removal time then refuses nothing it approved earlier (the
@@ -813,7 +1055,7 @@ export class MachineSignatures {
     digest?: string,
     noKeys = false,
     text?: string,
-  ): AdmitResult {
+  ): Exclude<AdmitResult, { ok: true }> {
     this.noteRefused(kind, reason, digest);
     return {
       ok: false,
@@ -850,35 +1092,57 @@ export class MachineSignatures {
   }
 }
 
-function subjectOf(part: Exclude<Part, { kind: "host-service" }>): string {
-  return part.kind === "directory"
-    ? part.path
-    : part.kind === "private-host"
-      ? part.host
-      : part.subject;
+/** The kind an approval claims, for a refusal report (a malformed one: a host call). */
+function approvalKindOf(a: SignedApproval): ApprovalKind {
+  const k = (a as { statement?: { kind?: unknown } }).statement?.kind;
+  return typeof k === "string" && (APPROVAL_KINDS as readonly string[]).includes(k)
+    ? (k as ApprovalKind)
+    : "host-call";
 }
 
 /**
- * The lifetime an approval must have to admit `part`, or undefined when `a` is not a candidate
- * (another kind or subject): a conversation's directory; a private host for the conversation or
- * the device; a call for outside the sandbox and a host start (whose service must match too).
+ * What an approval must be to admit `part`, or undefined when `a` is not a candidate (another
+ * kind or subject): a conversation's directory; a private host for the conversation or the device;
+ * a call for outside the sandbox; for a host start, a call for exactly this service and files, or
+ * the machine consent (alone, or with the host-services switch) answering exactly this start.
  */
-function expectedLifetime(
+function candidate(
   part: Part,
   a: SignedApproval,
-): "call" | "conversation" | "device" | undefined {
+): { kind: Exclude<ApprovalKind, "delegation">; subject: string; lifetime: Lifetime } | undefined {
   const s = a.statement;
+  if (part.kind === "host-service" && s.kind === "machine-consent") {
+    if (part.entry === undefined) return undefined;
+    const q = { service: part.service, digest: part.digest, entry: part.entry };
+    const forms = [
+      machineConsentSubject(q),
+      machineConsentSubject({ switch: "host-services", ...q }),
+    ];
+    return forms.includes(s.subject)
+      ? { kind: "machine-consent", subject: s.subject, lifetime: "device" }
+      : undefined;
+  }
   if (s.kind !== part.kind) return undefined;
   switch (part.kind) {
     case "directory":
-      return s.subject === part.path ? "conversation" : undefined;
+      return s.subject === part.path
+        ? { kind: "directory", subject: part.path, lifetime: "conversation" }
+        : undefined;
     case "private-host":
       if (s.subject !== part.host) return undefined;
-      return s.lifetime === "device" ? "device" : "conversation";
+      return {
+        kind: "private-host",
+        subject: part.host,
+        lifetime: s.lifetime === "device" ? "device" : "conversation",
+      };
     case "outside-sandbox":
-      return s.subject === part.subject && part.subject !== "" ? "call" : undefined;
+      return s.subject === part.subject && part.subject !== ""
+        ? { kind: "outside-sandbox", subject: part.subject, lifetime: "call" }
+        : undefined;
     case "host-service":
-      return s.subject === part.digest && s.service === part.service ? "call" : undefined;
+      return s.subject === part.digest && s.service === part.service
+        ? { kind: "host-service", subject: part.digest, lifetime: "call" }
+        : undefined;
   }
 }
 
