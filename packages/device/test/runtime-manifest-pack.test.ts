@@ -234,7 +234,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
         }, AbortSignal.timeout(50000));
         result = await handle.completion;
       } finally {
-        worker.discardSpareWorker();
+        await worker.discardSpareWorker();
         await netns?.stop();
         for (const b of new Set([shared.macUserTempDir(), realpathSync(tmpdir())]))
           if (b) await rm(join(b, config.privateTempParentName(deviceId)), { recursive: true, force: true });

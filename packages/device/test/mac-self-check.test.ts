@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { createRestrictedProof, macRestrictedSelfCheck } from "../src/exec/mac-self-check.js";
-import { type MacWorkerRequest, startMacOperationWorker } from "../src/exec/operation-worker.js";
+import {
+  discardSpareWorker,
+  type MacWorkerRequest,
+  startMacOperationWorker,
+} from "../src/exec/operation-worker.js";
 import { privateTempParentName } from "../src/exec/runtime-config.js";
 import { macUserTempDir } from "../src/exec/shared.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
@@ -15,6 +19,8 @@ beforeAll(async () => {
   Object.assign(workspace, await sealWorkspaceRuntime());
 });
 afterAll(async () => {
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   await workspace.cleanup();
 });
 const dirs: string[] = [];

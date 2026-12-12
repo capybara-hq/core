@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxOperationScope } from "@capybara-hq/plugin-sdk";
@@ -103,9 +103,8 @@ vi.mock("../src/exec/runtime-source.js", async (importOriginal) => ({
   }),
 }));
 
-const { discardSpareWorker, startMacOperationWorker, SPARE_LOAD_WAIT_MS } = await import(
-  "../src/exec/operation-worker.js"
-);
+const { discardSpareWorker, spareWorkerLoaded, startMacOperationWorker, SPARE_LOAD_WAIT_MS } =
+  await import("../src/exec/operation-worker.js");
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 let root = "";
@@ -128,7 +127,11 @@ beforeEach(() => {
   forks.length = 0;
   behaviours.length = 0;
 });
-afterEach(() => discardSpareWorker());
+// a command's end may start a spare: wait for it to stop touching the state directory, so the
+// next test and the directory's removal never race it
+afterEach(async () => {
+  await discardSpareWorker();
+});
 
 const request = (over: Partial<MacWorkerRequest> = {}): MacWorkerRequest => ({
   kind: "exec",
@@ -247,6 +250,27 @@ describe("the spare operation worker (Linux)", () => {
     expect(forks).toHaveLength(2);
   });
 
+  it("a discard waits for a spare still starting, which leaves the state directory as it is", async () => {
+    // the command's end starts a spare (staging its source in the state directory)
+    await run();
+    await discardSpareWorker();
+    // no start is in flight any more once the discard settled
+    let idle = false;
+    void spareWorkerLoaded().then(() => {
+      idle = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(idle).toBe(true);
+    const runtimeDir = join(state, "operation-runtime");
+    const settled = (await readdir(runtimeDir)).sort();
+    expect(settled.filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    expect(await spareWorkerLoaded()).toBeUndefined();
+    // nothing of that start writes there any more
+    await new Promise((r) => setImmediate(r));
+    expect((await readdir(runtimeDir)).sort()).toEqual(settled);
+    for (const w of forks.slice(1)) expect(w.exitCode !== null || w.signalCode !== null).toBe(true);
+  });
+
   it("no spare once the backend no longer wants one, and a discard is final", async () => {
     await run({ spareWorker: () => false });
     // the warm is refused at once: only the command's own worker
@@ -254,7 +278,7 @@ describe("the spare operation worker (Linux)", () => {
     expect(forks).toHaveLength(1);
     // a discard while a spare starts: it is never kept, the next command forks its own
     await run();
-    discardSpareWorker();
+    await discardSpareWorker();
     await new Promise((r) => setTimeout(r, 50));
     for (const w of forks.slice(2)) expect(w.exitCode !== null || w.signalCode !== null).toBe(true);
     const r = await run();

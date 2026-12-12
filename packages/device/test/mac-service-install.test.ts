@@ -6,7 +6,7 @@ import {
   DEVICE_SERVICE_INSTALL_SEAL,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { discardSpareWorker, startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { InstallCache } from "../src/services/install-cache.js";
 import { macServiceLauncher } from "../src/services/mac-launcher.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
@@ -27,6 +27,8 @@ beforeAll(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "cap-mac-install-")));
 });
 afterAll(async () => {
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   if (!darwin) return;
   await removeTempParent(DEVICE_ID);
   await workspace.cleanup();

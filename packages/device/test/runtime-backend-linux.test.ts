@@ -129,6 +129,8 @@ beforeAll(async () => {
   backend = backendWith();
 });
 afterAll(async () => {
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   for (const s of servers) {
     s.closeAllConnections();
     await new Promise<void>((r) => s.close(() => r()));
@@ -410,7 +412,7 @@ describe.runIf(ready)("Linux login probe", () => {
   });
 
   it("runs a real sandboxed command: its write reaches the machine; nothing is left", async () => {
-    discardSpareWorker();
+    await discardSpareWorker();
     const { r, probeHome, stateDir } = await probe("probe-ok");
     expect(r).toEqual({ ok: true });
     // no spare worker started in the probe's (removed) directory, and no probe directory is left

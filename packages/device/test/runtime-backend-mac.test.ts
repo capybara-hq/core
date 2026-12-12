@@ -81,7 +81,8 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
-  discardSpareWorker();
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   for (const s of servers) {
     if ("closeAllConnections" in s) s.closeAllConnections();
     await new Promise<void>((r) => s.close(() => r()));
