@@ -428,7 +428,7 @@ describe.skipIf(skip !== null)(
         );
       });
     });
-    it("declared routes (3.2a, test seam): the sandboxed child answers through the kernel's policy", async () => {
+    it("declared routes (catalog 12): the sandboxed child answers through the kernel's policy", async () => {
       await withIsolatedPoint(
         "isolation-http",
         async (kernel) => {
@@ -470,10 +470,9 @@ describe.skipIf(skip !== null)(
           expect(away.statusCode).toBe(502);
           expect(away.json().error.code).toBe("extension.bad_response");
         },
-        { httpRoutesFixture: true },
       );
     });
-    it("declared routes (3.2b, test seam): pulled bodies, written responses, streams and sockets", async () => {
+    it("declared routes (catalog 12): pulled bodies, written responses, streams and sockets", async () => {
       await withIsolatedPoint(
         "isolation-http",
         async (kernel) => {
@@ -522,7 +521,6 @@ describe.skipIf(skip !== null)(
           ws.close(1000);
           expect(await closed).toBe(1000);
         },
-        { httpRoutesFixture: true },
       );
     });
 
@@ -670,7 +668,6 @@ describe.skipIf(skip !== null)(
             redis.disconnect();
           }
         },
-        { httpRoutesFixture: true },
         undefined,
         undefined,
         (line) => kernelLog.push(line),

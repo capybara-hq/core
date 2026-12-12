@@ -533,13 +533,14 @@ export const PERMISSION_FAMILIES = Object.keys(PERMISSION_CATALOG) as Permission
 /**
  * Where a family's declaration can run (the catalog-driven execution decision):
  * - `isolated`: it has an isolated contract, so it fits the supervised process;
+ * - `surface`: check the exact declaration prefix against ISOLATED_SURFACE_SINCE.
  * - `server`, `browser`, `device`: no isolated contract yet; a declaration forces full access in
  *   that realm, with its own key as the forcing key;
  * - `point`: an extension point reference; it fits isolation when the point is marked in
  *   {@link ISOLATED_EXTENSION_POINTS}, otherwise its provider contract forces server full access;
  * - `kernel`: a key the kernel generates (migration warnings, execution reasons), never declared.
  */
-export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | "point" | "kernel";
+export type PermissionRealmFit = "surface" | "isolated" | "server" | "browser" | "device" | "point" | "kernel";
 
 /** Exhaustive by family: a new family must say where it runs before it can be declared. */
 export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>> =
@@ -567,7 +568,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.bus": "isolated",
     "permissions.queue": "isolated",
     "permissions.outbox": "isolated",
-    "permissions.http": "server",
+    "permissions.http": "surface",
     "permissions.tools": "isolated",
     "permissions.tools.silent": "isolated",
     "permissions.hooks.observe": "isolated",
@@ -604,6 +605,14 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "execution.provider.unsupported": "kernel",
     "permissions.fullaccess.rawegress": "server",
   });
+
+/** First isolatable catalog per permission prefix. Unqualified legacy HTTP keys stay forced. */
+export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "permissions.http.public": 12,
+  "permissions.http.embed": 12,
+  "permissions.http.member": 12,
+  "permissions.http.admin": 12,
+});
 
 /**
  * Each isolatable extension point with the {@link PERMISSION_CATALOG_VERSION} that marked it. A

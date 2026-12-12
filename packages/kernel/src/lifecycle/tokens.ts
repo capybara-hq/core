@@ -29,11 +29,7 @@ export interface IsolationTestAdmission {
    * stop passing it.
    */
   pushProviderFixture?: true;
-  /**
-   * Its declared HTTP routes (`permissions.http`, unary) run isolated through the kernel's
-   * `http.route` path (plan task 3.2a) before the catalog marks HTTP isolatable (3.3a, after the
-   * plugin evidence and 3.2b's declared rate limits). Tests only; nothing in production sets it.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;

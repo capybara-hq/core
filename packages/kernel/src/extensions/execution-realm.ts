@@ -4,6 +4,7 @@ import {
   IDENTITY_EXCHANGE_KEY_PREFIX,
   ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
+  ISOLATED_SURFACE_SINCE,
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
   permissionCatalogMatches,
@@ -119,12 +120,13 @@ function forcedRealm(
     case "isolated":
     case "kernel":
       return undefined;
+    case "surface":
+      return Object.hasOwn(ISOLATED_SURFACE_SINCE, key.slice(0, key.indexOf(":")))
+        ? undefined
+        : { realm: "server", forcingKey: key };
     case "server":
     case "browser":
     case "device":
-      // tests only (the isolation test seam, plan task 3.2a): declared routes treated as isolatable
-      if (match.family === "permissions.http" && testIsolatedPoints?.includes("permissions.http"))
-        return undefined;
       // tests only (the isolation test seam's `embedsFixture`, P3.2): UI embeds treated as isolatable
       if (match.family === "ui.embed" && testIsolatedPoints?.includes("ui.embed")) return undefined;
       return { realm: fit, forcingKey: key };

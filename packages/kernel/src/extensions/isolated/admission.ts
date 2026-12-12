@@ -2,6 +2,7 @@ import {
   CREDENTIAL_ORIGIN_KEYWORD,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
+  ISOLATED_SURFACE_SINCE,
   type PluginExtensionSection,
   pushCredentialFields,
   type StaticExtensionManifest,
@@ -375,7 +376,7 @@ export interface IsolatedSectionGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
-  /** TESTS ONLY: unary declared routes run isolated before HTTP is marked isolatable (3.2a). */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;
@@ -437,7 +438,7 @@ export function assertIsolatedSection(
         // tests only: the isolation test seam's `embedsFixture`; production grants never carry it
         !(grant.embedsFixture === true && entry.kind === "embed"),
     ) ||
-    (permissions?.http && grant.httpRoutesFixture !== true) ||
+    permissions?.http?.some((route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`)) ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||
     permissions?.policyHooks?.length ||

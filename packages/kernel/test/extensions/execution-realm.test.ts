@@ -101,7 +101,6 @@ describe("executionDecision: spec rows", () => {
       forcingKeys: [
         "execution.provider.unsupported:model-provider@2",
         "permissions.fullaccess.rawegress",
-        "permissions.http.member:GET /x",
         "requires:channel@1",
       ],
     });
@@ -221,13 +220,13 @@ describe("executionDecision: spec rows", () => {
     ]);
     // a server another key already forces keeps its own forcing keys (no new review)
     const forced = executionDecision({
-      keys: ["permissions.http.member:GET /x", host],
+      keys: ["permissions.http:GET /x", host],
       server: true,
       host: "available",
     });
     expect(forced.server).toEqual({
       mode: "full-access",
-      forcingKeys: ["permissions.http.member:GET /x"],
+      forcingKeys: ["permissions.http:GET /x"],
     });
   });
 
@@ -256,12 +255,12 @@ describe("executionDecision: spec rows", () => {
     expect(
       describeExecution(
         executionDecision({
-          keys: ["permissions.http.member:GET /x"],
+          keys: ["permissions.http:GET /x"],
           server: true,
           host: "available",
         }),
       ),
-    ).toBe("server: full access (forced by permissions.http.member:GET /x)");
+    ).toBe("server: full access (forced by permissions.http:GET /x)");
     expect(
       describeExecution(executionDecision({ keys: [], server: false, host: "available" })),
     ).toBe("declarative only: no extension process");
@@ -284,6 +283,11 @@ describe("PERMISSION_REALM_FIT", () => {
     }
   });
 
+  it.each(["member","admin","public","embed"])("isolates HTTP access %s", (access) => {
+    const keys = [`permissions.http.${access}:GET /ui/board`];
+    expect(executionDecision({keys,server:true,host:"available"}).server).toEqual({mode:"isolated"});
+  });
+
   it("says where every catalog family runs", () => {
     for (const family of PERMISSION_FAMILIES)
       expect(PERMISSION_REALM_FIT[family], family).toBeDefined();
@@ -292,7 +296,6 @@ describe("PERMISSION_REALM_FIT", () => {
 
   it("matches today's isolated admission: trusted-only capabilities never fit isolation", () => {
     for (const family of [
-      "permissions.http",
       "permissions.hooks.policy",
       "permissions.dialin",
       "permissions.deviceaccess",
