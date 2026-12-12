@@ -54,3 +54,19 @@ export function chainMeta(schema: z.ZodTypeAny): Meta {
 export function withMeta<T extends z.ZodTypeAny>(schema: T, key: string, value: unknown): T {
   return schema.meta({ ...(schema.meta() ?? {}), ...chainMeta(schema), [key]: value }) as T;
 }
+
+/**
+ * In a `z.toJSONSchema` override: adds the node's own meta, read through the schema instance
+ * (`.meta()`, the registry of the zod that built it), for each key the conversion did not write.
+ * `z.toJSONSchema` reads the meta from its own zod's registry, which misses the marks of a schema
+ * built by another zod instance (an extension's zod beside the kernel's or the isolated runtime's).
+ * Zod's `id` is left out: it names one schema instance.
+ */
+export function ownMetaInto(js: Record<string, unknown>, node: z.ZodTypeAny): void {
+  const read = (node as { meta?: () => unknown }).meta;
+  const own = typeof read === "function" ? (read.call(node) as Meta | undefined) : undefined;
+  if (!own) return;
+  for (const [key, value] of Object.entries(own)) {
+    if (key !== "id" && !Object.hasOwn(js, key)) js[key] = value;
+  }
+}

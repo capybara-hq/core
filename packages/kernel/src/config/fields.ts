@@ -71,6 +71,18 @@ export function describeSchema(schema: core.$ZodType): {
 const WRAPPERS = new Set(["default", "prefault", "optional", "nullable", "readonly", "catch"]);
 
 /**
+ * A node's own meta, read through the schema instance (`.meta()`), so it is the registry of the zod
+ * that built the schema: an extension's schema may come from another zod instance than the
+ * kernel's, whose `z.globalRegistry` would not hold its marks (a lost `secret` would be stored and
+ * logged in clear). The kernel's registry serves a core schema without `.meta()`.
+ */
+function metaOf(node: core.$ZodType): FieldMeta | undefined {
+  const own = (node as { meta?: () => unknown }).meta;
+  if (typeof own === "function") return own.call(node) as FieldMeta | undefined;
+  return z.globalRegistry.get(node) as FieldMeta | undefined;
+}
+
+/**
  * Strips default / optional and the other wrappers: the inner schema and the meta merged across the
  * chain (an outer key wins over an inner one), except `secret`, which holds when any node carries
  * it, so a wrapper's meta (`platformOnly(secret(x).optional())`) never hides a secret.
@@ -85,7 +97,7 @@ function unwrap(schema: core.$ZodType): { inner: core.$ZodType; meta: FieldMeta 
   let merged: FieldMeta | undefined;
   let secret = false;
   for (const n of chain.reverse()) {
-    const m = z.globalRegistry.get(n) as FieldMeta | undefined;
+    const m = metaOf(n);
     if (!m) continue;
     if (m.secret === true) secret = true;
     merged = { ...merged, ...m };
@@ -167,8 +179,7 @@ export function secretValues(schema: core.$ZodType, config: unknown): string[] {
   return out;
 }
 
-const isSecretNode = (node: core.$ZodType): boolean =>
-  (z.globalRegistry.get(node) as FieldMeta | undefined)?.secret === true;
+const isSecretNode = (node: core.$ZodType): boolean => metaOf(node)?.secret === true;
 
 /**
  * 找出 `configFields` 拆不出来的 secret 标记：secret 只能标在「从根经对象字段（及 default / optional 等包装）
