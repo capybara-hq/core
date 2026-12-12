@@ -34,6 +34,7 @@ export type PermissionCallBinding = Readonly<{
 export type PermissionGrantDecision =
   | { source: "human"; approvalId: string; decidedBy: string }
   | { source: "review-model"; reviewEventSeq: number; decidedBy: null }
+  | { source: "task-grant"; reviewEventSeq: number; decidedBy: null }
   | PermissionFullAccessGrantDecision;
 /**
  * Full access granted the crossing within the device's ceilings (approval-only profiles design,
@@ -46,7 +47,7 @@ export type PermissionFullAccessGrantDecision = {
   reviewEventSeq: number;
   decidedBy: null;
 };
-/** Where a grant's evidence came from: the person, the review model or a Full access auto-grant. */
+/** Where a grant's evidence came from: the person, the review model, a task delegation or Full access. */
 export type PermissionGrantSource = PermissionGrantDecision["source"];
 /**
  * The kind of one boundary crossing, as `ReviewRecord.crossing` records it: a directory outside the

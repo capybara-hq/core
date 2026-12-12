@@ -34,7 +34,11 @@ import {
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolAskReview } from "../../src/tools/tool-review.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
+import {
+  approvalSigningRequests,
+  pinTestDeviceKey,
+  signNarrowDelegation,
+} from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -498,6 +502,7 @@ describe("the private-host ask and its outcomes", () => {
 
 /** Selects Full access for the conversation through the route, with the device's consent. */
 async function fullAccess(conv: string): Promise<void> {
+  await signNarrowDelegation(s.req, orgId, s.deviceId, conv, s.signing);
   const url = `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`;
   const view = (await s.req({ method: "GET", url })).json() as {
     revision: number;
@@ -515,7 +520,7 @@ async function fullAccess(conv: string): Promise<void> {
   expect(res.statusCode, res.body).toBe(200);
 }
 
-describe("private addresses without a delegation", () => {
+describe("private addresses without a covering delegation", () => {
   it("Approve for me asks the person to sign", async () => {
     s = await setup({}, ["Bash"], "approve-for-me");
     const review = vi.spyOn(k.app.get(ToolAskReview), "review");

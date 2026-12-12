@@ -174,10 +174,10 @@ interface NetworkAskDetailBase {
    */
   outcome?: "once" | "always";
   /**
-   * A private address ask decided automatically: by the review model (Approve for me) or Full
+   * A private address ask decided automatically: by a task delegation, the review model or Full
    * access, a run grant only (`once`, never remembered on the device). Absent: the person.
    */
-  decisionSource?: "review-model" | "full-access";
+  decisionSource?: "review-model" | "full-access" | "task-grant";
 }
 
 /**
@@ -645,6 +645,8 @@ export type DecisionVia = "web" | "im";
 
 /** A new network ask (network ask-to-allow spec §6.2), made by the tool pipeline. */
 export interface NetworkAskInput {
+  /** A fail-mode task cannot leave a pending private address ask if authority changes. */
+  requireTaskGrant?: boolean;
   orgId: string;
   conversationId: string;
   runId: string;
@@ -1170,7 +1172,10 @@ export class ApprovalsService {
       throw new Error(`a network ask's appliesAt is one of ${[...NETWORK_APPLIES_AT].join(", ")}`);
     }
     const { record, toSeq } = await this.requestNetworkIn(input);
-    if (toSeq !== null) await this.eventLog.notify(record.conversationId, toSeq);
+    if (toSeq !== null) {
+      if (record.status === "approved") await this.announceDecided(record, toSeq);
+      else await this.eventLog.notify(record.conversationId, toSeq);
+    }
     return record;
   }
 
@@ -1313,6 +1318,21 @@ export class ApprovalsService {
         },
       },
     ]);
+    // Check persisted lineage and live coverage while issuing the grant. A fail-mode
+    // task must never commit a pending request, even if its delegation just expired.
+    if (signingRequests?.length && (await unattendedTaskRunOf(t, input.runId))) {
+      const decided = await this.decidePrivateAskIn(input.orgId, approvalId, {
+        approve: true,
+        source: "task-grant",
+        reason: "The signed task delegation covers these private hosts.",
+      });
+      if (decided) return decided;
+    }
+    if ("requireTaskGrant" in input && input.requireTaskGrant)
+      throw new ApiError(
+        "delegation_required",
+        "The task delegation no longer covers these private hosts.",
+      );
     return { record: rec, toSeq: Math.max(...written.map((e) => e.seq)) };
   }
 
@@ -1950,7 +1970,7 @@ export class ApprovalsService {
 
   /**
    * The automatic decision of a private address ask (device model simplification design §5.3):
-   * the review model (Approve for me) or Full access approved or denied it. An approval is a run
+   * the review model, Full access or a signed task delegation decided it. An approval is a run
    * grant only (`once`, the row itself, `detail.decisionSource`), never remembered on the device;
    * a denial refuses the hosts for the run tree. Audited, the run resumed in the same
    * transaction, announced after the commit. A decided or expired ask is left as it is.
@@ -1968,7 +1988,11 @@ export class ApprovalsService {
   private async decidePrivateAskIn(
     orgId: string,
     id: string,
-    decision: { approve: boolean; source: "review-model" | "full-access"; reason: string },
+    decision: {
+      approve: boolean;
+      source: "review-model" | "full-access" | "task-grant";
+      reason: string;
+    },
   ): Promise<{ record: ApprovalRecord; toSeq: number } | null> {
     const t = this.db.db;
     if (!(await this.lockConversationOf(id, orgId))) throw notFound();
@@ -1994,21 +2018,28 @@ export class ApprovalsService {
       throw new Error(`approval ${id} is no private address ask`);
     if (before.status !== "pending" || locked.expired) return null;
     const asked = [...new Set(networkAskHosts(detail))];
-    if (decision.approve && (await this.devices.needsSigning(orgId, detail.deviceId))) {
+    if (
+      decision.approve &&
+      (decision.source === "task-grant" ||
+        (await this.devices.needsSigning(orgId, detail.deviceId)))
+    ) {
       if (!before.requestedFor) return null;
       const subject = await this.commandSubject(orgId, before.conversationId, detail.deviceId);
       const scheduled = await unattendedTaskRunOf(t, before.runId);
-      const profile = scheduled
-        ? "full-access"
-        : (
-            await this.profiles?.resolve({
-              orgId,
-              rootConversationId: subject.rootConversationId,
-              requestedFor: before.requestedFor,
-            })
-          )?.profile;
-      if (profile !== (decision.source === "full-access" ? "full-access" : "approve-for-me"))
-        return null;
+      if (scheduled) {
+        if (decision.source !== "task-grant") return null;
+      } else {
+        if (decision.source === "task-grant") return null;
+        const profile = (
+          await this.profiles?.resolve({
+            orgId,
+            rootConversationId: subject.rootConversationId,
+            requestedFor: before.requestedFor,
+          })
+        )?.profile;
+        if (profile !== (decision.source === "full-access" ? "full-access" : "approve-for-me"))
+          return null;
+      }
       const delegation = await liveDelegation(t, {
         ...subject,
         accountId: before.requestedFor,

@@ -281,6 +281,8 @@ the operation with `approval_signature_invalid`, logs it in `commands.log`, and 
   conversationId? | taskId?, notBefore, expiresAt }
 ```
 
+- **Run lineage.** When a person joins a run of a conversation-mode automation, the task’s
+  delegation still governs that run, even if the conversation has a broader delegation.
 - **Limits.** At most 24 hours for a conversation, and at most 30 days for an automation.
 - **When the person signs one.** Choosing Full access or Approve for me on a conversation whose
   device has an owner asks the person to sign a delegation. Enabling an automation does the same.

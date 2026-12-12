@@ -674,21 +674,7 @@ export class AutomationsService {
   async resume(orgId: string, actor: AutomationActor, id: string): Promise<Automation> {
     const { task, byAdmin } = await this.lockManaged(orgId, actor.accountId, id, "automations.use");
     if (task.status === "active") return task;
-    const deviceId = await this.taskDeviceOf(orgId, task);
-    if (
-      deviceId &&
-      (await this.devices.needsSigning(orgId, deviceId)) &&
-      !(await liveDelegation(this.db.db, {
-        orgId,
-        accountId: task.accountId,
-        deviceId,
-        taskId: id,
-      }))
-    )
-      throw new ApiError(
-        "delegation_required",
-        "Sign a delegation for this automation before enabling it.",
-      );
+    await this.requireDelegation(orgId, task);
     if (task.status === "ended") throw new ApiError("conflict", "This automation has ended");
     const settings = await readAutomationSettings(this.db.db, this.config, orgId);
     if (!settings.enabled) throw automationDisabled();
@@ -1449,6 +1435,7 @@ export class AutomationsService {
     const task = await this.lockOwn(orgId, accountId, role, id);
     if (task.status === "ended") throw new ApiError("conflict", "This automation has ended");
     if (task.trigger.kind === "event") throw runNowUnsupported();
+    if (task.status === "paused") await this.requireDelegation(orgId, task);
     const settings = await readAutomationSettings(t, this.config, orgId);
     if (!settings.enabled) throw automationDisabled();
     const run = await this.store.insertRun(t, {
@@ -1775,6 +1762,23 @@ export class AutomationsService {
     return { limits, outsideCeiling: (h) => orgHostOutsideCeiling(platform, h) };
   }
 
+  private async requireDelegation(orgId: string, task: Automation) {
+    const deviceId = await this.taskDeviceOf(orgId, task);
+    if (
+      deviceId &&
+      (await this.devices.needsSigning(orgId, deviceId)) &&
+      !(await liveDelegation(this.db.db, {
+        orgId,
+        accountId: task.accountId,
+        deviceId,
+        taskId: task.id,
+      }))
+    )
+      throw new ApiError(
+        "delegation_required",
+        "Sign a delegation for this automation before enabling it.",
+      );
+  }
   /**
    * The device a task's runs use, as far as the task tells: a `new` task's own device, a
    * `conversation` task's conversation's device (in the org); null when none is chosen, and for a

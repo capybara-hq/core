@@ -1051,9 +1051,9 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       reason: z.string(),
       /**
        * Who decided: the review model, the fixed rules (a deny, an ask, the fail-closed ask), or
-       * Full access granting the crossing within the device's ceilings by itself.
+       * a task delegation or Full access granting the crossing within the device's ceilings.
        */
-      decisionSource: z.enum(["review-model", "rule", "full-access"]),
+      decisionSource: z.enum(["review-model", "rule", "full-access", "task-grant"]),
       /** The crossing reviewed (approval-only profiles design); not model-visible. */
       crossing: z
         .enum(["directory", "host", "outside-sandbox", "loopback-port", "site-access"])
@@ -1637,6 +1637,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .object({
           callInputHash: z.string(),
           resolvedInputHash: z.string(),
+          outsideSubject: z.string().optional(),
           /** The call asked to run outside the sandbox: admission runs it escalated or refuses. */
           sandbox: z.literal("escalated").optional(),
         })
@@ -1832,9 +1833,9 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       byAccountId: z.string().nullable(),
       /**
        * A private address ask decided automatically (device model simplification design §5.3):
-       * by the review model or Full access (`byAccountId` null). Display only.
+       * by a task delegation, the review model or Full access (`byAccountId` null). Display only.
        */
-      decisionSource: z.enum(["review-model", "full-access"]).optional(),
+      decisionSource: z.enum(["review-model", "full-access", "task-grant"]).optional(),
       /**
        * The reason given with a denial (UI refresh B; display only here: the model sees it in the
        * denied call's `tool_result`).

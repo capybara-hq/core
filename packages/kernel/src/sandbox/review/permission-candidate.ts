@@ -204,7 +204,7 @@ export const ESCALATION_RETRY_HINT = ` If this command must reach outside the sa
  * asks the person, Approve for me asks the review model, Full access asks nobody and grants it
  * for that call within the device's ceiling for running outside the sandbox.
  */
-export type PermissionApprover = "person" | "review-model" | "none";
+export type PermissionApprover = "task" | "person" | "review-model" | "none";
 export const approverForProfile = (profile: PermissionProfile): PermissionApprover =>
   profile === "request-approval"
     ? "person"

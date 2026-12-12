@@ -316,6 +316,7 @@ export class SandboxOperationIntents {
     const {
       scope: resolved,
       permissionGrantId,
+      delegatedOutsideSubject,
       grantedHosts,
       executionGrants,
       projectWriteAuthority,
@@ -356,7 +357,8 @@ export class SandboxOperationIntents {
           (approval) =>
             (approval.statement.kind === "outside-sandbox" &&
               approval.statement.subject === subject) ||
-            coversExpansion(approval, true, { writeDirectories: [], hosts: [] }),
+            (subject === delegatedOutsideSubject &&
+              coversExpansion(approval, true, { writeDirectories: [], hosts: [] })),
         )
       )
         throw new OutsideExecSubjectMismatch();

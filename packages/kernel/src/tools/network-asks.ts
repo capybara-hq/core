@@ -188,12 +188,12 @@ const privateLead = (hosts: readonly string[]) =>
 export const privateRememberedNote = (hosts: readonly string[]) =>
   `${privateLead(hosts)} The user allowed ${pron(hosts)} on this device. Run the command again.`;
 
-/** Allowed for the rest of this task by the review model or Full access (not remembered). */
+/** A run grant only. The device does not remember the address. */
 export const privateRunGrantNote = (
   hosts: readonly string[],
-  source: "review-model" | "full-access",
+  source: "review-model" | "full-access" | "task-grant",
 ) =>
-  `${privateLead(hosts)} ${source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
+  `${privateLead(hosts)} ${source === "task-grant" ? "The signed task delegation" : source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
 
 /** The reviewer declined a private address (Approve for me). */
 export const reviewerDeniedNote = (hosts: readonly string[], reason?: string | null) =>
@@ -355,6 +355,8 @@ export interface NetworkPlanContext {
   offer?: (hosts: string[]) => NetworkAskOffer | null;
   /** The automation run the run serves (null / undefined: attended). */
   unattended: UnattendedRun | null | undefined;
+  /** Already signed for this task. Fail mode forbids waiting for a person, not a run grant. */
+  taskCoversPrivateHost?: (host: string) => boolean;
   /**
    * Whether a host is beyond the platform's ceiling (`sandbox.limits.orgHosts: within`, org egress
    * ceiling spec §D2): only a super admin can add it, so its note names the super admin.
@@ -393,8 +395,6 @@ export interface NetworkPlanContext {
    * what one command carries: a private address is not asked about ({@link privateHostsFullNote}).
    */
   privateHostsFull?: boolean;
-  /** A signed widening ask can wait in an automation conversation even in fail mode. */
-  signedPrivateAsk?: boolean;
 }
 
 /** What to do with a command's refused hosts. */
@@ -509,7 +509,7 @@ export function planNetworkAsk(
       // a private address of a device with an owner: never metadata or a malformed name
       if (validatePrivateHost(b.host).length > 0) continue;
       if (run?.refused.has(b.host)) refused.push(b.host);
-      else if (!ctx.signedPrivateAsk && unattendedFails(ctx.unattended)) {
+      else if (unattendedFails(ctx.unattended) && !ctx.taskCoversPrivateHost?.(b.host)) {
         unattended.push(b.host);
         missingGrants.push(networkGrantKey(b.host));
       } else privates.push({ host: b.host, port: b.port });

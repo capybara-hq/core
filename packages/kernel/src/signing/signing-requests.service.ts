@@ -609,7 +609,24 @@ export class SigningRequests {
 
   async result(orgId: string, accountId: string, id: string): Promise<SignedApproval | null> {
     const request = await this.read(requestKey(orgId, accountId, id));
-    return request && this.verifiedResult(orgId, accountId, request);
+    const signed = request && (await this.verifiedResult(orgId, accountId, request));
+    if (!signed) return null;
+    // A verified response can outlive replacement or revocation in Redis. Callers
+    // consuming the answer must not recover the superseded authority.
+    if (signed.statement.kind === "delegation") {
+      const current = await this.kdb.db
+        .selectFrom("device_delegations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", signed.statement.deviceId)
+        .where("account_id", "=", accountId)
+        .where("id", "=", id)
+        .where("revoked_at", "is", null)
+        .where("expires_at", ">", new Date())
+        .executeTakeFirst();
+      if (!current) return null;
+    }
+    return signed;
   }
   private async verifiedResult(orgId: string, accountId: string, request: PendingRequest) {
     if (!request.approval || !(await this.approvalRequestExists(orgId, accountId, request)))

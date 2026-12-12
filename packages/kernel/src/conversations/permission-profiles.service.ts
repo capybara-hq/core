@@ -1,6 +1,7 @@
 import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { DeviceAccess } from "../devices/access.js";
+import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -28,6 +29,7 @@ export class PermissionProfilesService {
     @Inject(PermissionProfileStore) private readonly store: PermissionProfileStore,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(DevicesService) private readonly deviceService: DevicesService,
     @Inject(DeviceAccess) private readonly devices: DeviceAccess,
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
@@ -80,7 +82,7 @@ export class PermissionProfilesService {
     if (
       deviceId &&
       selection.profile !== "request-approval" &&
-      (await this.facts.readDevice(orgId, deviceId)).owner
+      (await this.deviceService.needsSigning(orgId, deviceId))
     )
       throw new ApiError(
         "delegation_required",
@@ -161,7 +163,18 @@ export class PermissionProfilesService {
       ...(row.device_id ? { deviceId: row.device_id } : {}),
     };
     const result = await withTransactionFencePrelude(
-      () => this.locks.acquire(subject, { kind: "write", level: "root" }),
+      async () => {
+        // SignedOps allocates its sequence on the device row. Lock it before authority, as activation does.
+        if (row.device_id && body.profile === "request-approval")
+          await this.db
+            .selectFrom("devices")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("id", "=", row.device_id)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+        await this.locks.acquire(subject, { kind: "write", level: "root" });
+      },
       () =>
         this.setLocked(orgId, id, accountId, body, {
           deviceId: row.device_id,
@@ -218,7 +231,7 @@ export class PermissionProfilesService {
     if (
       row.device_id &&
       body.profile !== "request-approval" &&
-      (await this.facts.readDevice(orgId, row.device_id)).owner &&
+      (await this.deviceService.needsSigning(orgId, row.device_id)) &&
       !(await liveDelegation(this.db.db, {
         orgId,
         accountId,
@@ -235,8 +248,17 @@ export class PermissionProfilesService {
       row.project_name,
       body,
     );
-    const epochs = await this.epochs.readLocked(subject);
-    await this.epochs.bumpLocked("root", id, epochs.root ?? 0);
+    const revoked =
+      row.device_id &&
+      body.profile === "request-approval" &&
+      (await this.delegations.revokeConversationLocked(
+        { orgId, accountId, deviceId: row.device_id },
+        id,
+      ));
+    if (!revoked) {
+      const epochs = await this.epochs.readLocked(subject);
+      await this.epochs.bumpLocked("root", id, epochs.root ?? 0);
+    }
     const revision = row.permission_revision + 1;
     await this.db
       .updateTable("conversations")

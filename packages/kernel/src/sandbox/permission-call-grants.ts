@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
+import { unattendedTaskRunOf } from "../automations/unattended.js";
 import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
 import type { PermissionCallGrantsTable } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -108,11 +109,7 @@ export class PermissionCallGrants {
       view.owner,
     );
     const scheduled = Boolean(run?.automation_run_id && view.owner);
-    const profile = scheduled
-      ? (await liveDelegation(this.db.db, binding))
-        ? "full-access"
-        : "request-approval"
-      : view.profile;
+    const profile = scheduled ? "request-approval" : view.profile;
     if (
       root.id !== binding.rootConversationId ||
       root.device_id !== binding.deviceId ||
@@ -210,7 +207,8 @@ export class PermissionCallGrants {
         "forbidden",
         "Permission proposal evidence does not match its exact directory scope",
       );
-    // the automated sources only where the profile names them as the approver of this crossing
+    // A task grant requires task lineage plus the exact signed scope checked below.
+    // Other automated sources only where the profile names them as the approver of this crossing
     // (approval-only profiles design): the review model under Approve for me and for an
     // escalation under Full access that a sub-agent asks for or that carries a credential consent
     // (the review verdict knows the consents: issuance accepts the stricter review model for any
@@ -232,6 +230,7 @@ export class PermissionCallGrants {
       approver === "review-model" ||
       (b.profile === "full-access" && crossing === "outside-sandbox");
     if (
+      (decision.source === "task-grant" && !(await unattendedTaskRunOf(this.db.db, b.runId))) ||
       (decision.source === "review-model" && !reviewModelMay) ||
       (decision.source === "full-access" && approver !== "none")
     )

@@ -467,6 +467,7 @@ export class SandboxOperationAuthority {
       permissionInput?: {
         callInputHash: string;
         resolvedInputHash: string;
+        outsideSubject?: string;
         sandbox?: "escalated";
       };
     };
@@ -663,6 +664,8 @@ export class SandboxOperationAuthority {
     return {
       scope,
       permissionGrantId,
+      ...(escalated &&
+        delegated && { delegatedOutsideSubject: payload.permissionInput?.outsideSubject }),
       grantedHosts: hosts,
       executionGrants,
       ...(f.projectWriteAuthority && { projectWriteAuthority: f.projectWriteAuthority }),
@@ -949,11 +952,7 @@ export class SandboxOperationAuthority {
             runId: ctx.actor.runId,
           })
         : undefined;
-    const effectiveProfile: PermissionProfile = unattended
-      ? taskApproval && delegation
-        ? "full-access"
-        : "request-approval"
-      : view.profile;
+    const effectiveProfile: PermissionProfile = unattended ? "request-approval" : view.profile;
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the
     // instance and records its evidence before the first operation is admitted

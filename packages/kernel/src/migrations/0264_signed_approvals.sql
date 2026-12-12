@@ -57,6 +57,15 @@ CREATE TABLE IF NOT EXISTS device_delegations (
   FOREIGN KEY (org_id, task_id) REFERENCES automations(org_id, id) ON DELETE CASCADE
 );
 
+-- One current statement per device and target. Replacement retires the old statement
+-- in the same transaction, even when its signature has already expired.
+CREATE UNIQUE INDEX IF NOT EXISTS device_delegations_current_conversation_uidx
+  ON device_delegations (org_id, device_id, conversation_id)
+  WHERE conversation_id IS NOT NULL AND revoked_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS device_delegations_current_task_uidx
+  ON device_delegations (org_id, device_id, task_id)
+  WHERE task_id IS NOT NULL AND revoked_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS device_delegations_live_key_idx
   ON device_delegations (org_id, (signature->>'keyId')) WHERE revoked_at IS NULL;
 
@@ -123,3 +132,17 @@ ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS keys_revision jsonb;
 ALTER TABLE approvals DROP CONSTRAINT IF EXISTS approvals_kind_check;
 ALTER TABLE approvals ADD CONSTRAINT approvals_kind_check
   CHECK (kind IN ('tool', 'network', 'git', 'command', 'secure_input', 'signature'));
+
+-- A task delegation settles only the crossing recorded in the review event.
+ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_source_check;
+ALTER TABLE permission_call_grants ADD CONSTRAINT permission_call_grants_source_check
+  CHECK (source IN ('human', 'review-model', 'full-access', 'task-grant')) NOT VALID;
+ALTER TABLE permission_call_grants VALIDATE CONSTRAINT permission_call_grants_source_check;
+-- the evidence shape of each source (0150 created it unnamed: PostgreSQL named it `_check`)
+ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_check;
+ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_evidence_check;
+ALTER TABLE permission_call_grants ADD CONSTRAINT permission_call_grants_evidence_check
+  CHECK ((source = 'human' AND approval_id IS NOT NULL AND decided_by IS NOT NULL AND review_event_seq IS NULL)
+    OR (source IN ('review-model', 'full-access', 'task-grant') AND approval_id IS NULL AND decided_by IS NULL
+      AND review_event_seq IS NOT NULL)) NOT VALID;
+ALTER TABLE permission_call_grants VALIDATE CONSTRAINT permission_call_grants_evidence_check;
