@@ -12,12 +12,14 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import type { SigningRequest } from "../../src/signing/signing-requests.service.js";
 import { admissionUnavailableText } from "../../src/tools/builtins/sandbox/common.js";
 import {
   FAKE_INSTANCE_PERMISSION_SUPPORT,
   readFakeSandboxOps,
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
+import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -528,6 +530,8 @@ describe("a dial-in device's project outside its fixed workspace", () => {
         c.toLowerCase(),
       );
       switch (op) {
+        case "signed":
+          return { applied: true };
         case "resume":
           return "resumed";
         case "stat": {
@@ -613,11 +617,26 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       15_000,
       "the device report stored",
     );
-    // the owner adds the project through replica B (relative to the reported home)
+    const signer = await pinTestDeviceKey(db, {
+      orgId,
+      accountId: ownerId,
+      deviceId,
+      origin: "https://cap.example",
+    });
+    const url = `/api/v1/orgs/${orgId}/devices/${deviceId}/projects`;
+    const prepared = await ownerB({ method: "POST", url, payload: { path: "code/app" } });
+    expect(prepared.statusCode, prepared.body).toBe(409);
+    const request = prepared.json().error.details[0].signingRequest as SigningRequest;
+    const asserted = await ownerB({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+      payload: await signer.sign(request.statement),
+    });
+    expect(asserted.statusCode, asserted.body).toBe(204);
     const added = await ownerB({
       method: "POST",
-      url: `/api/v1/orgs/${orgId}/devices/${deviceId}/projects`,
-      payload: { path: "code/app" },
+      url,
+      payload: { path: "code/app", signingRequestId: request.id },
     });
     expect(added.statusCode, added.body).toBe(201);
     const conv = await conversation(deviceId, "app");

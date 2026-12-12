@@ -22,6 +22,7 @@ import {
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
 import { type ScriptRule, scriptRules } from "../fixtures/plugins/model-script/index.js";
+import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -210,6 +211,7 @@ async function scene(): Promise<Scene> {
 
 interface LocalDevice {
   deviceId: string;
+  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
   machine: EnvelopeMachine;
   /** The requests of `op` the machine received, oldest first. */
   reqs(op: string): KernelReq[];
@@ -326,9 +328,16 @@ async function localDevice(
     15_000,
     "the device report stored",
   );
+  const signing = await pinTestDeviceKey(db, {
+    orgId: s.orgId,
+    accountId: ownerId,
+    deviceId,
+    origin: "https://cap.example",
+  });
   return {
     deviceId,
     machine,
+    signing,
     reqs: (op) =>
       machine.frames.filter((f): f is KernelReq => f.type === "req" && String(f.op) === op),
   };
@@ -452,7 +461,23 @@ async function approveThrough(
   conv: string,
   askId: string,
   terminal: number,
+  device: LocalDevice,
 ): Promise<ToolResult> {
+  const row = await db
+    .selectFrom("approvals")
+    .select("detail")
+    .where("id", "=", askId)
+    .executeTakeFirstOrThrow();
+  if ((row.detail as { signingRequests?: unknown } | null)?.signingRequests) {
+    for (const request of approvalSigningRequests(row.detail)) {
+      const response = await ownerB({
+        method: "POST",
+        url: `/api/v1/orgs/${s.orgId}/signing-requests/${request.id}/assertion`,
+        payload: await device.signing.sign(request.statement),
+      });
+      expect(response.statusCode, response.body).toBe(204);
+    }
+  }
   const res = await ownerB({
     method: "POST",
     url: `/api/v1/orgs/${s.orgId}/approvals/${askId}/decision`,
@@ -479,17 +504,6 @@ const autoGrantAudits = (deviceId: string) =>
     .where("target", "=", deviceId)
     .orderBy("at")
     .execute();
-
-const reviewedEvents = async (conv: string) =>
-  (
-    await db
-      .selectFrom("conversation_events")
-      .select("payload")
-      .where("conversation_id", "=", conv)
-      .where("type", "=", "permission_reviewed")
-      .orderBy("seq")
-      .execute()
-  ).map((e) => e.payload as Record<string, unknown>);
 
 const scopeOf = (req: KernelReq) => (req.args as { scope: Scope }).scope;
 const commandOf = (req: KernelReq) => String((req.args as { command?: unknown }).command);
@@ -553,13 +567,7 @@ function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
 }
 
 describe("profile × crossing on a dial-in device: approvals through replica B, runs on replica A", () => {
-  /**
-   * Runs the four crossings in one conversation under `profile` on a device whose owner network is
-   * the allowlist (so a new host is a crossing). Request approval: every crossing asks the person,
-   * approved through replica B, and runs once. Approve for me: the review model allows each. Full
-   * access: nobody is asked; each crossing is auto-granted once, recorded and audited, and the
-   * sensitive command runs, recorded.
-   */
+  /** Widening needs a signed approval under each profile. Sensitive commands use the profile. */
   async function matrix(profile: Profile): Promise<void> {
     const s = await scene();
     const d = await localDevice(s, { network: "allowlist", allowedDomains: [HOST] });
@@ -575,7 +583,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     for (const kind of KINDS) {
       const { key, input } = crossings[kind];
       let r: ToolResult;
-      if (profile === "request-approval") {
+      if (profile === "request-approval" || kind !== "sensitive") {
         const effects = () => d.reqs("exec").length + d.reqs("writeFile").length;
         const before = effects();
         await postMessage(ownerA, s.orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
@@ -588,7 +596,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
           expect(ask.detail).toMatchObject({
             permissionScope: { writeDirectories: [`/srv/cap-${profile}`] },
           });
-        r = await approveThrough(s, conv, ask.id, ++n);
+        r = await approveThrough(s, conv, ask.id, ++n, d);
         expect(r.payload.review).toMatchObject({ decision: "allow", by: "person" });
       } else {
         r = await call(s, conv, key, input, ++n);
@@ -603,90 +611,59 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     }
 
     const grants = await grantsOf(conv);
-    // a grant per crossing; the sensitive command has no reach to grant. The person's approval of
-    // a directory on a device with an owner is the conversation's directory instead (24 h), not a
-    // grant of the one call
-    const person = profile === "request-approval";
-    expect(grants.map((g) => g.scope_kind)).toEqual(
-      person ? ["sandbox-escalation"] : ["directories-and-hosts", "sandbox-escalation"],
-    );
-    const source = person ? "human" : profile === "approve-for-me" ? "review-model" : "full-access";
-    expect(grants.map((g) => g.source)).toEqual(person ? [source] : [source, source]);
+    expect(grants.map((g) => [g.scope_kind, g.source])).toEqual([["sandbox-escalation", "human"]]);
     const directories = await db
       .selectFrom("conversation_device_directories")
-      .select(["path", "granted_by"])
+      .select(["path", "granted_by", "signature"])
       .where("root_conversation_id", "=", conv)
       .execute();
-    expect(directories).toEqual(
-      person ? [{ path: `/srv/cap-${profile}`, granted_by: ownerId }] : [],
-    );
-    const audits = await autoGrantAudits(d.deviceId);
+    expect(directories).toEqual([
+      { path: `/srv/cap-${profile}`, granted_by: ownerId, signature: expect.any(Object) },
+    ]);
+    expect(await autoGrantAudits(d.deviceId)).toEqual([]);
     const approvals = await db
       .selectFrom("approvals")
       .select("status")
       .where("conversation_id", "=", conv)
       .execute();
-    if (profile === "full-access") {
-      // recorded exactly once each: the grant, its permission_reviewed event and the audit row
-      expect(audits.map((a) => (a.detail as { kind: string }).kind)).toEqual([
-        "directory",
-        "outside-sandbox",
-      ]);
-      expect(audits.every((a) => a.actor_account_id === ownerId)).toBe(true);
-      const reviewed = await reviewedEvents(conv);
-      expect(reviewed.map((e) => [e.decisionSource, e.crossing])).toEqual([
-        ["full-access", "directory"],
-        ["full-access", "outside-sandbox"],
-      ]);
-      expect(grants.map((g) => g.review_event_seq)).toEqual(
-        expect.arrayContaining([expect.any(Number)]),
-      );
-      expect(approvals).toEqual([]);
-      // nobody decided: the review model was never asked
-      expect(await reviewModelCalls(conv)).toBe(0);
-    } else {
-      expect(audits).toEqual([]);
-      expect(approvals.map((a) => a.status)).toEqual(
-        profile === "request-approval" ? ["approved", "approved", "approved"] : [],
-      );
-      if (profile === "approve-for-me") expect(await reviewModelCalls(conv)).toBe(3);
-    }
+    expect(approvals.map((a) => a.status)).toEqual(
+      profile === "request-approval"
+        ? ["approved", "approved", "approved"]
+        : ["approved", "approved"],
+    );
+    expect(await reviewModelCalls(conv)).toBe(profile === "approve-for-me" ? 1 : 0);
   }
 
   it("Request approval: every crossing asks the person (approved on B) and runs once on A", async () => {
     await matrix("request-approval");
   });
-  it("Approve for me: the review model decides every crossing", async () => {
+  it("Approve for me: widening asks the person while the review model decides the sensitive command", async () => {
     await matrix("approve-for-me");
   });
-  it("Full access: every crossing is auto-granted once, recorded and audited; the sandbox stays", async () => {
+  it("Full access: widening asks the person while the sensitive command keeps its profile", async () => {
     await matrix("full-access");
   });
 
-  it("Full access: an escalation carrying a credential consent goes to the review model", async () => {
+  it("Full access: an escalation carrying credential consent still asks for a signature", async () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     await setProfile(s, conv, "full-access");
     reviewModelAnswers("allow");
-    const r = await call(
-      s,
-      conv,
-      "Bash",
-      {
-        command: "gh auth token",
-        description: "Token",
-        sandbox: "escalated",
-        justification: JUSTIFICATION,
-      },
-      2,
-    );
+    const input = {
+      command: "gh auth token",
+      description: "Token",
+      sandbox: "escalated",
+      justification: JUSTIFICATION,
+    };
+    await postMessage(ownerA, s.orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
+    const ask = await pendingAsk(conv);
+    const r = await approveThrough(s, conv, ask.id, 2, d);
     expect(r.payload.isError, r.payload.content).toBe(false);
-    expect(r.payload.review).toMatchObject({ decisionSource: "review-model", by: "classifier" });
-    expect(await reviewModelCalls(conv)).toBe(1);
-    // not an auto-grant: the review model's grant, no auto-grant audit row
-    expect((await grantsOf(conv)).map((g) => g.source)).toEqual(["review-model"]);
+    expect(r.payload.review).toMatchObject({ by: "person" });
+    expect(await reviewModelCalls(conv)).toBe(0);
+    expect((await grantsOf(conv)).map((g) => g.source)).toEqual(["human"]);
     expect(await autoGrantAudits(d.deviceId)).toEqual([]);
     const exec = d.reqs("exec").find((x) => commandOf(x) === "gh auth token");
     expect(exec && scopeOf(exec).rules?.outsideSandbox).toBe(true);
@@ -694,12 +671,10 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
 });
 
 describe("a profile change while a card waits", () => {
-  it("Approve for me → Full access: the card is superseded, the crossing auto-granted and run once", async () => {
+  it("a profile change replaces a pending signing request and the signed crossing runs once", async () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
-    // the review model is unsure: the crossing falls back to the person
-    reviewModelAnswers("ask");
     const target = "/srv/cap-switch/note.txt";
     await postMessage(
       ownerA,
@@ -721,21 +696,19 @@ describe("a profile change while a card waits", () => {
       "the run waiting on the card",
     );
     await setProfile(s, conv, "full-access");
-    await waitForTerminal(db, conv, 1, 60_000);
-    const r = (await results(conv)).at(-1) as ToolResult;
+    const replacement = await pendingAsk(conv);
+    expect(replacement.id).not.toBe(ask.id);
+    const r = await approveThrough(s, conv, replacement.id, 1, d);
     expect(r.payload.isError, r.payload.content).toBe(false);
-    expect(r.payload.review).toMatchObject({
-      decisionSource: "full-access",
-      crossing: "directory",
-    });
+    expect(r.payload.review).toMatchObject({ by: "person", crossing: "directory" });
     const card = await db
       .selectFrom("approvals")
       .select("status")
       .where("id", "=", ask.id)
       .executeTakeFirstOrThrow();
     expect(card.status).toBe("superseded");
-    expect((await grantsOf(conv)).map((g) => g.source)).toEqual(["full-access"]);
-    expect(await autoGrantAudits(d.deviceId)).toHaveLength(1);
+    expect(await grantsOf(conv)).toEqual([]);
+    expect(await autoGrantAudits(d.deviceId)).toEqual([]);
     expect(
       d.reqs("writeFile").filter((x) => (x.args as { path?: string }).path === target),
     ).toHaveLength(1);
@@ -781,19 +754,16 @@ describe("org ceilings leave a device with an owner alone", () => {
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     await setProfile(s, conv, "full-access");
-    const escalated = await call(
-      s,
-      conv,
-      "Bash",
-      {
-        command: "sleep 301",
-        description: "Serve",
-        run_in_background: true,
-        sandbox: "escalated",
-        justification: JUSTIFICATION,
-      },
-      2,
-    );
+    const input = {
+      command: "sleep 301",
+      description: "Serve",
+      run_in_background: true,
+      sandbox: "escalated",
+      justification: JUSTIFICATION,
+    };
+    await postMessage(ownerA, s.orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
+    const ask = await pendingAsk(conv);
+    const escalated = await approveThrough(s, conv, ask.id, 2, d);
     expect(escalated.payload.isError, escalated.payload.content).toBe(false);
     const sibling = await call(
       s,
@@ -846,7 +816,7 @@ describe("org ceilings leave a device with an owner alone", () => {
     await orgSettings(s, { outsideSandbox: "allowed", deviceNetwork: { ceiling: "open" } });
     await platformNetwork({ ceiling: "allowlist", default: "allowlist" });
     await platformNetwork({ ceiling: "open", default: "open" });
-    const r = await approveThrough(s, conv, ask.id, 2);
+    const r = await approveThrough(s, conv, ask.id, 2, d);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expectRanOnce(d, "directory", "pending");
   });
