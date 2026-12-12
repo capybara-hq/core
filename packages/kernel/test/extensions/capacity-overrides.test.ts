@@ -68,6 +68,7 @@ beforeAll(async () => {
   peerRedis = new Redis(redis.url);
   const handles = handlesFor(peerPool);
   peer = new CapacityOverrides(
+    kernel.app.get(KernelConfigService),
     handles.db,
     handles.txHost,
     new CacheService(peerRedis, createLogger("error", { write: () => {} })),
@@ -256,7 +257,26 @@ it("requires browser step-up for pooling and compares a reset with its inherited
     payload: { mode: "inherit" },
   });
   expect(inherit.statusCode, inherit.body).toBe(200);
-  // Inheriting auto from an explicitly pooled deployment narrows the setting.
+  const explicit = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "auto" } });
+  expect(explicit.statusCode).toBe(200);
+  const config = kernel.app.get(KernelConfigService);
+  const current = config.get();
+  const get = vi
+    .spyOn(config, "get")
+    .mockReturnValue({
+      ...current,
+      extensionHost: {
+        ...current.extensionHost,
+        capacity: { ...current.extensionHost.capacity, lanes: { mode: "pooled" } },
+      },
+    });
+  try {
+    const reset = await pat("PATCH", path, { mode: null });
+    expect(reset.json()).toMatchObject({ error: { code: "auth.reauth_browser_required" } });
+  } finally {
+    get.mockRestore();
+  }
+  // Inheriting auto from an explicit auto override leaves placement unchanged.
   expect((await pat("PATCH", path, { mode: null })).statusCode).toBe(200);
 });
 

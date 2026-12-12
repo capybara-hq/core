@@ -759,6 +759,13 @@ All four open questions were resolved by accepting the recommendations.
    pooled groups only for kernel-computed eligible revisions (platform-owned, platform-scope
    approval, no raw-secret read, no full access) serving orgs whose traffic would not keep a
    warm lane busy. Org-owned revisions are never pooled (§2).
+   **Coordinator decision, 2026-12-13 (4.1b).** Give each resident org generation its own
+   bounded Worker inside the pooled child. This prevents ordinary module variables, setup
+   closures and dependency caches from carrying data across orgs. Workers share a process and
+   cannot isolate malicious code. Only reviewed platform custodians qualify. Named grants
+   cover a limited audience and stay dedicated. Compare resident RSS and cold start against
+   dedicated lanes at equal load under unchanged Linux limits. If the mechanism fails or
+   density is not materially better, keep both pooled and auto dedicated pending redesign.
 2. **D2 placement:** replica-local lane groups with one dedicated Engine and guard per node,
    shared by the kernel pods on that node (a DaemonSet in Kubernetes). No separate lane-hosting
    kernel role (§4, §5).

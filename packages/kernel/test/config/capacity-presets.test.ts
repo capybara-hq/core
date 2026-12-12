@@ -27,6 +27,7 @@ describe("extensionHost.capacity presets", () => {
     expect(STANDARD_CAPACITY).toEqual({
       preset: "standard",
       laneClass: "auto",
+      laneMode: "auto",
       servingLanes: 8,
       maxLanesPerGroup: 8,
       callsPerLane: 16,
@@ -107,12 +108,12 @@ describe("extensionHost.capacity presets", () => {
 
   it("drops an unknown key with a warning and keeps the valid explicit fields", () => {
     takeConfigFallbacks();
-    const parsed = parse({ capacity: { lanes: 9, callsPerLane: 12, servingLanes: 0 } });
+    const parsed = parse({ capacity: { unknownLimit: 9, callsPerLane: 12, servingLanes: 0 } });
     expect(parsed).toEqual({ callsPerLane: 12 });
     expect(resolveCapacity(parsed)).toEqual({ ...STANDARD_CAPACITY, callsPerLane: 12 });
     expect(takeConfigFallbacks().sort()).toEqual([
-      "extensionHost.capacity.lanes",
       "extensionHost.capacity.servingLanes",
+      "extensionHost.capacity.unknownLimit",
     ]);
   });
 
@@ -120,6 +121,7 @@ describe("extensionHost.capacity presets", () => {
     const config = resolveConfig(base, {
       CAPYBARA_EXTENSION_HOST__CAPACITY__PRESET: "large",
       CAPYBARA_EXTENSION_HOST__CAPACITY__SERVING_LANES: "6",
+      CAPYBARA_EXTENSION_HOST__CAPACITY__LANES__MODE: "dedicated",
       CAPYBARA_EXTENSION_HOST__CAPACITY__LANE_CLASS: "stream",
       CAPYBARA_EXTENSION_HOST__CAPACITY__CALLS_PER_LANE: "-3",
     });
@@ -127,9 +129,17 @@ describe("extensionHost.capacity presets", () => {
       preset: "large",
       servingLanes: 6,
       laneClass: "stream",
+      laneMode: "dedicated",
       callsPerLane: CAPACITY_FIELDS.callsPerLane.presets.large,
     });
     takeConfigFallbacks();
+  });
+
+  it("warns on malformed placement and preserves independent capacity fields", () => {
+    takeConfigFallbacks();
+    const parsed = parse({ capacity: { lanes: { mode: "unknown" }, callsPerLane: 11 } });
+    expect(resolveCapacity(parsed)).toMatchObject({ laneMode: "auto", callsPerLane: 11 });
+    expect(takeConfigFallbacks()).toEqual(["extensionHost.capacity.lanes.mode"]);
   });
 
   it("documents every field with its env var, preset values and hot flag", () => {
@@ -137,7 +147,7 @@ describe("extensionHost.capacity presets", () => {
       field.path.startsWith("extensionHost.capacity."),
     );
     expect(fields.map((field) => field.path).sort()).toEqual(
-      ["preset", "laneClass", ...CAPACITY_FIELD_NAMES]
+      ["preset", "laneClass", "lanes.mode", ...CAPACITY_FIELD_NAMES]
         .map((name) => `extensionHost.capacity.${name}`)
         .sort(),
     );

@@ -101,6 +101,7 @@
   "extensions/isolated-http-route.test.ts",
   "extensions/isolated-identity-source.test.ts",
   "extensions/isolated-lanes.test.ts",
+  "extensions/isolated-pool.test.ts",
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-metrics.test.ts",
   "extensions/isolated-network-policy-cache.test.ts",

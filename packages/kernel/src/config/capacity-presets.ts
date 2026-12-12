@@ -262,12 +262,16 @@ export const CAPACITY_FIELDS = {
   },
 } as const satisfies Record<string, CapacityFieldSpec>;
 
+export const CAPACITY_LANE_MODES = ["dedicated", "auto", "pooled"] as const;
+export type CapacityLaneMode = (typeof CAPACITY_LANE_MODES)[number];
+
 export type CapacityField = keyof typeof CAPACITY_FIELDS;
 export const CAPACITY_FIELD_NAMES = Object.keys(CAPACITY_FIELDS) as CapacityField[];
 
 /** The resolved limits: every field has a value. */
 export type IsolatedCapacity = {
   readonly preset: CapacityPreset;
+  readonly laneMode: CapacityLaneMode;
   readonly laneClass: CapacityLaneClass;
 } & {
   readonly [K in CapacityField]: number;
@@ -276,6 +280,7 @@ export type IsolatedCapacity = {
 /** The parsed config object: fields left out (or invalid) are undefined. */
 export type CapacityConfig = {
   preset?: CapacityPreset | undefined;
+  lanes?: { mode?: CapacityLaneMode | undefined } | undefined;
   laneClass?: CapacityLaneClass | undefined;
 } & { [K in CapacityField]?: number | undefined };
 
@@ -305,9 +310,13 @@ export function resolveCapacity(config: CapacityConfig | undefined): IsolatedCap
     config?.laneClass && CAPACITY_LANE_CLASSES.includes(config.laneClass)
       ? config.laneClass
       : "auto";
-  const resolved: Record<string, number | CapacityPreset | CapacityLaneClass> = {
+  const resolved: Record<string, number | CapacityPreset | CapacityLaneClass | CapacityLaneMode> = {
     preset,
     laneClass,
+    laneMode:
+      config?.lanes?.mode && CAPACITY_LANE_MODES.includes(config.lanes.mode)
+        ? config.lanes.mode
+        : "auto",
   };
   for (const field of CAPACITY_FIELD_NAMES) {
     const value = config?.[field];

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { z } from "zod";
+import { resolveCapacity } from "../../config/capacity-presets.js";
 import { ApiError } from "../../errors.js";
 import { audit } from "../../identity/audit.js";
 import { SuperAdminLock } from "../../identity/super-admin.js";
 import { CacheService } from "../../infra/cache/cache.service.js";
 import { Cacheable } from "../../infra/cache/cacheable.decorator.js";
+import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { afterCommit } from "../../infra/database/after-commit.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
@@ -39,8 +41,6 @@ interface Actor {
 const CACHE_TTL = 15;
 const GENERATION_TTL = 86_400;
 const generationKey = (plugin: string) => `capacity-override-generation:${plugin}`;
-// The C2 design's inherited mode. The C1 capacity presets have no lane mode yet.
-const DEFAULT_MODE: Mode = "auto";
 const poolingRank = { dedicated: 0, auto: 1, pooled: 2 } satisfies Record<Mode, number>;
 
 function effectiveMode(override: Override | null, inherited: Mode): Mode {
@@ -50,6 +50,7 @@ function effectiveMode(override: Override | null, inherited: Mode): Mode {
 @Injectable()
 export class CapacityOverrides {
   constructor(
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(CacheService) readonly cacheService: CacheService,
@@ -104,7 +105,8 @@ export class CapacityOverrides {
       }
       const schema = orgId === null ? DeploymentCapacityOverride : OrgCapacityOverride;
       const after = Object.keys(values).length === 0 ? null : schema.parse(values);
-      const inherited = orgId === null ? DEFAULT_MODE : effectiveMode(rows.extension, DEFAULT_MODE);
+      const defaultMode = resolveCapacity(this.config.get().extensionHost.capacity).laneMode;
+      const inherited = orgId === null ? defaultMode : effectiveMode(rows.extension, defaultMode);
 
       if (actor.requireRecentBrowser) {
         await actor.requireRecentBrowser();
