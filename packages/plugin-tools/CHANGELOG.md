@@ -1,5 +1,21 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.46
+
+### Patch Changes
+
+- e38bcbd: Catalog 14 lets isolated revisions register policy hooks and tightens in-process checks too.
+  In both modes only a successful `undefined` return allows the action. Return exactly
+  `{ deny: string }` to deny with a reason. Verdicts must fit in 16 KiB. Missing, malformed, late or
+  revoked decisions deny the action. Existing policy-only server grants move to isolation
+  without another approval. The kernel retires those forcing reasons after all live replicas
+  upgrade and preserves unrelated server permissions.
+- Updated dependencies [e38bcbd]
+- Updated dependencies [6f8fdf9]
+- Updated dependencies [7807582]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.124
+  - @capybara-hq/kernel@0.1.0-rc.177
+
 ## 0.1.0-rc.45
 
 ### Patch Changes
