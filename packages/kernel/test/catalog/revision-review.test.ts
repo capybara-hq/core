@@ -23,6 +23,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { mayPrewarmInstall } from "../../src/extensions/approved-permissions.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -555,7 +556,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     }
   });
 
-  it.each(["abort", "failure", "scope", "success"] as const)(
+  it.each(["abort", "erased", "other", "failure", "scope", "success"] as const)(
     "frozen catalog %s binds browser confirmation to publication",
     async (mode) => {
       const name = `rr-frozen-${mode}`;
@@ -610,6 +611,19 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         .mockResolvedValue([]);
       const ops = k.app.get(ExtensionAdminOps);
       const install = ops.install.bind(ops);
+      const freezing = vi.spyOn(store, "freeze");
+      let warmAfterErasure: boolean | undefined;
+      const different =
+        mode === "other"
+          ? (
+              await accountsFor(db).createLocal({
+                login: "other-reviewer",
+                password: PW,
+                displayName: "Other reviewer",
+                superAdmin: true,
+              })
+            ).id
+          : undefined;
       let deferred = false;
       let previous: typeof before | undefined;
       const stage = vi.spyOn(ops, "install").mockImplementationOnce(async (...args) => {
@@ -622,6 +636,18 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
           .executeTakeFirstOrThrow();
         deferred = attempt.phase === "freezing";
         if (mode === "abort") await store.abort(name, attempt.id);
+        if (mode === "erased" || mode === "other") {
+          // Model the attribution clear performed by the account erasure batch, or a
+          // different reviewer. Keep the calling account active to isolate the attempt check.
+          await db
+            .updateTable("extension_install_attempts")
+            .set({ reviewer: different ?? null })
+            .where("id", "=", attempt.id)
+            .execute();
+          const permit = freezing.mock.calls.at(-1)?.[0];
+          if (!permit) throw new Error("Missing frozen permit");
+          warmAfterErasure = await mayPrewarmInstall(db, permit);
+        }
         return result;
       });
       const platform = k.app.get(PlatformComponents);
@@ -660,8 +686,11 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         });
         expect(deferred, result.body).toBe(true);
         expect.soft(previous).toEqual(before);
-        expect(promoted, result.body).toBe(mode === "abort" ? undefined : "1.0.0");
-        expect(during, result.body).toBe(mode === "abort" ? undefined : "freezing");
+        const noApply = mode === "abort" || mode === "erased" || mode === "other";
+        if (mode === "erased") expect(warmAfterErasure).toBe(false);
+        if (mode === "other") expect(warmAfterErasure).toBe(true);
+        expect(promoted, result.body).toBe(noApply ? undefined : "1.0.0");
+        expect(during, result.body).toBe(noApply ? undefined : "freezing");
         const attempt = await db
           .selectFrom("extension_install_attempts")
           .selectAll()
@@ -672,7 +701,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
           .select("platform_synced_version")
           .where("id", "=", itemId)
           .executeTakeFirstOrThrow();
-        expect(attempt.reviewer).toBe(adminId);
+        expect(attempt.reviewer).toBe(mode === "erased" ? null : (different ?? adminId));
         expect(attempt.review_hash).toBe(review.hash);
         expect(attempt.review_intent).toMatchObject({
           replaceScope: true,
@@ -705,6 +734,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
           });
         }
       } finally {
+        freezing.mockRestore();
         applying.mockRestore();
         stage.mockRestore();
         members.mockRestore();

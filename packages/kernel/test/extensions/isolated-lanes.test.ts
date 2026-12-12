@@ -416,6 +416,37 @@ it("fences staged and retiring generations and cancels only leftover calls with 
   stream.resolve();
 });
 
+it.each(["commit", "abort"] as const)(
+  "holds a real reservation across a %s freeze before sending RPC",
+  async (decision) => {
+    const lanes = supervisor();
+    await lanes.register();
+    const entered = gate();
+    const ready = gate();
+    beforeInitialize = async () => {
+      entered.resolve();
+      await ready.promise;
+    };
+    const wait = vi.spyOn(lanes, "waitForDecision");
+    const pending = lanes.invoke("run", ["reserved"], org("a"));
+    const outcome = pending.catch((error: unknown) => error);
+    await entered.promise;
+    const resume = lanes.freezeDispatch();
+    ready.resolve();
+    await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+    expect(created.at(-1)?.invoked).toEqual([]);
+    if (decision === "commit") {
+      await lanes.beginDrain(performance.now() + 1000);
+      expect(await outcome).toMatchObject({ code: "draining" });
+      expect(created.at(-1)?.invoked).toEqual([]);
+    } else {
+      resume();
+      expect(await outcome).toBe("reserved");
+      expect(created.at(-1)?.invoked).toEqual(["reserved"]);
+    }
+  },
+);
+
 it("rejects a reserved cold invocation before it can cross the generation fence", async () => {
   const lanes = supervisor();
   await lanes.register();

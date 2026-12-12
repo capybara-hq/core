@@ -170,6 +170,12 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   const dir = await mkdtemp(join(tmpdir(), "overlap-"));
   try {
     for (const statement of [
+      "CREATE INDEX IF NOT EXISTS ix ON t USING gin (value)",
+      "CREATE INDEX IF NOT EXISTS ix ON t (lower(value))",
+      "ALTER TABLE t ADD COLUMN x text DEFAULT $$hidden$$",
+      "ALTER TABLE t ADD COLUMN x text DEFAULT E'\\n'",
+      "ALTER TABLE t ADD COLUMN x int /* comment */ , /* nested /* x */ */ DROP COLUMN y",
+      "CREATE TABLE IF NOT EXISTS safe (id int); /* harmless */ UPDATE t SET value=1",
       "DROP INDEX IF EXISTS ix",
       "DROP VIEW IF EXISTS v",
       "DROP FUNCTION IF EXISTS f()",
@@ -428,9 +434,29 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       .where("replica_id", "=", "leaving")
       .executeTakeFirst();
   expect(await participant()).toMatchObject({ incarnation: leaving.incarnation });
-  await new ReplicaIsolationStore(handles.db, {} as never).remove("leaving");
-  expect(await participant()).toBeDefined();
+  const replacement = new ReplicaIsolationStore(handles.db, {
+    get: () => ({ extensionHost: { isolation: {} }, http: {} }),
+  } as never);
+  await replacement.write("leaving", {
+    probe: { at: new Date(), result: { ok: true } },
+    placement: [],
+  });
+  await replacement.remove("leaving");
+  // A replacement exiting must not delete a receipt for the previous incarnation.
+  expect(await participant()).toMatchObject({ incarnation: leaving.incarnation });
+  await replacement.write("leaving", {
+    probe: { at: new Date(), result: { ok: true } },
+    placement: [],
+  });
+  await db
+    .updateTable("extension_install_participants")
+    .set({ incarnation: replacement.incarnation })
+    .where("attempt_id", "=", next.attemptId)
+    .where("replica_id", "=", "leaving")
+    .execute();
   await leaving.remove("leaving");
+  expect(await participant()).toMatchObject({ incarnation: replacement.incarnation });
+  await replacement.remove("leaving");
   expect(await participant()).toBeUndefined();
   expect(
     await ensureMigrated(
@@ -462,12 +488,21 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     expect(await current()).toMatchObject({ sha256: a, migrated_sha: a, approved_version: "1" });
   }
   await publish(async () => {
+    for (const table of ["extension_replica_isolation", "extension_replica_status"]) {
+      await expect(
+        raw.transaction().execute(async (trx) => {
+          await sql`lock table capybara.${sql.id(table)} in row exclusive mode nowait`.execute(trx);
+        }),
+      ).rejects.toMatchObject({ code: "55P03" });
+    }
     const { rows } = await sql<{
       name: string;
       setting: string;
     }>`select name,setting from pg_settings
-      where name in ('lock_timeout','statement_timeout')`.execute(handles.db.db);
-    expect(rows).toHaveLength(2);
+      where name in ('lock_timeout','statement_timeout','transaction_timeout')`.execute(
+      handles.db.db,
+    );
+    expect(rows).toHaveLength(3);
     for (const row of rows) {
       expect(Number(row.setting), row.name).toBeGreaterThan(0);
       expect(Number(row.setting), row.name).toBeLessThanOrEqual(5000);
@@ -542,4 +577,31 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     .where("id", "=", next.attemptId)
     .execute();
   expect(await confirm("allowed")).toBe(false);
+});
+
+it("allows staged indexes only on tables created earlier in the pending batch", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "staged-index-"));
+  const owner = { schema: "plugin_batch", dir };
+  const expand = () => migrate(postgres.url, owner, { expandOnly: true });
+  const file = (n: number, body: string) => writeFile(join(dir, "000" + n + "_expand.sql"), body);
+  try {
+    await file(1, "CREATE TABLE IF NOT EXISTS old_table (id int)");
+    await expand();
+    await file(2, "CREATE INDEX IF NOT EXISTS bad ON old_table (id)");
+    await expect.soft(expand()).rejects.toThrow(/expand-only/);
+    await file(
+      2,
+      "CREATE TABLE IF NOT EXISTS old_table (id int); CREATE INDEX IF NOT EXISTS bad ON old_table (id)",
+    );
+    await expect.soft(expand()).rejects.toThrow(/expand-only/);
+    await file(2, 'CREATE TABLE IF NOT EXISTS "NewTable" (id int)');
+    await file(3, 'CREATE INDEX IF NOT EXISTS good ON "NewTable" (id)');
+    expect((await expand()).applied).toHaveLength(2);
+    const result = await sql<{
+      name: string;
+    }>`select to_regclass('plugin_batch.good')::text as name`.execute(raw);
+    expect(result.rows[0]?.name).toBeTruthy();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

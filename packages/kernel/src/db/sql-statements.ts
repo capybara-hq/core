@@ -186,11 +186,24 @@ export function destructiveStatements(sql: string): SqlStatement[] {
  * The splitter masks quoted identifiers and strings. Reject escape and dollar syntax
  * before splitting so opaque code or different string boundaries cannot hide another action.
  */
-export function isStagedExpansion(source: string): boolean {
+export function isStagedExpansion(
+  source: string,
+  created: Set<string>,
+  existing: ReadonlySet<string>,
+): boolean {
   if (/[\\$]/.test(source)) return false;
-  return splitSqlStatements(source).every(({ text }) => {
+  // Only unqualified names in the extension schema can establish an index target.
+  // Never conflate the splitter’s masked quoted identifiers or PostgreSQL-truncated names.
+  const relation = (name: string, quoted: string | undefined) => {
+    const value = name === '""' ? quoted : name.toLowerCase();
+    return value && /^[a-z_][a-z_0-9]{0,62}$/i.test(value) ? value : undefined;
+  };
+  return splitSqlStatements(source).every(({ text, quoted }) => {
     const create = /^CREATE TABLE IF NOT EXISTS (?:[\w"]+\.)?[\w"]+ *\((.+)\)$/i.exec(text);
-    if (create)
+    if (create) {
+      const name = /^CREATE TABLE IF NOT EXISTS ([\w"]+) *\(/i.exec(text)?.[1];
+      const table = name && relation(name, quoted[0]);
+      if (table && !existing.has(table)) created.add(table);
       return (
         create[1]
           ?.split(",")
@@ -200,12 +213,13 @@ export function isStagedExpansion(source: string): boolean {
             ),
           ) === true
       );
-    if (
-      /^CREATE INDEX IF NOT EXISTS [\w"]+ ON (?:[\w"]+\.)?[\w"]+ *\([\w"]+(?:, *[\w"]+)*\)$/i.test(
-        text,
-      )
-    )
-      return true;
+    }
+    const index =
+      /^CREATE INDEX IF NOT EXISTS ([\w"]+) ON ([\w"]+) *\([\w"]+(?:, *[\w"]+)*\)$/i.exec(text);
+    if (index?.[2]) {
+      const table = relation(index[2], quoted[index[1] === '""' ? 1 : 0]);
+      return table !== undefined && created.has(table);
+    }
     const add =
       /^ALTER TABLE (?:[\w"]+\.)?[\w"]+ ADD COLUMN (?:IF NOT EXISTS )?[\w"]+ (?:bigint|int|integer|smallint|text|uuid|boolean|jsonb?|bytea|date|timestamp|timestamptz|numeric)(.*)$/i.exec(
         text,

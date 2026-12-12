@@ -271,8 +271,16 @@ export async function migrate(
     // Check every pending file before running the first one. A packaging waiver cannot
     // authorize contracting a shared schema or executing an opaque block during overlap.
     if (opts.expandOnly) {
+      // This session owns the schema migration lock. IF NOT EXISTS on an old relation
+      // is a no-op and must never authorize a write-blocking index build on that relation.
+      const prior = await client.query<{ relname: string }>(
+        "select relname from pg_catalog.pg_class where relnamespace = pg_catalog.to_regnamespace($1)",
+        [ident(schema)],
+      );
+      const existing = new Set(prior.rows.map((r) => r.relname));
+      const created = new Set<string>();
       for (const f of files) {
-        if (!done.has(f.name) && !isStagedExpansion(f.content))
+        if (!done.has(f.name) && !isStagedExpansion(f.content, created, existing))
           throw new Error(`Staged migration ${schema}/${f.name} must be expand-only`);
       }
     }

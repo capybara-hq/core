@@ -428,7 +428,9 @@ export class InstallAttempts {
   ) {
     const db = this.kdb.db;
     // Bound lock acquisition and each statement while heartbeats wait. Respect tighter
-    // session limits. The final CAS still checks the absolute deadline across statements.
+    // session limits. PG 17+ also bounds the whole transaction. On PG 15 (single) and
+    // 16 (including split), pg_settings omits transaction_timeout. The final CAS checks
+    // the absolute deadline across statements on every supported version.
     const budget = await sql`
       with remaining as (
         select least(5000, floor(extract(epoch from (expires_at-clock_timestamp()))*1000))::int as ms
@@ -436,9 +438,9 @@ export class InstallAttempts {
       )
       select set_config(name, least(ms, nullif(setting::int,0))::text, true)
       from remaining, pg_settings
-      where ms > 0 and name in ('lock_timeout','statement_timeout')
+      where ms > 0 and name in ('lock_timeout','statement_timeout','transaction_timeout')
     `.execute(db);
-    if (budget.rows.length !== 2) throw new Error("The cutover barrier expired.");
+    if (budget.rows.length < 2) throw new Error("The cutover barrier expired.");
     // Exclude a new participant registration between the last membership read and commit.
     await sql`LOCK TABLE capybara.extension_replica_isolation, capybara.extension_replica_status IN SHARE MODE`.execute(
       db,
