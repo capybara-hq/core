@@ -27,10 +27,11 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { SignedOps } from "../signing/signed-ops.js";
 import { liveSigningKeys } from "../signing/signing-keys.service.js";
-import { SigningRequests } from "../signing/signing-requests.service.js";
+import { PROJECT_EPOCH_RENEWAL_JOB } from "../signing/signing-requests.service.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
@@ -100,7 +101,6 @@ export class DialInMachines {
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
     @Inject(SignedOps) private readonly signedOps: SignedOps,
-    @Inject(SigningRequests) private readonly signingRequests: SigningRequests,
   ) {}
 
   /**
@@ -423,22 +423,21 @@ export class DialInMachines {
         .where("device_id", "=", deviceId)
         .where("signature", "is not", null)
         .execute();
-      await this.db
+      const cleared = await this.db
         .updateTable("device_projects")
         .set({ signature: null })
         .where("device_id", "=", deviceId)
-        .where("signature", "is not", null)
-        .execute();
-      afterCommit(async () => {
-        try {
-          await this.signingRequests.offerUnsignedProjects(orgId, accountId, deviceId);
-        } catch (error) {
-          this.log.warn("Project signing requests could not be re-offered", {
-            err: error,
-            deviceId,
-          });
-        }
-      });
+        .executeTakeFirst();
+      if (cleared.numUpdatedRows > 0n) {
+        const epoch = report.keysRevision.epoch;
+        await this.outbox.add({
+          orgId,
+          queue: MAINTENANCE_QUEUE_NAME,
+          name: PROJECT_EPOCH_RENEWAL_JOB,
+          jobId: `${PROJECT_EPOCH_RENEWAL_JOB}-${machineId}-${sha256Hex(epoch)}`,
+          data: { orgId, accountId, deviceId, epoch },
+        });
+      }
     }
     const current = new Map(pinned.map((key) => [key.keyId, key.fingerprint]));
     const removed = (row.pinned_keys ?? []).filter(

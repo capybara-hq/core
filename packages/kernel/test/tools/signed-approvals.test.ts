@@ -28,7 +28,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { launchRefusedText } from "../../src/sandbox/operation-intents.js";
+import { launchRefusedText, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SIGNATURE_REFUSAL_TEXT } from "../../src/sandbox/signature-refusal-text.js";
 import { projectSignatureState } from "../../src/signing/project-signature-state.js";
@@ -76,7 +76,11 @@ let machineId: string;
 let conversationId: string;
 let machine: EnvelopeMachine;
 let signer: Awaited<ReturnType<typeof createFakePasskey>>;
-let projectRecord: { applied: true } | { applied: false; reason: "revoked" } | undefined;
+let deniedWrites: string[] | undefined;
+let projectRecord:
+  | { applied: true }
+  | { applied: false; reason: "revoked" | "expired" | "malformed" | "replayed" }
+  | undefined;
 let consent: "timeout" | "never" | undefined;
 
 beforeAll(async () => {
@@ -131,6 +135,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  deniedWrites = undefined;
   consent = undefined;
   projectRecord = { applied: true };
   const issued = await withOrgScope(orgId, () =>
@@ -192,6 +197,18 @@ beforeEach(async () => {
               },
             };
           }
+          if (args.command === "pwd" && deniedWrites !== undefined)
+            return {
+              exitCode: 1,
+              stdout: "",
+              stderr: "Operation not permitted",
+              timedOut: false,
+              truncated: false,
+              ...(deniedWrites.length && {
+                dropped: deniedWrites,
+                droppedCount: deniedWrites.length,
+              }),
+            };
           const allowed = args.scope.rules?.privateHosts.includes(host) ?? false;
           return {
             exitCode: args.command === "curl db" && !allowed ? 7 : 0,
@@ -603,7 +620,7 @@ it("a background start sends the signed output path, retention, and command time
   );
 });
 
-it("re-enrollment offers a fresh signature for a recorded project", async () => {
+it("re-enrollment retries a lost project renewal after a same-epoch reconnect", async () => {
   await enroll();
   const path = devicePath("/projects");
   const response = await req({ method: "POST", url: path, payload: { path: "repo" } });
@@ -621,11 +638,26 @@ it("re-enrollment offers a fresh signature for a recorded project", async () => 
   ).toBe(201);
 
   const epoch = randomUUID();
-  await mirror(epoch, 0);
-  const pending = await req({ method: "GET", url: devicePath("/signing-requests") });
-  expect(pending.statusCode, pending.body).toBe(200);
-  const offered = (pending.json() as { signingRequests: SigningRequest[] }).signingRequests[0];
-  if (!offered) throw new Error("Expected a renewed project signing request");
+  const renewal = vi
+    .spyOn(kernel.app.get(SigningRequests), "offerUnsignedProjects")
+    .mockRejectedValueOnce(new Error("Redis unavailable after commit"));
+  let offered: SigningRequest;
+  try {
+    await mirror(epoch, 0);
+    await mirror(epoch, 0);
+    offered = await waitFor(
+      async () => {
+        const pending = await req({ method: "GET", url: devicePath("/signing-requests") });
+        expect(pending.statusCode, pending.body).toBe(200);
+        return (pending.json() as { signingRequests: SigningRequest[] }).signingRequests[0];
+      },
+      15_000,
+      "renewal retried after the lost first offer",
+    );
+    expect(renewal).toHaveBeenCalledTimes(2);
+  } finally {
+    renewal.mockRestore();
+  }
   expect(offered).toMatchObject({
     projectName: "repo",
     statement: { keysEpoch: epoch, subject: request.statement.subject },
@@ -655,6 +687,7 @@ it("a signed directory is carried for the conversation", async () => {
   expect(signed.statement).toMatchObject({
     kind: "directory",
     lifetime: "conversation",
+    text: { en: `Allow writing in ${home}/repo for this conversation.` },
     subject: `${home}/repo`,
   });
   const approved = await decide(ask.id, "once");
@@ -784,38 +817,41 @@ it("the first project write offers signing and a record must be applied before a
   expect(machine.frames.some((f) => f.type === "req" && f.op === "writeFile")).toBe(true);
 });
 
-it("a terminal project record refusal is failed and re-offers a signature", async () => {
-  await enroll();
-  await bindLegacyProject();
-  await writeProject();
-  await waitForTerminal(db, conversationId, 1, 20_000);
-  const card = (await eventsOf(db, conversationId)).find(
-    (e) => e.type === "project_signature_requested",
-  );
-  if (!card) throw new Error("Expected a conversation project signing card");
-  projectRecord = { applied: false, reason: "revoked" };
-  const signed = await assertRequest(card.payload.signingRequest as unknown as SigningRequest);
-  const replacement = await waitFor(
-    async () =>
-      (await eventsOf(db, conversationId)).find(
-        (e) => e.type === "project_signature_requested" && e.payload.reason === "failed",
-      ),
-    20_000,
-    "project record signing re-offered",
-  );
-  if (replacement.type !== "project_signature_requested")
-    throw new Error("Expected a replacement signing card");
-  expect(replacement.payload.signingRequest.id).not.toBe(card.payload.signingRequest.id);
-  expect(
-    await projectSignatureState(db, {
-      orgId,
-      deviceId,
-      path: projectRoot,
-      signature: signed,
-      epoch: signed.statement.keysEpoch,
-    }),
-  ).toBe("failed");
-});
+it.each(["revoked", "expired", "replayed", "malformed"] as const)(
+  "a %s project record refusal re-offers a signature",
+  async (reason) => {
+    await enroll();
+    await bindLegacyProject();
+    await writeProject();
+    await waitForTerminal(db, conversationId, 1, 20_000);
+    const card = (await eventsOf(db, conversationId)).find(
+      (e) => e.type === "project_signature_requested",
+    );
+    if (!card) throw new Error("Expected a conversation project signing card");
+    projectRecord = { applied: false, reason };
+    const signed = await assertRequest(card.payload.signingRequest as unknown as SigningRequest);
+    const replacement = await waitFor(
+      async () =>
+        (await eventsOf(db, conversationId)).find(
+          (e) => e.type === "project_signature_requested" && e.payload.reason === "failed",
+        ),
+      20_000,
+      "project record signing re-offered",
+    );
+    if (replacement.type !== "project_signature_requested")
+      throw new Error("Expected a replacement signing card");
+    expect(replacement.payload.signingRequest.id).not.toBe(card.payload.signingRequest.id);
+    expect(
+      await projectSignatureState(db, {
+        orgId,
+        deviceId,
+        path: projectRoot,
+        signature: signed,
+        epoch: signed.statement.keysEpoch,
+      }),
+    ).toBe("failed");
+  },
+);
 
 it("a signing request without its committed approval cannot be asserted", async () => {
   await enroll();
@@ -847,4 +883,102 @@ it("a signing request without its committed approval cannot be asserted", async 
     payload: await signer.sign(request.statement),
   });
   expect(result.statusCode, result.body).toBe(404);
+});
+
+it("removing the final alias revokes applied, lost-ack and expired directory records", async () => {
+  await enroll();
+  const url = devicePath("/projects");
+  const add = async (name: string) => {
+    const payload = { path: "repo", name };
+    const ask = await req({ method: "POST", url, payload });
+    const request = ask.json().error.details[0].signingRequest as SigningRequest;
+    const signed = await assertRequest(request);
+    const added = await req({
+      method: "POST",
+      url,
+      payload: { ...payload, signingRequestId: request.id },
+    });
+    expect(added.statusCode, added.body).toBe(201);
+    return statementDigestId(signed.statement);
+  };
+  const records = () =>
+    db
+      .selectFrom("device_signed_ops")
+      .selectAll()
+      .where("device_id", "=", deviceId)
+      .orderBy("seq")
+      .execute();
+  const applied = await add("first");
+  await waitFor(async () => (await records())[0]?.acked_at);
+  projectRecord = undefined;
+  const lost = await add("second");
+  await waitFor(() =>
+    Promise.resolve(
+      machine.frames.filter((f) => f.type === "req" && f.op === "signed").length >= 2,
+    ),
+  );
+  const expired = await add("third");
+  await db
+    .updateTable("device_signed_ops")
+    .set({ failed_reason: "expired" })
+    .where("device_id", "=", deviceId)
+    .where("seq", "=", "3")
+    .execute();
+  for (const name of ["first", "second", "third"]) {
+    expect((await req({ method: "DELETE", url: `${url}/${name}` })).statusCode).toBe(204);
+  }
+  expect((await records()).slice(3).map((row) => row.payload)).toEqual([
+    { type: "revocations", digests: [applied, lost, expired] },
+  ]);
+});
+
+it("a changed command at admission reports a kernel error without another signing prompt", async () => {
+  await enroll();
+  await run({
+    command: "printf hello",
+    description: "Print",
+    sandbox: "escalated",
+    justification: "Test admission",
+    timeout: 1000,
+  });
+  const ask = await nextAsk();
+  await assertRequest(firstSigningRequest(ask));
+  const intents = kernel.app.get(SandboxOperationIntents);
+  const pending = intents.pending.bind(intents);
+  const spy = vi.spyOn(intents, "pending").mockImplementation((...args) => {
+    if (args[3] === "exec") args[4] = { ...(args[4] as object), cwd: "/changed" };
+    return pending(...args);
+  });
+  try {
+    expect((await decide(ask.id, "once")).statusCode).toBe(200);
+    await waitForTerminal(db, conversationId, 1, 20_000);
+    expect(await toolContent()).toContain("Ask a super admin to check the deployment logs");
+    expect(
+      (await eventsOf(db, conversationId)).filter((e) => e.type === "approval_requested"),
+    ).toHaveLength(1);
+    expect(machine.frames.some((f) => f.type === "req" && f.op === "exec")).toBe(false);
+    const index = spy.mock.calls.findIndex((args) => args[3] === "exec");
+    await expect(spy.mock.results[index]?.value).rejects.toBeInstanceOf(OutsideExecSubjectMismatch);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("only a device-reported dropped write inside the project offers permanent access", async () => {
+  await enroll();
+  await bindLegacyProject();
+  let count = 0;
+  for (const paths of [
+    [],
+    [`${projectRoot}2/other`, `${projectRoot}/../other`],
+    [`${projectRoot}/out.txt`],
+  ]) {
+    deniedWrites = paths;
+    await run({ command: "pwd", description: "Check the working directory" });
+    await waitForTerminal(db, conversationId, ++count, 20_000);
+    const cards = (await eventsOf(db, conversationId)).filter(
+      (e) => e.type === "project_signature_requested",
+    );
+    expect(cards).toHaveLength(count === 3 ? 1 : 0);
+  }
 });

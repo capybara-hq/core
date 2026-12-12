@@ -8,9 +8,7 @@ import {
   isSandboxGoneError,
   isSandboxScopeDeniedError,
   MAX_DEVICE_SCAN_RESULTS,
-  parseSignedApproval,
   type SandboxBrowse,
-  statementDigestId,
   ToolError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
@@ -475,7 +473,7 @@ export class DeviceProjectsService {
       .deleteFrom("device_projects")
       .where("device_id", "=", deviceId)
       .where("name", "=", name)
-      .returning(["path", "signature"])
+      .returning("path")
       .executeTakeFirst();
     if (gone === undefined) return;
     const alias = await this.db
@@ -484,10 +482,7 @@ export class DeviceProjectsService {
       .where("device_id", "=", deviceId)
       .where("path", "=", gone.path)
       .executeTakeFirst();
-    if (gone.signature !== null && !alias) {
-      const digest = await statementDigestId(parseSignedApproval(gone.signature).statement);
-      await this.signedOps.owe(orgId, deviceId, { type: "revocations", digests: [digest] });
-    }
+    if (!alias) await this.signedOps.revokeProjectRecords(orgId, deviceId, gone.path);
     const roots = await this.db
       .selectFrom("conversations")
       .select("id")

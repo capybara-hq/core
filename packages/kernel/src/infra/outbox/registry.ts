@@ -607,6 +607,18 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  "device-project-epoch-renewal": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Only the current enrollment offers unsigned paths. Requests deduplicate by epoch and project.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 2_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   "device-project-signature-reoffer": {
     queue: "cap-kernel-maintenance",
     idempotent:

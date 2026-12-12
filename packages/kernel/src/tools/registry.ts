@@ -91,7 +91,7 @@ export interface ToolRefIssue {
  */
 export interface BuiltinCallContext extends ToolCallContext {
   outsideExec?: OutsideSandboxExec;
-  projectWriteRefusal?: () => Promise<string>;
+  projectWriteRefusal?: (dropped: readonly string[]) => Promise<string | undefined>;
   /** Server execution identity only; operation admission revalidates current PG ownership. */
   executionClaim?: Readonly<ExecutionClaim> | undefined;
   tools?: readonly ResolvedTool[];

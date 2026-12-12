@@ -228,3 +228,12 @@ it("review model approval without delegation becomes a person ask", () => {
   } as const;
   expect(approverForCrossing(crossing)).toBe("person");
 });
+
+it("an owner device's open public network needs no signing escalation", () => {
+  expect(buildPermissionCandidate(bash("curl https://example.com"), facts(), [HOME])).toEqual({
+    kind: "in-scope",
+  });
+  const host = { crossing: "host", owner: true, subAgent: false } as const;
+  expect(approverForCrossing({ ...host, profile: "approve-for-me" })).toBe("review-model");
+  expect(approverForCrossing({ ...host, profile: "full-access" })).toBe("none");
+});

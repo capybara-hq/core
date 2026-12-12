@@ -105,7 +105,11 @@ import {
   SignedOpsModule,
 } from "../signing/signed-ops.js";
 import { SigningModule } from "../signing/signing.module.js";
-import { SigningRequests } from "../signing/signing-requests.service.js";
+import {
+  PROJECT_EPOCH_RENEWAL_JOB,
+  type ProjectEpochRenewal,
+  SigningRequests,
+} from "../signing/signing-requests.service.js";
 import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
@@ -438,6 +442,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         return;
       case DEVICE_SIGNED_OPS_JOB:
         await this.signedOps.deliver(job.data as SignedOpsJobData);
+        return;
+      case PROJECT_EPOCH_RENEWAL_JOB:
+        await this.signingRequests?.offerUnsignedProjects(job.data as ProjectEpochRenewal);
         return;
       case PROJECT_SIGNATURE_REOFFER_JOB:
         await this.signingRequests?.reofferFailedProject(job.data as SignedOpsJobData);

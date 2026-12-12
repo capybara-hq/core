@@ -725,6 +725,11 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       const { value: r, notices } = await withEscalationHint(ctx, () =>
         inToolSandbox(deps, ctx, (s) => {
           const left = Math.floor(runTimeLeftMs(ctx.runDeadline) / 1000) * 1000;
+          // Acquisition can consume the run budget. Changing timeoutMs would invalidate the signature.
+          if (ctx.outsideExec && ctx.outsideExec.timeoutMs > left)
+            throw new ToolError(
+              "The approved command no longer fits in this run. Retry with a shorter timeout or start a new run.",
+            );
           ms = ctx.outsideExec?.timeoutMs ?? Math.max(1000, Math.min(askedMs, left));
           workspace = s.roots.workspace;
           deviceId = s.deviceId;
@@ -761,8 +766,9 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       // with them (`denialHintFor`): none after an address note that says how to run outside the
       // sandbox, so the result carries one instruction about it
       const reported = blocked.length > 0 && deviceId !== "";
-      const projectRefusal =
-        sandboxDenial(r) === "other" ? await ctx.projectWriteRefusal?.() : undefined;
+      const projectRefusal = r.dropped?.length
+        ? await ctx.projectWriteRefusal?.(r.dropped)
+        : undefined;
       const denialHint: DenialHint = {
         full: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
         afterAddressFact: sandboxDenialHint(r, facts, true),

@@ -34,6 +34,14 @@ import { projectSignatureState } from "./project-signature-state.js";
 import { SignedOps, type SignedOpsJobData } from "./signed-ops.js";
 import { liveSigningKeys, pinnedSigningKey, signingOrigin } from "./signing-keys.service.js";
 
+export const PROJECT_EPOCH_RENEWAL_JOB = "device-project-epoch-renewal";
+export interface ProjectEpochRenewal {
+  orgId: string;
+  accountId: string;
+  deviceId: string;
+  epoch: string;
+}
+
 export const SIGNATURE_UNAVAILABLE_TEXT =
   "Connect a signing key: run capybara-device keys add on the computer.";
 
@@ -458,9 +466,14 @@ export class SigningRequests {
     return this.result(orgId, accountId, id);
   }
 
-  async offerUnsignedProjects(orgId: string, accountId: string, deviceId: string): Promise<void> {
+  async offerUnsignedProjects({
+    orgId,
+    accountId,
+    deviceId,
+    epoch,
+  }: ProjectEpochRenewal): Promise<void> {
     const machine = await this.machine(orgId, deviceId);
-    if (!machine?.epoch || !machine.pinned_keys?.length) return;
+    if (machine?.epoch !== epoch || !machine.pinned_keys?.length) return;
     const rows = await this.kdb.db
       .selectFrom("device_projects")
       .select(["name", "path"])

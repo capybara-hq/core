@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import {
   CARD_BADGE_MAX,
   CARD_TEXT_MAX,
@@ -7,6 +8,7 @@ import {
   type FormAnswer,
   type InputForm,
   type InputRequired,
+  isSandboxWriteDenied,
   type Logger,
   type NetworkBlockedHost,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
@@ -946,7 +948,7 @@ type ReviewOutcome =
       sandboxEscalation?: "available" | "escalated" | undefined;
       /** Why a restricted `Bash` call could not run outside the sandbox here, for those hints. */
       sandboxEscalationRefusal?: string | undefined;
-      projectWriteRefusal?: () => Promise<string>;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     }
   /** The run waits on the call's `command` approval. */
   | { kind: "wait"; wait: WaitingFor }
@@ -3403,7 +3405,7 @@ export class ToolPipeline {
     const note: {
       escalation?: "available" | "escalated";
       refusal?: string;
-      projectWriteRefusal?: () => Promise<string>;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     } = {};
     const outcome = await this.reviewPermissionCallWith(ctx, call, tool, input, note);
     if (outcome?.kind !== "continue") return outcome;
@@ -3422,7 +3424,7 @@ export class ToolPipeline {
     note: {
       escalation?: "available" | "escalated";
       refusal?: string;
-      projectWriteRefusal?: () => Promise<string>;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     },
   ): Promise<ReviewOutcome | null> {
     if (
@@ -3522,7 +3524,18 @@ export class ToolPipeline {
     const escalated = isEscalatedCall(tool.key, input);
     const project = facts.projectWriteAuthority;
     if (tool.key === "Bash" && !escalated && project)
-      note.projectWriteRefusal = () => this.projectWriteRefusal(ctx, facts.deviceId, project);
+      note.projectWriteRefusal = async (dropped) => {
+        const denied = dropped.some(
+          (path) =>
+            posix.isAbsolute(path) &&
+            posix.normalize(path) === path &&
+            withinDirectory(path, project.path) &&
+            !isSandboxWriteDenied(path) &&
+            !facts.baseWriteDirectories.some((root) => withinDirectory(path, root)),
+        );
+        if (denied) return this.projectWriteRefusal(ctx, facts.deviceId, project);
+        return undefined;
+      };
     // the escalation state the tool's hints read: a Bash call (every profile runs it in the
     // sandbox) on a device and org whose ceiling allows running outside the sandbox
     if (tool.key === "Bash" && !facts.escalationRefusal)
@@ -5383,7 +5396,7 @@ export class ToolPipeline {
       escalation?: "available" | "escalated" | undefined;
       escalationRefusal?: string | undefined;
       outsideExec?: OutsideSandboxExec;
-      projectWriteRefusal?: () => Promise<string>;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     },
     /** The approved approval of this call, matching its definition and input (builtins only). */
     approvalId?: string,
