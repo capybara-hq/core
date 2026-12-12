@@ -654,9 +654,14 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         scope.authoritySignal,
       );
     } catch (error) {
-      // ctx.net refused it (a private address, plain http, a redirect): a connector call fails
-      // with the kernel's reason rather than the bare refusal its child receives
-      if (isNetDeniedError(error)) scope.connector?.refused(error.host, error.message);
+      // ctx.net refused it (a private address, plain http, a redirect): the child gets a refusal
+      // it can tell apart from a kernel failure (a web fetch then fails as `unavailable`), a
+      // connector call fails with the kernel's reason (#1884), and ctx.net has logged the reason
+      // with closed fields (plugin, org, host, code). Any other error stays a failure.
+      if (isNetDeniedError(error)) {
+        scope.connector?.refused(error.host, error.message);
+        throw new IsolatedRpcError("refused");
+      }
       throw error;
     }
   };
