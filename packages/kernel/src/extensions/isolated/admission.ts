@@ -377,10 +377,7 @@ export interface IsolatedSectionGrant {
   pushProviderFixture?: true;
   /** TESTS ONLY: unary declared routes run isolated before HTTP is marked isolatable (3.2a). */
   httpRoutesFixture?: true;
-  /**
-   * Exercises the `connector@1` adapter (plan task 3.2d) before the catalog marks the point
-   * isolatable: tests only, through the isolation test seam; production admission is unchanged.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;
   /** TESTS ONLY: `web-fetch@1` runs isolated before the catalog marks it (3.2e). */
   webFetchFixture?: true;
@@ -415,7 +412,6 @@ export function assertIsolatedSection(
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
-    (grant.connectorFixture === true && point === "connector@1") ||
     (grant.webFetchFixture === true && point === "web-fetch@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and

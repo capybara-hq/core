@@ -329,7 +329,7 @@ async function revision(capacity = STANDARD_CAPACITY) {
     manifest: definition,
     revision: "fake-connector-digest",
     section,
-    grant: { connectorFixture: true },
+    grant: {},
     identity: {
       login: "ext_fake_connector",
       url: "postgresql://ext_fake_connector:dedicated-password@localhost/db",

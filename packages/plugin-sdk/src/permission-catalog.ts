@@ -200,7 +200,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
  * {@link ISOLATED_SINCE}). Both targeted version 8 during development.
  */
-export const PERMISSION_CATALOG_VERSION = 11;
+export const PERMISSION_CATALOG_VERSION = 12;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -614,6 +614,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
  * the key it forces gone.
  */
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "connector@1": 12,
   "trigger-source@1": 2,
   // 2.5b: the brokered send path (2.3f); push-apns, push-fcm and push-jpush run on the real
   // isolated tier (plugins#491, run 48726139379)

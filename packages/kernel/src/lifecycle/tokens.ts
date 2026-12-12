@@ -35,10 +35,7 @@ export interface IsolationTestAdmission {
    * plugin evidence and 3.2b's declared rate limits). Tests only; nothing in production sets it.
    */
   httpRoutesFixture?: true;
-  /**
-   * Runs a `connector@1` provider isolated before the catalog marks the point isolatable (plan task
-   * 3.2d): the adapter is exercised in tests only; real deployments keep connectors in process.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;
   /**
    * `web-fetch@1` runs isolated through its codec (plan task 3.2e: a leased fetch, its result
