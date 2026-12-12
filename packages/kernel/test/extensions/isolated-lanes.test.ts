@@ -59,6 +59,7 @@ import {
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
+import { SupersededBeforeAdmission } from "../../src/extensions/isolated/rpc-frame.js";
 import {
   ExtensionSandboxCapacityError,
   ExtensionSandboxUnconfirmedCleanupError,
@@ -432,15 +433,19 @@ it.each(["commit", "abort"] as const)(
     const outcome = pending.catch((error: unknown) => error);
     await entered.promise;
     const resume = lanes.freezeDispatch();
+    const fresh = lanes.beforeAdmission().catch((error: unknown) => error);
     ready.resolve();
-    await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(wait).toHaveBeenCalledTimes(2));
     expect(created.at(-1)?.invoked).toEqual([]);
     if (decision === "commit") {
       await lanes.beginDrain(performance.now() + 1000);
+      expect(await fresh).toBeInstanceOf(SupersededBeforeAdmission);
+      expect(await outcome).not.toBeInstanceOf(SupersededBeforeAdmission);
       expect(await outcome).toMatchObject({ code: "draining" });
       expect(created.at(-1)?.invoked).toEqual([]);
     } else {
       resume();
+      expect(await fresh).toBeUndefined();
       expect(await outcome).toBe("reserved");
       expect(created.at(-1)?.invoked).toEqual(["reserved"]);
     }

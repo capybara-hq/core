@@ -3751,7 +3751,23 @@ export class ExtensionHost {
       if (freeze && previous && !stage.resume) {
         const old = this.isolatedLanes.get(previous);
         if (!old) throw new Error("Missing serving lanes");
-        stage.resume = old.freezeDispatch();
+        const resume = old.freezeDispatch();
+        previous.inflight.installGate = {
+          source: old.admissionIdentity,
+          wait: (signal, deadline) => old.beforeAdmission(signal, deadline),
+          config: async (orgId) => {
+            if (orgId === undefined) return this.registry.deploymentConfig(name);
+            if ((await this.enabledPlugins(orgId)).has(name)) {
+              const effective = await this.effective.get(orgId, name);
+              if (effective.ok) return effective.config;
+            }
+            throw new Error("The replacement is unavailable in this organization");
+          },
+        };
+        stage.resume = () => {
+          delete previous.inflight.installGate;
+          resume();
+        };
         this.predecessors.set(previous, {
           attemptId: input.id,
           generation: stage.generation,
@@ -3881,22 +3897,25 @@ export class ExtensionHost {
       (predecessor ||
         (previous.confirmedForCutover() &&
           (previous.source !== "install" || previous.sha256 === inst.sha256)));
-    if (graceful) {
-      const drain = this.drainIsolated(
-        previous,
-        lanes,
-        predecessor?.deadline ?? performance.now() + drainMs,
-      );
-      const retired = drain
-        .then(() => this.disposeQuietly(previous, 0))
-        .finally(() => {
-          this.isolatedAuthority.get(previous)?.abort();
-          this.retiring.delete(previous);
-        });
-      this.retiring.set(previous, retired);
-    } else if (previous) this.isolatedAuthority.get(previous)?.abort();
+    if (predecessor && previous?.inflight.installGate)
+      previous.inflight.installGate.target = new WeakRef(inst.inflight);
     this.isolatedLanes.get(inst)?.activate();
-    const old = this.registry.activate(inst);
+    const old = this.registry.activate(inst, () => {
+      if (graceful) {
+        const drain = this.drainIsolated(
+          previous,
+          lanes,
+          predecessor?.deadline ?? performance.now() + drainMs,
+        );
+        const retired = drain
+          .then(() => this.disposeQuietly(previous, 0))
+          .finally(() => {
+            this.isolatedAuthority.get(previous)?.abort();
+            this.retiring.delete(previous);
+          });
+        this.retiring.set(previous, retired);
+      } else if (previous) this.isolatedAuthority.get(previous)?.abort();
+    });
     if (!old || !this.workersOpen) this.warmActivated(inst);
     return graceful ? undefined : old;
   }
@@ -5564,7 +5583,18 @@ export class ExtensionHost {
       routes: () => this.routes(),
       draining: (route) => this.drainingRoutes.has(route),
       revision: () => this.registry.revision(),
-      unavailable: (plugin) => this.unavailable(plugin),
+      // Wait before route matching, authentication or consuming any request body.
+      unavailable: async (plugin) => {
+        const prior = this.registry.current(plugin)?.inflight;
+        if (prior?.installGate) {
+          try {
+            await prior.installGate.wait();
+          } catch (error) {
+            if (!prior.canRebind(error, this.registry.current(plugin)?.inflight)) return true;
+          }
+        }
+        return this.unavailable(plugin);
+      },
       isolationBlock: (plugin) => this.routeIsolationBlock(plugin),
       onChange: (listener) => this.registry.onChange(listener),
     };

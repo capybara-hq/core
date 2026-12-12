@@ -14,11 +14,14 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 import type { LockService } from "../infra/lock/lock.service.js";
+import { linkSignals } from "../linked-signal.js";
+import { untilAborted } from "../until-aborted.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { type EffectiveConfig, NEEDS_CONFIG_REASON } from "./effective-config.js";
 import { type InflightTracker, registrationKeys } from "./inflight.js";
 import type { CounterReportAdapter } from "./isolated/codecs/counter.js";
 import { policyVerdict } from "./isolated/codecs/hooks.js";
+import { SupersededBeforeAdmission } from "./isolated/rpc-frame.js";
 
 /** Default of `hooks.timeoutMs` (used when a host is built without kernel config, e.g. in tests). */
 export const DEFAULT_HOOK_TIMEOUT_MS = 5000;
@@ -492,7 +495,16 @@ export class HookRegistry {
     }
     for (const g of outcome.allowed ? groups : []) {
       const call = configs.get(g.src.name) as { config: unknown };
-      const denied = await this.runPolicies(mount, g.src, g.hooks, frozen, call, signal, timeoutMs);
+      const denied = await this.runPolicies(
+        mount,
+        g.src,
+        g.hooks,
+        frozen,
+        call,
+        signal,
+        timeoutMs,
+        payload.orgId,
+      );
       if (denied) {
         outcome = denied;
         break;
@@ -571,20 +583,75 @@ export class HookRegistry {
     call: { config: unknown },
     signal: AbortSignal,
     timeoutMs: number,
+    orgId: string,
+    reboundDeadline?: number,
   ): Promise<HookOutcome | undefined> {
     const plugin = src.name;
-    for (const hook of hooks) {
+    for (const [index, hook] of hooks.entries()) {
+      const deadline = reboundDeadline ?? performance.now() + timeoutMs;
       if (signal.aborted) throw signal.reason;
       let r: CallResult;
       try {
-        r = await src.inflight.run(
-          signal,
-          (s) => this.call(hook, payload, call, s, timeoutMs),
-          registrationKeys.hook(hook.mount, hook.mode),
-        );
+        if (src.inflight.installGate) await src.inflight.installGate.wait(signal, deadline);
+        signal.throwIfAborted();
+        if (performance.now() >= deadline) r = { kind: "timeout" };
+        else
+          r = await src.inflight.run(
+            signal,
+            (s) => this.call(hook, payload, call, s, deadline - performance.now()),
+            registrationKeys.hook(hook.mount, hook.mode),
+          );
       } catch (err) {
         if (signal.aborted) throw signal.reason;
-        r = { kind: "error", message: errMsg(err) };
+        let failureReason = err;
+        // Never replay an earlier policy in this group. Re-resolve the entire mount on
+        // the exact published successor, including org enablement and effective config.
+        if (!index && reboundDeadline === undefined && err instanceof SupersededBeforeAdmission) {
+          const next = this.d.current(plugin);
+          if (
+            next &&
+            src.inflight.canRebind(err, next.inflight, signal) &&
+            performance.now() < deadline
+          ) {
+            const budget = linkSignals([signal]);
+            budget.deadline(deadline - performance.now());
+            try {
+              const enabled = await untilAborted(this.d.enabledPlugins(orgId), budget.signal);
+              if (!enabled.has(plugin)) throw err;
+              const effective = await untilAborted(
+                this.d.effectiveConfig(orgId, plugin),
+                budget.signal,
+              );
+              const policies = next.hooks.filter((h) => h.mount === mount && h.mode === "policy");
+              if (
+                !effective.ok ||
+                !policies.length ||
+                this.d.current(plugin) !== next ||
+                budget.signal.aborted
+              )
+                throw err;
+              // Observers resolved after the decision must see the new config too.
+              call.config = effective.config;
+              return await this.runPolicies(
+                mount,
+                next,
+                policies,
+                payload,
+                call,
+                signal,
+                timeoutMs,
+                orgId,
+                deadline,
+              );
+            } catch (failure) {
+              if (signal.aborted) throw signal.reason;
+              failureReason = failure;
+            } finally {
+              budget.dispose();
+            }
+          }
+        }
+        r = { kind: "error", message: errMsg(failureReason) };
       }
       if (signal.aborted) throw signal.reason;
       if (r.kind === "error") {
@@ -702,6 +769,7 @@ export class HookRegistry {
         ac.abort(new Error(`hook timed out after ${timeoutMs} ms`));
         return { kind: "timeout" };
       }
+      if ("err" in result && result.err instanceof SupersededBeforeAdmission) throw result.err;
       if ("err" in result) return { kind: "error", message: errMsg(result.err) };
       const v = result.v as unknown;
       if (hook.mode === "policy") {

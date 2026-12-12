@@ -1190,8 +1190,11 @@ async function bind(
           if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
           config = resolved.config;
         }
-        if (lanes.frozen)
-          await lanes.waitForDecision(meta.signal, codec?.deadline ?? facts?.deadlineAt);
+        if (lanes.frozen) {
+          const deadline = codec?.deadline ?? facts?.deadlineAt;
+          if (pin || setupCheck) await lanes.waitForDecision(meta.signal, deadline);
+          else await lanes.beforeAdmission(meta.signal, deadline);
+        }
         grant = preflightTrace
           ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
           : await authorize(orgId);
@@ -1266,6 +1269,10 @@ async function bind(
           pin.open(lease);
           return (await lanes.invokeOn(lease, id, payload, scope)) as T;
         }
+        // Authority and capacity reads can yield after the first barrier. No lane
+        // reservation exists yet. Drop this grant on handoff and start over on B.
+        if (!setupCheck && lanes.frozen)
+          await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;

@@ -40,6 +40,15 @@ export class LocalLaneDrain extends IsolatedRpcError {
     super("draining");
   }
 }
+/** Local evidence from the pre-authorization barrier only. Never decoded from RPC. */
+export class SupersededBeforeAdmission extends LocalLaneDrain {
+  constructor(
+    readonly source: object,
+    readonly deadline?: number,
+  ) {
+    super();
+  }
+}
 export type CancelReason = "draining" | "deadline" | "refused" | "invalid" | "cancelled";
 
 /** The longest sanitized child error message the kernel logs. */

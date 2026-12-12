@@ -109,7 +109,7 @@ import {
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
-import { LocalLaneDrain } from "./rpc-frame.js";
+import { LocalLaneDrain, SupersededBeforeAdmission } from "./rpc-frame.js";
 import {
   ExtensionSandboxCapacityError,
   type ExtensionSandboxOptions,
@@ -976,6 +976,7 @@ export class IsolatedLanes {
     this.staged = false;
   }
 
+  readonly admissionIdentity = {};
   private freeze?: { decision: Promise<void>; release: () => void };
   freezeDispatch() {
     if (this.freeze) throw new LocalLaneDrain();
@@ -993,6 +994,27 @@ export class IsolatedLanes {
 
   get frozen() {
     return !!this.freeze;
+  }
+
+  /** Only unbound dispatch may choose the newly published instance. */
+  async beforeAdmission(signal?: AbortSignal, deadline?: number) {
+    if (!this.freeze) return;
+    // A lookup that selected A can finish after its pipes have gone away. Only
+    // the host that observed publication can pair this evidence with a live B.
+    signal?.throwIfAborted();
+    if (this.draining) throw new SupersededBeforeAdmission(this.admissionIdentity, deadline);
+    try {
+      await this.waitForDecision(signal, deadline);
+    } catch (error) {
+      if (
+        error instanceof LocalLaneDrain &&
+        this.draining &&
+        !signal?.aborted &&
+        !this.lifetime.aborted
+      )
+        throw new SupersededBeforeAdmission(this.admissionIdentity, deadline);
+      throw error;
+    }
   }
 
   /** A bound call can resume on abort only. Never replay a pinned call against a new child. */

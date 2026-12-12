@@ -34,6 +34,11 @@ import {
 } from "../../src/extensions/hooks.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
+import {
+  IsolatedRpcError,
+  LocalLaneDrain,
+  SupersededBeforeAdmission,
+} from "../../src/extensions/isolated/rpc-frame.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
@@ -295,6 +300,81 @@ describe("HookRegistry.run: policy hooks", () => {
     expect(original.input).toEqual({ nested: { x: 1 } });
     expect(Object.isFrozen(original)).toBe(false);
   });
+
+  it.each([
+    "commit",
+    "disabled",
+    "expired",
+    "already admitted",
+    "wire",
+    "wrong source",
+    "second switch",
+    "missing policy",
+  ] as const)(
+    "checks the replacement policy and never replays an admitted call (%s)",
+    async (mode) => {
+      let generation = 1;
+      const { r, plugin, remove } = setup({
+        enabled: async () => new Set(mode === "disabled" && generation === 2 ? [] : ["alpha"]),
+        effective: async () => ({ ok: true, config: generation, source: "platform" }),
+      });
+      const old = plugin("alpha");
+      const invoked = vi.fn();
+      const source = {};
+      old.on(
+        "tool.preExecute",
+        () => {
+          remove(old);
+          generation++;
+          const next = plugin("alpha");
+          old.inflight.installGate = {
+            source,
+            target: new WeakRef(next.inflight),
+            wait: async () => {},
+            config: async () => 2,
+          };
+          if (mode !== "missing policy")
+            next.on(
+              "tool.preExecute",
+              (_event, _signal, config) => {
+                invoked(config?.config);
+                if (mode === "second switch") {
+                  remove(next);
+                  const third = plugin("alpha");
+                  third.on(
+                    "tool.preExecute",
+                    () => {
+                      invoked(3);
+                    },
+                    { mode: "policy" },
+                  );
+                  next.inflight.installGate = {
+                    source,
+                    target: new WeakRef(third.inflight),
+                    wait: async () => {},
+                    config: async () => 3,
+                  };
+                  throw new SupersededBeforeAdmission(source);
+                }
+              },
+              { mode: "policy" },
+            );
+          if (mode === "already admitted") throw new LocalLaneDrain();
+          if (mode === "wire") throw new IsolatedRpcError("draining");
+          throw new SupersededBeforeAdmission(
+            mode === "wrong source" ? {} : source,
+            mode === "expired" ? 0 : undefined,
+          );
+        },
+        { mode: "policy" },
+      );
+      const result = await r.run("tool.preExecute", toolPre(), signal());
+      expect(result.allowed).toBe(mode === "commit");
+      expect(invoked.mock.calls).toEqual(
+        mode === "commit" || mode === "second switch" ? [[2]] : [],
+      );
+    },
+  );
 
   it("denies a revoked decision even when a replacement generation is ready", async () => {
     const { r, plugin, current, remove } = setup();

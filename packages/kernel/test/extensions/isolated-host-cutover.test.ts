@@ -1,6 +1,15 @@
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { InflightTracker } from "../../src/extensions/inflight.js";
+import { markIsolatedPoint } from "../../src/extensions/isolated/cold-start.js";
+import {
+  LocalLaneDrain,
+  SupersededBeforeAdmission,
+} from "../../src/extensions/isolated/rpc-frame.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
+import { noRowsDb } from "../helpers/disabled-tools.js";
 
 const plugin = "cutover-fixture";
 
@@ -468,3 +477,107 @@ it.each([
     expect(seen).toEqual(expected);
   },
 );
+
+it.each(["published", "admitted", "cancelled", "disabled"] as const)(
+  "selects the new tool once only before admission (%s)",
+  async (mode) => {
+    const source = {};
+    const caller = new AbortController();
+    const handler = vi.fn(async () => ({ content: [] }));
+    const a = new InflightTracker(plugin),
+      b = new InflightTracker(plugin);
+    const spec = { name: "echo", description: "Echo the input.", inputSchema: { type: "object" } };
+    const next = { plugin, spec, inflight: b, handler, isCurrent: () => true, generation: 2 };
+    const old = {
+      ...next,
+      inflight: a,
+      handler: vi.fn(async () => {
+        throw new LocalLaneDrain();
+      }),
+    };
+    let selected: typeof old | typeof next = old;
+    const registry = new ToolRegistry(
+      noRowsDb(),
+      { tools: () => [selected] as never, enabledPlugins: async () => new Set([plugin]) },
+      { list: () => [] },
+      { list: () => [] },
+      { get: async () => ({ ok: true, config: "new", source: "platform" }) },
+      {
+        offKeys: async () => new Set(mode === "disabled" ? ["plugin__cutover-fixture__echo"] : []),
+      },
+      { orgInputs: async () => new Map() },
+    );
+    const run = registry.handler({ kind: "plugin", plugin, name: "echo" });
+    if (!run) throw new Error("Expected registered tool");
+    a.installGate = {
+      source,
+      config: async () => {},
+      wait: async () => {
+        selected = next;
+        if (mode === "cancelled") caller.abort();
+        if (mode === "admitted") throw new LocalLaneDrain();
+        throw new SupersededBeforeAdmission(source);
+      },
+      target: new WeakRef(b),
+    };
+    const result = run({}, { signal: caller.signal, orgId: "org", config: "old" } as never);
+    if (mode === "published") {
+      await result;
+      expect(handler).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({ config: "new", orgId: "org" }),
+      );
+    } else await expect(result).rejects.toMatchObject({ code: "draining" });
+    expect(handler).toHaveBeenCalledTimes(mode === "published" ? 1 : 0);
+    expect(old.handler).not.toHaveBeenCalled();
+  },
+);
+
+it("publishes the registry before draining and resolves frozen routes and points on the successor", async () => {
+  const registry = new ExtensionRegistry();
+  const host = Object.create(ExtensionHost.prototype) as ExtensionHost;
+  Object.assign(host, { registry });
+  const old = new InflightTracker(plugin),
+    next = new InflightTracker(plugin);
+  const search = vi.fn(async () => "new");
+  const stale = vi.fn(async () => "old");
+  const instance = (inflight: InflightTracker, method: typeof search) => ({
+    name: plugin,
+    inflight,
+    provided: new Map([["web-search@1", markIsolatedPoint({ search: method })]]),
+  });
+  const a = instance(old, stale),
+    b = instance(next, search);
+  registry.activate(a as never);
+  const point = registry.list("web-search")[0]?.impl as { search(args: unknown): Promise<string> };
+  const source = {},
+    held = gate();
+  old.installGate = {
+    source,
+    config: async (org) => ({ org, version: "new" }),
+    wait: async () => {
+      await held.promise;
+      throw new SupersededBeforeAdmission(source);
+    },
+  };
+  const route = host.routeTable().unavailable(plugin);
+  const result = point.search({ orgId: "org", config: "old" });
+  expect(stale).not.toHaveBeenCalled();
+  let fenced = false;
+  registry.onChange(() => {
+    fenced = Object.is(registry.current(plugin), b) && old.installGate?.target?.deref() === next;
+  });
+  registry.activate(b as never, () => {
+    expect(registry.current(plugin)).toBe(b);
+    if (old.installGate) old.installGate.target = new WeakRef(next);
+    held.resolve();
+  });
+  expect(fenced).toBe(true);
+  expect(await route).toBe(false);
+  expect(await result).toBe("new");
+  expect(search).toHaveBeenCalledExactlyOnceWith({
+    orgId: "org",
+    config: { org: "org", version: "new" },
+  });
+  expect(stale).not.toHaveBeenCalled();
+});

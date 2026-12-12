@@ -8,6 +8,8 @@ import {
 import { Injectable, Module } from "@nestjs/common";
 import { type KeyedInflight, registrationKeys, type TrackOptions, trackCalls } from "./inflight.js";
 import type { ExtensionInstance } from "./instance.js";
+import { inheritIsolatedPoint, isIsolatedPoint } from "./isolated/cold-start.js";
+import { SupersededBeforeAdmission } from "./isolated/rpc-frame.js";
 import type { ExtensionSource } from "./sources.js";
 
 /**
@@ -77,9 +79,11 @@ export class ExtensionRegistry {
   }
 
   /** 原子替换：登记新实例，返回被替换的旧实例（由调用方 dispose）。 */
-  activate(inst: ExtensionInstance): ExtensionInstance | undefined {
+  activate(inst: ExtensionInstance, beforeNotify?: () => void): ExtensionInstance | undefined {
     const old = this.instances.get(inst.name);
     this.instances.set(inst.name, inst);
+    // Publish before waking frozen arrivals. Fence the predecessor before listeners run.
+    beforeNotify?.();
     this.changed(inst.name, "instance");
     return old;
   }
@@ -144,10 +148,14 @@ export class ExtensionRegistry {
     for (const i of this.instances.values()) {
       for (const [cap, impl] of i.provided) {
         if (parseExtensionPoint(cap).name === extensionPointName) {
-          const bound =
+          const registered =
             tracked && typeof impl === "object" && impl !== null
               ? trackCalls(impl, i.inflight, { ...tracked, keys: registrationKeys.provider(cap) })
               : impl;
+          const bound =
+            typeof registered === "object" && registered && isIsolatedPoint(registered)
+              ? this.servingPoint(i, cap, registered, tracked)
+              : registered;
           if (extensionPointName === "connector" && typeof bound === "object" && bound !== null) {
             this.connectorInstances.set(bound, i);
           }
@@ -166,6 +174,88 @@ export class ExtensionRegistry {
       }
     }
     return out;
+  }
+
+  private readonly servingPoints = new WeakMap<object, object>();
+
+  /** Only a fresh top-level method may follow a publication. A returned session,
+   * iterator or nested adapter remains with the generation that created it. */
+  private servingPoint(
+    i: ExtensionInstance,
+    cap: ExtensionPointRef,
+    point: object,
+    tracked: TrackOptions | undefined,
+  ) {
+    const cached = this.servingPoints.get(point);
+    if (cached) return cached;
+    const proxy = new Proxy(point, {
+      get: (obj, key, receiver) => {
+        const method = Reflect.get(obj, key, receiver);
+        // events is synchronous metadata. Multi-batch visibility and identity callbacks
+        // must never restart partway through the operation.
+        if (
+          typeof method !== "function" ||
+          key === "events" ||
+          key === "visible" ||
+          cap.startsWith("identity-source@")
+        )
+          return method;
+        if (!Object.hasOwn(obj, key)) return method;
+        return async (...args: unknown[]) => {
+          const prior = i.inflight;
+          const first = args[0] as
+            | { signal?: AbortSignal; orgId?: string; config?: unknown }
+            | undefined;
+          const signal =
+            first?.signal instanceof AbortSignal
+              ? first.signal
+              : args.find((a): a is AbortSignal => a instanceof AbortSignal);
+          try {
+            if (prior.installGate && !prior.installGate.target)
+              await prior.installGate.wait(signal);
+            return await Reflect.apply(method, obj, args);
+          } catch (error) {
+            if (!(error instanceof SupersededBeforeAdmission)) throw error;
+            const next = this.current(i.name);
+            const gate = prior.installGate;
+            const impl = next?.provided.get(cap);
+            if (
+              !next ||
+              !gate ||
+              !prior.canRebind(error, next.inflight, signal) ||
+              !isIsolatedPoint(impl) ||
+              typeof impl !== "object" ||
+              !impl
+            )
+              throw error;
+            const orgId = key === "configured" ? args[2] : first?.orgId;
+            if (orgId !== undefined && typeof orgId !== "string") throw error;
+            const config = await gate.config(orgId);
+            if (key === "configured") args[0] = config;
+            else if (first && Object.hasOwn(first, "config")) args[0] = { ...first, config };
+            if (key === "report") args[2] = { config };
+            if (
+              this.current(i.name) !== next ||
+              next.provided.get(cap) !== impl ||
+              !prior.canRebind(error, next.inflight, signal)
+            )
+              throw error;
+            const target = tracked
+              ? trackCalls(impl, next.inflight, {
+                  ...tracked,
+                  keys: registrationKeys.provider(cap),
+                })
+              : impl;
+            const handler = Reflect.get(target, key);
+            if (typeof handler !== "function") throw error;
+            return Reflect.apply(handler, target, args);
+          }
+        };
+      },
+    });
+    inheritIsolatedPoint(point, proxy);
+    this.servingPoints.set(point, proxy);
+    return proxy;
   }
 
   /** 已加载插件的清单（按加载顺序，即依赖拓扑序）。 */
