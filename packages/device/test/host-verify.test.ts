@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Dialog } from "../src/consent/dialog.js";
 import { PromptsQueue } from "../src/consent/prompts-queue.js";
 import type { DialogQuestion } from "../src/consent/texts.js";
+import { VERIFIED_MAX } from "../src/keys/signed-store.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import { HostServiceEvents } from "../src/services/host-events.js";
 import { parseServiceOpBody, serveServiceOp } from "../src/services/ops.js";
@@ -33,10 +34,14 @@ import {
   machine,
   ORIGIN,
   RP_ID,
+  startSubject,
   statement,
   T0,
 } from "./helpers/signing.js";
 import { echoLauncher } from "./service-fixture.js";
+
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
 
 // Task 9 (core#1556 phase 2, spec §6.10): a running host service has signed statements verified
 // by the machine on its event socket, and a host start on a machine with enrolled keys needs a
@@ -208,10 +213,17 @@ describe("verify on the host service's event socket", () => {
     expect(await s.verify("v2", d)).toMatchObject({ valid: false, reason: "revoked" });
   });
 
-  it("more than 20 verifies per second answer malformed", async () => {
+  it("more than 20 verifies per second answer rate_limited", async () => {
     const m = await aMachine();
     let now = T0;
-    const s = await verifySocket(await eventsFor(m, { now: () => now }));
+    const reported: DeviceSignatureRefused[] = [];
+    m.signatures.onRefusal((e) => reported.push(e));
+    const events = new HostServiceEvents(await scratch("cap-hve-"), undefined, {
+      verify: (service, approval) => m.signatures.verifyForService(service, approval),
+      onRateLimited: (service) => m.signatures.reportRateLimited(service),
+      now: () => now,
+    });
+    const s = await verifySocket(events);
     const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
     const forged = await stranger.sign(
       statement("host-call", await hostCallSubject({ a: 1 }), "call", T0, {
@@ -221,11 +233,52 @@ describe("verify on the host service's event socket", () => {
     );
     for (let i = 0; i < 20; i++)
       expect(await s.verify(`a${i}`, forged)).toMatchObject({ reason: "unknown_key" });
-    // the 21st within the same second is not verified at all
-    expect(await s.verify("a20", forged)).toEqual({ valid: false, reason: "malformed" });
+    // past the rate within the same second: not verified at all
+    for (let i = 20; i < 30; i++)
+      expect(await s.verify(`a${i}`, forged)).toEqual({ valid: false, reason: "rate_limited" });
+    // reported once for the second, not once per frame
+    expect(reported.filter((e) => e.reason === "rate_limited")).toHaveLength(1);
+    expect(
+      m.logged().filter((e) => e.detail === `refused verifies of ${SERVICE}: rate_limited`),
+    ).toHaveLength(1);
     // a second later the service may ask again
     now += 1001;
-    expect(await s.verify("a21", forged)).toMatchObject({ reason: "unknown_key" });
+    expect(await s.verify("b0", forged)).toMatchObject({ reason: "unknown_key" });
+  });
+
+  it("a connection over the rate five seconds in a row is closed", async () => {
+    const m = await aMachine();
+    let now = T0;
+    const s = await verifySocket(await eventsFor(m, { now: () => now }));
+    const closed = new Promise<void>((resolve) => s.conn.once("close", () => resolve()));
+    const a = await hostCall(m, { modes: ["ask"] });
+    for (let second = 0; second < 5; second++) {
+      for (let i = 0; i < 21; i++)
+        s.conn.write(
+          encodeServiceVerifyFrame({ op: "verify", id: `s${second}-${i}`, approval: a }),
+        );
+      if (second < 4) {
+        await s.answerOf(`s${second}-20`);
+        now += 1000;
+      }
+    }
+    await closed;
+  });
+
+  it("concurrent verifies of one call: exactly one is valid", async () => {
+    const m = await aMachine();
+    const s = await verifySocket(await eventsFor(m));
+    const a = await hostCall(m, { modes: ["ask"] });
+    for (let i = 0; i < 5; i++)
+      s.conn.write(encodeServiceVerifyFrame({ op: "verify", id: `c${i}`, approval: a }));
+    const results = await Promise.all([0, 1, 2, 3, 4].map((i) => s.answerOf(`c${i}`)));
+    expect(results.filter((r) => r.valid)).toHaveLength(1);
+    expect(results.filter((r) => !r.valid).map((r) => (r.valid ? "" : r.reason))).toEqual([
+      "replayed",
+      "replayed",
+      "replayed",
+      "replayed",
+    ]);
   });
 
   it("a malformed verify request is answered malformed and the socket stays open", async () => {
@@ -319,15 +372,21 @@ async function hostFixture(o: { keys?: boolean; answers?: ("allow" | "not-now")[
   return { m, supervisor, host, asked };
 }
 
-const startStatement = (m: Machine, f = files()) =>
-  m.passkey.sign(statement("host-service", digestOf(f), "call", T0, { service: SERVICE }));
+const startStatement = async (m: Machine, f = files(), args: string[] = []) =>
+  m.passkey.sign(
+    statement("host-service", await startSubject(digestOf(f), args), "call", T0, {
+      service: SERVICE,
+    }),
+  );
 
 describe("a host start needs a signature on a machine with enrolled keys", () => {
   it("a forged start approval is refused before any dialog", async () => {
     const { supervisor, host, asked } = await hostFixture();
     const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
     const forged = await stranger.sign(
-      statement("host-service", digestOf(files()), "call", T0, { service: SERVICE }),
+      statement("host-service", await startSubject(digestOf(files())), "call", T0, {
+        service: SERVICE,
+      }),
     );
     for (const approvals of [undefined, [forged]]) {
       const r = await serveServiceOp(supervisor, hostEnsure(approvals), signal());
@@ -392,6 +451,7 @@ describe("a host start needs a signature on a machine with enrolled keys", () =>
           service: SERVICE,
           digest: digestOf(files()),
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,
@@ -426,6 +486,7 @@ describe("a host start needs a signature on a machine with enrolled keys", () =>
           service: SERVICE,
           digest: digestOf(files()),
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,
@@ -443,11 +504,16 @@ describe("a host start needs a signature on a machine with enrolled keys", () =>
     expect(host.calls).toHaveLength(1);
   });
 
-  it("without enrolled keys a host start keeps the phase 1 behaviour", async () => {
+  it("without enrolled keys no host service starts: connect a signing key", async () => {
+    // an owner device before enrollment, or after logout: no deployment-trusted fallback
     const { supervisor, host, asked } = await hostFixture({ keys: false });
-    expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
-    expect(asked).toHaveLength(1);
-    expect(host.calls).toHaveLength(1);
+    const r = await serveServiceOp(supervisor, hostEnsure(), signal());
+    expect(r).toMatchObject({ ok: false, error: { kind: "denied" } });
+    expect((r as { error: { message: string } }).error.message).toBe(
+      "approval_signature_invalid[missing kind=host-service]: Connect a signing key: run capybara-device keys add on the computer.",
+    );
+    expect(asked).toEqual([]);
+    expect(host.calls).toEqual([]);
   });
 
   it("a supervisor with host consent but no signature checks starts no host service", async () => {
@@ -540,5 +606,153 @@ describe("a host start needs a signature on a machine with enrolled keys", () =>
       encodeServiceVerifyFrame({ op: "verify", id: "x1", approval: await hostCall(m, { a: 1 }) }),
     );
     expect((await got)?.result).toMatchObject({ valid: true, kind: "host-call", scope: { a: 1 } });
+  });
+});
+
+describe("fix round 1: start approvals are spent, bound and re-checked", () => {
+  const combinedFor = (m: Machine, f = files()) =>
+    m.passkey.sign(
+      statement(
+        "machine-consent",
+        machineConsentSubject({
+          switch: "host-services",
+          service: SERVICE,
+          digest: digestOf(f),
+          entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
+        }),
+        "device",
+        T0,
+      ),
+    );
+
+  it("a machine consent starts the service once; a second start with it is replayed", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    const consent = await combinedFor(m);
+    await m.signatures.applySigned({ type: "record", approval: consent });
+    expect(await serveServiceOp(supervisor, hostEnsure([consent]), signal())).toMatchObject({
+      ok: true,
+    });
+    await supervisor.stop(SERVICE, signal());
+    const again = await serveServiceOp(supervisor, hostEnsure([consent]), signal());
+    expect(
+      signedApprovalRefusalOf(
+        new SandboxScopeDeniedError((again as { error: { message: string } }).error.message),
+      ),
+    ).toEqual({ reason: "replayed", kind: "host-service" });
+    expect(host.calls).toHaveLength(1);
+  });
+
+  it("a machine consent never applied on this computer starts nothing", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    m.consent.set("hostServices", "on");
+    m.consent.allowService(SERVICE, digestOf(files()), "main.js");
+    // signed, but the deployment never delivered it as its recorded statement
+    const consent = await combinedFor(m);
+    const r = await serveServiceOp(supervisor, hostEnsure([consent]), signal());
+    expect(r).toMatchObject({ ok: false, error: { kind: "denied" } });
+    expect((r as { error: { message: string } }).error.message).toContain(
+      "was not applied on this computer",
+    );
+    expect(host.calls).toEqual([]);
+  });
+
+  it("a start signed for other arguments does not start the service", async () => {
+    const { m, supervisor, host, asked } = await hostFixture();
+    const a = await startStatement(m, files(), ["--safe"]);
+    const ensure = (args: string[]) => ({
+      ...hostEnsure([a]),
+      spec: { ...hostEnsure().spec, args },
+    });
+    expect(await serveServiceOp(supervisor, ensure(["--unsafe"]), signal())).toMatchObject({
+      ok: false,
+      error: { kind: "denied" },
+    });
+    expect(asked).toEqual([]);
+    expect(await serveServiceOp(supervisor, ensure(["--safe"]), signal())).toMatchObject({
+      ok: true,
+    });
+    expect(host.calls).toHaveLength(1);
+  });
+
+  it("a restart with new files is committed before the running service stops", async () => {
+    const { m, supervisor, host } = await hostFixture({ answers: ["allow", "allow"] });
+    expect(
+      await serveServiceOp(supervisor, hostEnsure([await startStatement(m)]), signal()),
+    ).toMatchObject({ ok: true });
+    // new files, admitted by a consent the deployment never applied here: the commit fails
+    const next = files("// agents v2");
+    const consent = await combinedFor(m, next);
+    expect(await serveServiceOp(supervisor, hostEnsure([consent], next), signal())).toMatchObject({
+      ok: false,
+      error: { kind: "denied" },
+    });
+    // the old service keeps running, untouched
+    expect(host.calls).toHaveLength(1);
+    expect(supervisor.status(SERVICE)).toMatchObject({ state: "running" });
+  });
+
+  it("a revival needs the enrollment of the last signed start", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    expect(
+      await serveServiceOp(supervisor, hostEnsure([await startStatement(m)]), signal()),
+    ).toMatchObject({ ok: true });
+    const request = (body: string) =>
+      serveServiceOp(
+        supervisor,
+        { op: "service.request", name: SERVICE, body: b64(body), timeoutMs: 5000 },
+        signal(),
+      );
+    // the service removes its socket and lingers: the next request would relaunch it
+    expect(await request("retire-hold")).toMatchObject({ ok: true });
+    // the person logged in again meanwhile: a new enrollment
+    m.signatures.keys.enroll([m.passkey.key], T0 + 1000, "epoch-2");
+    const r = await request("ping");
+    expect(r).toMatchObject({ ok: false, error: { kind: "denied" } });
+    expect(
+      signedApprovalRefusalOf(
+        new SandboxScopeDeniedError((r as { error: { message: string } }).error.message),
+      ),
+    ).toEqual({ reason: "revoked", kind: "host-service" });
+    expect(host.calls).toHaveLength(1);
+  });
+
+  it("a revival under the same enrollment relaunches the same start", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    await serveServiceOp(supervisor, hostEnsure([await startStatement(m)]), signal());
+    const request = (body: string) =>
+      serveServiceOp(
+        supervisor,
+        { op: "service.request", name: SERVICE, body: b64(body), timeoutMs: 5000 },
+        signal(),
+      );
+    await request("retire-hold");
+    expect(await request("ping")).toMatchObject({ ok: true, result: { body: b64("echo:ping") } });
+    expect(host.calls).toHaveLength(2);
+    expect(host.calls[1]?.argv).toEqual(host.calls[0]?.argv);
+  });
+
+  it("a start statement is remembered only when it fits, its count with it", async () => {
+    const m = await aMachine();
+    const filler = Array.from({ length: VERIFIED_MAX }, (_, i) => ({
+      digest: `d${i}`,
+      keyId: m.passkey.key.keyId,
+      signCount: 0,
+      expiresAt: null,
+      verifiedAt: T0,
+    }));
+    expect(m.signatures.signed.remember(filler, T0)).toBe(true);
+    const a = await startStatement(m);
+    const r = await m.signatures.admitHostStart({
+      service: SERVICE,
+      digest: digestOf(files()),
+      entry: "main.js",
+      args: [],
+      approvals: [a],
+    });
+    expect(r.ok).toBe(true);
+    // not remembered, and the key's count left as it was
+    expect(m.signatures.signed.read().verified).toHaveLength(VERIFIED_MAX);
+    expect(m.signatures.keys.keys()[0]?.signCount).toBe(0);
   });
 });

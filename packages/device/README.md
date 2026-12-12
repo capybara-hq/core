@@ -210,16 +210,25 @@ killed, and each running one is recorded in the connection directory (`host-serv
 next start stops any that were left. The program stops every host service and exits when its
 connection ends for good; a lost network connection keeps them running while it reconnects.
 
-With signing keys enrolled, a host service's start also needs the person's signature, checked
-before any dialog: a `host-service` call for exactly this service and files, the machine consent
-answering exactly this start, or a delegation listing the service (a forged one never shows a
-dialog). A running service keeps the files it was started with; another start of other files needs
-a new signature. A running host service has signed statements verified on its event socket
+A host service's start also needs the person's signature, checked before any dialog: a
+`host-service` call for exactly this service, files and arguments, the machine consent answering
+exactly this start (applied on this computer, and good for one start), or a delegation listing the
+service; a forged one never shows a dialog. Without an enrolled key no host service starts
+("Connect a signing key: run capybara-device keys add on the computer."): there is no fallback to
+the deployment's word. The signature is spent only when the start is admitted, before a running
+service with other files is stopped (a refusal leaves it running), so a start refused for the
+owner's consent can be retried with it. A host service whose socket goes away is relaunched on its
+own only with the spec of its last signed start, under the same enrollment; anything else needs a
+new signed start. A running host service has signed statements verified on its event socket
 (`CAPYBARA_SERVICE_EVENT_SOCKET`): it sends `{ op: "verify", id, approval }` and gets
 `{ op: "verified", id, result }`. Only a `host-call` of that service or a delegation listing it
 verifies (a delegation answers its scope for that service); a call is used once, a revocation
-refuses, and the result names the statement's digest. At most 20 verifies a second per service
-(more answer `malformed`). Request approvals reach the service unread in its request envelope.
+refuses, and the result names the statement's digest. At most 20 verifies a second per service:
+more answer `rate_limited` (reported once a second, and a connection over the rate five seconds in
+a row is closed). Request approvals reach the service unread in its request envelope. The event
+socket's directory is private to the service, but any process running as the same OS user could
+reach a socket it can find: the machine names the service by the socket it listens on, never by
+what a frame says, and a host service runs as that user anyway.
 
 The consent file carries an `epoch` (random, made with the file; a removed file comes back with a
 new one) and a `revision` (at most 2^31−1). The hello reports it, and a change made on the machine

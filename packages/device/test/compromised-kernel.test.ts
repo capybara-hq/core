@@ -29,9 +29,13 @@ import {
   ORIGIN,
   RP_ID,
   rules,
+  startSubject,
   statement,
   T0,
 } from "./helpers/signing.js";
+
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
 
 // Round 2 of the Task 4 review (core#1556): each test models a compromised deployment, which
 // sends whatever rules, approvals and signed operations it likes, and a sandboxed command that
@@ -228,6 +232,7 @@ describe("I2: a revocation between the check and the apply", () => {
           service: "agents.claude",
           digest: `sha256:${"a".repeat(64)}`,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,
@@ -273,7 +278,8 @@ describe("I4: host-service starts", () => {
   it("a host-service start without a valid signature is refused (dialogs: host-verify.test.ts)", async () => {
     m = await machine();
     const digest = `sha256:${"a".repeat(64)}`;
-    const start = { service: "ext.agents", digest, entry: "main.js" };
+    const start = { service: "ext.agents", digest, entry: "main.js", args: [] };
+    const subject = await startSubject(digest);
     // the deployment starts a host service on the person's machine with no signature at all
     expect(await m.signatures.admitHostStart(start)).toMatchObject({
       ok: false,
@@ -283,7 +289,7 @@ describe("I4: host-service starts", () => {
     // or with one it made up
     const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
     const forged = await stranger.sign(
-      statement("host-service", digest, "call", T0, { service: "ext.agents" }),
+      statement("host-service", subject, "call", T0, { service: "ext.agents" }),
     );
     expect(await m.signatures.admitHostStart({ ...start, approvals: [forged] })).toMatchObject({
       ok: false,
@@ -291,14 +297,16 @@ describe("I4: host-service starts", () => {
     });
     // or with the person's signature for other files
     const other = await m.passkey.sign(
-      statement("host-service", `sha256:${"b".repeat(64)}`, "call", T0, { service: "ext.agents" }),
+      statement("host-service", await startSubject(`sha256:${"b".repeat(64)}`), "call", T0, {
+        service: "ext.agents",
+      }),
     );
     expect(await m.signatures.admitHostStart({ ...start, approvals: [other] })).toMatchObject({
       ok: false,
       reason: "missing",
     });
     const signed = await m.passkey.sign(
-      statement("host-service", digest, "call", T0, { service: "ext.agents" }),
+      statement("host-service", subject, "call", T0, { service: "ext.agents" }),
     );
     expect((await m.signatures.admitHostStart({ ...start, approvals: [signed] })).ok).toBe(true);
   });

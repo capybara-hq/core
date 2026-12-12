@@ -26,6 +26,9 @@ import {
   verifySignedApproval,
 } from "../src/index.js";
 
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
 /*
  * Signed statements (device model simplification §5.4): the canonical form and its digest, the
  * subjects, delegations, the machine's refusal head, and the checked-in vectors.
@@ -124,8 +127,14 @@ describe("subjects", () => {
         service: "local-agents.cli",
         digest: `sha256:${"a".repeat(64)}`,
         entry: "main.js",
+        argsDigest: NO_ARGS_DIGEST,
       },
-      { service: "local-agents.cli", digest: `sha256:${"b".repeat(64)}`, entry: "main.js" },
+      {
+        service: "local-agents.cli",
+        digest: `sha256:${"b".repeat(64)}`,
+        entry: "main.js",
+        argsDigest: NO_ARGS_DIGEST,
+      },
     ] as const;
     for (const s of shapes) {
       const subject = machineConsentSubject(s);
@@ -261,6 +270,7 @@ async function makeVectors(): Promise<Vector[]> {
           service: "local-agents.cli",
           digest: `sha256:${"c".repeat(64)}`,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         lifetime: "device",
         expiresAt: statement.issuedAt + 900_000,

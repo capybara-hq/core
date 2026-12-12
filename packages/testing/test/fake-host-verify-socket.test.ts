@@ -1,6 +1,7 @@
 import { createConnection } from "node:net";
 import {
   encodeServiceEventFrame,
+  encodeServiceMessage,
   encodeServiceVerifyFrame,
   parseServiceFrameFromMachine,
   ServiceMessageDecoder,
@@ -73,5 +74,42 @@ it("records events and answers verify requests with the test's verdict", async (
   expect(fake.verifies.map((v) => v.id)).toEqual(["v1"]);
   expect(fake.events).toHaveLength(1);
   expect(fake.env).toEqual({ CAPYBARA_SERVICE_EVENT_SOCKET: fake.path });
+  conn.destroy();
+});
+
+it("answers like the machine: malformed requests and the rate limit", async () => {
+  let now = 1_000;
+  fake = await fakeHostVerifySocket({ service: "ext.agents", now: () => now });
+  const conn = createConnection(fake.path);
+  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+  const answers = new Map<string, unknown>();
+  const decoder = new ServiceMessageDecoder();
+  conn.on("data", (chunk: Buffer) => {
+    for (const m of decoder.push(chunk)) {
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(m.byteLength);
+      const f = parseServiceFrameFromMachine(new Uint8Array(Buffer.concat([head, m])));
+      if (f) answers.set(f.id, f.result);
+    }
+  });
+  const until = async (id: string) => {
+    while (!answers.has(id)) await new Promise((r) => setTimeout(r, 5));
+    return answers.get(id);
+  };
+  // a request it cannot read is answered, and the connection stays
+  conn.write(
+    encodeServiceMessage(
+      new TextEncoder().encode(JSON.stringify({ op: "verify", id: "bad", approval: {} })),
+    ),
+  );
+  expect(await until("bad")).toEqual({ valid: false, reason: "malformed" });
+  for (let i = 0; i < 19; i++)
+    conn.write(encodeServiceVerifyFrame({ op: "verify", id: `v${i}`, approval }));
+  expect(await until("v18")).toEqual({ valid: false, reason: "unknown_key" });
+  conn.write(encodeServiceVerifyFrame({ op: "verify", id: "over", approval }));
+  expect(await until("over")).toEqual({ valid: false, reason: "rate_limited" });
+  now += 1000;
+  conn.write(encodeServiceVerifyFrame({ op: "verify", id: "next", approval }));
+  expect(await until("next")).toEqual({ valid: false, reason: "unknown_key" });
   conn.destroy();
 });

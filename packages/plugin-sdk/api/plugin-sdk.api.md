@@ -3098,6 +3098,15 @@ export function hostCallSubject(scope: JsonValue): Promise<string>;
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
 
 // @public
+export function hostServiceArgsDigest(args: readonly string[]): Promise<string>;
+
+// @public
+export function hostServiceStartSubject(start: {
+    filesDigest: string;
+    argsDigest: string;
+}): Promise<string>;
+
+// @public
 export const HTTP_ACCESS: readonly ["public", "embed", "member", "admin"];
 
 // @public
@@ -3765,10 +3774,12 @@ export type MachineConsentSubject = {
     service: string;
     digest: string;
     entry: string;
+    argsDigest: string;
 } | {
     service: string;
     digest: string;
     entry: string;
+    argsDigest: string;
 };
 
 // @public
@@ -6186,9 +6197,12 @@ export interface ServiceVerifyFrame {
 }
 
 // @public
+export type ServiceVerifyRefusal = VerifyReason | "rate_limited";
+
+// @public
 export type ServiceVerifyResult = {
     valid: false;
-    reason: VerifyReason;
+    reason: ServiceVerifyRefusal;
     digest?: string;
 } | ({
     valid: true;
@@ -6453,7 +6467,7 @@ export const SIGNED_ADMISSION_REASONS: readonly SignedAdmissionReason[];
 export const SIGNED_SCOPE_MAX_BYTES = 4096;
 
 // @public
-export type SignedAdmissionReason = VerifyReason | "missing" | "full";
+export type SignedAdmissionReason = VerifyReason | "missing" | "full" | "rate_limited";
 
 // @public
 export interface SignedApproval {

@@ -4,6 +4,9 @@ import { outsideSandboxCommand } from "../src/commands/outside-sandbox.js";
 import { servicesCommand } from "../src/commands/services.js";
 import { type Machine, machine, rules, statement, T0 } from "./helpers/signing.js";
 
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
 let m: Machine;
 afterEach(() => m?.cleanup());
 
@@ -83,6 +86,7 @@ describe("revocations on the machine", () => {
           service: "agents.claude",
           digest: `sha256:${"d".repeat(64)}`,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,
@@ -102,6 +106,7 @@ describe("revocations on the machine", () => {
       service: "agents.claude",
       digest: `sha256:${"c".repeat(64)}`,
       entry: "main.js",
+      argsDigest: NO_ARGS_DIGEST,
     });
     const captured = await m.passkey.sign(statement("machine-consent", subject, "device", T0));
     m.clock.now = T0 + 1000;

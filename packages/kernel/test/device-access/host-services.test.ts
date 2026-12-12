@@ -6,6 +6,7 @@ import {
   type DeviceServiceSpec,
   type DeviceToolScope,
   deviceServiceFilesDigest,
+  hostServiceArgsDigest,
   keyFingerprint,
   type MachineConsent,
   machineConsentSubject,
@@ -96,6 +97,9 @@ import {
   waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
+
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
 
 /**
  * Host device services (local agents spec, Part 1): a platform extension's service on its owner's
@@ -657,6 +661,8 @@ describe("host device services", () => {
           service: KEY,
           digest: deviceServiceFilesDigest(spec.files),
           entry: spec.entry,
+          // the start's arguments are bound with its files (the machine checks the same digest)
+          argsDigest: await hostServiceArgsDigest(spec.args),
         });
       } finally {
         setFakeHostRefusal(deviceId, KEY, null);
@@ -733,6 +739,7 @@ describe("host device services", () => {
               service: KEY,
               entry: snapshot.spec.entry,
               digest: deviceServiceFilesDigest(files),
+              argsDigest: NO_ARGS_DIGEST,
             });
             await redis.set(snapshotKey, JSON.stringify(snapshot), "KEEPTTL");
           }

@@ -55,6 +55,7 @@ import { createStagedDevice, HOST_RECORD_DIR, UNBOUND_SUPPORT } from "../src/sta
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
+import { signedHostStarts } from "./helpers/no-widening.js";
 import { createFakePasskey } from "./helpers/signing.js";
 import { listenEcho } from "./service-fixture.js";
 
@@ -188,6 +189,8 @@ function staged(
     sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
     netns?: ConnectionNetns;
     log?: (line: string) => void;
+    /** Host starts treated as signed (the lifecycle tests; the gate has its own). */
+    signedHostStarts?: boolean;
   } = {},
 ) {
   const w = workers({ ...(o.cancelRejects && { cancelRejects: o.cancelRejects }) });
@@ -209,6 +212,7 @@ function staged(
     sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
     ...(o.netns && { netns: o.netns }),
     ...(o.log && { log: o.log }),
+    ...(o.signedHostStarts && { hostSignatures: signedHostStarts() }),
     platform: o.platform ?? "darwin",
     startWorker: w.startWorker,
     // host services start with this environment, never the login shell's
@@ -1162,7 +1166,7 @@ describe("staged connection (W3-M)", () => {
     const k = await kernel();
     const cred = credential({ connectUrl: k.url });
     let current = cred;
-    const s = staged({ cred });
+    const s = staged({ cred, signedHostStarts: true });
     const errs: string[] = [];
     const conn = connectStaged(s.device, {
       err: (l) => errs.push(l),
@@ -1377,7 +1381,7 @@ process.on("SIGTERM", () => process.exit(0));
     cleanups.push(() => k.stop());
     const cred = credential({ connectUrl: k.url });
     writeCredential(state, cred);
-    const s = staged({ cred });
+    const s = staged({ cred, signedHostStarts: true });
     // the owner allowed host services and these files on the machine
     const consent = new ConsentStore(state);
     consent.set("hostServices", "on");

@@ -15,6 +15,8 @@ import {
   type DeviceSignedOp,
   type DeviceSignedResult,
   delegationAdmits,
+  hostServiceArgsDigest,
+  hostServiceStartSubject,
   isRecordedStatement,
   keyFingerprint,
   type Lifetime,
@@ -85,7 +87,7 @@ export interface WideningOp {
     background?: { outputPath: string; retainUntilMs: number };
   };
   /** A host start: the service, the SDK digest of its files and the entry it runs. */
-  hostStart?: { service: string; digest: string; entry?: string };
+  hostStart?: { service: string; digest: string; entry: string; args: readonly string[] };
 }
 
 /** One signature that admitted a part, as `commands.log` records it. */
@@ -121,7 +123,16 @@ type Part =
   | { kind: "directory"; path: string }
   | { kind: "private-host"; host: string }
   | { kind: "outside-sandbox"; subject: string }
-  | { kind: "host-service"; service: string; digest: string; entry?: string };
+  | {
+      kind: "host-service";
+      service: string;
+      digest: string;
+      entry: string;
+      /** The {@link hostServiceArgsDigest} of the start's arguments. */
+      argsDigest: string;
+      /** The {@link hostServiceStartSubject} a `host-service` statement must name. */
+      subject: string;
+    };
 
 /** A verified statement, not yet committed (nonce spent, sign count stored). */
 interface Verified {
@@ -437,31 +448,41 @@ export class MachineSignatures {
   }
 
   /**
-   * Checks a host service start (spec §6.1 phase 2, §6.10): on a machine with enrolled keys the
-   * start needs, among `approvals`, a `host-service` call for exactly this service and files, the
-   * machine consent answering exactly this start (alone or with the host-services switch), or a
-   * delegation listing the service. Checked before the owner's consent dialog, so a forged
-   * approval never shows one; nothing is spent here. `commit` (synchronous, under the state lock)
-   * checks the statements again and spends the call nonce: the caller runs it only when the start
-   * is admitted, in the same turn as the launch, so a start refused for the owner's consent leaves
-   * the approval usable for the retry. Without enrolled keys nothing is signed (phase 1
-   * behaviour). A refusal is logged and reported.
+   * Checks a host service start (spec §6.1 phase 2, §6.10). A device with an owner needs, among
+   * `approvals`, a `host-service` call for exactly this service, files and arguments, the machine
+   * consent answering exactly this start (alone or with the host-services switch, and applied on
+   * this machine), or a delegation listing the service; without enrolled keys every start is
+   * refused (`missing`, "Connect a signing key", the kernel's `signature_unavailable`: no
+   * deployment-trusted fallback). Checked before the owner's consent dialog, so a forged approval
+   * never shows one; nothing is spent here.
+   *
+   * `commit` (synchronous, under the state lock) checks every statement again and spends it: a
+   * call's nonce, or for a machine consent a start marker, so the same consent starts the service
+   * once. The caller runs it only when the start is admitted, in the turn that commits the launch,
+   * so a start refused for the owner's consent leaves the approval usable for the retry. A refusal
+   * is logged and reported.
    */
   async admitHostStart(
-    o: { service: string; digest: string; entry: string; approvals?: readonly SignedApproval[] },
+    o: {
+      service: string;
+      digest: string;
+      entry: string;
+      args: readonly string[];
+      approvals?: readonly SignedApproval[];
+    },
     now: number = this.now(),
   ): Promise<HostStartCheck> {
     let file: ReturnType<KeyStore["read"]>;
     try {
       file = this.keys.read();
     } catch {
-      // a keys file that cannot be trusted: fail closed, never the phase 1 behaviour
-      return this.reported(this.refusal("missing", "host-service"));
+      file = undefined;
     }
+    // a device with an owner and no (trusted) enrolled key starts nothing outside the sandbox
     if (!file || file.keys.length === 0)
-      return { ok: true, commit: () => ({ ok: true, admitted: [] }) };
+      return this.reported(this.refusal("missing", "host-service", undefined, true));
     const prepared = await this.prepareWidening(
-      { hostStart: { service: o.service, digest: o.digest, entry: o.entry } },
+      { hostStart: { service: o.service, digest: o.digest, entry: o.entry, args: o.args } },
       {
         writeRoots: [],
         privateHosts: [],
@@ -471,38 +492,86 @@ export class MachineSignatures {
       now,
     );
     if (!prepared.ok) return this.reported(prepared);
-    // the sign count is checked at the first verification (the coordinator's ruling): a start
-    // statement checked now but refused for the owner's consent is remembered as verified, so the
-    // retry with the same statement (after the person signed the consent, a newer count) passes;
-    // its nonce stays unspent until the start is admitted
-    const fresh = (prepared.verified ?? []).filter(
-      (v) => v.fresh && v.approval.statement.lifetime === "call",
+    const verified = prepared.verified ?? [];
+    // a machine consent admitting the start: spent by a marker of its own, once per consent
+    const consents = await Promise.all(
+      verified
+        .filter((v) => v.approval.statement.kind === "machine-consent")
+        .map(async (v) => ({ v, marker: await startMarker(v.digest) })),
     );
-    if (fresh.length > 0)
+    for (const { v, marker } of consents)
+      if (this.replay.seen(marker))
+        return this.reported(this.refusal("replayed", "host-service", v.digest));
+    // the sign count is checked at the first verification (the coordinator's ruling): a start
+    // call checked now but refused for the owner's consent is remembered as verified, so the retry
+    // with the same statement (after the person signed the consent, a newer count) passes; only
+    // when it fits, so a count is never raised without the remembered one to go with it
+    const fresh = verified.filter((v) => v.fresh && v.approval.statement.lifetime === "call");
+    const remember = fresh.map((v) => ({
+      digest: v.digest,
+      keyId: v.keyId,
+      signCount: v.newSignCount,
+      expiresAt: v.approval.statement.expiresAt,
+      verifiedAt: now,
+    }));
+    if (remember.length > 0)
       try {
-        withStateLock(this.o.dir, () =>
-          this.commitCounts(
-            fresh,
-            fresh.map((v) => ({
-              digest: v.digest,
-              keyId: v.keyId,
-              signCount: v.newSignCount,
-              expiresAt: v.approval.statement.expiresAt,
-              verifiedAt: now,
-            })),
-            now,
-          ),
-        );
+        withStateLock(this.o.dir, () => {
+          if (this.signed.fits(remember, now)) this.commitCounts(fresh, remember, now);
+        });
       } catch {
         // not remembered: a retry verifies against the key's latest count
       }
     return {
       ok: true,
-      commit: () => {
-        const r = prepared.commit();
-        return r.ok ? r : this.reported(r);
-      },
+      commit: () =>
+        withStateLock(this.o.dir, (): AdmitResult => {
+          for (const { v, marker } of consents) {
+            // the consent was applied on this machine (delivered as its recorded statement)
+            const applied = this.replay
+              .list()
+              .some(
+                (n) =>
+                  n.nonce === v.approval.statement.nonce && n.operationId === `record:${v.digest}`,
+              );
+            if (!applied)
+              return this.reported(
+                this.refusal(
+                  "missing",
+                  "host-service",
+                  v.digest,
+                  false,
+                  "The machine consent for this start was not applied on this computer.",
+                ),
+              );
+            if (this.replay.seen(marker))
+              return this.reported(this.refusal("replayed", "host-service", v.digest));
+          }
+          const r = prepared.commit();
+          if (!r.ok) return this.reported(r);
+          const markers = consents.map(({ v, marker }) => ({
+            nonce: marker,
+            expiresAt: v.approval.statement.expiresAt,
+          }));
+          if (!this.replay.spend(markers, now))
+            return this.reported(this.refusal("replayed", "host-service", consents[0]?.v.digest));
+          return r;
+        }),
     };
+  }
+
+  /**
+   * A host service asked to verify past the rate (`rate_limited`, spec §6.10): logged and reported
+   * for the kernel's audit, once per second (the caller's window).
+   */
+  reportRateLimited(service: string): void {
+    this.note({ op: "signature.refused", detail: `refused verifies of ${service}: rate_limited` });
+    this.report({ kind: "host-call", reason: "rate_limited" });
+  }
+
+  /** The keys epoch now (undefined without a trusted keys file): a revive needs the same one. */
+  keysEpoch(): string | undefined {
+    return this.keys.readSafe()?.epoch;
   }
 
   /**
@@ -1045,7 +1114,19 @@ export class MachineSignatures {
         else parts.push({ kind: "outside-sandbox", subject: await outsideSandboxSubject(op.exec) });
       }
     }
-    if (op.hostStart) parts.push({ kind: "host-service", ...op.hostStart });
+    if (op.hostStart) {
+      const { service, digest, entry, args } = op.hostStart;
+      // the start's arguments are bound with its files
+      const argsDigest = await hostServiceArgsDigest(args);
+      parts.push({
+        kind: "host-service",
+        service,
+        digest,
+        entry,
+        argsDigest,
+        subject: await hostServiceStartSubject({ filesDigest: digest, argsDigest }),
+      });
+    }
     return { parts };
   }
 
@@ -1092,6 +1173,17 @@ export class MachineSignatures {
   }
 }
 
+/**
+ * The replay store's marker of a machine consent used as a start approval: 22 base64url
+ * characters of the SHA-256 of `start:<digest>`, apart from every statement nonce.
+ */
+async function startMarker(digest: string): Promise<string> {
+  const bytes = new Uint8Array(
+    await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(`start:${digest}`)),
+  );
+  return Buffer.from(bytes).toString("base64url").slice(0, 22);
+}
+
 /** The kind an approval claims, for a refusal report (a malformed one: a host call). */
 function approvalKindOf(a: SignedApproval): ApprovalKind {
   const k = (a as { statement?: { kind?: unknown } }).statement?.kind;
@@ -1112,8 +1204,12 @@ function candidate(
 ): { kind: Exclude<ApprovalKind, "delegation">; subject: string; lifetime: Lifetime } | undefined {
   const s = a.statement;
   if (part.kind === "host-service" && s.kind === "machine-consent") {
-    if (part.entry === undefined) return undefined;
-    const q = { service: part.service, digest: part.digest, entry: part.entry };
+    const q = {
+      service: part.service,
+      digest: part.digest,
+      entry: part.entry,
+      argsDigest: part.argsDigest,
+    };
     const forms = [
       machineConsentSubject(q),
       machineConsentSubject({ switch: "host-services", ...q }),
@@ -1140,8 +1236,8 @@ function candidate(
         ? { kind: "outside-sandbox", subject: part.subject, lifetime: "call" }
         : undefined;
     case "host-service":
-      return s.subject === part.digest && s.service === part.service
-        ? { kind: "host-service", subject: part.digest, lifetime: "call" }
+      return s.subject === part.subject && s.service === part.service
+        ? { kind: "host-service", subject: part.subject, lifetime: "call" }
         : undefined;
   }
 }

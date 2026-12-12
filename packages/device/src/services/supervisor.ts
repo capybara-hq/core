@@ -33,6 +33,7 @@ import {
   ServiceMessageDecoder,
   type ServiceVerifyResult,
   type SignedApproval,
+  signedApprovalRefusalMessage,
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
@@ -300,12 +301,17 @@ export interface HostSignatures {
     service: string;
     digest: string;
     entry: string;
+    args: readonly string[];
     approvals?: readonly SignedApproval[];
   }): Promise<
     | { ok: false; message: string }
     | { ok: true; commit: () => { ok: true } | { ok: false; message: string } }
   >;
   verifyForService(service: string, approval: SignedApproval): Promise<ServiceVerifyResult>;
+  /** Logs and reports a service asking to verify past the rate (called once per second). */
+  reportRateLimited(service: string): void;
+  /** The keys epoch now: a host service revived on its own needs the one its start was under. */
+  keysEpoch(): string | undefined;
 }
 
 export interface ServiceSupervisorOptions {
@@ -533,6 +539,13 @@ export class ServiceSupervisor {
   /** A consent check is running: a notification meanwhile is covered by the next poll. */
   private consentChecking = false;
 
+  /**
+   * The keys epoch each host service's last admitted (signed) start was under: a revival of its
+   * socket relaunches the same spec and files only under that epoch, otherwise it needs a new
+   * signed start.
+   */
+  private readonly admittedEpochs = new Map<string, string | undefined>();
+
   /** Host service events kept until the provider acknowledges them (`<device dir>/svc-host-events`). */
   private readonly hostEvents: HostServiceEvents;
 
@@ -545,6 +558,7 @@ export class ServiceSupervisor {
       ...(signatures && {
         verify: (service: string, approval: SignedApproval) =>
           signatures.verifyForService(service, approval),
+        onRateLimited: (service: string) => signatures.reportRateLimited(service),
       }),
     });
   }
@@ -682,7 +696,8 @@ export class ServiceSupervisor {
           current?.network === key &&
           (wanted === undefined || wanted === current.filesDigest)
         );
-        if (launches) signed = await this.admitHostStart(hostRequest.service, opts.approvals);
+        if (launches)
+          signed = await this.admitHostStart(hostRequest.service, spec.args, opts.approvals);
         await hostRequest.consent.admit(hostRequest.service, signal);
         awaitingConsent = false;
         signal.throwIfAborted();
@@ -698,6 +713,15 @@ export class ServiceSupervisor {
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
+      if (hostRequest && signed) {
+        signal.throwIfAborted();
+        // the signature is spent only now, with the start admitted (a start refused for the
+        // owner's consent leaves it usable for the retry), and before a running service is
+        // stopped: a refusal here leaves the old one running
+        const spent = signed.commit();
+        if (!spent.ok) throw new SandboxScopeDeniedError(spent.message);
+        this.admittedEpochs.set(name, this.o.hostSignatures?.keysEpoch());
+      }
       if (current) {
         if (hostRequest) signal.throwIfAborted();
         current.stopping = true;
@@ -708,10 +732,6 @@ export class ServiceSupervisor {
       if (hostRequest) {
         // Commit the launch in the same turn as the deadline check and starting it.
         signal.throwIfAborted();
-        // the signature is spent only now, with the start admitted: a start refused for the
-        // owner's consent leaves it usable for the retry (a signed machine consent's)
-        const spent = signed?.commit();
-        if (spent && !spent.ok) throw new SandboxScopeDeniedError(spent.message);
         launchCommitted = true;
       }
       return this.controlledStart(
@@ -754,6 +774,7 @@ export class ServiceSupervisor {
    */
   private async admitHostStart(
     service: { id: string; digest: string; entry: string },
+    args: readonly string[],
     approvals: readonly SignedApproval[] | undefined,
   ): Promise<{ commit: () => { ok: true } | { ok: false; message: string } }> {
     const signatures = this.o.hostSignatures;
@@ -765,6 +786,7 @@ export class ServiceSupervisor {
       service: service.id,
       digest: service.digest,
       entry: service.entry,
+      args,
       ...(approvals !== undefined && { approvals }),
     });
     if (!verdict.ok) throw new SandboxScopeDeniedError(verdict.message);
@@ -934,6 +956,23 @@ export class ServiceSupervisor {
     if (current) return current;
     if (was.stopping) throw new ServiceNotRunningError(name);
     const host = was.spec.host === true;
+    // a host service relaunches on its own only with the spec and files of its last signed
+    // start (`was`), under the same enrollment; anything else is a new start through the gate
+    if (host) {
+      const epoch = this.o.hostSignatures?.keysEpoch();
+      if (
+        !this.o.hostSignatures ||
+        epoch === undefined ||
+        !this.admittedEpochs.has(name) ||
+        this.admittedEpochs.get(name) !== epoch
+      )
+        throw new SandboxScopeDeniedError(
+          signedApprovalRefusalMessage(
+            { reason: "revoked", kind: "host-service" },
+            `The host service ${name} stopped and its last signed start no longer holds; start it again with a new signature.`,
+          ),
+        );
+    }
     const key = await this.keyOf(host, was.launchNetwork);
     await this.controlledStart(name, host, (startSignal) =>
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {

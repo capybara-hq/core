@@ -11,8 +11,10 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   encodeServiceVerifiedFrame,
+  HOST_SERVICE_VERIFY_LIMITS,
   parseServiceFrameFromService,
   type ServiceEventFrame,
   type ServiceVerifyFrame,
@@ -35,13 +37,18 @@ export interface FakeHostVerifySocket {
 }
 
 /**
- * Starts a fake event socket for `service` (`<extension>.<service>`). `answer` gives the verdict
- * for each verified approval (default: `{ valid: false, reason: "unknown_key" }`); a frame that is
- * neither an event nor a verify request ends its connection, as the machine does.
+ * Starts a fake event socket for `service` (`<extension>.<service>`), behaving as the machine does:
+ * `answer` gives the verdict for each verified approval (default:
+ * `{ valid: false, reason: "unknown_key" }`); past {@link HOST_SERVICE_VERIFY_LIMITS}
+ * `verifiesPerSecond` in a second the answer is `rate_limited`; a verify request whose approval
+ * cannot be read is answered `malformed` under its id; a frame past the size cap, or neither an
+ * event nor a verify request, ends its connection.
  */
 export async function fakeHostVerifySocket(
   o: {
     service?: string;
+    /** The clock of the verify rate (default `Date.now`). */
+    now?: () => number;
     answer?: (
       approval: SignedApproval,
       service: string,
@@ -55,6 +62,23 @@ export async function fakeHostVerifySocket(
   const events: ServiceEventFrame[] = [];
   const conns = new Set<Socket>();
   const answer = o.answer ?? ((): ServiceVerifyResult => ({ valid: false, reason: "unknown_key" }));
+  let window = { since: 0, count: 0 };
+  /** Whether one more verify fits this second's rate. */
+  const allowed = () => {
+    const now = (o.now ?? Date.now)();
+    if (now - window.since >= 1000) window = { since: now, count: 0 };
+    window.count++;
+    return window.count <= HOST_SERVICE_VERIFY_LIMITS.verifiesPerSecond;
+  };
+  const reply = (
+    conn: Socket,
+    id: string,
+    result: ServiceVerifyResult | Promise<ServiceVerifyResult>,
+  ) =>
+    void Promise.resolve(result).then((r) => {
+      if (!conn.destroyed)
+        conn.write(encodeServiceVerifiedFrame({ op: "verified", id, result: r }));
+    });
   const server = createServer((conn) => {
     conns.add(conn);
     conn.on("close", () => conns.delete(conn));
@@ -64,22 +88,36 @@ export async function fakeHostVerifySocket(
       buf = Buffer.concat([buf, chunk]);
       while (buf.byteLength >= 4) {
         const total = 4 + buf.readUInt32BE(0);
-        if (buf.byteLength < total) break;
-        const frame = parseServiceFrameFromService(new Uint8Array(buf.subarray(0, total)));
-        buf = buf.subarray(total);
-        if (!frame) {
+        if (total > MAX_FRAME_BYTES) {
           conn.destroy();
           return;
+        }
+        if (buf.byteLength < total) break;
+        const raw = new Uint8Array(buf.subarray(0, total));
+        const frame = parseServiceFrameFromService(raw);
+        buf = buf.subarray(total);
+        if (!frame) {
+          const id = verifyRequestId(raw);
+          if (id === undefined) {
+            conn.destroy();
+            return;
+          }
+          reply(conn, id, {
+            valid: false,
+            reason: allowed() ? "malformed" : "rate_limited",
+          });
+          continue;
         }
         if (!("op" in frame)) {
           events.push(frame);
           continue;
         }
         verifies.push(frame);
-        void Promise.resolve(answer(frame.approval, service)).then((result) => {
-          if (!conn.destroyed)
-            conn.write(encodeServiceVerifiedFrame({ op: "verified", id: frame.id, result }));
-        });
+        reply(
+          conn,
+          frame.id,
+          allowed() ? answer(frame.approval, service) : { valid: false, reason: "rate_limited" },
+        );
       }
     });
   });
@@ -98,4 +136,21 @@ export async function fakeHostVerifySocket(
       await rm(dir, { recursive: true, force: true });
     },
   };
+}
+
+/** The largest frame the machine reads on the event socket (an event body in base64 and JSON). */
+const MAX_FRAME_BYTES = 4 + Math.ceil(DEVICE_SERVICE_EVENT_MAX_BODY / 3) * 4 + 1024;
+
+/** The id of a verify request whose approval cannot be read, so it is answered `malformed`. */
+function verifyRequestId(frame: Uint8Array): string | undefined {
+  try {
+    const msg = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frame.subarray(4)));
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return undefined;
+    const { op, id } = msg as { op?: unknown; id?: unknown };
+    return op === "verify" && typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)
+      ? id
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
