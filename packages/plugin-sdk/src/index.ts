@@ -37,7 +37,11 @@ export * from "./device-provider.js";
 export * from "./device-rules.js";
 export * from "./device-service.js";
 export * from "./device-signed-approval.js";
-export * from "./device-signing-text.js";
+export {
+  renderSigningText,
+  SIGNING_TEXT_ID_RE,
+  type SigningTextTemplate,
+} from "./device-signing-text.js";
 export * from "./device-site-access.js";
 export * from "./device-webauthn-verify.js";
 export * from "./dial-in.js";

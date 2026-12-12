@@ -4620,7 +4620,10 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
 export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope;
 
 // @public
-export function parseServiceEventFrame(b: Uint8Array): ServiceEventFrame | ServiceVerifyFrame | ServiceVerifiedFrame | null;
+export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null;
+
+// @public
+export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | ServiceVerifyFrame | null;
 
 // @public
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null;
@@ -6186,8 +6189,10 @@ export interface ServiceVerifyFrame {
 export type ServiceVerifyResult = {
     valid: false;
     reason: VerifyReason;
+    digest?: string;
 } | ({
     valid: true;
+    digest: string;
     service: string;
     issuedAt: number;
     expiresAt: number;
@@ -6498,6 +6503,9 @@ export const SIGNING_KEY_ID_RE: RegExp;
 
 // @public
 export const SIGNING_KEY_MIN_RSA_BITS = 2048;
+
+// @public
+export const SIGNING_TEXT_ID_RE: RegExp;
 
 // @public
 export function signingKeyIssue(key: Pick<PinnedKey, "alg" | "publicKeySpki">): Promise<string | null>;

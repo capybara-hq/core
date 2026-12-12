@@ -1,5 +1,6 @@
 import type { DevicePersonHandle } from "./ctx.js";
 import { type SignedApproval, scopeIssue } from "./device-signed-approval.js";
+import { SIGNING_TEXT_ID_RE } from "./device-signing-text.js";
 import type { LocalizedName } from "./plugin-package.js";
 import { sortedJson } from "./sorted-json.js";
 import type { JsonValue } from "./ui.js";
@@ -294,7 +295,8 @@ function parseSigningOption(value: unknown, at: string): NonNullable<TargetOptio
   const issue = scopeIssue(scope);
   if (issue) throw new TypeError(`${at}.${issue}`);
   const text = bounded(option, "text", at);
-  if (text.trim() === "") throw new TypeError(`${at}.text must name a signing text template`);
+  if (!SIGNING_TEXT_ID_RE.test(text))
+    throw new TypeError(`${at}.text must be a signing text template id`);
   return { scope: JSON.parse(sortedJson(scope)) as JsonValue, text };
 }
 

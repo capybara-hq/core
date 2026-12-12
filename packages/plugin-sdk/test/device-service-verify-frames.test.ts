@@ -4,9 +4,12 @@ import {
   encodeServiceRequestEnvelope,
   encodeServiceVerifiedFrame,
   encodeServiceVerifyFrame,
-  parseServiceEventFrame,
+  parseServiceFrameFromMachine,
+  parseServiceFrameFromService,
   parseServiceRequestEnvelope,
+  type ServiceVerifyResult,
   type SignedApproval,
+  statementDigestId,
 } from "../src/index.js";
 
 const approval: SignedApproval = {
@@ -29,7 +32,9 @@ const approval: SignedApproval = {
 };
 
 const verify = { op: "verify", id: "request-1", approval } as const;
+const digest = await statementDigestId(approval.statement);
 const result = {
+  digest,
   valid: true,
   kind: "host-call",
   service: "example.local",
@@ -40,36 +45,50 @@ const result = {
   conversationId: "conv1",
   keyId: "key1",
   clientName: "Laptop",
-} as const;
+} satisfies ServiceVerifyResult;
 const verified = { op: "verified", id: "request-1", result } as const;
 const refusal = {
   op: "verified",
   id: "request-1",
-  result: { valid: false, reason: "malformed" },
+  result: { valid: false, reason: "malformed", digest },
 } as const;
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const rawFrame = (value: unknown) => encodeServiceMessage(json(value));
 
 it("round-trips verify request and answer frames", () => {
-  expect(parseServiceEventFrame(rawFrame(verify))).toEqual(verify);
-  expect(parseServiceEventFrame(encodeServiceVerifyFrame(verify))).toEqual(verify);
-  const accepted = { ...verified, result: { ...result, scope: { roots: ["/project"] } } };
-  expect(parseServiceEventFrame(encodeServiceVerifiedFrame(accepted))).toEqual(verified);
-  expect(parseServiceEventFrame(encodeServiceVerifiedFrame(refusal))).toEqual(refusal);
+  expect(parseServiceFrameFromService(rawFrame(verify))).toEqual(verify);
+  expect(parseServiceFrameFromService(encodeServiceVerifyFrame(verify))).toEqual(verify);
+  expect(parseServiceFrameFromMachine(encodeServiceVerifiedFrame(verified))).toEqual(verified);
+  expect(parseServiceFrameFromMachine(encodeServiceVerifiedFrame(refusal))).toEqual(refusal);
+  const unboundRefusal = { ...refusal, result: { valid: false, reason: "malformed" } } as const;
+  expect(parseServiceFrameFromMachine(encodeServiceVerifiedFrame(unboundRefusal))).toEqual(
+    unboundRefusal,
+  );
   const { scope: _scope, conversationId: _conversationId, ...base } = result;
   const delegated = {
     ...verified,
     result: { ...base, kind: "delegation", lifetime: "device", taskId: "task1" },
   };
-  expect(parseServiceEventFrame(rawFrame(delegated))).toEqual(delegated);
+  expect(parseServiceFrameFromMachine(rawFrame(delegated))).toEqual(delegated);
 });
 
 it("refuses malformed verify requests and answers", () => {
   for (const frame of [
     { ...verify, id: "" },
+    { ...verify, id: "request:1" },
     { ...verify, extra: 1 },
     { ...verify, approval: { ...approval, extra: 1 } },
+  ]) {
+    expect(parseServiceFrameFromService(rawFrame(frame))).toBeNull();
+  }
+  for (const frame of [
+    { ...verified, id: "request:1" },
     { ...verified, result: { ...result, extra: 1 } },
+    { ...verified, result: { ...result, digest: undefined } },
+    { ...verified, result: { ...result, digest: "no-digest" } },
+    { ...verified, result: { ...result, clientName: "a".repeat(201) } },
+    { ...verified, result: { ...result, conversationId: "conv:1" } },
+    { ...verified, result: { ...result, taskId: "task:1" } },
     { ...verified, result: { ...result, scope: 1.5 } },
     { ...verified, result: { ...result, expiresAt: 999 } },
     { ...verified, result: { ...result, lifetime: "device" } },
@@ -77,8 +96,35 @@ it("refuses malformed verify requests and answers", () => {
     { ...verified, result: { valid: false, reason: "missing" } },
     { ...refusal, result: { ...refusal.result, scope: null } },
   ]) {
-    expect(parseServiceEventFrame(rawFrame(frame))).toBeNull();
+    expect(parseServiceFrameFromMachine(rawFrame(frame))).toBeNull();
   }
+});
+
+it("refuses frames from the wrong direction", () => {
+  expect(parseServiceFrameFromMachine(rawFrame(verify))).toBeNull();
+  expect(parseServiceFrameFromMachine(rawFrame({ seq: 0, body: "" }))).toBeNull();
+  expect(parseServiceFrameFromService(rawFrame(verified))).toBeNull();
+});
+
+it("refuses malformed lengths and trailing bytes in either direction", () => {
+  for (const [parse, frame] of [
+    [parseServiceFrameFromService, rawFrame(verify)],
+    [parseServiceFrameFromMachine, rawFrame(verified)],
+  ] as const) {
+    expect(parse(frame.slice(0, -1))).toBeNull();
+    const trailing = new Uint8Array(frame.length + 1);
+    trailing.set(frame);
+    expect(parse(trailing)).toBeNull();
+    new DataView(trailing.buffer).setUint32(0, trailing.length - 4);
+    expect(parse(trailing)).toBeNull();
+  }
+});
+
+it("validates a verification answer before encoding it", () => {
+  const answer = { ...verified, result: { ...result, scope: "/", expiresAt: 0 } };
+  expect(() => encodeServiceVerifiedFrame(answer)).toThrow(TypeError);
+  expect(() => encodeServiceVerifiedFrame({ ...verified, id: "request:1" })).toThrow(TypeError);
+  expect(() => encodeServiceVerifyFrame({ ...verify, id: "request:1" })).toThrow(TypeError);
 });
 
 const largeApproval: SignedApproval = {
@@ -95,7 +141,9 @@ const largeApproval: SignedApproval = {
 
 it("applies the full approval and inner statement byte limits independently", () => {
   expect(json(largeApproval).length).toBeGreaterThan(16_384);
-  expect(parseServiceEventFrame(rawFrame({ ...verify, approval: largeApproval }))).not.toBeNull();
+  expect(
+    parseServiceFrameFromService(rawFrame({ ...verify, approval: largeApproval })),
+  ).not.toBeNull();
   const overEnvelope = {
     ...largeApproval,
     statement: {
@@ -104,13 +152,13 @@ it("applies the full approval and inner statement byte limits independently", ()
     },
   };
   expect(json(overEnvelope).length).toBeGreaterThan(20_480);
-  expect(parseServiceEventFrame(rawFrame({ ...verify, approval: overEnvelope }))).toBeNull();
+  expect(parseServiceFrameFromService(rawFrame({ ...verify, approval: overEnvelope }))).toBeNull();
   const overStatement = {
     ...approval,
     statement: { ...approval.statement, text: { zh: "汉".repeat(3000), en: "字".repeat(3000) } },
   };
   expect(json(overStatement).length).toBeLessThan(20_480);
-  expect(parseServiceEventFrame(rawFrame({ ...verify, approval: overStatement }))).toBeNull();
+  expect(parseServiceFrameFromService(rawFrame({ ...verify, approval: overStatement }))).toBeNull();
 });
 
 it("round-trips the request envelope with approvals", () => {
@@ -132,4 +180,15 @@ it("refuses malformed request envelopes", () => {
   ]) {
     expect(parseServiceRequestEnvelope(json(envelope))).toBeNull();
   }
+});
+
+it("limits a request envelope to 32 approvals", () => {
+  const envelope = {
+    kind: "request" as const,
+    approvals: Array<SignedApproval>(32).fill(approval),
+  };
+  expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(envelope))).toEqual(envelope);
+  const overLimit = { ...envelope, approvals: [...envelope.approvals, approval] };
+  expect(parseServiceRequestEnvelope(json(overLimit))).toBeNull();
+  expect(() => encodeServiceRequestEnvelope(overLimit)).toThrow(TypeError);
 });

@@ -7,42 +7,80 @@ export interface SigningTextTemplate {
   en: string;
 }
 
-const ENTITIES: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
+/** The id of a reviewed template in `permissions.deviceAccess.signingTexts`. */
+export const SIGNING_TEXT_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 
-const display = (value: JsonValue): string =>
-  typeof value === "string" ? value : sortedJson(value);
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+// The same character classes the device refuses in values displayed by its consent dialog.
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const MAX_SIGNING_TEXT_LENGTH = 4000;
+const MAX_VALUE_CODE_POINTS = 120;
+
+export function hasValidSigningPlaceholders(text: string): boolean {
+  return !/[{}]/.test(text.replace(PLACEHOLDER, ""));
+}
+
+function safeField(field: string): string {
+  if (field !== field.replace(UNSAFE_TEXT, ""))
+    throw new TypeError("Signing scope field names cannot contain control or format characters");
+  return field;
+}
+
+function sanitizedJson(value: JsonValue): JsonValue {
+  if (typeof value === "string") return value.replace(UNSAFE_TEXT, "");
+  if (Array.isArray(value)) return value.map(sanitizedJson);
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, member]) => [safeField(key), sanitizedJson(member)]),
+    );
+  return value;
+}
+
+function displayItem(value: JsonValue): string {
+  if (typeof value !== "string") return sortedJson(sanitizedJson(value));
+  const text = [...value.replace(UNSAFE_TEXT, "")];
+  if (text.length === 0) return '""';
+  if (text.length <= MAX_VALUE_CODE_POINTS) return text.join("");
+  return `${text.slice(0, MAX_VALUE_CODE_POINTS).join("")}…`;
+}
+
+function display(value: JsonValue, separator: string): string {
+  return Array.isArray(value) && value.length > 0
+    ? value.map(displayItem).join(separator)
+    : displayItem(value);
+}
 
 /**
- * Renders a reviewed template. Arrays use the locale's list separator. Each substitution is cut
- * at 120 Unicode code points before escaping HTML metacharacters. An unknown field throws.
+ * Renders the exact plain text to show and sign. Display it as text at the sink. Values are
+ * sanitized and each string item is cut at 120 Unicode code points with an ellipsis. Nested JSON
+ * is shown in full, and fields omitted by the template are appended. Invalid placeholders and
+ * unknown fields throw. Text too long for the statement is refused so no claims are dropped.
  */
 export function renderSigningText(
   template: SigningTextTemplate,
   scope: JsonValue,
   locale: keyof SigningTextTemplate,
 ): string {
-  return template[locale].replace(/\{([^{}]+)\}/g, (_match, field: string) => {
-    if (
-      scope === null ||
-      typeof scope !== "object" ||
-      Array.isArray(scope) ||
-      !Object.hasOwn(scope, field)
-    )
-      throw new TypeError(`Unknown signing scope field "${field}"`);
-    const value = scope[field];
+  const pattern = template[locale];
+  if (!hasValidSigningPlaceholders(pattern)) throw new TypeError("Invalid signing placeholder");
+  const fields =
+    scope !== null && typeof scope === "object" && !Array.isArray(scope) ? scope : { scope };
+  const shown = new Set<string>();
+  const separator = locale === "zh" ? "、" : ", ";
+  const rendered = pattern.replace(PLACEHOLDER, (_match, field: string) => {
+    const value = Object.hasOwn(fields, field) ? fields[field] : undefined;
     if (value === undefined) throw new TypeError(`Unknown signing scope field "${field}"`);
-    const text = Array.isArray(value)
-      ? value.map(display).join(locale === "zh" ? "、" : ", ")
-      : display(value);
-    return [...text]
-      .slice(0, 120)
-      .join("")
-      .replace(/[&<>"']/g, (character) => ENTITIES[character] ?? character);
+    shown.add(field);
+    return display(value, separator);
   });
+  const lines = [rendered];
+  for (const field of Object.keys(fields).sort()) {
+    const value = fields[field];
+    if (value === undefined) throw new TypeError(`Invalid signing scope field "${field}"`);
+    if (!shown.has(field)) lines.push(`${safeField(field)}: ${display(value, separator)}`);
+  }
+  const text = lines.join("\n");
+  if (text.length > MAX_SIGNING_TEXT_LENGTH)
+    throw new RangeError(`Signing text exceeds ${MAX_SIGNING_TEXT_LENGTH} characters`);
+  return text;
 }

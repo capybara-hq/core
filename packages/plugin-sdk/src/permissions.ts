@@ -3,7 +3,11 @@ import {
   credentialPlacementsSchema,
 } from "./credential-placement.js";
 import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./device-provider.js";
-import type { SigningTextTemplate } from "./device-signing-text.js";
+import {
+  hasValidSigningPlaceholders,
+  SIGNING_TEXT_ID_RE,
+  type SigningTextTemplate,
+} from "./device-signing-text.js";
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
 import { HTTP_ACCESS, type HttpPermission, httpRouteProblems } from "./http-access.js";
@@ -714,10 +718,14 @@ function validateNormalizedPermissions(
       const signingTexts = p.deviceAccess.signingTexts;
       if (signingTexts !== undefined) {
         const label = "permissions.deviceAccess.signingTexts";
+        if (!Array.isArray(p.deviceAccess.hostServices) || p.deviceAccess.hostServices.length === 0)
+          errs.push(`${label} requires at least one hostServices entry`);
         if (!isObj(signingTexts) || Object.keys(signingTexts).length > 16) {
           errs.push(`${label} must be a record of at most 16 templates`);
         } else {
           for (const [id, template] of Object.entries(signingTexts)) {
+            if (!SIGNING_TEXT_ID_RE.test(id))
+              errs.push(`${label} id "${id}" must match ${SIGNING_TEXT_ID_RE}`);
             if (
               !validPermissionPurpose(template) ||
               [...template.zh].length > 300 ||
@@ -726,6 +734,11 @@ function validateNormalizedPermissions(
               errs.push(
                 `${label} "${id}" needs nonempty zh and en text of at most 300 characters each`,
               );
+            else if (
+              !hasValidSigningPlaceholders(template.zh) ||
+              !hasValidSigningPlaceholders(template.en)
+            )
+              errs.push(`${label} "${id}" needs balanced {name} placeholders`);
           }
         }
       }
