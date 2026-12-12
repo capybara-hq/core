@@ -711,7 +711,17 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
   try {
     const [host] = r.hosts as [ExtensionHost];
     expect(host.current(name)?.version).toBe("1.0.0");
-    // v2 changes its permissions and has no grant yet (no review): installed, not admitted
+    // The fixture records a grant separately. Establish the approved source pointer too.
+    const primary = r.apps[0];
+    if (!primary) throw new Error("Missing source replica");
+    await asPlatform("promote the source revision", () =>
+      primary.get(ExtensionRevisionGrants).promote({
+        plugin: name,
+        version: "1.0.0",
+        sha512: createHash("sha512").update(v1).digest("hex"),
+      }),
+    );
+    // A changed browser realm requires its own review before the install can move.
     const v2 = await clientPlugin({
       name,
       version: "2.0.0",
@@ -720,15 +730,29 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
         { id: "panel", slot: "org.page" },
       ],
     });
-    const v2Sha = await r.install(v2, false);
+    await expect(r.install(v2, false)).rejects.toMatchObject({
+      code: "extension.permission_review_stale",
+    });
     await host.converge();
-    // v1 keeps serving; v2 waits for its approval (never refused as a trust failure)
+    const install = await r.db
+      .selectFrom("extension_installs")
+      .select(["version", "sha256", "approved_version", "candidate_version", "candidate_sha512"])
+      .where("name", "=", name)
+      .executeTakeFirstOrThrow();
+    expect(install).toMatchObject({
+      version: "1.0.0",
+      approved_version: "1.0.0",
+      candidate_version: "2.0.0",
+      candidate_sha512: createHash("sha512").update(v2).digest("hex"),
+    });
     expect(host.current(name)?.version).toBe("1.0.0");
-    const rows = await r.statusRows();
-    expect(rows).toContainEqual(
-      expect.objectContaining({ sha256: v2Sha, state: "pending", reason: "approval" }),
-    );
-    expect(rows.some((row) => row.state === "failed")).toBe(false);
+    expect(await r.statusRows()).toEqual([
+      expect.objectContaining({
+        sha256: install.sha256,
+        serving_sha256: install.sha256,
+        state: "loaded",
+      }),
+    ]);
   } finally {
     await r.close();
   }
