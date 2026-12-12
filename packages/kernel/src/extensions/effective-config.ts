@@ -143,8 +143,8 @@ export function mergeCopy(schema: z.ZodTypeAny, platform: unknown, copy: StoredC
   return out;
 }
 
-/** The cached form of an org's copy: none (following), or the copy sealed with a derived key. */
-type CachedCopy = { copy: false } | { copy: true; sealed: string };
+/** Cache only sealed copies. A missing row is determined by PostgreSQL on each read. */
+type CachedCopy = { copy: true; sealed: string };
 
 const CACHE_KEY_INFO = "org-override-cache";
 /** Lifetime of a cached copy (seconds). */
@@ -168,11 +168,10 @@ const TAG_LEN = 16;
  * Following orgs get this replica's running config (`ctx.config`), so a platform change reaches
  * them as soon as the instance has it. For a copy, the platform's raw (unparsed) deployment config
  * and the copy's raw values are merged and parsed once, so a schema transform runs exactly once.
- * The org half (the copy row and its secrets) is cached in Redis through `@Cacheable`, sealed with
- * a key derived from the master keyring so no secret sits in Redis in clear, under a per-(org,
- * plugin) generation token that every copy write replaces after its commit: a read that started
- * before the write can only cache under the old token, which nobody reads any more. No
- * in-process state.
+ * The org copy and secrets are sealed together in Redis. Each read checks the current
+ * PostgreSQL row revision under the caller's scope. The revision is authenticated with
+ * the ciphertext, so a missed eviction or late fill cannot restore a retired copy.
+ * Redis generations speed up eviction and are independent of the grant epoch.
  *
  * It reads the running instances from the {@link ExtensionRegistry} and the raw platform config
  * from the install records (not through the host), so the host can inject it for its hook
@@ -260,18 +259,27 @@ export class EffectiveConfigs {
   async copyOf(orgId: string, plugin: string): Promise<StoredCopy | undefined> {
     // inside a transaction: no Redis, read what the transaction sees
     if (currentStore()) return (await this.readCopy(orgId, plugin)) ?? undefined;
+    // Check existence too. Creating a copy can withdraw access to platform credentials.
+    const row = await this.db
+      .selectFrom("extension_org_overrides")
+      .select("cache_revision")
+      .where("plugin", "=", plugin)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    if (!row) return undefined;
     const gen = await this.cacheService.getOrInitGeneration(
       generationKey(orgId, plugin),
       GENERATION_TTL,
     );
     if (gen === undefined) return (await this.readCopy(orgId, plugin)) ?? undefined;
-    const cached = await this.cachedCopy(orgId, plugin, gen);
-    if (!cached.copy) return undefined;
-    const opened = this.open(orgId, plugin, cached.sealed);
-    // sealed with a key no longer in the keyring: read through
-    if (opened) return opened;
-    const fresh = await this.readCopy(orgId, plugin);
-    return fresh ?? undefined;
+    const cached = await this.cachedCopy(orgId, plugin, gen, row.cache_revision);
+    if (cached?.copy) {
+      const opened = this.open(orgId, plugin, row.cache_revision, cached.sealed);
+      if (opened) return opened;
+    }
+    // A concurrent write, lost invalidation or retired key requires a fresh snapshot.
+    await this.cacheService.del(copyCacheKey(orgId, plugin, gen));
+    return (await this.readCopy(orgId, plugin)) ?? undefined;
   }
 
   /**
@@ -285,11 +293,16 @@ export class EffectiveConfigs {
     if (old !== undefined) await this.cacheService.del(copyCacheKey(orgId, plugin, old));
   }
 
-  /** Keyed by the generation token read just before the PG read. */
+  /** A cache fill must read the exact row revision that will authenticate the ciphertext. */
   @Cacheable({ key: "effective-config:#{0}:#{1}:#{2}", ttl: COPY_TTL })
-  private async cachedCopy(orgId: string, plugin: string, _gen: string): Promise<CachedCopy> {
-    const copy = await this.readCopy(orgId, plugin);
-    return copy ? { copy: true, sealed: this.seal(orgId, plugin, copy) } : { copy: false };
+  private async cachedCopy(
+    orgId: string,
+    plugin: string,
+    _gen: string,
+    revision: string,
+  ): Promise<CachedCopy | null> {
+    const copy = await this.readCopy(orgId, plugin, revision);
+    return copy ? { copy: true, sealed: this.seal(orgId, plugin, revision, copy) } : null;
   }
 
   /**
@@ -297,15 +310,19 @@ export class EffectiveConfigs {
    * sees what it just wrote).
    */
   @Transactional({ isolationLevel: "repeatable read" })
-  private async readCopy(orgId: string, plugin: string): Promise<StoredCopy | null> {
+  private async readCopy(
+    orgId: string,
+    plugin: string,
+    revision?: string,
+  ): Promise<StoredCopy | null> {
     const t = this.db;
     const row = await t
       .selectFrom("extension_org_overrides")
-      .select("config")
+      .select(["config", "cache_revision"])
       .where("plugin", "=", plugin)
       .where("org_id", "=", orgId)
       .executeTakeFirst();
-    if (!row) return null;
+    if (!row || (revision !== undefined && row.cache_revision !== revision)) return null;
     const prefix = overrideSecretKey(plugin, "");
     const keys = await t
       .selectFrom("secrets")
@@ -353,23 +370,28 @@ export class EffectiveConfigs {
     return this.keyring.deriveKey(CACHE_KEY_INFO);
   }
 
-  private seal(orgId: string, plugin: string, copy: StoredCopy): string {
+  private seal(orgId: string, plugin: string, revision: string, copy: StoredCopy): string {
     const keys = this.cacheKey();
     const iv = randomBytes(IV_LEN);
     const cipher = createCipheriv("aes-256-gcm", keys.current, iv);
-    cipher.setAAD(Buffer.from(`${orgId}\0${plugin}`, "utf8"));
+    cipher.setAAD(Buffer.from(`${orgId}\0${plugin}\0${revision}`, "utf8"));
     const data = Buffer.concat([cipher.update(JSON.stringify(copy), "utf8"), cipher.final()]);
     return `${keys.currentId}:${Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64")}`;
   }
 
-  private open(orgId: string, plugin: string, sealed: string): StoredCopy | undefined {
+  private open(
+    orgId: string,
+    plugin: string,
+    revision: string,
+    sealed: string,
+  ): StoredCopy | undefined {
     const at = sealed.indexOf(":");
     const key = at > 0 ? this.cacheKey().byId(sealed.slice(0, at)) : undefined;
     if (!key) return undefined;
     try {
       const blob = Buffer.from(sealed.slice(at + 1), "base64");
       const decipher = createDecipheriv("aes-256-gcm", key, blob.subarray(0, IV_LEN));
-      decipher.setAAD(Buffer.from(`${orgId}\0${plugin}`, "utf8"));
+      decipher.setAAD(Buffer.from(`${orgId}\0${plugin}\0${revision}`, "utf8"));
       decipher.setAuthTag(blob.subarray(IV_LEN, IV_LEN + TAG_LEN));
       const plain = Buffer.concat([
         decipher.update(blob.subarray(IV_LEN + TAG_LEN)),

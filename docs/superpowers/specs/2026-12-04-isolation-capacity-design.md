@@ -350,8 +350,10 @@ from a **preset**:
 
 `extensionHost.capacity.preset` selects the defaults, and any field set explicitly wins. Per
 extension overrides (lane class, mode, max lanes, min warm) and per org overrides (weight,
-dedicated, share) are super-admin settings stored in PostgreSQL. They are read through the
-config cache and invalidated by a hint after commit. `extension_capacity_overrides` carries
+dedicated, share, concurrent upgrades) are super-admin settings stored in PostgreSQL. Read
+the deployment and org rows together on each lookup. This keeps a lost Redis invalidation
+from extending an old upgrade allowance. Existing connections keep their reservations.
+`extension_capacity_overrides` carries
 `org_id` (nullable for per-extension rows) and ships its `org_scope` RLS policy in the same
 migration. Reads run inside `asPlatform("capacity overrides")`. The admin routes get Platform
 operations built from their exported schemas.
@@ -584,9 +586,10 @@ fixes target what surrounds the IPC:
    once per `(org, configVersion)`, then pass only the version in each invocation. The child
    keeps a bounded map, and a dedicated lane holds one org's entries. Callbacks reuse the
    invocation's resolved config; nothing re-resolves on the callback path (today the adapter
-   still does when a callback arrives without config). Config changes bump the version through
-   the existing invalidation hint.
-4. **Grant check stays cached** (§5). A warm call makes zero PostgreSQL reads, as measured.
+   still does when a callback arrives without config). Each new resolution checks the org copy revision in
+   PostgreSQL. A changed effective config gets a different lane fingerprint.
+4. **Grant check stays cached** (§5). A warm grant hit requires no per-call PostgreSQL read.
+   Capacity and org copy lookups have separate indexed reads. Include them in load tests.
 5. **Model streaming.** Coalesce deltas in the child into one frame per 16 ms or 8 KiB,
    flushing early at tool-call boundaries and on the terminal frame. Grant credit in batches
    (64 KiB and 64 events, renewed at half use) rather than per frame. Keep ordering, usage and
