@@ -1,6 +1,8 @@
+import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakeModelServer } from "../src/index.js";
+import { listenOn } from "../src/listen.js";
 
 let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -96,6 +98,20 @@ describe("startFakeModelServer", () => {
   const lan = Object.values(networkInterfaces())
     .flat()
     .find((info) => info?.family === "IPv4" && !info.internal)?.address;
+
+  it.skipIf(lan === undefined)(
+    "allocates the shared port on loopback before binding the LAN address",
+    async () => {
+      const server = createServer();
+      const { port, closeExtras } = await listenOn(server, lan as string, ["127.0.0.1"]);
+      try {
+        expect(server.address()).toMatchObject({ address: "127.0.0.1", port });
+      } finally {
+        await closeExtras();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
 
   it.skipIf(lan === undefined)(
     "serves one state on the host and the extra addresses, and nowhere else",
