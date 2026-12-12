@@ -127,6 +127,27 @@ export async function retryHandoff(
   });
 }
 
+/**
+ * Defers a row to the next attempt in `delaySeconds` without spending one of its attempts: for a
+ * failure of the kernel's own state (a grant it cannot confirm now), not of the effect.
+ */
+export async function deferHandoff(
+  db: Kysely<unknown>,
+  plugin: string,
+  guard: HandoffGuard,
+  row: Pick<HandoffRow, "id" | "attempts">,
+  reason: string,
+  delaySeconds: number,
+): Promise<void> {
+  await withVerifiedHandoff(db, plugin, guard, async (tx, name) => {
+    await sql`
+      update ${sql.table(name)}
+      set last_error = ${reason}, next_attempt_at = pg_catalog.now() + make_interval(secs => ${delaySeconds})
+      where id = ${row.id} and attempts = ${row.attempts}
+    `.execute(tx);
+  });
+}
+
 export async function settleHandoff(
   db: Kysely<unknown>,
   plugin: string,

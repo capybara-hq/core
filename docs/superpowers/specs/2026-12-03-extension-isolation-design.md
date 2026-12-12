@@ -322,7 +322,19 @@ following handoff preserves commit atomicity without sharing a connection or usi
    permanently refused work in existing admin dead-letter handling with classified diagnostics
    and a per-extension cap. Park the source row ID, payload hash and size. Redrive loads the
    original envelope from its extension table and verifies it again. On org removal, record
-   a terminal cancellation. No age-based disappearance. Keep receipt tombstones through source
+   a terminal cancellation. Permission at delivery is the revision's current grant, checked
+   through the same lease as the request-time check (within the 5 s grant epoch), on both tiers:
+   a trigger its type's key, an inbox post or resolution `permissions.inbox`, a queue job
+   `permissions.outbox`. A key revoked after staging records a terminal `permission_revoked`
+   cancellation and is never retried; a retried handoff of a cancelled effect (a relay that
+   stopped before settling it) finds the cancellation and is never applied, even once the key is
+   served again. The grant is that of the revision serving the extension now: after an upgrade to
+   a revision that no longer declares the key, the effect is cancelled (fail closed). Revocation
+   takes effect within the 5 s grant epoch plus milliseconds: a lease that has not yet seen it, or
+   a revocation between the check and the commit of the apply. A grant that cannot be confirmed is
+   refused as at request time (`grant_unconfirmed`); it spends no attempt, is retried every 30 s,
+   and is parked 24 h after staging, counted apart (`capybara.extension.effects.parked` with
+   `reason=grant_unconfirmed`). No age-based disappearance. Keep receipt tombstones through source
    replay and migration, then remove the org's receipts during final erasure. Verify tenant
    isolation in receipt policies.
    A queued callback can execute more than once, so handlers remain idempotent. Inbox

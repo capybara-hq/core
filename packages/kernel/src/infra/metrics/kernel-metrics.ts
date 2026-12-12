@@ -37,6 +37,11 @@ function instruments(meter: Meter) {
         "Bytes in-process extensions moved through ctx.net (fetch bodies and upgraded connections) by plugin and direction",
       unit: "By",
     }),
+    effectsParked: meter.createCounter("capybara.extension.effects.parked", {
+      description:
+        "Owed extension effects parked for a super admin redrive, by reason: retries exhausted, an unverifiable handoff, or a grant that stayed unconfirmed past its limit",
+      unit: "{effect}",
+    }),
     routeRejections: meter.createCounter("capybara.extension.route.rejections", {
       description: "Extension route requests refused by their rate, concurrency or availability",
       unit: "{request}",
@@ -103,6 +108,11 @@ export function recordRouteRejection(
   reason: "rate" | "concurrency" | "unavailable",
 ): void {
   counters().routeRejections.add(1, { plugin, route, reason });
+}
+
+/** An owed extension effect was parked (dead-lettered) by the handoff relay. */
+export function recordEffectParked(reason: "exhausted" | "invalid" | "grant_unconfirmed"): void {
+  counters().effectsParked.add(1, { reason });
 }
 
 export function recordThrottle(

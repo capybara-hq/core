@@ -9,6 +9,7 @@ export type EffectFailureCode =
   | "handoff_changed"
   | "org_disabled"
   | "permission_revoked"
+  | "grant_unconfirmed"
   | "extension_unavailable"
   | "queue_unavailable"
   | "idempotency_conflict"

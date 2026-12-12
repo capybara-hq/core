@@ -9,6 +9,7 @@ import {
 import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import {
+  deferHandoff,
   EXTENSION_EFFECT_HANDOFF,
   type HandoffGuard,
   type HandoffRow,
@@ -24,6 +25,7 @@ import {
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
+import { recordEffectParked } from "../infra/metrics/kernel-metrics.js";
 import { OutboxDispatcher } from "../infra/outbox/outbox.dispatcher.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -47,6 +49,10 @@ const EXTENSION_HANDOFF_RELAY = "extension-handoff-relay";
 const BATCH = 32;
 const PARK_BUDGET = 4;
 const LAST_RETRY = 19;
+/** How long after staging an effect whose grant stays unconfirmed is retried before it is parked. */
+export const UNCONFIRMED_LIMIT_MS = 24 * 60 * 60 * 1000;
+/** The fixed retry interval of an effect whose grant is unconfirmed (it spends no attempt). */
+const UNCONFIRMED_RETRY_SECONDS = 30;
 const HANDOFF_MISSING = "handoff_missing: The extension handoff table is missing";
 const HANDOFF_FOREIGN = "handoff_foreign: The extension handoff table is not the provisioned one";
 /** The replica status notes of a handoff health fault, by failure code. */
@@ -71,6 +77,11 @@ export class ExtensionEffectRelay {
     @Inject(ExtensionDbLogins)
     private readonly dbLogins: Pick<ExtensionDbLogins, "oweHandoffRepair">,
   ) {}
+
+  /**
+   * Test seam: the clock of {@link UNCONFIRMED_LIMIT_MS} (a test moves it instead of waiting).
+   */
+  now: () => number = () => Date.now();
 
   @LockedInterval(EXTENSION_HANDOFF_RELAY, () => 2000)
   async relay(signal?: AbortSignal): Promise<void> {
@@ -326,18 +337,35 @@ export class ExtensionEffectRelay {
           throw error;
         failure = classifyEffectFailure(error);
         const reason = effectFailureMessage(failure);
-        if ((verified && row.attempts < LAST_RETRY) || parks >= PARK_BUDGET) {
-          await retryHandoff(this.db.pool, plugin, guard, row, reason);
+        // A grant the kernel cannot confirm (an epoch or grant read outage) is the kernel's
+        // failure, not the effect's: it spends no attempt and is retried at a fixed interval
+        // until UNCONFIRMED_LIMIT_MS after staging, then parked like an exhausted effect
+        const unconfirmed = verified && failure.code === "grant_unconfirmed";
+        const retry = unconfirmed
+          ? () => deferHandoff(this.db.pool, plugin, guard, row, reason, UNCONFIRMED_RETRY_SECONDS)
+          : () => retryHandoff(this.db.pool, plugin, guard, row, reason);
+        const owedLonger = unconfirmed
+          ? this.now() - row.created_at.getTime() < UNCONFIRMED_LIMIT_MS
+          : verified && row.attempts < LAST_RETRY;
+        if (owedLonger || parks >= PARK_BUDGET) {
+          await retry();
           continue;
         }
         const reference = handoffReference(plugin, row);
         const org = verified ? body?.orgId : undefined;
         const jobId = `extension-handoff-${effectHash([plugin, row.id])}`;
         if (!(await this.effects.park(org, jobId, reference, reason, row.attempts + 1))) {
-          await retryHandoff(this.db.pool, plugin, guard, row, reason);
+          await retry();
           continue;
         }
         parks++;
+        recordEffectParked(unconfirmed ? "grant_unconfirmed" : verified ? "exhausted" : "invalid");
+        if (unconfirmed) {
+          this.log.error("Extension effect parked: its grant stayed unconfirmed", {
+            plugin,
+            code: failure.code,
+          });
+        }
         if (verified) {
           await markHandoffParked(this.db.pool, plugin, guard, row.id, reason);
           continue;
