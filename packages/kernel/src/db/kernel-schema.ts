@@ -1518,12 +1518,12 @@ export interface DeviceMachinesTable {
   /** 0263: the program run its last hello named (`programRunId`); null: none recorded yet. */
   program_run_id: ColumnType<string | null, string | null | undefined, string | null>;
   pinned_keys: ColumnType<
-    { keyId: string; clientName: string; fingerprint: string }[] | null,
+    { keyId: string; clientName: string | null; fingerprint: string }[] | null,
     string | null | undefined,
     string | null
   >;
   keys_revision: ColumnType<
-    { epoch: string; revision: number } | null,
+    { epoch: string; revision: number; enrolledAt?: number } | null,
     string | null | undefined,
     string | null
   >;
@@ -1567,6 +1567,8 @@ export interface DeviceSignedOpsTable {
   created_at: Ts;
   acked_at: TsNullable;
   failed_reason: string | null;
+  host_retry_request_id: NullableCol<string>;
+  host_retry_claimed_at: TsNullable;
 }
 
 /**

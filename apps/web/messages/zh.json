@@ -301,6 +301,11 @@
     }
   },
   "errors": {
+    "approval_signature_invalid": "无法验证签名。请检查请求后重新签名。",
+    "signature_unavailable": "请在电脑上运行 capybara-device keys add 以连接签名密钥。",
+    "signature_required": "请使用在这台电脑上登记的密钥为此请求签名。",
+    "approval_denied": "签名请求已被拒绝。",
+    "delegation_required": "请先签署授权，再为这台电脑开启自动审批。",
     "retention": {
       "confirmation_required": "请确认缩短保留期限后再保存设置。"
     },
