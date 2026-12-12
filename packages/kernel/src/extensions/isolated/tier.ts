@@ -31,6 +31,47 @@ import {
 
 export type ExtensionTier = "trusted" | "isolated" | "refused";
 
+/**
+ * The pins of the deployment's latest bootstrap run: the integrity of `name@version` when the
+ * bootstrap step recorded it as a platform catalog version (source `bootstrap`, its bytes checked
+ * against the pin) and the latest completed run names it, or a run still in progress recorded it,
+ * else undefined. A kernel trusts these
+ * besides its own manifest's pins, so during a rolling upgrade the old and the new kernel both
+ * serve an install on either pin; an older pin is not trusted ({@link installedExtensionTier}).
+ */
+export interface RecordedBootstrapPins {
+  integrity(name: string, version: string): Promise<string | undefined>;
+}
+
+/**
+ * A bootstrap install on a version that is neither this kernel's pin nor a pin this deployment
+ * recorded: the kernel has nothing to trust it by. Not a failed import: the host reports it pending
+ * (reason {@link BOOTSTRAP_PIN_MOVED}) with what to do.
+ */
+export class BootstrapPinMovedError extends Error {
+  constructor(
+    readonly plugin: string,
+    readonly installed: string,
+    readonly pinned: string,
+  ) {
+    super(
+      `This bootstrap plugin runs ${installed}, but this kernel pins ${pinned} and the latest bootstrap run did not install ${installed}`,
+    );
+    this.name = "BootstrapPinMovedError";
+  }
+
+  /**
+   * What the super admin does about it, with the CLI steps too: an offline deployment, or a pin
+   * whose upgrade was held, has no newer catalog version for the web to offer.
+   */
+  get action(): string {
+    return `Move ${this.plugin} to ${this.pinned}: approve the pinned revision if it asks for a review (capybara bootstrap review, then capybara bootstrap approve --review-hash <hash>), then run capybara bootstrap; once this kernel's bootstrap run is done, update the plugin to ${this.pinned} on its platform plugin page (Admin → Plugins) instead.`;
+  }
+}
+
+/** The pending reason of a {@link BootstrapPinMovedError} revision. */
+export const BOOTSTRAP_PIN_MOVED = "bootstrap_pin_moved";
+
 export const PUBLISHER_PROOF_MISSING =
   "Publisher proof missing for this revision; upgrade it from the official marketplace";
 
@@ -216,7 +257,9 @@ async function extraPinTier(
  * Source, reviewed package revision and integrity jointly determine admission, never the plugin
  * name. `pinOnly` (absent in the CLI) admits a proofless official revision a human reviewed under
  * pin-only (see {@link PinOnlyAdmission}); `extraPins` places an extra-manifest npm pin under its
- * reviewed full-access grant ({@link extraPinTier}).
+ * reviewed full-access grant ({@link extraPinTier}). A bootstrap install on another version than
+ * the built-in pin is trusted when `recorded` holds it as a pin of the latest completed bootstrap
+ * run (its bytes checked against that integrity), else it throws {@link BootstrapPinMovedError}.
  */
 export async function installedExtensionTier(
   extension: DesiredExtension,
@@ -226,6 +269,8 @@ export async function installedExtensionTier(
   pinOnly?: PinOnlyAdmission,
   /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
   extraPins?: ReviewedGrants,
+  /** The latest completed bootstrap run's pins; absent: only the built-in pin is trusted. */
+  recorded?: RecordedBootstrapPins,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
@@ -234,11 +279,17 @@ export async function installedExtensionTier(
       (entry) => entry.name === extension.name && !extra.has(entry.name),
     );
     if (pin) {
-      if (pin.version !== extension.version || pin.source === "git") return "refused";
+      if (pin.source === "git") return "refused";
+      let integrity = pin.integrity;
+      if (pin.version !== extension.version) {
+        const pinned = await recorded?.integrity(extension.name, extension.version);
+        if (pinned === undefined) {
+          throw new BootstrapPinMovedError(extension.name, extension.version, pin.version);
+        }
+        integrity = pinned;
+      }
       if (!verifyBytes) return "trusted";
-      return integrityOf(await blobs.get(extension.sha256)) === pin.integrity
-        ? "trusted"
-        : "refused";
+      return integrityOf(await blobs.get(extension.sha256)) === integrity ? "trusted" : "refused";
     }
     const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
     if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {

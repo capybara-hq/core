@@ -311,7 +311,7 @@ describe("deriveExtensionStatus", () => {
     );
   });
 
-  it("优先级：failed > dependency > conflict > pending_approval > pending_config > pending_migration > converging", () => {
+  it("priority: failed > dependency > conflict > bootstrap_pin_moved > pending_approval > pending_config > pending_migration > converging", () => {
     const failed = { state: "failed", reason: "setup", sha256: SHA };
     const dep = { state: "pending", reason: "dependency", sha256: SHA };
     const all = {
@@ -326,6 +326,14 @@ describe("deriveExtensionStatus", () => {
     expect(deriveExtensionStatus(install({ ...all, replicas: [conflict] }))).toBe("conflict");
     expect(deriveExtensionStatus(install({ ...all, replicas: [dep, conflict] }))).toBe(
       "dependency",
+    );
+    // a bootstrap install off every trusted pin waits for an update, never reads as failed
+    const moved = { state: "pending", reason: "bootstrap_pin_moved", sha256: SHA };
+    expect(deriveExtensionStatus(install({ ...all, replicas: [moved] }))).toBe(
+      "bootstrap_pin_moved",
+    );
+    expect(deriveExtensionStatus(install({ ...all, replicas: [conflict, moved] }))).toBe(
+      "conflict",
     );
     expect(deriveExtensionStatus(install({ ...all, replicas: [] }))).toBe("pending_approval");
     expect(deriveExtensionStatus(install({ ...all, pendingApproval: false, replicas: [] }))).toBe(

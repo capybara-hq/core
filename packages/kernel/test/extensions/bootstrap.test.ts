@@ -20,6 +20,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import type { KernelConfig } from "../../src/config/schema.js";
@@ -37,6 +38,7 @@ import {
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
@@ -570,6 +572,112 @@ describe("a core upgrade (Review Focus 3)", () => {
     admin = await session(k, "root");
     const off = await admin({ method: "POST", url: "/api/v1/admin/extensions/gamma/disable" });
     expect(off.statusCode, off.body).toBe(200);
+  });
+});
+
+describe("an upgrade whose pin has no grant yet (rc.199 on prod)", () => {
+  it("keeps the serving revision, records nothing as done, and moves once the pin is approved", async () => {
+    await reset();
+    const v1 = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: false },
+    ]);
+    // autoApprove grants 1.0.0 at the first start (the serving revision has a live grant)
+    await boot(v1);
+    await stopAll();
+    const v2 = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.1.0", policy: true }), required: false },
+    ]);
+    // a stale preseed: nothing grants the new pin, so the step must not move the install
+    let k = await boot(v2, { extensionPermissions: { autoApprove: false } });
+    expect(await installs()).toEqual([
+      {
+        name: "alpha",
+        version: "1.0.0",
+        source: "bootstrap",
+        desired_state: "enabled",
+        required: false,
+      },
+    ]);
+    expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.0.0");
+    expect(
+      await db
+        .selectFrom("bootstrap_runs")
+        .select("manifest_sha256")
+        .where("manifest_sha256", "=", bootstrapManifestSha256(v2.manifest))
+        .execute(),
+    ).toEqual([]);
+    expect((await liveGrants("alpha")).map((g) => g.version)).toEqual(["1.0.0"]);
+    await stopAll();
+    // the batch approved (autoApprove stands in for the operator): the next start moves it
+    k = await boot(v2);
+    expect((await installs()).map((i) => `${i.name}@${i.version}`)).toEqual(["alpha@1.1.0"]);
+    expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.1.0");
+  });
+});
+
+describe("the pins a kernel trusts besides its own (#1882 review L1)", () => {
+  it("serves the latest run's pin; an install pointed back at an earlier one waits as a moved pin", async () => {
+    await reset();
+    const v1Bytes = await lifePkg({ name: "alpha", version: "1.0.0" });
+    const v1 = await fixture([{ bytes: v1Bytes, required: false }]);
+    await boot(v1);
+    await stopAll();
+    const v2 = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.1.0" }), required: false },
+    ]);
+    await boot(v2);
+    await stopAll();
+    // a newer kernel (pin 1.2.0) whose bootstrap step has not run: the latest run pinned 1.1.0
+    const v3 = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.2.0" }), required: false },
+    ]);
+    const config: KernelConfig = runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        roles: ["api", "worker"],
+        // no config-declared fixture: they load only under the test fixtures' trust
+        extensions: [],
+        extensionHost: { dir: extensionsDir },
+        log: { level: "error" },
+      },
+    );
+    const k = await buildKernel(config, {
+      env: {},
+      logger: createLogger("error"),
+      bootstrapManifest: v3.manifest,
+      // the kernel's own trust admission (the rule under test): no fixture digest is trusted
+      [KERNEL_FIXTURE_TRUST]: { config: true, installDigests: [] },
+    });
+    kernels.push(k);
+    await k.start();
+    expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.1.0");
+
+    // an install pointed back at the earlier pin waits as a moved pin and never loads
+    const old = await db
+      .selectFrom("extension_packages")
+      .select("sha256")
+      .where("sha512", "=", createHash("sha512").update(v1Bytes).digest("hex"))
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("extension_installs")
+      .set({ version: "1.0.0", sha256: old.sha256 })
+      .where("name", "=", "alpha")
+      .execute();
+    await k.app.get(ExtensionLifecycle).reconcile("test");
+    const status = await db
+      .selectFrom("extension_replica_status")
+      .select(["version", "state", "reason", "detail"])
+      .where("plugin", "=", "alpha")
+      .execute();
+    expect(status).toEqual([
+      expect.objectContaining({
+        version: "1.0.0",
+        state: "pending",
+        reason: "bootstrap_pin_moved",
+      }),
+    ]);
+    expect(status[0]?.detail).toContain("capybara bootstrap approve --review-hash");
+    expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).not.toBe("1.0.0");
   });
 });
 

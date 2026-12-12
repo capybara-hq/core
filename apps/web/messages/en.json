@@ -171,7 +171,8 @@
         "degraded": "Some replicas could not load the extension",
         "failed": "Extension could not start",
         "dependency": "A required dependency could not start",
-        "conflict": "Another extension provides a single-provider capability"
+        "conflict": "Another extension provides a single-provider capability",
+        "bootstrap_pin_moved": "Its bootstrap version is no longer pinned; update it"
       }
     }
   },
@@ -4936,6 +4937,7 @@
           "approval": "Permissions to approve",
           "dependency": "Dependency missing",
           "conflict": "Conflict",
+          "bootstrap_pin_moved": "Bootstrap pin moved",
           "converging": "Converging",
           "isolation": "Isolation failing on a replica"
         },
@@ -5883,6 +5885,7 @@
         "failed": "Failed",
         "dependency": "Missing dependency",
         "conflict": "Conflict",
+        "bootstrap_pin_moved": "Pin moved",
         "runningOrgsConfigure": "Running · orgs configure their own ({count})"
       },
       "replicas": {
@@ -5929,6 +5932,7 @@
           "migration": "Another replica is running the migrations",
           "dependency": "A capability it needs has no available provider",
           "conflict": "Another extension already provides a capability that allows only one provider",
+          "bootstrap_pin_moved": "Runs a bootstrap version this kernel no longer pins; update it to the pinned version",
           "sync_failed": "Could not sync the extension package",
           "sha_mismatch": "The extension package does not match its recorded checksum",
           "import_failed": "Could not import the extension module",

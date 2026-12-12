@@ -33,6 +33,8 @@ interface RunnerConfig {
   /** The bootstrap step (see `DualReplicaOptions.bootstrap`). */
   bootstrap?: { dir?: string; extraManifest?: string };
   bootstrapManifest?: BootstrapManifest;
+  /** Whether the kernel trusts the test fixtures (see `DualReplicaOptions.fixtureTrust`). */
+  fixtureTrust?: boolean;
   resolveFrom: string;
   extensionConfig: Record<string, unknown>;
   roles: string[];
@@ -137,7 +139,7 @@ async function startKernel(c: RunnerConfig): Promise<void> {
     config,
     {
       resolveFrom: c.resolveFrom,
-      [KERNEL_FIXTURE_TRUST]: true,
+      ...(c.fixtureTrust !== false && { [KERNEL_FIXTURE_TRUST]: true }),
       ...(c.bootstrap !== undefined && { bootstrap: c.bootstrap }),
       ...(c.bootstrapManifest !== undefined && { bootstrapManifest: c.bootstrapManifest }),
     },

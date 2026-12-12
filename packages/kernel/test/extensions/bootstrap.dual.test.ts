@@ -224,3 +224,95 @@ describe("the extra manifest's default theme with two replicas starting together
     }
   });
 });
+
+/**
+ * A rolling upgrade whose bootstrap pin moves (rc.199 on prod): replicas of the old kernel (pin
+ * 1.0.0) and of the new one (pin 1.1.0) run side by side while the install moves from one pin to
+ * the other. Each kernel trusts the pins the deployment recorded besides its own, so no replica
+ * unloads the plugin on either pin: first a new-kernel replica joins while the install is still on
+ * the old pin, then a new-kernel replica runs the bootstrap step and moves it to the new one.
+ */
+describe("a bootstrap pin that moves during a rolling upgrade", () => {
+  let h: Harness;
+  let raw: ReturnType<typeof createDb>;
+  let db: KernelSchemaDb;
+  let oldPins: Awaited<ReturnType<typeof bootstrapFixture>>;
+  let newPins: Awaited<ReturnType<typeof bootstrapFixture>>;
+  let extensionsDir: string;
+  let reg: FakeNpmRegistry;
+
+  beforeAll(async () => {
+    oldPins = await bootstrapFixture(
+      [{ bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: false }],
+      { source: "npm" },
+    );
+    newPins = await bootstrapFixture(
+      [{ bytes: await lifePkg({ name: "alpha", version: "1.1.0" }), required: false }],
+      { source: "npm" },
+    );
+    reg = await startFakeNpmRegistry({ packages: [...oldPins.packages, ...newPins.packages] });
+    extensionsDir = await mkdtemp(join(tmpdir(), "cap-bootstrap-roll-"));
+    h = await createDualReplicaHarness({
+      // the kernel's own trust admission, as in a deployment (a bootstrap pin's trust is the
+      // rule under test); no config-declared fixture needs the test trust
+      extensions: [],
+      fixtureTrust: false,
+      bootstrap: oldPins,
+      config: {
+        packages: { npmRegistry: reg.url },
+        extensionHost: { dir: extensionsDir, reconcileIntervalSeconds: 2 },
+      },
+    });
+    raw = createDb(h.dbUrl, 2);
+    db = kernelDb(raw);
+  });
+
+  afterAll(async () => {
+    await h?.stop();
+    await raw?.destroy();
+    await oldPins?.cleanup();
+    await newPins?.cleanup();
+    await reg?.stop();
+    if (extensionsDir) await rm(extensionsDir, { recursive: true, force: true });
+  });
+
+  /** alpha's status rows of every replica: the version and state each reports. */
+  const alphaRows = () =>
+    db
+      .selectFrom("extension_replica_status")
+      .select(["replica_id", "version", "state", "reason"])
+      .where("plugin", "=", "alpha")
+      .execute();
+  /** Waits until `n` replicas report alpha loaded at `version`; no replica may report it failed. */
+  const allLoaded = (n: number, version: string, what: string) =>
+    waitFor(
+      async () => {
+        const rows = await alphaRows();
+        const refused = rows.filter((r) => r.state !== "loaded" && r.state !== "unloaded");
+        if (refused.some((r) => r.state === "failed" || r.reason === "bootstrap_pin_moved")) {
+          throw new Error(`a replica refused alpha: ${JSON.stringify(refused)}`);
+        }
+        const loaded = rows.filter((r) => r.state === "loaded" && r.version === version);
+        return new Set(loaded.map((r) => r.replica_id)).size === n;
+      },
+      60_000,
+      what,
+    );
+
+  it("serves the install on either pin from replicas of both kernels", async () => {
+    await allLoaded(2, "1.0.0", "the old kernel's replicas load alpha 1.0.0");
+    // a new-kernel replica joins before any bootstrap step of its manifest ran
+    await h.startExtraReplica(["api"], { bootstrapManifest: newPins.manifest });
+    await allLoaded(3, "1.0.0", "the new kernel's replica serves the old pin too");
+    // a new-kernel replica runs the step: the install moves to the new pin
+    await h.startExtraReplica(["api"], { bootstrap: newPins });
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select("version")
+        .where("name", "=", "alpha")
+        .execute(),
+    ).toEqual([{ version: "1.1.0" }]);
+    await allLoaded(4, "1.1.0", "the old kernel's replicas serve the new pin too");
+  });
+});
