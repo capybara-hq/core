@@ -525,7 +525,8 @@ describe.skipIf(skip !== null)(
             url: "/api/v1/me/tokens",
             payload: { name: "request bus" },
           });
-          expect(issued.statusCode, issued.body).toBe(200);
+          // the body holds the token: never in an assertion message
+          expect(issued.statusCode).toBe(201);
           const auth = `Bearer ${(issued.json() as { token: string }).token}`;
           // the kernel bus's Redis: its subscriber holds one channel per topic with a listener
           const redis = new Redis(kernel.redisUrl, { lazyConnect: true });
