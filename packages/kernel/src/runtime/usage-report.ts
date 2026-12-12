@@ -6,7 +6,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
-import { DelayedError, Job, type Queue, UnrecoverableError, type Worker } from "bullmq";
+import { Job, type Queue, UnrecoverableError, type Worker } from "bullmq";
 import { sql } from "kysely";
 import { resolveConversationOrg } from "../conversations/job-org.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -27,6 +27,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
+import { isRequeueSignal, requeueNow } from "../infra/queue/requeue.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { deliveryRowOfChildRun } from "./subagents/child.js";
 import {
@@ -235,7 +236,7 @@ export class UsageReporter {
 
   /** A job failed (the worker's `failed` event): logs retries and the final failure. */
   onFailed(j: Job<UsageReportJob> | undefined, err: Error): void {
-    if (!j || err instanceof DelayedError || err.name === "DelayedError") return;
+    if (!j || isRequeueSignal(err)) return;
     // a definite drop (N-3) was already warned about (throttled); the failed job is the trace
     if (err instanceof UnrecoverableError || err.name === "UnrecoverableError") return;
     const final = j.attemptsMade >= (j.opts.attempts ?? 1);
@@ -573,9 +574,8 @@ export class UsageReporter {
     if (failed.length > 0) {
       await this.writePending(j, failed, allDropped);
       if (this.stopping.signal.aborted) {
-        // shutdown is not the plugin's fault: back to the queue without using up an attempt (m-3)
-        await j.moveToDelayed(Date.now(), token);
-        throw new DelayedError();
+        // shutdown is not the plugin's fault: back to the queue at once, no attempt used (m-3)
+        return requeueNow(j, token);
       }
       throw new Error(`usage.report failed for: ${failed.join(", ")}${droppedNote(dropped)}`);
     }

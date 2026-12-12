@@ -36,6 +36,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import type { LeaseHandle } from "../infra/lock/lock.service.js";
+import { requeueNow } from "../infra/queue/requeue.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { parseOrgSettings } from "../orgs/settings.service.js";
 import { SkillsCatalogService } from "../skills/catalog.js";
@@ -131,12 +132,17 @@ export type ProcessResult = "ensure" | undefined;
  */
 type ExecResult = "finished" | "interrupted" | "abandoned" | "broken" | "suspended";
 
-/** 任务回到队列：延后 delayMs 再处理（不计入 attempts）。 */
+/**
+ * The job goes back to its queue without using up an attempt: at once for no delay (straight to
+ * waiting, never the delayed set "due now", which runs only once a worker promotes it), else
+ * after `delayMs`.
+ */
 async function requeue(
   job: Job<RunJobData>,
   token: string | undefined,
   delayMs: number,
 ): Promise<never> {
+  if (delayMs <= 0) return requeueNow(job, token);
   await job.moveToDelayed(Date.now() + delayMs, token);
   throw new DelayedError();
 }

@@ -1,11 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
+import {
+  EVAL_QUEUE_NAME,
+  type EvalResultView,
+  type EvalRunView,
+} from "../../src/evals/runs.service.js";
 import { EVAL_QUOTA_PREFIX } from "../../src/runtime/quota.js";
 import { evalModelState, resetEvalModel } from "../fixtures/plugins/model-eval/index.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
@@ -86,10 +91,12 @@ async function bootPair(orgConcurrency: number, workerConcurrency: number): Prom
   return kernels;
 }
 
-/** 建组织、agent、评测集与 n 个两步用例（直接写日志），在 B 副本上启动运行，等全部结果结束。 */
-async function capScenario(
+type Session = Awaited<ReturnType<typeof session>>;
+
+/** An org, an agent and an eval set of `cases` two-step cases (log written directly). */
+async function seedSet(
   cases: number,
-): Promise<{ run: EvalRunView; results: EvalResultView[] }> {
+): Promise<{ orgId: string; setId: string; adminA: Session; adminB: Session }> {
   const [a, b] = kernels as [TestKernel, TestKernel];
   const eventLog = eventLogFor(db, { publish: async () => {} });
   const accounts = accountsFor(db);
@@ -208,47 +215,41 @@ async function capScenario(
     });
     expect(add.statusCode, add.body).toBe(201);
   }
+  return { orgId, setId, adminA, adminB };
+}
 
-  resetEvalModel();
-  const state = evalModelState();
-  state.delayMs = 200;
-  state.tokens = 100;
-
+/** Starts a step-mode run of the set (on replica B) with the given token cap. */
+async function startRun(
+  adminB: Session,
+  orgId: string,
+  setId: string,
+  tokenCap: number,
+): Promise<EvalRunView> {
   const start = await adminB({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/runs`,
     payload: {
       mode: "step",
       candidate: { model: { provider: "model-eval", model: "eval-1" } },
-      tokenCap: 250,
+      tokenCap,
     },
   });
   expect(start.statusCode, start.body).toBe(201);
-  const started = (start.json() as { run: EvalRunView }).run;
-  expect(started).toMatchObject({ casesTotal: cases, tokenCap: 250 });
+  return (start.json() as { run: EvalRunView }).run;
+}
 
-  // On a timeout the message carries the last result rows and the org's eval quota ZSET, so a
-  // leaked quota entry (members left over, jobs delayed forever) can be told from lost jobs (an
-  // empty set with results still pending). No retry and no longer timeout (Ruling 7).
-  let last: EvalResultView[] = [];
-  const results = await waitFor(
-    async () => {
-      const res = await adminA({
-        method: "GET",
-        url: `/api/v1/orgs/${orgId}/eval-runs/${started.id}/results?size=100`,
-      });
-      const rs = (res.json() as { items: EvalResultView[] }).items;
-      last = rs;
-      return rs.length === cases * 2 && rs.every((r) => !["pending", "running"].includes(r.status))
-        ? rs
-        : null;
-    },
-    60_000,
-    "all results settled",
-    100,
-  ).catch(async (e: unknown) => {
-    throw new Error(`${(e as Error).message}\n${await settleDiagnostics(orgId, last)}`);
-  });
+/** Seeds the set, starts a run on replica B and waits until every result has settled. */
+async function capScenario(
+  cases: number,
+): Promise<{ run: EvalRunView; results: EvalResultView[] }> {
+  const { orgId, setId, adminA, adminB } = await seedSet(cases);
+  resetEvalModel();
+  const state = evalModelState();
+  state.delayMs = 200;
+  state.tokens = 100;
+  const started = await startRun(adminB, orgId, setId, 250);
+  expect(started).toMatchObject({ casesTotal: cases, tokenCap: 250 });
+  const results = await settle(adminA, orgId, started.id, cases);
   const run = await waitFor(
     async () => {
       const res = await adminB({
@@ -263,6 +264,37 @@ async function capScenario(
     100,
   );
   return { run, results };
+}
+
+/** Waits until every result of the run has settled (neither pending nor running). */
+async function settle(
+  admin: Session,
+  orgId: string,
+  runId: string,
+  cases: number,
+): Promise<EvalResultView[]> {
+  // On a timeout the message carries the last result rows and the org's eval quota ZSET, so a
+  // leaked quota entry (members left over, jobs delayed forever) can be told from lost jobs (an
+  // empty set with results still pending). No retry and no longer timeout (Ruling 7).
+  let last: EvalResultView[] = [];
+  return await waitFor(
+    async () => {
+      const res = await admin({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/eval-runs/${runId}/results?size=100`,
+      });
+      const rs = (res.json() as { items: EvalResultView[] }).items;
+      last = rs;
+      return rs.length === cases * 2 && rs.every((r) => !["pending", "running"].includes(r.status))
+        ? rs
+        : null;
+    },
+    60_000,
+    "all results settled",
+    100,
+  ).catch(async (e: unknown) => {
+    throw new Error(`${(e as Error).message}\n${await settleDiagnostics(orgId, last)}`);
+  });
 }
 
 /** Result rows (status per item) and the org's eval quota ZSET (members with lease expiry). */
@@ -336,5 +368,42 @@ describe("token 上限与组织并发（双副本）", () => {
     expect(state.maxInflight).toBe(2);
     expect(new Set(state.seenBy)).toEqual(new Set(["r0", "r1"]));
     expectCapped(run, results, 4, 2);
+  });
+});
+
+describe("shutdown hands a case back (dual replica)", () => {
+  it("the stopping replica's case goes straight to waiting while the survivor is busy", async () => {
+    // One job per replica at a time, both in flight; every request waits, so the survivor is still
+    // in its own case when the other replica stops. A case requeued into the delayed set "due now"
+    // would sit there until some worker promotes it, which the busy survivor does not do.
+    await bootPair(2, 1);
+    const { orgId, setId, adminB } = await seedSet(2);
+    resetEvalModel();
+    const state = evalModelState();
+    state.delayMs = 2000;
+    const started = await startRun(adminB, orgId, setId, 1_000_000);
+    await waitFor(
+      async () => (state.inflight === 2 ? true : null),
+      15_000,
+      "both replicas in a case",
+      20,
+    );
+    const stopping = kernels.shift() as TestKernel;
+    await stopping.close();
+    expect(state.inflight).toBe(1);
+
+    const queue = new Queue(EVAL_QUEUE_NAME, { connection: { url: rd.url } });
+    try {
+      const counts = await queue.getJobCounts("delayed", "waiting", "prioritized", "active");
+      expect(counts).toMatchObject({ delayed: 0, active: 1 });
+      expect((counts.waiting ?? 0) + (counts.prioritized ?? 0)).toBe(1);
+    } finally {
+      await queue.close();
+    }
+
+    // read through the surviving replica (B); A is closed
+    const results = await settle(adminB, orgId, started.id, 2);
+    expect(results.map((r) => r.status)).toEqual(["done", "done", "done", "done"]);
+    expect(new Set(state.seenBy)).toEqual(new Set(["r0", "r1"]));
   });
 });

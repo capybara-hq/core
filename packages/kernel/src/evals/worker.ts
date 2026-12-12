@@ -16,6 +16,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { isRequeueSignal, requeueNow } from "../infra/queue/requeue.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { type ModelBudgetErrorDetail, ModelBudgetRefused } from "../models/budget-admission.js";
@@ -374,7 +375,8 @@ export class EvalWorker {
 
   /** The worker's `failed` event. */
   onFailed(job: Job<EvalJobData> | undefined, err: Error): void {
-    if (!job) return;
+    // A requeue (quota full, shutdown) is no failure; BullMQ emits none for these, kept explicit
+    if (!job || isRequeueSignal(err)) return;
     // 处理函数外的暂时故障（PG / Redis）由 BullMQ 按 attempts 指数退避重试；用尽（或 stalled 超限）才算失败
     if (job.attemptsMade < (job.opts.attempts ?? 1) && !/stalled/i.test(err.message)) {
       this.d.log.warn("eval job attempt failed; retrying", { jobId: job.id, err });
@@ -456,9 +458,9 @@ export class EvalWorker {
       await this.runCase(data, claim, ac.signal);
     } catch (err) {
       if (ac.signal.aborted) {
-        // 停机：任务回到队列，`running` 的结果由接手的 worker 重做
-        await job.moveToDelayed(Date.now(), token);
-        throw new DelayedError();
+        // shutdown: the job goes straight back to the queue; the worker that takes it redoes the
+        // `running` result
+        return requeueNow(job, token);
       }
       throw err;
     } finally {
