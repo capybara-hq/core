@@ -834,6 +834,39 @@ describe("ctx.hooks.on", () => {
     expect(ctx.registeredHooks).toEqual([]);
   });
 
+  it("rejects an allow when the policy lease cannot be confirmed after dispatch", async () => {
+    let confirmed = true;
+    const lease = {
+      check: vi.fn(async () => confirmed),
+      refusalOf: () => "unconfirmed",
+      onRefused() {},
+      detach() {},
+      close() {},
+    };
+    const ctx = createExtensionContext(
+      { ...deps, leases: { open: () => lease as never } },
+      manifest(),
+      undefined,
+    );
+    try {
+      ctx.hooks.on(
+        "tool.preExecute",
+        () => {
+          confirmed = false;
+        },
+        { mode: "policy" },
+      );
+      const [hook] = ctx.registeredHooks;
+      if (!hook) throw new Error("missing policy hook");
+      await expect(hook.handler(toolPre(), signal(), { config: {} })).rejects.toThrow(
+        ExtensionPermissionError,
+      );
+      expect(lease.check).toHaveBeenCalledTimes(3);
+    } finally {
+      await ctx.close();
+    }
+  });
+
   it("throws for the four illegal uses", async () => {
     const ctx = createExtensionContext(deps, manifest(), undefined);
     try {

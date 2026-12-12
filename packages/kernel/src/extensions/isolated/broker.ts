@@ -33,6 +33,7 @@ import {
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import { CONNECTOR_CALLBACK_METHOD } from "./codecs/connector.js";
 import { pullPreview } from "./codecs/file-preview.js";
+import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope } from "./codecs/index.js";
 import type { ConfigCredentialBroker } from "./credential-broker.js";
@@ -1072,6 +1073,10 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         )
           return refuse();
         return scope.connector.callback(args[0], args[1], signal);
+      }
+      if (name === "policy.read") {
+        if (args.length !== 1) return refuse();
+        return pullPolicy(args[0], scope.codec, requester);
       }
       if (name === "preview.read") {
         if (args.length !== 1 || scope.mode !== "org") return refuse();

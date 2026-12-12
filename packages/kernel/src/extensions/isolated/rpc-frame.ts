@@ -227,7 +227,7 @@ function stringBytes(value: string, limit: number): number {
 }
 
 /** Refuse deep, cyclic or oversized values before producing a frame-sized string. */
-function jsonBytes(value: unknown, limit: number, depth = 0): number {
+export function jsonBytes(value: unknown, limit: number, depth = 0): number {
   if (depth > MAX_JSON_DEPTH || limit < 1) throw new IsolatedRpcError("invalid");
   if (value === null || value === undefined) return 4;
   switch (typeof value) {

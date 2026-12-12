@@ -125,6 +125,7 @@ export type ChildCallback =
   | { kind: "ui.view" | "ui.action" | "ui.query"; id: string; target: string }
   | { kind: "setup.check"; id: string; target: string; place: SetupGuidePlace }
   | { kind: "queue"; id: string; name: string; concurrency?: number }
+  | { kind: "hook.policy"; id: string; mount: AvailableHook }
   | { kind: "hook.observe"; id: string; mount: AvailableHook; options: HookOptions }
   | {
       kind: "trigger-source";

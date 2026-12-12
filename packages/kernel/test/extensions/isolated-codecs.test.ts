@@ -32,6 +32,13 @@ import {
   validateCodecFrame,
 } from "../../src/extensions/isolated/codecs/framing.js";
 import {
+  policyDecision,
+  policyRequest,
+  policyVerdict,
+  pullPolicy,
+  readPolicy,
+} from "../../src/extensions/isolated/codecs/hooks.js";
+import {
   CODEC_SINK_CHUNK_BYTES,
   CODEC_SINK_MAX_BYTES,
   type CodecAdmissionScope,
@@ -1126,5 +1133,46 @@ describe("web fetch codec (3.2e)", () => {
     expect(() => fetchReply(error, undefined, { exceeded: true }, 300_000)).toThrow(
       /more than 10 network requests \(redirects included\); fetch the final URL directly/,
     );
+  });
+});
+
+describe("policy decisions", () => {
+  it.each([16383, 16384, 16385, 150000])(
+    "bounds UTF-8 inline input at 16 KiB (%i bytes)",
+    async (size) => {
+      const codec = invocation();
+      try {
+        const event = {
+          input: `中${"x".repeat(size - Buffer.byteLength(JSON.stringify({ input: "中" })))}`,
+        };
+        const value = policyRequest(event, codec);
+        expect(value.kind).toBe(size <= 16384 ? "inline" : "read");
+        if (value.kind === "read") {
+          for (const other of [
+            { orgId: "foreign" },
+            { lane: "other" },
+            { invocation: "expired" },
+            { revision: "old" },
+          ]) {
+            expect(() => pullPolicy(value.handle, codec, { ...scope, ...other })).toThrow();
+          }
+          await expect(readPolicy(value, async () => ({ done: true }))).rejects.toThrow();
+        }
+        expect(await readPolicy(value, async (id) => pullPolicy(id, codec, scope))).toEqual(event);
+        expect(codec.referenceCount).toBe(0);
+        if (value.kind === "read") expect(() => pullPolicy(value.handle, codec, scope)).toThrow();
+      } finally {
+        codec.close();
+      }
+    },
+  );
+  it("refuses oversized decisions and a closed input handle", () => {
+    expect(() => policyVerdict({ deny: "中".repeat(6000) })).toThrow();
+    expect(() => policyDecision({ kind: "deny", reason: "x".repeat(16384) })).toThrow();
+    const codec = invocation();
+    const input = policyRequest({ text: "x".repeat(20000) }, codec);
+    codec.close();
+    if (input.kind !== "read") throw new Error("expected a handle");
+    expect(() => pullPolicy(input.handle, codec, scope)).toThrow();
   });
 });

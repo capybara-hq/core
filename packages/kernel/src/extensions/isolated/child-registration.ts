@@ -21,6 +21,7 @@ import {
   type WebFetchProvider,
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import { deepFreeze } from "../deep-freeze.js";
 import type { ChildConnectorSessions } from "./child-connector.js";
 import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
 import {
@@ -34,6 +35,7 @@ import { counterReadRequest, counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
 import { previewMetadata, previewReply, previewRequest } from "./codecs/file-preview.js";
 import { checkControlReply } from "./codecs/framing.js";
+import { policyVerdict, readPolicy } from "./codecs/hooks.js";
 import { decodeHttpRequest, encodeHttpResponse } from "./codecs/http.js";
 import {
   IDENTITY_REFUSED_REPLY,
@@ -69,10 +71,10 @@ export class ChildRegistrationLedger {
       template: PushDeliveryTemplate,
     ) => Promise<PushDeliveryResponse>,
     /**
-     * The current invocation's broker calls: an HTTP route's `http.*` (plan task 3.2b) and a codec
+     * The current invocation's broker calls: an HTTP route's `http.*` (plan task 3.2b) and policy.read, plus a codec
      * result's `codec.write` (3.2e).
      */
-    private readonly httpBroker?: InvokeBroker,
+    private readonly invocationBroker?: InvokeBroker,
     /** The lane's connector sessions: `connector@1` registers only where the child has them. */
     private readonly connectors?: ChildConnectorSessions,
   ) {}
@@ -129,7 +131,7 @@ export class ChildRegistrationLedger {
         registerRouter: (handlers) => {
           if (typeof handlers !== "object" || handlers === null)
             throw new Error("The isolated route registration is invalid");
-          const broker = this.httpBroker;
+          const broker = this.invocationBroker;
           for (const [route, bound] of Object.entries(handlers)) {
             const socketHandler =
               typeof bound === "object" && bound !== null && "websocket" in bound
@@ -225,8 +227,30 @@ export class ChildRegistrationLedger {
       },
       hooks: {
         on: (mount, handler, options) => {
-          if (options?.mode !== "observe")
-            throw new Error("Policy hooks require a trusted extension");
+          if (typeof handler !== "function") throw new Error("Invalid hook handler");
+          if (options?.mode === "policy") {
+            const id = `hook.policy:${mount}:${this.nextOrdinal++}`;
+            this.add({ kind: "hook.policy", id, mount }, [
+              [
+                id,
+                async ([payload], signal, config) => {
+                  const broker = this.invocationBroker;
+                  const event = await readPolicy(payload, (handle) => {
+                    if (!broker) throw new Error("Policy input unavailable");
+                    return broker("policy", "read", [handle], signal);
+                  });
+                  signal.throwIfAborted();
+                  return policyVerdict(
+                    await handler(deepFreeze(event) as Parameters<typeof handler>[0], signal, {
+                      config,
+                    }),
+                  );
+                },
+              ],
+            ]);
+            return;
+          }
+          if (options?.mode !== "observe") throw new Error("Invalid hook mode");
           const id = `hook.observe:${mount}:${this.nextOrdinal++}`;
           this.add({ kind: "hook.observe", id, mount, options }, [
             [
@@ -294,7 +318,7 @@ export class ChildRegistrationLedger {
         if (point === "web-fetch@1") {
           const provider = impl as WebFetchProvider;
           if (typeof provider?.fetch !== "function") throw new Error("Invalid web fetch provider");
-          const broker = this.httpBroker;
+          const broker = this.invocationBroker;
           const handlers = this.configured("web-fetch", provider);
           handlers.push([
             "web-fetch.fetch",

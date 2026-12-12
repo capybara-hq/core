@@ -1,9 +1,10 @@
 import { defineExtension } from "@capybara-hq/plugin-sdk";
 
-const mounts = (["tool.preExecute", "model.request"] as const).map((value) => ({
-  value,
-  purpose: { en: "Exercise isolated policy decisions.", zh: "测试隔离策略决策。" },
-}));
+const purpose = { en: "Exercise isolated policy decisions.", zh: "测试隔离策略决策。" };
+const mounts = [
+  { value: "tool.preExecute" as const, purpose },
+  { value: "model.request" as const, purpose },
+];
 export default defineExtension({
   name: "isolation-policy",
   version: "0.1.0",

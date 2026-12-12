@@ -531,8 +531,6 @@ export function createChildSession(
     signal.throwIfAborted();
     if (!loaded.default) throw new Error("The isolated extension has no manifest");
     const declared = defineExtension(loaded.default);
-    if ((declared.permissions?.policyHooks?.length ?? 0) > 0)
-      throw new Error("Policy hooks require a trusted extension");
     manifest = declared;
     pool = dbFor(init, options.postgresDir ?? POSTGRES_DIR, invocation, databaseLease, acquired);
     database =

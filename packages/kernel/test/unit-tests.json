@@ -106,6 +106,7 @@
   "extensions/isolated-network-policy-cache.test.ts",
   "extensions/isolated-node-budget.test.ts",
   "extensions/isolated-official-setup.test.ts",
+  "extensions/isolated-policy.test.ts",
   "extensions/isolated-preflight-slots.test.ts",
   "extensions/isolated-principal-cap.test.ts",
   "extensions/isolated-registration-log.test.ts",
