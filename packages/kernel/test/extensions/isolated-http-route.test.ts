@@ -230,6 +230,47 @@ describe("bodies over the frame limit and written responses (plan task 3.2b)", (
     await expect(reply).rejects.toThrow();
   });
 
+  it("settles an idle stream route at once when its invocation aborts, cancelling its body (#1519 P3.2)", async () => {
+    // an SSE route waiting for its next event: before, the read never returned, the invocation
+    // outlived the kernel's cancel grace and the kernel ended the whole lane
+    const exchange = new HttpExchange();
+    let push!: ReadableStreamDefaultController<Uint8Array>;
+    const cancelled = vi.fn();
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        push = c;
+      },
+      cancel: cancelled,
+    });
+    const call = new AbortController();
+    const reply = encodeHttpResponse(
+      new Response(source),
+      "stream",
+      responseWriter(loopback(exchange)),
+      ISOLATED_STREAM_CHUNK,
+      call.signal,
+    );
+    push.enqueue(new TextEncoder().encode(": subscribed\n\n"));
+    await exchange.head;
+    const reader = exchange.body.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(": subscribed\n\n");
+    // nothing more arrives; the client goes away
+    call.abort();
+    await expect(reply).rejects.toThrow();
+    expect(cancelled).toHaveBeenCalledOnce();
+    // a unary response aborted before its body ended settles the same way
+    const unary = new AbortController();
+    const pending = encodeHttpResponse(
+      new Response(new ReadableStream<Uint8Array>()),
+      "unary",
+      responseWriter(loopback(new HttpExchange())),
+      ISOLATED_STREAM_CHUNK,
+      unary.signal,
+    );
+    unary.abort();
+    await expect(pending).rejects.toThrow();
+  });
+
   it("lets one call at a time wait for write credit: concurrent waits are refused (#1859 M1)", async () => {
     const exchange = new HttpExchange();
     const signal = new AbortController().signal;

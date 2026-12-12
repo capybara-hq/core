@@ -172,6 +172,7 @@ export class ChildRegistrationLedger {
                     frame.mode,
                     responseWriter(broker),
                     ISOLATED_STREAM_CHUNK,
+                    signal,
                   );
                 },
               ],
