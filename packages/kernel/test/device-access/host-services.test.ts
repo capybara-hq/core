@@ -725,97 +725,119 @@ describe("host signatures", () => {
       "invalid_request",
     );
   });
-  it.each(["on", "off"] as const)(
-    "filters mixed grants and checks supplied grants against the current call (%s)",
-    async (hostServices) => {
-      const me = await newMember();
-      const seen: unknown[] = [];
-      const { deviceId } = await machineOf(me, {
-        hello: { consent: consentOf({ hostServices, services: [] }) },
-        wrap: (h) => async (body) => {
-          const b = body as { host?: boolean; op: string; approvals?: unknown };
-          if (b.host || b.op === "service.request") seen.push(b.approvals);
-          return h(body);
-        },
-      });
-      const signer = await enrollForConsent(me, deviceId);
-      const conv = await conversationOn(me, deviceId);
-      const at = { call: callIn(conv, me.accountId), deviceId };
-      const base = `/api/v1/orgs/${orgId}`;
-      const res = await me.req({
-        method: "POST",
-        url: `${base}/devices/${deviceId}/delegations`,
-        payload: {
-          conversationId: conv.conversationId,
-          kinds: ["host-service"],
-          services: [KEY, "other.daemon"],
-          serviceScopes: { [KEY]: { allowed: true }, "other.daemon": { private: "secret" } },
-        },
-      });
-      expect(res.statusCode, res.body).toBe(201);
-      const request = res.json().signingRequest;
-      const signed = await signer.sign(request.statement);
-      const accepted = await me.req({
-        method: "POST",
-        url: `${base}/signing-requests/${request.id}/assertion`,
-        payload: signed,
-      });
-      expect(accepted.statusCode, accepted.body).toBe(204);
-      const spec = echoHostServiceSpec();
-      const approvals = await access.delegations(CALLER, at, { service: spec.name });
-      expect(approvals).toHaveLength(1);
-      expect(JSON.stringify(approvals)).not.toMatch(/other\.daemon|secret/);
-      expect(JSON.parse(approvals[0]?.statement.subject ?? "{}").serviceScopes).toEqual({
-        [KEY]: { allowed: true },
-      });
-      const req = {
-        service: spec.name,
-        body: new TextEncoder().encode("hello"),
-        timeoutMs: 1000,
-        approvals,
-      };
-      for (const wrong of [
-        person(me, deviceId),
-        { call: callIn(await conversationOn(me, deviceId), me.accountId), deviceId },
-      ]) {
-        await expect(
-          access.ensureHostService(CALLER, wrong, spec, { approvals }),
-        ).rejects.toMatchObject({ code: "approval_signature_invalid" });
-        await expect(access.hostRequest(CALLER, wrong, req)).rejects.toMatchObject({
-          code: "approval_signature_invalid",
-        });
-      }
-      if (hostServices === "off") {
-        await expect(
-          access.ensureHostService(CALLER, at, spec, { approvals }),
-        ).rejects.toMatchObject({
-          code: "signature_required",
-          details: { signingRequestId: expect.any(String) },
-        });
-        expect(seen).toEqual([]);
-        return;
-      }
-      setFakeHostConsent(deviceId, KEY, true);
-      await access.ensureHostService(CALLER, at, spec, { approvals });
-      await access.hostRequest(CALLER, at, req);
-      expect(seen).toEqual([[signed], [signed]]);
-      await db
-        .updateTable("device_delegations")
-        .set({ revoked_at: new Date(), revoked_reason: "key_removed" })
-        .where("id", "=", request.id)
-        .execute();
-      await expect(access.hostRequest(CALLER, at, req)).rejects.toMatchObject({
+  it.each([
+    [
+      "exposes only the local scope to the extension but sends every scope to the host service",
+      "on",
+      false,
+    ],
+    ["rejects another account's delegation even with the same device and conversation", "on", true],
+    ["offers combined consent when host services are off", "off", false],
+  ] as const)("%s", async (_title, hostServices, wrongAccount) => {
+    const me = await newMember();
+    const seen: unknown[] = [];
+    const { deviceId } = await machineOf(me, {
+      hello: { consent: consentOf({ hostServices, services: [] }) },
+      wrap: (h) => async (body) => {
+        const b = body as { host?: boolean; op: string; approvals?: unknown };
+        if (b.host || b.op === "service.request") seen.push(b.approvals);
+        return h(body);
+      },
+    });
+    const signer = await enrollForConsent(me, deviceId);
+    const conv = await conversationOn(me, deviceId);
+    const at = { call: callIn(conv, me.accountId), deviceId };
+    const base = `/api/v1/orgs/${orgId}`;
+    const res = await me.req({
+      method: "POST",
+      url: `${base}/devices/${deviceId}/delegations`,
+      payload: {
+        conversationId: conv.conversationId,
+        kinds: ["host-service"],
+        services: [KEY, "other.daemon"],
+        serviceScopes: { [KEY]: { allowed: true }, "other.daemon": { private: "secret" } },
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const request = res.json().signingRequest;
+    const signed = await signer.sign(request.statement);
+    const accepted = await me.req({
+      method: "POST",
+      url: `${base}/signing-requests/${request.id}/assertion`,
+      payload: signed,
+    });
+    expect(accepted.statusCode, accepted.body).toBe(204);
+    const spec = echoHostServiceSpec();
+    const approvals = await access.delegations(CALLER, at, { service: spec.name });
+    expect(approvals).toHaveLength(1);
+    expect(JSON.stringify(approvals)).not.toMatch(/other\.daemon|secret/);
+    expect(JSON.parse(approvals[0]?.statement.subject ?? "{}").serviceScopes).toEqual({
+      [KEY]: { allowed: true },
+    });
+    if (wrongAccount) {
+      const asks = k.app.get(SignatureAsks);
+      const other = await newMember();
+      const bound = { ...at, orgId, accountId: other.accountId };
+      expect(await inOrg(() => asks.live(bound, KEY))).toEqual([]);
+      await expect(inOrg(() => asks.forMachine(bound, KEY, [signed]))).rejects.toMatchObject({
         code: "approval_signature_invalid",
       });
-      await expect(access.ensureHostService(CALLER, at, spec, { approvals })).rejects.toMatchObject(
-        { code: "approval_signature_invalid" },
-      );
-      await access.stopHostService(CALLER, at, spec.name);
+      expect(seen).toEqual([]);
+      return;
+    }
+    const req = {
+      service: spec.name,
+      body: new TextEncoder().encode("hello"),
+      timeoutMs: 1000,
+      approvals,
+    };
+    for (const wrong of [
+      person(me, deviceId),
+      { call: callIn(await conversationOn(me, deviceId), me.accountId), deviceId },
+    ]) {
       await expect(
-        access.ensureHostService(CALLER, at, spec, { approvals: [signed] }),
+        access.ensureHostService(CALLER, wrong, spec, { approvals }),
       ).rejects.toMatchObject({ code: "approval_signature_invalid" });
-    },
-  );
+      await expect(access.hostRequest(CALLER, wrong, req)).rejects.toMatchObject({
+        code: "approval_signature_invalid",
+      });
+    }
+    if (hostServices === "off") {
+      await expect(access.ensureHostService(CALLER, at, spec, { approvals })).rejects.toMatchObject(
+        {
+          code: "signature_required",
+          details: { signingRequestId: expect.any(String) },
+        },
+      );
+      expect(seen).toEqual([]);
+      return;
+    }
+    setFakeHostConsent(deviceId, KEY, true);
+    await access.ensureHostService(CALLER, at, spec, { approvals });
+    await access.hostRequest(CALLER, at, req);
+    expect(seen).toEqual([[signed], [signed]]);
+    // Verification needs the original signed subject, including the other service's scope.
+    const [delivered] = seen[1] as (typeof signed)[];
+    expect(JSON.parse(delivered?.statement.subject ?? "{}").serviceScopes).toEqual({
+      [KEY]: { allowed: true },
+      "other.daemon": { private: "secret" },
+    });
+    await db
+      .updateTable("device_delegations")
+      .set({ revoked_at: new Date(), revoked_reason: "key_removed" })
+      .where("id", "=", request.id)
+      .execute();
+    await expect(access.hostRequest(CALLER, at, req)).rejects.toMatchObject({
+      code: "approval_signature_invalid",
+    });
+    await expect(access.ensureHostService(CALLER, at, spec, { approvals })).rejects.toMatchObject({
+      code: "approval_signature_invalid",
+    });
+    await access.stopHostService(CALLER, at, spec.name);
+    await expect(
+      access.ensureHostService(CALLER, at, spec, { approvals: [signed] }),
+    ).rejects.toMatchObject({ code: "approval_signature_invalid" });
+  });
   it("forwards a page action's approvals unchanged through both provider methods", async () => {
     const me = await newMember();
     const seen: unknown[] = [];

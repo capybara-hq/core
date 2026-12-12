@@ -929,7 +929,9 @@ is `{ op: "verified", id, result }`. The machine checks the approval exactly as 
 conversationId?, taskId?, keyId, clientName }` or `{ valid: false, reason }`. `reason` is one of
 `bad_signature | unknown_key | wrong_device | wrong_service | expired | not_yet_valid | replayed |
 revoked | malformed`. For a delegation, `scope` is the delegation's `serviceScopes` entry for the
-calling service. A refusal is written to `commands.log` and reported to the kernel, which audits
+calling service. A service request carries the whole signed statement for machine verification,
+so the receiving service can see other services’ scope claims in a multi-service delegation.
+A refusal is written to `commands.log` and reported to the kernel, which audits
 `device.signature_refused`.
 
 **2. Plugin-scoped claims.** `host-service` and `host-call` statements carry an optional `scope`,
