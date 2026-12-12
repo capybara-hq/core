@@ -513,6 +513,10 @@ describe.skipIf(skip !== null)(
     });
 
     it("request bus subscriptions (P3.2, test seam): an SSE route streams events until its client, the cap or a revocation ends it", async () => {
+      const kernelLog: string[] = [];
+      /** The kernel's warnings and errors, for a failed assertion's message. */
+      const problems = () =>
+        kernelLog.filter((line) => /"level":"(warn|error)"|"level":[45]0/.test(line)).join("\n");
       await withIsolatedPoint(
         "isolation-http",
         async (kernel, orgId) => {
@@ -570,7 +574,8 @@ describe.skipIf(skip !== null)(
               `${base}/bus/many?n=${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE + 1}`,
               { headers: { authorization: auth } },
             );
-            expect(many.status).toBe(200);
+            if (many.status !== 200)
+              throw new Error(`many answered ${many.status}: ${await many.text()}\n${problems()}`);
             const answer = (await many.json()) as { subscribed: number; error?: string };
             expect(answer.subscribed).toBe(ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE);
             expect(answer.error).toContain(
@@ -632,6 +637,9 @@ describe.skipIf(skip !== null)(
           }
         },
         { httpRoutesFixture: true },
+        undefined,
+        undefined,
+        (line) => kernelLog.push(line),
       );
     });
 
