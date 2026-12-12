@@ -143,7 +143,7 @@ const data = (bytes: Buffer, seq = 1): RpcFrame => ({
   payload: new RpcByteChunk(seq, bytes),
 });
 const end = recordEncoder(limits)("end");
-const reply: RpcFrame = {
+const reply: Extract<RpcFrame, { t: "reply" }> = {
   v: 1,
   id: 1,
   t: "reply",
@@ -174,7 +174,7 @@ it.each<[string, RpcFrame[]]>([
 });
 
 const delta = (text: string): ModelStreamEvent => ({ type: "text_delta", text });
-const terminal: ModelStreamEvent = {
+const terminal: Extract<ModelStreamEvent, { type: "message_complete" }> = {
   type: "message_complete",
   content: [],
   stopReason: "end_turn",
@@ -504,4 +504,108 @@ it("closes the channel on grace expiry if the provider cannot exit", async () =>
   await vi.advanceTimersByTimeAsync(10);
   await rejected;
   expect(caller.closed).toBe(true);
+});
+
+it.each(["bytes", "events", "frames"] as const)(
+  "rejects a single mismatched %s total",
+  async (key) => {
+    const { peer, write } = wire();
+    const usage = vi.fn();
+    const [batch, ok] = transcript([terminal]);
+    const call = peer.call("test.stream", null, { stream: modelConsumer }).then(usage);
+    write(batch, { ...ok, payload: { ...ok.payload, [key]: ok.payload[key] + 1 } });
+    await expect(call).rejects.toMatchObject({ code: "invalid" });
+    expect(usage).not.toHaveBeenCalled();
+  },
+);
+it("refuses one continuation byte beyond the outstanding byte window", async () => {
+  const { peer, write, sent } = wire();
+  const blocked = gate();
+  const consume = vi.fn(() => blocked.promise);
+  const usage = vi.fn();
+  const call = peer.call("test.stream", null, { stream: { ...consumer, consume } }).then(usage);
+  const bytes = Buffer.concat([recordEncoder(limits)(1), recordEncoder(limits)("x".repeat(70000))]);
+  for (let i = 0; i < 8; i++) write(data(bytes.subarray(i * 8192, (i + 1) * 8192), i + 1));
+  expect(peer.closed).toBe(false);
+  expect(sent.map((f) => f.t)).toEqual(["request"]);
+  write(data(bytes.subarray(65536, 65537), 9));
+  blocked.resolve();
+  const rejected = expect(call).rejects.toMatchObject({ code: "invalid" });
+  peer.close();
+  await rejected;
+  expect(consume).toHaveBeenCalledTimes(1);
+  expect(usage).not.toHaveBeenCalled();
+});
+it("refuses the first grant returning two events for a single record", async () => {
+  const writer = new StreamWriter(new AbortController(), () => {});
+  await writer.append(recordEncoder(limits)("x".repeat(40000)));
+  expect(() => writer.credit(32768, 2)).toThrow();
+  writer.dispose();
+});
+it("demultiplexes distinct interleaved records and usage", async () => {
+  const { peer, write } = wire();
+  const first = vi.fn(),
+    second = vi.fn();
+  const a = peer.call("test.stream", null, { stream: { ...modelConsumer, consume: first } });
+  const b = peer.call("test.stream", null, { stream: { ...modelConsumer, consume: second } });
+  const other = { ...terminal, usage: { ...terminal.usage, outputTokens: 11 } };
+  const left = Buffer.concat([delta("left"), terminal].map(recordEncoder(limits)));
+  const right = Buffer.concat([delta("blue"), other].map(recordEncoder(limits)));
+  const complete = (id: number, bytes: number): RpcFrame => ({
+    ...reply,
+    id,
+    payload: { frames: 2, events: 2, bytes },
+  });
+  write(
+    data(left.subarray(0, 35)),
+    { ...data(right.subarray(0, 35)), id: 2 },
+    { ...data(right.subarray(35), 2), id: 2 },
+    complete(2, right.length),
+    data(left.subarray(35), 2),
+    complete(1, left.length),
+  );
+  await expect(Promise.all([a, b])).resolves.toEqual([terminal, other]);
+  expect(first.mock.calls).toEqual([[delta("left")]]);
+  expect(second.mock.calls).toEqual([[delta("blue")]]);
+});
+it.each(["invalid UTF-8", "deep JSON", "duplicate sequence"])(
+  "rejects %s inside a complete transcript",
+  async (kind) => {
+    const { peer, write } = wire();
+    const usage = vi.fn(),
+      consume = vi.fn();
+    const call = peer
+      .call("test.stream", null, { stream: { ...modelConsumer, consume } })
+      .then(usage);
+    const json = kind === "deep JSON" ? `${"[".repeat(33)}1${"]".repeat(33)}` : '"x"';
+    const raw = Buffer.alloc(4 + json.length);
+    raw.writeUInt32BE(json.length);
+    raw.write(json, 4);
+    if (kind === "invalid UTF-8") raw[5] = 255;
+    const tail = recordEncoder(limits)(terminal);
+    write(data(raw), data(tail, kind === "duplicate sequence" ? 1 : 2), {
+      ...reply,
+      payload: { frames: 2, events: 2, bytes: raw.length + tail.length },
+    });
+    await expect(call).rejects.toMatchObject({ code: "invalid" });
+    expect(usage).not.toHaveBeenCalled();
+    expect(consume).toHaveBeenCalledTimes(kind === "duplicate sequence" ? 1 : 0);
+  },
+);
+it("discards staged usage on abort after reply and suppresses later callbacks", async () => {
+  const { peer, write, sent } = wire();
+  const ctrl = new AbortController(),
+    blocked = gate();
+  const consume = vi.fn(() => blocked.promise),
+    usage = vi.fn();
+  const call = peer
+    .call("test.stream", null, { signal: ctrl.signal, stream: { ...modelConsumer, consume } })
+    .then(usage);
+  write(...transcript([delta("one"), delta("two"), terminal]));
+  ctrl.abort();
+  blocked.resolve();
+  await expect(call).rejects.toMatchObject({ code: "cancelled" });
+  expect(consume.mock.calls).toEqual([[delta("one")]]);
+  expect(usage).not.toHaveBeenCalled();
+  expect(sent.map((f) => f.t)).toEqual(["request"]);
 });
