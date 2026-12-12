@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { TriggerEvent } from "@capybara-hq/plugin-sdk";
+import { INBOX_KEY, type TriggerEvent } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   registerTestExtensionNames,
@@ -8,6 +8,8 @@ import {
   type TestContainer,
   testExtensionDbUrl,
 } from "@capybara-hq/testing";
+import { metrics } from "@opentelemetry/api";
+import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { type Kysely, sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { fakeTriggerSourceProbe } from "../../../testing/fixtures/extensions/fake-trigger-source/src/index.js";
@@ -22,7 +24,7 @@ import {
   EXTENSION_QUEUE_EFFECT_JOB,
 } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
-import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
+import { ExtensionEffectRelay, UNCONFIRMED_LIMIT_MS } from "../../src/ctx/durable-relay.js";
 import { pluginSchemaName } from "../../src/db/extension-db.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -56,6 +58,30 @@ import {
 } from "../helpers/runs.js";
 
 const PLUGIN = "fake-trigger-source";
+/** The relay's attempts before it parks an effect (durable-relay's LAST_RETRY). */
+const LAST_RETRY_FOR_TEST = 19;
+
+class InMemoryReader extends MetricReader {
+  protected async onForceFlush(): Promise<void> {}
+  protected async onShutdown(): Promise<void> {}
+}
+const reader = new InMemoryReader();
+const meterProvider = new MeterProvider({ readers: [reader] });
+
+/** The `capybara.extension.effects.parked` count for `reason` so far. */
+async function parkedCount(reason: string): Promise<number> {
+  const { resourceMetrics, errors } = await reader.collect();
+  expect(errors).toEqual([]);
+  const points = resourceMetrics.scopeMetrics
+    .filter(({ scope }) => scope.name === "capybara.kernel")
+    .flatMap(({ metrics: list }) => list)
+    .filter((metric) => metric.descriptor.name === "capybara.extension.effects.parked")
+    .flatMap(
+      (metric) => metric.dataPoints as { attributes: Record<string, unknown>; value: unknown }[],
+    );
+  const point = points.find((p) => p.attributes.reason === reason);
+  return typeof point?.value === "number" ? point.value : 0;
+}
 const FOREIGN = "fake-push";
 const RELAY = "extension-handoff-relay";
 const BODY = "Private inbox body that must never leave the handoff";
@@ -73,6 +99,7 @@ let orgId: string;
 let otherOrgId: string;
 
 beforeAll(async () => {
+  expect(metrics.setGlobalMeterProvider(meterProvider)).toBe(true);
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   await registerTestExtensionNames([PLUGIN, FOREIGN]);
   const config = await prepareRlsTestConfig(
@@ -138,6 +165,8 @@ it("gives the disposable extension login append-only access to the canonical han
 });
 
 afterAll(async () => {
+  await meterProvider.shutdown();
+  metrics.disable();
   await Promise.all([a?.close(), b?.close()]);
   await raw?.destroy();
   await Promise.all([pgc?.stop(), rd?.stop()]);
@@ -721,25 +750,137 @@ it("cancels an effect staged through the isolated broker whose key is revoked be
   await expectRevokedTriggerCancelled("isolated", before);
 });
 
-it("retries an owed effect while the grant cannot be confirmed, then delivers it", async () => {
-  const { id } = await stage();
-  const before = (await revokedCancellations()).length;
-  // the grant read fails now (as an epoch outage would): refused as at request time, kept owed
-  // with the handoff backoff
-  const unconfirmed = [a, b].map((replica) => {
+/** Makes both replicas' leases answer `unconfirmed` for owed effects until restored. */
+function grantUnconfirmed() {
+  const spies = [a, b].map((replica) => {
     const instance = replica.app.get(ExtensionRegistry).current(PLUGIN);
     if (!instance) throw new Error("The extension fixture is not loaded");
     return vi.spyOn(instance, "owedEffectGrant").mockResolvedValue("unconfirmed");
   });
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+/** Points both relays' clocks `ms` past the real time (the unconfirmed limit's test clock). */
+function clockAhead(ms: number) {
+  const relays = [a, b].map((replica) => replica.app.get(ExtensionEffectRelay));
+  for (const relay of relays) relay.now = () => Date.now() + ms;
+  return () => {
+    for (const relay of relays) relay.now = () => Date.now();
+  };
+}
+
+const due = (id: string) =>
+  sql`update ${source()} set next_attempt_at = now() where id = ${id}`.execute(raw);
+
+it("retries an owed effect while the grant cannot be confirmed without spending attempts, then delivers it", async () => {
+  const { id } = await stage();
+  const before = (await revokedCancellations()).length;
+  // the grant read fails now (as an epoch outage would): refused as at request time, kept owed
+  const restore = grantUnconfirmed();
   try {
-    await tick(b);
-    await expectRetry(id, /^grant_unconfirmed: .+/);
+    // far more passes than the attempts an effect has, none of them spent
+    for (let pass = 0; pass < LAST_RETRY_FOR_TEST + 2; pass++) {
+      await tick(pass % 2 === 0 ? b : a);
+      expect(await handoffs()).toMatchObject([
+        {
+          id,
+          attempts: 0,
+          parked_at: null,
+          last_error: expect.stringMatching(/^grant_unconfirmed: .+/),
+        },
+      ]);
+      await due(id);
+    }
   } finally {
-    for (const spy of unconfirmed) spy.mockRestore();
+    restore();
   }
+  expect(await visibleItems()).toEqual([]);
+  expect(await receipts()).toEqual([]);
+  expect(await redrives()).toEqual([]);
   expect(await revokedCancellations()).toHaveLength(before);
-  await sql`update ${source()} set next_attempt_at = now() where id = ${id}`.execute(raw);
   await tick(a);
   expect(await handoffs()).toEqual([]);
   expect(await visibleItems()).toEqual([{ org_id: orgId, title: "Staged inbox item" }]);
+});
+
+it("parks an effect whose grant stays unconfirmed 24 h after staging, counted apart", async () => {
+  const { id } = await stage();
+  const restore = grantUnconfirmed();
+  const errors = vi.spyOn(b.app.get(ExtensionEffectRelay).log, "error");
+  const parkedBefore = await parkedCount("grant_unconfirmed");
+  try {
+    // just inside the limit: still retried
+    const inside = clockAhead(UNCONFIRMED_LIMIT_MS - 60_000);
+    try {
+      await tick(b);
+    } finally {
+      inside();
+    }
+    expect(await handoffs()).toMatchObject([{ id, attempts: 0, parked_at: null }]);
+    expect(await redrives()).toEqual([]);
+    // past the limit: parked like an exhausted effect, its reason kept
+    await due(id);
+    const past = clockAhead(UNCONFIRMED_LIMIT_MS + 60_000);
+    try {
+      await tick(b);
+    } finally {
+      past();
+    }
+  } finally {
+    restore();
+  }
+  // the spy's calls go with mockRestore: read them first
+  const logged = [...errors.mock.calls];
+  errors.mockRestore();
+  expect(await handoffs()).toMatchObject([{ id, parked_at: expect.any(Date) }]);
+  const [dead] = await redrives();
+  expect(dead).toMatchObject({ org_id: orgId, dead_at: expect.any(Date) });
+  expect(dead?.last_error).toMatch(/^grant_unconfirmed: .+/);
+  expect(logged).toContainEqual([
+    "Extension effect parked: its grant stayed unconfirmed",
+    { plugin: PLUGIN, code: "grant_unconfirmed" },
+  ]);
+  expect(await parkedCount("grant_unconfirmed")).toBe(parkedBefore + 1);
+  expect(await visibleItems()).toEqual([]);
+});
+
+// It revokes the inbox, which every case above stages: it stays last.
+it("never applies a cancelled effect whose handoff is retried after the grant serves it again", async () => {
+  const before = (await revokedCancellations()).length;
+  await stageInTransaction("crash", () => revokeKey(INBOX_KEY));
+  // the relay stops after the kernel commits the cancellation, before it settles the handoff
+  await sql`create function public.fail_test_handoff_delete() returns trigger language plpgsql as $$
+    begin raise exception 'forced handoff settlement failure'; end;
+  $$`.execute(raw);
+  await sql`create trigger fail_test_delete before delete on ${source()}
+    for each row execute function public.fail_test_handoff_delete()`.execute(raw);
+  try {
+    await tick(a);
+  } finally {
+    await sql`drop trigger fail_test_delete on ${source()}`.execute(raw);
+    await sql`drop function public.fail_test_handoff_delete()`.execute(raw);
+  }
+  const [left] = await handoffs();
+  expect(left).toBeDefined();
+  expect(await revokedCancellations()).toHaveLength(before + 1);
+  // the grant serves the key again by the retry
+  const served = [a, b].map((replica) => {
+    const instance = replica.app.get(ExtensionRegistry).current(PLUGIN);
+    if (!instance) throw new Error("The extension fixture is not loaded");
+    return vi.spyOn(instance, "owedEffectGrant").mockResolvedValue("served");
+  });
+  try {
+    if (left) await due(left.id);
+    await tick(b);
+  } finally {
+    for (const spy of served) spy.mockRestore();
+  }
+  // terminal: settled without being applied
+  expect(await visibleItems()).toEqual([]);
+  expect(await receipts()).toEqual([]);
+  expect(await handoffs()).toEqual([]);
+  expect(await redrives()).toEqual([]);
+  expect(await revokedCancellations()).toHaveLength(before + 1);
 });

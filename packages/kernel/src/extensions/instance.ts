@@ -277,6 +277,11 @@ export class ExtensionInstance {
    * cancelled); `unconfirmed` when the grant cannot be confirmed now (the apply is retried). The
    * same lease check as the request-time one, so within the 5 s grant epoch; no lease confirms
    * nothing (fail closed, as a staged effect is only admitted under a lease).
+   *
+   * The grant is that of the revision serving the extension now (this instance), not necessarily
+   * the one that staged the effect (the envelope names only the plugin). After an upgrade to a
+   * revision that no longer declares the key, the lease answers `undeclared`, which is `revoked`
+   * here: the effect is cancelled (fail closed).
    */
   async owedEffectGrant(key: string): Promise<"served" | "revoked" | "unconfirmed"> {
     const lease = this.permissionLease;

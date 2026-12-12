@@ -1984,6 +1984,7 @@ written in an active span include `traceId` and `spanId`. Resources include `ser
 | `capybara.queue.depth` | Jobs by registered queue and state |
 | `capybara.outbox.oldest_due.age` | Seconds since the oldest live row became eligible by both schedule and next attempt |
 | `capybara.outbox.dead` | Dead rows |
+| `capybara.extension.effects.parked` | Owed extension effects parked for a super admin redrive, by `reason`: `exhausted` (attempts used up), `invalid` (an unverifiable handoff), `grant_unconfirmed` (the revision's grant could not be confirmed for 24 h after staging: look at the grant epoch, `capybara.isolation.grant_epoch_lag_seconds`) |
 | `capybara.operations.sample.fresh` | Validity by source (`queue` or `outbox`), 1 for fresh and 0 otherwise |
 | `capybara.isolation.queue_seconds` | Seconds an isolated call waited for a serving lane, by `fairness_level` (`org` today) |
 | `capybara.isolation.call_overhead_seconds` | Kernel-side seconds of an isolated call before its frame reaches the lane (config, grant check, admission, lane start), by `temperature` (`warm`, or `cold` after a grant read or a lane start) |

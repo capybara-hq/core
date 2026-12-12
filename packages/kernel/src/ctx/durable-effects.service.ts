@@ -248,6 +248,18 @@ export class ExtensionEffects {
     );
   }
 
+  /** Whether the effect `id` (see {@link cancelOwedEffect}) was cancelled for good. */
+  private async cancelled(plugin: string, id: string): Promise<boolean> {
+    return (
+      (await this.kdb.db
+        .selectFrom("extension_effect_cancellations")
+        .select("id")
+        .where("id", "=", id)
+        .where("plugin", "=", plugin)
+        .executeTakeFirst()) !== undefined
+    );
+  }
+
   private async apply(
     plugin: string,
     orgId: string,
@@ -258,6 +270,11 @@ export class ExtensionEffects {
   ): Promise<unknown> {
     await this.lock.admitOrgShared(orgId);
     if (!(await this.activeOrg(orgId))) throw new Error("Extension effect org is no longer active");
+    const cancellationId = effectHash([orgId, plugin, effect.kind, key]);
+    // A cancellation is terminal: an owed effect cancelled before (a relay that stopped between
+    // recording it and settling the handoff, then retried) is never applied, even if its grant
+    // serves the key again by now
+    if (owed && (await this.cancelled(plugin, cancellationId))) return undefined;
     const payloadHash = effectHash(effect);
     const receipt = this.kdb.db
       .selectFrom("extension_effect_receipts")
@@ -315,12 +332,7 @@ export class ExtensionEffects {
           .where("kind", "=", effect.kind)
           .where("effect_key", "=", key)
           .execute();
-        await cancelOwedEffect(
-          this.kdb.db,
-          plugin,
-          effectHash([orgId, plugin, effect.kind, key]),
-          "permission_revoked",
-        );
+        await cancelOwedEffect(this.kdb.db, plugin, cancellationId, "permission_revoked");
         return undefined;
       }
     }
