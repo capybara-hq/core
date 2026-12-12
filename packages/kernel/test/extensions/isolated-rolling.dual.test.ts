@@ -1,11 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  grantPackageRevision,
+  runRollingLoad,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
@@ -13,9 +19,11 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionDrainingError, InflightTracker } from "../../src/extensions/inflight.js";
 import { InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { IsolatedRpcError, LocalLaneDrain } from "../../src/extensions/isolated/rpc-frame.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -98,6 +106,9 @@ it("serves warm policy requests through real child processes across an install b
   // Only this test-owned package runs on local pipes. Keep real child sessions, RPC, lane
   // allocation, registry and grants. The fixture does not issue any SQL from the child.
   const children = new Set<ReturnType<typeof spawn>>();
+  const dispatches = new Map<string, number[]>();
+  const call = new AsyncLocalStorage<{ failure?: IsolatedRpcError | ExtensionDrainingError }>();
+  const launched = new Map<number, number>();
   const starts: number[] = [];
   vi.mocked(startExtensionSandbox).mockImplementation(async (options) => {
     const worker = spawn(
@@ -110,6 +121,7 @@ it("serves warm policy requests through real child processes across an install b
       ],
       {
         cwd: options.packageRoot,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
         env: {
           TSX_TSCONFIG_PATH: fileURLToPath(
             new URL("../../../../tsconfig.base.json", import.meta.url),
@@ -117,8 +129,16 @@ it("serves warm policy requests through real child processes across an install b
         },
       },
     );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw new Error("Missing child pipes");
+    worker.on("message", (id) => {
+      if (typeof id === "string")
+        dispatches.set(id, [...(dispatches.get(id) ?? []), performance.now()]);
+    });
     children.add(worker);
-    if (options.laneClass !== "control" && worker.pid) starts.push(worker.pid);
+    if (options.laneClass !== "control" && worker.pid) {
+      starts.push(worker.pid);
+      launched.set(worker.pid, performance.now());
+    }
     const exited = new Promise<void>((resolve) =>
       worker.once("exit", () => {
         children.delete(worker);
@@ -146,7 +166,11 @@ it("serves warm policy requests through real child processes across an install b
           name:${JSON.stringify(name)},version:${JSON.stringify(version)},sdk:"^0.1.0-rc.0",
           provides:[],permissions:${JSON.stringify(permissions)},
           setup(ctx) {
-            ctx.hooks.on("tool.preExecute", ({input}) => ({deny:this.version+"|"+process.pid+"|"+input.id}), {mode:"policy"});
+            ctx.hooks.on("tool.preExecute", async ({input}) => {
+              if(input.id.startsWith("load-")) await new Promise((resolve,reject)=>
+                process.send(input.id,err=>err?reject(err):resolve()));
+              return {deny:this.version+"|"+process.pid+"|"+input.id};
+            }, {mode:"policy"});
           }
         };`,
       },
@@ -189,6 +213,7 @@ it("serves warm policy requests through real child processes across an install b
     if (!active) throw new Error("Missing serving lanes");
     return active;
   };
+  const ids = new Map<App, number>();
   const start = async (index: number) => {
     const app = await startKernelApp(
       {
@@ -199,6 +224,7 @@ it("serves warm policy requests through real child processes across an install b
       { signals: new EventEmitter() },
     );
     apps.push(app);
+    ids.set(app, index);
     return app;
   };
   await prepareKernelDatabase(config.db);
@@ -312,14 +338,15 @@ it("serves warm policy requests through real child processes across an install b
     const freeze = store.freeze.bind(store);
     let killed = false;
     const capacity = vi.mocked(NodeBudgetReader.prototype.admits);
-    vi.spyOn(store, "freeze").mockImplementation(async (permit) => {
+    const freezeProbe = vi.spyOn(store, "freeze").mockImplementation(async (permit) => {
       const receipts = await db
         .selectFrom("extension_install_participants")
         .select("replica_id")
         .where("attempt_id", "=", permit.attemptId)
         .where("warmed_at", "is not", null)
         .execute();
-      if (!killed && receipts.length === 2) {
+      if (!killed && receipts.length !== 2) return false;
+      if (!killed) {
         const candidate = [...children].find(
           (child) => child.pid && starts.slice(prior).includes(child.pid),
         );
@@ -348,6 +375,118 @@ it("serves warm policy requests through real child processes across an install b
     );
     capacity.mockReturnValue(true);
     for (const app of apps) expect((await request(app, randomUUID())).version).toBe("2.0.0");
+    freezeProbe.mockRestore();
+    const reportPath = process.env.CAPYBARA_TEST_ROLLING_REPORT;
+    const d = await prepare("4.0.0");
+    let joined = false;
+    const retiring = new Set<Promise<unknown>>();
+    // The policy surface maps host failures to a denial. Observe the typed local
+    // cancellation on the original request before that mapping.
+    const enter = InflightTracker.prototype.enter;
+    vi.spyOn(InflightTracker.prototype, "enter").mockImplementation(function (
+      this: InflightTracker,
+      ...args
+    ) {
+      try {
+        return enter.apply(this, args);
+      } catch (error) {
+        const current = call.getStore();
+        if (current && error instanceof ExtensionDrainingError) current.failure = error;
+        throw error;
+      }
+    });
+    const wait = IsolatedLanes.prototype.waitForDecision;
+    vi.spyOn(IsolatedLanes.prototype, "waitForDecision").mockImplementation(async function (
+      this: IsolatedLanes,
+      ...args
+    ) {
+      try {
+        return await wait.apply(this, args);
+      } catch (error) {
+        const current = call.getStore();
+        if (current && error instanceof LocalLaneDrain) current.failure = error;
+        throw error;
+      }
+    });
+    const invoke = IsolatedLanes.prototype.invoke;
+    vi.spyOn(IsolatedLanes.prototype, "invoke").mockImplementation(async function (
+      this: IsolatedLanes,
+      ...args
+    ) {
+      try {
+        return await invoke.apply(this, args);
+      } catch (error) {
+        const current = call.getStore();
+        if (
+          current &&
+          (error instanceof LocalLaneDrain ||
+            (error instanceof IsolatedRpcError && error.code === "overloaded"))
+        )
+          current.failure = error;
+        throw error;
+      }
+    });
+    const report = await runRollingLoad({
+      rate: 40,
+      minimumMs: reportPath ? 5000 : 1000,
+      snapshot: () =>
+        apps.map((app) => ({
+          replica: ids.get(app) ?? -1,
+          version: app.get(ExtensionRegistry).current(name)?.version ?? "absent",
+          ready:
+            lanes(app)
+              .warmTargets()
+              .find((t) => t.orgId === orgId)?.count ?? 0,
+          frozen: lanes(app).frozen,
+        })),
+      starts: () => starts.length,
+      launchedAt: (pid) => launched.get(pid),
+      dispatches: (id) => dispatches.get(id) ?? [],
+      send: async (replica, id) =>
+        call.run({}, async () => {
+          const app = apps.find((a) => ids.get(a) === replica);
+          if (!app) throw new Error("Missing replica");
+          try {
+            const pending = request(app, id);
+            if (app === first) retiring.add(pending);
+            const result = await pending.finally(() => retiring.delete(pending));
+            if (replica === 2) joined = true;
+            return result;
+          } catch (error) {
+            throw call.getStore()?.failure ?? error;
+          }
+        }),
+      replace: async () => {
+        await start(2);
+        await vi.waitFor(() => expect(joined).toBe(true), { timeout: 10000 });
+
+        // Stop routing before shutdown. Other replicas keep taking the fixed-rate
+        // traffic while the balancer waits for requests already sent to this one.
+        apps.shift();
+        await Promise.allSettled(retiring);
+        await closeKernelApp(first);
+      },
+      upgrade: async () => {
+        await asPlatform("publish under load", () => cli.ops.install(name, d, null));
+        await vi.waitFor(
+          () =>
+            expect(apps.map((app) => app.get(ExtensionRegistry).current(name)?.version)).toEqual([
+              "4.0.0",
+              "4.0.0",
+            ]),
+          { timeout: 15000 },
+        );
+      },
+    });
+    if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2));
+    expect(report.violations).toEqual([]);
+    expect(report.phases.map((p) => p.laneStarts)).toEqual([0, 1, 2]);
+    for (const replica of [1, 2])
+      expect(
+        report.phases
+          .at(-1)
+          ?.samples.some((s) => s.group.replica === replica && s.version === "4.0.0"),
+      ).toBe(true);
   } finally {
     release.open();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));

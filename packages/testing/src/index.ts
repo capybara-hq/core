@@ -217,6 +217,7 @@ export {
   type PackedFixture,
   packFixture,
 } from "./fixtures.js";
+export { runRollingLoad } from "./isolation-load/rolling.js";
 export {
   approveBootstrapReview,
   cardRecorded,
