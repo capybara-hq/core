@@ -262,6 +262,8 @@ export const CAPACITY_FIELDS = {
   },
 } as const satisfies Record<string, CapacityFieldSpec>;
 
+export const CAPACITY_LANE_MODES = ["dedicated", "auto"] as const;
+
 export type CapacityField = keyof typeof CAPACITY_FIELDS;
 export const CAPACITY_FIELD_NAMES = Object.keys(CAPACITY_FIELDS) as CapacityField[];
 

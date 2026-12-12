@@ -214,40 +214,61 @@ needed:
   another org's call. A malicious or compromised revision can deliberately correlate
   concurrent invocations. Non-secret effective config of every served org is visible to the
   process.
-- *When that is reasonable.* Only for platform-owned revisions approved at platform scope that
-  read no raw secrets. A platform model provider or channel is already the custodian of every
-  eligible org's prompts or messages (#1373 "Custodian" risk), so pooling widens no exposure
-  the review did not show. For anything else, it is not reasonable.
+- *Decision.* Even a reviewed platform plugin can leak data through ordinary bugs in module
+  state, setup closures or dependency caches. A shared JavaScript heap is unacceptable.
 
-**(c) Hybrid.** Dedicated lane groups by default, a pool for eligible revisions where per-org
-groups would be wasteful, configurable per extension and per org.
+**(c) Hybrid.** Use dedicated groups for busy orgs and share a process across low-traffic
+orgs. The experiment below tested one bounded Worker per org generation in the shared
+process. Separate JavaScript heaps address accidental state reuse. Workers cannot defend
+against malicious code running in the same process.
 
-### Recommendation
+### D1 decision (coordinator ruling, 2026-12-13)
 
-**(c), with dedicated as the default (`lanes.mode: auto`).** In the expected self-hosted shape
-(one to five large orgs) `auto` resolves to dedicated groups for every org, which keeps the
-strongest isolation at a small cost (see §4: about 10 more lanes, roughly 1.2 GiB, than a
-pool for the reference deployment). `auto` uses the pool only for eligible revisions and only for orgs
-whose traffic would not keep one warm lane busy. In practice those are small subsidiaries and
-test orgs, so a deployment with many small orgs does not pay a warm floor per org.
+Use **(a) dedicated per-org groups** for every revision. Both `auto` and `dedicated` key
+serving groups by revision, invocation mode and org. An org lane receives only its own
+config. Deployment calls keep their separate mode. Options (b) and (c) are deferred.
 
 | Setting | Values | Default | Scope |
 | --- | --- | --- | --- |
-| `extensionHost.capacity.lanes.mode` | `dedicated`, `pooled`, `auto` | `auto` | Platform-only, per extension override by the super admin |
+| `extensionHost.capacity.lanes.mode` | `dedicated`, `auto` | `auto` | Platform only, with a per-extension override by the super admin |
 | Per-org lane override | `dedicated`, `inherit` | `inherit` | Super admin, per org |
 
-Eligibility for pooling is computed by the kernel, never declared by the plugin. The revision
-must be platform-owned, approved at platform scope, have no raw-secret-read permission and no
-`execution.full-access`. An ineligible revision always gets dedicated groups, whatever the
-setting. Org-owned revisions are never pooled.
+The preference controls inheritance. Returning from an explicit dedicated preference to
+auto requires recent browser authentication. A `pooled` config value triggers the usual
+capacity warning and fallback. The override API rejects it.
 
-Tenancy stays correct in each option:
+[Run 49021467851](https://github.com/capybara-hq/core/actions/runs/49021467851)
+([raw samples, summary and Engine events](https://github.com/capybara-hq/core/actions/runs/49021467851/artifacts/16637062166))
+compared one child with N Workers against N dedicated lanes on the same GitHub Linux runner.
+Each standard sandbox kept its 192 MiB, 32-task and 0.5 CPU limits. Four rounds alternated
+arm order with fresh sandboxes at each target. Each org issued 64 warm calls at 20 calls/s,
+with one synthetic KV callback per call. Totals are mean post-warm cgroup v2 `memory.current`
+summed once per sandbox. Marginal MiB per org divides the change in totals by added orgs.
+Cold means include admission through the first result. Warm p95 covers all completed calls.
 
-| Option | Org binding | Database scope | Config exposure |
-| --- | --- | --- | --- |
-| (a) | Lane bound at `initialize`; the kernel refuses an invocation for another org | Per-lane fixed scope (today's gate) or a multiplexer lease with a fixed org | One org per process |
-| (b) | Per invocation, refused if the invocation is not live on that lane | Multiplexer sets scope per backend transaction from the client connection's invocation (§4) | Every served org's non-secret config, platform-scope custodians only |
-| (c) | Per group type | Per group type | Per group type |
+| Orgs | Placement | Total MiB | Added MiB/org | First cold ms | Later cold ms | Warm p95 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Dedicated | 68.46 | — | 1503 | — | 1.063 |
+| 1 | Workers | 101.12 | — | 2013 | — | 1.715 |
+| 2 | Dedicated | 139.11 | 70.66 | 1478 | 1460 | 1.146 |
+| 2 | Workers | 155.94 | 54.82 | 1983 | 1372 | 2.162 |
+| 4 | Dedicated | 278.18 | 69.54 | 1488 | 1481 | 1.519 |
+| 4 | Workers | OOM at org 3 | — | — | — | — |
+| 8 | Dedicated | 555.73 | 69.39 | 1470 | 1480 | 2.501 |
+| 8 | Workers | OOM at org 3 | — | — | — | — |
+
+The only paired increment (1 to 2 orgs) cost **77.6%** of a dedicated lane per Worker
+(75.3%–79.4% by round), above the 70% cutoff. At two orgs the shared process still used
+12.1% more memory. The second cold start was faster, but the first was slower and warm
+p95 rose by about 1 ms. All eight attempts at larger targets hit a Docker OOM event during
+the third attach, with 16 tasks at the last successful sample. No larger marginal savings
+could be measured.
+
+Treat this as a same-runner relative comparison only. Wave 4.3 can use roughly 70 MiB per
+dedicated org lane for preliminary estimates with this fixture. Keep defaults unchanged.
+Reopen pooling design when a prototype demonstrates marginal memory below 50% of dedicated
+under comparable load, or when lane limits are independently reconsidered. Revalidate
+tenant isolation and density under the proposed limits before any rollout.
 
 ### Lane key changes common to every option
 
@@ -407,8 +428,8 @@ small orgs add about 12 dedicated lanes. A pure pool would need about 10 fewer l
 roughly 10% of the sandbox total. That saving does not justify sharing process memory by
 default.
 
-Option (a) without pooling in a hypothetical 40-org deployment adds `orgs × hot extensions ×
-replicas × minWarm`. That is the case `auto` covers, and the reason the hybrid exists.
+For a 40-org deployment, budget the dedicated warm floor as `orgs × hot extensions ×
+replicas × minWarm` even under `auto`.
 
 ### PostgreSQL
 
@@ -505,8 +526,7 @@ providers and channels usually declare no database access and consume no backend
 
 The isolation design's caveat holds in both modes: an extension login owns its schema and can
 change its own policies, so same-extension tenant rows get a backstop against mistakes, not
-against a malicious schema owner. Pooling (option b) adds nothing to that caveat, because
-eligibility already limits pooling to platform-scope custodians.
+against a malicious schema owner.
 
 ### Redis
 
@@ -553,9 +573,8 @@ take the traffic through ordinary load balancing.
   capacity `grantCacheEntries` (default 10,000, about 2 MiB), replacing the 128-org cap per
   instance. Cold reads stay coalesced per key, as today.
 - **Revocation fan-out.** One hint per revocation. Each replica scans only its own lane groups
-  (tens of lanes) and fences the affected invocations and multiplexer leases. In a pooled group
-  a revoked org is fenced while the process keeps serving others. Revoking or replacing the
-  revision drains and recycles the whole group, because process memory may hold that org's data.
+  (tens of lanes) and fences the affected invocations and multiplexer leases. Revoking an org stops its own
+  lanes. Revoking or replacing a revision retires all its groups.
   The cost is O(replicas) messages and O(local lanes) work, independent of member count.
 - **Rolling upgrades.** A draining replica stops admissions, lets unary calls and streams finish
   within `extensionHost.drainSeconds` (default 30, `schema.ts:597`), then cancels the rest with a
@@ -732,7 +751,7 @@ gate reruns every mix on the release candidate with the codecs, C3 and C4 in pla
 | C1 | **Required:** the grant epoch in `authorization.ts`, replacing the 60 s TTL so revocation meets #1373's 5 s bound, with its dual-replica test. Also `extensionHost.capacity` config and presets, metrics, usage counters, and the `ci` harness profile with today's limits as its baseline | With step 1 |
 | C2 | Lane groups with role per invocation, lane classes, hierarchical fair queuing, scale up and down, prewarm and demand record, per-lane Unix socket transport, class-sized frame budgets, config by version. At the end of step 2: the `capacity` and `scale` harness profiles (ramp mode) and a first, advisory baseline run of both (moved from C4 on 2026-12-08) | Before step 2 (codecs make more traffic isolated); profiles and baseline at its end |
 | C3 | PostgreSQL multiplexer replacing per-lane gates, guard per node with configurable launches, sandboxes and node budget, Kubernetes DaemonSet and Compose docs | Before step 3 (connectors and HTTP surfaces) |
-| C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the passing `capacity` and `scale` runs on the release candidate and the sizing table | Gate for step 4 |
+| C4 | Stream coalescing and batched credit, dedicated per-org groups under `auto`, the passing `capacity` and `scale` runs on the release candidate and the sizing table | Gate for step 4 |
 
 ## Future SaaS profile
 
@@ -755,10 +774,8 @@ for any SaaS work.
 
 All four open questions were resolved by accepting the recommendations.
 
-1. **D1 lane model:** hybrid with `lanes.mode: auto`. Dedicated per-org lane groups by default;
-   pooled groups only for kernel-computed eligible revisions (platform-owned, platform-scope
-   approval, no raw-secret read, no full access) serving orgs whose traffic would not keep a
-   warm lane busy. Org-owned revisions are never pooled (§2).
+1. **D1 lane model:** `auto` always uses dedicated per-org groups. Pooling is deferred
+   pending redesign (§2, amended 2026-12-13).
 2. **D2 placement:** replica-local lane groups with one dedicated Engine and guard per node,
    shared by the kernel pods on that node (a DaemonSet in Kubernetes). No separate lane-hosting
    kernel role (§4, §5).
@@ -791,8 +808,8 @@ All four open questions were resolved by accepting the recommendations.
 - **Migrations:** `extension_grant_epoch` (deployment-wide, no `org_id`), `extension_capacity_overrides`,
   `extension_lane_demand` and `extension_usage`.
   The tables with `org_id` ship their `org_scope` RLS policy in the same migration.
-- **Extensions:** isolated revisions run in lane groups keyed by revision, mode and org (or
-  pooled for eligible platform-scope custodians). Extension database access goes through the
+- **Extensions:** isolated revisions run in lane groups keyed by revision, mode and org.
+  Extension database access goes through the
   kernel multiplexer with unnamed statements and no session state.
 - **Platform tool:** the capacity override routes get Platform operations built from their
   shared schemas.

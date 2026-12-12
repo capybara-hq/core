@@ -805,7 +805,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-set-capacity",
         description:
-          "Adjust an extension's deployment capacity limits. Omitted fields keep their value and null clears the field. Mode can be set to dedicated or cleared if inheritance does not permit more pooling.",
+          "Adjust an extension's deployment capacity limits. Omitted fields keep their value and null clears the field. Set mode to dedicated or clear it. Returning from dedicated to auto requires browser authentication.",
         input: CapacityParams.extend(DeploymentCapacityPatch.shape),
         example: { ...EXAMPLE, maxLanesPerGroup: 8 },
         authz: { superAdmin: true },
@@ -841,7 +841,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-set-org-capacity",
         description:
-          "Adjust an org's weight and share for an extension. Omitted fields keep their value and null clears the field. Mode can be set to dedicated or cleared if inheritance does not permit more pooling.",
+          "Adjust an org's weight and share for an extension. Omitted fields keep their value and null clears the field. Set mode to dedicated or clear it. Returning from dedicated to auto requires browser authentication.",
         input: OrgCapacityParams.extend(OrgCapacityPatch.shape),
         example: { ...EXAMPLE, targetOrgId: "org-id", weight: 2, maxShare: 0.5 },
         authz: { superAdmin: true },

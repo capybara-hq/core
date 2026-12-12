@@ -68,6 +68,7 @@ beforeAll(async () => {
   peerRedis = new Redis(redis.url);
   const handles = handlesFor(peerPool);
   peer = new CapacityOverrides(
+    kernel.app.get(KernelConfigService),
     handles.db,
     handles.txHost,
     new CacheService(peerRedis, createLogger("error", { write: () => {} })),
@@ -216,14 +217,14 @@ it("shares cache invalidation and audits PAT and Platform quota adjustments in e
   );
 });
 
-it("requires browser step-up for pooling and compares a reset with its inherited mode", async () => {
+it("requires browser step-up to return from dedicated to auto", async () => {
   expect((await pat("PATCH", path, { mode: "dedicated" })).statusCode).toBe(200);
   const dedicatedState = await capacityWriteState();
   expect(dedicatedState.generation).not.toBeNull();
   const clear = await pat("PATCH", path, { mode: null, maxLanesPerGroup: 12 });
   expect(clear.json()).toMatchObject({ error: { code: "auth.reauth_browser_required" } });
   expect(await capacityWriteState()).toEqual(dedicatedState);
-  const denied = await pat("PUT", `${path}/mode`, { mode: "pooled" });
+  const denied = await pat("PUT", `${path}/mode`, { mode: "auto" });
   expect(denied.json()).toMatchObject({ error: { code: "auth.session_required" } });
   expect(await capacityWriteState()).toEqual(dedicatedState);
 
@@ -233,12 +234,19 @@ it("requires browser step-up for pooling and compares a reset with its inherited
 
   await ageSessionAuthentication(db, adminId);
   const staleState = await capacityWriteState();
-  const stale = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "pooled" } });
+  const stale = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "auto" } });
   expect(stale.json()).toMatchObject({ error: { code: "auth.reauth_required" } });
   expect(await capacityWriteState()).toEqual(staleState);
   await reauthenticate(admin);
-  const pooled = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "pooled" } });
-  expect(pooled.statusCode, pooled.body).toBe(200);
+  const unsupported = await admin({
+    method: "PUT",
+    url: `${path}/mode`,
+    payload: { mode: "pooled" },
+  });
+  expect(unsupported.statusCode, unsupported.body).toBe(400);
+  expect(await capacityWriteState()).toEqual(staleState);
+  const automatic = await admin({ method: "PUT", url: `${path}/mode`, payload: { mode: "auto" } });
+  expect(automatic.statusCode, automatic.body).toBe(200);
   expect((await pat("PATCH", orgPath, { mode: "dedicated" })).statusCode).toBe(200);
   const orgDedicatedState = await capacityWriteState();
   await expect(
@@ -256,8 +264,22 @@ it("requires browser step-up for pooling and compares a reset with its inherited
     payload: { mode: "inherit" },
   });
   expect(inherit.statusCode, inherit.body).toBe(200);
-  // Inheriting auto from an explicitly pooled deployment narrows the setting.
-  expect((await pat("PATCH", path, { mode: null })).statusCode).toBe(200);
+  expect((await pat("PATCH", path, { mode: "dedicated" })).statusCode).toBe(200);
+  const config = kernel.app.get(KernelConfigService);
+  const current = config.get();
+  const get = vi.spyOn(config, "get").mockReturnValue({
+    ...current,
+    extensionHost: {
+      ...current.extensionHost,
+      capacity: { ...current.extensionHost.capacity, lanes: { mode: "dedicated" } },
+    },
+  });
+  try {
+    const reset = await pat("PATCH", path, { mode: null });
+    expect(reset.statusCode, reset.body).toBe(200);
+  } finally {
+    get.mockRestore();
+  }
 });
 
 it("keeps the prior cache and audit state when an outer transaction rolls back", async () => {
@@ -406,6 +428,19 @@ it("forces RLS for deployment and per-org overrides", async () => {
     FROM pg_class WHERE oid = 'capybara.extension_capacity_overrides'::regclass
   `.execute(raw);
   expect(policy.rows).toEqual([{ enabled: true, forced: true }]);
+});
+
+it("keeps independent limits and uses dedicated for an unsupported stored preference", async () => {
+  const name = "capacity-mode-fixture";
+  await db
+    .insertInto("extension_capacity_overrides")
+    .values({
+      plugin: name,
+      org_id: null,
+      overrides: '{"mode":"pooled","maxLanesPerGroup":3}',
+    })
+    .execute();
+  expect((await peer.readFor(name)).extension).toEqual({ mode: "dedicated", maxLanesPerGroup: 3 });
 });
 
 it("treats a malformed scope as inherited without discarding the other scope", async () => {
