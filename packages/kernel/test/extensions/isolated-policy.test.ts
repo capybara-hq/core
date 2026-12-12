@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { scheduler } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type ExtensionManifest, staticManifestOf } from "@capybara-hq/plugin-sdk";
@@ -6,12 +7,15 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { HookRegistry, type RegisteredHook } from "../../src/extensions/hooks.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
+import { createChildIngress } from "../../src/extensions/isolated/child-ingress.js";
+import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
   IsolatedRejection,
 } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision, registeredCallbacks } from "../../src/extensions/isolated/revision.js";
+import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { createLogger } from "../../src/log.js";
 
@@ -53,7 +57,51 @@ const root = fileURLToPath(
   new URL("../../../testing/fixtures/extensions/isolation-policy/", import.meta.url),
 );
 const manifest = (await import(`${root}src/index.ts`)).default as ExtensionManifest;
+const measureLatency = process.env.CAPYBARA_TEST_POLICY_LATENCY === "1";
+let exitDuringDispatch = false;
+
+// Exercise the real lane, child session and RPC peers without starting an OS process in unit tests.
+// The opt-in measurement uses the same framing across a process boundary.
+function pipeSandbox() {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const ingress = createChildIngress();
+  const session = createChildSession(
+    root,
+    (method, payload, options) => peer.call(method, payload, options),
+    { raiseReceiveBudget: ingress.raise },
+  );
+  let resolve!: () => void;
+  const exited = new Promise<void>((done) => {
+    resolve = done;
+  });
+  const peer: IsolatedRpcPeer = new IsolatedRpcPeer(input, output, {
+    budget: ingress.budget,
+    handle: async (method, payload, signal) => {
+      if (method === "invoke" && exitDuringDispatch) {
+        peer.close();
+        output.end();
+        return;
+      }
+      return session.handle(method, payload, signal);
+    },
+    onClose: () => {
+      void session.close().finally(resolve);
+    },
+  });
+  return {
+    input,
+    output,
+    stderr: new PassThrough(),
+    exited,
+    close: async () => {
+      peer.close();
+      await exited;
+    },
+  };
+}
 vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+  if (!measureLatency) return pipeSandbox();
   const child = spawn(
     process.execPath,
     [
@@ -230,14 +278,14 @@ it("rejects missing, substituted and undeclared policy registrations", () => {
   ).toThrow();
 });
 
-it("runs both mounts and reads the complete payload in a separate process", async () => {
+it("runs both mounts and reads the complete payload in the serving lane", async () => {
   const result = await isolated.run({ action: "deny", data: "x".repeat(150000) });
   expect(result).toMatchObject({
     allowed: false,
     cause: "deny",
     reason: expect.stringMatching(/^process-\d+-150000$/),
   });
-  expect(result).not.toMatchObject({ reason: `process-${process.pid}-150000` });
+  if (measureLatency) expect(result).not.toMatchObject({ reason: `process-${process.pid}-150000` });
   expect(await isolated.model()).toEqual({ allowed: true });
   expect(await isolated.run()).toEqual({ allowed: true });
 });
@@ -315,37 +363,39 @@ it("drops an allow arriving after the deadline", async () => {
     invoke.mockRestore();
   }
 });
-it.runIf(process.env.CAPYBARA_TEST_POLICY_LATENCY === "1")(
-  "measures warm no-op policy dispatch on the same host",
-  async () => {
-    const measure = async ({ run }: ReturnType<typeof registry>) => {
-      const samples: number[] = [];
-      // Pace both arms at 400 calls/s after warming the serving lane.
-      for (let i = 0; i < 100; i++) expect(await run()).toEqual({ allowed: true });
-      const epoch = performance.now();
-      for (let i = 0; i < 300; i++) {
-        const delay = epoch + i * 2.5 - performance.now();
-        if (delay > 0) await scheduler.wait(delay);
-        const start = performance.now();
-        const result = await run();
-        const elapsed = performance.now() - start;
-        if (!result.allowed) throw new Error(`${i}: ${result.detail ?? result.reason}`);
-        samples.push(elapsed);
-      }
-      samples.sort((a, b) => a - b);
-      const percentile = (p: number) => samples[Math.ceil(samples.length * p) - 1] as number;
-      return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
-    };
-    const baseline = await measure(control);
-    const sandbox = await measure(isolated);
-    process.stdout.write(
-      `${JSON.stringify({ baseline, sandbox, addedP95: sandbox.p95 - baseline.p95 })}\n`,
-    );
-  },
-);
+it.runIf(measureLatency)("measures warm no-op policy dispatch on the same host", async () => {
+  const measure = async ({ run }: ReturnType<typeof registry>) => {
+    const samples: number[] = [];
+    // Pace both arms at 400 calls/s after warming the serving lane.
+    for (let i = 0; i < 100; i++) expect(await run()).toEqual({ allowed: true });
+    const epoch = performance.now();
+    for (let i = 0; i < 300; i++) {
+      const delay = epoch + i * 2.5 - performance.now();
+      if (delay > 0) await scheduler.wait(delay);
+      const start = performance.now();
+      const result = await run();
+      const elapsed = performance.now() - start;
+      if (!result.allowed) throw new Error(`${i}: ${result.detail ?? result.reason}`);
+      samples.push(elapsed);
+    }
+    samples.sort((a, b) => a - b);
+    const percentile = (p: number) => samples[Math.ceil(samples.length * p) - 1] as number;
+    return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
+  };
+  const baseline = await measure(control);
+  const sandbox = await measure(isolated);
+  process.stdout.write(
+    `${JSON.stringify({ baseline, sandbox, addedP95: sandbox.p95 - baseline.p95 })}\n`,
+  );
+});
 it("denies if the serving child exits mid-decision", async () => {
-  expect(await isolated.run({ action: "exit" })).toMatchObject({
-    allowed: false,
-    cause: "hook_error",
-  });
+  exitDuringDispatch = true;
+  try {
+    expect(await isolated.run(measureLatency ? { action: "exit" } : {})).toMatchObject({
+      allowed: false,
+      cause: "hook_error",
+    });
+  } finally {
+    exitDuringDispatch = false;
+  }
 });
