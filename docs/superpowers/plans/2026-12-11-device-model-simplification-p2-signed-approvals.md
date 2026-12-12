@@ -846,7 +846,7 @@ Tests in `test/provider.test.ts`, `test/hello.test.ts`, `test/services.test.ts`.
 **Review: independent** (it closes §5.5 inside the daemon).
 
 Baseline: `local-agents` 0.1.0-rc.7 shows a text per consent reason (plugins#510, `src/page.ts`
-`consentStep` ~:177). The core branch `fix/1556-host-consent-followups` adds `pending` to
+`consentStep` ~:177). Core #1896 adds `pending` to
 `DeviceConsentRefusalReason` and forwards the consent `details` to extensions on
 `host_consent_missing`; this task depends on it being merged.
 
