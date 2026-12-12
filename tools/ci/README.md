@@ -84,6 +84,10 @@ arms at the profile's 5
 minute steady window (the harness starts the guard and HAProxy itself, as production runs them;
 see [its README](../../packages/testing/src/isolation-load/README.md)). `report.md` goes to the
 job summary; the report, samples and kernel and Engine logs are the `isolation-load` artifact.
+An optional manual `stream_base` ancestor SHA selects the
+[stream comparison](../../packages/testing/src/isolation-load/README.md#comparing-child-event-streams-1519-41a).
+It runs synthetic streams and paired base/head ci and single-step capacity samples on the same
+runner. Keep the results for relative comparisons only.
 A manual dispatch with `stall_mode` runs the stall attribution of plan task 2.7a-3 instead,
 at a fixed heavy rate (`heavy_rate`, default 180 calls/s): `diagnose` runs an unprobed and a
 probed run of this checkout on the same runner; `ab` runs `stall_base` (a commit that already has
