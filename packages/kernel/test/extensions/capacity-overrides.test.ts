@@ -261,15 +261,13 @@ it("requires browser step-up for pooling and compares a reset with its inherited
   expect(explicit.statusCode).toBe(200);
   const config = kernel.app.get(KernelConfigService);
   const current = config.get();
-  const get = vi
-    .spyOn(config, "get")
-    .mockReturnValue({
-      ...current,
-      extensionHost: {
-        ...current.extensionHost,
-        capacity: { ...current.extensionHost.capacity, lanes: { mode: "pooled" } },
-      },
-    });
+  const get = vi.spyOn(config, "get").mockReturnValue({
+    ...current,
+    extensionHost: {
+      ...current.extensionHost,
+      capacity: { ...current.extensionHost.capacity, lanes: { mode: "pooled" } },
+    },
+  });
   try {
     const reset = await pat("PATCH", path, { mode: null });
     expect(reset.json()).toMatchObject({ error: { code: "auth.reauth_browser_required" } });

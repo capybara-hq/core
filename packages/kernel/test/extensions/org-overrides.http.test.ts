@@ -859,7 +859,18 @@ describe("org copies of overridable config", () => {
     expect(await orgRow(orgE)).toMatchObject({ overrideState: "copy", needsConfig: true });
 
     // giving the key completes it
+    const generation = async () =>
+      (
+        await db
+          .selectFrom("extension_org_overrides")
+          .select("placement_generation")
+          .where("org_id", "=", orgE)
+          .where("plugin", "=", "orglevels")
+          .executeTakeFirstOrThrow()
+      ).placement_generation;
+    const beforeKey = await generation();
     const done = await save(orgE, { apiKey: OK });
+    expect(await generation()).not.toBe(beforeKey);
     expect(done.statusCode, done.body).toBe(200);
     expect((done.json() as OverrideView).valid).toBe(true);
     expect(await orgRow(orgE)).toMatchObject({ needsConfig: false });

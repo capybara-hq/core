@@ -25,8 +25,9 @@ import {
 } from "../../src/extensions/approved-permissions.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.js";
+import { readPoolAuthority } from "../../src/extensions/isolated/pool-authority.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
-import type { PermissionSet } from "../../src/extensions/permission-set.js";
+import { buildPermissionSet, type PermissionSet } from "../../src/extensions/permission-set.js";
 import { readGrantSurfacesBySha256 } from "../../src/extensions/revocation-leases.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -149,6 +150,26 @@ describe("trigger coverage", () => {
           permissions: [] as unknown as PermissionSet,
           orgId: scope,
         });
+    // DummyDriver returns no epoch row. Both underlying queries still compile.
+    await expect(
+      withOrgScope("org", () =>
+        readPoolAuthority(
+          compileDb,
+          {
+            plugin: "p",
+            installedSha: "sha",
+            orgId: "org",
+            workerSafe: true,
+            permissions: buildPermissionSet({
+              provides: [],
+              tables: [],
+              config: { deployment: [] },
+            }),
+          },
+          () => "1",
+        ),
+      ),
+    ).rejects.toThrow("epoch changed");
     // the isolated broker's network policy, cached per grant epoch (plan task 2.7c)
     await readOrgNetworkPolicy(compileDb, "org");
     const isolatedQueries = [...queries];
@@ -173,6 +194,8 @@ describe("trigger coverage", () => {
         const name = match[1] ?? match[2];
         if (name) named.add(name.toLowerCase());
       }
+    // The counter cannot trigger its own advance.
+    expect(named.delete("extension_grant_epoch")).toBe(true);
     const relations = (
       await sql<{ name: string; kind: string }>`
         SELECT c.relname AS name, c.relkind AS kind FROM pg_class c
@@ -197,6 +220,9 @@ describe("trigger coverage", () => {
       args: row.args.split("\\000").filter((arg) => arg !== ""),
     }));
     const byTable = new Map(triggers.map((row) => [row.name, row]));
+    expect(read).toContain("extension_org_overrides");
+    expect(read).toContain("extension_capacity_overrides");
+    expect(read).toContain("extension_deployment_configs");
     expect(read).toContain("orgs");
     expect(read).toContain("extension_revision_grants");
     expect(read).toContain("extension_replica_status");

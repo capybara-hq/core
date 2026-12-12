@@ -22,9 +22,11 @@ import {
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { enabledExtensionsQuery } from "./enabled.js";
+import { poolEligible } from "./isolated/pool-eligibility.js";
 import { STALE_RECONCILE_PERIODS } from "./lifecycle-topics.js";
 import { blockingKeys, permissionKeysOf } from "./permission-diff.js";
 import type { PermissionSet } from "./permission-set.js";
+import { extensionSourcesQuery } from "./plugin-items.js";
 
 /**
  * The single read seam for "what did the deployment approve for this plugin": every kernel
@@ -381,8 +383,18 @@ export async function admittedApprovalCovers(
   },
   required: PermissionSet,
 ): Promise<boolean> {
+  const query = admittedGrantQuery(db, admission, required);
+  return query !== undefined && (await query.limit(1).executeTakeFirst()) !== undefined;
+}
+
+function admittedGrantQuery(
+  db: KernelSchemaDb,
+  admission: Parameters<typeof admittedApprovalCovers>[1],
+  required: PermissionSet,
+) {
   const { plugin, installedSha, revision, orgId } = admission;
-  if (installedSha === null || (installedSha === undefined && revision === undefined)) return false;
+  if (installedSha === null || (installedSha === undefined && revision === undefined))
+    return undefined;
   const keys = blockingKeys(permissionKeysOf(required));
   let query = grants(db).select("g.plugin").where("g.plugin", "=", plugin).where(liveGrant);
   for (const key of keys) query = query.where(sql<boolean>`g.keys ? ${key}::text`);
@@ -415,7 +427,107 @@ export async function admittedApprovalCovers(
       ),
     );
   }
-  return (await query.limit(1).executeTakeFirst()) !== undefined;
+  return query;
+}
+
+/** An isolated install's org grant, placement and config witnesses from one scoped statement.
+ * The host determines codec and credential safety before requesting pooled admission.
+ * Never infer platform ownership from org visibility, even for required installs.
+ */
+export async function admittedPoolGrant(
+  db: KernelSchemaDb,
+  input: {
+    plugin: string;
+    installedSha: string;
+    orgId: string;
+    permissions: PermissionSet;
+    workerSafe: boolean;
+  },
+) {
+  const { plugin, orgId } = input;
+  const query = admittedGrantQuery(db, input, input.permissions);
+  if (!query) return undefined;
+  const sources = extensionSourcesQuery(db, plugin).as("origin");
+  const rows = await query
+    .innerJoin("extension_installs as active", "active.name", "g.plugin")
+    .innerJoin("extension_packages as archive", "archive.sha256", "active.sha256")
+    .leftJoin(sources, "origin.plugin", "g.plugin")
+    .leftJoin("catalog_items as item", "item.id", "origin.item_id")
+    .leftJoin("extension_org_overrides as copy", (j) =>
+      j.onRef("copy.plugin", "=", "g.plugin").on("copy.org_id", "=", orgId),
+    )
+    .leftJoin("extension_deployment_configs as deployment", "deployment.plugin", "g.plugin")
+    .leftJoin("extension_capacity_overrides as placement", (j) =>
+      j.onRef("placement.plugin", "=", "g.plugin").on("placement.org_id", "=", orgId),
+    )
+    .innerJoin("extension_grant_epoch as fence", (j) => j.on("fence.id", "=", 1))
+    .whereRef("archive.name", "=", "active.name")
+    .whereRef("active.version", "=", "g.version")
+    .where((eb) => grantReachesOrg(eb, orgId))
+    .select([
+      "g.version",
+      "g.sha512",
+      "g.generation",
+      "g.keys",
+      "g.authority",
+      "g.approval_scope",
+      "g.realms",
+      "g.source",
+      "g.state",
+      "g.publisher_evidence",
+      "active.approved_version",
+      "active.approved_sha512",
+      "active.approved_generation",
+      "active.catalog_item_id",
+      "item.id",
+      "item.owner_org_id",
+      "item.deleted_at",
+      "item.disabled",
+      "copy.placement_generation as copyGeneration",
+      "deployment.placement_generation as deploymentGeneration",
+      "placement.placement_generation as orgGeneration",
+      "placement.overrides",
+      "fence.epoch",
+    ])
+    .limit(2)
+    .execute();
+  const row = rows[0];
+  if (!row) return undefined;
+  // Continuity is checked against the locked predecessor by ExtensionRevisionGrants.
+  // The writer carries its authority forward, including auto, which never qualifies.
+  const reviewed =
+    row.state === "approved" &&
+    row.approved_version === row.version &&
+    row.approved_sha512 === row.sha512 &&
+    row.approved_generation === row.generation &&
+    (row.source === "review" ||
+      row.source === "operator_config" ||
+      row.source === "operator_cli" ||
+      (row.source === "continuity" && row.publisher_evidence === "verified"));
+  const oneLiveSource =
+    rows.length === 1 &&
+    row.id !== null &&
+    row.deleted_at === null &&
+    row.disabled === false &&
+    row.catalog_item_id === row.id;
+  return {
+    epoch: row.epoch,
+    generation: row.generation,
+    copyGeneration: row.copyGeneration,
+    deploymentGeneration: row.deploymentGeneration,
+    orgGeneration: row.orgGeneration,
+    orgOverride: row.overrides,
+    eligible: poolEligible({
+      owners: oneLiveSource ? [row.owner_org_id] : [],
+      scope: row.approval_scope,
+      authority: row.authority,
+      reviewed,
+      keys: [...row.keys, ...permissionKeysOf(input.permissions)],
+      realms: row.realms,
+      isolated: true,
+      workerSafe: input.workerSafe,
+    }),
+  };
 }
 
 /**

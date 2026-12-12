@@ -125,6 +125,11 @@ describe("deployment config secret entries", () => {
 
   it("set: keys in the view, set, no value in the response, the audit or the logs", async () => {
     expect((await put({ values: { endpoints: ep("deepseek") } })).statusCode).toBe(200);
+    const before = await db
+      .selectFrom("extension_deployment_configs")
+      .select("placement_generation")
+      .where("plugin", "=", "secretkeys")
+      .executeTakeFirstOrThrow();
     const res = await put({ secretEntries: [{ path: "apiKeys", key: "deepseek", value: SK1 }] });
     expect(res.statusCode, res.body).toBe(200);
     noSecretIn(res.body);
@@ -140,6 +145,7 @@ describe("deployment config secret entries", () => {
     expect(await stored("apiKeys")).toEqual({ deepseek: SK1 });
     // the stored non-secret row holds no secret either
     const row = await db.selectFrom("extension_deployment_configs").selectAll().execute();
+    expect(row[0]?.placement_generation).not.toBe(before.placement_generation);
     noSecretIn(JSON.stringify(row));
     const view = await admin({ method: "GET", url: URL_ });
     expect(field(view.body, "apiKeys").keys).toEqual(["deepseek"]);

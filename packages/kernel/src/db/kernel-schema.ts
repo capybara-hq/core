@@ -366,6 +366,7 @@ export interface ExtensionOrgConfigsTable {
 
 /** An org's copy of an extension's overridable deployment config fields (0086, spec A §5.4). */
 export interface ExtensionOrgOverridesTable {
+  placement_generation: ColumnType<string, never | undefined, never>;
   plugin: string;
   org_id: string;
   /** The copy's non-secret values (its secrets are in `secrets`). */
@@ -2016,6 +2017,7 @@ export interface ExtensionNameOwnersTable {
 
 /** 0032, renamed in 0041: non-secret fields of the deployment-level extension config (secrets in `secrets`, org_id `_deployment`). */
 export interface ExtensionDeploymentConfigsTable {
+  placement_generation: ColumnType<string, never | undefined, never>;
   plugin: string;
   config: ColumnType<Record<string, unknown>, string | undefined, string>;
   updated_by: string | null;
@@ -2035,6 +2037,7 @@ export interface ExtensionGrantEpochTable {
  * incremented by each replica's 10 s flush (`extensions/isolated/usage.ts`).
  */
 export interface ExtensionCapacityOverridesTable {
+  placement_generation: ColumnType<string, never | undefined, never>;
   plugin: string;
   org_id: string | null;
   overrides: Json;
