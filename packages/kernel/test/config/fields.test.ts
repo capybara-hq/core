@@ -1,8 +1,5 @@
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, sep } from "node:path";
 import { secret } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -326,48 +323,46 @@ describe("bootstrap.extraManifest and marketplaces.tokens", () => {
 });
 
 describe("an extension's schema from another zod instance", () => {
-  // A trusted extension's deployment schema is the extension's zod object: its marks live in the
-  // registry of the zod that built it, which may not be the kernel's. A second copy of zod with a
-  // registry of its own stands in for it: a secret it marks must still be encrypted and redacted.
-  it("configFields, secretValues and unreachableSecrets read its secret mark", async () => {
-    const pkg = dirname(createRequire(import.meta.url).resolve("zod/package.json"));
-    const copy = mkdtempSync(join(tmpdir(), "kernel-second-zod-"));
+  // Load Zod's CommonJS build alongside the kernel's ESM build. Give it its own registry,
+  // even if a dependency has already loaded CommonJS Zod, then restore both shared states.
+  function loadOtherZod(): typeof z {
+    const require = createRequire(import.meta.url);
+    const root = dirname(require.resolve("zod/package.json")) + sep;
+    const zodModules = () => Object.keys(require.cache).filter((id) => id.startsWith(root));
+    const cached = new Map(zodModules().map((id) => [id, require.cache[id]]));
     const g = globalThis as { __zod_globalRegistry?: unknown };
     const shared = g.__zod_globalRegistry;
     try {
-      cpSync(pkg, copy, {
-        recursive: true,
-        dereference: true,
-        filter: (source) => !/\.(d\.[cm]?ts|cjs|map)$/.test(source),
-      });
-      // zod 4 shares its registry through this global: hidden while the copy loads
+      for (const id of cached.keys()) delete require.cache[id];
       delete g.__zod_globalRegistry;
-      let other: typeof z;
-      try {
-        other = ((await import(pathToFileURL(join(copy, "index.js")).href)) as { z: typeof z }).z;
-      } finally {
-        g.__zod_globalRegistry = shared;
-      }
-      const schema = other.object({
-        apiKey: secret(other.string()),
-        nested: other.object({ token: secret(other.string()).optional() }),
-        plain: other.string().meta({ hot: true }),
-      });
-      expect(z.globalRegistry.get(schema.shape.apiKey)).toBeUndefined();
-      expect(
-        configFields(schema).map((f) => [f.path, f.meta?.secret === true, f.meta?.hot === true]),
-      ).toEqual([
-        ["apiKey", true, false],
-        ["nested.token", true, false],
-        ["plain", false, true],
-      ]);
-      expect(
-        secretValues(schema, { apiKey: "k-canary", nested: { token: "t-canary" }, plain: "p" }),
-      ).toEqual(["k-canary", "t-canary"]);
-      expect(unreachableSecrets(schema)).toEqual([]);
+      return (require("zod") as typeof import("zod")).z;
     } finally {
-      rmSync(copy, { recursive: true, force: true });
+      g.__zod_globalRegistry = shared;
+      for (const id of zodModules()) delete require.cache[id];
+      for (const [id, mod] of cached) require.cache[id] = mod;
     }
+  }
+
+  it("configFields, secretValues and unreachableSecrets read its secret mark", () => {
+    const other = loadOtherZod();
+    expect(other.globalRegistry).not.toBe(z.globalRegistry);
+    const schema = other.object({
+      apiKey: secret(other.string()),
+      nested: other.object({ token: secret(other.string()).optional() }),
+      plain: other.string().meta({ hot: true }),
+    });
+    expect(z.globalRegistry.get(schema.shape.apiKey)).toBeUndefined();
+    expect(
+      configFields(schema).map((f) => [f.path, f.meta?.secret === true, f.meta?.hot === true]),
+    ).toEqual([
+      ["apiKey", true, false],
+      ["nested.token", true, false],
+      ["plain", false, true],
+    ]);
+    expect(
+      secretValues(schema, { apiKey: "k-canary", nested: { token: "t-canary" }, plain: "p" }),
+    ).toEqual(["k-canary", "t-canary"]);
+    expect(unreachableSecrets(schema)).toEqual([]);
   });
 });
 
