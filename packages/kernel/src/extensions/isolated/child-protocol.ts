@@ -178,3 +178,14 @@ export type ChildBrokerCall = (
   payload: { invocation: string; args: unknown[] } | RpcByteChunk,
   options: { signal: AbortSignal },
 ) => Promise<unknown>;
+
+// A pooled child receives the revision's immutable init once. The kernel mints a new
+// membership nonce on every attach. Only a single worker ever sees that org's config.
+export const poolInitSchema = childInitSchema
+  .omit({ mode: true, orgId: true })
+  .required({ db: true });
+export const poolMemberSchema = z.strictObject({ orgId: boundedId, generation: boundedId });
+export const poolCallSchema = poolMemberSchema.extend({
+  method: z.enum(["config.prepare", "config.retire", "invoke"]),
+  payload: z.unknown(),
+});

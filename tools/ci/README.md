@@ -62,6 +62,14 @@ trusted to judge them. Every other `.github/` file goes to the script (`GITHUB_N
 
 ## The isolation-load job (advisory)
 
+The manual `pool_density` input defaults to false. When enabled, it runs only the Worker
+comparison after the same Engine setup. Four rounds alternate arm order. Each arm runs two
+orgs at 20 paired calls/s with one broker callback per call. The `isolation-load` artifact
+includes `pool-density/{samples,summary}.json`. Cold time includes admission through the first
+result. The second pooled org reuses the process. Incremental RSS uses the change in child
+process RSS after each attach. Resident RSS per org includes PID 1 once per sandbox. These
+are relative measurements on one runner, with no preset tuning or release qualification.
+
 The separate `.github/workflows/isolation-load.yml` runs the isolated extension host for real,
 which no other job and none of our hosts (cgroup v1, kernel 4.18) can do: plan task 1.4g of the
 [isolation capacity design](../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md).

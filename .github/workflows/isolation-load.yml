@@ -10,6 +10,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      pool_density:
+        description: Compare two org Workers with two dedicated standard lanes on this runner
+        type: boolean
+        default: false
       stream_base:
         description: Optional ancestor SHA for same-runner stream comparisons and paired ci and capacity samples
         type: string
@@ -196,9 +200,16 @@ jobs:
             echo "CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=$STATE_DIRECTORY"
           } >> "$GITHUB_ENV"
 
+      - name: Measure pooled worker density
+        if: github.event_name == 'workflow_dispatch' && inputs.pool_density
+        run: |
+          pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
+            packages/testing/src/isolation-load/pool-density.ts "$OUT/pool-density"
+
       # CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD turns the self-test's skip into a failure with the
       # probe's reason, so a broken setup here cannot pass as skipped.
       - name: Isolated host self-tests
+        if: github.event_name != 'workflow_dispatch' || !inputs.pool_density
         env:
           CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD: '1'
           CAPYBARA_TEST_SYSTEMD_RELOAD: '1'
@@ -213,7 +224,7 @@ jobs:
           packages/testing/test/isolation-storage.container.test.ts
 
       - name: Compare event streams on this runner
-        if: github.event_name == 'workflow_dispatch' && inputs.stream_base != ''
+        if: github.event_name == 'workflow_dispatch' && !inputs.pool_density && inputs.stream_base != ''
         run: |
           mkdir -p "$OUT"
           pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
@@ -221,13 +232,13 @@ jobs:
         shell: bash
 
       - name: Sample both revisions on this runner
-        if: github.event_name == 'workflow_dispatch' && inputs.stream_base != ''
+        if: github.event_name == 'workflow_dispatch' && !inputs.pool_density && inputs.stream_base != ''
         env:
           STREAM_BASE: ${{ inputs.stream_base }}
         run: bash packages/testing/src/isolation-load/stream-regression.sh
 
       - name: Require all paced stream budgets after collecting both revisions
-        if: github.event_name == 'workflow_dispatch' && inputs.stream_base != ''
+        if: github.event_name == 'workflow_dispatch' && !inputs.pool_density && inputs.stream_base != ''
         run: |
           node - "$OUT/streams.json" <<'NODE'
           const { reports } = require(process.argv[2]);
@@ -243,7 +254,7 @@ jobs:
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
         id: harness
-        if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || inputs.stream_base == '')
+        if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || (!inputs.pool_density && inputs.stream_base == ''))
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
           DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
