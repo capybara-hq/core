@@ -42,6 +42,7 @@ import {
 import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import {
+  HOST_SERVICE_START_TIMEOUT_MS,
   type ServiceLauncher,
   ServiceSupervisor,
   serviceInstallRoot,
@@ -514,19 +515,27 @@ it("reports pending while a different service is showing the combined consent di
   expect(ask).toHaveBeenCalledTimes(1);
 });
 
-it("concurrent starts with the same files and different entries do not share an answer", async () => {
-  const { supervisor } = await fixture();
-  const first = hostEnsure({ "main.js": "// main", "other.js": "// other" });
-  const other = { ...first, spec: { ...first.spec, entry: "other.js" } };
-  const results = await Promise.all([
-    serveServiceOp(supervisor, first, signal()),
-    serveServiceOp(supervisor, other, signal()),
-  ]);
-  expect(results).toMatchObject([
-    { error: { reason: "not-now" } },
-    { error: { reason: "declined" } },
-  ]);
-});
+it.each(["allow", "not-now"] as const)(
+  "a different entry of the same files has its own dialog after %s",
+  async (answer) => {
+    const { supervisor, asked, host } = await fixture({ answers: [answer, "not-now"] });
+    const first = hostEnsure({ "main.js": "// main", "other.js": "// other" });
+    const other = { ...first, spec: { ...first.spec, entry: "other.js" } };
+    const results = await Promise.all([
+      serveServiceOp(supervisor, first, signal()),
+      serveServiceOp(supervisor, other, signal()),
+    ]);
+    expect(results).toMatchObject([
+      answer === "allow" ? { ok: true } : { error: { reason: "not-now" } },
+      { error: { reason: "not-now" } },
+    ]);
+    expect(asked).toMatchObject([
+      { service: { entry: "main.js" } },
+      { service: { entry: "other.js" } },
+    ]);
+    expect(host.calls).toHaveLength(answer === "allow" ? 1 : 0);
+  },
+);
 
 it.each(["changed", "revoked"] as const)(
   "a joiner checks consent again after the first launch is refused as %s",
@@ -650,6 +659,34 @@ it("a deadline after launch admission preserves the successful launch result", a
   expect(await launch).toMatchObject({ ok: true, result: { state: "running" } });
 });
 
+it("the host start timeout bounds a stalled admitted launch and prevents a late spawn", async () => {
+  const admitted = deferred();
+  const proceed = deferred();
+  const { supervisor, consent, host } = await fixture({
+    watch: false,
+    beforeLaunch: async () => {
+      admitted.resolve();
+      await proceed.promise;
+    },
+  });
+  allow(consent);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const launch = serveServiceOp(supervisor, hostEnsure(), new AbortController().signal);
+  try {
+    await admitted.promise;
+    await vi.advanceTimersByTimeAsync(HOST_SERVICE_START_TIMEOUT_MS);
+    expect(await launch).toMatchObject({
+      ok: false,
+      error: { kind: "error", message: expect.stringContaining("did not start within") },
+    });
+  } finally {
+    vi.useRealTimers();
+    proceed.resolve();
+    await supervisor.reconcile(signal());
+  }
+  expect(host.calls).toHaveLength(0);
+});
+
 it("a host entry with control or format characters is refused before any dialog", async () => {
   const { supervisor, asked, host } = await fixture({ answers: ["allow"] });
   for (const entry of [
@@ -704,7 +741,7 @@ it("a digest-only start without stored files answers files_needed before asking"
   expect(asked).toEqual([]);
 });
 
-it("Not now is remembered per service and files for five minutes", async () => {
+it("Not now is remembered for the same question for five minutes", async () => {
   let now = 1_000_000;
   const { supervisor, asked } = await fixture({ now: () => now });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({

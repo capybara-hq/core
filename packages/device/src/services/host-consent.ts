@@ -8,10 +8,9 @@ import type { DialogQuestion, DialogService } from "../consent/texts.js";
 export { SERVICE_DIGEST_RE as HOST_DIGEST_RE } from "../consent/consent-store.js";
 
 /**
- * How long a Not now or an unanswered dialog for one service and files digest is remembered: a
- * start of that service with those files meanwhile is refused (`declined`) without another
- * dialog, naming the prompt queued for it, if any. Other files ask afresh (a prompt never
- * stands for files it does not name); the dialog budgets bound how often.
+ * How long a Not now or an unanswered dialog for one service, files digest and entry is remembered.
+ * A repeat is refused (`declined`) without another dialog and names the queued prompt, if any.
+ * Other files or entries ask afresh within the dialog budget.
  */
 export const HOST_CONSENT_DECLINED_MS = 5 * 60_000;
 
@@ -90,11 +89,9 @@ function hostConsentMessage(
   return `${head}: its owner answered Not now in the dialog on the machine`;
 }
 
-/** The key of a remembered refusal: the service id and its files digest. */
-const declinedKey = (s: { id: string; digest: string }) => `${s.id}\u0000${s.digest}`;
-
+/** The key of a consent question and any remembered refusal for it. */
 export const hostConsentQuestionKey = (service: DialogService) =>
-  `${declinedKey(service)}\u0000${service.entry}`;
+  `${service.id}\u0000${service.digest}\u0000${service.entry}`;
 
 const sameApproval = (s: { id: string; digest: string; entry: string }, service: DialogService) =>
   s.id === service.id && s.digest === service.digest && s.entry === service.entry;
@@ -110,8 +107,8 @@ export class HostConsent {
   private dialogs: Promise<unknown> = Promise.resolve();
   private dialogOpen = false;
   /**
-   * The refusals remembered per service id and files digest ({@link HOST_CONSENT_DECLINED_MS}):
-   * this program's own memory, so a restart may ask once more.
+   * The refusals remembered per service id, files digest and entry
+   * ({@link HOST_CONSENT_DECLINED_MS}): a restart of this program may ask once more.
    */
   private readonly declined = new Map<string, { until: number; prompt?: string }>();
   private readonly now: () => number;
@@ -143,7 +140,7 @@ export class HostConsent {
    * other ones; a question queued for `capybara-device prompts` (a headless machine, or a dialog
    * nobody answered) refuses naming the prompt. Allow writes the consent, Don't ask again sets
    * `hostServices` to never and drops every queued host-service prompt, Not now and no answer
-   * refuse, and the service with the same files is then refused without a dialog for
+   * refuse, and the same question is then refused without a dialog for
    * {@link HOST_CONSENT_DECLINED_MS}; the machine's {@link DialogBudget} bounds the dialogs shown (`rate_limited`).
    * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
    * cannot trust.
@@ -169,7 +166,7 @@ export class HostConsent {
     if (c.hostServices === "never")
       throw new HostConsentNeededError(service.id, service.digest, "never");
     if (c.hostServices === "on" && c.services.some((s) => sameApproval(s, service))) return true;
-    const key = declinedKey(service);
+    const key = hostConsentQuestionKey(service);
     const refused = this.declined.get(key);
     // a refusal with a queued prompt stands only while it waits (an answered one asks afresh)
     if (refused?.prompt !== undefined && this.promptGone(refused.prompt)) this.declined.delete(key);
@@ -214,7 +211,7 @@ export class HostConsent {
         throw error;
       }
       if (q.kind === "host-services") this.store.set("hostServices", "on");
-      this.declined.delete(declinedKey(service));
+      this.declined.delete(hostConsentQuestionKey(service));
       return;
     }
     if (answer === "never") {
@@ -227,7 +224,7 @@ export class HostConsent {
       }
       throw new HostConsentNeededError(service.id, service.digest, "never");
     }
-    this.declined.set(declinedKey(service), {
+    this.declined.set(hostConsentQuestionKey(service), {
       until: this.now() + HOST_CONSENT_DECLINED_MS,
       ...(prompt !== undefined && { prompt }),
     });

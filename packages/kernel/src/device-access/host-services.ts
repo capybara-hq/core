@@ -128,7 +128,7 @@ export function hostConsentText(
     case "never":
       return `${HOST_CONSENT_NEVER_TEXT} ${serviceId} did not start.`;
     case "timeout":
-      return `The computer did not get a consent answer for ${serviceId}, so it did not start. The owner can check for a waiting question on the computer with capybara-device prompts list. Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
+      return `The computer did not get a consent answer for ${serviceId}, so it did not start. If a question was queued on the computer, the owner can find it with capybara-device prompts list and answer it with capybara-device prompts allow <id>. Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
     case "not-now":
       return `The owner of this computer chose Not now for ${serviceId}, so it did not start. The computer will wait about five minutes before asking again. ${HOST_CONSENT_NO_LOOP}`;
     case "pending":

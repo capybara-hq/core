@@ -89,7 +89,10 @@ describe("hostConsentText", () => {
   // each reason says what happened, what the owner can do, and what the model does next
   it.each([
     ["never", /chose never.*capybara-device services enable.*Do not try again/],
-    ["timeout", /did not get a consent answer.*capybara-device prompts list.*only after they say/],
+    [
+      "timeout",
+      /If a question was queued.*capybara-device prompts list.*capybara-device prompts allow <id>/,
+    ],
     ["not-now", /chose Not now for x\.y.*wait about five minutes before asking again/],
     ["pending", /consent question is still open.*start x\.y ran out of time waiting/],
     ["declined", /question to allow x\.y was declined or went unanswered.*Ask the user first/],

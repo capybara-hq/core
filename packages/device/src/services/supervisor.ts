@@ -72,6 +72,9 @@ export const HOST_CONSENT_POLL_MS = 2_000;
 /** How long a started service has to create its socket before the start fails. */
 export const SERVICE_READY_TIMEOUT_MS = 15_000;
 
+/** Bounds an admitted host start, including preparation, login environment and socket readiness. */
+export const HOST_SERVICE_START_TIMEOUT_MS = 30_000;
+
 /** How long a stopped service gets to exit on its own before it is killed. */
 export const SERVICE_STOP_GRACE_MS = 2_000;
 
@@ -607,6 +610,7 @@ export class ServiceSupervisor {
     });
     let awaitingConsent = hostRequest !== undefined;
     let launchCommitted = false;
+    const startDeadline = hostRequest && new AbortController();
     const run = this.serialize(name, async () => {
       if (shared) await shared;
       // a process that removed its socket is on its way out: it is not running for this ensure
@@ -659,14 +663,18 @@ export class ServiceSupervisor {
         signal.throwIfAborted();
         launchCommitted = true;
       }
-      return this.controlledStart(name, host, (startSignal) =>
-        this.start(launch, network, key, startSignal, {
-          ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
-          ...(filesDigest !== undefined && { filesDigest }),
-        }),
+      return this.controlledStart(
+        name,
+        host,
+        (startSignal) =>
+          this.start(launch, network, key, startSignal, {
+            ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
+            ...(filesDigest !== undefined && { filesDigest }),
+          }),
+        startDeadline,
       );
     });
-    if (question === undefined || pending === undefined || hostRequest === undefined)
+    if (question === undefined || pending === undefined || !hostRequest || !startDeadline)
       return withSignal(run, signal);
     // A different revision can be queued ahead of us. Deliver a shared refusal immediately.
     const result = shared ? Promise.race([run, shared.then(() => run)]) : run;
@@ -678,7 +686,8 @@ export class ServiceSupervisor {
         if (pending.size === 0) this.hostEnsures.delete(question);
       })
       .catch(() => {});
-    return withSignal(result, signal, {
+    // The start timeout also bounds the caller's wait. Serialization still covers cleanup.
+    return withSignal(withSignal(result, startDeadline.signal), signal, {
       committed: () => launchCommitted,
       reason: () =>
         awaitingConsent && hostRequest.consent.isAsking()
@@ -788,17 +797,29 @@ export class ServiceSupervisor {
     return run;
   }
 
-  /** Runs a start under an internal signal that a stop of `name` aborts. */
+  /** Runs a start under an internal signal that a stop or host start timeout aborts. */
   private async controlledStart<T>(
     name: string,
     host: boolean,
     fn: (signal: AbortSignal) => Promise<T>,
+    startDeadline?: AbortController,
   ) {
     const ctl = new AbortController();
     this.startCtl.set(name, { ctl, host });
+    const deadline = host ? (startDeadline ?? new AbortController()) : undefined;
+    const timer = deadline
+      ? setTimeout(() => {
+          deadline.abort(
+            new Error(
+              `The host service ${name} did not start within ${HOST_SERVICE_START_TIMEOUT_MS} ms`,
+            ),
+          );
+        }, HOST_SERVICE_START_TIMEOUT_MS)
+      : undefined;
     try {
-      return await fn(ctl.signal);
+      return await fn(deadline ? AbortSignal.any([ctl.signal, deadline.signal]) : ctl.signal);
     } finally {
+      clearTimeout(timer);
       if (this.startCtl.get(name)?.ctl === ctl) this.startCtl.delete(name);
     }
   }
@@ -1321,6 +1342,7 @@ export class ServiceSupervisor {
       eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
     let proc: ServiceProcess;
     try {
+      signal.throwIfAborted();
       proc = await launcher.launch(
         {
           name: spec.name,
@@ -1388,6 +1410,7 @@ export class ServiceSupervisor {
         signal,
         exited: () => exited,
       });
+      signal.throwIfAborted();
     } catch (error) {
       await proc.stop(0).catch(() => {});
       await record.gone;
