@@ -575,7 +575,21 @@ describe.skipIf(skip !== null)(
           { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
           { apiKey: canary },
           (line) => lines.push(line),
-        );
+        ).catch((error: unknown) => {
+          // the kernel's warnings and errors, for the diagnosis of a failure on the real tier
+          const notable = lines.filter(
+            (line) =>
+              /"level":"(warn|error|fatal)"/.test(line) ||
+              /denied|refus|fail|permission/i.test(line),
+          );
+          console.error(
+            `kernel log (warnings, denials and failures, last 200 of ${notable.length}):\n${notable
+              .slice(-200)
+              .map((line) => line.slice(0, 1_000).replaceAll(canary, "<canary>"))
+              .join("\n")}`,
+          );
+          throw error;
+        });
         expect(lines.join("\n")).not.toContain(canary);
       } finally {
         await new Promise<void>((resolve) => fake.close(() => resolve()));
