@@ -258,8 +258,12 @@ export type DeviceChoice = {
    * uses the personal device).
    */
   unavailable?: string;
-  /** Disabled while loading, read-only when there is no device or provider. */
-  picker: PickerProps;
+  /**
+   * Disabled while devices load. Undefined if the read fails or the person has no device and
+   * cannot create one: the composer then has no top strip. With no device but a provider, the
+   * picker reads "No device" and offers only "New device".
+   */
+  picker: PickerProps | undefined;
   /**
    * The chosen device's project picker (project root §4.3, composer menus spec §6): free mode and
    * the projects its current mode can read; undefined when the device offers none.
@@ -333,19 +337,21 @@ export function useDeviceChoice(
   // while the device's projects are read the project picker stands disabled on free mode, so it
   // does not pop in later; it is absent only once the read found none (or failed)
   const projectsLoading = id !== undefined && projectsRead.isPending;
-  if (list === undefined || !deviceChoiceShown(list)) {
-    // Keep the tray at its final height even when there will be nothing to choose.
+  if (isPending) {
     return {
       deviceId: undefined,
       project: undefined,
       picker: {
         label: t("pickDevice"),
-        value: isPending ? common("loading") : t("noDevice"),
-        ...(isPending ? { disabled: true } : { locked: { hint: t("deviceNote") } }),
+        value: common("loading"),
+        disabled: true,
         groups: [],
         onPick: () => {},
       },
     };
+  }
+  if (list === undefined || !deviceChoiceShown(list)) {
+    return { deviceId: undefined, project: undefined, picker: undefined };
   }
   if (list.items.length === 0) {
     // nothing to pick: say what happens and offer the one next step (deviceChoiceShown: a

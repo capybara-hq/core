@@ -141,6 +141,32 @@ describe("binding a new conversation to a project (the top strip)", () => {
     expect(place.textContent).not.toContain(en.common.loading);
   });
 
+  it("removes the loading strip when there are no devices or providers", async () => {
+    resetNavigation("/");
+    let answerDevices!: (response: Response) => void;
+    const devices = new Promise<Response>((resolve) => {
+      answerDevices = resolve;
+    });
+    const { container } = await renderRouteEmptyCache("/", {
+      ...newRoutes(),
+      [`GET ${ORG}/devices`]: () => devices,
+    });
+    await screen.findByRole("button", { name: `${en.chat.pickDevice}: ${en.common.loading}` });
+    const place = () => container.querySelector('[data-part="composer-place"]');
+    expect(place()).toBeTruthy();
+
+    answerDevices(
+      json(200, {
+        items: [],
+        providers: [],
+        defaultId: null,
+        lastUsedId: null,
+        defaultProvider: null,
+      }),
+    );
+    await vi.waitFor(() => expect(place()).toBeNull());
+  });
+
   it("offers 自由模式 and the chosen device's projects; the first paint reads nothing", async () => {
     resetNavigation("/");
     expectNoFirstPaintFetch();

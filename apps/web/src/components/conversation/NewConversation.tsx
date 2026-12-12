@@ -603,10 +603,14 @@ export function useNewConversationPage(
           {...(device.deviceId !== undefined && device.project !== undefined
             ? { project: { deviceId: device.deviceId, name: device.project } }
             : {})}
-          place={{
-            device: device.picker,
-            ...(device.projectPicker ? { project: device.projectPicker } : {}),
-          }}
+          {...(device.picker
+            ? {
+                place: {
+                  device: device.picker,
+                  ...(device.projectPicker ? { project: device.projectPicker } : {}),
+                },
+              }
+            : {})}
           pickers={
             pickedTarget !== undefined
               ? {
