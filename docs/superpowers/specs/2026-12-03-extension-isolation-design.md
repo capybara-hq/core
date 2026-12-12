@@ -161,7 +161,7 @@ comes through a dependency. Periodic reconciliation and grant expiry cover misse
 | Isolated capability | First release contract |
 | --- | --- |
 | `db`, `signal`, `config`, `log` | Local scoped Kysely pool, scoped cancellation, current effective config and filtered log RPC. Use one isolated process per org invocation lane for decrypted org config, with no reassignment to another org. Run deployment-only setup work separately and include only config permitted for that entry point. |
-| `kv`, `bus`, `queue`, `lock` | Namespaced RPC. TTL for KV. Queue handlers run only on worker replicas. Lock calls hold a bounded lease with cancellation and fencing tied to the invocation. |
+| `kv`, `bus`, `queue`, `lock` | Namespaced RPC. TTL for KV. Queue handlers run only on worker replicas. `queue.add` on the extension's own defined queue is owed through the kernel outbox under `permissions.queue` alone, as in process; `permissions.outbox` governs only `ctx.outbox`. Lock calls hold a bounded lease with cancellation and fencing tied to the invocation. |
 | `net`, `storage`, `models`, `secrets` | Permission-checked broker methods for net, model purposes and scoped storage. Stream bytes under credit. No raw presigned storage URL access or arbitrary secret-store enumeration. Disable `ctx.secrets` in this tier initially. |
 | `tools`, `ui`, `setup`, `hooks` | Tools, schema views/actions/queries, read-only setup checks and observe hooks. No client bundles, embeds or policy-hook registrations. Observe hooks keep the existing bounded/drop behavior. |
 | `triggers`, `inbox`, `outbox`, `agents`, `conversations`, `people` | Existing permission and authority checks through RPC. Durable effects use the contract below. |

@@ -644,6 +644,20 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   hasEffectQueue(name: string): boolean;
   dispatchEffectQueue(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
   /**
+   * Owes a job on one of this extension's own queues through the outbox (the isolated tier's
+   * `ctx.queue.add`), under `permissions.queue` alone: the outbox is only how it is implemented.
+   */
+  oweQueueJob(
+    effect: Extract<ExtensionOutboxEffect, { kind: "queue" }>,
+    options: DurableEffectOptions,
+  ): Promise<void>;
+  /**
+   * Refuses a staged effect (the isolated tier's transaction-bound `ctx.outbox.add`,
+   * `ctx.triggers.emit` or `ctx.inbox.post`) unless the checks of its direct form pass: declared,
+   * then served by the revision's grant (no grant: refused).
+   */
+  admitStagedEffect(effect: ExtensionEffect): Promise<void>;
+  /**
    * 撤销第一步：停止取新的队列任务；`deadline`（epoch 毫秒）之后撤销队列 worker 时不再等进行中的任务。
    */
   beginDispose(deadline: number): Promise<void>;
@@ -1584,6 +1598,60 @@ export function createExtensionContext(
     const result = await durable(snapshot.orgId, snapshot, options);
     return options.tx ? result : undefined;
   }) as ExtensionOutbox["add"];
+  // The isolated tier's ctx.queue.add: a job on the extension's own queue, owed through the
+  // outbox only because that is how the broker implements it, so it is governed by
+  // permissions.queue like the in-process add, never by permissions.outbox.
+  const oweQueueJob = async (
+    effect: Extract<ExtensionOutboxEffect, { kind: "queue" }>,
+    options: DurableEffectOptions,
+  ): Promise<void> => {
+    if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
+    await revoked("permissions.queue");
+    const snapshot = structuredClone(effect);
+    if (snapshot?.kind !== "queue" || !queue.hasDefined(snapshot.queue)) {
+      throw new Error("The job's queue is not one this extension defined");
+    }
+    if (!snapshot.orgId || typeof snapshot.orgId !== "string") {
+      throw new Error("An extension queue job requires an org id");
+    }
+    await durable(snapshot.orgId, snapshot, options);
+  };
+  // The isolated tier stages the transaction-bound forms of ctx.outbox.add, ctx.triggers.emit and
+  // ctx.inbox.post in the broker, outside this ctx: it asks here first, per kind, with the checks
+  // the direct form runs. The declaration first, then the grant; a revision without a lease is
+  // refused (fail closed): the staged form is only brokered for a leased revision.
+  const served = async (key: string, declared: boolean): Promise<void> => {
+    if (!declared) refuse(key, key, "undeclared");
+    if (!lease) refuse(key, key, "unconfirmed");
+    await revoked(key);
+  };
+  const admitStagedEffect = async (effect: ExtensionEffect): Promise<void> => {
+    switch (effect?.kind) {
+      case "queue":
+        await served("permissions.outbox", perms.outbox === true);
+        return;
+      case "inbox.resolve":
+        await served("permissions.outbox", perms.outbox === true);
+        await served(INBOX_KEY, perms.inbox === true);
+        return;
+      case "inbox.post":
+        await served(INBOX_KEY, perms.inbox === true);
+        return;
+      case "trigger": {
+        const type = String((effect.data as { type?: unknown } | null)?.type);
+        // as ctx.triggers.emit: an undeclared type is the event's error, not a refused grant
+        if (!(perms.triggers?.emit ?? []).includes(type))
+          throw new TriggerError(
+            "type_not_declared",
+            `event type "${type}" is not declared in permissions.triggers.emit of ${name}`,
+          );
+        await served(`${TRIGGERS_KEY_PREFIX}${type}`, true);
+        return;
+      }
+      default:
+        throw new Error("Unknown extension effect kind");
+    }
+  };
 
   // ctx.triggers: only with permissions.triggers; the event types come from the approved manifest
   // (a frozen copy: the extension changing its manifest object later changes nothing), and the
@@ -2174,6 +2242,8 @@ export function createExtensionContext(
     hasEffectQueue: queue.hasDefined,
     dispatchEffectQueue: queue.dispatchEffect,
     outbox: { add: addOutbox },
+    oweQueueJob,
+    admitStagedEffect,
     http: {
       registerRouter(handlers) {
         if (typeof handlers !== "object" || handlers === null) {
