@@ -17,6 +17,7 @@ import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.j
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { permissionCandidateHash } from "../../src/sandbox/review/permission-candidate.js";
 import { coversExpansion } from "../../src/signing/live-delegation.js";
+import { SignedOps } from "../../src/signing/signed-ops.js";
 import {
   type SigningRequest,
   SigningRequests,
@@ -272,6 +273,31 @@ it("re-offers a stale replacement with a new challenge and the current grant ide
   await assertRequest(refreshed);
   expect((await req({ method: "POST", url: `${path}/review` })).statusCode).toBe(409);
 });
+it("bundles only pending same-key remembers and acknowledges only successful dispatch", async () => {
+  await enroll();
+  const ops = kernel.app.get(SignedOps);
+  const stalled = vi.spyOn(ops, "deliver").mockResolvedValue(undefined);
+  try {
+    const d = await delegate({ conversationId, kinds: ["outside-sandbox"] });
+    const direct = await signer.sign({
+      ...d.statement,
+      nonce: Buffer.alloc(16, 7).toString("base64url"),
+    });
+    const send = vi.fn(async (_approvals: (typeof direct)[]) => "ok");
+    const dispatch = (approval = direct) =>
+      withOrgScope(orgId, () => ops.withPending(orgId, deviceId, [approval], send));
+    await dispatch({ ...direct, keyId: "other" });
+    expect(send).toHaveBeenLastCalledWith([{ ...direct, keyId: "other" }]);
+    send.mockRejectedValueOnce(new Error("offline"));
+    await expect(dispatch()).rejects.toThrow("offline");
+    expect(await dispatch()).toBe("ok");
+    expect(send).toHaveBeenLastCalledWith([direct, { ...d, rememberOnly: true }]);
+    await dispatch();
+    expect(send).toHaveBeenLastCalledWith([direct]);
+  } finally {
+    stalled.mockRestore();
+  }
+});
 it("full access switch on owner device waits for delegation", async () => {
   await enroll();
   for (const profile of ["full-access", "approve-for-me"]) {
@@ -283,6 +309,7 @@ it("full access switch on owner device waits for delegation", async () => {
       "request-approval",
     );
   }
+  vi.spyOn(kernel.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
   const signed = await delegate({ conversationId, kinds: ["outside-sandbox"] });
   expect(signed.statement.text?.en).toContain(
     "While this is on, Capybara can run commands outside the sandbox on this computer without asking you, until",
@@ -300,7 +327,10 @@ it("full access switch on owner device waits for delegation", async () => {
       op: "exec",
       args: expect.objectContaining({
         scope: expect.objectContaining({
-          rules: expect.objectContaining({ outsideSandbox: true, approvals: [signed] }),
+          rules: expect.objectContaining({
+            outsideSandbox: true,
+            approvals: [signed, { ...signed, rememberOnly: true }],
+          }),
         }),
       }),
     }),

@@ -1,6 +1,7 @@
 import {
   outsideSandboxSubject,
   SandboxScopeDeniedError,
+  type SignedApproval,
   signedApprovalRefusalOf,
   statementDigestId,
 } from "@capybara-hq/plugin-sdk";
@@ -70,6 +71,51 @@ describe("the machine admits widening parts only by signatures", () => {
     expect(m.signatures.signed.verified(digest, d.keyId)).toBeUndefined();
     expect((await use()).ok).toBe(false);
     expect((await m.signatures.applySigned(remember)).applied).toBe(false);
+  });
+
+  it("remembers pending counts in order before a direct command without granting bundled scope", async () => {
+    m = await machine();
+    const command = statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0);
+    for (let i = 0; i < 8; i++) await m.passkey.sign(command);
+    const older = await m.passkey.sign(delegation({ kinds: ["outside-sandbox"] }, T0));
+    const d = await m.passkey.sign(
+      delegation({ kinds: ["directory"], directories: ["/srv/me/src/app"] }, T0),
+    );
+    const direct = await m.passkey.sign(command);
+    const pending = [d, older].map((a) => ({ ...a, rememberOnly: true as const }));
+    const run = (approvals: SignedApproval[]) =>
+      m.signatures.admitWidening(
+        { operationId: "direct", exec },
+        rules({ outsideSandbox: true, approvals }),
+      );
+    expect(
+      await run([direct, { ...d, rememberOnly: true, signature: direct.signature }]),
+    ).toMatchObject({
+      ok: false,
+      reason: "bad_signature",
+    });
+    expect((await run([direct, ...pending])).ok).toBe(true);
+    expect(m.signatures.keys.keys()[0]?.signCount).toBe(11);
+    expect(
+      (
+        await m.signatures.admitWidening(
+          {},
+          rules({ writeRoots: [WORKSPACE, "/srv/me/src/app"], approvals: [d] }),
+        )
+      ).ok,
+    ).toBe(true);
+    for (const approval of [d, older])
+      expect(await m.signatures.applySigned({ type: "remember", approval })).toEqual({
+        applied: true,
+      });
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { exec },
+          rules({ outsideSandbox: true, approvals: pending }),
+        )
+      ).ok,
+    ).toBe(false);
   });
 
   it("call nonce is spent once", async () => {

@@ -64,6 +64,7 @@ export const SignedApprovalBody = z.unknown().transform((value, ctx): SignedAppr
   try {
     const approval = parseSignedApproval(value);
     if (
+      !approval.rememberOnly &&
       jsonbBytes(approval) <= APPROVAL_BYTES &&
       jsonbBytes(approval.statement) <= STATEMENT_BYTES &&
       (approval.statement.kind !== "delegation" ||

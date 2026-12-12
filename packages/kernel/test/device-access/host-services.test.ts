@@ -71,6 +71,7 @@ import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { MachineConsentSigning } from "../../src/signing/machine-consent-signing.js";
+import { SignedOps } from "../../src/signing/signed-ops.js";
 import { SignedOpsSweep } from "../../src/signing/signed-ops-sweep.js";
 import { SigningRequests } from "../../src/signing/signing-requests.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
@@ -810,6 +811,7 @@ describe("host signatures", () => {
     expect(res.statusCode, res.body).toBe(201);
     const request = res.json().signingRequest;
     const signed = await signer.sign(request.statement);
+    vi.spyOn(k.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
     const accepted = await me.req({
       method: "POST",
       url: `${base}/signing-requests/${request.id}/assertion`,
@@ -864,7 +866,7 @@ describe("host signatures", () => {
     setFakeHostConsent(deviceId, KEY, true);
     await access.ensureHostService(CALLER, at, spec, { approvals });
     await access.hostRequest(CALLER, at, req);
-    expect(seen).toEqual([[signed], [signed]]);
+    expect(seen).toEqual([[signed, { ...signed, rememberOnly: true }], [signed]]);
     // Verification needs the original signed subject, including the other service's scope.
     const [delivered] = seen[1] as (typeof signed)[];
     expect(JSON.parse(delivered?.statement.subject ?? "{}").serviceScopes).toEqual({

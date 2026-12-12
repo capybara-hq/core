@@ -1,10 +1,14 @@
 import {
   type DeviceSignedOp,
   type DeviceSignedResult,
+  OPERATION_RULES_MAX_APPROVALS,
   parseDeviceSignedOp,
   parseDeviceSignedResult,
   type SandboxHandle,
+  SandboxScopeDeniedError,
+  type SignedApproval,
   type SignedStatement,
+  signedApprovalRefusalMessage,
   statementDigestId,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
@@ -16,7 +20,9 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
+import type { KernelLogger } from "../log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
@@ -40,6 +46,7 @@ export class SignedOps {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(LockService) private readonly locks: LockService,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
   @Transactional({ propagation: "mandatory" })
@@ -218,6 +225,81 @@ export class SignedOps {
         type: "revocations",
         digests: digests.slice(offset, offset + 256),
       });
+  }
+
+  /** Attach unacknowledged verifications at dispatch only. They are never part of a grant,
+   * a stored operation scope, or the input forwarded to a running host service. */
+  async withPending<T>(
+    orgId: string,
+    deviceId: string,
+    approvals: SignedApproval[],
+    send: (wire: SignedApproval[]) => Promise<T>,
+  ): Promise<T> {
+    const first = approvals[0];
+    if (!first) return send(approvals);
+    const keys = [...new Set(approvals.map((a) => a.keyId))];
+    const rows = await this.kdb.db
+      .selectFrom("device_signed_ops")
+      .select(["seq", "payload"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("kind", "=", "remember")
+      .where("acked_at", "is", null)
+      .where("failed_reason", "is", null)
+      .where(sql<string>`payload #>> '{approval,keyId}'`, "in", keys)
+      .where(
+        sql<string>`payload #>> '{approval,statement,keysEpoch}'`,
+        "=",
+        first.statement.keysEpoch,
+      )
+      .where(sql<boolean>`(payload #>> '{approval,statement,expiresAt}')::bigint > ${Date.now()}`)
+      .orderBy("seq")
+      .limit(OPERATION_RULES_MAX_APPROVALS + 1)
+      .execute();
+    if (!rows.length) return send(approvals);
+    if (approvals.length + rows.length > OPERATION_RULES_MAX_APPROVALS)
+      throw new SandboxScopeDeniedError(
+        signedApprovalRefusalMessage(
+          { reason: "full", kind: first.statement.kind },
+          "Pending verifications exceed the approval limit. Retry after delivery.",
+        ),
+      );
+    const pending = rows.map(({ payload }) => {
+      const op = parseDeviceSignedOp(payload);
+      if (op.type !== "remember") throw new Error("Unexpected pending verification");
+      return { ...op.approval, rememberOnly: true as const };
+    });
+    // A successful response acknowledges every bundled verification. A lost or negative
+    // answer leaves delivery to the ordered outbox, including after an acknowledgement write fails.
+    const result = await send([...approvals, ...pending]);
+    try {
+      await this.acknowledgeBundle(
+        orgId,
+        deviceId,
+        rows.map((r) => r.seq),
+      );
+    } catch (error) {
+      this.log.warn("Could not acknowledge bundled device verifications", {
+        orgId,
+        deviceId,
+        error,
+      });
+    }
+    return result;
+  }
+
+  @Transactional()
+  private async acknowledgeBundle(orgId: string, deviceId: string, seq: string[]) {
+    await this.kdb.db
+      .updateTable("device_signed_ops")
+      .set({ acked_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("kind", "=", "remember")
+      .where("seq", "in", seq)
+      .where("acked_at", "is", null)
+      .where("failed_reason", "is", null)
+      .execute();
   }
 
   async deliver(data: SignedOpsJobData): Promise<void> {

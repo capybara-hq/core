@@ -144,6 +144,8 @@ export type AppKeySignature = { type: "app"; signature: string };
 
 /** A signed statement with the id of the pinned key that signed it. */
 export interface SignedApproval {
+  /** Transport only. Verify and remember before dispatch, never use as authority for this operation. */
+  rememberOnly?: true;
   statement: SignedStatement;
   keyId: string;
   signature: WebAuthnSignature | AppKeySignature;
@@ -902,7 +904,7 @@ export function statementIssue(s: SignedStatement): string | null {
  * fields); the rules of its kind and the signature are the verifier's.
  */
 export function parseSignedApproval(x: unknown): SignedApproval {
-  const o = fields(x, ["statement", "keyId", "signature"], "approval");
+  const o = fields(x, ["statement", "keyId", "signature", "rememberOnly"], "approval");
   const statement = statementFields(o.statement);
   const keyId = str(o.keyId, "approval.keyId");
   if (!SIGNING_KEY_ID_RE.test(keyId)) throw new TypeError("approval.keyId is malformed");
@@ -930,6 +932,11 @@ export function parseSignedApproval(x: unknown): SignedApproval {
     const a = fields(sig, ["type", "signature"], "approval.signature");
     signature = { type: "app", signature: b64(a.signature, "approval.signature.signature", 1024) };
   } else throw new TypeError("approval.signature.type must be webauthn or app");
+  if (o.rememberOnly !== undefined) {
+    if (o.rememberOnly !== true || !isDeferredStatement(statement))
+      throw new TypeError("Only deferred approvals may be bundled");
+    return deepFreeze({ statement, keyId, signature, rememberOnly: true });
+  }
   return deepFreeze({ statement, keyId, signature });
 }
 
@@ -959,6 +966,7 @@ export function parseDeviceSignedOp(x: unknown): DeviceSignedOp {
   if (t === "record" || t === "remember") {
     const o = fields(x, ["type", "approval"], "signed operation");
     const approval = parseSignedApproval(o.approval);
+    if (approval.rememberOnly) throw new TypeError("Unexpected bundled approval");
     if (t === "remember") {
       if (!isDeferredStatement(approval.statement))
         throw new TypeError("remember requires a deferred approval");

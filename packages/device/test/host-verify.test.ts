@@ -167,6 +167,10 @@ describe("verify on the host service's event socket", () => {
     });
     expect((await s.verify("newer", await hostCall(m, { mode: "read" }))).valid).toBe(true);
     expect((await s.verify("first", first)).valid).toBe(true);
+    // The original outbox delivery may arrive after the service used the bundled call.
+    expect(await m.signatures.applySigned({ type: "remember", approval: first })).toEqual({
+      applied: true,
+    });
     expect(await s.verify("spent", first)).toMatchObject({ valid: false, reason: "replayed" });
   });
 
@@ -573,6 +577,43 @@ describe("a host start needs a signature on a machine with enrolled keys", () =>
       error: { kind: "denied" },
     });
     expect(host.calls).toEqual([]);
+  });
+
+  it("remembers bundled approvals before host starts and strips them before host requests", async () => {
+    const { m, supervisor, host } = await hostFixture();
+    const earlier = await hostCall(m, { action: "earlier" });
+    const start = await startStatement(m);
+    expect(
+      await serveServiceOp(
+        supervisor,
+        hostEnsure([start, { ...earlier, rememberOnly: true }]),
+        signal(),
+      ),
+    ).toMatchObject({ ok: true });
+    const verify = await verifySocket(await eventsFor(m));
+    expect((await verify.verify("first", earlier)).valid).toBe(true);
+    const later = await hostCall(m, { action: "later" });
+    const call = await hostCall(m, { action: "now" });
+    const request = (pending: SignedApproval) =>
+      serveServiceOp(
+        supervisor,
+        {
+          op: "service.request",
+          name: SERVICE,
+          body: b64("ping"),
+          timeoutMs: 5000,
+          approvals: [call, { ...pending, rememberOnly: true }],
+        },
+        signal(),
+      );
+    expect(await request({ ...later, signature: call.signature })).toMatchObject({ ok: false });
+    expect(await request(later)).toMatchObject({ ok: true });
+    expect(JSON.parse(host.envelopes.at(-1) as string)).toEqual({
+      kind: "request",
+      approvals: [call],
+    });
+    expect((await verify.verify("now", call)).valid).toBe(true);
+    expect((await verify.verify("later", later)).valid).toBe(true);
   });
 
   it("approvals reach the service envelope unchanged", async () => {

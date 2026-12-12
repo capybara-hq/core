@@ -126,9 +126,19 @@ describe("device protocol 8", () => {
         subject: `sha256:${"a".repeat(64)}`,
       }),
     );
+    const bundled = { ...deferred, rememberOnly: true };
+    expect(
+      parseOperationRules({
+        writeRoots: [],
+        privateHosts: [],
+        publicNetwork: "open",
+        approvals: [call, bundled],
+      }).approvals,
+    ).toEqual([call, bundled]);
     const remember = { type: "remember", approval: deferred };
     expect(parseDeviceFrame({ op: "signed", args: remember }, "req").args).toEqual(remember);
     for (const args of [
+      { type: "remember", approval: bundled },
       { type: "remember", approval },
       { ...remember, extra: 1 },
       { type: "record", approval: call },

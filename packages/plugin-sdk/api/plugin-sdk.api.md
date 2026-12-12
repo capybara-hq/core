@@ -6480,6 +6480,7 @@ export type SignedAdmissionReason = VerifyReason | "missing" | "full" | "rate_li
 // @public
 export interface SignedApproval {
     keyId: string;
+    rememberOnly?: true;
     signature: WebAuthnSignature | AppKeySignature;
     statement: SignedStatement;
 }

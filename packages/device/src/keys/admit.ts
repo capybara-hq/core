@@ -22,6 +22,7 @@ import {
   keyFingerprint,
   type Lifetime,
   machineConsentSubject,
+  OPERATION_RULES_MAX_APPROVALS,
   type OperationRules,
   outsideSandboxSubject,
   type PinnedKey,
@@ -240,6 +241,36 @@ export class MachineSignatures {
     return this.keys.keys().length > 0;
   }
 
+  /** Sort hints are untrusted. Each signed assertion is verified before its count is stored. */
+  async rememberPending(approvals: readonly SignedApproval[], now = this.now()) {
+    const own = approvals.filter((a) => !a.rememberOnly);
+    const keys = new Set(own.map((a) => a.keyId));
+    const pending = approvals.filter((a) => a.rememberOnly);
+    if (
+      approvals.length > OPERATION_RULES_MAX_APPROVALS ||
+      pending.some((a) => !keys.has(a.keyId))
+    ) {
+      return this.refusal("malformed", pending[0]?.statement.kind ?? "delegation");
+    }
+    const count = (a: SignedApproval) => {
+      if (a.signature.type !== "webauthn") return 0;
+      const bytes = Buffer.from(a.signature.authenticatorData, "base64url");
+      return bytes.length >= 37 ? bytes.readUInt32BE(33) : 0;
+    };
+    pending.sort((a, b) =>
+      a.keyId === b.keyId ? count(a) - count(b) : a.keyId < b.keyId ? -1 : 1,
+    );
+    for (const { rememberOnly: _marker, ...approval } of pending) {
+      const answer = await this.applySigned({ type: "remember", approval }, now);
+      if (!answer.applied)
+        return this.refusal(
+          answer.reason === "never" ? "malformed" : answer.reason,
+          approval.statement.kind,
+        );
+    }
+    return { ok: true as const, approvals: own };
+  }
+
   /**
    * Admits the widening parts of `rules` for `op` at `now` (§5.4): each write root beyond the base
    * needs a `directory` approval (lifetime `conversation`), a recorded project directory or a
@@ -274,6 +305,11 @@ export class MachineSignatures {
     | Exclude<AdmitResult, { ok: true }>
     | { ok: true; commit: () => AdmitResult; verified?: Verified[] }
   > {
+    if (rules?.approvals?.some((a) => a.rememberOnly)) {
+      const prepared = await this.rememberPending(rules.approvals, now);
+      if (!prepared.ok) return prepared;
+      rules = { ...rules, approvals: prepared.approvals };
+    }
     const found = await this.partsOf(op, rules);
     if ("link" in found)
       return this.refusal(
@@ -806,7 +842,7 @@ export class MachineSignatures {
         s.kind === "delegation"
           ? { kind: s.kind }
           : { kind: s.kind, subject: s.subject, lifetime: s.lifetime };
-      const checked = await this.verify(a, { expect }, ctx, undefined);
+      const checked = await this.verify(a, { expect }, ctx, undefined, false, true);
       if (!checked.ok) {
         this.noteRefused(s.kind, checked.reason, checked.digest);
         return { applied: false, reason: checked.reason };
@@ -816,8 +852,8 @@ export class MachineSignatures {
       return withStateLock(this.o.dir, (): DeviceSignedResult => {
         const why = this.stillValid(v);
         if (why) return { applied: false, reason: why };
-        if (this.replay.seen(s.nonce)) return { applied: false, reason: "replayed" };
         if (this.signed.verified(v.digest, v.keyId)) return { applied: true };
+        if (this.replay.seen(s.nonce)) return { applied: false, reason: "replayed" };
         const entry = verificationEntry(v, now);
         if (!this.signed.fits([entry], now)) return { applied: false, reason: "full" };
         this.keys.setSignCount(v.keyId, v.newSignCount);
@@ -990,6 +1026,7 @@ export class MachineSignatures {
     useIdOf: string | undefined | ((digest: string) => string),
     /** Whether a key retired after the statement was issued may verify it (remembered only). */
     allowRetired = false,
+    rememberDelivery = false,
   ): Promise<VerifyOutcome> {
     let digest: string;
     try {
@@ -1033,7 +1070,8 @@ export class MachineSignatures {
         now: ctx.now,
         // the enrollment is bound by the keys epoch the statement names, exactly
         keysEpoch: ctx.epoch,
-        seen: (nonce) => this.replay.seen(nonce, useId),
+        // Late delivery can acknowledge a verified call even after use. Never reset its spend.
+        seen: (nonce) => !(rememberDelivery && remembered) && this.replay.seen(nonce, useId),
         revokedBefore: (s) => this.revocations.revokedBefore(s, retired ? undefined : a.keyId),
       } as Parameters<typeof verifySignedApproval>[1]);
     } catch {
