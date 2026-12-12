@@ -203,9 +203,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
  * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
- * Version 13 adds named device Engines.
+ * Version 13 adds named device Engines. Version 14 isolates policy hooks.
  */
-export const PERMISSION_CATALOG_VERSION = 13;
+export const PERMISSION_CATALOG_VERSION = 14;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -590,7 +590,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.tools.silent": "isolated",
     "permissions.hooks.observe": "isolated",
     "permissions.hooks.sensitive": "isolated",
-    "permissions.hooks.policy": "server",
+    "permissions.hooks.policy": "isolated",
     "permissions.models": "isolated",
     "permissions.network": "isolated",
     // A declaration never forces full access. Isolated calls are refused until an RPC exists.
@@ -632,6 +632,7 @@ export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.f
   "permissions.http.member": 12,
   "permissions.http.admin": 12,
   "ui.embed": 12,
+  "permissions.hooks.policy": 14,
 });
 
 /**

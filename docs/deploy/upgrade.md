@@ -6,6 +6,13 @@ migrate.
 
 ## How an upgrade runs
 
+**Permission catalog 14** isolates revisions whose only server full-access reasons were policy
+hooks on hosts with isolation. This narrows authority and needs no new approval. During the
+rollout, older replicas continue under their reviewed server grant. New replicas run the hooks
+in isolation and deny protected actions if a decision is unavailable. Once every live replica
+reports catalog 14 or later, the kernel retires the policy forcing reasons. Other reasons
+continue to require server full access. The policy permissions themselves remain in force.
+
 **Before moving from permission catalog 11 to 12**, check Jina installations outside the
 shipped bootstrap, including `bootstrap.extraManifest`. Upgrade versions through
 `0.1.0-rc.16` to `0.1.0-rc.17` or later and review and activate the reader placement before

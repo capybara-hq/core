@@ -44,6 +44,15 @@ const rules = (pkg: ExtensionPackage) =>
   permissionReviewFindings("plugin.json", pkg).map((f) => [f.rule, f.severity ?? "error"]);
 
 describe("permissionReviewFindings", () => {
+  it("reports isolated placement for reviewed policy hooks", () => {
+    const mounts = [{ value: "model.request", purpose }];
+    expect(
+      permissionReviewFindings("plugin.json", packageOf({ hooks: mounts, policyHooks: mounts })),
+    ).toEqual([
+      expect.objectContaining({ rule: "perm-execution", message: "Execution: server: isolated" }),
+    ]);
+  });
+
   it("passes a reviewed extension that fits isolation and prints that fit", () => {
     expect(
       permissionReviewFindings(
