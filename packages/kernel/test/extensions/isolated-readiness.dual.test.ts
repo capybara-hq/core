@@ -10,14 +10,16 @@ import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import type { LaneDemandSample } from "../../src/extensions/isolated/demand.js";
 import type { IsolatedLanes, WarmLaneTarget } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { runConfig } from "../helpers/runs.js";
+import { gate, runConfig } from "../helpers/runs.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 // the supervisor is ready on both replicas: an isolated revision is placed in a lane (a failing
@@ -61,21 +63,22 @@ it("holds the joining replica until enabled policy groups without history are wa
     const resolved = await resolve.call(this, plugin);
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const entered = gate();
+  const release = gate();
   const warmed: string[][] = [];
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, onLanes, authorize }) => ({
     ...manifest,
     setup(ctx) {
       ctx.hooks.on("tool.preExecute", () => ({ deny: "blocked" }), { mode: "policy" });
       const lane = {
+        warmTargets: () => [{ mode: "org", orgId, count: 1 }],
         startupWarmTargets: (samples: LaneDemandSample[]) =>
           samples.map((s) => ({ ...s, count: 1 })),
         prewarm: async (targets: WarmLaneTarget[]) => {
           warmed.push(targets.map((t) => t.orgId ?? ""));
           if (warmed.length === 2) {
             expect(await authorize(orgId)).toBeUndefined();
-            entered.resolve();
+            entered.open();
             await release.promise;
           }
           return true;
@@ -140,10 +143,37 @@ it("holds the joining replica until enabled policy groups without history are wa
       expect(apps).toHaveLength(1);
       expect(warmed).toEqual([[orgId], [orgId]]);
     } finally {
-      release.resolve();
+      release.open();
       await next;
     }
     expect(apps).toHaveLength(2);
+    const [first, second] = apps;
+    const old = first?.get(ExtensionRegistry).current(name);
+    const sibling = second?.get(ExtensionRegistry).current(name);
+    if (!first || !second || !old || !sibling) throw new Error("Missing isolated generation");
+    const active = old.inflight.enter(new AbortController().signal);
+    const replacement = await first.get(ExtensionHost).reload(name);
+    try {
+      expect(replacement.generation).toBeGreaterThan(old.generation);
+      expect(active.signal.aborted).toBe(false);
+      expect(() => old.inflight.enter(new AbortController().signal)).toThrow(/draining/);
+      expect(second.get(ExtensionRegistry).current(name)).toBe(sibling);
+    } finally {
+      active.leave();
+    }
+    const remaining = replacement.inflight.enter(new AbortController().signal);
+    const reason = new Promise<unknown>((resolve) => {
+      remaining.signal.addEventListener("abort", () => resolve(remaining.signal.reason), {
+        once: true,
+      });
+    });
+    // Leave exactly the infrastructure reserve. The tracker must not use a new 30 s grace.
+    await first.get(ExtensionHost).drainReplica(2000);
+    expect(await reason).toMatchObject({ code: "draining" });
+    remaining.leave();
+    const unaffected = sibling.inflight.enter(new AbortController().signal);
+    expect(unaffected.signal.aborted).toBe(false);
+    unaffected.leave();
   } finally {
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();

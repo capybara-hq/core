@@ -77,7 +77,8 @@ import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "./tokens.js";
 /**
  * The stop phase budgets. Each phase waits `min(its budget, what is left of the total)`, where the
  * total is `STOP_TIMEOUT_MS` (30 s, `GracefulShutdown`) counted from the moment the shutdown
- * began, in this order: migrate 2 s (the start's in-flight kernel migration, aborted, until its
+ * began. The isolated drain overlaps the first phases and reserves 2 s for teardown.
+ * Other phase caps are migrate 2 s (the start's in-flight kernel migration, aborted, until its
  * session ended) → http 10 s → runs 10 s → plugins 5 s, 27 s in all. The bus subscriber, Redis and
  * the pool are closed after the phases by the infra modules (`onApplicationShutdown`) within what
  * is left of the same 30 s, so the whole stop never takes longer than 30 s.
@@ -86,8 +87,7 @@ import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "./tokens.js";
  * the deadline is disconnected.
  * The runs phase: this process's runs get the stop signal, stop at their next step boundary and
  * their jobs go back to the queue; runs over the budget are left to BullMQ's stalled-job handling
- * on another worker (spec 8.5). So when an earlier phase hangs, the extension queues still get at
- * least 5 s to drain.
+ * on another worker (spec 8.5).
  */
 export const STOP_BUDGET_MS = {
   migrate: 2_000,
@@ -652,8 +652,8 @@ export class KernelLifecycle
     // of the start sequence); the host close aborts extension migrations and closes the ctx of a
     // setup in progress; the other start steps exit at their checkpoints. A listen in progress is
     // waited for in the http phase (closing while listening would leave the port open).
-    // Extension requests in progress (SSE and other long requests end on req.signal) are aborted
-    // first, otherwise they would use up the http phase
+    // Preserve dispatched isolated requests while revocation hints and the broker remain live.
+    const isolatedDrain = this.host.drainReplica(shutdown.remainingMs());
     this.httpApp?.abortPluginRequests();
     // Leave the replica presence first: the admin console stops counting this process at once
     await within("presence", this.presence.stop(), 1_000);
@@ -675,6 +675,7 @@ export class KernelLifecycle
     await within("devices", gateway?.stopDevices() ?? Promise.resolve(), DEVICES_STOP_MS);
     // 不再接 reconcile（进行中的那次由宿主关闭收尾）
     await within("plugin-lifecycle", this.extensionLifecycle.stop(), 1_000);
+    await within("isolated-drain", isolatedDrain, Math.max(0, shutdown.remainingMs() - 2000));
     await within("grant-revocation-hints", this.revocations.stop(), 1_000);
     // http 阶段：等 listen 与关闭 HTTP 共用一个截止时间；listen 卡满预算时关闭只剩 0ms，直接强制断开
     const httpDeadline = Date.now() + STOP_BUDGET_MS.http;

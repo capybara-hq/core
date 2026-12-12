@@ -255,6 +255,64 @@ function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): In
   return { orgId, role, mode: "org", signal };
 }
 
+it("fences staged and retiring generations and cancels only leftover calls with draining", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, { staged: true });
+  await lanes.register();
+  const targets = [{ mode: "org" as const, orgId: "a", count: 1 }];
+  const warming = lanes.prewarm(targets, new AbortController().signal, "cutover");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await warming).toBe(true);
+  expect(lanes.warmStatus(targets)).toBe(1);
+  await expect(lanes.invoke("run", [], org("a"))).rejects.toMatchObject({ code: "refused" });
+  lanes.activate();
+  const finish = gate();
+  const stream = gate();
+  handleInvocation = async (_method, payload) => {
+    const value = (payload as Request).args[0];
+    await (value === "short" ? finish : stream).promise;
+    return value;
+  };
+  const short = lanes.invoke("run", ["short"], org("a"));
+  const long = lanes.invoke("run", ["long"], {
+    ...org("a"),
+    work: "stream",
+    lease: { hardMs: 60_000 },
+  });
+  const cancelled = expect(long).rejects.toMatchObject({ code: "draining" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(created.at(-1)?.invoked).toEqual(["short", "long"]);
+  const deadline = performance.now() + 100;
+  const done = vi.fn();
+  const draining = lanes.beginDrain(deadline).then(done);
+  await expect(lanes.invoke("run", [], org("a"))).rejects.toMatchObject({ code: "draining" });
+  finish.resolve();
+  await expect(short).resolves.toBe("short");
+  await vi.advanceTimersByTimeAsync(99);
+  expect(done).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await cancelled;
+  await draining;
+  stream.resolve();
+});
+
+it("rejects a reserved cold invocation before it can cross the generation fence", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const entered = gate();
+  const ready = gate();
+  beforeInitialize = async () => {
+    entered.resolve();
+    await ready.promise;
+  };
+  const pending = lanes.invoke("run", ["queued"], org("a"));
+  await entered.promise;
+  await lanes.beginDrain(performance.now() + 1000);
+  await expect(pending).rejects.toMatchObject({ code: "draining" });
+  ready.resolve();
+  expect(created.at(-1)?.invoked).toEqual([]);
+});
+
 it("refreshes the policy floor on sparse calls and forgets the group after an idle window", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   manifest.permissions = { hooks: ["model.request"], policyHooks: ["model.request"] };

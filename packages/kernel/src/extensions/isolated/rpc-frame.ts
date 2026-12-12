@@ -9,6 +9,7 @@ const METHOD = /^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)*$/;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 const messages = {
+  draining: "The isolated extension generation is draining",
   closed: "Isolated RPC channel closed",
   invalid: "Invalid isolated RPC frame",
   overloaded: "Isolated RPC budget exhausted",

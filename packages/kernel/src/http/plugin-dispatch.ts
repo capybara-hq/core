@@ -11,6 +11,8 @@ import type { WebSocket } from "@fastify/websocket";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Route } from "../ctx/create-ctx.js";
 import { ApiError, ERROR_CODES, errorBody } from "../errors.js";
+import { ExtensionDrainingError } from "../extensions/inflight.js";
+import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { RouteSlots } from "../extensions/routes/rate-limits.js";
 import { forwardedRequestHeaders, pathEscapes, routeInput } from "../extensions/routes/request.js";
 import {
@@ -77,6 +79,7 @@ export interface RouteAccessResolver {
  */
 export interface PluginRouteTable {
   routes(): Route[];
+  draining?(route: Route): boolean;
   revision(): number;
   unavailable(plugin: string): boolean | Promise<boolean>;
   isolationBlock?(plugin: string): Promise<boolean>;
@@ -162,7 +165,10 @@ export async function registerPluginDispatch(
   getTable: () => PluginRouteTable | undefined,
   log: Logger,
   access: RouteAccessResolver,
-): Promise<{ abortAll(): void; refresh(plugin: string, change: RouteChange): void }> {
+): Promise<{
+  abortAll(preserveDraining?: boolean): void;
+  refresh(plugin: string, change: RouteChange): void;
+}> {
   /**
    * In-progress request -> its route record and response (all aborted at shutdown; those of
    * routes no longer served when an extension's routes change).
@@ -421,6 +427,11 @@ export async function registerPluginDispatch(
     try {
       res = await routeHandler(webReq, caller, input);
     } catch (err) {
+      if (
+        err instanceof ExtensionDrainingError ||
+        (err instanceof IsolatedRpcError && err.code === "draining")
+      )
+        return unavailable(reply, route.plugin, "This extension is draining");
       if (err instanceof ApiError && err.code === "model.hook_denied") {
         log.warn("plugin handler refused: a policy hook denied its model call", {
           method: req.method,
@@ -550,13 +561,17 @@ export async function registerPluginDispatch(
     scope.route({ method: "GET", url: PLUGIN_DISPATCH_ROUTE, handler, wsHandler: socketHandler });
   });
   return {
-    abortAll() {
+    abortAll(preserveDraining = false) {
       stopping = true;
-      for (const ac of [...inFlight.keys()]) ac.abort();
+      for (const [ac, f] of [...inFlight]) {
+        if (preserveDraining && getTable()?.draining?.(f.route)) continue;
+        ac.abort();
+      }
     },
     refresh(plugin, change) {
       for (const [ac, f] of [...inFlight]) {
         if (f.route.plugin !== plugin || servesNow(f.route)) continue;
+        if (change === "instance" && getTable()?.draining?.(f.route)) continue;
         ac.abort();
         // a revoked or replaced instance: a unary request ends with its handler, but a stream or
         // socket is ended now, whatever its handler does with the signal (#1852 L5)

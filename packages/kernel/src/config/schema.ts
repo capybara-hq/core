@@ -829,7 +829,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Seconds in-flight tool calls and queue jobs of an extension being unloaded may keep running before they are aborted",
+              "Seconds for in-flight calls, streams and jobs to drain on revision replacement. At process shutdown isolated work gets at most the remaining 30-second stop budget minus 2 seconds for cleanup. Allow sufficient orchestrator stop grace (Compose stop_grace_period or Kubernetes terminationGracePeriodSeconds)",
           }),
         ),
       disposeTimeoutSeconds: z

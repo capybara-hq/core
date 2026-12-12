@@ -353,7 +353,7 @@ export async function createHttpApp(
       dispatch?.abortAll();
       return fastify.close();
     },
-    abortPluginRequests: () => dispatch?.abortAll(),
+    abortPluginRequests: () => dispatch?.abortAll(true),
     closeAllConnections: () => fastify.server.closeAllConnections(),
   };
 }

@@ -149,7 +149,7 @@ import { EffectiveConfigs } from "./effective-config.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
-import type { InflightTracker } from "./inflight.js";
+import { ExtensionDrainingError, type InflightTracker } from "./inflight.js";
 import { type DesiredExtension, ExtensionInstalls } from "./installs.js";
 import {
   type ExtensionInstance,
@@ -3452,7 +3452,7 @@ export class ExtensionHost {
       if (a.fatal && !a.isolated) throw e;
       return failSoft("setup_failed", e);
     }
-    if (this.closed) {
+    if (this.closed || this.stopping) {
       await inst.dispose({ drainMs: 0 }).catch((err: unknown) => {
         this.log.warn("plugin context close failed", { plugin: name, err });
       });
@@ -3463,9 +3463,7 @@ export class ExtensionHost {
     this.withdrawnCutovers.delete(name);
     if (a.source !== "install") this.declaredActivations.set(name, a);
     this.unloadedForDependency.delete(name);
-    const old = this.registry.activate(inst);
-    if (old) this.isolatedAuthority.get(old)?.abort();
-    else this.warmActivated(inst);
+    const old = this.switchGeneration(inst);
     this.loggedFailures.delete(name);
     await this.writeStatus({
       ...base,
@@ -3516,6 +3514,75 @@ export class ExtensionHost {
       if (allowed && !signal.aborted) eligible.push(target);
     }
     return eligible;
+  }
+
+  private stopping = false;
+  private readonly drainingRoutes = new WeakSet<Route>();
+  private readonly drainingInstances = new Set<ExtensionInstance>();
+
+  /** Fence old dispatch before registry listeners observe the replacement. */
+  private switchGeneration(
+    inst: ExtensionInstance,
+    drainMs = this.drainMs(),
+  ): ExtensionInstance | undefined {
+    const previous = this.registry.current(inst.name);
+    const lanes = previous && this.isolatedLanes.get(previous);
+    const graceful =
+      previous &&
+      lanes &&
+      inst.isolated &&
+      previous.confirmedForCutover() &&
+      (previous.source !== "install" || previous.sha256 === inst.sha256);
+    if (graceful) {
+      const drain = this.drainIsolated(previous, lanes, performance.now() + drainMs);
+      const retired = drain
+        .then(() => this.disposeQuietly(previous, 0))
+        .finally(() => {
+          this.isolatedAuthority.get(previous)?.abort();
+          this.retiring.delete(previous);
+        });
+      this.retiring.set(previous, retired);
+    } else if (previous) this.isolatedAuthority.get(previous)?.abort();
+    this.isolatedLanes.get(inst)?.activate();
+    const old = this.registry.activate(inst);
+    if (!old || !this.workersOpen) this.warmActivated(inst);
+    return graceful ? undefined : old;
+  }
+
+  private async drainIsolated(
+    inst: ExtensionInstance,
+    lanes: IsolatedLanes,
+    deadline: number,
+  ): Promise<void> {
+    if (!this.drainingInstances.has(inst)) {
+      this.drainingInstances.add(inst);
+      for (const route of inst.routes) this.drainingRoutes.add(route);
+      inst.beginIsolatedDrain();
+    }
+    const left = Math.max(0, deadline - performance.now());
+    await Promise.all([lanes.beginDrain(deadline), inst.inflight.drain(left)]);
+    inst.inflight.abort();
+    this.drainingInstances.delete(inst);
+  }
+
+  /** Start at the shutdown signal while HTTP, grant confirmation and broker resources still work. */
+  async drainReplica(remainingMs: number): Promise<void> {
+    this.stopping = true;
+    const configuredMs = this.drainMs();
+    const graceMs = Math.max(0, Math.min(configuredMs, remainingMs - 2000));
+    const deadline = performance.now() + graceMs;
+    const pending: Promise<void>[] = [];
+    for (const inst of new Set([...this.registry.all(), ...this.drainingInstances])) {
+      const lanes = this.isolatedLanes.get(inst);
+      if (lanes) pending.push(this.drainIsolated(inst, lanes, deadline));
+    }
+    if (pending.length && graceMs < configuredMs)
+      this.log.warn("Isolated drain shortened by shutdown budget", {
+        configuredMs,
+        graceMs,
+        remainingMs,
+      });
+    await Promise.all(pending);
   }
 
   private readonly startupPending = new Set<ExtensionInstance>();
@@ -3596,7 +3663,13 @@ export class ExtensionHost {
     } catch {
       readFailed = true;
     }
-    if (this.closed || inst.signal.aborted || this.registry.current(inst.name) !== inst) return;
+    if (
+      this.closed ||
+      this.stopping ||
+      inst.signal.aborted ||
+      this.registry.current(inst.name) !== inst
+    )
+      return;
     const ready = lanes.warmStatus(eligible);
     const reason = budget.aborted
       ? "timeout"
@@ -3851,7 +3924,7 @@ export class ExtensionHost {
       if (scope.orgId === undefined) this.stopUnsafeCutover(plugin);
       else this.withdrawCutoverOrg(cutover, scope.orgId);
     }
-    for (const instance of this.registry.all()) {
+    for (const instance of new Set([...this.registry.all(), ...this.drainingInstances])) {
       if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
       instance.fenceNetwork(scope.orgId);
       this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
@@ -4342,13 +4415,21 @@ export class ExtensionHost {
           );
         };
         warmCheck = checkWarmGrant;
+        const canConfirm = () =>
+          current() ||
+          (active !== undefined &&
+            this.drainingInstances.has(active) &&
+            !authority.signal.aborted &&
+            !this.closed);
         const authorize = (orgId?: string) => {
+          if (this.stopping || (active && this.drainingInstances.has(active)))
+            return Promise.reject(new ExtensionDrainingError(name));
           if (!current() || (active && this.startupPending.has(active)))
             return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
           return this.isolatedGrants.issue(
             scope,
-            async () => current() && (await checkGrant(orgId)) && current(),
+            async () => canConfirm() && (await checkGrant(orgId)) && canConfirm(),
             () => {
               lanes?.revokeOrg(orgId);
               const cutover = this.isolatedCutovers.get(name);
@@ -4381,6 +4462,7 @@ export class ExtensionHost {
         // abort-any(cached): built once when an isolated instance is set up; lives as long as the
         // instance
         manifest = await isolatedRevision({
+          staged: true,
           manifest,
           revision,
           observer,
@@ -4972,6 +5054,7 @@ export class ExtensionHost {
   routeTable(): PluginRouteTable {
     return {
       routes: () => this.routes(),
+      draining: (route) => this.drainingRoutes.has(route),
       revision: () => this.registry.revision(),
       unavailable: (plugin) => this.unavailable(plugin),
       isolationBlock: (plugin) => this.routeIsolationBlock(plugin),
@@ -5369,16 +5452,14 @@ export class ExtensionHost {
   private async publishReload(reload: PreparedReload, drainMs: number): Promise<ExtensionInstance> {
     const { instance: inst, spec } = reload;
     const plugin = inst.name;
-    if (this.closed) {
+    if (this.closed || this.stopping) {
       await this.disposeQuietly(inst, 0);
       throw new Error("plugin host is closed");
     }
     this.specs.set(plugin, spec);
     this.withdrawnCutovers.delete(plugin);
     this.unloadedForDependency.delete(plugin);
-    const old = this.registry.activate(inst);
-    if (old) this.isolatedAuthority.get(old)?.abort();
-    else this.warmActivated(inst);
+    const old = this.switchGeneration(inst, drainMs);
     await this.writeStatus({
       plugin,
       version: inst.version,

@@ -582,6 +582,7 @@ interface RevisionOptions {
   onPgUpstreamRefusal?: ((reason: PgUpstreamRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
+  staged?: boolean | undefined;
   demand?: IsolatedLaneOptions["demand"];
   onStartFailure?: IsolatedLaneOptions["onStartFailure"];
   /** Metrics and usage counters of this revision. */
@@ -794,6 +795,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
+        staged: options.staged,
         demand: options.demand,
         cleanupFault: options.cleanupFault,
         onMaskedInvokeError: (code) =>

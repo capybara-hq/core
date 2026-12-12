@@ -165,3 +165,53 @@ it("withdraws an installed revision as soon as its replacement SHA differs", asy
   expect(warmTargets).not.toHaveBeenCalled();
   expect(checkOld).not.toHaveBeenCalled();
 });
+
+it.each(["timeout", "read_failed", "shortfall"])(
+  "completes the startup gate with observable degraded counts on %s",
+  async (reason) => {
+    const { host, previous, isolatedLanes } = fixture("install");
+    const warn = vi.fn();
+    const sample = { mode: "org", orgId: "test", demand: { unary: 2, stream: 0 } };
+    const pending = new Set([previous]);
+    const started = gate();
+    const store = {
+      read: async () => {
+        if (reason === "read_failed") throw new Error("advisory storage unavailable");
+        return [sample];
+      },
+      policyOrgs: async () => ["test"],
+    };
+    Object.assign(previous, { revisionKey: "fixture" });
+    Object.assign(previous.manifest, { permissions: { policyHooks: ["tool.preExecute"] } });
+    Object.assign(host, {
+      startupPending: pending,
+      startupWarmMs: reason === "timeout" ? 0 : 120_000,
+      log: { warn },
+      laneDemand: store,
+      grantEpoch: { ensureFresh: async () => 1 },
+      capacity: () => ({ servingLanes: 2 }),
+      refreshDemandReplicaCount: async () => {},
+      orgLabels: { label: () => "other" },
+    });
+    isolatedLanes.set(previous, {
+      startupWarmTargets: (samples: (typeof sample)[]) => samples.map((s) => ({ ...s, count: 1 })),
+      warmStatus: () => 0,
+      prewarm: async (_targets: unknown, signal: AbortSignal) => {
+        started.resolve();
+        if (reason === "timeout" && !signal.aborted)
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        return false;
+      },
+    });
+    const warming = host.warmBeforeServing(new AbortController().signal);
+    await started.promise;
+    await warming;
+    expect(pending.size).toBe(0);
+    expect(warn).toHaveBeenCalledWith(
+      "Isolated startup prewarm degraded",
+      expect.objectContaining({ reason, requested: 1, ready: 0, skipped: 0, groups: 1 }),
+    );
+  },
+);
