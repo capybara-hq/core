@@ -9,6 +9,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { resolveConfig } from "../../src/config/load.js";
@@ -301,6 +302,64 @@ describe("mergeCopy (the copy half of the effective config)", () => {
 });
 
 describe("org copies of overridable config", () => {
+  it("refuses an unscoped or mismatched copy lookup before falling back to platform credentials", async () => {
+    const read = () => effective().get(orgA, "orglevels");
+    await expect(read()).rejects.toThrow("matching org scope");
+    await expect(withOrgScope(orgB, read)).rejects.toThrow("matching org scope");
+    await expect(asPlatform("Test an unbound lookup", read)).rejects.toThrow("matching org scope");
+    expect(await withOrgScope(orgA, read)).toMatchObject({
+      source: "platform",
+      config: { apiKey: PK },
+    });
+  });
+
+  it("rejects another org's ciphertext even for copies sharing the migration's initial revision", async () => {
+    const redis = k?.app.get<Redis>(REDIS);
+    if (!redis) throw new Error("Kernel Redis was not started");
+    const plugin = "legacy-shared-revision";
+    const copy = (orgId: string) => withOrgScope(orgId, () => effective().copyOf(orgId, plugin));
+    const key = async (orgId: string) => {
+      const gen = await redis.get(`cache:effective-config-gen:${orgId}:${plugin}`);
+      return `cache:effective-config:${orgId}:${plugin}:${gen}`;
+    };
+    // Model rows that predate the migration. DDL and inserts commit together, so the
+    // trigger is enabled before any other connection can see the fixture.
+    await db.transaction().execute(async (tx) => {
+      await sql`ALTER TABLE capybara.extension_org_overrides DISABLE TRIGGER rotate_cache_revision`.execute(
+        tx,
+      );
+      const rows = await tx
+        .insertInto("extension_org_overrides")
+        .values([
+          { plugin, org_id: orgA, config: '{"limit":1}' },
+          { plugin, org_id: orgB, config: '{"limit":2}' },
+        ])
+        .returning("cache_revision")
+        .execute();
+      await sql`ALTER TABLE capybara.extension_org_overrides ENABLE TRIGGER rotate_cache_revision`.execute(
+        tx,
+      );
+      for (const row of rows)
+        expect(row.cache_revision).toBe("00000000-0000-0000-0000-000000000000");
+    });
+    try {
+      expect(await copy(orgA)).toMatchObject({ config: { limit: 1 } });
+      expect(await copy(orgB)).toMatchObject({ config: { limit: 2 } });
+      const a = await redis.get(await key(orgA));
+      if (!a) throw new Error("Expected a sealed copy");
+      const bKey = await key(orgB);
+      await redis.set(bKey, a, "EX", 300);
+      expect(await copy(orgB)).toMatchObject({ config: { limit: 2 } });
+      expect(await redis.get(bKey)).not.toBe(a);
+    } finally {
+      await db
+        .deleteFrom("extension_org_overrides")
+        .where("plugin", "=", plugin)
+        .where("org_id", "in", [orgA, orgB])
+        .execute();
+    }
+  });
+
   it("observes a new copy even when the first invalidation is lost", async () => {
     const plugin = "generation-first-read";
     const redis = k?.app.get<Redis>(REDIS);
@@ -712,6 +771,8 @@ describe("org copies of overridable config", () => {
       expect((await save(orgA, { baseUrl: "https://new.example", apiKey: OK })).statusCode).toBe(
         200,
       );
+      // Replay the first INSERT's ciphertext after recreation, even if DELETE evicted it.
+      await redis.set(key, stale, "EX", 300);
       expect(await effectiveForOrg(orgA)).toMatchObject({
         source: "copy",
         config: { baseUrl: "https://new.example", apiKey: OK },

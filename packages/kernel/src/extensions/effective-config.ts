@@ -8,6 +8,7 @@ import { CacheService } from "../infra/cache/cache.service.js";
 import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { currentStore, TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
@@ -257,6 +258,10 @@ export class EffectiveConfigs {
 
   /** The org's copy (decrypted), or undefined while it follows the platform. */
   async copyOf(orgId: string, plugin: string): Promise<StoredCopy | undefined> {
+    // RLS would otherwise hide a copy and silently select the platform credentials.
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== orgId)
+      throw new Error("Expected the matching org scope for effective config");
     // inside a transaction: no Redis, read what the transaction sees
     if (currentStore()) return (await this.readCopy(orgId, plugin)) ?? undefined;
     // Check existence too. Creating a copy can withdraw access to platform credentials.
@@ -358,10 +363,12 @@ export class EffectiveConfigs {
     let n = 0;
     let following: boolean | undefined;
     for (const r of rows) {
+      // The deployment-wide count resolves each selected org under its own scope.
+      const resolve = () => withOrgScope(r.orgId, () => this.get(r.orgId, plugin));
       if (r.copyOrg === null) {
-        following ??= (await this.get(r.orgId, plugin)).ok;
+        following ??= (await resolve()).ok;
         if (!following) n++;
-      } else if (!(await this.get(r.orgId, plugin)).ok) n++;
+      } else if (!(await resolve()).ok) n++;
     }
     return n;
   }
