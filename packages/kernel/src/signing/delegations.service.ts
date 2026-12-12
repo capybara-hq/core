@@ -24,17 +24,40 @@ import type { DeviceSigner } from "./live-delegation.js";
 import { SignedOps } from "./signed-ops.js";
 import { signingOrigin } from "./signing-keys.service.js";
 
-function dialog(b: DelegationBody) {
-  const time = new Date(b.expiresAt).toISOString();
+function dialog(b: DelegationBody, title: string | null, timeZone: string | null) {
+  const expiry = (locale: string) => {
+    if (timeZone)
+      return new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium",
+        timeStyle: "long",
+        timeZone,
+      }).format(b.expiresAt);
+    // Without a stored zone, anchor the duration to issuance so opening the dialog later cannot extend it.
+    const seconds = Math.floor((b.expiresAt - b.notBefore) / 1000);
+    const [size, en, zh] =
+      seconds % 86400 === 0
+        ? ([86400, "day", "天"] as const)
+        : seconds % 3600 === 0
+          ? ([3600, "hour", "小时"] as const)
+          : seconds % 60 === 0
+            ? ([60, "minute", "分钟"] as const)
+            : ([1, "second", "秒"] as const);
+    const n = seconds / size;
+    return locale === "en-US"
+      ? `${n} ${en}${n === 1 ? "" : "s"} after this request was created`
+      : `此请求创建 ${n} ${zh}后`;
+  };
+  const time = expiry("en-US");
+  const zhTime = expiry("zh-CN");
   const outside = b.kinds.includes("outside-sandbox");
   const roots = JSON.stringify(b.directories ?? []);
   const hosts = JSON.stringify(b.hosts ?? []);
   const services = JSON.stringify(b.services ?? []);
   const scopes = JSON.stringify(b.serviceScopes ?? {});
-  const scope = b.conversationId ?? b.taskId;
+
   return {
     en: [
-      `Until ${time}, allow Capybara to approve requests for this ${b.taskId ? "automation" : "conversation"} (${scope}) on this computer. Even a compromised server could use these permissions for any request, including outside this ${b.taskId ? "automation" : "conversation"}.`,
+      `Until ${time}, allow Capybara to approve requests for this ${b.taskId ? "automation" : "conversation"} (${title || "Untitled conversation"}) on this computer. Even a compromised server could use these permissions for any request, including outside this ${b.taskId ? "automation" : "conversation"}.`,
       ...(b.kinds.includes("directory")
         ? [
             b.directories?.length
@@ -51,7 +74,7 @@ function dialog(b: DelegationBody) {
         : "Running commands outside the sandbox requires separate approval.",
     ].join("\n"),
     zh: [
-      `到 ${time} 之前，允许 Capybara 在这台电脑上自动批准此${b.taskId ? "自动化任务" : "对话"}（${scope}）的请求。服务器一旦被攻破，攻击者可以在这些权限内执行任何请求，即使请求来自其他对话或任务。`,
+      `到 ${zhTime} 之前，允许 Capybara 在这台电脑上自动批准此${b.taskId ? "自动化任务" : "对话"}（${title || "未命名对话"}）的请求。服务器一旦被攻破，攻击者可以在这些权限内执行任何请求，即使请求来自其他对话或任务。`,
       ...(b.kinds.includes("directory")
         ? [b.directories?.length ? `允许写入的目录：${roots}。` : "不允许写入其他目录。"]
         : []),
@@ -60,7 +83,7 @@ function dialog(b: DelegationBody) {
         ? [`允许使用的主机服务：${services}。服务范围：${scopes}。`]
         : []),
       outside
-        ? `开启后，到 ${time} 之前，Capybara 可以不经询问在这台电脑的沙箱外运行命令。`
+        ? `开启后，到 ${zhTime} 之前，Capybara 可以不经询问在这台电脑的沙箱外运行命令。`
         : "在沙箱外运行命令需要单独批准。",
     ].join("\n"),
   };
@@ -80,14 +103,14 @@ export class Delegations {
     if (body.taskId) {
       const task = await this.db
         .selectFrom("automations")
-        .select(["mode", "device_id", "conversation_id", "status"])
+        .select(["mode", "device_id", "conversation_id", "status", "name"])
         .where("org_id", "=", orgId)
         .where("id", "=", body.taskId)
         .where("account_id", "=", accountId)
         .executeTakeFirst();
       if (!task || task.status === "ended")
         throw new ApiError("not_found", "Automation unavailable.");
-      if (task.mode === "new" && task.device_id === deviceId) return;
+      if (task.mode === "new" && task.device_id === deviceId) return task.name;
       if (task.mode === "conversation" && task.conversation_id) {
         const conv = await this.db
           .selectFrom("conversations")
@@ -98,12 +121,12 @@ export class Delegations {
           .where("device_id", "=", deviceId)
           .where("account_id", "=", accountId)
           .executeTakeFirst();
-        if (conv) return;
+        if (conv) return task.name;
       }
     } else if (body.conversationId) {
       const conv = await this.db
         .selectFrom("conversations")
-        .select("id")
+        .select("title")
         .where("org_id", "=", orgId)
         .where("id", "=", body.conversationId)
         .where("device_id", "=", deviceId)
@@ -113,7 +136,7 @@ export class Delegations {
         .where("automation_id", "is", null)
         .where("kind", "=", "chat")
         .executeTakeFirst();
-      if (conv) return;
+      if (conv) return conv.title;
     }
     throw new ApiError("not_found", "The delegation target is unavailable on this device.");
   }
@@ -135,7 +158,12 @@ export class Delegations {
       throw new ApiError("validation_failed", "Choose a valid delegation scope and expiry.");
     }
     const body = parseDelegationBody(subject);
-    await this.target(who, body);
+    const title = await this.target(who, body);
+    const account = await this.db
+      .selectFrom("accounts")
+      .select("time_zone")
+      .where("id", "=", who.accountId)
+      .executeTakeFirstOrThrow();
     const statement: Omit<SignedStatement, "keysEpoch"> = {
       v: 1,
       origin: signingOrigin(this.config).origin,
@@ -147,7 +175,7 @@ export class Delegations {
       lifetime: body.taskId ? "device" : "conversation",
       subject,
       nonce: randomBytes(16).toString("base64url"),
-      text: dialog(body),
+      text: dialog(body, title, account.time_zone),
       ...(body.conversationId && { conversationId: body.conversationId }),
     };
     return {
@@ -209,16 +237,19 @@ export class Delegations {
       },
     });
   }
-  private rows({ orgId, accountId, deviceId }: DeviceSigner) {
+  private ownedRows(who: DeviceSigner) {
+    return this.rows(who).where("account_id", "=", who.accountId);
+  }
+  // Activation matches the partial unique indexes even after an ownership change.
+  private rows({ orgId, deviceId }: DeviceSigner) {
     return this.db
       .selectFrom("device_delegations")
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
-      .where("account_id", "=", accountId)
       .where("revoked_at", "is", null);
   }
   async list(who: DeviceSigner) {
-    const rows = await this.rows(who)
+    const rows = await this.ownedRows(who)
       .select(["id", "statement", "signature"])
       .where("expires_at", ">", new Date())
       .orderBy("created_at", "desc")
@@ -245,16 +276,29 @@ export class Delegations {
       .executeTakeFirst();
     if (!device) throw new ApiError("device.not_found", "Device unavailable.");
     await this.locks.acquire({ orgId, deviceId }, { kind: "write", level: "device" });
-    const row = await this.rows(who)
+    const row = await this.ownedRows(who)
       .select(["id", "statement"])
       .where("id", "=", id)
       .executeTakeFirst();
     if (row) await this.retire(who, row, "user");
   }
+  /** The profile writer holds the device row and root authority. Publishing here also bumps the root epoch. */
+  @Transactional({ propagation: "mandatory" })
+  async revokeConversationLocked(who: DeviceSigner, rootConversationId: string) {
+    this.locks.assertHeld("root", rootConversationId, true);
+    const row = await this.ownedRows(who)
+      .select(["id", "statement"])
+      .where("conversation_id", "=", rootConversationId)
+      .executeTakeFirst();
+    if (!row) return false;
+    await this.retire(who, row, "user", rootConversationId);
+    return true;
+  }
   private async retire(
     { orgId, deviceId, accountId }: DeviceSigner,
     row: { id: string; statement: unknown },
     reason: string,
+    rootConversationId?: string,
   ) {
     await this.db
       .updateTable("device_delegations")
@@ -266,8 +310,10 @@ export class Delegations {
       type: "revocations",
       digests: [await statementDigestId(row.statement as SignedStatement)],
     });
-    await this.ceilings.publishLocked({ orgId, deviceId }, "device", (_, intent) =>
-      isExecutionMethod(intent.method),
+    await this.ceilings.publishLocked(
+      { orgId, deviceId, ...(rootConversationId && { rootConversationId }) },
+      rootConversationId ? "root" : "device",
+      (_, intent) => isExecutionMethod(intent.method),
     );
     await audit(this.db.db, {
       orgId,

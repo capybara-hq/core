@@ -128,3 +128,17 @@ ALTER TABLE device_private_hosts ADD CONSTRAINT device_private_hosts_signature_s
 -- The pinned keys reported by the machine and the revision of that report.
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS pinned_keys jsonb;
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS keys_revision jsonb;
+
+-- A task delegation settles only the crossing recorded in the review event.
+ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_source_check;
+ALTER TABLE permission_call_grants ADD CONSTRAINT permission_call_grants_source_check
+  CHECK (source IN ('human', 'review-model', 'full-access', 'task-grant')) NOT VALID;
+ALTER TABLE permission_call_grants VALIDATE CONSTRAINT permission_call_grants_source_check;
+-- the evidence shape of each source (0150 created it unnamed: PostgreSQL named it `_check`)
+ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_check;
+ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_evidence_check;
+ALTER TABLE permission_call_grants ADD CONSTRAINT permission_call_grants_evidence_check
+  CHECK ((source = 'human' AND approval_id IS NOT NULL AND decided_by IS NOT NULL AND review_event_seq IS NULL)
+    OR (source IN ('review-model', 'full-access', 'task-grant') AND approval_id IS NULL AND decided_by IS NULL
+      AND review_event_seq IS NOT NULL)) NOT VALID;
+ALTER TABLE permission_call_grants VALIDATE CONSTRAINT permission_call_grants_evidence_check;

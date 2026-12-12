@@ -2,14 +2,21 @@ import { randomUUID } from "node:crypto";
 import { type ModelRequest, statementDigestId } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { OutsideExecSubjectMismatch } from "../../src/background/launch.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { PushProviderHost } from "../../src/push/provider-host.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { permissionCandidateHash } from "../../src/sandbox/review/permission-candidate.js";
+import { coversExpansion } from "../../src/signing/live-delegation.js";
 import {
   type SigningRequest,
   SigningRequests,
@@ -305,81 +312,157 @@ function scriptMessages(rewrite: (messages: ModelRequest["messages"]) => ModelRe
     };
   });
 }
-it("automation delegation admits its steps until expiry", async () => {
-  await enroll();
-  // model-fake recognizes tool directives at the start of the prompt only. Let it
-  // see the directive after the scheduled-task header without changing recorded input.
-  scriptMessages((messages) =>
-    messages.map((m) =>
-      m.role !== "user"
-        ? m
-        : {
-            ...m,
-            content: m.content.filter(
-              (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
-            ),
-          },
-    ),
-  );
-  const response = await req({
-    method: "POST",
-    url: orgPath("/automations"),
-    payload: {
-      agentId,
-      deviceId,
-      name: "Check",
-      prompt: 'tool:Bash:{"command":"cd /home/owner/repo && pwd","description":"Check repository"}',
-      mode: "new",
-      trigger: { kind: "cron", expr: "0 9 * * *" },
-    },
-  });
-  expect(response.json().task, response.body).toMatchObject({ status: "paused" });
-  const taskId = response.json().task.id;
-  const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
-  expect((await resume()).json().error.code).toBe("delegation_required");
-  const signed = await delegate({ taskId, kinds: ["directory"], directories: [`${home}/repo`] });
-  expect((await resume()).json().task.status).toBe("active");
-  const fire = async () => {
-    const result = await req({
+it.each(["ordinary", "sensitive", "private-fail"])(
+  "automation delegation checks %s",
+  async (scenario) => {
+    await enroll();
+    // model-fake recognizes tool directives at the start of the prompt only. Let it
+    // see the directive after the scheduled-task header without changing recorded input.
+    scriptMessages((messages) =>
+      messages.map((m) =>
+        m.role !== "user"
+          ? m
+          : {
+              ...m,
+              content: m.content.filter(
+                (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
+              ),
+            },
+      ),
+    );
+    const response = await req({
+      method: "POST",
+      url: orgPath("/automations"),
+      payload: {
+        agentId,
+        deviceId,
+        name: "Check",
+        unattendedAsk: "fail",
+        prompt:
+          "tool:Bash:" +
+          JSON.stringify({
+            command:
+              scenario === "private-fail"
+                ? "curl db"
+                : "cd /home/owner/repo && " +
+                  (scenario === "sensitive" ? "sudo touch marker" : "pwd"),
+            description: "Check repository",
+          }),
+        mode: "new",
+        trigger: { kind: "cron", expr: "0 9 * * *" },
+      },
+    });
+    expect(response.json().task, response.body).toMatchObject({ status: "paused" });
+    const taskId = response.json().task.id;
+    const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
+    expect((await resume()).json().error.code).toBe("delegation_required");
+    const paused = await req({
       method: "POST",
       url: orgPath(`/automations/${taskId}/run`),
       payload: {},
     });
-    const id = result.json().run.id;
-    conversationId = await waitFor(
-      async () =>
-        (
-          await db
-            .selectFrom("automation_runs")
-            .select("conversation_id")
-            .where("id", "=", id)
-            .executeTakeFirst()
-        )?.conversation_id ?? null,
-      20000,
-      "scheduled conversation",
+    expect(paused.statusCode).toBe(409);
+    expect(paused.json().error.code).toBe("delegation_required");
+    const signed = await delegate({ taskId, kinds: ["directory"], directories: [`${home}/repo`] });
+    for (const text of [signed.statement.text?.en, signed.statement.text?.zh]) {
+      expect(text).toContain("Check");
+      expect(text).toContain("30");
+      expect(text).not.toContain(taskId);
+    }
+    expect((await resume()).json().task.status).toBe("active");
+    const fire = async () => {
+      const result = await req({
+        method: "POST",
+        url: orgPath(`/automations/${taskId}/run`),
+        payload: {},
+      });
+      const id = result.json().run.id;
+      conversationId = await waitFor(
+        async () =>
+          (
+            await db
+              .selectFrom("automation_runs")
+              .select("conversation_id")
+              .where("id", "=", id)
+              .executeTakeFirst()
+          )?.conversation_id ?? null,
+        20000,
+        "scheduled conversation",
+      );
+    };
+    await fire();
+    await waitForTerminal(db, conversationId, 1, 20000);
+    if (scenario === "sensitive") {
+      const result = await db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", conversationId)
+        .where("type", "=", "tool_result")
+        .executeTakeFirstOrThrow();
+      expect(result.payload).toMatchObject({ review: { decision: "deny", rule: "ask.sudo" } });
+    }
+    if (scenario !== "ordinary") {
+      expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
+        args: { command: scenario === "private-fail" ? "curl db" : "echo ready" },
+      });
+      expect(
+        await db
+          .selectFrom("approvals")
+          .select("id")
+          .where("conversation_id", "=", conversationId)
+          .execute(),
+      ).toEqual([]);
+      return;
+    }
+    expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
+      args: { scope: { rules: { approvals: [signed] } } },
+    });
+    expect(
+      await db
+        .selectFrom("permission_call_grants")
+        .select(["source", "profile"])
+        .where("conversation_id", "=", conversationId)
+        .execute(),
+    ).toEqual([{ source: "task-grant", profile: "request-approval" }]);
+    await db
+      .updateTable("device_delegations")
+      .set({ created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) })
+      .where("task_id", "=", taskId)
+      .execute();
+    expect(
+      (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
+    ).toEqual([]);
+    vi.spyOn(kernel.app.get(PushProviderHost), "any").mockResolvedValue(true);
+    const fanouts = vi.spyOn(kernel.app.get(OutboxService), "addMany");
+    await fire();
+    const ask = await nextAsk();
+    const inbox = await req({ method: "GET", url: orgPath("/inbox") });
+    expect(inbox.json().items).toContainEqual(
+      expect.objectContaining({ type: "tool_approval", id: ask.id }),
     );
-  };
-  await fire();
-  await waitForTerminal(db, conversationId, 1, 20000);
-  expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
-    args: { scope: { rules: { approvals: [signed] } } },
-  });
-  await db
-    .updateTable("device_delegations")
-    .set({ created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) })
-    .where("task_id", "=", taskId)
-    .execute();
-  expect(
-    (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
-  ).toEqual([]);
-  await fire();
-  expect((await nextAsk()).detail).toMatchObject({
-    signingRequests: [{ statement: { kind: "directory" } }],
-  });
-});
+    const event = await db
+      .selectFrom("conversation_events")
+      .select("seq")
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "approval_requested")
+      .executeTakeFirstOrThrow();
+    expect(fanouts.mock.calls.flatMap(([jobs]) => jobs)).toContainEqual(
+      expect.objectContaining({
+        name: "push-fanout",
+        data: expect.objectContaining({
+          source: { kind: "conversation", conversationId, seq: Number(event.seq) },
+        }),
+      }),
+    );
+    expect(ask.detail).toMatchObject({
+      signingRequests: [{ statement: { kind: "directory" } }],
+    });
+  },
+);
 it("a delegated private address is granted only for this run", async () => {
   await enroll();
   const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
+  expect(coversExpansion(signed, true, { writeDirectories: [], hosts: [] })).toBe(false);
   // Follow the grant with another command in this run.
   scriptMessages((messages) => {
     const last = messages.at(-1);
@@ -431,6 +514,16 @@ it("replacing a delegation retires its digest and a repeated assertion cannot re
   const prepared = await request({ conversationId, kinds: ["outside-sandbox"] });
   const first = prepared.json().signingRequest;
   const signed = await assertRequest(first);
+  const other = await accountsFor(db).createLocal({
+    login: "former",
+    password: PW,
+    displayName: "Former",
+  });
+  await db
+    .updateTable("device_delegations")
+    .set({ account_id: other.id })
+    .where("id", "=", first.id)
+    .execute();
   const second = await delegate({
     conversationId,
     kinds: ["directory"],
@@ -484,4 +577,97 @@ it("Approve for me signs only the chosen scope and still asks outside it", async
   expect((await nextAsk()).detail).toMatchObject({
     signingRequests: [{ statement: { kind: "directory", subject: "/home/owner/new" } }],
   });
+});
+
+it("Request approval retires the signature even for cached results", async () => {
+  await enroll();
+  await db
+    .updateTable("conversations")
+    .set({ title: "Release notes" })
+    .where("id", "=", conversationId)
+    .execute();
+  await db
+    .updateTable("accounts")
+    .set({ time_zone: "Asia/Shanghai" })
+    .where("id", "=", accountId)
+    .execute();
+  const offer = (await request({ conversationId, kinds: ["directory"] })).json().signingRequest;
+  const signed = await assertRequest(offer);
+  for (const text of [signed.statement.text?.en, signed.statement.text?.zh]) {
+    expect(text).toContain("Release notes");
+    expect(text).toContain("GMT+8");
+    expect(text).not.toMatch(/T[0-9]{2}:[0-9]{2}:|[0-9a-f]{8}-/);
+  }
+  expect((await change()).statusCode).toBe(200);
+  expect(
+    await withOrgScope(orgId, () =>
+      kernel.app.get(SigningRequests).result(orgId, accountId, offer.id),
+    ),
+  ).not.toBeNull();
+  expect((await change("request-approval")).statusCode).toBe(200);
+  expect(
+    await withOrgScope(orgId, () =>
+      kernel.app.get(SigningRequests).result(orgId, accountId, offer.id),
+    ),
+  ).toBeNull();
+  expect(
+    await db
+      .selectFrom("device_signed_ops")
+      .select("payload")
+      .where("device_id", "=", deviceId)
+      .execute(),
+  ).toContainEqual({
+    payload: { type: "revocations", digests: [await statementDigestId(signed.statement)] },
+  });
+});
+
+it.each(["cwd", "env", "timeoutMs", "outputPath", "retainUntilMs"])(
+  "rejects a changed %s even under a delegation",
+  async (field) => {
+    await enroll();
+    await delegate({ conversationId, kinds: ["outside-sandbox"] });
+    expect((await change()).statusCode).toBe(200);
+    const background = field === "outputPath" || field === "retainUntilMs";
+    const method = background ? "backgroundStart" : "exec";
+    const intents = kernel.app.get(SandboxOperationIntents);
+    const pending = intents.pending.bind(intents);
+    const spy = vi.spyOn(intents, "pending").mockImplementation((...args) => {
+      if (args[3] === method)
+        args[4] = {
+          ...(args[4] as object),
+          [field]: field === "env" ? { X: "changed" } : field.endsWith("Ms") ? 1 : "/changed",
+        };
+      return pending(...args);
+    });
+    await run({
+      command: "printf hello",
+      description: "Print",
+      sandbox: "escalated",
+      justification: "Check access",
+      run_in_background: background,
+    });
+    await waitForTerminal(db, conversationId, 2, 20000);
+    const i = spy.mock.calls.findIndex((args) => args[3] === method);
+    await expect(spy.mock.results[i]?.value).rejects.toBeInstanceOf(OutsideExecSubjectMismatch);
+  },
+);
+
+it("checks scope again when issuing an automatic grant", async () => {
+  await enroll();
+  await delegate({ conversationId, kinds: ["directory"], directories: [`${home}/repo`] });
+  expect((await change()).statusCode).toBe(200);
+  const grants = kernel.app.get(PermissionCallGrants);
+  const issue = grants.issueLocked.bind(grants);
+  const spy = vi
+    .spyOn(grants, "issueLocked")
+    .mockImplementation(({ candidateHash: _, ...proposal }, decision) => {
+      const changed = {
+        ...proposal,
+        permissionScope: { writeDirectories: [`${home}/other`], hosts: [] },
+      };
+      return issue({ ...changed, candidateHash: permissionCandidateHash(changed) }, decision);
+    });
+  await run({ command: `cd ${home}/repo && pwd`, description: "Enter repository" });
+  await waitForTerminal(db, conversationId, 2, 20000);
+  await expect(spy.mock.results[0]?.value).rejects.toMatchObject({ code: "delegation_required" });
 });

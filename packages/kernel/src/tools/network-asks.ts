@@ -393,8 +393,6 @@ export interface NetworkPlanContext {
    * what one command carries: a private address is not asked about ({@link privateHostsFullNote}).
    */
   privateHostsFull?: boolean;
-  /** A signed widening ask can wait in an automation conversation even in fail mode. */
-  signedPrivateAsk?: boolean;
 }
 
 /** What to do with a command's refused hosts. */
@@ -509,7 +507,7 @@ export function planNetworkAsk(
       // a private address of a device with an owner: never metadata or a malformed name
       if (validatePrivateHost(b.host).length > 0) continue;
       if (run?.refused.has(b.host)) refused.push(b.host);
-      else if (!ctx.signedPrivateAsk && unattendedFails(ctx.unattended)) {
+      else if (unattendedFails(ctx.unattended)) {
         unattended.push(b.host);
         missingGrants.push(networkGrantKey(b.host));
       } else privates.push({ host: b.host, port: b.port });
