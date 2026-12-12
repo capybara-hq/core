@@ -1635,6 +1635,8 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     });
     await seedPlugin(env, { name: "crm", addTo: item, version: "1.1.0", skills: ["a", "b"] });
     await installIn(env.orgId, item);
+    // Otherwise the install worker can remove the owner while setScope's named list is empty.
+    await waitFor(() => scopeQueueIdle(env), 30_000, "the initial install's scope work to settle");
     // org1's own shareable plugin, scoped to org2 too, whose install there keeps failing
     await env.db
       .updateTable("catalog_items")
