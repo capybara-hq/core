@@ -25,6 +25,16 @@ export class ExtensionUnloadedError extends Error {
   }
 }
 
+/** A planned handoff stopped accepting new calls or exhausted its grace period. */
+export class ExtensionDrainingError extends ExtensionUnloadedError {
+  readonly code = "draining";
+  constructor(plugin: string) {
+    super(plugin);
+    this.name = "ExtensionDrainingError";
+    this.message = `Plugin ${plugin} is draining`;
+  }
+}
+
 /**
  * A call of a registration whose permission key was revoked (plan task 1.5c): the registration was
  * withdrawn and its in-flight calls aborted, while the instance's other calls keep running. A
@@ -90,6 +100,7 @@ export interface KeyedInflight {
 export class InflightTracker {
   private n = 0;
   private closed = false;
+  private draining: ExtensionDrainingError | undefined;
   private readonly ac = new AbortController();
   private idle: (() => void)[] = [];
   /** Registration key -> the controller its calls abort with (created on first use). */
@@ -143,7 +154,7 @@ export class InflightTracker {
    * aborts when the caller's signal or {@link signalFor} `keys` aborts.
    */
   enter(signal: AbortSignal, keys: readonly string[] = []): InflightEntry {
-    if (this.closed) throw new ExtensionUnloadedError(this.plugin);
+    if (this.closed) throw this.draining ?? new ExtensionUnloadedError(this.plugin);
     for (const k of keys) {
       const reason: unknown = this.scopes.get(k)?.signal.reason;
       if (reason !== undefined) throw reason;
@@ -216,7 +227,12 @@ export class InflightTracker {
     return ac;
   }
 
-  /** 停止接新的调用（幂等）。 */
+  /** Keep the planned drain reason across the outer tracker race. */
+  beginDrain(): void {
+    this.draining ??= new ExtensionDrainingError(this.plugin);
+    this.close();
+  }
+
   close(): void {
     this.closed = true;
   }
@@ -247,7 +263,8 @@ export class InflightTracker {
   /** 中止余下的在途调用（幂等）；此后 `enter` 抛错。 */
   abort(): void {
     this.close();
-    if (!this.ac.signal.aborted) this.ac.abort(new ExtensionUnloadedError(this.plugin));
+    if (!this.ac.signal.aborted)
+      this.ac.abort(this.draining ?? new ExtensionUnloadedError(this.plugin));
   }
 
   /** The {@link trackCalls} proxy cache (one proxy per implementation and keys), collected with the instance. */

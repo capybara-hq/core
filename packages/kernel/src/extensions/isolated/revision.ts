@@ -582,6 +582,7 @@ interface RevisionOptions {
   onPgUpstreamRefusal?: ((reason: PgUpstreamRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
+  staged?: boolean | undefined;
   demand?: IsolatedLaneOptions["demand"];
   onStartFailure?: IsolatedLaneOptions["onStartFailure"];
   /** Metrics and usage counters of this revision. */
@@ -794,6 +795,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
+        staged: options.staged,
         demand: options.demand,
         cleanupFault: options.cleanupFault,
         onMaskedInvokeError: (code) =>
@@ -1261,14 +1263,9 @@ async function bind(
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
           if (descriptor.kind === "hook.policy") {
             if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");
-            const confirmed = await authorize(orgId);
-            if (!confirmed) throw new IsolatedRpcError("refused");
-            try {
-              if (signal.aborted || confirmed.signal.aborted) throw new IsolatedRpcError("refused");
-              codec.remainingMs();
-            } finally {
-              confirmed.release();
-            }
+            if (!(await grant.confirm?.()) || signal.aborted || grant.signal.aborted)
+              throw new IsolatedRpcError("refused");
+            codec.remainingMs();
           }
           if (codecCall?.confirmResult) {
             await asPlatform("Confirm the classified push delivery", codecCall.confirmResult);

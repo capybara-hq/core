@@ -45,6 +45,10 @@ export class HealthController {
       return { ok: false, stopping: true };
     };
     if (this.shutdown.isShuttingDown()) return stopping();
+    if (this.shutdown.isStartupPending?.()) {
+      reply.code(503);
+      return { ok: false };
+    }
     // A swallowed fatal event: not ready while `capybara start` stops gracefully and exits 1
     // (liveness stays)
     const faulted = processFault();
@@ -79,6 +83,10 @@ export class HealthController {
       },
     );
     if (this.shutdown.isShuttingDown()) return stopping();
+    if (this.shutdown.isStartupPending?.()) {
+      reply.code(503);
+      return { ok: false };
+    }
     const body: Record<string, unknown> = {};
     let ok = true;
     for (const name of names) {

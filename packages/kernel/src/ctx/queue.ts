@@ -1,6 +1,8 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
 import { DelayedError, type JobsOptions, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
+import { ExtensionDrainingError } from "../extensions/inflight.js";
+import { LocalLaneDrain } from "../extensions/isolated/rpc-frame.js";
 import { currentScope, type OrgScope } from "../infra/database/org-scope.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { assertNamespace } from "./namespace.js";
@@ -142,6 +144,17 @@ export function createQueue(
               st.n += 1;
               try {
                 await handler(job.data);
+              } catch (error) {
+                // Only supervisor errors have these prototypes. A child-supplied code cannot
+                // request a handoff. Keep sibling locks and completion acknowledgements live.
+                if (error instanceof LocalLaneDrain || error instanceof ExtensionDrainingError) {
+                  await job.moveToDelayed(
+                    Date.now() + (opts.admissionRetryMs ?? ADMISSION_RETRY_MS),
+                    token,
+                  );
+                  throw new DelayedError();
+                }
+                throw error;
               } finally {
                 st.n -= 1;
                 if (st.n === 0) for (const w of st.idle.splice(0)) w();

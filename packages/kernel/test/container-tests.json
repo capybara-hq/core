@@ -43,6 +43,7 @@
   "extensions/isolated-network-policy-cache.dual.test.ts",
   "extensions/isolated-point-retirement.dual.test.ts",
   "extensions/isolated-policy.dual.test.ts",
+  "extensions/isolated-readiness.dual.test.ts",
   "extensions/isolated-secret-reference.dual.test.ts",
   "extensions/isolated-unavailable-replica.dual.test.ts",
   "extensions/lifecycle-hooks.dual.test.ts",

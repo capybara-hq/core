@@ -181,7 +181,15 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   Iceberg and Lance servers are turned off.
 - **Shutdown:** the kernel services and `web` run with `init: true`, so signals reach node. The kernel
   services have `stop_grace_period: 40s`, which is longer than the kernel's drain
-  (`extensionHost.drainSeconds`, default 30, inside a 30-second shutdown budget).
+  (`extensionHost.drainSeconds`, default 30). Revision replacement gets the configured grace.
+  On process shutdown isolated calls and streams get the smaller of that grace and the
+  remaining 30-second stop budget minus 2 seconds for cleanup. The kernel logs any reduction.
+  To allow a longer drain, also increase Compose `stop_grace_period` or Kubernetes
+  `terminationGracePeriodSeconds`. Neither setting extends the kernel's 30-second hard limit.
+- **Rolling upgrades** add a replica before stopping its predecessor. The new replica waits for
+  recent demand and enabled policy groups to warm before listening. A bounded warm-up failure
+  logs `Isolated startup prewarm degraded` with counts and a reason. Cold policy calls can
+  then fail closed until ordinary demand or lane sizing restores capacity.
 - **Extension packages:** each kernel container unpacks installed extensions into its own anonymous volume
   (`/var/lib/capybara/plugins`, declared by the image). It's a cache rebuilt from PostgreSQL and
   object storage, so it isn't shared between containers (the same rule as on Kubernetes below), and
@@ -1988,6 +1996,7 @@ written in an active span include `traceId` and `spanId`. Resources include `ser
 | `capybara.operations.sample.fresh` | Validity by source (`queue` or `outbox`), 1 for fresh and 0 otherwise |
 | `capybara.isolation.queue_seconds` | Seconds an isolated call waited for a serving lane, by `fairness_level` (`org` today) |
 | `capybara.isolation.call_overhead_seconds` | Kernel-side seconds of an isolated call before its frame reaches the lane (config, grant check, admission, lane start), by `temperature` (`warm`, or `cold` after a grant read or a lane start) |
+| `capybara.isolation.startup_warmups` | Warm-up outcomes by revision and reason (`ready`, `read_failed`, `timeout`, `shortfall`) |
 | `capybara.isolation.lanes` | Isolated lanes by `state` (`starting`, `warm`, `busy`, `draining`) |
 | `capybara.isolation.lane_utilization` | Calls in flight over the call capacity of the running lanes, per lane group |
 | `capybara.isolation.lane_starts`, `capybara.isolation.lane_start_seconds` | Lane starts and their seconds to `initialize`, by `reason` (`demand`, `crash`, `registration`, `setup_check`) |

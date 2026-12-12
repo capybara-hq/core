@@ -817,7 +817,7 @@ it("closes the session and gives the lane back when the operation is cancelled",
   expect(text(next)).toBe("seen none");
 });
 
-it.each(["dies", "is revoked", "retires"] as const)(
+it.each(["dies", "is revoked", "retires", "drains"] as const)(
   "fails an open session closed at once when its lane %s",
   async (end) => {
     const slow = slowTool();
@@ -828,6 +828,7 @@ it.each(["dies", "is revoked", "retires"] as const)(
       await slow.called;
       if (end === "dies") for (const child of instance.serving()) child.kill();
       else if (end === "is revoked") instance.lanes.revokeOrg(ORG);
+      else if (end === "drains") await instance.lanes.beginDrain(performance.now());
       else await instance.lanes.close();
       const first = await call;
       // no silent reopen: the next call on the session fails closed too
@@ -836,8 +837,9 @@ it.each(["dies", "is revoked", "retires"] as const)(
     });
     const { first, next } = await outcome;
     // the slow tool is still running upstream: the session ended without waiting for it
-    expect(first).toMatchObject({ code: "closed" });
-    expect(next).toMatchObject({ code: "closed" });
+    const code = end === "drains" ? "draining" : end === "is revoked" ? "refused" : "closed";
+    expect(first).toMatchObject({ code });
+    expect(next).toMatchObject({ code });
     slow.release();
   },
 );

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
-import { linkSignals } from "../../linked-signal.js";
+import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import {
@@ -109,6 +109,7 @@ import {
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
+import { LocalLaneDrain } from "./rpc-frame.js";
 import {
   ExtensionSandboxCapacityError,
   type ExtensionSandboxOptions,
@@ -219,6 +220,7 @@ export type BrokerCall = (
 ) => Promise<unknown>;
 
 export interface IsolatedLaneOptions {
+  staged?: boolean | undefined;
   sandbox: Omit<
     ExtensionSandboxOptions,
     "signal" | "stagingDir" | "sandboxId" | "laneClass" | "priority" | "postgresSocket"
@@ -812,6 +814,7 @@ interface ControlProcess extends LaneProcess {
 
 interface ServingLane extends LaneProcess, LaneReservationState {
   lane?: Lane;
+  seed?: AbortSignal | undefined;
   lastUsed: number;
   /** `performance.now()` since when the lane has had calls (usage: busy lane time). */
   busySince?: number | undefined;
@@ -928,12 +931,13 @@ export class IsolatedLanes {
   private readonly warmWaiters = new Set<() => void>();
   private readonly warming = new Map<
     ServingGroup,
-    { reason: "prewarm" | "cutover"; signal: AbortSignal }
+    { reason: "prewarm" | "cutover"; signal: AbortSignal; deny(): void }
   >();
   /** The revision's PostgreSQL multiplexer, started with its first org lane. */
   private multiplexer: Promise<PgMultiplexer> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
+    this.staged = options.staged === true;
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
     // abort-any(cached): built once in the constructor; lives as long as this revision's lanes
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
@@ -958,6 +962,68 @@ export class IsolatedLanes {
         { once: true },
       );
     }
+  }
+
+  private staged: boolean;
+  private readonly pendingCalls = new Set<LinkedSignal>();
+  private readonly dispatched = new Set<LinkedSignal>();
+  private draining: Promise<void> | undefined;
+  private resolveDrain?: () => void;
+  private drainDeadline = Infinity;
+  private drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+  activate(): void {
+    this.staged = false;
+  }
+
+  assertServing(): void {
+    if (this.draining) throw new LocalLaneDrain();
+    if (this.staged) throw new IsolatedRpcError("refused");
+  }
+
+  /** Fence before yielding. A shorter process deadline may supersede a revision deadline. */
+  beginDrain(deadlineAt: number): Promise<void> {
+    if (!this.draining) {
+      this.draining = new Promise<void>((resolve) => {
+        this.resolveDrain = resolve;
+      });
+      this.clearWake();
+      this.rejectQueued("draining");
+      for (const call of this.pendingCalls) call.abort(new LocalLaneDrain());
+      this.checkingWarm.clear();
+      for (const [group, warm] of this.warming) this.releaseSeed(group, warm.signal);
+      for (const wake of this.warmWaiters) wake();
+    }
+    if (!this.dispatched.size) this.finishDrain();
+    else if (deadlineAt < this.drainDeadline) {
+      this.drainDeadline = deadlineAt;
+      clearTimeout(this.drainTimer);
+      this.drainTimer = setTimeout(
+        () => this.abortDraining(),
+        Math.max(0, Math.ceil(deadlineAt - performance.now())),
+      );
+      this.drainTimer.unref();
+    }
+    return this.draining;
+  }
+
+  abortDraining(): void {
+    if (!this.draining) return;
+    for (const call of this.dispatched) call.abort(new LocalLaneDrain());
+    // No other generation uses these pipes. Do not add per-call cancellation grace to the deadline.
+    this.shutdown.abort(new LocalLaneDrain());
+    this.finishDrain();
+  }
+
+  private finishDrain(): void {
+    clearTimeout(this.drainTimer);
+    this.resolveDrain?.();
+  }
+
+  private releaseCall(call: LinkedSignal): void {
+    this.pendingCalls.delete(call);
+    this.dispatched.delete(call);
+    if (this.draining && this.dispatched.size === 0) this.finishDrain();
   }
 
   private get limits(): IsolatedCapacity {
@@ -1005,8 +1071,13 @@ export class IsolatedLanes {
   }
 
   private startDemandHistory(group: ServingGroup): void {
+    if (group.demand) {
+      // An idle group can receive a new call before its last slot is reaped.
+      if (group.minWarm === 0 && this.options.manifest.permissions?.policyHooks?.length)
+        group.minWarm = this.configuredWarmFloor();
+      return;
+    }
     if (
-      group.demand ||
       !this.options.demand ||
       this.groups.size >= this.limits.maxQueued + this.limits.servingLanes
     )
@@ -1033,31 +1104,48 @@ export class IsolatedLanes {
     }));
   }
 
+  warmStatus(targets: readonly WarmLaneTarget[]): number {
+    let ready = 0;
+    for (const { mode, orgId, count } of targets) {
+      const group = this.groups.get(JSON.stringify([this.options.revision, mode, orgId]));
+      if (group) ready += Math.min(count, this.readyLanes(group));
+    }
+    return ready;
+  }
+
   /** Keeps serving admission independent of staging and respects the shared process quota. */
   async prewarm(
     targets: readonly WarmLaneTarget[],
     signal: AbortSignal,
     reason: "prewarm" | "cutover",
   ): Promise<boolean> {
+    if (this.draining) return false;
     if (targets.length === 0) return true;
     // abort-any(rare): once per prewarm at startup or cutover
     const stopped = AbortSignal.any([signal, this.lifetime]);
     if (stopped.aborted) return false;
+    let denied = false;
     const groups = targets
       .filter(({ count }) => count > 0)
       .map(({ mode, orgId, count }) => {
         const group = this.getGroup(mode, orgId);
         group.stagingWarm = Math.min(count, this.limits.maxLanesPerGroup);
-        if (reason === "prewarm")
-          group.startupWarm = Math.max(group.startupWarm, group.stagingWarm);
-        this.warming.set(group, { reason, signal: stopped });
+
+        this.warming.set(group, {
+          reason,
+          signal: stopped,
+          deny: () => {
+            denied = true;
+          },
+        });
         return group;
       });
     if (groups.length === 0) return true;
     let check: () => void = () => {};
     const ready = new Promise<boolean>((resolve) => {
       check = () => {
-        if (
+        if (this.draining) resolve(false);
+        else if (
           groups.some((group) => {
             const warm = this.warming.get(group);
             return warm !== undefined && warm.signal !== stopped;
@@ -1065,7 +1153,7 @@ export class IsolatedLanes {
         )
           resolve(false);
         else if (groups.every((group) => this.readyLanes(group) >= group.stagingWarm))
-          resolve(true);
+          resolve(!denied);
       };
       this.warmWaiters.add(check);
       check();
@@ -1079,33 +1167,60 @@ export class IsolatedLanes {
       this.warmWaiters.delete(check);
       for (const group of groups) {
         if (this.warming.get(group)?.signal !== stopped) continue;
-        this.warming.delete(group);
-        this.checkingWarm.delete(group);
-        group.stagingWarm = 0;
+        this.releaseSeed(group, stopped);
       }
       this.schedule();
     }
+  }
+
+  private releaseSeed(group: ServingGroup, signal: AbortSignal): void {
+    const warm = this.warming.get(group);
+    if (warm?.signal !== signal) return;
+    this.warming.delete(group);
+    this.checkingWarm.delete(group);
+    const ready = this.readyLanes(group);
+    if (warm.reason === "prewarm") {
+      group.startupWarm = Math.max(group.startupWarm, Math.min(ready, group.stagingWarm));
+      if (
+        !ready &&
+        !group.waiting.length &&
+        ![...group.slots].some((slot) => this.callsOn(slot) > 0)
+      ) {
+        group.minWarm = this.configuredWarmFloor(false);
+        if (!group.minWarm && !group.startupWarm) group.demand = undefined;
+      }
+    }
+    group.stagingWarm = 0;
+    for (const slot of group.slots) {
+      if (slot.seed !== signal) continue;
+      slot.seed = undefined;
+      if (!slot.ready && !this.callsOn(slot)) {
+        this.retire(slot);
+        slot.stop.abort();
+      }
+    }
+    this.forgetEmptyGroup(group);
   }
 
   private readyLanes(group: ServingGroup): number {
     return [...group.slots].filter((slot) => slot.ready && !slot.closing).length;
   }
 
-  private configuredWarmFloor(): number {
+  private configuredWarmFloor(active = true): number {
     const configured =
       this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
     // A cold start can consume the entire policy deadline. Keep one lane for known
     // groups under the same authorization and capacity limits as other demand floors.
-    return this.options.manifest.permissions?.policyHooks?.length
+    return active && this.options.manifest.permissions?.policyHooks?.length
       ? Math.max(1, configured)
       : configured;
   }
 
-  private warmFloor(demand: LaneDemandSample["demand"]): number {
+  private warmFloor(demand: LaneDemandSample["demand"], active = true): number {
     return warmLaneFloor(
       demand,
       laneSlots(this.limits, this.laneClass),
-      this.configuredWarmFloor(),
+      this.configuredWarmFloor(active),
       this.limits.maxLanesPerGroup,
     );
   }
@@ -1118,7 +1233,14 @@ export class IsolatedLanes {
         const calls = this.callsOn(slot);
         yield {
           ...this.servingLabels(group.mode, "none", slot.orgId),
-          state: slot.closing ? "draining" : !slot.ready ? "starting" : calls > 0 ? "busy" : "warm",
+          state:
+            this.draining || slot.closing
+              ? "draining"
+              : !slot.ready
+                ? "starting"
+                : calls > 0
+                  ? "busy"
+                  : "warm",
           calls,
           capacity: capacity.unary + capacity.stream,
         };
@@ -1181,6 +1303,7 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    this.assertServing();
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const now = performance.now();
     const { codec } = scope;
@@ -1218,6 +1341,7 @@ export class IsolatedLanes {
     // The lanes, the codec and the grant outlive the call: a linked signal that the finally below
     // aborts, which also detaches it from them (linked-signal.ts).
     const call = linkSignals([this.lifetime, scope.codec?.signal, scope.signal]);
+    this.pendingCalls.add(call);
     try {
       if (!scope.codec || scope.codec.deadline > deadlineAt) {
         call.deadline(leased ? leaseRemainingMs(deadlineAt) : remainingCallMs(deadlineAt));
@@ -1297,7 +1421,7 @@ export class IsolatedLanes {
         invocation,
         args,
         scope.config,
-        callSignal,
+        call,
         deadlineAt,
         leased,
         () => {
@@ -1316,6 +1440,7 @@ export class IsolatedLanes {
       );
     } catch (error) {
       // before the finally's cleanup: the broker still holds the call's sensitive values
+      if (call.signal.reason instanceof IsolatedRpcError) throw call.signal.reason;
       this.handlerFailed(callback, bound, error);
       if (requestedDeadline !== undefined && !(error instanceof IsolatedLaneColdStart)) {
         try {
@@ -1333,6 +1458,7 @@ export class IsolatedLanes {
       }
       throw error;
     } finally {
+      this.releaseCall(call);
       call.abort();
       lane?.invocations.delete(invocation);
       for (const dispose of cleanup)
@@ -1364,6 +1490,7 @@ export class IsolatedLanes {
    * own invocation ({@link invokeOn}) with its own grant check, deadline and database lease.
    */
   async leaseSession(scope: Invocation): Promise<IsolatedSessionLease> {
+    this.assertServing();
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const { mode, orgId, role } = scope;
     if (
@@ -1386,6 +1513,7 @@ export class IsolatedLanes {
       caller: deadlineAt <= queueUntil,
     };
     const wait = linkSignals([this.lifetime, scope.signal]);
+    this.pendingCalls.add(wait);
     let reserved: ServingReservation | undefined;
     let lane: Lane | undefined;
     try {
@@ -1404,11 +1532,15 @@ export class IsolatedLanes {
           wait.signal,
         ));
       remainingCallMs(deadlineAt);
+      this.assertServing();
       if (lane.ended.aborted || serving.stop.signal.aborted) throw new IsolatedRpcError("closed");
     } catch (error) {
       if (reserved) this.endReservation(reserved);
+      if (wait.signal.reason instanceof IsolatedRpcError && wait.signal.reason.code === "draining")
+        throw wait.signal.reason;
       throw error;
     } finally {
+      this.pendingCalls.delete(wait);
       wait.dispose();
     }
     const held = reserved;
@@ -1419,6 +1551,7 @@ export class IsolatedLanes {
     const end = () => {
       if (released) return;
       released = true;
+      this.releaseCall(life);
       life.abort(new IsolatedRpcError("closed"));
       this.endReservation(held);
     };
@@ -1430,6 +1563,7 @@ export class IsolatedLanes {
       release: end,
     });
     this.pinned.set(lease, lane);
+    this.dispatched.add(life);
     if (life.signal.aborted) end();
     return lease;
   }
@@ -1457,6 +1591,7 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    this.assertServing();
     const lane = this.pinned.get(lease);
     if (!lane || lease.signal.aborted || this.lifetime.aborted || lane.ended.aborted)
       throw new IsolatedRpcError("closed");
@@ -1476,6 +1611,7 @@ export class IsolatedLanes {
     const cleanup = new Set<() => Promise<unknown> | undefined>();
     let bound: BoundInvocation | undefined;
     const call = linkSignals([this.lifetime, codec?.signal, scope.signal, lease.signal]);
+    this.pendingCalls.add(call);
     try {
       call.deadline(remainingCallMs(deadlineAt));
       const ingressUpdate = lane.prepareIngress(this.limits);
@@ -1497,21 +1633,24 @@ export class IsolatedLanes {
         invocation,
         args,
         scope.config,
-        call.signal,
+        call,
         deadlineAt,
         // a session call is unary (at most the call ceiling): never a leased call (3.2b)
         false,
         () => this.options.observer?.invoked(scope.orgId),
       );
     } catch (error) {
+      if (call.signal.reason instanceof IsolatedRpcError) throw call.signal.reason;
       this.handlerFailed(callback, bound, error);
       // the session's lane is gone (stopped, dead, revoked) or its lease was released: `closed`;
       // a lease that ran out is the parent operation's deadline
+      if (lane.ended.reason instanceof IsolatedRpcError) throw lane.ended.reason;
       if (lane.ended.aborted) throw new IsolatedRpcError("closed");
       if (lease.signal.aborted)
         throw new IsolatedRpcError(performance.now() >= lease.deadline ? "deadline" : "closed");
       throw error;
     } finally {
+      this.releaseCall(call);
       call.abort();
       lane.invocations.delete(invocation);
       for (const dispose of cleanup)
@@ -1546,12 +1685,16 @@ export class IsolatedLanes {
     invocation: string,
     args: readonly unknown[] | (() => readonly unknown[]),
     config: unknown,
-    signal: AbortSignal,
+    call: LinkedSignal,
     deadlineAt: number,
     leased: boolean,
     onDispatch: () => void,
   ): Promise<unknown> {
+    const { signal } = call;
     const dispatch = (configVersion?: string) => {
+      this.assertServing();
+      this.pendingCalls.delete(call);
+      this.dispatched.add(call);
       remainingCallMs(deadlineAt);
       const payload = typeof args === "function" ? args() : args;
       // a leased call's term is at most the unary ceiling; the kernel renews it up to the deadline
@@ -1784,11 +1927,11 @@ export class IsolatedLanes {
   }
 
   private schedule(): void {
-    if (this.scheduled || this.lifetime.aborted) return;
+    if (this.draining || this.scheduled || this.lifetime.aborted) return;
     this.scheduled = true;
     queueMicrotask(() => {
       try {
-        if (this.lifetime.aborted) return;
+        if (this.draining || this.lifetime.aborted) return;
         this.admitControl();
         while (this.options.quota.admission.admitNext()) {
           // Every reservation consumes its organization's scheduling credit.
@@ -2044,6 +2187,7 @@ export class IsolatedLanes {
       },
     );
     const slot: ServingLane = {
+      seed: warmReason && warmReason !== "pressure" ? this.warming.get(group)?.signal : undefined,
       orgId: group.orgId,
       stop,
       opening,
@@ -2060,6 +2204,11 @@ export class IsolatedLanes {
     group.slots.add(slot);
     void opening.then(
       (lane) => {
+        if (end.aborted || (slot.seed?.aborted && !this.callsOn(slot))) {
+          this.retire(slot);
+          void lane.close().catch(() => this.options.cleanupFault());
+          return;
+        }
         slot.lane = lane;
         slot.ready = true;
         if (this.callsOn(slot) === 0) slot.idleSince = performance.now();
@@ -2174,9 +2323,10 @@ export class IsolatedLanes {
         for (const group of this.groups.values()) {
           if (!group.demand) continue;
           const demand = group.demand.percentile(now);
-          group.minWarm = this.warmFloor(demand);
+          group.minWarm = this.warmFloor(demand, !group.demand.idleForWindow(now));
           // Retain the startup estimate until a complete local demand window replaces it.
-          if (group.demand.hasFullWindow(now)) group.startupWarm = 0;
+          if (group.demand.idleForWindow(now) || group.demand.hasFullWindow(now))
+            group.startupWarm = 0;
           if (demand.unary || demand.stream)
             samples.push({ mode: group.mode, orgId: group.orgId, demand });
           this.forgetEmptyGroup(group);
@@ -2273,7 +2423,11 @@ export class IsolatedLanes {
         if (this.lifetime.aborted || staging?.signal.aborted || this.warming.get(group) !== staging)
           return;
         if (!allowed) {
-          this.warming.delete(group);
+          // Fence earlier openings while their seed owner is still available.
+          if (staging) {
+            staging.deny();
+            this.releaseSeed(group, staging.signal);
+          }
           group.stagingWarm = 0;
           group.minWarm = 0;
           group.startupWarm = 0;
@@ -2657,7 +2811,7 @@ export class IsolatedLanes {
       close = (reason?: LaneExitReason) => {
         if (closing) return closing;
         exitReason = reason;
-        ended.abort();
+        ended.abort(end.reason);
         // every request bus subscription of the lane's calls ends with it
         void requestBus.close();
         retiring();
@@ -2677,7 +2831,11 @@ export class IsolatedLanes {
           removed();
         });
         invocations.clear();
-        rpc.close(new IsolatedRpcError(end.aborted ? "cancelled" : "closed"));
+        rpc.close(
+          end.reason instanceof IsolatedRpcError
+            ? end.reason
+            : new IsolatedRpcError(end.aborted ? "cancelled" : "closed"),
+        );
         return closing;
       };
       end.addEventListener("abort", tearDown, { once: true });
@@ -2818,7 +2976,7 @@ export class IsolatedLanes {
       }
       for (const slot of group.slots) {
         this.retire(slot);
-        slot.stop.abort();
+        slot.stop.abort(new IsolatedRpcError("refused"));
       }
       this.forgetEmptyGroup(group);
     }
@@ -2833,16 +2991,18 @@ export class IsolatedLanes {
     this.schedule();
   }
 
-  private rejectQueued(): void {
+  private rejectQueued(reason: "closed" | "draining" = "closed"): void {
     for (const group of this.groups.values()) {
       for (const admission of [...group.waiting]) {
         this.remove(group, admission);
-        admission.reject(new IsolatedRpcError("closed"));
+        admission.reject(
+          reason === "draining" ? new LocalLaneDrain() : new IsolatedRpcError(reason),
+        );
       }
     }
     for (const admission of this.waitingControl.splice(0)) {
       admission.cleanup();
-      admission.reject(new IsolatedRpcError("closed"));
+      admission.reject(reason === "draining" ? new LocalLaneDrain() : new IsolatedRpcError(reason));
     }
   }
 

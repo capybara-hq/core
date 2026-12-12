@@ -262,7 +262,12 @@ class IsolatedConnectorSession {
     request: Record<string, unknown>,
     signal: AbortSignal = this.args.signal,
   ): Promise<unknown> {
-    // no silent reopen: a session whose lane is gone fails `closed`
+    if (this.lease.signal.reason instanceof IsolatedRpcError) throw this.lease.signal.reason;
+    if (
+      this.lease.signal.reason instanceof DOMException &&
+      this.lease.signal.reason.name === "TimeoutError"
+    )
+      throw new IsolatedRpcError("deadline");
     if (this.closing || this.lease.signal.aborted) throw new IsolatedRpcError("closed");
     const call = this.callbacks.begin(this.destinations);
     try {

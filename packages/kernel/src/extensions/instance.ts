@@ -367,6 +367,14 @@ export class ExtensionInstance {
     return this.dispose({ drainMs: 0 });
   }
 
+  /** Stop new work without firing ctx.draining on leased calls still within grace. */
+  beginIsolatedDrain(): void {
+    this.inflight.beginDrain();
+    void this.ctx.pauseWorkers().catch((err: unknown) => {
+      this.log.warn("plugin queue pause failed", { plugin: this.name, err });
+    });
+  }
+
   private async doDispose(opts: DisposeOptions): Promise<void> {
     const deadline = Date.now() + Math.max(0, opts.drainMs);
     this.inflight.close();

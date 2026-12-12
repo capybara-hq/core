@@ -7,6 +7,7 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import type { KernelLogger } from "../../log.js";
+import { enabledExtensionsByOrg } from "../enabled.js";
 import type { ServingMode, WorkKind } from "./lane-groups.js";
 
 export const MINUTE_MS = 60_000;
@@ -60,6 +61,7 @@ export class ServingDemand {
 
   percentile(now: number): Demand {
     this.book(now);
+    if (this.idleForWindow(now)) return { unary: 0, stream: 0 };
     const unary = new Map<number, number>();
     const stream = new Map<number, number>();
     const closedBefore = Math.floor(now / MINUTE_MS) * MINUTE_MS;
@@ -194,7 +196,23 @@ export class LaneDemandStore {
     this.timer.unref();
   }
 
-  async read(plugin: string, revision: string, limit: number): Promise<LaneDemandSample[]> {
+  /** Policy calls cannot spend their whole deadline starting a child on a new replica. */
+  async policyOrgs(plugin: string, limit: number, after?: string): Promise<string[]> {
+    // org-filter: deployment-wide policy warm hints, checked against the exact grant before launch
+    return asPlatform("read enabled policy groups", async () => {
+      let query = enabledExtensionsByOrg(this.kdb.db, [plugin]);
+      if (after) query = query.where("enabled_org.id", ">", after);
+      const rows = await query.orderBy("enabled_org.id").limit(limit).execute();
+      return rows.map((row) => row.org_id);
+    });
+  }
+
+  async read(
+    plugin: string,
+    revision: string,
+    limit: number,
+    policy = false,
+  ): Promise<LaneDemandSample[]> {
     // org-filter: deployment-wide startup sizing for this exact revision
     return asPlatform("read isolated lane startup demand", async () => {
       const rows = await this.kdb.db
@@ -203,7 +221,10 @@ export class LaneDemandStore {
         .where("plugin", "=", plugin)
         .where("revision", "=", revision)
         .where("sampled_at", ">=", new Date(Date.now() - DEMAND_WINDOW_MS))
+        .$if(policy, (q) => q.orderBy(sql`mode = 'org'`, "desc"))
         .orderBy(sql`greatest(unary_demand, stream_demand)`, "desc")
+        .orderBy("mode")
+        .orderBy("org_id")
         .limit(limit)
         .execute();
       return rows.map((row) => ({

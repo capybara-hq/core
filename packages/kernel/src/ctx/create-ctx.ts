@@ -667,6 +667,7 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   /**
    * 撤销第一步：停止取新的队列任务；`deadline`（epoch 毫秒）之后撤销队列 worker 时不再等进行中的任务。
    */
+  pauseWorkers(): Promise<void>;
   beginDispose(deadline: number): Promise<void>;
   /**
    * Aborted when this instance begins to be disposed (an upgrade, a replacement or an unload
@@ -2623,6 +2624,7 @@ export function createExtensionContext(
     serviceEventHandlers,
     ledger,
     draining: draining.signal,
+    pauseWorkers: () => queue.pauseWorkers(),
     async beginDispose(deadline) {
       drainDeadline = deadline;
       disposing = true;

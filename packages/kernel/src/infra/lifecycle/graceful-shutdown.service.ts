@@ -46,6 +46,13 @@ export const STOP_TIMEOUT_MS = 30_000;
 export class GracefulShutdown
   implements BeforeApplicationShutdown, OnApplicationShutdown, ShutdownState
 {
+  private started = false;
+  isStartupPending(): boolean {
+    return !this.started;
+  }
+  openStartupGate(): void {
+    if (!this.shuttingDown) this.started = true;
+  }
   private shuttingDown = false;
   private deadline: number | undefined;
   private readonly abort = new AbortController();

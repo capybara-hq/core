@@ -9,6 +9,7 @@ const METHOD = /^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)*$/;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 const messages = {
+  draining: "The isolated extension generation is draining",
   closed: "Isolated RPC channel closed",
   invalid: "Invalid isolated RPC frame",
   overloaded: "Isolated RPC budget exhausted",
@@ -32,6 +33,14 @@ export class IsolatedRpcError extends Error {
     this.name = "IsolatedRpcError";
   }
 }
+
+/** Only constructed by the local supervisor. Decoding a wire error never creates one. */
+export class LocalLaneDrain extends IsolatedRpcError {
+  constructor() {
+    super("draining");
+  }
+}
+export type CancelReason = "draining" | "deadline" | "refused" | "invalid" | "cancelled";
 
 /** The longest sanitized child error message the kernel logs. */
 export const CHILD_ERROR_DETAIL_MAX = 300;
@@ -104,7 +113,7 @@ export type RpcFrame =
    * message of its handler's own error, for the receiver's warn log (see `childErrorDetail`).
    */
   | (Message & { t: "error"; code: IsolatedRpcErrorCode; detail?: string })
-  | (Message & { t: "cancel" })
+  | (Message & { t: "cancel"; code?: CancelReason })
   /**
    * A lease renewal (see `IsolatedRpcPeer`): the granting peer extends its leased outgoing
    * request `id` by `timeoutMs` (at most the unary ceiling) from now.
@@ -210,6 +219,16 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
       }
       break;
     case "cancel":
+      if (
+        !binary &&
+        count === 4 &&
+        (value.code === "draining" ||
+          value.code === "deadline" ||
+          value.code === "refused" ||
+          value.code === "invalid" ||
+          value.code === "cancelled")
+      )
+        return { ...common, t: "cancel", code: value.code };
       if (!binary && count === 3) return { ...common, t: "cancel" };
       break;
     case "renew":

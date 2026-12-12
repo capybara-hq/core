@@ -77,7 +77,8 @@ import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "./tokens.js";
 /**
  * The stop phase budgets. Each phase waits `min(its budget, what is left of the total)`, where the
  * total is `STOP_TIMEOUT_MS` (30 s, `GracefulShutdown`) counted from the moment the shutdown
- * began, in this order: migrate 2 s (the start's in-flight kernel migration, aborted, until its
+ * began. The isolated drain overlaps the first phases and reserves 2 s for teardown.
+ * Other phase caps are migrate 2 s (the start's in-flight kernel migration, aborted, until its
  * session ended) → http 10 s → runs 10 s → plugins 5 s, 27 s in all. The bus subscriber, Redis and
  * the pool are closed after the phases by the infra modules (`onApplicationShutdown`) within what
  * is left of the same 30 s, so the whole stop never takes longer than 30 s.
@@ -86,8 +87,7 @@ import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "./tokens.js";
  * the deadline is disconnected.
  * The runs phase: this process's runs get the stop signal, stop at their next step boundary and
  * their jobs go back to the queue; runs over the budget are left to BullMQ's stalled-job handling
- * on another worker (spec 8.5). So when an earlier phase hangs, the extension queues still get at
- * least 5 s to drain.
+ * on another worker (spec 8.5).
  */
 export const STOP_BUDGET_MS = {
   migrate: 2_000,
@@ -416,18 +416,11 @@ export class KernelLifecycle
     // channel connection. An extension's `ctx.bus` subscription made during the load already
     // receives messages (the bus has no gate). The required pins and config-declared extensions are
     // all known here; the pass after the bootstrap step's second pass checks again what that pass
-    // added (optional and builtin plugins, whose queue workers start with it), and a refusal there
-    // closes the kernel, stopping its roles.
+    // added (optional and builtin plugins) before opening the role gates.
     await this.bootstrapReview.atStart({ ...(await reviewInput()), enforce: true });
     this.checkpoint();
-    // the extension queue workers the load defined start only now
-    this.host.openWorkers();
-    // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
-    // start gate: their timers are armed at application bootstrap, but no tick runs before the
-    // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's
-    // supervisor and webhook inbound
-    worker?.start();
-    if (gateway) await gateway.start(() => this.checkpoint());
+    await this.shutdown.trackInFlight(this.host.warmBeforeServing(this.shutdown.signal));
+    this.checkpoint();
     // Routes stay mounted and are resolved live: 503 extension.unavailable after an extension is revoked, back after it reloads (C17)
     this.http.mountPlugins(this.host.routeTable());
     // 订阅插件生命周期主题后补一次 reconcile（启动加载期间错过的消息，并写下第一轮心跳）
@@ -460,6 +453,18 @@ export class KernelLifecycle
       await this.extensionLifecycle.reconcile("bootstrap-review");
       this.checkpoint();
     }
+    // Include revisions added or approved by the second pass before claiming work.
+    await this.shutdown.trackInFlight(this.host.warmBeforeServing(this.shutdown.signal));
+    this.checkpoint();
+    // the extension queue workers the load defined start only now
+    this.shutdown.openStartupGate();
+    this.host.openWorkers();
+    // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
+    // start gate: their timers are armed at application bootstrap, but no tick runs before the
+    // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's
+    // supervisor and webhook inbound
+    worker?.start();
+    if (gateway) await gateway.start(() => this.checkpoint());
     // The extra manifest's defaults (the platform default theme), at every start whether or not
     // the step ran in it (compose's `init` usually ran it): its themes exist only once the second
     // pass imported them. A no-op once applied or once a super admin chose; never fails the start
@@ -634,7 +639,12 @@ export class KernelLifecycle
       budgetMs = Number.POSITIVE_INFINITY,
     ): Promise<boolean> => {
       try {
-        const done = await waitWithin(p, Math.min(budgetMs, shutdown.remainingMs()));
+        const remaining = Math.max(0, shutdown.remainingMs() - 2000);
+        if (!remaining) {
+          void p.catch((err) => log.error("shutdown step failed", { step: label, err }));
+          return false;
+        }
+        const done = await waitWithin(p, Math.min(budgetMs, remaining));
         if (!done) log.warn("shutdown step timed out", { step: label });
         return done;
       } catch (e) {
@@ -648,8 +658,8 @@ export class KernelLifecycle
     // of the start sequence); the host close aborts extension migrations and closes the ctx of a
     // setup in progress; the other start steps exit at their checkpoints. A listen in progress is
     // waited for in the http phase (closing while listening would leave the port open).
-    // Extension requests in progress (SSE and other long requests end on req.signal) are aborted
-    // first, otherwise they would use up the http phase
+    // Preserve dispatched isolated requests while revocation hints and the broker remain live.
+    const isolatedDrain = within("isolated-drain", this.host.drainReplica(shutdown.remainingMs()));
     this.httpApp?.abortPluginRequests();
     // Leave the replica presence first: the admin console stops counting this process at once
     await within("presence", this.presence.stop(), 1_000);
@@ -657,7 +667,10 @@ export class KernelLifecycle
     // in the runs phase (before the extension host closes: a job may call an extension)
     const { worker, gateway } = this;
     const scheduledStopped = worker?.stopSchedules(STOP_BUDGET_MS.http + STOP_BUDGET_MS.runs);
-    if (!this.listenStarted) await shutdown.drain(STOP_BUDGET_MS.migrate);
+    if (!this.listenStarted)
+      await shutdown.drain(
+        Math.min(STOP_BUDGET_MS.migrate, Math.max(0, shutdown.remainingMs() - 2000)),
+      );
     this.unwatchConfig?.();
     this.unwatchConfig = undefined;
     gateway?.unwatch();
@@ -669,22 +682,29 @@ export class KernelLifecycle
     // Device connections: closed (1001) and their leases handed back before the HTTP server
     // closes, so the machines reconnect to another gateway replica at once
     await within("devices", gateway?.stopDevices() ?? Promise.resolve(), DEVICES_STOP_MS);
-    // 不再接 reconcile（进行中的那次由宿主关闭收尾）
+    // The host finishes any reconcile already in progress.
     await within("plugin-lifecycle", this.extensionLifecycle.stop(), 1_000);
-    await within("grant-revocation-hints", this.revocations.stop(), 1_000);
-    // http 阶段：等 listen 与关闭 HTTP 共用一个截止时间；listen 卡满预算时关闭只剩 0ms，直接强制断开
+
+    // Listen and ordinary HTTP close share a deadline. Preserve only draining transports.
     const httpDeadline = Date.now() + STOP_BUDGET_MS.http;
-    if (this.listenStarted) await shutdown.drain(STOP_BUDGET_MS.http);
+    if (this.listenStarted)
+      await shutdown.drain(
+        Math.min(STOP_BUDGET_MS.http, Math.max(0, shutdown.remainingMs() - 2000)),
+      );
     const http = this.httpApp;
-    if (http && !(await within("http", http.close(), Math.max(0, httpDeadline - Date.now())))) {
-      http.closeAllConnections();
+    if (
+      http &&
+      !(await within("http", http.close(isolatedDrain), Math.max(0, httpDeadline - Date.now())))
+    ) {
+      http.closeAllConnections(true);
     }
     this.listening = undefined;
     // runs 阶段：停止领取运行、让本进程的运行在步骤边界停下并回到队列；再关闭运行队列的生产方连接。
     // 渠道长连接与之并行停止（中止 connect、释放租约），必须在插件关闭之前。
     const runsDeadline = Date.now() + STOP_BUDGET_MS.runs;
     const channelsStopped = gateway?.stopSupervisor();
-    const runsBudget = Math.min(STOP_BUDGET_MS.runs, shutdown.remainingMs()) - RUNS_FORCE_CLOSE_MS;
+    const runsBudget =
+      Math.min(STOP_BUDGET_MS.runs, shutdown.remainingMs() - 2000) - RUNS_FORCE_CLOSE_MS;
     const runsDrained = worker?.drainRuns(Math.max(0, runsBudget));
     if (runsDrained) await within("runs", runsDrained, STOP_BUDGET_MS.runs);
     const evalsDrained = worker?.drainEvals(
@@ -728,6 +748,9 @@ export class KernelLifecycle
       this.channelOutbound.close(),
       Math.max(CHANNELS_STOP_MIN_MS, runsDeadline - Date.now()),
     );
+    await isolatedDrain;
+    http?.finishPluginDrain();
+    await within("grant-revocation-hints", this.revocations.stop(), 1_000);
     await within("plugins", this.host.close(), STOP_BUDGET_MS.plugins);
     // 删掉本副本的加载状态行（尽力而为；崩溃副本心跳过期的行由 reconcile 清理）
     await within("plugin-status", this.replicaStatus.removeAll(), 1_000);

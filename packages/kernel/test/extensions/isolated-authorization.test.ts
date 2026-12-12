@@ -472,3 +472,24 @@ it("links each call to its grant only while the call runs, and a revocation stil
   expect(aborted).toHaveBeenCalledTimes(1);
   running?.release();
 });
+
+it("confirms only the original grant through epoch changes and concurrent revocation", async () => {
+  const { grants, state } = epochGrants();
+  const scope = { plugin: "p", orgId: "a" };
+  const check = vi.fn(async () => true);
+  const grant = await grants.issue(scope, check, undefined, instance().signal);
+  state.epoch = "2";
+  expect(await grant?.confirm?.()).toBe(true);
+  expect(check).toHaveBeenCalledTimes(2);
+  state.epoch = "3";
+  check.mockImplementationOnce(async () => {
+    grants.revoke(scope);
+    return true;
+  });
+  expect(await grant?.confirm?.()).toBe(false);
+  const replacement = await grants.issue(scope, check, undefined, instance().signal);
+  expect(await grant?.confirm?.()).toBe(false);
+  replacement?.release();
+  expect(await replacement?.confirm?.()).toBe(false);
+  grant?.release();
+});
