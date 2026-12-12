@@ -1073,6 +1073,7 @@ export interface ConversationTarget {
         deviceId: string | null;
         requestId: string;
         optionId: string;
+        approval?: SignedApproval;
     }): Promise<void>;
     deleted(a: ConversationTargetCall & {
         conversationId: string;
@@ -1098,6 +1099,7 @@ export interface ConversationTarget {
         mode?: string;
         text: string;
         messageId: string;
+        approval?: SignedApproval;
     }): Promise<void>;
     stop(a: ConversationTargetCall & {
         conversationId: string;
@@ -1375,7 +1377,12 @@ export interface DeviceAccessCtx {
         handoffConversationId: string;
         done: boolean;
     }): Promise<void>;
-    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
+    delegations(at: DeviceToolScope | DevicePersonScope, req: {
+        service: string;
+    }): Promise<SignedApproval[]>;
+    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec, options?: {
+        approvals?: SignedApproval[];
+    }): Promise<DeviceServiceStatus>;
     ensureService(call: ToolCallContext, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     grantLoopbackPort(scope: DeviceAccessScope & {
         service: string;
@@ -1386,6 +1393,7 @@ export interface DeviceAccessCtx {
         body: Uint8Array;
         timeoutMs: number;
         ifRunning?: boolean;
+        approvals?: SignedApproval[];
     }): Promise<Uint8Array>;
     loopbackPorts(scope: DeviceAccessScope & {
         service: string;
@@ -1411,6 +1419,13 @@ export interface DeviceAccessCtx {
         timeoutMs: number;
         ifRunning?: boolean;
     }): Promise<Uint8Array>;
+    requestSignature(at: DeviceToolScope, req: {
+        service: string;
+        kind: "host-call" | "delegation";
+        scope: JsonValue;
+        text: string;
+        expiresInMs?: number;
+    }): Promise<SignedApproval>;
     requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): void;
     revokeLoopbackPort(scope: DeviceAccessScope & {
         service: string;
@@ -2159,6 +2174,15 @@ export function encodeServiceEventFrame(e: {
 export function encodeServiceMessage(body: Uint8Array): Uint8Array;
 
 // @public
+export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): Uint8Array;
+
+// @public
+export function encodeServiceVerifiedFrame(frame: ServiceVerifiedFrame): Uint8Array;
+
+// @public
+export function encodeServiceVerifyFrame(frame: ServiceVerifyFrame): Uint8Array;
+
+// @public
 export function encodeViewerContext(ctx: DeviceServiceViewerContext): Uint8Array;
 
 // @public
@@ -2487,6 +2511,7 @@ export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissio
         hostServices?: PermissionDeclaration<string>[];
         loopbackPorts?: PermissionFlagDeclaration;
         siteAccess?: PermissionFlagDeclaration;
+        signingTexts?: NonNullable<ExtensionPermissions["deviceAccess"]>["signingTexts"];
     };
     // Warning: (ae-forgotten-export) The symbol "WithPurpose" needs to be exported by the entry point index.d.ts
     //
@@ -2530,6 +2555,7 @@ export interface ExtensionPermissions {
         loopbackPorts?: boolean;
         siteAccess?: boolean;
         hostServices?: string[];
+        signingTexts?: Record<string, SigningTextTemplate>;
     };
     dialIn?: {
         protocol: string;
@@ -3057,6 +3083,13 @@ export type HookVerdict = void | {
 
 // @public
 export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"];
+
+// @public
+export const HOST_SERVICE_VERIFY_LIMITS: Readonly<{
+    approvalBytes: 20480;
+    statementBytes: 16384;
+    verifiesPerSecond: 20;
+}>;
 
 // @public
 export function hostCallSubject(scope: JsonValue): Promise<string>;
@@ -4587,10 +4620,13 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
 export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope;
 
 // @public
-export function parseServiceEventFrame(b: Uint8Array): {
-    seq: number;
-    body: Uint8Array;
-} | null;
+export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null;
+
+// @public
+export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | ServiceVerifyFrame | null;
+
+// @public
+export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null;
 
 // @public
 export function parseSetupGuide(source: string): ParsedSetupGuide;
@@ -5557,6 +5593,9 @@ export function renderSetupGuide(source: string, input: {
 }): RenderedSetupGuideDoc;
 
 // @public
+export function renderSigningText(template: SigningTextTemplate, scope: JsonValue, locale: keyof SigningTextTemplate): string;
+
+// @public
 export function renderSkillBody(body: string, invocation: SkillInvocation, args: string, skillName: string, digest: string, skillsRoot?: string): string;
 
 // @public
@@ -6116,9 +6155,60 @@ export interface ServiceBlockedHost {
 export type ServiceConnectionKind = (typeof SERVICE_CONNECTION_KINDS)[number];
 
 // @public
+export interface ServiceEventFrame {
+    body: Uint8Array;
+    seq: number;
+}
+
+// @public
 export class ServiceMessageDecoder {
     push(chunk: Uint8Array): Uint8Array[];
 }
+
+// @public
+export interface ServiceRequestEnvelope {
+    approvals?: SignedApproval[];
+    kind: "request";
+}
+
+// @public
+export interface ServiceVerifiedFrame {
+    id: string;
+    op: "verified";
+    result: ServiceVerifyResult;
+}
+
+// @public
+export interface ServiceVerifyFrame {
+    approval: SignedApproval;
+    id: string;
+    op: "verify";
+}
+
+// @public
+export type ServiceVerifyResult = {
+    valid: false;
+    reason: VerifyReason;
+    digest?: string;
+} | ({
+    valid: true;
+    digest: string;
+    service: string;
+    issuedAt: number;
+    expiresAt: number;
+    conversationId?: string;
+    taskId?: string;
+    keyId: string;
+    clientName: string;
+} & ({
+    kind: "host-call";
+    scope: JsonValue;
+    lifetime: "call";
+} | {
+    kind: "delegation";
+    scope?: JsonValue;
+    lifetime: "conversation" | "device";
+}));
 
 // @public
 export const SETUP_CHECK_ID_RE: RegExp;
@@ -6415,6 +6505,9 @@ export const SIGNING_KEY_ID_RE: RegExp;
 export const SIGNING_KEY_MIN_RSA_BITS = 2048;
 
 // @public
+export const SIGNING_TEXT_ID_RE: RegExp;
+
+// @public
 export function signingKeyIssue(key: Pick<PinnedKey, "alg" | "publicKeySpki">): Promise<string | null>;
 
 // @public
@@ -6422,6 +6515,12 @@ export type SigningKeySubject = Omit<PinnedKey, "signCount">;
 
 // @public
 export function signingKeySubject(key: SigningKeySubject): string;
+
+// @public
+export interface SigningTextTemplate {
+    en: string;
+    zh: string;
+}
 
 // @public
 export const SILENT_TOOL_KEY_PREFIX = "permissions.tools.silent:";
@@ -6631,6 +6730,10 @@ export interface TargetDeviceOptions {
 export interface TargetOption {
     id: string;
     label: LocalizedName;
+    signing?: {
+        scope: JsonValue;
+        text: string;
+    };
 }
 
 // @public

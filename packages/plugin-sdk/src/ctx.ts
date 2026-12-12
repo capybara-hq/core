@@ -6,6 +6,7 @@ import type {
   ServiceBlockedHost,
 } from "./device-provider.js";
 import type { ConsentState } from "./device-rules.js";
+import type { SignedApproval } from "./device-signed-approval.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
@@ -269,16 +270,58 @@ export interface DeviceAccessCtx {
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
    * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
    * scope the kernel did not issue).
+   * `approvals` (at most 32) authorize the start on the machine. Supply a call-lifetime
+   * `host-service` approval bound to this start or a live delegation covering the service.
    */
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
+    options?: { approvals?: SignedApproval[] },
   ): Promise<DeviceServiceStatus>;
-  /** One request to a running host service; `ifRunning` as in {@link request}. */
+  /**
+   * One request to a running host service; `ifRunning` as in {@link request}. Use the local
+   * service name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
+   * `<extension>.<service>` on the wire. The running service verifies the supplied approvals
+   * (at most 32).
+   */
   hostRequest(
     at: DeviceToolScope | DevicePersonScope,
-    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+    req: {
+      service: string;
+      body: Uint8Array;
+      timeoutMs: number;
+      ifRunning?: boolean;
+      approvals?: SignedApproval[];
+    },
   ): Promise<Uint8Array>;
+  /**
+   * Asks the person to sign a statement for this host service in the tool call's conversation.
+   * Use the local name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
+   * `<extension>.<service>` in the statement. A `host-call` lasts at most 15 minutes and can
+   * be used once. A `delegation` has conversation lifetime (at most 24 hours), grants only
+   * `host-service` for the named service, and binds the supplied scope to that service.
+   * `text` names a template in `permissions.deviceAccess.signingTexts`. Throws
+   * `approval_denied` when the person declines or `signature_unavailable` when the device has
+   * no owner or enrolled key.
+   */
+  requestSignature(
+    at: DeviceToolScope,
+    req: {
+      service: string;
+      kind: "host-call" | "delegation";
+      scope: JsonValue;
+      text: string;
+      expiresInMs?: number;
+    },
+  ): Promise<SignedApproval>;
+  /**
+   * The person's live delegations for the device and the local host service named in
+   * `permissions.deviceAccess.hostServices`. Returned approvals name the qualified service.
+   */
+  delegations(
+    at: DeviceToolScope | DevicePersonScope,
+    req: { service: string },
+  ): Promise<SignedApproval[]>;
   /**
    * Registers the handler of the events a host service of this extension emits (the service
    * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers

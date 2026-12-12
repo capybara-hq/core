@@ -291,6 +291,30 @@ describe("targets and the first message", () => {
     });
   });
 
+  it("lists modes with valid signing metadata and rejects malformed metadata", async () => {
+    const mode = {
+      id: "plan",
+      label: { zh: "计划", en: "Plan" },
+      signing: { scope: { roots: ["$project"] }, text: "allow_plan" },
+    };
+    const options = { ...onDevice(device), modes: [mode] };
+    setFakeTargetDevices([options]);
+    const url = `/api/v1/orgs/${orgId}/conversation-targets`;
+    const valid = await owner({ method: "GET", url });
+    expect(valid.statusCode, valid.body).toBe(200);
+    expect(valid.json().targets[0].target.devices[0].modes).toEqual([mode]);
+
+    for (const signing of [
+      { scope: { roots: [1.5] }, text: "allow_plan" },
+      { scope: { roots: ["/"] }, text: "Allow plan" },
+    ]) {
+      setFakeTargetDevices([{ ...options, modes: [{ ...mode, signing }] }]);
+      const invalid = await owner({ method: "GET", url });
+      expect(invalid.statusCode, invalid.body).toBe(200);
+      expect(invalid.json().targets).toEqual([]);
+    }
+  });
+
   it("creates an external conversation from the first message and the target echoes", async () => {
     const listening = stopListeners(ExternalCallsProcessor);
     setFakeTargetDevices([
