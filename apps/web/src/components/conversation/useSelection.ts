@@ -259,9 +259,9 @@ export type DeviceChoice = {
    */
   unavailable?: string;
   /**
-   * Undefined when the person has no device and cannot create one (no device provider is on in
-   * the org): the composer then has no top strip. With no device but a provider, the picker
-   * reads "No device" and offers only "New device".
+   * Disabled while devices load. Undefined if the read fails or the person has no device and
+   * cannot create one: the composer then has no top strip. With no device but a provider, the
+   * picker reads "No device" and offers only "New device".
    */
   picker: PickerProps | undefined;
   /**
@@ -302,7 +302,7 @@ const PROJECT_ITEM = "project:";
  */
 export function useDeviceChoice(
   orgId: string,
-  fullList: DeviceList | undefined,
+  { data: fullList, isPending }: { data: DeviceList | undefined; isPending: boolean },
   /**
    * A local agent is chosen: only the devices it is on are listed, one where it is not ready is
    * shown disabled with the readiness hint, and the single device left is locked.
@@ -311,6 +311,7 @@ export function useDeviceChoice(
 ): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
+  const common = useTranslations("common");
   const nameOf = useDeviceName();
   const [picked, setPicked] = useState<string | null>(null);
   /** The project picked, with the device it belongs to. */
@@ -336,6 +337,19 @@ export function useDeviceChoice(
   // while the device's projects are read the project picker stands disabled on free mode, so it
   // does not pop in later; it is absent only once the read found none (or failed)
   const projectsLoading = id !== undefined && projectsRead.isPending;
+  if (isPending) {
+    return {
+      deviceId: undefined,
+      project: undefined,
+      picker: {
+        label: t("pickDevice"),
+        value: common("loading"),
+        disabled: true,
+        groups: [],
+        onPick: () => {},
+      },
+    };
+  }
   if (list === undefined || !deviceChoiceShown(list)) {
     return { deviceId: undefined, project: undefined, picker: undefined };
   }
