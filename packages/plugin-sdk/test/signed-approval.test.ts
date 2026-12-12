@@ -36,6 +36,7 @@ const statement: SignedStatement = {
   origin: "https://capy.example.com",
   orgId: "org-1",
   deviceId: "dev-1",
+  keysEpoch: "epoch-1",
   kind: "directory",
   subject: "/Users/ann/src/app",
   lifetime: "conversation",
@@ -309,6 +310,7 @@ describe("vectors", () => {
         rpId: v.rpId,
         orgId: st.orgId,
         deviceId: v.deviceId,
+        keysEpoch: st.keysEpoch,
         now: v.now,
         expect: { kind: st.kind as "directory", subject: st.subject, lifetime: st.lifetime },
       });

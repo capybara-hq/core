@@ -237,10 +237,12 @@ describe("the machine admits widening parts only by signatures", () => {
     expect(
       await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/x"], approvals: [other] })),
     ).toMatchObject({ ok: false, reason: "wrong_device" });
-    const late = await m.passkey.sign(statement("directory", "/srv/x", "conversation", T0 - 5_000));
-    // issued before the enrollment (T0 - 1 s): a statement of an earlier enrollment
+    // signed for an earlier enrollment of the keys: refused, exactly, whatever its time
+    const earlier = await m.passkey.sign(
+      statement("directory", "/srv/x", "conversation", T0, { keysEpoch: "earlier-epoch" }),
+    );
     expect(
-      await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/x"], approvals: [late] })),
+      await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/x"], approvals: [earlier] })),
     ).toMatchObject({ ok: false, reason: "revoked" });
   });
 });

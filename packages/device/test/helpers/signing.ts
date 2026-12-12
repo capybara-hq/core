@@ -37,6 +37,8 @@ export const T0 = Math.floor(Date.now() / 1000) * 1000 - 300_000;
  * counts as before it, so the keys are enrolled that much (and a second) before {@link T0}.
  */
 export const ENROLLED_AT = T0 - CLOCK_SKEW_MS - 1000;
+/** The keys epoch the helper's machine is enrolled under; statements name it by default. */
+export const EPOCH = "test-epoch";
 
 // A software signing key of the device's own tests: `check:deps` keeps packages/device from
 // importing anything outside its package, the testing package's fake authenticator included.
@@ -174,6 +176,7 @@ export function statement(
     origin: ORIGIN,
     orgId: ORG,
     deviceId: DEVICE,
+    keysEpoch: EPOCH,
     kind,
     subject,
     lifetime,
@@ -266,6 +269,7 @@ export async function machine(
     signatures.keys.enroll(
       keys.map((k) => k.key),
       ENROLLED_AT,
+      EPOCH,
     );
   return {
     dir,

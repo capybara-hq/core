@@ -46,7 +46,11 @@ interface RequestInput {
   accountId: string;
   deviceId: string;
   conversationId?: string;
-  statement: SignedStatement;
+  /**
+   * The statement to sign. Its `keysEpoch` is the machine's mirrored keys epoch, filled in here
+   * (a caller that names one must name that one): the machine refuses any other enrollment's.
+   */
+  statement: Omit<SignedStatement, "keysEpoch"> & { keysEpoch?: string };
   hostRetry?: HostConsentStart;
 }
 
@@ -169,7 +173,17 @@ export class SigningRequests {
   }
 
   async create(input: RequestInput): Promise<SigningRequest> {
-    const { statement, orgId, accountId, deviceId, conversationId } = input;
+    const { orgId, accountId, deviceId, conversationId } = input;
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    if (device.logged_out_at || !machine?.epoch) throw unavailable();
+    if (input.statement.keysEpoch !== undefined && input.statement.keysEpoch !== machine.epoch)
+      throw new ApiError(
+        "validation_failed",
+        "Give a valid signing statement bound to this device.",
+      );
+    // bound to the machine's current enrollment, exactly: a new login refuses it on the machine
+    const statement: SignedStatement = { ...input.statement, keysEpoch: machine.epoch };
     const now = Date.now();
     const answerBy =
       statement.kind === "machine-consent"
@@ -188,9 +202,6 @@ export class SigningRequests {
         "validation_failed",
         "Give a valid signing statement bound to this device.",
       );
-    const device = await this.device(orgId, accountId, deviceId);
-    const machine = await this.machine(orgId, deviceId);
-    if (device.logged_out_at || !machine?.epoch) throw unavailable();
     const keys = await this.keys(orgId, accountId, machine.pinned_keys);
     if (keys.length === 0) throw unavailable();
     if (conversationId !== undefined) {
@@ -379,7 +390,7 @@ export class SigningRequests {
       machine.pinned_keys,
       binding,
       approval,
-      machine.keys_revision?.enrolledAt,
+      machine.epoch,
     );
     if (reason !== null) return reason;
     if (expected.kind === "machine-consent") {
@@ -430,7 +441,7 @@ export class SigningRequests {
       machine.pinned_keys,
       { kind: "machine-consent-remove", subject: approval.statement.subject, lifetime: "device" },
       approval,
-      machine.keys_revision?.enrolledAt,
+      machine.epoch,
     );
     if (reason === null && !(await this.recordExists(orgId, deviceId, approval))) {
       await this.ops.owe(orgId, deviceId, { type: "record", approval });
@@ -538,7 +549,7 @@ export class SigningRequests {
         m.pinned_keys,
         { kind: "key-remove", subject: keyId, lifetime: "device" },
         approval,
-        m.keys_revision?.enrolledAt,
+        m.keys_revision?.epoch ?? "",
         counters,
       );
       if (reason !== null) return reason;
@@ -651,7 +662,8 @@ export class SigningRequests {
     pinned: unknown,
     expect: ExpectedSubject,
     approval: SignedApproval,
-    enrolledAt?: number,
+    /** The machine's mirrored keys epoch: a statement of another enrollment is refused. */
+    keysEpoch: string,
     counters?: Map<string, number>,
   ): Promise<string | null> {
     const keys = await this.keys(orgId, accountId, pinned, true);
@@ -676,7 +688,7 @@ export class SigningRequests {
       deviceId,
       expect,
       now: Date.now(),
-      ...(enrolledAt !== undefined && { enrolledAt }),
+      keysEpoch,
     });
     if (!result.valid)
       return this.auditRefusal(orgId, accountId, deviceId, approval.statement.kind, result.reason);

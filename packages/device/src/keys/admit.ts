@@ -140,6 +140,8 @@ function refusalText(reason: SignedAdmissionReason, kind: ApprovalKind, noKeys: 
   if (noKeys) return NO_KEY_TEXT;
   if (reason === "missing")
     return `This machine needs the person's signature to allow this ${kind}; none admits it.`;
+  if (reason === "revoked")
+    return `This machine refused the signed ${kind} approval (revoked): it was revoked on this computer, or signed for an earlier enrollment of its keys, or just before a revocation here; sign it again, and if it was revoked here a moment ago, try again in a couple of minutes.`;
   return `This machine refused the signed ${kind} approval (${reason}).`;
 }
 
@@ -278,7 +280,7 @@ export class MachineSignatures {
         }
         firstFailure ??= out;
       }
-      if (!ok && part.kind === "directory") ok = this.recordedDirectory(part.path, file.enrolledAt);
+      if (!ok && part.kind === "directory") ok = this.recordedDirectory(part.path, file.epoch);
       if (!ok)
         for (const d of delegations) {
           const out = await d.out;
@@ -340,11 +342,11 @@ export class MachineSignatures {
         const first = remember[0] as VerifiedStatement;
         const kind = (used.get(first.digest) as Verified).approval.statement.kind;
         return this.refusal(
-          "replayed",
+          "full",
           kind,
           first.digest,
           false,
-          "This machine remembers as many signed approvals as it can; revoke some on the device page, then try again.",
+          "This computer has too many remembered approvals; revoke some on the device page.",
         );
       }
       if (!this.replay.spend(spend, now)) {
@@ -585,6 +587,7 @@ export class MachineSignatures {
           digest: v.digest,
           keyId: v.keyId,
           issuedAt: s.issuedAt,
+          keysEpoch: s.keysEpoch,
         });
         return { applied: true };
       }
@@ -657,7 +660,8 @@ export class MachineSignatures {
         orgId: ctx.orgId,
         deviceId: ctx.deviceId,
         now: ctx.now,
-        ...(ctx.enrolledAt !== undefined && { enrolledAt: ctx.enrolledAt }),
+        // the enrollment is bound by the keys epoch the statement names, exactly
+        keysEpoch: ctx.epoch,
         seen: (nonce) => this.replay.seen(nonce, useId),
         revokedBefore: (s) => this.revocations.revokedBefore(s, retired ? undefined : a.keyId),
       } as Parameters<typeof verifySignedApproval>[1]);
@@ -680,11 +684,13 @@ export class MachineSignatures {
     };
   }
 
-  /** A recorded project directory for exactly `root`, when no revocation or enrollment refuses it. */
-  private recordedDirectory(root: string, enrolledAt: number | undefined): Admission | undefined {
+  /**
+   * A recorded project directory for exactly `root`, recorded under the current enrollment and
+   * not revoked since.
+   */
+  private recordedDirectory(root: string, epoch: string): Admission | undefined {
     const d = this.signed.directories().find((x) => x.root === root);
-    if (!d) return undefined;
-    if (enrolledAt === undefined || d.issuedAt < enrolledAt + CLOCK_SKEW_MS) return undefined;
+    if (!d || d.keysEpoch !== epoch) return undefined;
     if (this.revocations.isRevoked(d.digest)) return undefined;
     // its key's removal does not refuse it: a remembered approval stays until revoked (§5.4)
     const revokedAt = this.revocations.revokedBefore(

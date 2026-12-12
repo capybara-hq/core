@@ -19,6 +19,8 @@ export interface RecordedDirectory {
   digest: string;
   keyId: string;
   issuedAt: number;
+  /** The keys epoch its statement named: a new enrollment no longer admits it. */
+  keysEpoch: string;
 }
 
 /**
@@ -64,10 +66,17 @@ function parseSigned(raw: unknown): SignedFile {
       typeof d.digest !== "string" ||
       !STATEMENT_DIGEST_ID_RE.test(d.digest) ||
       typeof d.keyId !== "string" ||
-      !isCount(d.issuedAt)
+      !isCount(d.issuedAt) ||
+      typeof d.keysEpoch !== "string"
     )
       throw bad("a recorded directory is malformed");
-    return { root: d.root, digest: d.digest, keyId: d.keyId, issuedAt: d.issuedAt };
+    return {
+      root: d.root,
+      digest: d.digest,
+      keyId: d.keyId,
+      issuedAt: d.issuedAt,
+      keysEpoch: d.keysEpoch,
+    };
   });
   const verified = raw.verified.map((v): VerifiedStatement => {
     if (

@@ -443,9 +443,71 @@ describe("M5: the remembered verifications", () => {
       {},
       rules({ privateHosts: ["db.lan:5432"], approvals: [host] }),
     );
-    expect(r).toMatchObject({ ok: false, reason: "replayed" });
-    expect((r as { message: string }).message).toContain("remembers as many signed approvals");
+    expect(r).toMatchObject({ ok: false, reason: "full" });
+    expect((r as { message: string }).message).toMatch(
+      /^approval_signature_invalid\[full kind=private-host\]: This computer has too many remembered approvals; revoke some on the device page/,
+    );
     expect(m.signatures.signed.read().verified).toHaveLength(VERIFIED_MAX);
     expect(m.signatures.signed.verified("d0", m.passkey.key.keyId)).toBeDefined();
+  });
+});
+
+describe("fix round 3: the enrollment bound by the keys epoch", () => {
+  it("a statement signed right after a login verifies; one of the earlier enrollment never does", async () => {
+    m = await machine();
+    const earlier = statement("private-host", "db.lan:5432", "device", T0);
+    // the person logs in again: a new enrollment (new epoch), the same passkey chosen again
+    m.clock.now = T0 + 60_000;
+    m.signatures.keys.enroll([m.passkey.key], m.clock.now, "epoch-2");
+    // signed the same second, for the new enrollment: no dead zone after a login
+    const after = await m.passkey.sign(
+      statement("private-host", "db.lan:5432", "device", m.clock.now, { keysEpoch: "epoch-2" }),
+    );
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { operationId: "a" },
+          rules({ privateHosts: ["db.lan:5432"], approvals: [after] }),
+        )
+      ).ok,
+    ).toBe(true);
+    // what the deployment kept from the earlier enrollment is refused, whatever its date (signed
+    // last here, so its sign count is the highest: the epoch alone refuses it)
+    const before = await m.passkey.sign(earlier);
+    const r = await m.signatures.admitWidening(
+      { operationId: "b" },
+      rules({ privateHosts: ["db.lan:5432"], approvals: [before] }),
+    );
+    expect(r).toMatchObject({ ok: false, reason: "revoked" });
+    expect((r as { message: string }).message).toContain("earlier enrollment");
+  });
+
+  it("a recorded project directory of the earlier enrollment no longer admits writes", async () => {
+    m = await machine();
+    const project = await m.passkey.sign(statement("directory", "/srv/proj", "device", T0));
+    expect(await m.signatures.applySigned({ type: "record", approval: project })).toEqual({
+      applied: true,
+    });
+    const r = rules({ writeRoots: ["/srv/proj"] });
+    expect((await m.signatures.admitWidening({}, r)).ok).toBe(true);
+    m.signatures.keys.enroll([m.passkey.key], T0 + 1000, "epoch-2");
+    expect(await m.signatures.admitWidening({}, r)).toMatchObject({ ok: false, reason: "missing" });
+  });
+
+  it("a revocation of the subject keeps its short margin, and says to try again shortly", async () => {
+    m = await machine();
+    m.consent.set("outsideSandbox", "on");
+    const host = await m.passkey.sign(
+      statement("private-host", "db.lan:5432", "device", T0 + 60_000),
+    );
+    // the owner removed this remembered host on the machine a minute before it was signed
+    m.signatures.revocations.revokeSubject("private-host:db.lan:5432", T0);
+    m.clock.now = T0 + 60_000;
+    const r = await m.signatures.admitWidening(
+      {},
+      rules({ privateHosts: ["db.lan:5432"], approvals: [host] }),
+    );
+    expect(r).toMatchObject({ ok: false, reason: "revoked" });
+    expect((r as { message: string }).message).toContain("try again in a couple of minutes");
   });
 });

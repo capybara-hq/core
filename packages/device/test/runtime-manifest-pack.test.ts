@@ -22,6 +22,7 @@ import {
   createFakePasskey,
   DEVICE,
   ENROLLED_AT,
+  EPOCH,
   ORG,
   ORIGIN,
   RP_ID,
@@ -283,7 +284,7 @@ it("a signed approval verifies with the installed package's own code", async () 
   const state = join(dir, "signed-state");
   await mkdir(state, { mode: 0o700 });
   const passkey = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
-  new KeyStore(state).enroll([passkey.key], ENROLLED_AT);
+  new KeyStore(state).enroll([passkey.key], ENROLLED_AT, EPOCH);
   const signed = await passkey.sign(statement("directory", "/srv/data", "conversation", T0));
   const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
   const forged = await stranger.sign(statement("directory", "/srv/data", "conversation", T0));

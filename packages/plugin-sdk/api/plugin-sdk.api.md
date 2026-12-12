@@ -6447,10 +6447,13 @@ export interface ShellChromeTokens {
 }
 
 // @public
+export const SIGNED_ADMISSION_REASONS: readonly SignedAdmissionReason[];
+
+// @public
 export const SIGNED_SCOPE_MAX_BYTES = 4096;
 
 // @public
-export type SignedAdmissionReason = VerifyReason | "missing";
+export type SignedAdmissionReason = VerifyReason | "missing" | "full";
 
 // @public
 export interface SignedApproval {
@@ -6477,6 +6480,7 @@ export interface SignedStatement {
     deviceId: string;
     expiresAt: number;
     issuedAt: number;
+    keysEpoch: string;
     kind: ApprovalKind;
     lifetime: Lifetime;
     nonce: string;
@@ -7968,6 +7972,7 @@ export interface VerifyContext {
     deviceId: string;
     enrolledAt?: number;
     keys: PinnedKey[];
+    keysEpoch: string;
     now: number;
     orgId: string;
     origin: string;

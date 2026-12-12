@@ -40,6 +40,7 @@ export async function seedSigningDelegation(
     origin: "https://cap.example.test",
     orgId,
     deviceId,
+    keysEpoch: "test-epoch",
     kind: "delegation",
     lifetime: "device",
     subject: delegationSubject({

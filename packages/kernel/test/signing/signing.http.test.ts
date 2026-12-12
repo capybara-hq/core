@@ -44,6 +44,8 @@ let orgId: string;
 let accountId: string;
 let signer: Awaited<ReturnType<typeof createFakePasskey>>;
 const deviceId = randomUUID();
+/** The keys epoch the device's machine reported (mirrored in `keys_revision`). */
+const keysEpoch = randomUUID();
 let subjectNumber = 0;
 
 function statement(kind: "machine-consent" | "machine-consent-remove"): SignedStatement {
@@ -53,6 +55,7 @@ function statement(kind: "machine-consent" | "machine-consent-remove"): SignedSt
     origin,
     orgId,
     deviceId,
+    keysEpoch,
     kind,
     subject: machineConsentSubject({
       service: `example.s${++subjectNumber}`,
@@ -272,17 +275,39 @@ async function pinnedSigner() {
         os: "linux",
         arch: "x64",
         pinned_keys: pins,
-        keys_revision: JSON.stringify({ epoch: randomUUID(), revision: 1 }),
+        keys_revision: JSON.stringify({ epoch: keysEpoch, revision: 1 }),
       })
       .execute();
   return s;
 }
 
-async function requestFor(s: SignedStatement) {
+async function requestFor(s: Omit<SignedStatement, "keysEpoch"> & { keysEpoch?: string }) {
   return withOrgScope(orgId, () =>
     kernel.app.get(SigningRequests).create({ orgId, accountId, deviceId, statement: s }),
   );
 }
+
+it("a signing request binds the machine's mirrored keys epoch into its statement", async () => {
+  await pinnedSigner();
+  // the caller names no epoch: the kernel fills in the one the machine reported
+  const { keysEpoch: _none, ...unbound } = statement("machine-consent");
+  const request = await requestFor(unbound);
+  expect(request.statement.keysEpoch).toBe(keysEpoch);
+  expect(request.challenge).toBe(await statementDigestId(request.statement));
+  // a statement naming another enrollment is not one the machine would accept
+  await expect(
+    requestFor({ ...statement("machine-consent"), keysEpoch: "an-earlier-epoch" }),
+  ).rejects.toMatchObject({ code: "validation_failed" });
+  // and an assertion over a statement of another epoch is refused as revoked
+  const other = await pinnedSigner();
+  const stale = await requestFor(statement("machine-consent"));
+  const response = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${stale.id}/assertion`,
+    payload: await other.sign({ ...stale.statement, keysEpoch: "an-earlier-epoch" }),
+  });
+  expect(response.json()).toMatchObject({ error: { code: "approval_signature_invalid" } });
+});
 
 it("a wrong origin is refused and audited", async () => {
   const s = await pinnedSigner();

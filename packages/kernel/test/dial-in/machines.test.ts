@@ -458,6 +458,7 @@ it.each(["logout", "deleted", "replaced"] as const)(
       origin: "https://cap.example",
       orgId,
       deviceId,
+      keysEpoch: "test-epoch",
       kind: "machine-consent",
       subject: machineConsentSubject({ switch: "outside-sandbox" }),
       lifetime: "device",

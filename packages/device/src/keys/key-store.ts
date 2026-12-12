@@ -217,12 +217,12 @@ export class KeyStore {
    * A new enrollment (`login`, `keys add`): replaces every pinned key with `keys` (a clean slate,
    * ruling 1), a new epoch, and `enrolledAt` as the cutoff for every statement.
    */
-  enroll(keys: PinnedKey[], enrolledAt: number): void {
+  enroll(keys: PinnedKey[], enrolledAt: number, epoch: string = newEpoch()): void {
     if (keys.length > DEVICE_PINNED_KEYS_MAX)
       throw new Error(`At most ${DEVICE_PINNED_KEYS_MAX} keys can be pinned`);
     withStateLock(this.dir, () =>
       // a clean slate: the keys retired in the earlier enrollment go too
-      this.write({ version: 1, epoch: newEpoch(), enrolledAt, revision: 1, keys, retired: [] }),
+      this.write({ version: 1, epoch, enrolledAt, revision: 1, keys, retired: [] }),
     );
   }
 

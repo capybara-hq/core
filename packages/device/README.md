@@ -230,8 +230,11 @@ A write root reached through a link is refused, by the checks and by the backend
 signature, a delegation root and the workspace name the directory itself. A removed key is kept
 as retired: it still verifies the remembered approvals (private hosts, a conversation's
 directories) this machine verified with it before its removal, never anything else; `status`
-lists it, and a new enrollment or `logout` drops it. A cutoff (a revocation, the enrollment)
-refuses what was issued up to two minutes after it, the clock skew a statement may carry.
+lists it, and a new enrollment or `logout` drops it. Every statement names the keys epoch of the
+enrollment it is for (the hello reports it, the kernel mirrors it): a new `login` or `keys add`
+refuses everything signed before it, exactly, and the person can sign right away. A revocation on
+this computer refuses what was issued up to two minutes after it (the clock skew a statement may
+carry): signing the same thing again works a couple of minutes later.
 
 The program checks every signature itself, before an operation reaches a consent dialog or a
 worker: against a pinned key, this deployment's origin, this device, the exact operation (the
