@@ -124,6 +124,8 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "device.key_enrolled": "deviceKeyEnrolled",
   "device.key_removed": "deviceKeyRemoved",
   "device.signature_refused": "deviceSignatureRefused",
+  "device.approval_signed": "deviceApprovalSigned",
+  "device.delegation_signed": "deviceDelegationSigned",
   "device.delegation_revoked": "deviceDelegationRevoked",
   "device.machine_consent_signed": "deviceMachineConsentSigned",
   "device.machine_consent_removed": "deviceMachineConsentRemoved",

@@ -202,9 +202,9 @@ it("erases an account's signing keys and delegations while preserving other acco
     VALUES ('signing-key-erased', 'signing-org', 'signing-erasure', 'app', -7, 'spki', 'Client', now()),
       ('signing-key-kept', 'signing-org', 'signing-other', 'app', -7, 'spki', 'Client', null);
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, conversation_id, statement, signature, expires_at)
-    VALUES ('signing-grant-erased', 'signing-org', 'signing-device', 'signing-erasure', 'signing-conv', '{}', '{}', now() + interval '1 day'),
-      ('signing-grant-kept', 'signing-org', 'signing-device', 'signing-other', 'signing-conv', '{}', '{}', now() + interval '1 day');
+      (id, org_id, device_id, account_id, conversation_id, statement, signature, expires_at, revoked_at)
+    VALUES ('signing-grant-erased', 'signing-org', 'signing-device', 'signing-erasure', 'signing-conv', '{}', '{}', now() + interval '1 day', now()),
+      ('signing-grant-kept', 'signing-org', 'signing-device', 'signing-other', 'signing-conv', '{}', '{}', now() + interval '1 day', null);
   `.execute(db);
 
   const residual = () =>

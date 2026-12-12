@@ -5550,6 +5550,8 @@
         "deviceKeyEnrolled": "Enrolled a signing key",
         "deviceKeyRemoved": "Removed a signing key",
         "deviceSignatureRefused": "Refused a signature",
+        "deviceApprovalSigned": "Signed a device approval",
+        "deviceDelegationSigned": "Signed a device delegation",
         "deviceDelegationRevoked": "Revoked a signing delegation",
         "deviceMachineConsentSigned": "Signed machine consent",
         "deviceMachineConsentRemoved": "Removed machine consent",

@@ -330,23 +330,32 @@ describe("the route table", () => {
   });
 
   it.each([
-    [false, 0],
-    [true, 1],
+    { owner: false, loggedOut: false, hosts: false, signing: false },
+    { owner: true, loggedOut: true, hosts: true, signing: false },
+    { owner: true, loggedOut: false, hosts: true, signing: true },
   ])(
-    "the device page reads the private hosts only for a device with an owner (%s)",
-    async (owner, reads) => {
+    "the device page gates private hosts and signing reads (owner=$owner, loggedOut=$loggedOut)",
+    async ({ owner, loggedOut, hosts, signing }) => {
       const D = "/api/v1/orgs/o1/devices/d1";
       const calls = stubApi({
-        [`GET ${D}`]: () => json(200, { device: { id: "d1", dialIn: owner } }),
+        [`GET ${D}`]: () => json(200, { device: { id: "d1", dialIn: owner, loggedOut } }),
         [`GET ${D}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
         ...signingRoutes(D),
         [`GET ${D}/private-hosts`]: () => json(200, { items: [] }),
       });
       const qc = makeQueryClient();
       await expect(prefetchRoute(qc, "/devices/d1", { me: ME, orgId: "o1" })).resolves.toBe("ok");
-      // no org-settings read either: the removed one stays gone
-      expect(calls.filter((c) => c.url.endsWith("/private-hosts"))).toHaveLength(reads);
-      expect(calls.map((c) => c.url).filter((u) => !u.startsWith(D))).toEqual([]);
+      const expected = [D, `${D}/projects`];
+      if (hosts) expected.push(`${D}/private-hosts`);
+      if (signing) {
+        expected.push(
+          "/api/v1/orgs/o1/signing-keys",
+          `${D}/signing-requests`,
+          `${D}/machine-consents`,
+          `${D}/delegations`,
+        );
+      }
+      expect(calls.map((c) => c.url).sort()).toEqual(expected.sort());
     },
   );
 });
