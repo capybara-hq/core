@@ -203,6 +203,7 @@ import {
   maybeMeQuery,
   readinessQuery,
 } from "./shell";
+import { delegationsQuery, machineKeysQuery, requestsQuery, signingKeysQuery } from "./signing";
 import { skillFilePreviewersQuery, skillFilesQuery, skillQuery, skillsQuery } from "./skills";
 import { conversationTargetsQuery } from "./targets";
 import { orgThemesQuery, platformThemeQuery } from "./themes";
@@ -1071,7 +1072,10 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const orgId = me ? defaultDeviceOrg(me) : undefined;
       const code = codeParam(search.get("code"));
       if (orgId === undefined || code === "") return;
-      await qc.prefetchQuery({ ...deviceProvidersQuery(orgId, code), retry: false });
+      await Promise.all([
+        qc.prefetchQuery({ ...deviceProvidersQuery(orgId, code), retry: false }),
+        qc.prefetchQuery({ ...signingKeysQuery(orgId), retry: false }),
+      ]);
     },
   },
   {
@@ -1260,7 +1264,18 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       if (orgId === null || params.id === undefined) return;
       const read = qc.getQueryData<{ device: Device }>(deviceQuery(orgId, params.id).queryKey);
       if (read === undefined || !deviceHasOwner(read.device)) return;
-      await qc.prefetchQuery({ ...q(devicePrivateHostsQuery(orgId, params.id)), retry: false });
+      const id = params.id;
+      await Promise.all([
+        qc.prefetchQuery({ ...q(devicePrivateHostsQuery(orgId, id)), retry: false }),
+        ...(!read.device.loggedOut
+          ? [
+              qc.prefetchQuery({ ...requestsQuery(orgId, id), retry: false }),
+              qc.prefetchQuery({ ...machineKeysQuery(orgId, id), retry: false }),
+              qc.prefetchQuery({ ...delegationsQuery(orgId, id), retry: false }),
+              qc.prefetchQuery({ ...signingKeysQuery(orgId), retry: false }),
+            ]
+          : []),
+      ]);
     },
   },
   {
@@ -1722,6 +1737,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(agentsQuery(orgId)),
             q(modelsQuery(orgId)),
             q(chatTargetsQuery(orgId)),
+            q(devicesQuery(orgId)),
             q(orgSettingsQuery(orgId)),
             q(preferencesQuery(me.account.id)),
           ],
@@ -1763,6 +1779,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       await Promise.all(
         [
           q(grantableToolsQuery(orgId, task.agentId)),
+          q(devicesQuery(orgId)),
           q(chatTargetsQuery(orgId)),
           ...(task.mode === "conversation" ? [q(automationTargetsQuery(orgId, task.agentId))] : []),
         ].map((o) => qc.prefetchQuery({ ...o, retry: false })),

@@ -26,6 +26,7 @@ import { extensionLabel } from "../../lib/extension-label";
 import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/greeting";
 import { orderAgents } from "../../lib/new-conversation-agent";
 import { canEditAgent } from "../../lib/org-settings";
+import { getConversationPermissions, setConversationPermissions } from "../../lib/permissions";
 import { agentsQuery } from "../../lib/query/agents";
 import { retryOnMountOf } from "../../lib/query/client";
 import {
@@ -45,6 +46,7 @@ import { DeviceCreateDialog } from "../DeviceCreateDialog";
 import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { FormError } from "../form-error";
 import { NoAccess } from "../NoAccess";
+import { useSigningRetry } from "../SigningCard";
 import { useSession } from "../shell/session";
 import { useDeviceName } from "../use-device-name";
 import { useEnableAsk } from "../use-enable-ask";
@@ -216,9 +218,39 @@ export function useNewConversationPage(
     ?.providers;
   // The answer seeds the new conversation's cache; the sidebar's groups are read again without
   // the navigation waiting for them (they show the new conversation when they land).
+  const signing = useSigningRetry(orgId);
   const create = useAppMutation({
     fn: async (v: { orgId: string; serializedBody: string; sentAt: number; files: boolean }) => {
-      const r = await submitFirstMessage(v.orgId, v.serializedBody);
+      const body = JSON.parse(v.serializedBody);
+      const automatic =
+        body.permission &&
+        body.permission.profile !== "request-approval" &&
+        devices?.items.some((d) => d.id === body.deviceId && d.dialIn);
+      const serialized = automatic
+        ? JSON.stringify({ ...body, permission: { profile: "request-approval" } })
+        : v.serializedBody;
+      const r = await signing.retry(
+        (proof) =>
+          submitFirstMessage(v.orgId, proof ? JSON.stringify({ ...body, ...proof }) : serialized),
+        { deviceId: body.deviceId },
+      );
+      // Creation has committed. Never resubmit a message if the profile change is cancelled.
+      if (automatic && alive.current) {
+        try {
+          const id = r.conversation.id;
+          const current = await getConversationPermissions(v.orgId, id);
+          await signing.retry(
+            () =>
+              setConversationPermissions(v.orgId, id, {
+                ...body.permission,
+                expectedRevision: current.revision,
+              }),
+            { deviceId: current.deviceId ?? undefined, conversationId: id },
+          );
+        } catch (error) {
+          toast.error(errorMessage(error));
+        }
+      }
       seedNewConversation(qc, v.orgId, r.conversation, r, v.sentAt);
       return r;
     },
@@ -557,6 +589,7 @@ export function useNewConversationPage(
             {device.unavailable}
           </Text>
         ) : null}
+        {signing.dialog}
         {permission.dialog}
         {device.create && devices ? (
           // the device picker's "New device": the Devices page's dialog (it opens the new device)

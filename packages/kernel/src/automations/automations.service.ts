@@ -1777,6 +1777,7 @@ export class AutomationsService {
       throw new ApiError(
         "delegation_required",
         "Sign a delegation for this automation before enabling it.",
+        [{ deviceId }],
       );
   }
   /**

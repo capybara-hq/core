@@ -10,13 +10,7 @@ import type { PermissionProfile, PermissionSelection } from "./permissions";
  * 与内核 `packages/kernel/src/conversations/events.ts` 的事件形状对应。Web 层不 import 内核代码。
  */
 
-interface ConversationSigningRequest {
-  id: string;
-  statement: Record<string, unknown>;
-  challenge: string;
-  answerBy?: number;
-  allowCredentials: { type: "public-key"; id: string; keyId: string }[];
-}
+type ConversationSigningRequest = import("./signing").SigningRequest;
 
 export type ContentBlock =
   | { type: "text"; text: string }
@@ -475,6 +469,7 @@ type EventBody =
   | {
       type: "approval_requested";
       payload: {
+        signatureRequired?: boolean;
         step: number;
         callId: string;
         approvalId: string;
@@ -1631,10 +1626,11 @@ export const answerExternalRequest = (
   id: string,
   requestId: string,
   optionId: string,
+  signingRequestId?: string,
 ) =>
   apiFetch<{ event: ConversationEvent }>(
     `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
-    { method: "POST", body: JSON.stringify({ optionId }) },
+    { method: "POST", body: JSON.stringify({ optionId, signingRequestId }) },
   );
 
 /** 会话事件流的 URL（SSE，经同源代理）。 */

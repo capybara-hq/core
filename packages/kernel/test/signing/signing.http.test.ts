@@ -235,7 +235,42 @@ it("registration stores the verified key and audits its fingerprint", async () =
   expect(event.detail).toMatchObject({ keyId: key.keyId, clientName: "Browser key", fingerprint });
 });
 
+it("lists project renewals but leaves new projects to the add flow", async () => {
+  await pinnedSigner();
+  const service = kernel.app.get(SigningRequests);
+  await withOrgScope(orgId, async () => {
+    const project = { name: "atlas", path: "/atlas" };
+    const add = await service.offerProjectDirectory(orgId, accountId, deviceId, project);
+    const renewal = await service.offerProjectDirectory(orgId, accountId, deviceId, project, true);
+    const ids = (await service.listDevice(orgId, accountId, deviceId)).map((r) => r.id);
+    expect(ids).toContain(renewal.id);
+    expect(ids).not.toContain(add.id);
+  });
+});
+it.each(["never", "unpin"])("rejects stale consent after %s", async (change) => {
+  const key = await pinnedSigner();
+  const request = await requestFor(statement("machine-consent"));
+  await db
+    .updateTable("device_machines")
+    .set(
+      change === "never"
+        ? {
+            consent: JSON.stringify({ outsideSandbox: "off", hostServices: "never", services: [] }),
+          }
+        : { pinned_keys: "[]" },
+    )
+    .where("device_id", "=", deviceId)
+    .execute();
+  const response = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+    payload: await key.sign(request.statement),
+  });
+  expect(response.json().error.code).toBe("signature_unavailable");
+  expect(request.reason).toBe("pending");
+});
 async function pinnedSigner() {
+  const consent = JSON.stringify({ outsideSandbox: "off", hostServices: "on", services: [] });
   const s = await createFakePasskey({ origin, rpId: "cap.example.test", keyId: randomUUID() });
   const signature = (await s.sign(statement("machine-consent"), { signCount: 0 })).signature;
   if (signature.type !== "webauthn") throw new Error("Expected a passkey");
@@ -263,7 +298,7 @@ async function pinnedSigner() {
   if (row)
     await db
       .updateTable("device_machines")
-      .set({ pinned_keys: pins })
+      .set({ pinned_keys: pins, consent })
       .where("org_id", "=", orgId)
       .where("id", "=", row.id)
       .execute();
@@ -279,6 +314,7 @@ async function pinnedSigner() {
         os: "linux",
         arch: "x64",
         pinned_keys: pins,
+        consent,
         keys_revision: JSON.stringify({ epoch: keysEpoch, revision: 1 }),
       })
       .execute();
@@ -287,7 +323,9 @@ async function pinnedSigner() {
 
 async function requestFor(s: Omit<SignedStatement, "keysEpoch"> & { keysEpoch?: string }) {
   return withOrgScope(orgId, () =>
-    kernel.app.get(SigningRequests).create({ orgId, accountId, deviceId, statement: s }),
+    kernel.app
+      .get(SigningRequests)
+      .create({ orgId, accountId, deviceId, reason: "pending", statement: s }),
   );
 }
 
@@ -569,4 +607,53 @@ it("audits signed machine consent removal once", async () => {
   expect(entries).toEqual([
     { detail: { deviceId, subject: approval.statement.subject, keyId: approval.keyId } },
   ]);
+});
+
+it("only reports applied subjects of this enrollment matching the current consent after a local change", async () => {
+  const signer = await pinnedSigner();
+  const request = await requestFor(statement("machine-consent"));
+  const { service, digest } = JSON.parse(request.statement.subject);
+  const reply = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+    payload: await signer.sign(request.statement),
+  });
+  expect(reply.statusCode).toBe(204);
+  const read = async () =>
+    (
+      await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/machine-consents`,
+      })
+    ).json();
+  const local = async (current: string, epoch = keysEpoch) =>
+    db
+      .updateTable("device_machines")
+      .set({
+        consent: JSON.stringify({
+          epoch: "local",
+          revision: 2,
+          outsideSandbox: "off",
+          hostServices: "on",
+          services: [{ id: service, digest: current }],
+        }),
+        keys_revision: JSON.stringify({ epoch, revision: 1 }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .execute();
+  await local(digest);
+  expect(await read()).toMatchObject({ keysEpoch, signedSubjects: [] });
+  await db
+    .updateTable("device_signed_ops")
+    .set({ acked_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("payload", "is not", null)
+    .execute();
+  expect((await read()).signedSubjects).toContain(request.statement.subject);
+  await local(`sha256:${"1".repeat(64)}`);
+  expect((await read()).signedSubjects).toEqual([]);
+  await local(digest, randomUUID());
+  expect((await read()).signedSubjects).toEqual([]);
 });

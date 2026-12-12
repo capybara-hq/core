@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
+import { statementChallenge } from "../src/lib/signing";
 import {
   bodyOf,
   json,
@@ -20,6 +21,7 @@ import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./sup
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { fakePasskey, signingRequest } from "./support/signing";
 import { stubWindowWidth } from "./support/width";
 
 // `/automations` reads the remembered view's cookie (calendar spec §4.1): none here, the list.
@@ -174,6 +176,7 @@ const common = {
   [`GET ${BASE}/event-sources`]: ok({ items: [] }),
   // no source directs events to me: no Acceptance rules action in the head
   [`GET ${BASE}/acceptance`]: ok({ items: [], directedDefault: "auto" }),
+  [`GET ${ORG}/devices`]: ok({ items: [] }),
   [`GET ${BASE}/grantable-tools?agentId=ag1`]: ok({ items: TOOLS }),
   [`GET ${BASE}/grantable-tools?agentId=ag2`]: ok({ items: TOOLS }),
   [`GET ${ORG}/settings`]: ok({
@@ -698,6 +701,82 @@ describe("/automations/[id]", () => {
     await vi.waitFor(() =>
       expect(calls.filter((c) => c.method === "GET" && c.url === `${BASE}/s1`).length).toBe(1),
     );
+  });
+
+  it("refuses a consistent delegation for task B with prose naming task A on the same device", async () => {
+    const key = fakePasskey();
+    const request = await signingRequest(
+      "delegation",
+      JSON.stringify({ taskId: "s2", kinds: ["directory"] }),
+    );
+    request.statement.text.en = "Allow Daily report";
+    request.challenge = await statementChallenge(request.statement);
+    const calls = stubApi({
+      ...routes({ deviceId: "e1", status: "paused", pauseReason: "creator" }),
+      [`POST ${BASE}/s1/resume`]: () =>
+        json(409, {
+          error: { code: "delegation_required", message: "Sign", details: [{ deviceId: "e1" }] },
+        }),
+      [`POST ${ORG}/devices/e1/delegations`]: () => json(201, { signingRequest: request }),
+      [`GET ${ORG}/devices/e1/delegations`]: ok({ delegations: [] }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: E.actions.resume }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(en.signing.mismatch)).toBeTruthy();
+    expect(dialog.getByText(/s2/)).toBeTruthy();
+    const sign = dialog.getByRole("button", { name: "Sign" });
+    expect(sign.hasAttribute("disabled")).toBe(true);
+    await user.click(sign);
+    expect(key.get).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.url.endsWith("/assertion"))).toBe(false);
+  });
+  it("resumes a paused owner task only after signing its task delegation", async () => {
+    fakePasskey();
+    const request = await signingRequest(
+      "delegation",
+      JSON.stringify({ taskId: "s1", kinds: ["directory"] }),
+    );
+    let resumes = 0;
+    const calls = stubApi({
+      ...routes({ deviceId: "e1", status: "paused", pauseReason: "creator" }),
+      [`POST ${BASE}/s1/resume`]: () =>
+        ++resumes === 1
+          ? json(409, {
+              error: {
+                code: "delegation_required",
+                message: "Sign",
+                details: [{ deviceId: "e1" }],
+              },
+            })
+          : json(200, { task: task() }),
+      [`POST ${ORG}/devices/e1/delegations`]: () => json(201, { signingRequest: request }),
+      [`GET ${ORG}/devices/e1/delegations`]: ok({ delegations: [] }),
+      [`POST ${ORG}/signing-requests/req/assertion`]: () => noContent(),
+      [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: E.actions.resume }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      bodyOf(calls.find((c) => c.method === "POST" && c.url.endsWith("/delegations"))),
+    ).toEqual({ taskId: "s1", kinds: ["directory"] });
+    expect(dialog.textContent).toContain("Daily report");
+    expect(dialog.textContent).toContain(
+      new Date(JSON.parse(request.statement.subject).notBefore).toISOString(),
+    );
+    const sign = within(dialog).getByRole("button", { name: "Sign" });
+    await vi.waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
+    await user.click(sign);
+    await vi.waitFor(() => expect(resumes).toBe(2));
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.url.split("/").pop())).toEqual([
+      "resume",
+      "delegations",
+      "assertion",
+      "resume",
+    ]);
   });
 
   it("Run now and Trial run post the run; a refused tool is added to the grants", async () => {

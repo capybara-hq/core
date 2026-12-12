@@ -17,7 +17,7 @@ import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { onboardingConversationPath } from "../src/lib/routes";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { draftText, sendComposer, typeComposer } from "./support/composer";
 import {
   CONV,
@@ -44,6 +44,7 @@ import {
   testQueryClient,
 } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -636,6 +637,61 @@ describe("the device picker (environments design §4.1)", () => {
       event: userMsg(1, "go"),
       events: [userMsg(1, "go")],
     });
+
+  it("starts with Request approval and signs before switching a new owner conversation", async () => {
+    resetNavigation("/");
+    fakePasskey();
+    const request = await signingRequest(
+      "delegation",
+      JSON.stringify({ conversationId: "c9", kinds: ["directory"] }),
+    );
+    const permission = `${ORG}/conversations/c9/permissions`;
+    let patches = 0;
+    const api = {
+      ...withDevices({
+        ...DEVICES,
+        items: [envView("e1", "Laptop", { dialIn: true, online: true })],
+      }),
+      [`POST ${ORG}/conversations/first-message`]: createdAt,
+      [`GET ${ORG}/conversations/c9`]: () => json(200, CONV("c9", { deviceId: "e1" })),
+      [`GET ${permission}`]: () =>
+        json(
+          200,
+          permissionsView({
+            deviceId: "e1",
+            owner: true,
+            profile: "request-approval",
+            revision: 2,
+          }),
+        ),
+      [`PATCH ${permission}`]: () =>
+        ++patches === 1
+          ? json(409, {
+              error: {
+                code: "delegation_required",
+                message: "Sign",
+                details: [{ signingRequest: request }],
+              },
+            })
+          : json(200, { revision: 3 }),
+      [`GET ${ORG}/devices/e1/delegations`]: () => json(200, { delegations: [] }),
+      [`POST ${ORG}/signing-requests/req/assertion`]: () => noContent(),
+    };
+    const calls = stubApi(api);
+    await renderRouteWithCache("/", api);
+    const user = await send("go");
+    const sign = await screen.findByRole("button", { name: "Sign" });
+    expect(bodyOf(calls.find((c) => c.url.endsWith("first-message")))).toMatchObject({
+      permission: { profile: "request-approval" },
+    });
+    await vi.waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
+    await user.click(sign);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(calls.filter((c) => c.url.endsWith("first-message"))).toHaveLength(1);
+    expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual(
+      Array(2).fill({ profile: "approve-for-me", expectedRevision: 2 }),
+    );
+  });
 
   it("new conversation sends the chosen device", async () => {
     resetNavigation("/");

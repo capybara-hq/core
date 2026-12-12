@@ -74,7 +74,9 @@ it.each(["delegation", "key", "switch", "replacement", "concurrent"])(
           s.call(replica, "POST", `${base}/signing-requests/${id}/assertion`, payload),
         ),
       );
-      expect(results.map((r) => r.status)).toEqual(offers.map(() => 204));
+      expect(results.map((r) => r.status).sort()).toEqual(
+        kind === "concurrent" ? [204, 409] : [204],
+      );
       const live = (await s.call(1, "GET", url)).json.delegations as { id: string }[];
       expect(live).toHaveLength(1);
       expect(offers.map((o) => o.id)).toContain(live[0]?.id);

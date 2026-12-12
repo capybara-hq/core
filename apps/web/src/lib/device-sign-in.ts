@@ -29,10 +29,12 @@ export interface DeviceProviderChoice {
 }
 
 /** Confirm into an existing device of the provider (`deviceId`) or a new one (`name`). */
-export type DeviceConfirmInput = { userCode: string; orgId: string; provider: string } & (
-  | { deviceId: string }
-  | { name: string }
-);
+export type DeviceConfirmInput = {
+  keyIds?: string[];
+  userCode: string;
+  orgId: string;
+  provider: string;
+} & ({ deviceId: string } | { name: string });
 
 /** The 20 consonants a user code is made of (the kernel's `USER_CODE_ALPHABET`). */
 const USER_CODE_RE = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;

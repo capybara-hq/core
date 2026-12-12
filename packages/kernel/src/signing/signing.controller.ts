@@ -77,6 +77,23 @@ export class SigningController {
     if (reason !== null) throw signingRefusal(reason);
   }
 
+  @Post("signing-requests/:id/review")
+  @OrgAction("signing.manage")
+  @SessionOnly()
+  async review(
+    @CurrentOrg() org: OrgContext,
+    @CurrentPrincipal() p: Principal,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
+  ) {
+    return {
+      signingRequest: await this.requests.reviewDelegation(
+        org.orgId,
+        requireUser(p).account.id,
+        id,
+      ),
+    };
+  }
+
   @Post("signing-requests/:id/assertion")
   @HttpCode(204)
   @OrgAction("signing.manage")

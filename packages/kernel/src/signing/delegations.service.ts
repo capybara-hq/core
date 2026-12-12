@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   DELEGATION_MAX_MS,
   type DelegationBody,
@@ -23,6 +24,8 @@ import type { DelegationInput } from "./dto.js";
 import type { DeviceSigner } from "./live-delegation.js";
 import { SignedOps } from "./signed-ops.js";
 import { signingOrigin } from "./signing-keys.service.js";
+
+export type DelegationPredecessor = { id: string; otherAccount: boolean } | null;
 
 function dialog(b: DelegationBody, title: string | null, timeZone: string | null) {
   const expiry = (locale: string) => {
@@ -185,10 +188,29 @@ export class Delegations {
       answerBy: Math.min(expiresAt, issuedAt + 600000),
     };
   }
+  private scopedRows(who: DeviceSigner, subject: string) {
+    const body = parseDelegationBody(subject);
+    const rows = this.rows(who);
+    return body.taskId
+      ? rows.where("task_id", "=", body.taskId)
+      : rows.where("conversation_id", "=", body.conversationId ?? "");
+  }
+  async prior(who: DeviceSigner, subject: string): Promise<DelegationPredecessor> {
+    const row = await this.scopedRows(who, subject)
+      .select(["id", "account_id"])
+      .where("expires_at", ">", new Date())
+      .executeTakeFirst();
+    return row ? { id: row.id, otherAccount: row.account_id !== who.accountId } : null;
+  }
   /** SigningRequests holds the device row through verification. Serialize replacement with
    * revocation, and retain the request id as a tombstone across retries after a lost Redis write. */
   @Transactional({ propagation: "mandatory" })
-  async accept(accountId: string, id: string, approval: SignedApproval) {
+  async accept(
+    accountId: string,
+    id: string,
+    approval: SignedApproval,
+    replaces: DelegationPredecessor | undefined,
+  ) {
     const { statement, keyId, signature } = approval;
     const { orgId, deviceId } = statement;
     const who = { orgId, deviceId, accountId };
@@ -202,10 +224,11 @@ export class Delegations {
       .where("id", "=", id)
       .executeTakeFirst();
     if (existing) return;
-    let old = this.rows(who);
-    old = body.taskId
-      ? old.where("task_id", "=", body.taskId)
-      : old.where("conversation_id", "=", body.conversationId ?? "");
+    if (!isDeepStrictEqual(await this.prior(who, statement.subject), replaces))
+      throw new ApiError("conflict", "The delegation changed. Review the replacement again.", [
+        { reason: "delegation_replaced" },
+      ]);
+    const old = this.scopedRows(who, statement.subject);
     for (const row of await old.select(["id", "statement"]).execute())
       await this.retire(who, row, "replaced");
     await this.db

@@ -93,6 +93,7 @@ export interface SiteApprovalDetail extends SiteApprovalSummary {
  * timeline event keeps only a clipped copy).
  */
 export interface CommandAskDetail {
+  outsideExec?: import("./signing").OutsideExec;
   /** The exact reach this ask grants (absent on older asks). */
   permissionScope?: PermissionScope;
   /**
@@ -161,6 +162,7 @@ export interface Approval {
   detail?: NetworkApprovalDetail | null;
   /** A command review ask's detail; null for other approvals. */
   command?: CommandAskDetail | null;
+  signingRequests?: import("./signing").SigningRequest[];
   conversationId: string;
   runId: string;
   callId: string;

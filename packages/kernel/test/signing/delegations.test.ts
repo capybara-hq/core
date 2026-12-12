@@ -237,6 +237,30 @@ async function change(profile = "full-access") {
     payload: { profile, expectedRevision: revision, consentScopeRevision: scopeRevision },
   });
 }
+it("re-offers a stale replacement with a new challenge and the current grant identity", async () => {
+  await enroll();
+  const input = { conversationId, kinds: ["directory"] };
+  const offer = (await request(input)).json().signingRequest;
+  const winner = (await request(input)).json().signingRequest;
+  await assertRequest(winner);
+  const path = orgPath(`/signing-requests/${offer.id}`);
+  const payload = await signer.sign(offer.statement);
+  const submit = () => req({ method: "POST", url: `${path}/assertion`, payload });
+  expect((await submit()).statusCode).toBe(409);
+  const response = await req({ method: "POST", url: `${path}/review` });
+  expect(response.statusCode, response.body).toBe(201);
+  const refreshed = response.json().signingRequest;
+  expect(refreshed).toMatchObject({
+    id: offer.id,
+    replacesDelegationId: winner.id,
+    answerBy: offer.answerBy,
+    statement: { subject: offer.statement.subject, expiresAt: offer.statement.expiresAt },
+  });
+  expect(refreshed.challenge).not.toBe(offer.challenge);
+  expect((await submit()).json().error.code).toBe("approval_signature_invalid");
+  await assertRequest(refreshed);
+  expect((await req({ method: "POST", url: `${path}/review` })).statusCode).toBe(409);
+});
 it("full access switch on owner device waits for delegation", async () => {
   await enroll();
   for (const profile of ["full-access", "approve-for-me"]) {
@@ -365,7 +389,10 @@ it.each(automationScenarios)("automation delegation checks %s", async (scenario)
   expect(response.json().task, response.body).toMatchObject({ status: "paused" });
   const taskId = response.json().task.id;
   const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
-  expect((await resume()).json().error.code).toBe("delegation_required");
+  expect((await resume()).json().error).toMatchObject({
+    code: "delegation_required",
+    details: [{ deviceId }],
+  });
   const paused = await req({
     method: "POST",
     url: orgPath(`/automations/${taskId}/run`),
@@ -581,11 +608,21 @@ it("replacing a delegation retires its digest and a repeated assertion cannot re
     .set({ account_id: other.id })
     .where("id", "=", first.id)
     .execute();
-  const second = await delegate({
-    conversationId,
-    kinds: ["directory"],
-    directories: [`${home}/repo`],
-  });
+  const offer = (
+    await request({
+      conversationId,
+      kinds: ["directory"],
+      directories: [`${home}/repo`],
+    })
+  ).json().signingRequest;
+  expect(offer.replacesOtherAccount).toBe(true);
+  expect(offer).not.toHaveProperty("replacesDelegationId");
+  expect(JSON.stringify(offer)).not.toContain(other.id);
+  expect(JSON.stringify(offer)).not.toContain(first.id);
+  expect(
+    (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
+  ).toEqual([]);
+  const second = await assertRequest(offer);
   const retry = await req({
     method: "POST",
     url: orgPath(`/signing-requests/${first.id}/assertion`),

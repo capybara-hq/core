@@ -9,6 +9,7 @@ import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api"
 import { resetNavigation } from "./support/navigation";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { signingRoutes } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -98,6 +99,7 @@ const projectList = (over: Record<string, unknown> = {}) => ({
 const routes = (device: unknown, list: unknown = projectList()) => ({
   [`GET ${BASE}/e1`]: () => json(200, { device }),
   [`GET ${PROJECTS}`]: () => json(200, list),
+  ...signingRoutes(`${BASE}/e1`),
   [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 });
 // Drains the effects and promise callbacks already queued: a fetch a render starts is issued

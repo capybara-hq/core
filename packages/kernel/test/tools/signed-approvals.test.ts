@@ -481,6 +481,7 @@ it.each(["timeout", "never"] as const)(
     const offered = events.find((e) => e.type === "machine_consent_requested");
     const result = events.find((e) => e.type === "tool_result");
     expect(Boolean(offered)).toBe(reason === "timeout");
+    if (offered) expect(offered.payload).toMatchObject({ signingRequest: { reason } });
     expect(
       Boolean(result?.payload.content.includes("The user can also allow it from Capybara.")),
     ).toBe(reason === "timeout");
