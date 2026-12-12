@@ -1348,7 +1348,30 @@ describe("catalog: the org disclosure and the scope edit", () => {
       "named",
       await servingPackage(servingPlugin, "1.0.0"),
     );
-    await waitFor(async () => k.app.get(ExtensionHost).current(servingPlugin) !== undefined);
+    const host = k.app.get(ExtensionHost);
+    expect(await getReview(servingPlugin)).toMatchObject({
+      isolation: "not_configured",
+      placement: { server: "full-access" },
+    });
+    // The instance can be published before the import's epoch reaches the replica.
+    // During revalidation the synchronous admin view correctly falls back to "ask".
+    const { epoch } = await db
+      .selectFrom("extension_grant_epoch")
+      .select("epoch")
+      .where("id", "=", 1)
+      .executeTakeFirstOrThrow();
+    await waitFor(
+      async () => {
+        const seen = host["grantEpoch"].fresh();
+        return (
+          seen !== undefined &&
+          BigInt(seen) >= BigInt(epoch) &&
+          host.current(servingPlugin)?.confirmSilentTool("ping")
+        );
+      },
+      undefined,
+      "the imported silent tool grant at the new epoch",
+    );
     const installed = await admin({
       method: "GET",
       url: `/api/v1/admin/extensions/${servingPlugin}`,
