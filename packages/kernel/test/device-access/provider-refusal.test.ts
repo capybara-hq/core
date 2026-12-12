@@ -81,14 +81,18 @@ describe("hostConsentText", () => {
     const queued = hostConsentText({ reason: "declined", prompt: "deadbeef" }, "x.y");
     expect(queued).toContain("capybara-device prompts allow deadbeef, on the computer or over ssh");
     expect(queued).toContain("Do not retry it in a loop");
+    expect(hostConsentText({ reason: "timeout", prompt: "deadbeef" }, "x.y")).toContain(
+      "It waits there as prompt deadbeef",
+    );
   });
 
   // each reason says what happened, what the owner can do, and what the model does next
   it.each([
     ["never", /chose never.*capybara-device services enable.*Do not try again/],
     ["timeout", /Nobody answered.*capybara-device prompts list.*only after they say/],
-    ["not-now", /answered Not now to x\.y.*Ask the user/],
-    ["declined", /refused x\.y a moment ago.*Ask the user first/],
+    ["not-now", /chose Not now for x\.y.*wait about five minutes before asking again/],
+    ["pending", /question to allow x\.y is still open.*ran out of time waiting/],
+    ["declined", /question to allow x\.y was declined or went unanswered.*Ask the user first/],
     ["changed", /files changed.*asks the owner on the computer/],
     ["revoked", /withdrew the permission.*asks them on the computer again/],
     ["full", /as many host services as it can.*capybara-device services revoke/],

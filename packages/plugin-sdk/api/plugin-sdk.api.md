@@ -1432,7 +1432,7 @@ export interface DeviceConsentRefusalDetails {
 }
 
 // @public
-export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "declined" | "changed" | "revoked" | "full" | "rate_limited";
+export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "pending" | "declined" | "changed" | "revoked" | "full" | "rate_limited";
 
 // @public
 export interface DeviceFence {

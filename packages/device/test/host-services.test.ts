@@ -58,6 +58,14 @@ const signal = () => AbortSignal.timeout(10_000);
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 const KEY = "ext.agents";
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function fixture(
   o: {
     hostLauncher?: ServiceLauncher;
@@ -406,6 +414,99 @@ it("Don't ask again sets never; concurrent requests share one dialog", async () 
   expect(consent.read().hostServices).toBe("never");
 });
 
+it.each(["not-now", "allow"] as const)(
+  "concurrent ensures share the open dialog's %s answer, within each request's deadline",
+  async (answer) => {
+    const opened = deferred<EventEmitter>();
+    const stdout = new PassThrough();
+    const spawn: DialogSpawn = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), { stdout, kill: () => true });
+      opened.resolve(child);
+      return child;
+    });
+    const { supervisor, host, consent } = await fixture({
+      dialog: (queue) => pickDialog({ queue, platform: "darwin", lang: "en", spawn }),
+    });
+    allow(consent);
+    const request = hostEnsure(files("// updated"));
+    const first = serveServiceOp(supervisor, request, signal());
+    const child = await opened.promise;
+    const waiting = serveServiceOp(supervisor, request, signal());
+    const expired = await serveServiceOp(supervisor, request, AbortSignal.timeout(500), {
+      deadlineMs: 250,
+    });
+    stdout.write(answer === "allow" ? "Allow\n" : "Not now\n");
+    child.emit("exit", 0);
+    const results = await Promise.all([first, waiting]);
+
+    expect(expired).toMatchObject({
+      ok: false,
+      error: { kind: "consent_needed", reason: "pending" },
+    });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    if (answer === "allow") {
+      expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+      expect(host.calls).toHaveLength(1);
+    } else {
+      expect(results[0]).toMatchObject({ ok: false, error: { reason: "not-now" } });
+      expect(results[1]).toEqual(results[0]);
+      expect(host.calls).toHaveLength(0);
+    }
+  },
+);
+
+it("a queued update does not delay a refusal from the open dialog", async () => {
+  const first = deferred<DialogAnswer>();
+  const firstOpened = deferred();
+  const update = deferred<DialogAnswer>();
+  const ask = vi
+    .fn<Dialog["ask"]>()
+    .mockImplementationOnce(async () => {
+      firstOpened.resolve();
+      return { answer: await first.promise };
+    })
+    .mockImplementationOnce(async () => ({ answer: await update.promise }));
+  const { supervisor } = await fixture({ dialog: () => ({ ask }) });
+  const original = serveServiceOp(supervisor, hostEnsure(), signal());
+  await firstOpened.promise;
+  const updated = serveServiceOp(supervisor, hostEnsure(files("// queued update")), signal());
+  const joined = serveServiceOp(supervisor, hostEnsure(), AbortSignal.timeout(500));
+  let fresh: ReturnType<typeof serveServiceOp>;
+  try {
+    first.resolve("not-now");
+    expect(await joined).toEqual(await original);
+    expect(await original).toMatchObject({ ok: false, error: { reason: "not-now" } });
+    fresh = serveServiceOp(supervisor, hostEnsure(), signal());
+  } finally {
+    update.resolve("not-now");
+    await updated;
+  }
+  expect(await fresh).toMatchObject({ ok: false, error: { reason: "declined" } });
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("a late Allow saves consent without launching on an expired request", async () => {
+  const opened = deferred();
+  const allowLate = deferred();
+  const ask = vi.fn(async () => {
+    opened.resolve();
+    await allowLate.promise;
+    return { answer: "allow" as const };
+  });
+  const { supervisor, host } = await fixture({ dialog: () => ({ ask }) });
+  const request = serveServiceOp(supervisor, hostEnsure(), signal(), { deadlineMs: 250 });
+  await opened.promise;
+  try {
+    expect(await request).toMatchObject({ ok: false, error: { reason: "pending" } });
+  } finally {
+    allowLate.resolve();
+  }
+  await supervisor.stop(KEY, signal());
+  expect(host.calls).toHaveLength(0);
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
 it("a host entry with control or format characters is refused before any dialog", async () => {
   const { supervisor, asked, host } = await fixture({ answers: ["allow"] });
   for (const entry of [
@@ -532,6 +633,7 @@ it("consent_needed reasons are the full enum", () => {
     "never",
     "not-now",
     "timeout",
+    "pending",
     "declined",
     "changed",
     "revoked",

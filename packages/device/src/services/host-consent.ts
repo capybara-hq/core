@@ -17,13 +17,15 @@ export const HOST_CONSENT_DECLINED_MS = 5 * 60_000;
 
 /**
  * Why a host start is refused for consent (`consent_needed`'s `reason`): the owner chose never,
- * answered Not now, did not answer, declined a moment ago, approved other files, revoked it, the
- * approvals are full, or the machine showed as many dialogs as it may for now (`rate_limited`).
+ * answered Not now, did not answer, is still being asked, declined a moment ago, approved other
+ * files, or revoked it. The approvals may also be full, or the machine may have used its dialog
+ * budget for now (`rate_limited`).
  */
 export type HostConsentReason =
   | "never"
   | "not-now"
   | "timeout"
+  | "pending"
   | "declined"
   | "changed"
   | "revoked"
@@ -35,6 +37,7 @@ export const HOST_CONSENT_REASONS: readonly HostConsentReason[] = Object.freeze(
   "never",
   "not-now",
   "timeout",
+  "pending",
   "declined",
   "changed",
   "revoked",
@@ -78,6 +81,8 @@ function hostConsentMessage(
     return `${head}: its owner declined or did not answer a moment ago; try again in a few minutes`;
   if (reason === "timeout")
     return `${head}: nobody answered on the machine in time; try again when its owner is there (they see the questions waiting there with capybara-device prompts list)`;
+  if (reason === "pending")
+    return `${head}: a question is still open on the machine; its owner can answer it there`;
   if (reason === "changed")
     return `${head}: the owner allowed other files of it; send the allowed files or start it again to ask`;
   if (reason === "revoked")
@@ -87,6 +92,9 @@ function hostConsentMessage(
 
 /** The key of a remembered refusal: the service id and its files digest. */
 const declinedKey = (s: { id: string; digest: string }) => `${s.id}\u0000${s.digest}`;
+
+export const hostConsentQuestionKey = (service: DialogService) =>
+  `${declinedKey(service)}\u0000${service.entry}`;
 
 const sameApproval = (s: { id: string; digest: string; entry: string }, service: DialogService) =>
   s.id === service.id && s.digest === service.digest && s.entry === service.entry;
@@ -98,8 +106,9 @@ const sameApproval = (s: { id: string; digest: string; entry: string }, service:
  * files digest and the entry the owner was shown.
  */
 export class HostConsent {
-  /** One dialog at a time: a second request waits, then reads what the first one's answer set. */
+  /** One host-service dialog at a time. */
   private dialogs: Promise<unknown> = Promise.resolve();
+  private openQuestion: string | undefined;
   /**
    * The refusals remembered per service id and files digest ({@link HOST_CONSENT_DECLINED_MS}):
    * this program's own memory, so a restart may ask once more.
@@ -139,11 +148,19 @@ export class HostConsent {
    * Throws {@link HostConsentNeededError}, or `SandboxScopeDeniedError` on a consent file it
    * cannot trust.
    */
-  async admit(service: DialogService): Promise<void> {
+  async admit(service: DialogService, signal: AbortSignal): Promise<void> {
     if (this.decided(service)) return;
-    const run = this.dialogs.then(() => this.ask(service));
+    const run = this.dialogs.then(() => {
+      signal.throwIfAborted();
+      return this.ask(service);
+    });
     this.dialogs = run.catch(() => {});
     await run;
+  }
+
+  /** A caller's deadline can end its wait while the owner is still being asked. */
+  isAsking(service: DialogService): boolean {
+    return this.openQuestion === hostConsentQuestionKey(service);
   }
 
   /** True when admitted without a question; throws when refused without one. */
@@ -179,7 +196,14 @@ export class HostConsent {
     // a few dialogs at a time per plugin, and per machine whatever the plugins are called
     if (!this.budget.take(service.plugin))
       throw new HostConsentNeededError(service.id, service.digest, "rate_limited");
-    const { answer, prompt } = await dialog.ask(q);
+    this.openQuestion = hostConsentQuestionKey(service);
+    let result: Awaited<ReturnType<Dialog["ask"]>>;
+    try {
+      result = await dialog.ask(q);
+    } finally {
+      this.openQuestion = undefined;
+    }
+    const { answer, prompt } = result;
     if (answer === "allow") {
       // the approval first: past the limit it writes nothing and the switch stays as it was
       try {

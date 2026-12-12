@@ -33,7 +33,12 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
-import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
+import {
+  HOST_DIGEST_RE,
+  type HostConsent,
+  HostConsentNeededError,
+  hostConsentQuestionKey,
+} from "./host-consent.js";
 import {
   HostServiceEvents,
   SERVICE_EVENT_SOCKET_NAME,
@@ -336,11 +341,15 @@ export function loopbackKey(ports: readonly number[] | undefined): string {
   return `;loopback:${[...new Set(ports)].sort((a, b) => a - b).join(",")}`;
 }
 
-/** Rejects with `signal`'s reason when it aborts first; `p` itself goes on. */
-function withSignal<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+/** Ends the caller's wait when `signal` aborts first. */
+function withSignal<T>(
+  p: Promise<T>,
+  signal: AbortSignal,
+  reason = () => signal.reason,
+): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
+    const onAbort = () => reject(reason());
     signal.addEventListener("abort", onAbort, { once: true });
     p.then(
       (v) => {
@@ -481,6 +490,7 @@ export class ServiceSupervisor {
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
   private readonly starting = new Map<string, Promise<unknown>>();
+  private readonly hostEnsures = new Map<string, Set<Promise<DeviceServiceStatus>>>();
   /** Aborts the start in flight per name (a stop during a start), and whether it is a host one. */
   private readonly startCtl = new Map<string, { ctl: AbortController; host: boolean }>();
   private readonly aliasRoot: string;
@@ -562,8 +572,8 @@ export class ServiceSupervisor {
    * here on the machine that runs it, whichever replica asks. Without the files, a differing
    * digest answers `files_needed` before the running service is stopped.
    * With `ifRunning` a stopped service stays stopped and its stopped status is answered (R15).
-   * Ensures of one name run one after another under an internal signal; `signal` bounds only
-   * this caller's wait, so a cancelled caller never fails another's start.
+   * Ensures of one name run one after another. A host ensure can receive a shared dialog refusal
+   * while still in the queue. The caller's signal bounds its wait and admission to launch.
    */
   ensure(
     spec: LocalServiceSpec,
@@ -577,7 +587,20 @@ export class ServiceSupervisor {
     if (opts.ifRunning) checkName(spec.name);
     else checkSpec(spec);
     const name = spec.name;
+    const hostRequest =
+      spec.host === true && !opts.ifRunning ? this.hostQuestion(spec, opts.filesDigest) : undefined;
+    const question = hostRequest && hostConsentQuestionKey(hostRequest.service);
+    const pending =
+      question === undefined
+        ? undefined
+        : (this.hostEnsures.get(question) ?? new Set<Promise<DeviceServiceStatus>>());
+    const prior = pending?.values().next().value;
+    // Only consent is shared. A previous ensure may have lacked the files or failed its own launch.
+    const shared = prior?.catch((error: unknown) => {
+      if (error instanceof HostConsentNeededError) throw error;
+    });
     const run = this.serialize(name, async () => {
+      if (shared) await shared;
       // a process that removed its socket is on its way out: it is not running for this ensure
       await this.settleExiting(name);
       const current = this.running.get(name);
@@ -587,8 +610,17 @@ export class ServiceSupervisor {
       const key = await this.keyOf(host, network);
       // a host start runs only files the owner allowed: refused before anything is stopped or
       // written, and checked again on the files themselves right before the launch
-      const hostDigest =
-        host && !opts.ifRunning ? await this.admitHost(spec, opts.filesDigest) : undefined;
+      const hostDigest = hostRequest?.service.digest;
+      if (hostRequest) {
+        signal.throwIfAborted();
+        // Confirm stored files and entry before asking the owner to allow them.
+        if (spec.files === undefined) {
+          await this.checkStoredDigest(name, hostRequest.service.digest);
+          await this.checkStoredEntry(name, spec.entry);
+        }
+        await hostRequest.consent.admit(hostRequest.service, signal);
+        signal.throwIfAborted();
+      }
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
       const wanted = opts.ifRunning
         ? undefined
@@ -619,7 +651,23 @@ export class ServiceSupervisor {
         }),
       );
     });
-    return withSignal(run, signal);
+    if (question === undefined || pending === undefined || hostRequest === undefined)
+      return withSignal(run, signal);
+    // A different revision can be queued ahead of us. Deliver a shared refusal immediately.
+    const result = shared ? Promise.race([run, shared.then(() => run)]) : run;
+    pending.add(result);
+    this.hostEnsures.set(question, pending);
+    void result
+      .finally(() => {
+        pending.delete(result);
+        if (pending.size === 0) this.hostEnsures.delete(question);
+      })
+      .catch(() => {});
+    return withSignal(result, signal, () =>
+      hostRequest.consent.isAsking(hostRequest.service)
+        ? new HostConsentNeededError(name, hostRequest.service.digest, "pending")
+        : signal.reason,
+    );
   }
 
   /** The launcher a start of this kind uses (the host launcher for a host service). */
@@ -636,13 +684,9 @@ export class ServiceSupervisor {
 
   /**
    * The digest a host start runs (the SDK digest of the files sent, else the ensure's
-   * `filesDigest`, which must then be one), admitted by the owner's consent for exactly it: the
-   * admission may ask the owner in a dialog on the machine ({@link HostConsent.admit}).
+   * `filesDigest`, which must then be one), and the corresponding consent question.
    */
-  private async admitHost(
-    spec: LocalServiceSpec,
-    filesDigest: string | undefined,
-  ): Promise<string> {
+  private hostQuestion(spec: LocalServiceSpec, filesDigest: string | undefined) {
     const consent = this.o.hostConsent;
     if (!consent || !this.o.hostLauncher?.()) throw hostUnsupported();
     // the entry is shown to the owner: host paths keep to a conservative set of characters
@@ -669,24 +713,17 @@ export class ServiceSupervisor {
     const digest = sent ?? filesDigest;
     if (digest === undefined)
       throw new ServiceFilesNeededError(spec.name, "no files and no digest");
-    // a start without files needs stored files of that digest: answered before the owner is
-    // asked anything, so a made-up digest never reaches a dialog
-    if (spec.files === undefined) {
-      await this.checkStoredDigest(spec.name, digest);
-      // the approval binds the entry: it must be one of the stored files of that digest
-      await this.checkStoredEntry(spec.name, spec.entry);
-    }
     const dot = spec.name.indexOf(".");
     // the dialog is built only from the request: the plugin, the service and the program it runs
-    await consent.admit({
+    const service = {
       id: spec.name,
       plugin: spec.name.slice(0, dot),
       name: spec.name.slice(dot + 1),
       program: join(serviceCodeRoot(this.o.deviceDir), spec.name, spec.entry),
       entry: spec.entry,
       digest,
-    });
-    return digest;
+    };
+    return { service, consent };
   }
 
   /**

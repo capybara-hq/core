@@ -452,8 +452,10 @@ export type DeviceAccessErrorCode =
  * Why the machine refused a host service start for its owner's consent, as `capybara-device`
  * reports it: `never` (host services are refused without asking), `not-now` (the owner answered
  * Not now), `timeout` (nobody answered the dialog in time, or the machine has no display; the
- * question then waits in `capybara-device prompts`, named by `prompt`), `declined` (the owner refused it a moment ago, so no dialog is shown for a
- * while), `changed` (the owner's approval covers other files of the service), `revoked` (the owner
+ * question then waits in `capybara-device prompts`, named by `prompt`), `pending` (the request
+ * expired while the question was still open), `declined` (the previous question was declined or
+ * went unanswered, so no dialog is shown for a while), `changed` (the owner's approval covers other
+ * files of the service), `revoked` (the owner
  * withdrew the permission or turned host services off), `full` (the machine approves as many host
  * services as it can) and `rate_limited` (the machine shows no more dialogs for now: the plugin
  * asked too often).
@@ -462,6 +464,7 @@ export type DeviceConsentRefusalReason =
   | "never"
   | "not-now"
   | "timeout"
+  | "pending"
   | "declined"
   | "changed"
   | "revoked"

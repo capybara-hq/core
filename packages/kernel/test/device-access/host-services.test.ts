@@ -57,6 +57,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -133,6 +134,7 @@ let wsUrl: string;
 let access: DeviceAccessService;
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 const open: FakeDialInMachine[] = [];
+const logs: Record<string, unknown>[] = [];
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -149,7 +151,11 @@ beforeAll(async () => {
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
     ),
-    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+    {
+      bootstrap: { dir: bootstrap.dir },
+      bootstrapManifest: bootstrap.manifest,
+      logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
+    },
   );
   access = scoped(k.app.get(DeviceAccessService));
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
@@ -517,6 +523,33 @@ describe("host device services", () => {
     expect(await startAudits(deviceId)).toHaveLength(1);
   });
 
+  it("passes validated host consent details to the extension page action", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const cases = [
+      [{ reason: "pending" }, { reason: "pending" }],
+      [
+        { reason: "timeout", prompt: "0a1b2c3d" },
+        { reason: "timeout", prompt: "0a1b2c3d" },
+      ],
+      [{ reason: "timeout", prompt: "invalid-prompt" }, { reason: "timeout" }],
+    ] as const;
+    try {
+      for (const [answer, details] of cases) {
+        setFakeHostRefusal(deviceId, KEY, answer);
+        const res = await me.req({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
+          payload: { actionId: "consent-details", payload: { deviceId } },
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        expect(JSON.parse(res.json().toast.en)).toEqual({ code: "host_consent_missing", details });
+      }
+    } finally {
+      setFakeHostRefusal(deviceId, KEY, null);
+    }
+  });
+
   it("refuses a person scope a tool handler builds or keeps past its page action", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
@@ -842,6 +875,7 @@ describe("host device services", () => {
     });
     setFakeHostConsent(deviceId, KEY, true);
     const at = person(me, deviceId);
+    const before = logs.length;
     for (const call of [
       () => access.ensureHostService(CALLER, at, echoHostServiceSpec()),
       () => echo(at, "x"),
@@ -850,6 +884,9 @@ describe("host device services", () => {
         code: "host_consent_missing",
         message: HOST_CONSENT_NEVER_TEXT,
       });
+    expect(logs.slice(before).filter((line) => line.context === HostServiceAccess.name)).toEqual([
+      expect.objectContaining({ level: "info", orgId, deviceId, service: KEY, reason: "never" }),
+    ]);
     // refused by the kernel: nothing reached the machine, nothing was placed
     expect(asked).toBe(0);
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
@@ -896,6 +933,7 @@ describe("host device services", () => {
     const known = [
       "never",
       "timeout",
+      "pending",
       "not-now",
       "declined",
       "changed",
@@ -910,8 +948,8 @@ describe("host device services", () => {
       ]),
       // a headless machine's queued question names its prompt id
       [
-        { reason: "not-now", prompt: "0a1b2c3d" },
-        hostConsentText({ reason: "not-now", prompt: "0a1b2c3d" }, KEY),
+        { reason: "timeout", prompt: "0a1b2c3d" },
+        hostConsentText({ reason: "timeout", prompt: "0a1b2c3d" }, KEY),
       ],
       // a prompt id of another shape is never repeated; the reason still says what to do
       [{ reason: "timeout", prompt: "x; rm -rf ~" }, hostConsentText({ reason: "timeout" }, KEY)],
@@ -921,10 +959,26 @@ describe("host device services", () => {
     try {
       for (const [answer, text] of cases) {
         setFakeHostRefusal(deviceId, KEY, answer);
+        const before = logs.length;
         expect(await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).toEqual({
           code: "host_consent_missing",
           message: text,
         });
+        const refusals = logs
+          .slice(before)
+          .filter((line) => line.context === HostServiceAccess.name && line.deviceId === deviceId);
+        expect(refusals).toEqual([
+          expect.objectContaining({
+            level: "info",
+            msg: "Host service start refused for consent",
+            orgId,
+            deviceId,
+            service: KEY,
+            reason: answer.reason === "bogus" ? "unknown" : answer.reason,
+          }),
+        ]);
+        expect(refusals[0]?.prompt).toBe(answer.prompt === "0a1b2c3d" ? answer.prompt : undefined);
+        expect(refusals[0]).not.toHaveProperty("err");
       }
     } finally {
       setFakeHostRefusal(deviceId, KEY, null);
