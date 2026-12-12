@@ -66,7 +66,7 @@ import {
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { CUTOVER_TOPIC } from "./lifecycle-topics.js";
-import { PluginInstallLock } from "./locks.js";
+import { PluginDeploymentConfigLock, PluginInstallLock } from "./locks.js";
 import { ensureMigrated, unrunMigrations } from "./migrate-lock.js";
 import {
   ExtensionPackageError,
@@ -212,6 +212,7 @@ export class ExtensionAdminOps {
     /** The owner org's lock: an owner's operation re-checks its admin under it. */
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
+    @Inject(PluginDeploymentConfigLock) private readonly deploymentLock: PluginDeploymentConfigLock,
     /**
      * The admin view after the operation, degraded when the package cannot be read
      * (`get(name, { allowUnreadable: true })`). If it throws, the operation has already committed:
@@ -944,6 +945,7 @@ export class ExtensionAdminOps {
       return { changed: true, state: row?.desired_state ?? "disabled" };
     };
     if (!publish) return persist();
+    await this.deploymentLock.lock(name);
     if ((await this.attempts.configHash(name)) !== publish.permit.configHash)
       throw new ApiError("conflict", "Deployment config changed during cutover");
     await this.attempts.publish(publish.permit, evidence, async () => {

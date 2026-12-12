@@ -3594,7 +3594,7 @@ export class ExtensionHost {
     { attemptId: string; generation: number; deadline: number; publishedSha?: string }
   >();
 
-  stageInstall(
+  async stageInstall(
     input: {
       plugin: string;
       id: string;
@@ -3609,7 +3609,11 @@ export class ExtensionHost {
     },
     freeze: boolean,
   ) {
-    return this.serial(async () => {
+    const budget = AbortSignal.timeout(Math.max(1, Math.ceil(Number(input.remaining))));
+    // abort-any(rare): bounded by the active attempt and host lifetime
+    const signal = AbortSignal.any([budget, this.abort.signal]);
+    const { stage, eligible, targetsHash } = await this.serial(async () => {
+      signal.throwIfAborted();
       const loader = this.installLoader;
       const name = input.plugin;
       const previous = this.registry.current(name);
@@ -3624,9 +3628,6 @@ export class ExtensionHost {
       )
         throw new Error("The serving revision is not available for cutover");
       const db = kernelDb(this.deps.db);
-      const budget = AbortSignal.timeout(Math.max(1, Math.ceil(Number(input.remaining))));
-      // abort-any(rare): bounded by the active attempt and host lifetime
-      const signal = AbortSignal.any([budget, this.abort.signal]);
       await this.grantEpoch.ensureFresh();
       let stage = this.installStages.get(name);
       if (stage && stage.permit.attemptId !== input.id) {
@@ -3787,18 +3788,23 @@ export class ExtensionHost {
       const targetsHash = createHash("sha256")
         .update(JSON.stringify([stage.configHash, eligible]))
         .digest("hex");
-      const total = eligible.reduce((sum, t) => sum + t.count, 0);
-      if (!freeze && stage.lanes.warmStatus(eligible) < total)
-        await stage.lanes.prewarm(eligible, signal, "cutover");
-      if (
-        signal.aborted ||
-        stage.lanes.warmStatus(eligible) !== total ||
-        (freeze && stage.frozen !== targetsHash)
-      )
-        throw new Error("The staged capacity changed or could not be reserved");
-      stage.frozen = targetsHash;
-      return { permit, targetsHash };
+      return { stage, eligible, targetsHash };
     });
+    // Waiting for spare capacity must not serialize unrelated reconciliation or withdrawal.
+    const total = eligible.reduce((sum, t) => sum + t.count, 0);
+    if (!freeze && stage.lanes.warmStatus(eligible) < total)
+      await stage.lanes.prewarm(eligible, signal, "cutover");
+    if (
+      signal.aborted ||
+      this.stopping ||
+      this.installStages.get(input.plugin) !== stage ||
+      this.registry.current(input.plugin) !== stage.previous ||
+      stage.lanes.warmStatus(eligible) !== total ||
+      (freeze && stage.frozen !== targetsHash)
+    )
+      throw new Error("The staged capacity changed or could not be reserved");
+    stage.frozen = targetsHash;
+    return { permit: stage.permit, targetsHash };
   }
 
   stagedAttempts() {

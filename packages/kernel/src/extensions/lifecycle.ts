@@ -434,7 +434,9 @@ export class ExtensionLifecycle {
       });
     }
     try {
-      await this.joinCutovers();
+      await this.joinCutovers().catch((err: unknown) =>
+        this.log.warn("Cannot read extension cutovers", { err }),
+      );
       await this.host.converge();
     } catch (err) {
       if (this.stopped) return;
