@@ -9,6 +9,7 @@ import {
   MACHINE_CONSENT_MAX_SERVICES,
   type MachineConsent,
 } from "@capybara-hq/plugin-sdk";
+import { type RevocationSubject, Revocations } from "../keys/revocations.js";
 import { withStateLock, writePrivate } from "../state.js";
 import { CONSENT_TEXT_DIGEST, isSafeText } from "./texts.js";
 
@@ -21,6 +22,16 @@ export const SERVICE_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 /** How often {@link ConsentStore.watch} reads the file besides its change notifications. */
 export const CONSENT_POLL_MS = 2_000;
 
+/**
+ * The key that answered a consent question remotely (a verified signed `machine-consent`, §5.4):
+ * its id, the client's name and its fingerprint (`keyFingerprint`).
+ */
+export interface SignedBy {
+  keyId: string;
+  clientName: string;
+  fingerprint: string;
+}
+
 /** A host service the owner approved, bound to the digest of its files and its entry. */
 export interface ServiceApproval {
   /** `<extension>.<service>`, the device service id. */
@@ -30,6 +41,8 @@ export interface ServiceApproval {
   entry: string;
   /** ISO 8601. */
   allowedAt: string;
+  /** Present when a signed statement approved it, not the machine. */
+  signedBy?: SignedBy;
 }
 
 /** The consent file (`connections/<deviceId>/consent.json`, 0600). */
@@ -49,6 +62,8 @@ export interface ConsentFile {
   services: ServiceApproval[];
   /** Grows with every change, at most `MACHINE_CONSENT_MAX_REVISION` (then a new epoch). */
   revision: number;
+  /** Which switch a signed statement turned on (absent: set on the machine). */
+  signedBy?: { outsideSandbox?: SignedBy; hostServices?: SignedBy };
 }
 
 /** A new consent epoch: 22 characters of `A-Z a-z 0-9 _ -` (128 random bits). */
@@ -171,10 +186,99 @@ export class ConsentStore {
     return parseConsentFile(raw, this.file);
   }
 
-  /** Sets one switch; a change bumps the revision. */
-  set(kind: "outsideSandbox" | "hostServices", state: ConsentState): void {
+  /**
+   * Sets one switch; a change bumps the revision. `signedBy` names the key of a verified signed
+   * statement that set it; set on the machine, the switch carries no signer. Turning a switch off
+   * or to never is a revocation: its time is recorded, so a signed statement about the switch
+   * issued before it is refused (§5.4 "Replay after revoke").
+   */
+  set(kind: "outsideSandbox" | "hostServices", state: ConsentState, signedBy?: SignedBy): void {
     if (!STATES.includes(state)) throw new Error(`Invalid consent state ${String(state)}`);
-    this.update((f) => (f[kind] === state ? undefined : { ...f, [kind]: state }));
+    // the switch and its revocation time under one lock: no signed statement is checked between
+    withStateLock(this.dir, () => {
+      this.update((f) => {
+        const was = f.signedBy?.[kind];
+        const same =
+          f[kind] === state && JSON.stringify(was ?? null) === JSON.stringify(signedBy ?? null);
+        return same ? undefined : withSwitchSigner({ ...f, [kind]: state }, kind, signedBy);
+      });
+      if (state !== "on")
+        this.revoked(kind === "outsideSandbox" ? "switch:outside-sandbox" : "switch:host-services");
+    });
+  }
+
+  /**
+   * Records a revocation time for `subject` now, retried once. A failure throws (loudly: the
+   * caller's command fails) after the consent itself was written, so the switch stays off.
+   */
+  private revoked(subject: RevocationSubject): void {
+    const write = () => new Revocations(this.dir).revokeSubject(subject, this.now().getTime());
+    try {
+      write();
+    } catch {
+      try {
+        write();
+      } catch (error) {
+        throw new Error(
+          `The consent was changed, but the time of this revocation could not be recorded (${(error as Error).message}); fix the file and run the command again`,
+        );
+      }
+    }
+  }
+
+  /**
+   * A signed `machine-consent` for the host-services switch with a service's first start (the
+   * combined form): the approval and the switch in one write.
+   */
+  allowServiceWithSwitch(id: string, digest: string, entry: string, signedBy: SignedBy): void {
+    checkId(id);
+    if (!SERVICE_DIGEST_RE.test(digest)) throw new Error(`Invalid files digest ${digest}`);
+    if (!validServiceEntry(entry))
+      throw new Error(`Invalid service entry ${JSON.stringify(entry)}`);
+    this.update((f) => {
+      const others = f.services.filter((x) => x.id !== id);
+      if (others.length >= MACHINE_CONSENT_MAX_SERVICES) throw new ConsentFullError();
+      return withSwitchSigner(
+        {
+          ...f,
+          hostServices: "on",
+          services: [
+            ...others,
+            { id, digest, entry, allowedAt: this.now().toISOString(), signedBy },
+          ],
+        },
+        "hostServices",
+        signedBy,
+      );
+    });
+  }
+
+  /**
+   * The clean slate (ruling 1): every answer a signed statement gave is taken back (a signed
+   * switch goes off, a signed service approval goes), unless `keep` says its signer is still
+   * pinned (a re-enrollment keeps what the keys it pins again signed; `logout` keeps nothing).
+   * What the owner set on the machine stays. True when something changed.
+   */
+  clearSigned(keep: (keyId: string) => boolean = () => false): boolean {
+    let changed = false;
+    const gone = (s: SignedBy | undefined) => s !== undefined && !keep(s.keyId);
+    this.update((f) => {
+      const services = f.services.filter((s) => !gone(s.signedBy));
+      const outside = gone(f.signedBy?.outsideSandbox);
+      const host = gone(f.signedBy?.hostServices);
+      if (services.length === f.services.length && !outside && !host) return undefined;
+      changed = true;
+      let next: ConsentFile = {
+        ...f,
+        services,
+        ...(outside && f.outsideSandbox === "on" && { outsideSandbox: "off" as const }),
+        ...(host && f.hostServices === "on" && { hostServices: "off" as const }),
+      };
+      if (outside) next = withSwitchSigner(next, "outsideSandbox");
+      if (host) next = withSwitchSigner(next, "hostServices");
+      return next;
+    });
+    return changed;
   }
 
   /**
@@ -202,19 +306,36 @@ export class ConsentStore {
    * Approves `id` with exactly `digest` and `entry`, replacing an earlier approval of the service.
    * Throws {@link ConsentFullError} (writing nothing) past {@link MACHINE_CONSENT_MAX_SERVICES}.
    */
-  allowService(id: string, digest: string, entry: string): void {
+  allowService(id: string, digest: string, entry: string, signedBy?: SignedBy): void {
     checkId(id);
     if (!SERVICE_DIGEST_RE.test(digest)) throw new Error(`Invalid files digest ${digest}`);
     if (!validServiceEntry(entry))
       throw new Error(`Invalid service entry ${JSON.stringify(entry)}`);
     this.update((f) => {
-      if (f.services.some((s) => s.id === id && s.digest === digest && s.entry === entry))
+      if (
+        f.services.some(
+          (s) =>
+            s.id === id &&
+            s.digest === digest &&
+            s.entry === entry &&
+            JSON.stringify(s.signedBy ?? null) === JSON.stringify(signedBy ?? null),
+        )
+      )
         return undefined;
       const others = f.services.filter((s) => s.id !== id);
       if (others.length >= MACHINE_CONSENT_MAX_SERVICES) throw new ConsentFullError();
       return {
         ...f,
-        services: [...others, { id, digest, entry, allowedAt: this.now().toISOString() }],
+        services: [
+          ...others,
+          {
+            id,
+            digest,
+            entry,
+            allowedAt: this.now().toISOString(),
+            ...(signedBy && { signedBy }),
+          },
+        ],
       };
     });
   }
@@ -223,20 +344,26 @@ export class ConsentStore {
   revokeService(id: string): boolean {
     checkId(id);
     let was = false;
-    this.update((f) => {
-      was = f.services.some((s) => s.id === id);
-      return was ? { ...f, services: f.services.filter((s) => s.id !== id) } : undefined;
+    withStateLock(this.dir, () => {
+      this.update((f) => {
+        was = f.services.some((s) => s.id === id);
+        return was ? { ...f, services: f.services.filter((s) => s.id !== id) } : undefined;
+      });
+      this.revoked(`service:${id}`);
     });
     return was;
   }
 
   /** `services revoke --all`: host services off (asked on the next request), no approvals. */
   revokeAllServices(): void {
-    this.update((f) =>
-      f.hostServices === "off" && f.services.length === 0
-        ? undefined
-        : { ...f, hostServices: "off", services: [] },
-    );
+    withStateLock(this.dir, () => {
+      this.update((f) =>
+        f.hostServices === "off" && f.services.length === 0
+          ? undefined
+          : withSwitchSigner({ ...f, hostServices: "off", services: [] }, "hostServices"),
+      );
+      this.revoked("switch:host-services");
+    });
   }
 
   /**
@@ -332,7 +459,39 @@ export class ConsentStore {
   }
 }
 
+/** `f` with the signer of `kind` set to `signedBy` (or removed). */
+function withSwitchSigner(
+  f: ConsentFile,
+  kind: "outsideSandbox" | "hostServices",
+  signedBy?: SignedBy,
+): ConsentFile {
+  const { signedBy: old, ...rest } = f;
+  const next = { ...old, [kind]: signedBy };
+  if (signedBy === undefined) delete next[kind];
+  return Object.keys(next).length === 0 ? rest : { ...rest, signedBy: next };
+}
+
+/** A signer as the consent file stores it, or undefined when malformed. */
+function parseSignedBy(v: unknown): SignedBy | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const r = v as Record<string, unknown>;
+  if (
+    Object.keys(r).some((k) => k !== "keyId" && k !== "clientName" && k !== "fingerprint") ||
+    typeof r.keyId !== "string" ||
+    r.keyId.length === 0 ||
+    r.keyId.length > 128 ||
+    typeof r.clientName !== "string" ||
+    r.clientName.length > 200 ||
+    !isSafeText(r.clientName) ||
+    typeof r.fingerprint !== "string" ||
+    !/^[0-9a-f]{4}(-[0-9a-f]{4}){3}$/.test(r.fingerprint)
+  )
+    return undefined;
+  return { keyId: r.keyId, clientName: r.clientName, fingerprint: r.fingerprint };
+}
+
 const FILE_KEYS = [
+  "signedBy",
   "version",
   "epoch",
   "textDigest",
@@ -375,9 +534,13 @@ function parseConsentFile(raw: unknown, file: string): ConsentFile {
     if (typeof e !== "object" || e === null || Array.isArray(e))
       throw bad("a service is not an object");
     const r = e as Record<string, unknown>;
+    const signedBy = r.signedBy === undefined ? undefined : parseSignedBy(r.signedBy);
+    if (r.signedBy !== undefined && signedBy === undefined)
+      throw bad("a service's signer is malformed");
     if (
       Object.keys(r).some(
-        (k) => k !== "id" && k !== "digest" && k !== "entry" && k !== "allowedAt",
+        (k) =>
+          k !== "id" && k !== "digest" && k !== "entry" && k !== "allowedAt" && k !== "signedBy",
       ) ||
       typeof r.id !== "string" ||
       !DEVICE_SERVICE_ID_RE.test(r.id) ||
@@ -389,8 +552,27 @@ function parseConsentFile(raw: unknown, file: string): ConsentFile {
       throw bad("a service is malformed");
     if (seen.has(r.id)) throw bad(`the service ${r.id} repeats`);
     seen.add(r.id);
-    return { id: r.id, digest: r.digest, entry: r.entry, allowedAt: r.allowedAt };
+    return {
+      id: r.id,
+      digest: r.digest,
+      entry: r.entry,
+      allowedAt: r.allowedAt,
+      ...(signedBy && { signedBy }),
+    };
   });
+  let signedBy: ConsentFile["signedBy"];
+  if (o.signedBy !== undefined) {
+    if (typeof o.signedBy !== "object" || o.signedBy === null || Array.isArray(o.signedBy))
+      throw bad("signedBy is malformed");
+    const sb = o.signedBy as Record<string, unknown>;
+    signedBy = {};
+    for (const [k, v] of Object.entries(sb)) {
+      const parsed = parseSignedBy(v);
+      if ((k !== "outsideSandbox" && k !== "hostServices") || !parsed)
+        throw bad("signedBy is malformed");
+      signedBy[k] = parsed;
+    }
+  }
   return {
     version: 1,
     epoch: o.epoch,
@@ -400,6 +582,7 @@ function parseConsentFile(raw: unknown, file: string): ConsentFile {
     hostServices: o.hostServices as ConsentState,
     services,
     revision: o.revision,
+    ...(signedBy && Object.keys(signedBy).length > 0 && { signedBy }),
   };
 }
 

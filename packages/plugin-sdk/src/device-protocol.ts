@@ -46,10 +46,10 @@ import {
   KEY_FINGERPRINT_RE,
   parseDeviceSignedOp,
   parseDeviceSignedResult,
+  SIGNED_ADMISSION_REASONS,
   SIGNING_KEY_ID_RE,
   type SignedAdmissionReason,
   STATEMENT_DIGEST_ID_RE,
-  VERIFY_REASONS,
 } from "./device-signed-approval.js";
 
 /**
@@ -1169,7 +1169,7 @@ function eventBody(value: unknown): DeviceBodies["event"] {
     keys(o, ["type", "kind", "reason", "digest"]);
     if (!APPROVAL_KINDS.includes(o.kind as ApprovalKind))
       throw new DeviceProtocolError("Unknown approval kind");
-    if (o.reason !== "missing" && !VERIFY_REASONS.includes(o.reason as never))
+    if (!SIGNED_ADMISSION_REASONS.includes(o.reason as never))
       throw new DeviceProtocolError("Unknown signature refusal reason");
     if (
       o.digest !== undefined &&

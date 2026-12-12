@@ -9,7 +9,7 @@
 import { isSandboxScopeDeniedError } from "./device-operation.js";
 import type { DeviceExecArgs } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE } from "./device-provider.js";
-import { validatePrivateHost } from "./device-rules.js";
+import { MACHINE_CONSENT_EPOCH_RE, validatePrivateHost } from "./device-rules.js";
 import { base64url, fromBase64url, hex, sha256Bytes, utf8 } from "./device-signing-bytes.js";
 import { sortedJson } from "./sorted-json.js";
 import type { JsonValue } from "./ui.js";
@@ -64,13 +64,16 @@ const LIFETIMES: readonly Lifetime[] = ["call", "conversation", "device"];
  * - `key-add`: {@link signingKeySubject} of the added key; `key-remove`: the removed key's id.
  *
  * `service` and `scope` belong to `host-service` and `host-call` only (§6.10); `text` is what the
- * signer was shown.
+ * signer was shown. `keysEpoch` is the machine's keys epoch (`DeviceKeysRevision.epoch`, which
+ * the kernel mirrors from the hello): a statement holds only for the enrollment it names, so a
+ * new `login` or `keys add` refuses everything signed before it, with no clock involved.
  */
 export interface SignedStatement {
   v: 1;
   origin: string;
   orgId: string;
   deviceId: string;
+  keysEpoch: string;
   kind: ApprovalKind;
   subject: string;
   lifetime: Lifetime;
@@ -188,9 +191,19 @@ export const VERIFY_REASONS: readonly VerifyReason[] = Object.freeze([
   "malformed",
 ]);
 
-/** Why the machine refused a widening part: a verify reason, or no approval at all (`missing`). */
-export type SignedAdmissionReason = VerifyReason | "missing";
-const ADMISSION_REASONS: readonly string[] = [...VERIFY_REASONS, "missing"];
+/**
+ * Why the machine refused a widening part: a verify reason, no approval at all (`missing`), or
+ * a valid approval the machine cannot remember because it already remembers as many as it can
+ * (`full`: the person revokes some remembered approvals on the device page).
+ */
+export type SignedAdmissionReason = VerifyReason | "missing" | "full";
+/** The {@link SignedAdmissionReason} values. */
+export const SIGNED_ADMISSION_REASONS: readonly SignedAdmissionReason[] = Object.freeze([
+  ...VERIFY_REASONS,
+  "missing",
+  "full",
+]);
+const ADMISSION_REASONS: readonly string[] = SIGNED_ADMISSION_REASONS;
 
 /**
  * An owed signed operation the kernel delivers to a machine (the `signed` device operation):
@@ -233,6 +246,7 @@ const STATEMENT_FIELDS = [
   "origin",
   "orgId",
   "deviceId",
+  "keysEpoch",
   "kind",
   "subject",
   "lifetime",
@@ -367,6 +381,7 @@ function statementFields(s: unknown): SignedStatement {
     origin: str(o.origin, "statement.origin", 2048),
     orgId: str(o.orgId, "statement.orgId"),
     deviceId: str(o.deviceId, "statement.deviceId"),
+    keysEpoch: str(o.keysEpoch, "statement.keysEpoch", 64),
     kind: oneOf(o.kind, APPROVAL_KINDS, "statement.kind"),
     subject: str(o.subject, "statement.subject", MAX_SUBJECT),
     lifetime: oneOf(o.lifetime, LIFETIMES, "statement.lifetime"),
@@ -376,6 +391,9 @@ function statementFields(s: unknown): SignedStatement {
   };
   if (!NONCE_RE.test(out.nonce))
     throw new TypeError("statement.nonce must be 16 bytes in base64url");
+  // "none" is the epoch a machine without keys reports: nothing is ever signed for it
+  if (!MACHINE_CONSENT_EPOCH_RE.test(out.keysEpoch) || out.keysEpoch === "none")
+    throw new TypeError("statement.keysEpoch must be a machine's keys epoch");
   if (o.service !== undefined) {
     out.service = str(o.service, "statement.service");
     if (!DEVICE_SERVICE_ID_RE.test(out.service))

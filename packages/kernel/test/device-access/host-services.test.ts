@@ -307,6 +307,7 @@ async function enrollForConsent(me: Member, deviceId: string) {
     origin: "https://cap.example",
     orgId,
     deviceId,
+    keysEpoch: "signing-epoch",
     kind: "machine-consent",
     subject: '{"switch":"outside-sandbox"}',
     lifetime: "device",

@@ -19,6 +19,7 @@ const approval: SignedApproval = {
     origin: "https://example.test",
     orgId: "org1",
     deviceId: "device1",
+    keysEpoch: "e1",
     service: "example.local",
     kind: "host-call",
     subject: `sha256:${"0".repeat(64)}`,

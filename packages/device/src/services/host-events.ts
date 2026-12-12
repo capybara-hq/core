@@ -4,7 +4,7 @@ import { join } from "node:path";
 import {
   DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_ID_RE,
-  parseServiceEventFrame,
+  parseServiceFrameFromService,
 } from "@capybara-hq/plugin-sdk";
 
 /** The event socket's file name, beside the service socket in its state directory. */
@@ -558,13 +558,16 @@ export class HostServiceEvents {
           return;
         }
         if (buf.byteLength < total) break;
-        const frame = parseServiceEventFrame(new Uint8Array(buf.subarray(0, total)));
+        const frame = parseServiceFrameFromService(new Uint8Array(buf.subarray(0, total)));
         buf = buf.subarray(total);
         if (!frame) {
           this.warn?.(`The host service ${name} wrote a malformed event frame; closed`);
           conn.destroy();
           return;
         }
+        // a verification request is answered by the machine's verify path (phase 2 Task 9);
+        // until then it is ignored, and the service's own deadline ends its wait
+        if ("op" in frame) continue;
         const prev = this.accepting.get(name) ?? Promise.resolve();
         const next = prev
           .then(() => this.accept(name, frame.body))

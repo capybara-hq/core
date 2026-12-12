@@ -4,9 +4,11 @@ import { PromptsQueue } from "../consent/prompts-queue.js";
 import {
   type ConsentLanguage,
   consentLanguage,
+  KEY_ALLOW_HINT,
   OUTSIDE_SANDBOX_QUESTION,
   OUTSIDE_SANDBOX_TEXT,
 } from "../consent/texts.js";
+import { KeyStore } from "../keys/key-store.js";
 import { confirmOnTerminal } from "./confirm.js";
 
 export interface OutsideSandboxDeps {
@@ -42,12 +44,15 @@ export async function outsideSandboxCommand(
   const { out, err } = deps;
   const store = new ConsentStore(deps.stateDir);
   try {
+    const lang = deps.lang ?? consentLanguage();
+    const hint = keysHint(deps.stateDir, lang);
     if (cmd.action === "status") {
-      out(STATE_LINE[store.readFile().outsideSandbox] as string);
+      const state = store.readFile().outsideSandbox;
+      out(STATE_LINE[state] as string);
+      if (state === "off" && hint !== undefined) out(hint);
       return 0;
     }
     if (cmd.action === "on") {
-      const lang = deps.lang ?? consentLanguage();
       out(OUTSIDE_SANDBOX_TEXT[lang]);
       const confirmed = await confirmOnTerminal({
         yes: cmd.yes,
@@ -55,6 +60,7 @@ export async function outsideSandboxCommand(
         question: OUTSIDE_SANDBOX_QUESTION[lang],
         out,
         err,
+        ...(hint !== undefined && { hint }),
       });
       if (!confirmed) return 1;
       store.set("outsideSandbox", "on");
@@ -76,6 +82,11 @@ export async function outsideSandboxCommand(
     err((error as Error).message);
     return 1;
   }
+}
+
+/** {@link KEY_ALLOW_HINT} on a machine with pinned keys for this connection. */
+export function keysHint(stateDir: string, lang: ConsentLanguage): string | undefined {
+  return new KeyStore(stateDir).keys().length > 0 ? KEY_ALLOW_HINT[lang] : undefined;
 }
 
 /** Drops a queued outside-sandbox prompt, now answered (best effort: the switch is what counts). */

@@ -69,10 +69,15 @@ export interface VerifyContext {
   seen?: (nonce: string) => boolean;
   /**
    * The latest revocation time of the statement's subject or key, if any: a statement issued
-   * before it is `revoked`.
+   * before it, or within {@link CLOCK_SKEW_MS} after it, is `revoked`.
    */
   revokedBefore?: (s: SignedStatement) => number | undefined;
-  /** The keys' enrollment time: every statement issued before it is `revoked`. */
+  /**
+   * The machine's current keys epoch (`DeviceKeysRevision.epoch`): a statement naming another
+   * enrollment is `revoked`. Exact, so the person can sign right after a `login` or `keys add`.
+   */
+  keysEpoch: string;
+  /** The keys' enrollment time, if known: a statement issued before it is `revoked`. */
   enrolledAt?: number;
 }
 
@@ -281,8 +286,8 @@ function fitsBinding(s: SignedStatement, opts: VerifyBinding): boolean {
  * added key itself, imported only now that the statement is authentic (`malformed`); the org and
  * device (`wrong_device`); the binding ({@link VerifyBinding}:
  * `wrong_service`, or `bad_signature` when the signature does not cover this operation); the time
- * (`not_yet_valid` past {@link CLOCK_SKEW_MS}, `expired`); revocation and the enrollment cutoff
- * (`revoked`); then the nonce (`replayed`). Only an authentic statement reaches the checks after
+ * (`not_yet_valid` past {@link CLOCK_SKEW_MS}, `expired`); another keys epoch, the enrollment time
+ * and a revocation within the clock skew (`revoked`); then the nonce (`replayed`). Only an authentic statement reaches the checks after
  * the signature.
  *
  * The sign count: equal to `key.signCount` is allowed, so a remembered approval can be checked
@@ -347,9 +352,14 @@ export async function verifySignedApproval(
   if (s.issuedAt > opts.now + CLOCK_SKEW_MS) return refuse("not_yet_valid");
   if (delegation && delegation.notBefore > opts.now + CLOCK_SKEW_MS) return refuse("not_yet_valid");
   if (opts.now >= s.expiresAt) return refuse("expired");
+  // the enrollment is bound exactly: the statement names the machine's keys epoch
+  if (s.keysEpoch !== opts.keysEpoch) return refuse("revoked");
   if (opts.enrolledAt !== undefined && s.issuedAt < opts.enrolledAt) return refuse("revoked");
+  // a revocation of the subject or key refuses what was issued up to the clock skew after it: a
+  // statement may carry an `issuedAt` up to CLOCK_SKEW_MS ahead, so one signed before the
+  // revocation could otherwise pass (the person signs again a couple of minutes later)
   const revokedAt = opts.revokedBefore?.(s);
-  if (revokedAt !== undefined && s.issuedAt < revokedAt) return refuse("revoked");
+  if (revokedAt !== undefined && s.issuedAt < revokedAt + CLOCK_SKEW_MS) return refuse("revoked");
   if (opts.seen?.(s.nonce)) return refuse("replayed");
   return {
     valid: true,

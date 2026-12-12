@@ -15,5 +15,6 @@
   "runtime-backend-linux.test.ts",
   "runtime-backend-mac.test.ts",
   "runtime-manifest-pack.test.ts",
-  "runtime-manifest.test.ts"
+  "runtime-manifest.test.ts",
+  "signed-outside-sandbox.test.ts"
 ]

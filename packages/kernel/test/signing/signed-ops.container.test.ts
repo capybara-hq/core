@@ -89,6 +89,7 @@ it("an op owed on replica A is delivered by replica B's job", async () => {
     origin,
     orgId,
     deviceId,
+    keysEpoch: "test-epoch",
     kind: "machine-consent-remove",
     subject: machineConsentSubject({ switch: "outside-sandbox" }),
     lifetime: "device",

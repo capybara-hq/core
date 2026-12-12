@@ -38,11 +38,13 @@ const deviceId = "dev-1";
 const now = 1_800_000_000_000;
 
 const nonce = () => randomBytes(16).toString("base64url");
+const keysEpoch = "epoch-1";
 const statement = (over: Partial<SignedStatement> = {}): SignedStatement => ({
   v: 1,
   origin,
   orgId: "org-1",
   deviceId,
+  keysEpoch,
   kind: "private-host",
   subject: "nas.local",
   lifetime: "device",
@@ -73,7 +75,17 @@ const opts = (keys: PinnedKey[], a: SignedApproval, over: Over = {}): VerifyOpti
                   ? { kind: "delegation" }
                   : { kind: s.kind, subject: s.subject, lifetime: s.lifetime },
             };
-  return { keys, origin, rpId, orgId: "org-1", deviceId, now, ...context, ...binding };
+  return {
+    keys,
+    origin,
+    rpId,
+    orgId: "org-1",
+    deviceId,
+    now,
+    keysEpoch,
+    ...context,
+    ...binding,
+  } as VerifyOptions;
 };
 const reasonOf = async (auth: FakeAuthenticator, a: SignedApproval, over: Over = {}) => {
   const r = await verifySignedApproval(a, opts([auth.key], a, over));
@@ -201,16 +213,41 @@ describe("verifySignedApproval", () => {
   it("issued before revokedBefore → revoked", async () => {
     const auth = await createFakePasskey({ rpId, origin });
     const a = await auth.sign(statement());
-    expect(await reasonOf(auth, a, { revokedBefore: () => now - 500 })).toBe("revoked");
-    expect(await reasonOf(auth, a, { revokedBefore: () => now - 2000 })).toBe("valid");
+    const at = a.statement.issuedAt;
+    expect(await reasonOf(auth, a, { revokedBefore: () => at + 500 })).toBe("revoked");
+    // within the clock skew after the revocation still counts as before it
+    expect(await reasonOf(auth, a, { revokedBefore: () => at - CLOCK_SKEW_MS + 1 })).toBe(
+      "revoked",
+    );
+    expect(await reasonOf(auth, a, { revokedBefore: () => at - CLOCK_SKEW_MS })).toBe("valid");
     expect(await reasonOf(auth, a, { revokedBefore: () => undefined })).toBe("valid");
+  });
+
+  it("a statement dated up to the skew ahead, signed before a revocation, is revoked", async () => {
+    // issued 119 s in the future (accepted by the skew), the revocation 30 s from now
+    const auth = await createFakePasskey({ rpId, origin });
+    const a = await auth.sign(statement({ issuedAt: now + 119_000, expiresAt: now + 600_000 }));
+    expect(await reasonOf(auth, a, { revokedBefore: () => now + 30_000 })).toBe("revoked");
+  });
+
+  it("another keys epoch → revoked; the current one verifies right after enrollment", async () => {
+    const auth = await createFakePasskey({ rpId, origin });
+    const a = await auth.sign(statement());
+    // a new login or keys add started another enrollment: exact, no clock involved
+    expect(await reasonOf(auth, a, { keysEpoch: "epoch-2" })).toBe("revoked");
+    // signed a moment after the enrollment, for that enrollment: no dead zone
+    expect(await reasonOf(auth, a, { enrolledAt: a.statement.issuedAt })).toBe("valid");
+    // "none" (a machine without keys) is never an epoch a statement names
+    await expect(auth.sign(statement({ keysEpoch: "none" }))).rejects.toThrow(/keysEpoch/);
   });
 
   it("issued before enrolledAt → revoked", async () => {
     const auth = await createFakePasskey({ rpId, origin });
     const a = await auth.sign(statement());
-    expect(await reasonOf(auth, a, { enrolledAt: now })).toBe("revoked");
-    expect(await reasonOf(auth, a, { enrolledAt: now - 1000 })).toBe("valid");
+    const at = a.statement.issuedAt;
+    expect(await reasonOf(auth, a, { enrolledAt: at + 1 })).toBe("revoked");
+    // no clock-skew margin here: the keys epoch binds the enrollment exactly
+    expect(await reasonOf(auth, a, { enrolledAt: at })).toBe("valid");
   });
 
   it("a spent nonce → replayed; a foreign service → wrong_service", async () => {

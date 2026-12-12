@@ -50,6 +50,7 @@ const statement = (over: Partial<SignedStatement> = {}): SignedStatement => ({
   origin,
   orgId: "org-1",
   deviceId: "dev-1",
+  keysEpoch: "epoch-1",
   kind: "machine-consent",
   subject: machineConsentSubject({ switch: "outside-sandbox" }),
   lifetime: "device",
