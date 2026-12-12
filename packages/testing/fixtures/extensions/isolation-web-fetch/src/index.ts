@@ -12,6 +12,12 @@ import { z } from "zod";
 const MAX_HOPS = 20;
 /** The reviewed origin its key is placed on (and the only host it may reach). */
 const ORIGIN = "https://fetch.isolation.test";
+/**
+ * The paths its key is placed on. A credentialed request is never answered with a redirect (the
+ * kernel refuses a 3xx even in manual mode, so a key never follows one), so the key goes only to
+ * pages that answer directly, as a real provider's API does; redirecting pages get no key.
+ */
+const KEYED = "/keyed";
 
 const DeploymentConfig = platformOnly(
   z.object({
@@ -34,9 +40,9 @@ const DeploymentConfig = platformOnly(
  * process <pid>`. A refused hop or a status other than 2xx is an `unavailable` provider error. It
  * may reach `fetch.isolation.test` only.
  *
- * With its secret `apiKey` set (3.3a prerequisite (a)), every request to that origin carries it as
- * a bearer: in isolation through one `web-fetch.fetch` credential placement reference per request
- * (the child never sees the key, only its presence); in process from the config.
+ * With its secret `apiKey` set (3.3a prerequisite (a)), every request to that origin under `/keyed`
+ * carries it as a bearer: in isolation through one `web-fetch.fetch` credential placement reference
+ * per request (the child never sees the key, only its presence); in process from the config.
  */
 export default defineExtension({
   name: "isolation-web-fetch",
@@ -69,7 +75,7 @@ export default defineExtension({
         scheme: "bearer",
         field: "apiKey",
         destination: { kind: "origin", origin: ORIGIN },
-        pathPrefix: "/",
+        pathPrefix: KEYED,
         method: "GET",
         placement: { kind: "bearer" },
         purpose: {
@@ -88,7 +94,8 @@ export default defineExtension({
         const auth = async (
           target: string,
         ): Promise<{ headers?: Record<string, string>; secretRef?: SecretReference }> => {
-          if (new URL(target).origin !== ORIGIN) return {};
+          const at = new URL(target);
+          if (at.origin !== ORIGIN || !at.pathname.startsWith(`${KEYED}/`)) return {};
           if (apiKey !== undefined) return { headers: { authorization: `Bearer ${apiKey}` } };
           if (credentialPresent?.apiKey === true && configReference)
             return { secretRef: await configReference.call(ctx.secrets, "page") };

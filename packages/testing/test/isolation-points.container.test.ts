@@ -515,7 +515,7 @@ describe.skipIf(skip !== null)(
       const host = "fetch.isolation.test";
       const { cert, key } = selfSigned([host], ["127.0.0.1"]);
       const seen: string[] = [];
-      const authorization = new Set<string | undefined>();
+      const authorization = new Map<string, string | undefined>();
       // 3.3a prerequisite (a): the key reaches the page server and nothing else
       const canary = "fetch-key-canary-5e1c9a7d3b2f4086";
       const lines: string[] = [];
@@ -523,9 +523,10 @@ describe.skipIf(skip !== null)(
       const fake: Server = createServer({ cert, key }, (req, res) => {
         const path = req.url ?? "";
         seen.push(path);
-        authorization.add(req.headers.authorization);
+        authorization.set(path, req.headers.authorization);
         const loop = /^\/loop\/(\d+)$/.exec(path);
         if (path === "/start") res.writeHead(302, { location: "/page" }).end();
+        else if (path === "/keyed/page") res.writeHead(200).end("keyed page");
         else if (path === "/page") res.writeHead(200, { "content-type": "text/plain" }).end(page);
         else if (loop) res.writeHead(302, { location: `/loop/${Number(loop[1]) + 1}` }).end();
         // a hop to the metadata address: the broker refuses that request itself
@@ -568,8 +569,13 @@ describe.skipIf(skip !== null)(
             seen.length = 0;
             await expect(fetch("/private")).rejects.toMatchObject({ kind: "unavailable" });
             expect(seen).toEqual(["/private"]);
-            // every request to the page server carried the key, placed by the kernel
-            expect([...authorization]).toEqual([`Bearer ${canary}`]);
+            // the key, placed by the kernel, reaches the reviewed path only (a credentialed request
+            // is never answered with a redirect, so redirecting pages get no key)
+            const keyed = await fetch("/keyed/page");
+            expect(keyed.markdown).toBe("keyed page");
+            expect(authorization.get("/keyed/page")).toBe(`Bearer ${canary}`);
+            for (const [path, value] of authorization)
+              if (path !== "/keyed/page") expect(value, path).toBeUndefined();
           },
           { webFetchFixture: true },
           { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
