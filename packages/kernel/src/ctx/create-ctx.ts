@@ -644,6 +644,16 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   hasEffectQueue(name: string): boolean;
   dispatchEffectQueue(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
   /**
+   * Owes a job on one of this extension's own queues through the outbox (the isolated tier's
+   * `ctx.queue.add`), under `permissions.queue` alone: the outbox is only how it is implemented.
+   */
+  oweQueueJob(
+    effect: Extract<ExtensionOutboxEffect, { kind: "queue" }>,
+    options: DurableEffectOptions,
+  ): Promise<void>;
+  /** Refuses unless `permissions.outbox` is served (the isolated tier's staged `ctx.outbox.add`). */
+  admitOutboxEffect(): Promise<void>;
+  /**
    * 撤销第一步：停止取新的队列任务；`deadline`（epoch 毫秒）之后撤销队列 worker 时不再等进行中的任务。
    */
   beginDispose(deadline: number): Promise<void>;
@@ -1584,6 +1594,27 @@ export function createExtensionContext(
     const result = await durable(snapshot.orgId, snapshot, options);
     return options.tx ? result : undefined;
   }) as ExtensionOutbox["add"];
+  // The isolated tier's ctx.queue.add: a job on the extension's own queue, owed through the
+  // outbox only because that is how the broker implements it, so it is governed by
+  // permissions.queue like the in-process add, never by permissions.outbox.
+  const oweQueueJob = async (
+    effect: Extract<ExtensionOutboxEffect, { kind: "queue" }>,
+    options: DurableEffectOptions,
+  ): Promise<void> => {
+    if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
+    await revoked("permissions.queue");
+    const snapshot = structuredClone(effect);
+    if (snapshot?.kind !== "queue" || !queue.hasDefined(snapshot.queue)) {
+      throw new Error("The job's queue is not one this extension defined");
+    }
+    if (!snapshot.orgId || typeof snapshot.orgId !== "string") {
+      throw new Error("An extension queue job requires an org id");
+    }
+    await durable(snapshot.orgId, snapshot, options);
+  };
+  // The isolated tier stages ctx.outbox.add's transaction-bound form in the broker, outside this
+  // ctx: it asks here first, under the same key as the in-process add above.
+  const admitOutboxEffect = () => revoked("permissions.outbox");
 
   // ctx.triggers: only with permissions.triggers; the event types come from the approved manifest
   // (a frozen copy: the extension changing its manifest object later changes nothing), and the
@@ -2174,6 +2205,8 @@ export function createExtensionContext(
     hasEffectQueue: queue.hasDefined,
     dispatchEffectQueue: queue.dispatchEffect,
     outbox: { add: addOutbox },
+    oweQueueJob,
+    admitOutboxEffect,
     http: {
       registerRouter(handlers) {
         if (typeof handlers !== "object" || handlers === null) {

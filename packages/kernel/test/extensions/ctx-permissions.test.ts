@@ -1311,3 +1311,99 @@ describe("ctx 按权限清单构造", () => {
     });
   });
 });
+
+describe("the isolated tier's ctx.queue.add (oweQueueJob, #1519)", () => {
+  // the revision's grant serves exactly what the manifest declares: queue, never outbox
+  const grant = (serving: string[]): RevisionLeases => {
+    const state: LeaseState = {
+      status: "approved",
+      generation: 1,
+      refused: new Set(),
+      serving: new Set(serving),
+      realmsRevoked: [],
+    };
+    return new RevisionLeases({
+      epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+      read: async (sha256s) => new Map(sha256s.map((sha256) => [sha256, state])),
+      onUnload: () => {},
+      onRestored: () => {},
+      now: () => 0,
+    });
+  };
+
+  it("owes a job on the extension's own queue under permissions.queue alone, and the job runs", async () => {
+    const committed: unknown[] = [];
+    let jobRan: (data: unknown) => void = () => {};
+    const ran = new Promise<unknown>((resolve) => {
+      jobRan = resolve;
+    });
+    let ctx: ReturnType<typeof createExtensionContext> | undefined;
+    ctx = createExtensionContext(
+      {
+        ...deps,
+        runWorkers: true,
+        leases: grant(["permissions.queue"]),
+        // the outbox relay's part, in short: the owed effect reaches the extension's queue
+        durableEffects: () => ({
+          prepare: async () => {
+            throw new Error("Unexpected staged effect");
+          },
+          commit: async (_plugin, _org, key, effect) => {
+            committed.push(effect);
+            if (effect.kind !== "queue" || !ctx) throw new Error("Unexpected effect");
+            await ctx.dispatchEffectQueue(effect.queue, effect.data, String(key));
+          },
+        }),
+      },
+      mf({ permissions: { queue: true } }),
+      {},
+      undefined,
+      { sha256: "b".repeat(64) },
+    );
+    ctx.queue.define("jobs", async (data) => {
+      jobRan(data);
+    });
+    await ctx.oweQueueJob(
+      { kind: "queue", orgId: "o1", queue: "jobs", data: { step: 3 } },
+      { idempotencyKey: "job-1" },
+    );
+    expect(await ran).toEqual({ step: 3 });
+    expect(committed).toEqual([{ kind: "queue", orgId: "o1", queue: "jobs", data: { step: 3 } }]);
+
+    // a queue the extension did not define is not its own
+    await expect(
+      ctx.oweQueueJob(
+        { kind: "queue", orgId: "o1", queue: "elsewhere", data: {} },
+        { idempotencyKey: "job-2" },
+      ),
+    ).rejects.toThrow("not one this extension defined");
+
+    // every other outbox effect still needs permissions.outbox, staged or direct
+    for (const effect of [
+      { kind: "queue" as const, orgId: "o1", queue: "jobs", data: {} },
+      { kind: "inbox.resolve" as const, orgId: "o1", accountId: "a1", postKey: "p1" },
+    ]) {
+      const refused = await ctx.outbox
+        .add(effect, { idempotencyKey: "explicit" })
+        .catch((err: unknown) => err);
+      expect(refused).toBeInstanceOf(ExtensionPermissionError);
+      expect((refused as Error).message).toMatch(/declare "outbox"/);
+    }
+    await expect(ctx.admitOutboxEffect()).rejects.toThrow(/declare "outbox"/);
+    expect(committed).toHaveLength(1);
+    await ctx.close();
+  });
+
+  it("refuses without permissions.queue", async () => {
+    const ctx = createExtensionContext({ ...deps, leases: grant([]) }, mf(), {}, undefined, {
+      sha256: "c".repeat(64),
+    });
+    await expect(
+      ctx.oweQueueJob(
+        { kind: "queue", orgId: "o1", queue: "jobs", data: {} },
+        { idempotencyKey: "job-1" },
+      ),
+    ).rejects.toThrow(/declare "queue"/);
+    await ctx.close();
+  });
+});

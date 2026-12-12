@@ -60,6 +60,8 @@ const lookup = vi.fn(async () => currentScope());
 const put = vi.fn(async () => {});
 const increment = vi.fn(async () => 1);
 const owe = vi.fn(async () => {});
+const oweQueueJob = vi.fn(async () => {});
+const admitOutboxEffect = vi.fn(async () => {});
 const emit = vi.fn(async () => {});
 const post = vi.fn(async () => {});
 const publish = vi.fn(async () => {});
@@ -88,6 +90,8 @@ const ctx = {
   models: { embed: async () => modelData },
   hasEffectQueue: (name: string) => name === "registered",
   outbox: { add: owe },
+  oweQueueJob,
+  admitOutboxEffect,
   bus: { publish },
   inbox: { post, resolve: resolveInbox },
   ui: { invalidate },
@@ -313,7 +317,7 @@ it("acknowledges a completed KV write when its revision is revoked during the wr
 
 it.each([
   { method: "bus.publish", args: ["changed", {}], apply: publish },
-  { method: "queue.add", args: ["registered", {}, {}], apply: owe },
+  { method: "queue.add", args: ["registered", {}, {}], apply: oweQueueJob },
   { method: "inbox.post", args: [{ orgId: "org-a" }, { idempotencyKey: "post" }], apply: post },
   { method: "triggers.emit", args: [{ orgId: "org-a" }, { idempotencyKey: "emit" }], apply: emit },
   { method: "outbox.add", args: [{ orgId: "org-a" }, { idempotencyKey: "add" }], apply: owe },
@@ -437,14 +441,30 @@ it("owes only a registered queue job and derives the ID from the extension effec
   await expect(
     broker("broker.queue.add", ["invented", {}, {}], org, current.signal),
   ).rejects.toMatchObject({ code: "refused" });
-  expect(owe).not.toHaveBeenCalled();
+  expect(oweQueueJob).not.toHaveBeenCalled();
   await broker("broker.queue.add", args, org, current.signal);
   await broker("broker.queue.add", args, org, current.signal);
-  expect(owe.mock.calls[0]).toEqual(owe.mock.calls[1]);
-  expect(owe).toHaveBeenCalledWith(
+  expect(oweQueueJob.mock.calls[0]).toEqual(oweQueueJob.mock.calls[1]);
+  expect(oweQueueJob).toHaveBeenCalledWith(
     { kind: "queue", orgId: "org-a", queue: "registered", data: { unchanged: true } },
     { idempotencyKey: expect.stringMatching(/^[a-f0-9]{64}$/) },
   );
+  // ctx.queue.add is governed by permissions.queue: it never goes through ctx.outbox.add
+  expect(owe).not.toHaveBeenCalled();
+  expect(admitOutboxEffect).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: "queue", orgId: "org-a", queue: "registered", data: {} },
+  { kind: "inbox.resolve", orgId: "org-a", accountId: "acct", postKey: "post" },
+])("stages a $kind outbox effect only under permissions.outbox", async (effect) => {
+  admitOutboxEffect.mockRejectedValueOnce(new Error("not allowed; declare permissions.outbox"));
+  await expect(
+    broker("broker.outbox.stage", [effect, "stage"], org, current.signal),
+  ).rejects.toThrow(/permissions\.outbox/);
+  expect(prepare).not.toHaveBeenCalled();
+  await broker("broker.outbox.stage", [effect, "stage"], org, current.signal);
+  expect(prepare).toHaveBeenCalledTimes(1);
 });
 
 it.each([

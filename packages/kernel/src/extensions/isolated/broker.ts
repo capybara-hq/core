@@ -637,7 +637,8 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
           : createHash("sha256")
               .update(JSON.stringify([queue, jobId]))
               .digest("hex");
-      return ctx.outbox.add(
+      // owed under permissions.queue, as in process: the outbox only implements the add here
+      return ctx.oweQueueJob(
         {
           kind: "queue",
           orgId: org,
@@ -680,7 +681,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       assertEffectKey(record(args[1]).idempotencyKey);
       return call(ctx.outbox.add.bind(ctx.outbox), args.slice(0, 2));
     },
-    "outbox.stage": (args, org, scope) => {
+    "outbox.stage": async (args, org, scope) => {
       const effect = args[0] as ExtensionEffect;
       const key = args[1];
       assertEffectKey(key);
@@ -695,7 +696,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
           break;
         case "inbox.resolve":
         case "queue":
+          // ctx.outbox.add's staged form: permissions.outbox, as the in-process add requires
           own(org, effect.orgId);
+          await ctx.admitOutboxEffect();
           break;
         default:
           return refuse();
