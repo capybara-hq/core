@@ -15,6 +15,7 @@ import {
   NetworkAccessSection,
   useGrantableTools,
 } from "../../../../components/AutomationForm";
+import { useAutomationActions } from "../../../../components/AutomationParts";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -107,6 +108,7 @@ function NewAutomationForm({
     ?.settings.automations;
   // Turned off by the org: the form shows, read-only, under the notice
   const off = settings?.enabled === false;
+  const actions = useAutomationActions(orgId);
   const create = useAppMutation({
     fn: () => createAutomation(orgId, createBodyOf(draft, grants, browserTimeZone(), zone)),
     invalidates: () => [keys.org(orgId).automationsAll()],
@@ -115,11 +117,18 @@ function NewAutomationForm({
   const valid = draftValid(draft);
 
   const submit = async () => {
-    if (!valid) return;
+    if (!valid || actions.resume.isPending) return;
     setError(null);
     setNetworkError(null);
     try {
       const { task } = await create.mutateAsync(undefined);
+      if (task.status === "paused") {
+        try {
+          await actions.resume.mutateAsync(task.id);
+        } catch (e) {
+          toast.error(errorMessage(e));
+        }
+      }
       toast.success(t("actions.created"));
       router.push(`/automations/${encodeURIComponent(task.id)}`);
     } catch (e) {
@@ -153,6 +162,7 @@ function NewAutomationForm({
         },
       }}
     >
+      {actions.dialog}
       {loading ? (
         <>
           <FormSection

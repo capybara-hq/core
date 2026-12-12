@@ -115,6 +115,7 @@ const common = {
     ],
   }),
   [`GET ${BASE}/event-sources`]: ok({ items: [SOURCE] }),
+  [`GET ${ORG}/devices`]: ok({ items: [] }),
   [`GET ${BASE}/grantable-tools?agentId=ag1`]: ok({ items: [] }),
   [`GET ${ORG}/settings`]: ok({
     settings: { toolSearch: "on", automations: { enabled: true, minIntervalMinutes: 60 } },

@@ -12,6 +12,7 @@ import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { signingRoutes } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -109,6 +110,7 @@ const renderDevice = async (
   calls = stubApi({
     [`GET ${BASE}/e1`]: () => json(200, { device }),
     [`GET ${PROJECTS}`]: () => json(200, projectList()),
+    ...signingRoutes(`${BASE}/e1`),
     [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
     [`PATCH ${BASE}/e1`]: () => json(200, { device }),
     ...opts.routes,
@@ -297,12 +299,12 @@ describe("one device page for every provider", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
-  it("a device with an owner: about, approvals, keep awake, files, in columns", async () => {
+  it("an owner device starts with keys, delegations and consents when no signatures are pending", async () => {
     await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });
     await vi.waitFor(() =>
       expect([...document.querySelectorAll('[data-part="form-section"]')].map((s) => s.id)).toEqual(
-        ["about", "approvals", "keep-awake", "files"],
+        ["keys", "delegations", "consents", "about", "approvals", "keep-awake", "files"],
       ),
     );
     const template = document.querySelector('[data-template="DetailPage"]') as HTMLElement;

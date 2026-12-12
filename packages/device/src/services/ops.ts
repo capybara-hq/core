@@ -4,7 +4,10 @@ import {
   type DeviceServiceNetwork,
   isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
+  OPERATION_RULES_MAX_APPROVALS,
   parseLoopbackPorts,
+  parseSignedApproval,
+  type SignedApproval,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { ENV_NAME_RE } from "../exec/shared.js";
@@ -64,11 +67,20 @@ export type ServiceOpBody =
       ifRunning?: boolean;
       filesDigest?: string;
       host?: true;
+      /** Signed approvals for a host start (spec §6.1 phase 2): checked before any dialog. */
+      approvals?: SignedApproval[];
     }
   | { op: "service.consent"; name: string }
   | { op: "service.stop"; name: string }
   | { op: "service.status"; name: string }
-  | { op: "service.request"; name: string; body: Uint8Array; timeoutMs: number }
+  | {
+      op: "service.request";
+      name: string;
+      body: Uint8Array;
+      timeoutMs: number;
+      /** Signed approvals passed to the service unread, in its request envelope (§6.10). */
+      approvals?: SignedApproval[];
+    }
   | { op: "service.event.ack"; name: string; seq: number };
 
 /** The answer body of a service op (the `res` envelope's body). */
@@ -125,6 +137,23 @@ function str(v: unknown, what: string, max = 4096): string {
   return v;
 }
 
+/**
+ * The `approvals` of a service op: at most {@link OPERATION_RULES_MAX_APPROVALS} well-shaped
+ * signed approvals (`parseSignedApproval`); verifying them is the machine's or the service's.
+ */
+function approvalsOf(v: unknown, what: string): SignedApproval[] | undefined {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length > OPERATION_RULES_MAX_APPROVALS)
+    invalid(`${what} approvals must be an array of at most ${OPERATION_RULES_MAX_APPROVALS}`);
+  return v.map((a, i) => {
+    try {
+      return parseSignedApproval(a);
+    } catch (error) {
+      return invalid(`${what} approvals[${i}]: ${(error as Error).message}`);
+    }
+  });
+}
+
 function base64(v: unknown, what: string): Uint8Array {
   const s = str(v, what, Number.MAX_SAFE_INTEGER);
   if (s.length % 4 !== 0 || !BASE64_RE.test(s)) invalid(`${what} must be standard padded base64`);
@@ -136,7 +165,12 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
   if (op === "service.ensure") {
-    keys(o, ["op", "spec", "network", "ifRunning", "filesDigest", "host"], "service.ensure");
+    keys(
+      o,
+      ["op", "spec", "network", "ifRunning", "filesDigest", "host", "approvals"],
+      "service.ensure",
+    );
+    const approvals = approvalsOf(o.approvals, "service.ensure");
     if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
     if (
       o.filesDigest !== undefined &&
@@ -205,6 +239,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
       ...(o.host === true && { host: true as const }),
+      ...(approvals && { approvals }),
     };
   }
   if (op === "service.stop" || op === "service.status" || op === "service.consent") {
@@ -212,7 +247,8 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     return { op, name: str(o.name, `${op} name`, 80) };
   }
   if (op === "service.request") {
-    keys(o, ["op", "name", "body", "timeoutMs"], op);
+    keys(o, ["op", "name", "body", "timeoutMs", "approvals"], op);
+    const approvals = approvalsOf(o.approvals, "service.request");
     const timeoutMs = o.timeoutMs;
     if (
       typeof timeoutMs !== "number" ||
@@ -226,7 +262,13 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     const decoded = base64(o.body, "service.request body");
     if (decoded.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
       invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
-    return { op, name: str(o.name, "service.request name", 80), body: decoded, timeoutMs };
+    return {
+      op,
+      name: str(o.name, "service.request name", 80),
+      body: decoded,
+      timeoutMs,
+      ...(approvals && { approvals }),
+    };
   }
   if (op === "service.event.ack") {
     keys(o, ["op", "name", "seq"], op);
@@ -270,6 +312,7 @@ export async function serveServiceOp(
         const result = await services.ensure(parsed.spec, parsed.network, wait, {
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
+          ...(parsed.approvals && { approvals: parsed.approvals }),
         });
         return { ok: true, result };
       }
@@ -291,6 +334,7 @@ export async function serveServiceOp(
         const reply = await services.request(parsed.name, parsed.body, {
           timeoutMs,
           signal,
+          ...(parsed.approvals && { approvals: parsed.approvals }),
         });
         return { ok: true, result: { body: Buffer.from(reply).toString("base64") } };
       }

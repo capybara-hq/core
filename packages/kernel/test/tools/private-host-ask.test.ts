@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { OPERATION_RULES_MAX_PRIVATE_HOSTS } from "@capybara-hq/plugin-sdk";
+import { OPERATION_RULES_MAX_APPROVALS } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -26,9 +26,7 @@ import { NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js
 import {
   deniedNote,
   expiredNote,
-  privateHostsFullNote,
   privateRememberedNote,
-  privateRunGrantNote,
   skippedNote,
   tooManyNote,
   unattendedNetworkNote,
@@ -36,6 +34,11 @@ import {
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolAskReview } from "../../src/tools/tool-review.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import {
+  approvalSigningRequests,
+  pinTestDeviceKey,
+  signNarrowDelegation,
+} from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -62,12 +65,13 @@ import { webCaller } from "../helpers/step-context.js";
  * The private-host ask on a device with an owner (device model simplification design §5.2, §5.3,
  * §6.2, §6.9; core#1556 phase 1 Task 11): a foreground `Bash` whose exec report names a private
  * address it was refused (`network.asks`). The run waits for the device's owner, who allows it on
- * the device (remembered until revoked) or denies it; under Approve for me the review model and
- * under Full access the profile decide it, as a run grant only. The public internet never asks,
+ * the device by signing (remembered until revoked) or denies it. Without a delegation even the
+ * automatic profiles ask the person to sign. The public internet never asks,
  * metadata never asks, and every private host reached is audited once per (operation, host).
  * Model-fake drives the runs; a `fake-dial-in` machine answers each exec from the rules its
  * operation carries (`scope.rules.privateHosts`).
  */
+const origin = "https://cap.example";
 const CURL_ERR = "curl: (7) Failed to connect: the private address is not allowed";
 const DB = "db.corp:5432";
 const METADATA = "169.254.169.254";
@@ -95,6 +99,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
+        http: { publicUrl: origin },
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
     ),
@@ -141,6 +146,7 @@ interface Setup {
   conversationId: string;
   dev: Device;
   machine: FakeMachine;
+  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
 }
 
 let s: Setup;
@@ -160,6 +166,8 @@ function answer(dev: Device) {
     switch (req.op) {
       case "resume":
         return "resumed";
+      case "signed":
+        return { applied: true };
       case "killTagged": {
         dev.kills?.push([...((req.args as { tags?: string[] }).tags ?? [])]);
         return dev.killFails === true
@@ -247,6 +255,12 @@ async function setup(
   );
   const dev: Device = { private: new Set([DB, "10.0.0.7"]), ...over };
   const machine = await connect(device.deviceId, device.credential, dev);
+  const signing = await pinTestDeviceKey(db, {
+    orgId,
+    accountId,
+    deviceId: device.deviceId,
+    origin,
+  });
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -266,7 +280,7 @@ async function setup(
   await sql`UPDATE capybara.conversations
     SET device_id = ${device.deviceId}, permission_profile = ${profile}
     WHERE id = ${conversationId}`.execute(raw);
-  return { accountId, req, ...device, agentId, conversationId, dev, machine };
+  return { accountId, req, ...device, agentId, conversationId, dev, machine, signing };
 }
 
 const curl = (hosts: string[], extra: Record<string, unknown> = {}) => ({
@@ -308,8 +322,24 @@ const asks = (conversationId = s.conversationId) =>
 const nextAsk = (conversationId = s.conversationId) =>
   waitFor(async () => (await pendingAsks(conversationId))[0], 15_000, "a pending network ask");
 
-const decide = (id: string, payload: Record<string, unknown>) =>
-  s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
+const decide = async (id: string, payload: Record<string, unknown>) => {
+  if (payload.decision === "approve" && payload.scope === "always") {
+    const row = await db
+      .selectFrom("approvals")
+      .select("detail")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    for (const signingRequest of approvalSigningRequests(row.detail)) {
+      const response = await s.req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/signing-requests/${signingRequest.id}/assertion`,
+        payload: await s.signing.sign(signingRequest.statement),
+      });
+      expect(response.statusCode, response.body).toBe(204);
+    }
+  }
+  return s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
+};
 
 /** The exec frames of the fake machine that ran a `curl`. */
 const curlExecs = (m = s.machine) =>
@@ -472,6 +502,7 @@ describe("the private-host ask and its outcomes", () => {
 
 /** Selects Full access for the conversation through the route, with the device's consent. */
 async function fullAccess(conv: string): Promise<void> {
+  await signNarrowDelegation(s.req, orgId, s.deviceId, conv, s.signing);
   const url = `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`;
   const view = (await s.req({ method: "GET", url })).json() as {
     revision: number;
@@ -489,56 +520,32 @@ async function fullAccess(conv: string): Promise<void> {
   expect(res.statusCode, res.body).toBe(200);
 }
 
-describe("automatic approvals", () => {
-  it("review-model approval is a run grant only", async () => {
+describe("private addresses without a covering delegation", () => {
+  it("Approve for me asks the person to sign", async () => {
     s = await setup({}, ["Bash"], "approve-for-me");
-    const review = vi
-      .spyOn(k.app.get(ToolAskReview), "review")
-      .mockResolvedValue({ decision: "allow", reason: "The task needs the database." });
+    const review = vi.spyOn(k.app.get(ToolAskReview), "review");
     try {
-      await post([curl([DB]), curl([DB])]);
-      await waitForTerminal(db, s.conversationId, 1, 20_000);
+      await post([curl([DB])]);
+      const ask = await nextAsk();
+      expect(approvalSigningRequests(ask.detail)).toHaveLength(1);
+      expect(review).not.toHaveBeenCalled();
+      expect(await remembered()).toEqual([]);
+      expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
     } finally {
       review.mockRestore();
     }
-    const [first, second] = await results();
-    expect(first?.content.endsWith(`\n\n${privateRunGrantNote([DB], "review-model")}`)).toBe(true);
-    expect(second?.content).toContain("fetched");
-    expect(allowedHosts(curlExecs()[1]?.args as ExecBody)).toContain(DB);
-    // decided without the person, for the run only: nothing remembered on the device
-    expect(await asks()).toMatchObject([
-      {
-        status: "approved",
-        scope: "once",
-        decided_by: null,
-        detail: { decisionSource: "review-model", grantedHosts: [DB] },
-      },
-    ]);
-    expect(await remembered()).toEqual([]);
-    expect(await auditsOf("device.network_allowed")).toMatchObject([
-      { actor_account_id: null, detail: { hosts: [DB], source: "review-model", outcome: "once" } },
-    ]);
   });
 
-  it("Full access approves a private address as a run grant only", async () => {
+  it("Full access asks the person to sign", async () => {
     s = await setup();
-    // the first command starts the device; Full access is consented to through the route
     await post([curl(["example.com"])]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     await fullAccess(s.conversationId);
     await post([curl([DB])]);
-    await waitForTerminal(db, s.conversationId, 2, 20_000);
-    const r = (await results()).at(-1);
-    expect(r?.content.endsWith(`\n\n${privateRunGrantNote([DB], "full-access")}`)).toBe(true);
-    expect(await asks()).toMatchObject([
-      {
-        status: "approved",
-        scope: "once",
-        decided_by: null,
-        detail: { decisionSource: "full-access" },
-      },
-    ]);
+    const ask = await nextAsk();
+    expect(approvalSigningRequests(ask.detail)).toHaveLength(1);
     expect(await remembered()).toEqual([]);
+    expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
   });
 });
 
@@ -572,6 +579,7 @@ describe("not asked", () => {
             host,
             approvalId: null,
             grantedBy: s.accountId,
+            signature: await s.signing.privateHost(host),
           });
       }),
     );
@@ -623,26 +631,25 @@ describe("not asked", () => {
 
   it("a device whose remembered private addresses fill the rules is not asked: revoke some", async () => {
     s = await setup();
-    // 256 remembered hosts: another approval would be cut from the command's rules, and the
-    // command stopped and asked about again without end
-    await db
-      .insertInto("device_private_hosts")
-      .values(
-        Array.from({ length: OPERATION_RULES_MAX_PRIVATE_HOSTS }, (_, i) => ({
+    const rows = await Promise.all(
+      Array.from({ length: OPERATION_RULES_MAX_APPROVALS + 1 }, async (_, i) => {
+        const host = `10.1.0.${i + 1}`;
+        return {
           id: randomUUID(),
           org_id: orgId,
           device_id: s.deviceId,
-          host: `10.1.${Math.floor(i / 200)}.${(i % 200) + 1}`,
+          host,
           granted_by: s.accountId,
-        })),
-      )
-      .execute();
+          signature: JSON.stringify(await s.signing.privateHost(host)),
+        };
+      }),
+    );
+    await db.insertInto("device_private_hosts").values(rows).execute();
     await post([curl([DB])]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await asks()).toEqual([]);
     const content = (await results()).at(-1)?.content ?? "";
-    expect(content).toContain(privateHostsFullNote([DB]));
-    expect(content).toContain("revoke some on the device page");
+    expect(content).toContain("This computer has no space for another remembered approval.");
   });
 
   it("at most 5 asks per run; then the too-many note", async () => {

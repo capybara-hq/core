@@ -1,6 +1,7 @@
 import {
   type ConsentState,
   DEVICE_HOST_KEY_PREFIX,
+  type DeviceAccessCtx,
   DeviceAccessError,
   type DeviceConsentRefusalDetails,
   type DeviceConsentRefusalReason,
@@ -11,10 +12,14 @@ import {
   deviceServiceFilesDigest,
   deviceServiceId,
   type ExtensionContext,
+  hostServiceArgsDigest,
   isDeviceOfflineError,
   type Logger,
   type PersonalDeviceView,
+  parseMachineConsentSubject,
   type SandboxHandle,
+  type SignedApproval,
+  signedApprovalRefusalOf,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -38,12 +43,19 @@ import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
+import { SIGNATURE_REFUSAL_TEXT } from "../sandbox/signature-refusal-text.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
+import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
+import { SignedOps, type SignedOpsJobData } from "../signing/signed-ops.js";
+import {
+  SIGNATURE_UNAVAILABLE_TEXT,
+  SigningRequests,
+} from "../signing/signing-requests.service.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
 import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scope.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
-import { HostServiceGate } from "./host-gate.js";
+import { type HostRetryEnrollment, HostServiceGate } from "./host-gate.js";
 import {
   DEVICE_PROVIDER_OFF_TOPIC,
   type DeviceProviderOffJobData,
@@ -54,7 +66,8 @@ import {
   oweHostServicesDelivery,
 } from "./host-service-stop.js";
 import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
-import { personOf } from "./person-handles.js";
+import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
+import { checkedApprovals, SignatureAsks } from "./signature-asks.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
 export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
@@ -203,6 +216,7 @@ interface Admitted {
   call: ToolCallContext | null;
   /** Whether the host gate is checked on the device before each provider call. */
   gate: boolean;
+  retryEnrollment?: HostRetryEnrollment;
 }
 
 /** Who and where a host service call is for, read from a scope the kernel issued. */
@@ -256,7 +270,9 @@ function resolveAt(at: HostAt): Resolved {
  *    ({@link HOST_CONSENT_NEVER_TEXT}), read inside the device's use under the shared permission
  *    authority locks, the provider call dispatched before they are released (a consent report
  *    recorded meanwhile owes the stop of what this call starts);
- * 6. `host_consent_missing` when the machine refuses the start for its owner's consent (the
+ * 6. A start needs a signed call, an applied consent for that start, or a live delegation.
+ *    A page without authority receives `signature_required` with its device signing request.
+ * 7. `host_consent_missing` when the machine refuses the start for its owner's consent (the
  *    dialog, the per-service approval of these files, a queued question on a machine without a
  *    display), mapped from the provider's structured refusal to a fixed text
  *    ({@link hostConsentText}); the provider's own message never reaches the model.
@@ -294,12 +310,39 @@ export class HostServiceAccess {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The notice of a device provider switched off ({@link announceProviderOff}). */
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
+    @Inject(MachineConsentSigning) private readonly consentSigning: MachineConsentSigning,
+    @Inject(SignedOps) private readonly signedOps: SignedOps,
+    @Inject(SigningRequests) private readonly signingRequests: SigningRequests,
+    @Inject(SignatureAsks) private readonly asks: SignatureAsks,
   ) {}
 
   private get db() {
     return this.kdb.db;
   }
 
+  async requestSignature(
+    caller: DeviceAccessCaller,
+    at: DeviceToolScope,
+    req: Parameters<DeviceAccessCtx["requestSignature"]>[1],
+  ) {
+    req = structuredClone(req);
+    await this.assertDeclared(caller, req.service);
+    const r = resolveAt(at);
+    if (!r.call) throw new DeviceAccessError("invalid_request", "Use an interactive tool call.");
+    return this.asks.request(
+      caller,
+      await this.admit(caller, r, { gate: true, signing: true }),
+      req,
+    );
+  }
+  async delegations(caller: DeviceAccessCaller, at: HostAt, req: { service: string }) {
+    req = { service: req.service };
+    await this.assertDeclared(caller, req.service);
+    return this.asks.live(
+      await this.admit(caller, resolveAt(at), { gate: true }),
+      deviceServiceId(caller.extension, req.service),
+    );
+  }
   /**
    * Starts the host service on the person's machine, or finds it running on these files. A
    * service running other files (the extension was upgraded) is started again on the spec's
@@ -312,7 +355,10 @@ export class HostServiceAccess {
     caller: DeviceAccessCaller,
     at: HostAt,
     spec: DeviceServiceSpec,
+    options?: { approvals?: SignedApproval[] },
+    retryEnrollment?: HostRetryEnrollment,
   ): Promise<DeviceServiceStatus> {
+    const supplied = checkedApprovals(options?.approvals);
     const name = spec.name;
     await this.assertDeclared(caller, name);
     if (spec.host !== true)
@@ -335,6 +381,7 @@ export class HostServiceAccess {
       );
     const start = async (): Promise<DeviceServiceStatus> => {
       const a = await this.admit(caller, r, { gate: true });
+      if (retryEnrollment !== undefined) a.retryEnrollment = retryEnrollment;
       const digest = deviceServiceFilesDigest(spec.files);
       return this.withPlacement(a, caller.extension, name, async () => {
         let found = await this.onDevice(caller, name, a, (h, p, sig) =>
@@ -352,11 +399,18 @@ export class HostServiceAccess {
           found = { ...found, state: "stopped", startedAt: null };
         }
         if (found.state === "running" && found.filesDigest === digest) {
+          // Even a no-op ensure must reject a borrowed or revoked delegation.
+          await this.asks.forMachine(a, id, supplied);
           // running on these files: its placement is recorded (a start whose row was lost too)
           await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
           await this.oweIfOff(caller, a, name);
           return { ...found, name };
         }
+        const approvals = retryEnrollment
+          ? supplied
+          : await this.asks.start(a, id, spec, digest, supplied, () =>
+              this.offerStartConsent(caller, a, spec, id, digest),
+            );
         // intent first: the row exists before the machine is asked to start anything, so a
         // switch-off, revocation or promotion committing from here on marks it owed; one
         // committed before is seen below
@@ -371,12 +425,29 @@ export class HostServiceAccess {
         let started: DeviceServiceStatus;
         try {
           started = await this.onDevice(caller, name, a, (h, p, sig) =>
-            ensureOf(p)(h, providerSpec, sig),
+            approvals?.length
+              ? this.signedOps.withPending(a.orgId, a.deviceId, approvals, (wire) =>
+                  ensureOf(p)(h, providerSpec, sig, { approvals: wire }),
+                )
+              : ensureOf(p)(h, providerSpec, sig, approvals ? { approvals } : undefined),
           );
         } catch (e) {
           // refused before anything started (consent, gate): nothing runs where nothing ran
           if (found.state !== "running" && e instanceof DeviceAccessError)
             await this.unplace(a, caller.extension, name);
+          if (
+            retryEnrollment === undefined &&
+            e instanceof DeviceAccessError &&
+            e.code === "host_consent_missing" &&
+            e.details
+          ) {
+            const request = await this.offerStartConsent(caller, a, spec, id, digest, e.details);
+            if (request)
+              throw new DeviceAccessError(e.code, e.message, {
+                cause: e,
+                details: { ...e.details, signingRequestId: request.id },
+              });
+          }
           throw e;
         }
         if (started.state === "running") {
@@ -392,6 +463,151 @@ export class HostServiceAccess {
     return r.call !== null ? whileDeviceStarting(r.call, start) : start();
   }
 
+  private async offerStartConsent(
+    caller: DeviceAccessCaller,
+    a: Admitted,
+    spec: DeviceServiceSpec,
+    id: string,
+    digest: string,
+    details?: DeviceConsentRefusalDetails,
+  ) {
+    try {
+      const consent = await this.gate.consent(a.orgId, a.deviceId);
+      // Before dispatch only a known off switch warrants combined consent. Otherwise the
+      // machine decides whether it needs consent for these files after checking start authority.
+      if (consent === "never" || (!details && consent !== "off")) return null;
+      // the start's arguments are bound with its files: the machine refuses other arguments
+      const service = {
+        service: id,
+        digest,
+        entry: spec.entry,
+        argsDigest: await hostServiceArgsDigest(spec.args),
+      };
+      const { superseded, ...snapshot } = caller;
+      if (superseded?.()) return null;
+      return await this.consentSigning.offer({
+        orgId: a.orgId,
+        deviceId: a.deviceId,
+        ...(a.call && { conversationId: a.call.conversationId }),
+        subject: consent === "on" ? service : { switch: "host-services", ...service },
+        reason: details?.reason ?? "pending",
+        ...(details?.prompt !== undefined && { prompt: details.prompt }),
+        hostRetry: {
+          caller: snapshot,
+          spec: {
+            ...spec,
+            files: Object.fromEntries(
+              Object.entries(spec.files).map(([path, bytes]) => [
+                path,
+                Buffer.from(bytes).toString("base64"),
+              ]),
+            ),
+          },
+        },
+      });
+    } catch (err) {
+      this.log.warn("Could not offer signed host service consent", {
+        orgId: a.orgId,
+        deviceId: a.deviceId,
+        service: id,
+        error: err instanceof Error ? err.name : "UnknownError",
+      });
+      return null;
+    }
+  }
+
+  async retryConsentedStart(data: SignedOpsJobData): Promise<void> {
+    const ref = await this.signedOps.claimHostRetry(data);
+    if (!ref) {
+      await this.auditConsentRetry(data, "device_gone");
+      return;
+    }
+    const { accountId, requestId } = ref;
+    const { orgId, deviceId } = data;
+    let outcome: string;
+    try {
+      const retry = await this.signingRequests.hostRetry(orgId, deviceId, accountId, requestId);
+      if (!retry) {
+        outcome = "request_unavailable";
+      } else {
+        const account = await this.db
+          .selectFrom("accounts")
+          .select("id")
+          .where("id", "=", accountId)
+          .where("status", "=", "active")
+          .executeTakeFirst();
+        if (!account) throw new ApiError("auth.account_disabled", "The account is unavailable.");
+        if (retry.conversationId !== undefined) {
+          const conversation = await this.db
+            .selectFrom("conversations")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("id", "=", retry.conversationId)
+            .where("account_id", "=", accountId)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst();
+          if (!conversation) throw new ApiError("not_found", "The conversation is unavailable.");
+        }
+        const spec: DeviceServiceSpec = {
+          ...retry.spec,
+          files: Object.fromEntries(
+            Object.entries(retry.spec.files).map(([path, bytes]) => [
+              path,
+              Buffer.from(bytes, "base64"),
+            ]),
+          ),
+        };
+        const subject = parseMachineConsentSubject(ref.subject);
+        if (
+          !("service" in subject) ||
+          subject.service !== deviceServiceId(retry.caller.extension, spec.name) ||
+          subject.entry !== spec.entry ||
+          subject.digest !== deviceServiceFilesDigest(spec.files) ||
+          subject.argsDigest !== (await hostServiceArgsDigest(spec.args))
+        )
+          throw new ApiError(
+            "approval_signature_invalid",
+            "The consent does not cover this host service start.",
+          );
+        const person = issuePersonHandle(orgId, accountId, deviceId);
+        try {
+          const result = await this.ensure(
+            retry.caller,
+            { person, deviceId },
+            spec,
+            { approvals: [ref.approval] },
+            {
+              machineId: retry.machineId,
+              epoch: retry.epoch,
+            },
+          );
+          outcome = result.state;
+        } finally {
+          revokePersonHandle(person);
+        }
+      }
+    } catch (err) {
+      outcome = err instanceof ApiError || err instanceof DeviceAccessError ? err.code : "failed";
+      this.log.warn("Signed host service retry failed", { orgId, deviceId, requestId, outcome });
+    }
+    await this.auditConsentRetry(data, outcome, ref);
+  }
+
+  @Transactional()
+  private async auditConsentRetry(
+    { orgId, deviceId, seq }: SignedOpsJobData,
+    outcome: string,
+    ref?: { accountId: string; requestId: string },
+  ) {
+    await audit(this.db, {
+      orgId,
+      actorAccountId: ref?.accountId ?? null,
+      action: "device.machine_consent_retry",
+      target: deviceId,
+      detail: { deviceId, seq, ...(ref && { requestId: ref.requestId }), outcome },
+    });
+  }
+
   /**
    * One request to the host service. `ifRunning` (forced in a watcher's call scope): a service
    * that is not running is refused `not_running` and nothing is started.
@@ -399,8 +615,10 @@ export class HostServiceAccess {
   async request(
     caller: DeviceAccessCaller,
     at: HostAt,
-    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+    req: Parameters<DeviceAccessCtx["hostRequest"]>[1],
   ): Promise<Uint8Array> {
+    req = { ...req };
+    const supplied = checkedApprovals(req.approvals);
     await this.assertDeclared(caller, req.service);
     const id = deviceServiceId(caller.extension, req.service);
     const r = resolveAt(at);
@@ -411,6 +629,7 @@ export class HostServiceAccess {
       gate: true,
       timeoutMs: req.timeoutMs + PERSON_REQUEST_SLACK_MS,
     });
+    const approvals = await this.asks.forMachine(a, id, supplied);
     if (ifRunning) {
       const st = await this.onDevice(caller, req.service, a, (h, p, sig) =>
         ensureOf(p)(h, nameOnlySpec(id), sig, { ifRunning: true }),
@@ -423,12 +642,17 @@ export class HostServiceAccess {
     }
     // from here the service may act: a timeout of this call never says nothing was sent
     if (scope !== null) scope.reached = true;
-    return this.onDevice(caller, req.service, a, (h, p, sig) =>
-      (p.serviceRequest as NonNullable<DeviceServiceMethods["serviceRequest"]>)(h, id, req.body, {
-        timeoutMs: req.timeoutMs,
-        signal: sig,
-      }),
-    );
+    return this.onDevice(caller, req.service, a, (h, p, sig) => {
+      const send = (wire?: SignedApproval[]) =>
+        (p.serviceRequest as NonNullable<DeviceServiceMethods["serviceRequest"]>)(h, id, req.body, {
+          timeoutMs: req.timeoutMs,
+          ...(wire && { approvals: wire }),
+          signal: sig,
+        });
+      return approvals?.length
+        ? this.signedOps.withPending(a.orgId, a.deviceId, approvals, send)
+        : send(approvals);
+    });
   }
 
   /**
@@ -875,7 +1099,7 @@ export class HostServiceAccess {
   private async admit(
     caller: DeviceAccessCaller,
     r: Resolved,
-    opts: { gate: boolean; timeoutMs?: number },
+    opts: { gate: boolean; timeoutMs?: number; signing?: boolean },
   ): Promise<Admitted> {
     await this.assertEnabled(caller, r.orgId);
     const call = r.call;
@@ -901,7 +1125,7 @@ export class HostServiceAccess {
         throw new DeviceAccessError("not_owner", HOST_NOT_OWNER_TEXT);
     } else if (!(await this.isMember(r.orgId, r.accountId))) throw notPersonal();
     // the tool's chosen device must be a machine of the conversation's owner (the trigger account)
-    await this.assertPersonalMachine(r.orgId, r.accountId, r.deviceId);
+    await this.assertPersonalMachine(r.orgId, r.accountId, r.deviceId, opts.signing);
     return {
       orgId: r.orgId,
       accountId: r.accountId,
@@ -922,6 +1146,7 @@ export class HostServiceAccess {
     orgId: string,
     accountId: string,
     deviceId: string,
+    signing = false,
   ): Promise<void> {
     const row = await this.db
       .selectFrom("devices")
@@ -934,6 +1159,8 @@ export class HostServiceAccess {
       .executeTakeFirst();
     if (row === undefined) throw notPersonal();
     const provider = this.providers.forDevice(row.provider);
+    if (signing && !deviceHasOwner(provider))
+      throw new DeviceAccessError("signature_unavailable", SIGNATURE_UNAVAILABLE_TEXT);
     if (provider !== undefined && !deviceHasOwner(provider))
       throw new DeviceAccessError(
         "not_personal_device",
@@ -972,11 +1199,18 @@ export class HostServiceAccess {
                   throw new HostConsentNever();
                 },
                 () => fn(h, p, sig),
+                a.retryEnrollment,
               )
             : fn(h, p, sig),
         a.signal,
       );
     } catch (e) {
+      const refusal = signedApprovalRefusalOf(e);
+      if (refusal)
+        throw new DeviceAccessError(
+          "approval_signature_invalid",
+          SIGNATURE_REFUSAL_TEXT[refusal.reason],
+        );
       // the kernel's own refusal (step 5), told apart from a provider's of the same class
       const gateClosed = e instanceof HostConsentNever;
       if (gateClosed || isProviderRefusal(e, "host_consent_missing")) {

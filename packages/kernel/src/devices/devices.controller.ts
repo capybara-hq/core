@@ -217,7 +217,11 @@ export class DevicesController {
         org.orgId,
         p.account.id,
         params.id,
-        { path: body.path, ...(body.name !== undefined && { name: body.name }) },
+        {
+          path: body.path,
+          ...(body.name !== undefined && { name: body.name }),
+          ...(body.signingRequestId !== undefined && { signingRequestId: body.signingRequestId }),
+        },
         patTokenId(p),
       ),
     };

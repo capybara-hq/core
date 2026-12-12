@@ -172,6 +172,7 @@ const leafDependents = [
   ["platform_sealed_reveals", ["id"], true],
   ["device_site_grants", ["id"], true],
   ["device_loopback_grants", ["id"], true],
+  ["device_delegations", ["id"], true],
   ["channel_card_messages", ["conversation_id", "connection_id", "card_kind", "card_id"], false],
   ["conversation_tool_grants", ["conversation_id", "tool_key"], false],
   ["account_initial_passwords", ["account_id"], false],

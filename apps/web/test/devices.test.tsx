@@ -11,6 +11,7 @@ import { ME } from "./support/render";
 import { fieldOptionLabels, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
+import { signingRoutes } from "./support/signing";
 import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -32,6 +33,7 @@ const BASE = "/api/v1/orgs/o1/devices";
 const NO_PROJECTS = {
   [`GET ${BASE}/e1/projects`]: () =>
     json(200, { projects: [], base: "/workspace", supported: true }),
+  ...signingRoutes(`${BASE}/e1`),
   [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 };
 const T = "2026-11-07T08:00:00.000Z";

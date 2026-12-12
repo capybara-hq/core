@@ -42,6 +42,7 @@ import {
   TOOL_VIEW_LINE_MAX_CHARS,
   TOOL_VIEW_PATH_MAX_CHARS,
 } from "../tools/view.js";
+import { TargetSigningSchema } from "./external/external.schemas.js";
 import { AllowedProfilesSchema } from "./permission-profiles.schemas.js";
 
 /** Code-point ordering is independent of the host locale and UTF-16 surrogate ordering. */
@@ -312,7 +313,8 @@ export const PermissionContextV2Schema = z
     }
     if (s.filesystem.kind === "scoped") {
       const { writeDirectories } = s.filesystem;
-      if (!writeDirectories.includes(s.workingRoot))
+      // An owner device can use an unsigned project as its working directory with workspace-only writes.
+      if (p.sandbox?.owner !== true && !writeDirectories.includes(s.workingRoot))
         reject("Writable roots must include the working root");
       if (new Set(writeDirectories).size > 64) reject("At most 64 roots are allowed");
     }
@@ -969,6 +971,40 @@ const externalId = z.string().regex(EXTERNAL_EVENT_ID_RE);
  * 读出时按写入时的形状原样返回。
  */
 export const ConversationEventSchema = z.discriminatedUnion("type", [
+  ev(
+    "machine_consent_requested",
+    z.object({
+      kind: z.literal("machine-consent"),
+      signingRequest: z.object({
+        id: z.uuid(),
+        statement: z.record(z.string(), z.unknown()),
+        challenge: z.string(),
+        reason: z.string().optional(),
+        answerBy: z.number().int().optional(),
+        allowCredentials: z.array(
+          z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
+        ),
+      }),
+    }),
+  ),
+  ev("project_signature_completed", z.object({ signingRequestId: z.uuid() })),
+  ev("machine_consent_signed", z.object({ signingRequestId: z.uuid() })),
+  ev(
+    "project_signature_requested",
+    z.object({
+      projectName: z.string(),
+      reason: z.enum(["missing", "failed"]),
+      signingRequest: z.object({
+        id: z.uuid(),
+        statement: z.record(z.string(), z.unknown()),
+        challenge: z.string(),
+        answerBy: z.number().int().optional(),
+        allowCredentials: z.array(
+          z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
+        ),
+      }),
+    }),
+  ),
   ev("permission_context", PermissionContextV2Schema),
   /**
    * An ask addressed to the conversation's person that the profile decided without asking (Auto,
@@ -1017,9 +1053,9 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       reason: z.string(),
       /**
        * Who decided: the review model, the fixed rules (a deny, an ask, the fail-closed ask), or
-       * Full access granting the crossing within the device's ceilings by itself.
+       * a task delegation or Full access granting the crossing within the device's ceilings.
        */
-      decisionSource: z.enum(["review-model", "rule", "full-access"]),
+      decisionSource: z.enum(["review-model", "rule", "full-access", "task-grant"]),
       /** The crossing reviewed (approval-only profiles design); not model-visible. */
       crossing: z
         .enum(["directory", "host", "outside-sandbox", "loopback-port", "site-access"])
@@ -1603,6 +1639,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .object({
           callInputHash: z.string(),
           resolvedInputHash: z.string(),
+          outsideSubject: z.string().optional(),
           /** The call asked to run outside the sandbox: admission runs it escalated or refuses. */
           sandbox: z.literal("escalated").optional(),
         })
@@ -1708,6 +1745,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       approvalId: z.string(),
       toolKey: z.string(),
       expiresAt: z.string(),
+      /** Signing is available through the approval detail in the owner's signed-in session. */
+      signatureRequired: z.literal(true).optional(),
       /** Which rule asked a tool approval (UI refresh B; display only; absent on the other asks). */
       policy: z
         .enum(["agent", "connector", "member", "default", "role", "org", "fixed"])
@@ -1796,9 +1835,9 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       byAccountId: z.string().nullable(),
       /**
        * A private address ask decided automatically (device model simplification design §5.3):
-       * by the review model or Full access (`byAccountId` null). Display only.
+       * by a task delegation, the review model or Full access (`byAccountId` null). Display only.
        */
-      decisionSource: z.enum(["review-model", "full-access"]).optional(),
+      decisionSource: z.enum(["review-model", "full-access", "task-grant"]).optional(),
       /**
        * The reason given with a denial (UI refresh B; display only here: the model sees it in the
        * denied call's `tool_result`).
@@ -2392,6 +2431,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .array(
           z.object({
             id: z.string().regex(EXTERNAL_OPTION_ID_RE),
+            signing: TargetSigningSchema.optional(),
             label: z.object({
               zh: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
               en: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),

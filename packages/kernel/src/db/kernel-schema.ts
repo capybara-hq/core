@@ -556,6 +556,7 @@ export interface ConversationsTable {
 
 /** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
 export interface ExternalRef {
+  startApproval?: import("@capybara-hq/plugin-sdk").SignedApproval;
   /** The extension that provides the target. */
   extension: string;
   targetKey: string;
@@ -944,9 +945,10 @@ export interface ApprovalsTable {
    * request for a call's secret fields ('secure_input'; profiles govern every approval, R4; the
    * migration widening the CHECK comes with the approvals service change).
    */
-  kind: Generated<"tool" | "network" | "git" | "command" | "secure_input">;
+  kind: Generated<"tool" | "network" | "git" | "command" | "secure_input" | "signature">;
   /** 0114: a network or git ask's facts, kept result and outcome; 0130: a command ask's facts. */
   detail: ColumnType<unknown | null, string | null | undefined, string | null>;
+  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 /** 0010_tools.sql：AskUserQuestion 提问。 */
@@ -1429,6 +1431,8 @@ export interface DevicesTable {
   >;
   /** 0262: when its machine logged out (`capybara-device logout`); null: logged in, or never out. */
   logged_out_at: TsNullable;
+  /** 0264: the last sequence allocated, including signed operations already pruned. */
+  signed_ops_last_seq: Int8;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1514,6 +1518,58 @@ export interface DeviceMachinesTable {
   consent_revision: ColumnType<number | null, number | null | undefined, number | null>;
   /** 0263: the program run its last hello named (`programRunId`); null: none recorded yet. */
   program_run_id: ColumnType<string | null, string | null | undefined, string | null>;
+  pinned_keys: ColumnType<
+    { keyId: string; clientName: string | null; fingerprint: string }[] | null,
+    string | null | undefined,
+    string | null
+  >;
+  keys_revision: ColumnType<
+    { epoch: string; revision: number; enrolledAt?: number } | null,
+    string | null | undefined,
+    string | null
+  >;
+}
+
+export interface AccountSigningKeysTable {
+  key_id: Generated<string>;
+  org_id: string;
+  account_id: string;
+  kind: "webauthn" | "app";
+  alg: number;
+  public_key_spki: string;
+  credential_id: string | null;
+  client_name: string;
+  sign_count: Int8;
+  created_at: Ts;
+  revoked_at: TsNullable;
+}
+
+export interface DeviceDelegationsTable {
+  id: string;
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  conversation_id: string | null;
+  task_id: string | null;
+  statement: ColumnType<unknown, string, string>;
+  signature: ColumnType<unknown, string, string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  revoked_at: TsNullable;
+  revoked_reason: string | null;
+  created_at: Ts;
+}
+
+export interface DeviceSignedOpsTable {
+  org_id: string;
+  device_id: string;
+  seq: ColumnType<string, number | string, number | string>;
+  kind: "revocations" | "record" | "remember";
+  payload: ColumnType<unknown, string, string>;
+  created_at: Ts;
+  acked_at: TsNullable;
+  failed_reason: string | null;
+  host_retry_request_id: NullableCol<string>;
+  host_retry_claimed_at: TsNullable;
 }
 
 /**
@@ -1556,6 +1612,7 @@ export interface ConversationDeviceDirectoriesTable {
   created_at: Ts;
   expires_at: ColumnType<Date, Date | string, Date | string>;
   revoked_at: TsNullable;
+  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 /** 0133: a device's projects (project root design §4.1), written only by the kernel. */
@@ -1567,6 +1624,7 @@ export interface DeviceProjectsTable {
   path: string;
   created_by: string | null;
   created_at: Ts;
+  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 /**
@@ -2733,6 +2791,9 @@ export interface KernelDatabase {
   device_instances: DeviceInstancesTable;
   device_defaults: DeviceDefaultsTable;
   device_machines: DeviceMachinesTable;
+  account_signing_keys: AccountSigningKeysTable;
+  device_delegations: DeviceDelegationsTable;
+  device_signed_ops: DeviceSignedOpsTable;
   device_projects: DeviceProjectsTable;
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;

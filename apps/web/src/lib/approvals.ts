@@ -30,10 +30,10 @@ interface NetworkApprovalDetailBase {
   /** Set once decided: this run only, or the hosts were added to the device's list. */
   outcome?: "once" | "always";
   /**
-   * A private address ask decided automatically (the review model or Full access): a run grant
+   * An automatic private address decision grants access for this run
    * only, never remembered on the device. Absent: the person decided.
    */
-  decisionSource?: "review-model" | "full-access";
+  decisionSource?: "review-model" | "full-access" | "task-grant";
 }
 
 /**
@@ -93,6 +93,7 @@ export interface SiteApprovalDetail extends SiteApprovalSummary {
  * timeline event keeps only a clipped copy).
  */
 export interface CommandAskDetail {
+  outsideExec?: import("./signing").OutsideExec;
   /** The exact reach this ask grants (absent on older asks). */
   permissionScope?: PermissionScope;
   /**
@@ -156,11 +157,12 @@ export interface Approval {
    * `network`: a device refused a command network hosts; `command`: a command review ask;
    * `secure_input`: the person types a call's secret fields (`input` is null).
    */
-  kind?: "tool" | "network" | "git" | "command" | "secure_input";
+  kind?: "tool" | "network" | "git" | "command" | "secure_input" | "signature";
   /** A network ask's detail; null for other approvals. */
   detail?: NetworkApprovalDetail | null;
   /** A command review ask's detail; null for other approvals. */
   command?: CommandAskDetail | null;
+  signingRequests?: import("./signing").SigningRequest[];
   conversationId: string;
   runId: string;
   callId: string;
@@ -197,6 +199,8 @@ export interface Approval {
   conversationPath: string;
   /** Set when the approval belongs to a sub-agent: the conversation it was dispatched from. */
   parentConversationId?: string;
+  /** Root resolved from the run lineage for subagent approval review. */
+  rootConversationId?: string;
   initiatorAccountId: string;
 }
 
@@ -251,6 +255,7 @@ export type ApprovalPublic = Omit<
   | "agent"
   | "conversationPath"
   | "parentConversationId"
+  | "rootConversationId"
   | "initiatorAccountId"
   | "decidedByPerson"
 >;

@@ -12,7 +12,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { OrgCatalogService } from "../../src/catalog/org-catalog.service.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -26,6 +26,7 @@ import {
   HOST_SERVICES_STOP_JOB,
 } from "../../src/device-access/host-service-stop.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
+import { SignatureAsks } from "../../src/device-access/signature-asks.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInGateway, PING_INTERVAL_MS } from "../../src/dial-in/gateway.js";
 import { DialInHandlers } from "../../src/dial-in/handlers.js";
@@ -122,6 +123,11 @@ beforeAll(async () => {
   wsUrl = `ws://127.0.0.1:${k.port}/device/connect`;
 });
 
+// These placement, consent and stop scenarios assume an already authorized start.
+beforeEach(() => {
+  const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
+  return () => start.mockRestore();
+});
 afterEach(async () => {
   vi.restoreAllMocks();
   const gw = k.app.get(DialInGateway);

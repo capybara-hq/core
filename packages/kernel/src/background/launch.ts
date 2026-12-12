@@ -1,5 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { type SandboxOperationScope, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import {
+  type LocalizedName,
+  outsideSandboxSubject,
+  type SandboxOperationScope,
+  SandboxScopeDeniedError,
+  ToolError,
+} from "@capybara-hq/plugin-sdk";
+import type { DeviceExecArgs } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { KernelConfig } from "../config/schema.js";
 
 /**
@@ -24,6 +31,49 @@ export const TASKS_DIR = ".capybara/tasks";
 
 /** A task's output file, relative to the workspace root (`output_path` while reserved). */
 export const taskOutputPath = (id: string): string => `${TASKS_DIR}/${id}.out`;
+
+export type OutsideSandboxExec = Pick<DeviceExecArgs, "command" | "cwd" | "env" | "timeoutMs"> & {
+  background?: { taskId: string; outputPath: string; retainUntilMs: number };
+};
+
+/** The same subject is built from the frozen approval plan and the actual dispatch arguments. */
+export function outsideExecSubject(exec: OutsideSandboxExec): Promise<string> {
+  return outsideSandboxSubject(exec);
+}
+
+export const OUTSIDE_EXEC_MISMATCH_TEXT =
+  "The kernel could not send the exact approved command. Ask a super admin to check the deployment logs.";
+
+export const outsideExecMismatchToolError = () => new ToolError(OUTSIDE_EXEC_MISMATCH_TEXT);
+
+export class OutsideExecSubjectMismatch extends SandboxScopeDeniedError {
+  constructor() {
+    super(OUTSIDE_EXEC_MISMATCH_TEXT);
+  }
+}
+
+export function outsideExecSigningText(exec: OutsideSandboxExec): LocalizedName {
+  const env =
+    Object.entries(exec.env ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, value]) => `${name}=${value.length <= 80 ? JSON.stringify(value) : "[masked]"}`)
+      .join(", ") || "(none)";
+  const fields = [exec.command, exec.cwd ?? "(default)", env, String(exec.timeoutMs)];
+  if (exec.background)
+    fields.push(exec.background.outputPath, new Date(exec.background.retainUntilMs).toISOString());
+  const lines = (labels: string[]) => fields.map((value, i) => `${labels[i]}: ${value}`).join("\n");
+  return {
+    en: lines([
+      "Command outside the sandbox",
+      "Working directory",
+      "Environment",
+      "Timeout (ms)",
+      "Output path",
+      "Retain until (UTC)",
+    ]),
+    zh: lines(["沙箱外命令", "工作目录", "环境变量", "超时（毫秒）", "输出路径", "保留至（UTC）"]),
+  };
+}
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 

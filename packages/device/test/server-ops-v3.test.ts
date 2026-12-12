@@ -13,6 +13,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CommandLog } from "../src/command-log.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { serveOperationV3 } from "../src/server-ops.js";
+import { testOwner } from "./helpers/no-widening.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = { roots: ["/work"], hosts: ["db.lan:5432"], outside: true };
 
 const scope = {
   operationId: "op",
@@ -47,6 +51,8 @@ describe("dormant v3 dispatch", () => {
         handle,
         request("exec", { command: "true", timeoutMs: 100, maxOutputBytes: 100 }),
         signal,
+        undefined,
+        testOwner(SIGNED),
       ),
     ).toMatchObject({ ok: false });
     expect(operation).not.toHaveBeenCalled();
@@ -63,6 +69,8 @@ describe("dormant v3 dispatch", () => {
           limits: {},
         }),
         signal,
+        undefined,
+        testOwner(SIGNED),
       ),
     ).toMatchObject({ ok: false });
     expect(operation).not.toHaveBeenCalled();
@@ -72,6 +80,8 @@ describe("dormant v3 dispatch", () => {
         handle,
         request("exec", { scope, command: "true", timeoutMs: 100, maxOutputBytes: 100 }),
         signal,
+        undefined,
+        testOwner(SIGNED),
       ),
     ).toMatchObject({ ok: true });
     expect(operation).toHaveBeenCalledWith(
@@ -108,6 +118,8 @@ describe("dormant v3 dispatch", () => {
           handle,
           request("stat", { scope, path: "/work/file" }),
           signal,
+          undefined,
+          testOwner(SIGNED),
         ),
       ).toMatchObject({ ok: false, error: { kind } });
       expect(raw).not.toHaveBeenCalled();
@@ -130,6 +142,8 @@ describe("dormant v3 dispatch", () => {
         handle,
         request("stat", { scope: bad, path: "/work/f" }),
         signal,
+        undefined,
+        testOwner(SIGNED),
       );
       expect(response).toMatchObject({ ok: false });
     }
@@ -152,6 +166,8 @@ describe("dormant v3 dispatch", () => {
         handle,
         request("prepareReadFile", { scope: prep, path: "/skills/marker", maxBytes: 10 }),
         signal,
+        undefined,
+        testOwner(SIGNED),
       ),
     ).toMatchObject({ ok: true, result: { dataB64: "QQ==", truncated: false } });
     expect(prepare).toHaveBeenCalledWith(handle, prep, signal);
@@ -187,7 +203,7 @@ describe("the command log", () => {
         request("exec", { scope: s, command: "echo hi", timeoutMs: 100, maxOutputBytes: 100 }),
         signal,
         undefined,
-        { log },
+        testOwner(SIGNED, { log }),
       );
     const [first, second] = entries();
     expect(first).toMatchObject({
@@ -229,7 +245,7 @@ describe("the command log", () => {
       request("exec", { scope, command: "x", timeoutMs: 100, maxOutputBytes: 100 }),
       signal,
       undefined,
-      { log },
+      testOwner(SIGNED, { log }),
     );
     expect(res).toMatchObject({
       ok: true,

@@ -3140,3 +3140,32 @@ it("keeps site approval metadata for the fallback card and reads its script sepa
   expect(approval?.item.site).toEqual(site);
   expect(approval?.item.input).toBeUndefined();
 });
+
+it("pairs a machine signature with its request and preserves the reason on project prompts", () => {
+  const request = { id: "req", statement: { kind: "machine-consent" } };
+  const timeline = buildTimeline(
+    [
+      ev(
+        1,
+        "machine_consent_requested",
+        { kind: "machine-consent", signingRequest: request },
+        null,
+      ),
+      ev(
+        2,
+        "project_signature_requested",
+        { projectName: "Atlas", reason: "failed", signingRequest: { id: "project" } },
+        null,
+      ),
+      ev(3, "machine_consent_signed", { signingRequestId: "req" }, null),
+      ev(4, "project_signature_completed", { signingRequestId: "project" }, null),
+    ],
+    [],
+    new Map(),
+    "en",
+  );
+  expect(timeline).toMatchObject([
+    { kind: "signing", request, completed: true },
+    { kind: "signing", projectReason: "failed", projectName: "Atlas", completed: true },
+  ]);
+});

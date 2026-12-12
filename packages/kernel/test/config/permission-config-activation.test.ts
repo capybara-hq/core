@@ -8,6 +8,7 @@ import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
 import { DeviceAccess } from "../../src/devices/access.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -163,6 +164,8 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
       k.app.get(PermissionAuthorityLock),
       facts,
       k.app.get(PermissionProfileStore),
+      k.app.get(DialInRelay),
+      service,
       k.app.get(NetworkGrants),
     ),
   );

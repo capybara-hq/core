@@ -288,6 +288,8 @@ export type DeviceAccessBackend = Pick<
   | "grantLoopbackPort"
   | "revokeLoopbackPort"
   | "loopbackPorts"
+  | "requestSignature"
+  | "delegations"
   | "ensureHostService"
   | "hostRequest"
   | "stopHostService"
@@ -1448,6 +1450,7 @@ export function createExtensionContext(
           siteAccess: perms.deviceAccess?.siteAccess === true,
           // read from the approved manifest: only these may run outside the device sandbox
           hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
+          signingTexts: structuredClone(perms.deviceAccess?.signingTexts ?? {}),
         };
         const backend = (): DeviceAccessBackend => {
           const b = deps.deviceAccess?.();
@@ -1511,13 +1514,24 @@ export function createExtensionContext(
           },
           revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
           // host services: the approved manifest's hostServices, on the person's own machine
-          ensureHostService: async (at, spec) => {
+          ensureHostService: async (at, spec, options) => {
             await host(nameOf(spec));
-            return backend().ensureHostService(caller, at, spec);
+            return backend().ensureHostService(caller, at, spec, options);
           },
           hostRequest: async (at, req) => {
+            req = { ...req };
             await host(serviceOf(req));
             return backend().hostRequest(caller, at, req);
+          },
+          requestSignature: async (at, req) => {
+            req = structuredClone(req);
+            await host(serviceOf(req));
+            return backend().requestSignature(caller, at, req);
+          },
+          delegations: async (at, req) => {
+            req = { service: req.service };
+            await host(serviceOf(req));
+            return backend().delegations(caller, at, req);
           },
           // stopping stays possible after the permission is revoked
           stopHostService: async (at, service) => backend().stopHostService(caller, at, service),

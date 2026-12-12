@@ -220,6 +220,7 @@ export type EventTriggerInput = {
 export type TriggerInput = TimeTriggerInput | EventTriggerInput;
 
 export interface AutomationCreateBody {
+  deviceId?: string;
   agentId: string;
   name: string;
   prompt: string;
@@ -239,6 +240,7 @@ export interface AutomationCreateBody {
 }
 
 export interface AutomationUpdateBody {
+  deviceId?: string | null;
   agentId?: string;
   name?: string;
   prompt?: string;
