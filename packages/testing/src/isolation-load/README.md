@@ -606,8 +606,9 @@ The gate per paced shape uses the median paired loss in verified deltas per wall
 through the final reply. The unpaced run reports the median of four samples per arm.
 It measures the ceiling in verified deltas/s, CPU microseconds per delta (user + system in each
 process), speedup over one event per frame with the same window, and headroom over the highest
-paced offer (45 × 20 deltas/s). Direct generator speed is outside the paced gate. A miss is reported in the JSON and
-the job summary. Missing or incorrect data fails the run.
+paced offer (45 × 20 deltas/s). Direct generator speed is outside the paced gate. After both revisions run, the
+manual workflow fails on a missing or failed paced comparison. The artifact upload runs on
+failure too. The unpaced results are informational.
 
 For Linux regressions dispatch the Isolation load workflow with a full ancestor SHA in
 `stream_base`. This mode takes precedence over other manual comparisons. It adds the synthetic

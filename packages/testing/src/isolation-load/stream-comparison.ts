@@ -21,6 +21,7 @@ import { ciProfile } from "./profiles/ci.js";
 import { summarize } from "./stats.js";
 
 type Shape = { name: string; streams: number; deltas: number; interval: number };
+type Source = Shape & { index: number };
 type Arm = "direct" | "isolated" | "unbatched";
 const limits = { maxRecordBytes: 16384, maxEvents: 100_001, maxBytes: 16 * 1024 * 1024 };
 function budget() {
@@ -29,27 +30,27 @@ function budget() {
     bytesPerSecond: 4 * STANDARD_CAPACITY.ingressBytesPerSecond,
   });
 }
-function complete(n: number): ModelStreamEvent {
+function complete(n: number, index: number): ModelStreamEvent {
   return {
     type: "message_complete",
     content: [],
     stopReason: "end_turn",
-    usage: { inputTokens: 1, outputTokens: n, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    usage: { inputTokens: index + 1, outputTokens: n, cacheReadTokens: 0, cacheWriteTokens: 0 },
   };
 }
-async function* produce({ deltas, interval }: Shape): AsyncGenerator<ModelStreamEvent> {
+async function* produce({ deltas, interval, index }: Source): AsyncGenerator<ModelStreamEvent> {
   const began = performance.now();
   for (let i = 0; i < deltas; i++) {
     if (interval && i) await pace(Math.max(0, began + i * interval - performance.now()));
-    yield { type: "text_delta", text: String(i) };
+    yield { type: "text_delta", text: `${index}/${i}` };
   }
-  yield complete(deltas);
+  yield complete(deltas, index);
 }
 const stream: StreamHandler = (shape, signal, writer) =>
-  writeModelStream(produce(shape as Shape), writer, signal, limits);
+  writeModelStream(produce(shape as Source), writer, signal, limits);
 const unbatched: StreamHandler = async (shape, signal, writer) => {
   const encode = recordEncoder(limits);
-  for await (const event of produce(shape as Shape)) {
+  for await (const event of produce(shape as Source)) {
     signal.throwIfAborted();
     await writer.append(encode(event));
     writer.flush();
@@ -84,7 +85,8 @@ async function sample(
   const kernelBefore = process.cpuUsage();
   const start = performance.now();
   const first = await Promise.all(
-    Array.from({ length: shape.streams }, async () => {
+    Array.from({ length: shape.streams }, async (_, index) => {
+      const source = { ...shape, index };
       let seen = 0;
       let firstMs = -1;
       const began = performance.now();
@@ -98,7 +100,7 @@ async function sample(
         },
         consume(raw) {
           const event = raw as ModelStreamEvent;
-          if (event.type !== "text_delta" || event.text !== String(seen))
+          if (event.type !== "text_delta" || event.text !== `${index}/${seen}`)
             throw Error("Out of order");
           if (!seen) firstMs = performance.now() - began;
           seen++;
@@ -106,14 +108,17 @@ async function sample(
       };
       let terminal: unknown;
       if (arm === "direct") {
-        for await (const event of produce(shape)) {
+        for await (const event of produce(source)) {
           if (terminal) throw Error("Event after terminal");
           const decoded = sink.decode(event);
           if (decoded.terminal) terminal = decoded.value;
           else sink.consume(decoded.value);
         }
-      } else terminal = await peer.call(arm, shape, { stream: sink });
-      if (seen !== shape.deltas || JSON.stringify(terminal) !== JSON.stringify(complete(seen)))
+      } else terminal = await peer.call(arm, source, { stream: sink });
+      if (
+        seen !== shape.deltas ||
+        JSON.stringify(terminal) !== JSON.stringify(complete(seen, index))
+      )
         throw Error("Incomplete stream or incorrect usage");
       return firstMs;
     }),

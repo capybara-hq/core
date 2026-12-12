@@ -2,8 +2,8 @@ name: Isolation load
 
 # The isolated extension host for real: a dedicated user-namespaced Docker Engine, the runtime image
 # from this checkout, the Engine guard behind HAProxy, the isolation-load `ci` profile (both arms)
-# and the harness self-test. Advisory: not part of ci-ok and not required; budget misses never fail
-# it, a broken harness or a failing self-test does. Described in tools/ci/README.md.
+# and the harness self-test. Advisory: not part of ci-ok and not required; only the manual stream comparison
+# gates paced measurements. Described in tools/ci/README.md.
 
 on:
   push:
@@ -225,6 +225,20 @@ jobs:
         env:
           STREAM_BASE: ${{ inputs.stream_base }}
         run: bash packages/testing/src/isolation-load/stream-regression.sh
+
+      - name: Require all paced stream budgets after collecting both revisions
+        if: github.event_name == 'workflow_dispatch' && inputs.stream_base != ''
+        run: |
+          node - "$OUT/streams.json" <<'NODE'
+          const { reports } = require(process.argv[2]);
+          for (const count of [20, 30, 45]) {
+            const rows = reports.filter(row => row.shape.name === `paced-${count}`);
+            if (rows.length !== 1 || rows[0].pass !== true) {
+              console.error(`::error::Missing or failed paced-${count} stream comparison`);
+              process.exitCode = 1;
+            }
+          }
+          NODE
 
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
