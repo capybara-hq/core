@@ -10,6 +10,9 @@ import {
   type SandboxBoundary,
   type SandboxBrowseScope,
   type SandboxOperationScope,
+  SandboxScopeDeniedError,
+  type SignedApproval,
+  signedApprovalRefusalMessage,
   validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -53,7 +56,7 @@ import {
   isExecutionMethod,
   parseStartingExecutionGrants,
 } from "./operation-authority-types.js";
-import { OperationRulesService } from "./operation-rules.js";
+import { currentCrossingApproval, OperationRulesService } from "./operation-rules.js";
 import {
   authorityVectorFor,
   PermissionAuthorityEpochStore,
@@ -120,6 +123,7 @@ export interface PermissionScopeFacts {
   owner?: boolean;
   /** An owner device's private hosts (remembered, the run's grants, this call's grants). */
   privateHosts?: readonly string[];
+  approvals?: SignedApproval[];
   /**
    * An approved per-call sandbox escalation of this exact call (its immutable call grant): the
    * operation runs outside the sandbox, within the device's outside-sandbox ceiling, under any
@@ -239,6 +243,7 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
       privateHosts: [...new Set(f.privateHosts ?? [])].sort(permissionCodePointCompare),
       publicNetwork: "open",
       ...(escalated && { outsideSandbox: true as const }),
+      ...(f.approvals?.length && { approvals: f.approvals }),
     };
     return parseSandboxOperationScope({ ...base, rules });
   }
@@ -419,7 +424,13 @@ export class SandboxOperationAuthority {
     operation: SandboxAuthorityOperation,
     signal: AbortSignal,
   ): Promise<SandboxOperationScope> {
-    const f = await this.snapshot(ctx, { runId: ctx.actor.runId ?? "", callId: "" }, signal);
+    const f = await this.snapshot(
+      ctx,
+      { runId: ctx.actor.runId ?? "", callId: "" },
+      signal,
+      undefined,
+      { admission: true },
+    );
     return this.scopeOf(ctx, operation, f);
   }
   @Transactional()
@@ -430,9 +441,15 @@ export class SandboxOperationAuthority {
     signal: AbortSignal,
   ) {
     let networkGrant: ExecutionGrants | undefined;
-    const f = await this.snapshot(ctx, call, signal, (grant) => {
-      networkGrant = grant;
-    });
+    const f = await this.snapshot(
+      ctx,
+      call,
+      signal,
+      (grant) => {
+        networkGrant = grant;
+      },
+      { admission: true },
+    );
     // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
     const started = await this.db
       .selectFrom("conversation_events")
@@ -541,6 +558,51 @@ export class SandboxOperationAuthority {
     const privateAdditions = f.owner
       ? (grant?.expansion.hosts ?? []).filter((host) => validatePrivateHost(host).length === 0)
       : [];
+    if (f.owner && !escalated && grant?.scopeKind === "directories-and-hosts") {
+      const directory = grant.expansion.writeDirectories.some(
+        (root) => !f.baseWriteDirectories.includes(root),
+      );
+      if (directory || privateAdditions.length)
+        throw new SandboxScopeDeniedError(
+          signedApprovalRefusalMessage(
+            { reason: "missing", kind: directory ? "directory" : "private-host" },
+            "The prior call grant needs a signed directory or private host approval.",
+          ),
+        );
+    }
+    let approvals = f.signedApprovals ?? [];
+    if (f.owner && escalated) {
+      const row =
+        grant.approvalId === undefined
+          ? undefined
+          : await this.db
+              .selectFrom("approvals")
+              .select("signature")
+              .where("org_id", "=", orgId)
+              .where("id", "=", grant.approvalId)
+              .where("status", "=", "approved")
+              .executeTakeFirst();
+      const epoch = await this.rules.keysEpoch(orgId, deviceId);
+      const approval = currentCrossingApproval(row?.signature, epoch, "outside-sandbox");
+      if (!approval)
+        throw new SandboxScopeDeniedError(
+          signedApprovalRefusalMessage(
+            { reason: row?.signature ? "expired" : "missing", kind: "outside-sandbox" },
+            "The call needs a current outside-sandbox signature.",
+          ),
+        );
+      const signedRules = await this.rules.withApprovals(
+        deviceId,
+        {
+          writeRoots: [...f.baseWriteDirectories],
+          privateHosts: [...(f.privateHosts ?? [])],
+          publicNetwork: "open",
+          outsideSandbox: true,
+        },
+        [...approvals, approval],
+      );
+      approvals = signedRules.approvals ?? [];
+    }
     const scope = this.scopeOf(
       ctx,
       operation,
@@ -552,6 +614,7 @@ export class SandboxOperationAuthority {
         ],
         baseHosts: [...f.baseHosts, ...expansionHosts],
         privateHosts: [...(f.privateHosts ?? []), ...privateAdditions],
+        signedApprovals: approvals,
       },
       escalated,
     );
@@ -575,7 +638,13 @@ export class SandboxOperationAuthority {
     // an escalation grant is provenance of its command only, never of a native method's base scope
     const permissionGrantId =
       grant && (grant.scopeKind !== "sandbox-escalation" || escalated) ? grant.id : null;
-    return { scope, permissionGrantId, grantedHosts: hosts, executionGrants };
+    return {
+      scope,
+      permissionGrantId,
+      grantedHosts: hosts,
+      executionGrants,
+      ...(f.projectWriteAuthority && { projectWriteAuthority: f.projectWriteAuthority }),
+    };
   }
 
   /**
@@ -673,7 +742,8 @@ export class SandboxOperationAuthority {
       });
       if (route === "refused") throw new KernelReadUnsupported();
     }
-    const profile = this.scopeOf(ctx, method, f);
+    const { signedApprovals: _approvals, ...readFacts } = f;
+    const profile = this.scopeOf(ctx, method, readFacts);
     if (
       read.purpose !== "git_root" &&
       (profile.rules !== undefined || profile.filesystem.kind === "scoped") &&
@@ -751,6 +821,7 @@ export class SandboxOperationAuthority {
       boundary: f.boundary ?? "operation",
       outsideSandboxCeiling: f.outsideSandboxCeiling,
       ...(f.owner === true && { owner: true, privateHosts: f.privateHosts ?? [] }),
+      ...(f.signedApprovals && { approvals: f.signedApprovals }),
       ...(escalated ? { escalated: true } : {}),
     });
   }
@@ -760,7 +831,7 @@ export class SandboxOperationAuthority {
     call: PermissionCallRef,
     signal: AbortSignal,
     captureGrant?: (grant: ExecutionGrants | undefined) => void,
-    opts: { projectUsable?: true; crossing?: "site-access" } = {},
+    opts: { projectUsable?: true; crossing?: "site-access"; admission?: true } = {},
   ): Promise<PermissionReviewSnapshot> {
     signal.throwIfAborted();
     if (ctx.actor.runId && call.runId !== ctx.actor.runId)
@@ -822,6 +893,7 @@ export class SandboxOperationAuthority {
       holderConversationId: ctx.holderConversationId,
       runId: ctx.actor.runId,
       ...opts,
+      enforceSignatureFrame: opts.admission === true,
     });
     const { policy, workingRoot, projectRoot, grant, sandbox } = base;
     const applied = await this.facts.readAppliedEnvironmentLocked({
@@ -852,7 +924,7 @@ export class SandboxOperationAuthority {
         applied,
       }) ??
       // the recorded context's verdict for an owner working root its machine refuses
-      (base.rules && !writableOf(base.rules).includes(workingRoot)
+      (base.rules && !base.projectWriteAuthority && !writableOf(base.rules).includes(workingRoot)
         ? { state: "unsupported", reason: OWNER_ROOT_REFUSED, cause: RUNTIME_CAUSE }
         : null);
     // whether this call could run outside the sandbox (per-call escalation): the device's
@@ -892,6 +964,8 @@ export class SandboxOperationAuthority {
       baseWriteDirectories: base.rules ? writableOf(base.rules) : [workingRoot],
       baseHosts: allowedHosts,
       ...(base.rules && { owner: true, privateHosts: base.rules.privateHosts }),
+      ...(base.rules?.approvals && { signedApprovals: base.rules.approvals }),
+      ...(base.projectWriteAuthority && { projectWriteAuthority: base.projectWriteAuthority }),
       network: sandboxNetworkOf(sandbox, applied?.outerNetwork),
       boundary: sandbox.boundary,
       outsideSandboxCeiling: view.outsideSandboxCeiling,
@@ -958,12 +1032,16 @@ export class SandboxOperationAuthority {
     runId: string | undefined;
     /** A kernel read of the bound project: its root as the working root it becomes once read. */
     projectUsable?: true;
+    enforceSignatureFrame?: boolean;
   }) {
     const { orgId, deviceId } = input;
     const { policy, sandbox, hostCeiling, hostRefusal, description, changeHint, owner } =
       await this.facts.readDevice(orgId, deviceId);
     const place = await this.rules.workingPlace(input);
     const { workingRoot, projectRoot } = place;
+    const projectWriteAuthority = owner
+      ? await this.rules.projectWriteAuthority(orgId, deviceId, place)
+      : undefined;
     // a device with an owner: its one rule function, under the locks this transaction holds
     const rules = owner
       ? await this.rules.rulesLocked({
@@ -972,6 +1050,8 @@ export class SandboxOperationAuthority {
           rootConversationId: input.root.id,
           runId: input.runId,
           place,
+          enforceFrame: input.enforceSignatureFrame === true,
+          ...(projectWriteAuthority && { project: projectWriteAuthority }),
         })
       : null;
     const grant = input.runId
@@ -989,6 +1069,8 @@ export class SandboxOperationAuthority {
       changeHint,
       workingRoot,
       projectRoot,
+      projectWriteAuthority:
+        projectWriteAuthority?.state === "applied" ? undefined : projectWriteAuthority,
       rules,
       grant,
       grantHosts,
@@ -1212,7 +1294,11 @@ export class SandboxOperationAuthority {
     if (applied === null) throw new Error("A supported context needs its applied environment");
     // a device with an owner never writes a working root its machine refuses (a project stored
     // at a system directory, say): no scope is recorded, admission refuses the same way
-    if (base.rules && !writableOf(base.rules).includes(base.workingRoot))
+    if (
+      base.rules &&
+      !base.projectWriteAuthority &&
+      !writableOf(base.rules).includes(base.workingRoot)
+    )
       return without("unsupported", OWNER_ROOT_REFUSED);
     if (effectiveProfile === "full-access" && view.consentScope?.deviceId !== deviceId)
       throw new Error("Full access lost its consent inside one authority read");

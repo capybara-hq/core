@@ -6,6 +6,7 @@ import { PrivateHostsModule } from "../sandbox/private-hosts.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxFileReader } from "../sandbox/sandbox-file-reader.js";
+import { SigningModule } from "../signing/signing.module.js";
 import { DeviceAccess } from "./access.js";
 import { DeviceAccessModule } from "./access.module.js";
 import { ConversationDevices } from "./conversation-devices.js";
@@ -32,6 +33,7 @@ import { DevicesService } from "./devices.service.js";
     DeviceProviderSelectionModule,
     PermissionFactsModule,
     PrivateHostsModule,
+    SigningModule,
   ],
   // SandboxFileReader lives here, not in SandboxModule: it needs ConversationDevices, and this
   // module already imports SandboxModule (the other way would be a module cycle)

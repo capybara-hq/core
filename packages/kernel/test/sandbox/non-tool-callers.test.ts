@@ -118,6 +118,8 @@ describe("device projects (owner browse)", () => {
       { projectScope: async () => scope } as never,
       {} as never,
       log,
+      {} as never,
+      {} as never,
     );
 
   it("a device that cannot be asked answers generically and logs the cause", async () => {
@@ -249,10 +251,14 @@ describe("the write base kernel read (streaming tool input spec §4.1)", () => {
     const all = (await readdir(src, { recursive: true })).filter((p) => p.endsWith(".ts")).sort();
     const naming: string[] = [];
     const entering: string[] = [];
-    for (const p of all) {
-      const text = await readFile(join(src, p), "utf8");
-      if (text.includes('"write_base"')) naming.push(p);
-      if (text.includes("withKernelRead")) entering.push(p);
+    for (let i = 0; i < all.length; i += 32) {
+      const batch = await Promise.all(
+        all.slice(i, i + 32).map(async (p) => [p, await readFile(join(src, p), "utf8")] as const),
+      );
+      for (const [p, text] of batch) {
+        if (text.includes('"write_base"')) naming.push(p);
+        if (text.includes("withKernelRead")) entering.push(p);
+      }
     }
     // the purpose is named only by the sandbox's kernel read and the run's own code
     expect(naming.length).toBeGreaterThan(0);

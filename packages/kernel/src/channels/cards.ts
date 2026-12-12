@@ -439,8 +439,16 @@ export async function personFieldsCard(
   approvalId: string,
   base: string,
   locale: ChannelLocale,
+  product = "Capybara",
 ): Promise<Extract<ChannelCard, { kind: "bind" }> | undefined> {
   const v = await d.approvals.describe(approvalId);
+  if (v?.status === "pending" && v.signingRequests?.length) {
+    return {
+      kind: "bind",
+      text: phrase("signApprovalOnWeb", locale, product),
+      url: `${base}${v.conversationPath}${v.conversationPath.includes("?") ? "&" : "?"}approval=${encodeURIComponent(v.id)}`,
+    };
+  }
   if (v?.kind === "network" && v.detail?.kind === "site") {
     return {
       kind: "bind",
@@ -476,7 +484,13 @@ export async function approvalCard(
 ): Promise<Extract<ChannelCard, { kind: "approval" }> | undefined> {
   const v = await d.approvals.describe(approvalId);
   // Web-only approvals use the bind link from personFieldsCard.
-  if (!v || v.kind === "secure_input" || v.detail?.kind === "site") return undefined;
+  if (
+    !v ||
+    v.kind === "secure_input" ||
+    v.detail?.kind === "site" ||
+    (v.status === "pending" && v.signingRequests?.length)
+  )
+    return undefined;
   const decidedBy = await displayName(d.db, v.decidedBy);
   // a network, git or command ask names what it asks about instead of a tool call (same shape)
   const network =

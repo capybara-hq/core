@@ -20,7 +20,7 @@ type KeyRow = Selectable<AccountSigningKeysTable>;
 const ALGORITHMS = [-7, -257, -8];
 const CHALLENGE_TTL_SECONDS = 300;
 
-export function signingOrigin(config: KernelConfigService): URL {
+export function signingOrigin(config: Pick<KernelConfigService, "get">): URL {
   const url = config.get().http.publicUrl;
   if (!url)
     throw new ApiError("signature_unavailable", "Signing needs the deployment's public URL.");

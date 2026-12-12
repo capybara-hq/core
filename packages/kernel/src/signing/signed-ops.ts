@@ -24,6 +24,7 @@ import { jsonbBytes, SIGNED_OP_BYTES } from "./dto.js";
 
 export const DEVICE_SIGNED_OPS_JOB = "device-signed-ops";
 export const HOST_CONSENT_RETRY_JOB = "device-host-consent-retry";
+export const PROJECT_SIGNATURE_REOFFER_JOB = "device-project-signature-reoffer";
 
 export interface SignedOpsJobData {
   orgId: string;
@@ -145,6 +146,36 @@ export class SignedOps {
     };
   }
 
+  /** The delivery log retains every superseded statement, including deliveries whose ack was lost. */
+  @Transactional({ propagation: "mandatory" })
+  async revokeProjectRecords(orgId: string, deviceId: string, path: string): Promise<void> {
+    const records = await this.kdb.db
+      .selectFrom("device_signed_ops")
+      .select("payload")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("kind", "=", "record")
+      .where(
+        sql<boolean>`payload @> ${JSON.stringify({
+          approval: {
+            statement: {
+              kind: "directory",
+              lifetime: "device",
+              subject: path,
+            },
+          },
+        })}::jsonb`,
+      )
+      .orderBy("seq")
+      .execute();
+    const digests = new Set<string>();
+    for (const row of records) {
+      const op = parseDeviceSignedOp(row.payload);
+      if (op.type === "record") digests.add(await statementDigestId(op.approval.statement));
+    }
+    await this.oweRevocations(orgId, deviceId, [...digests]);
+  }
+
   /** A key removal revokes the delegations that relied on it and owes their digests in order. */
   @Transactional({ propagation: "mandatory" })
   async revokeKeyDelegations(
@@ -176,13 +207,15 @@ export class SignedOps {
         detail: { deviceId: row.device_id, keyId, reason: "key_removed" },
       });
     }
-    for (const [id, digests] of digestsByDevice) {
-      for (let offset = 0; offset < digests.length; offset += 256)
-        await this.owe(orgId, id, {
-          type: "revocations",
-          digests: digests.slice(offset, offset + 256),
-        });
-    }
+    for (const [id, digests] of digestsByDevice) await this.oweRevocations(orgId, id, digests);
+  }
+
+  private async oweRevocations(orgId: string, deviceId: string, digests: string[]) {
+    for (let offset = 0; offset < digests.length; offset += 256)
+      await this.owe(orgId, deviceId, {
+        type: "revocations",
+        digests: digests.slice(offset, offset + 256),
+      });
   }
 
   async deliver(data: SignedOpsJobData): Promise<void> {
@@ -218,6 +251,7 @@ export class SignedOps {
           if (op.type === "record" && op.approval.statement.expiresAt <= Date.now()) {
             await this.settle(
               { ...data, seq: row.seq },
+              op,
               { applied: false, reason: "expired" },
               false,
             );
@@ -246,7 +280,7 @@ export class SignedOps {
             }
           }
           lock.lost.throwIfAborted();
-          await this.settle({ ...data, seq: row.seq }, result);
+          await this.settle({ ...data, seq: row.seq }, op, result);
         }
       },
     );
@@ -255,6 +289,7 @@ export class SignedOps {
   @Transactional()
   private async settle(
     { orgId, deviceId, seq }: SignedOpsJobData,
+    op: DeviceSignedOp,
     result: DeviceSignedResult,
     fromDevice = true,
   ) {
@@ -281,6 +316,21 @@ export class SignedOps {
         queue: MAINTENANCE_QUEUE_NAME,
         name: HOST_CONSENT_RETRY_JOB,
         jobId: `${HOST_CONSENT_RETRY_JOB}-${deviceId}-${seq}`,
+        data: { orgId, deviceId, seq },
+        orgId,
+      });
+    }
+    if (
+      row &&
+      !result.applied &&
+      op.type === "record" &&
+      op.approval.statement.kind === "directory" &&
+      op.approval.statement.lifetime === "device"
+    ) {
+      await this.outbox.add({
+        queue: MAINTENANCE_QUEUE_NAME,
+        name: PROJECT_SIGNATURE_REOFFER_JOB,
+        jobId: `${PROJECT_SIGNATURE_REOFFER_JOB}-${deviceId}-${seq}`,
         data: { orgId, deviceId, seq },
         orgId,
       });

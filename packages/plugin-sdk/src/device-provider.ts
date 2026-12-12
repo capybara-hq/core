@@ -1,3 +1,4 @@
+import type { SignedApproval } from "./device-signed-approval.js";
 /**
  * Device provider contract `device-provider@1`: a multi, brokered, org-scoped extension point
  * (only the kernel's `SandboxService` consumes it; `requires` orders loading and grants no access). The provider implements only the
@@ -1060,6 +1061,8 @@ export interface DeviceProvider {
     opts?: {
       ifRunning?: boolean;
       loopbackPorts?: readonly number[];
+      /** Signed authority for a host start, relayed unchanged to the machine. */
+      approvals?: readonly SignedApproval[];
     },
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */

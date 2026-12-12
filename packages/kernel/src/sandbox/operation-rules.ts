@@ -1,9 +1,15 @@
 import {
   machineWriteRootRefusal,
+  OPERATION_RULES_MAX_APPROVALS,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
   type OperationRules,
+  operationRulesApprovalsFit,
   parseOperationRules,
+  parseSignedApproval,
+  SandboxScopeDeniedError,
+  type SignedApproval,
+  signedApprovalRefusalMessage,
   validatePrivateHost,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
@@ -14,13 +20,18 @@ import {
   type PermissionRoot,
 } from "../conversations/permission-profile-store.js";
 import { canonicalRoot, workingRootOf as reviewWorkingRootOf } from "../devices/working-root.js";
+import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import {
+  type ProjectWriteAuthority,
+  projectSignatureState,
+} from "../signing/project-signature-state.js";
 import { liveConversationDirectories } from "./conversation-directories.js";
 import { ownerRefusalOpts } from "./machine-write-roots.js";
-import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
 
@@ -33,6 +44,7 @@ import { PermissionFacts } from "./permission-facts.js";
 export interface WorkingPlace {
   workingRoot: string;
   projectRoot: string | null;
+  projectName?: string;
   workspace: string;
   /** The owner's home: the provider's reported one, else the workspace's home prefix; null: unknown. */
   home: string | null;
@@ -158,7 +170,8 @@ export class OperationRulesService {
     private readonly facts: Pick<PermissionFacts, "readWorkingFacts" | "projectMatches">,
     @Inject(PermissionProfileStore)
     private readonly profiles: Pick<PermissionProfileStore, "readRoot">,
-    @Inject(NetworkGrants) private readonly grants: Pick<NetworkGrants, "forExec">,
+    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "capacity">,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
   ) {}
 
   /**
@@ -200,29 +213,120 @@ export class OperationRulesService {
     deviceId: string;
     runId?: string | undefined;
     place: WorkingPlace;
+    enforceFrame?: boolean;
+    project?: ProjectWriteAuthority;
   }): Promise<OperationRules> {
     const { orgId, rootConversationId, deviceId } = input;
     assertAuthorityHeld("device", deviceId);
     assertAuthorityHeld("root", rootConversationId);
     const now = new Date();
-    const [directories, remembered, grant] = await Promise.all([
+    const [directories, remembered, epoch] = await Promise.all([
       liveConversationDirectories(this.db.db, { orgId, rootConversationId, deviceId, now }),
       this.db
         .selectFrom("device_private_hosts")
-        .select("host")
+        .select(["host", "signature"])
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
         .where("revoked_at", "is", null)
         .execute(),
-      input.runId ? this.grants.forExec({ orgId, deviceId, runId: input.runId }) : undefined,
+      this.keysEpoch(orgId, deviceId),
     ]);
-    return ownerOperationRules({
-      place: input.place,
-      directories,
-      now,
-      remembered: remembered.map((r) => r.host),
-      runGrants: grant?.hosts ?? [],
+    const project =
+      input.project ?? (await this.projectWriteAuthority(orgId, deviceId, input.place));
+    const blocked = project && project.state !== "applied" ? project.path : undefined;
+    const signedDirectories = directories.flatMap((row) => {
+      const approval = currentCrossingApproval(row.signature, epoch, "directory", row.path, now);
+      return approval ? [{ ...row, approval }] : [];
     });
+    const signedHosts = remembered.flatMap((row) => {
+      const approval = currentCrossingApproval(row.signature, epoch, "private-host", row.host, now);
+      return approval ? [{ ...row, approval }] : [];
+    });
+    const rules = ownerOperationRules({
+      place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
+      directories: signedDirectories.filter(({ path }) => path !== blocked),
+      now,
+      remembered: signedHosts.map((r) => r.host),
+      runGrants: [],
+    });
+    const approvals = [
+      ...signedDirectories
+        .filter((row) => rules.writeRoots.includes(row.path))
+        .map((row) => row.approval),
+      ...signedHosts
+        .filter((row) => rules.privateHosts.includes(row.host))
+        .map((row) => row.approval),
+    ];
+    if (input.enforceFrame === false) return { ...rules, ...(approvals.length && { approvals }) };
+    return this.withApprovals(deviceId, rules, approvals);
+  }
+
+  async projectWriteAuthority(
+    orgId: string,
+    deviceId: string,
+    place: WorkingPlace,
+  ): Promise<ProjectWriteAuthority | undefined> {
+    const { projectRoot: path, projectName: name } = place;
+    if (!path || path === place.workspace) return undefined;
+    const [row, epoch] = await Promise.all([
+      this.db
+        .selectFrom("device_projects")
+        .select(["name", "signature"])
+        .where("device_id", "=", deviceId)
+        .where("path", "=", path)
+        .$if(name !== undefined, (q) => q.where("name", "=", name as string))
+        .orderBy("name")
+        .executeTakeFirst(),
+      this.keysEpoch(orgId, deviceId),
+    ]);
+    const state = await projectSignatureState(this.db.db, {
+      orgId,
+      deviceId,
+      path,
+      signature: row?.signature,
+      epoch,
+    });
+    return { name: name ?? row?.name ?? path, path, state };
+  }
+
+  async keysEpoch(orgId: string, deviceId: string): Promise<string | undefined> {
+    return (await this.machineSigningState(orgId, deviceId))?.keys_revision?.epoch;
+  }
+
+  private machineSigningState(orgId: string, deviceId: string) {
+    return this.db
+      .selectFrom("device_machines")
+      .select(["keys_revision", "pinned_keys"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirst();
+  }
+
+  async withApprovals(
+    deviceId: string,
+    rules: OperationRules,
+    approvals: SignedApproval[],
+  ): Promise<OperationRules> {
+    const lastApproval = approvals.at(-1);
+    if (!lastApproval) return rules;
+    const configured = this.config.get().devices.dialIn.maxFrameBytes;
+    const capacity = await this.relay.capacity(deviceId);
+    const combined = { ...rules, approvals };
+    if (
+      approvals.length > OPERATION_RULES_MAX_APPROVALS ||
+      !operationRulesApprovalsFit(
+        combined,
+        Math.min(capacity?.maxFrameBytes ?? configured, configured),
+      )
+    )
+      throw new SandboxScopeDeniedError(
+        signedApprovalRefusalMessage(
+          { reason: "full", kind: lastApproval.statement.kind },
+          "The operation exceeds the signature frame limit.",
+        ),
+      );
+    return combined;
   }
 
   /**
@@ -272,6 +376,36 @@ export class OperationRulesService {
     const workingRoot = reviewWorkingRootOf(usable, known);
     const projectRoot =
       usable !== null && canonicalRoot(workingRoot) === canonicalRoot(bound) ? bound : null;
-    return { workingRoot, projectRoot, ...known };
+    return {
+      workingRoot,
+      projectRoot,
+      ...known,
+      ...(root.project_name && { projectName: root.project_name }),
+    };
+  }
+}
+
+export function currentCrossingApproval(
+  stored: unknown,
+  epoch: string | undefined,
+  kind: "directory" | "private-host" | "outside-sandbox",
+  subject?: string,
+  now = new Date(),
+): SignedApproval | undefined {
+  if (!stored || !epoch) return undefined;
+  try {
+    const approval = parseSignedApproval(stored);
+    const s = approval.statement;
+    if (
+      s.keysEpoch === epoch &&
+      s.kind === kind &&
+      s.lifetime ===
+        (kind === "directory" ? "conversation" : kind === "outside-sandbox" ? "call" : "device") &&
+      (subject === undefined || s.subject === subject) &&
+      s.expiresAt > now.getTime()
+    )
+      return approval;
+  } catch {
+    return undefined;
   }
 }

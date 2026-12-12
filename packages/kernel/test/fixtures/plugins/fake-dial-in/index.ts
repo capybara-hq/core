@@ -532,6 +532,7 @@ export default defineExtension(
               },
               filesDigest: deviceServiceFilesDigest(spec.files),
               ...(spec.host === true && { host: true }),
+              ...(opts?.approvals?.length && { approvals: opts.approvals }),
             },
             signal,
             spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,

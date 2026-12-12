@@ -1031,6 +1031,17 @@ export class DevicesService {
    * still runs with), and whether its provider runs each operation on its host machine (an
    * operation boundary). Null when the device is not a live device of the org.
    */
+  async needsSigning(orgId: string, deviceId: string): Promise<boolean> {
+    const device = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return device !== undefined && deviceHasOwner(this.providers.forDevice(device.provider));
+  }
+
   async modeLevel(orgId: string, deviceId: string): Promise<DeviceModeLevel | null> {
     const row = await this.db
       .selectFrom("devices")

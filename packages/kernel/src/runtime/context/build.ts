@@ -1394,6 +1394,7 @@ export function buildModelRequest(input: BuildModelRequestInput): {
       case "usage":
       case "tool_call_started":
       case "connection_required":
+      case "project_signature_requested":
       case "machine_consent_requested":
       case "machine_consent_signed":
       case "approval_requested":
