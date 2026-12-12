@@ -616,3 +616,29 @@ report, per-revision images, commit IDs and shortened ci and model-heavy capacit
 AB/BA order on one runner. The existing SSE fixture measures the inbound tool path. Only the
 synthetic comparison exercises outbound events until the provider codec lands. These results
 support relative comparisons only. They do not set deployment defaults or certify capacity.
+
+## Policy hook RPC measurement (4.1c)
+
+Run this focused comparison from the repository root. It uses a single no-op
+`tool.preExecute` policy from the same fixture in both arms. The control loads the
+handler in process. The isolated arm runs the revision adapter, admission, lane,
+framed RPC and child session in a separate Node process over pipes. The test
+substitutes the sandbox launcher, database gate and grant store. This measures
+dispatch overhead without qualifying an OCI deployment or changing defaults.
+
+```sh
+CAPYBARA_TEST_POLICY_LATENCY=1 pnpm exec vitest run packages/kernel/test/extensions/isolated-policy.test.ts --reporter=verbose --silent=false
+```
+
+On 2026-12-13, Apple M5 Pro, macOS arm64, Node 24.15.0, each arm warmed up for
+100 calls and measured 300 successful calls at a scheduled 400 calls/s, one org,
+one caller, one API replica. The timer covers the registry call through the final
+decision. Any denied call fails the measurement.
+
+| Arm | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: |
+| In process | 0.146 | 0.279 | 0.575 |
+| Isolated | 1.291 | 4.464 | 7.811 |
+
+Added p95 was **4.185 ms** against the 5 ms target. An unpaced development run
+hit the RPC budget. The fixed schedule keeps the offered rate comparable between arms.
