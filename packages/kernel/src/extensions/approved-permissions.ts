@@ -22,11 +22,9 @@ import {
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { enabledExtensionsQuery } from "./enabled.js";
-import { poolEligible } from "./isolated/pool-eligibility.js";
 import { STALE_RECONCILE_PERIODS } from "./lifecycle-topics.js";
 import { blockingKeys, permissionKeysOf } from "./permission-diff.js";
 import type { PermissionSet } from "./permission-set.js";
-import { extensionSourcesQuery } from "./plugin-items.js";
 
 /**
  * The single read seam for "what did the deployment approve for this plugin": every kernel
@@ -444,15 +442,12 @@ export async function admittedPoolGrant(
     workerSafe: boolean;
   },
 ) {
-  const { plugin, orgId } = input;
+  const { orgId } = input;
   const query = admittedGrantQuery(db, input, input.permissions);
   if (!query) return undefined;
-  const sources = extensionSourcesQuery(db, plugin).as("origin");
-  const rows = await query
+  const row = await query
     .innerJoin("extension_installs as active", "active.name", "g.plugin")
     .innerJoin("extension_packages as archive", "archive.sha256", "active.sha256")
-    .leftJoin(sources, "origin.plugin", "g.plugin")
-    .leftJoin("catalog_items as item", "item.id", "origin.item_id")
     .leftJoin("extension_org_overrides as copy", (j) =>
       j.onRef("copy.plugin", "=", "g.plugin").on("copy.org_id", "=", orgId),
     )
@@ -478,20 +473,13 @@ export async function admittedPoolGrant(
       "active.approved_version",
       "active.approved_sha512",
       "active.approved_generation",
-      "active.catalog_item_id",
-      "item.id",
-      "item.owner_org_id",
-      "item.deleted_at",
-      "item.disabled",
       "copy.placement_generation as copyGeneration",
       "deployment.placement_generation as deploymentGeneration",
       "placement.placement_generation as orgGeneration",
       "placement.overrides",
       "fence.epoch",
     ])
-    .limit(2)
-    .execute();
-  const row = rows[0];
+    .executeTakeFirst();
   if (!row) return undefined;
   // Continuity is checked against the locked predecessor by ExtensionRevisionGrants.
   // The writer carries its authority forward, including auto, which never qualifies.
@@ -504,12 +492,6 @@ export async function admittedPoolGrant(
       row.source === "operator_config" ||
       row.source === "operator_cli" ||
       (row.source === "continuity" && row.publisher_evidence === "verified"));
-  const oneLiveSource =
-    rows.length === 1 &&
-    row.id !== null &&
-    row.deleted_at === null &&
-    row.disabled === false &&
-    row.catalog_item_id === row.id;
   return {
     epoch: row.epoch,
     generation: row.generation,
@@ -517,8 +499,7 @@ export async function admittedPoolGrant(
     deploymentGeneration: row.deploymentGeneration,
     orgGeneration: row.orgGeneration,
     orgOverride: row.overrides,
-    eligible: poolEligible({
-      owners: oneLiveSource ? [row.owner_org_id] : [],
+    evidence: {
       scope: row.approval_scope,
       authority: row.authority,
       reviewed,
@@ -526,7 +507,7 @@ export async function admittedPoolGrant(
       realms: row.realms,
       isolated: true,
       workerSafe: input.workerSafe,
-    }),
+    },
   };
 }
 

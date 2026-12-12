@@ -232,7 +232,7 @@ it("checks the exact approved install, all sources, scope and fresh placement to
       .where("plugin", "=", plugin)
       .execute(),
   );
-  expect(await read()).toMatchObject({ eligible: false });
+  expect(await read(), "invalid org override").toMatchObject({ eligible: false });
   await withOrgScope(orgId, () =>
     db
       .deleteFrom("extension_capacity_overrides")
@@ -256,10 +256,105 @@ it("checks the exact approved install, all sources, scope and fresh placement to
   await editGrant().set({ keys: "[]", source: "auto", authority: "auto" }).execute();
   expect((await read())?.eligible).not.toBe(true);
   await editGrant().set({ source: "review", authority: "super_admin" }).execute();
+  const editItem = () => db.updateTable("catalog_items").where("id", "=", id);
+  await editItem().set({ deleted_at: new Date() }).execute();
+  expect(await read(), "deleted source").toMatchObject({ eligible: false });
+  await editItem().set({ deleted_at: null, disabled: true }).execute();
+  expect(await read(), "disabled source").toMatchObject({ eligible: false });
+  await editItem().set({ disabled: false }).execute();
+  await editGrant()
+    .set({
+      keys: '["permissions.kv"]',
+      disabled_keys: '["permissions.kv"]',
+      state: "partially_revoked",
+    })
+    .execute();
+  expect(await read(), "partial revoke").toMatchObject({ eligible: false });
+  await editGrant().set({ keys: "[]", disabled_keys: "[]", state: "approved" }).execute();
+  const publisher = JSON.stringify({
+    issuer: "test",
+    identity: "fixture",
+    repository: "org/plugin",
+    workflow: "publish",
+  });
+  const predecessor = { plugin, version: "0.9.0", sha512: "e".repeat(128), generation: 1 };
+  await db
+    .insertInto("extension_revision_grants")
+    .values({
+      ...predecessor,
+      keys: "[]",
+      purposes: "[]",
+      purposes_digest: "0".repeat(64),
+      review_hash: "prior",
+      approval_scope: "all",
+      source: "review",
+      authority: "super_admin",
+      publisher_evidence: "verified",
+      publisher,
+      approved_by: null,
+    })
+    .execute();
+  const current = () => editGrant().where("version", "=", version);
+  await current()
+    .set({
+      source: "continuity",
+      publisher_evidence: "verified",
+      publisher,
+      continued_version: predecessor.version,
+      continued_sha512: predecessor.sha512,
+      continued_generation: 1,
+    })
+    .execute();
+  expect(await read(), "verified continuity").toMatchObject({ eligible: true });
+  await current().set({ publisher: null, publisher_evidence: "none" }).execute();
+  expect(await read(), "unverified continuity").toMatchObject({ eligible: false });
+  await editGrant()
+    .where("version", "=", predecessor.version)
+    .set({ source: "auto", authority: "auto" })
+    .execute();
+  await current().set({ publisher, publisher_evidence: "verified", authority: "auto" }).execute();
+  expect((await read())?.eligible, "inherited auto").not.toBe(true);
+  await current()
+    .set({
+      source: "review",
+      authority: "super_admin",
+      continued_version: null,
+      continued_sha512: null,
+      continued_generation: null,
+    })
+    .execute();
+  const defaults = () =>
+    db
+      .updateTable("extension_capacity_overrides")
+      .where("plugin", "=", plugin)
+      .where("org_id", "is", null);
+  await asPlatform("malformed platform placement", () =>
+    defaults().set({ overrides: '{"mode":42}' }).execute(),
+  );
+  expect(await read(), "invalid platform override").toMatchObject({ eligible: false });
+  await asPlatform("restore platform placement", () =>
+    defaults().set({ overrides: '{"mode":"pooled"}' }).execute(),
+  );
   const other = await catalogItem("pool-other");
   await db.insertInto("extension_catalog_sources").values({ plugin, item_id: other }).execute();
   expect(await read()).toMatchObject({ eligible: false });
+  const foreign = randomUUID();
+  await db
+    .insertInto("orgs")
+    .values({ id: foreign, name: "Foreign", slug: "foreign", created_by: null })
+    .execute();
+  await db
+    .updateTable("catalog_items")
+    .set({ owner_org_id: foreign, shareable: true })
+    .where("id", "=", other)
+    .execute();
+  expect(await read(), "other org source").toMatchObject({ eligible: false });
   await db.deleteFrom("extension_catalog_sources").where("plugin", "=", plugin).execute();
+  const install = () => db.updateTable("extension_installs").where("name", "=", plugin);
+  await install().set({ catalog_item_id: null }).execute();
+  await db.insertInto("extension_catalog_sources").values({ plugin, item_id: id }).execute();
+  expect(await read(), "unbound source").toMatchObject({ eligible: false });
+  await install().set({ catalog_item_id: id }).execute();
   expect(await read()).toMatchObject({ eligible: true });
   await db
     .updateTable("extension_revision_grants")
