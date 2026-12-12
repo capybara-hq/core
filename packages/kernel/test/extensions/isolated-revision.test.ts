@@ -1443,6 +1443,32 @@ describe("isolated web fetch (3.2e)", () => {
   );
 });
 
+it("fails a fetch whose page did not fit the replica's sink budget as unavailable, whatever the child does (L1)", async () => {
+  transport.register.mockResolvedValue([{ kind: "web-fetch", id: "web-fetch", configured: false }]);
+  transport.invoke.mockImplementationOnce(async (_id, _args, scope) => {
+    const codec = scope.codec;
+    if (!codec?.sink) throw new Error("Fetch did not have a sink");
+    // the sink refuses a write once the budget is spent
+    codec.sink.overloaded = true;
+    throw new IsolatedRpcError("overloaded");
+  });
+  const adapter = await fixture(["worker"]);
+  try {
+    await adapter.setup();
+    const provider = adapter.providers.get("web-fetch@1") as WebFetchProvider;
+    await expect(
+      provider.fetch({
+        url: "https://example.test/big",
+        orgId: "org-a",
+        config: {},
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ kind: "unavailable" });
+  } finally {
+    await adapter.dispose();
+  }
+});
+
 const authorizeVariants = {
   origin: (url: URL) => {
     url.hostname = "elsewhere.example";

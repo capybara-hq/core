@@ -104,8 +104,14 @@ export async function runFetch(
   }
   const markdown = [...fetched.markdown].slice(0, call.maxChars).join("");
   const bytes = Buffer.from(markdown, "utf8");
-  for (let at = 0; at < bytes.byteLength; at += CODEC_SINK_CHUNK_BYTES) {
-    await write(bytes.subarray(at, at + CODEC_SINK_CHUNK_BYTES));
+  try {
+    for (let at = 0; at < bytes.byteLength; at += CODEC_SINK_CHUNK_BYTES) {
+      await write(bytes.subarray(at, at + CODEC_SINK_CHUNK_BYTES));
+    }
+  } catch {
+    // the kernel refused the page (its replica's sink budget, an ended call): the fetch failed;
+    // the kernel decides from its own sink, never from this answer
+    return { error: "unavailable" };
   }
   return {
     finalUrl: fetched.finalUrl.slice(0, URL_MAX),
@@ -115,6 +121,13 @@ export async function runFetch(
     }),
     chars: [...markdown].length,
   };
+}
+
+/** The provider error of a fetch whose page did not fit the replica's sink budget. */
+export function sinkFullError(): WebProviderError {
+  return new WebProviderError("The replica has no room for another fetched page now", {
+    kind: "unavailable",
+  });
 }
 
 /** The tool error of a fetch that needed more than {@link WEB_FETCH_NET_LIMIT} requests. */
@@ -137,6 +150,8 @@ export function fetchReply(
   maxChars: number,
 ): WebFetchPage {
   const bytes = sink?.take() ?? Buffer.alloc(0);
+  // the replica's sinks were full: the page did not arrive whole, whatever the child answers
+  if (sink?.overloaded) throw sinkFullError();
   if (net.exceeded) throw netLimitError();
   const reply = codecValue(z.union([page, z.strictObject({ error: kind })]), value);
   if ("error" in reply)

@@ -857,7 +857,19 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       if (name === "codec.write") {
         const sink = scope.codec?.sink;
         if (!sink || args.length !== 1 || scope.codec?.signal.aborted) return refuse();
-        sink.write(args[0]);
+        const overloaded = sink.overloaded;
+        try {
+          sink.write(args[0]);
+        } catch (error) {
+          // once per sink: the replica's budget for codec results is spent (#1862 review L1)
+          if (!overloaded && sink.overloaded) {
+            ctx.log.warn("isolated codec result sink budget exhausted", {
+              plugin: options.plugin,
+              orgId: org,
+            });
+          }
+          throw error;
+        }
         return null;
       }
       // a codec invocation's bound on the extension's requests (each redirect hop is one): past

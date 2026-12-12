@@ -120,7 +120,9 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   frame goes through the invocation's sink: the child sends `codec.write` chunks (at most 64 KiB,
   within the sink's cap, never above `CODEC_SINK_MAX_BYTES`, 8 MiB) before it replies, and the
   kernel takes the bytes with the reply. A fetch asks for `min(web.fetch.maxPageChars, 2,097,152)`
-  characters, so its sink is at most 8 MiB, one per stream slot. Each `net.fetch` of a
+  characters, so its sink is at most 8 MiB, one per stream slot, and all sinks of a replica share
+  one budget (`CodecSinkBudget`, 256 MiB, held by the extension host): past it `codec.write`
+  answers `overloaded`, logged once per sink, and the fetch fails as `unavailable`. Each `net.fetch` of a
   `web-fetch.fetch` invocation counts, every redirect hop included: the eleventh is refused, logged
   with `plugin`, `orgId` and `hops` only (never the URL), and the call fails with an actionable
   `ToolError`. The reply's `chars` is at most the `maxChars` asked for. `web-fetch.fetch` reads the org's effective config through its invocation, like a

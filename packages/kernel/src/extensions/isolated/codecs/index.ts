@@ -40,23 +40,66 @@ export const CODEC_SINK_MAX_BYTES = 8 * 1024 * 1024;
 /** The largest chunk one `codec.write` carries. */
 export const CODEC_SINK_CHUNK_BYTES = 64 * 1024;
 
+/** The bytes every codec result sink of one replica may hold together ({@link CodecSinkBudget}). */
+export const CODEC_SINK_REPLICA_BYTES = 256 * 1024 * 1024;
+
+/**
+ * The bytes the codec result sinks of one replica hold together (#1862 review L1): a sink
+ * reserves each chunk before it keeps it and releases its reservation when its invocation ends,
+ * so many concurrent fetches, or a provider that fills every sink on purpose, cannot hold more
+ * than the budget however many stream slots the replica has. One per replica (the extension host).
+ */
+export class CodecSinkBudget {
+  private used = 0;
+
+  constructor(readonly limitBytes: number = CODEC_SINK_REPLICA_BYTES) {
+    if (!Number.isSafeInteger(limitBytes) || limitBytes < 1) throw new IsolatedRpcError("invalid");
+  }
+
+  get usedBytes(): number {
+    return this.used;
+  }
+
+  /** Reserves `bytes`: false (nothing reserved) when that would exceed the budget. */
+  reserve(bytes: number): boolean {
+    if (this.used + bytes > this.limitBytes) return false;
+    this.used += bytes;
+    return true;
+  }
+
+  release(bytes: number): void {
+    this.used = Math.max(0, this.used - bytes);
+  }
+}
+
 /**
  * A codec invocation's result larger than an RPC frame (plan task 3.2e): the child writes it in
  * chunks (`codec.write`) before it answers; the kernel takes it whole with the reply. Bounded by
- * its own cap and {@link CODEC_SINK_MAX_BYTES}; one write at a time; closed once taken.
+ * its own cap and {@link CODEC_SINK_MAX_BYTES}; one write at a time; closed once taken. With a
+ * replica budget, each chunk is reserved there first and released when the sink closes (after the
+ * kernel decoded what it took).
  */
 export class CodecSink {
   private readonly chunks: Uint8Array[] = [];
   private size = 0;
   private closed = false;
+  private released = false;
+  /** A write was refused because the replica's budget was spent. */
+  overloaded = false;
   readonly maxBytes: number;
 
-  constructor(maxBytes: number) {
+  constructor(
+    maxBytes: number,
+    private readonly budget?: CodecSinkBudget,
+  ) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new IsolatedRpcError("invalid");
     this.maxBytes = Math.min(maxBytes, CODEC_SINK_MAX_BYTES);
   }
 
-  /** One chunk from the child; over the cap, empty, too large or after {@link take}: refused. */
+  /**
+   * One chunk from the child; over the cap, empty, too large or after {@link take}: refused. Over
+   * the replica's budget: `overloaded`, and the sink stays refused (the result is incomplete).
+   */
   write(chunk: unknown): void {
     if (
       this.closed ||
@@ -66,6 +109,11 @@ export class CodecSink {
       this.size + chunk.byteLength > this.maxBytes
     ) {
       throw new IsolatedRpcError("refused");
+    }
+    if (this.overloaded) throw new IsolatedRpcError("overloaded");
+    if (this.budget && !this.budget.reserve(chunk.byteLength)) {
+      this.overloaded = true;
+      throw new IsolatedRpcError("overloaded");
     }
     this.chunks.push(Uint8Array.from(chunk));
     this.size += chunk.byteLength;
@@ -79,10 +127,14 @@ export class CodecSink {
     return out;
   }
 
-  /** The invocation ended without taking it: drop what was written. */
+  /** The invocation ended: drop what was written and release its reservation (idempotent). */
   close(): void {
     this.closed = true;
     this.chunks.length = 0;
+    if (!this.released) {
+      this.released = true;
+      this.budget?.release(this.size);
+    }
   }
 }
 
@@ -158,6 +210,8 @@ interface InvocationOptions {
   laneStartBudgetMs?: number;
   /** A result sink of this many bytes ({@link CodecSink}; capped by {@link CODEC_SINK_MAX_BYTES}). */
   sinkBytes?: number;
+  /** The replica's budget the sink reserves its bytes in. */
+  sinkBudget?: CodecSinkBudget;
   /**
    * How many `net.fetch` requests the extension may make in this invocation (each redirect hop is
    * one); past it the broker refuses ({@link takeNetFetch}).
@@ -206,6 +260,7 @@ export class CodecInvocation<Handle, Callback> {
       now,
       laneStartBudgetMs,
       sinkBytes,
+      sinkBudget,
       netFetchLimit,
     }: InvocationOptions,
   ) {
@@ -228,7 +283,7 @@ export class CodecInvocation<Handle, Callback> {
     this.coldStarting = this.preLane;
     this.current = Math.min(parentDeadline, started + (laneStartBudgetMs ?? maxTimeoutMs));
     this.maxReferences = maxReferences;
-    if (sinkBytes !== undefined) this.sink = new CodecSink(sinkBytes);
+    if (sinkBytes !== undefined) this.sink = new CodecSink(sinkBytes, sinkBudget);
     if (netFetchLimit !== undefined) {
       if (!Number.isSafeInteger(netFetchLimit) || netFetchLimit < 0)
         throw new IsolatedRpcError("invalid");

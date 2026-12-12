@@ -106,7 +106,12 @@ import {
   isolatedIdentityRevision,
   probeIdentityPolicy,
 } from "./codecs/identity-source.js";
-import { CODEC_RPC_CEILING_MS, CodecInvocation, CodecRegistry } from "./codecs/index.js";
+import {
+  CODEC_RPC_CEILING_MS,
+  CodecInvocation,
+  CodecRegistry,
+  type CodecSinkBudget,
+} from "./codecs/index.js";
 import {
   configuredReply,
   type ProviderConfigured,
@@ -132,6 +137,7 @@ import {
   fetchReply,
   fetchRequest,
   netLimitError,
+  sinkFullError,
   WEB_FETCH_DEFAULT_CHARS,
   WEB_FETCH_NET_LIMIT,
   webFetchChars,
@@ -515,6 +521,8 @@ interface RevisionOptions {
   ) => Promise<{ ok: boolean; config?: unknown; source?: "platform" | "copy" }>;
   /** `web.fetch.maxPageChars`, read per fetch (hot); the codec caps it to its sink (3.2e). */
   webFetchMaxChars?: (() => number) | undefined;
+  /** The replica's budget for codec result sinks, shared by every revision (#1862 review L1). */
+  codecSinkBudget?: CodecSinkBudget | undefined;
 }
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
@@ -739,6 +747,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             pushBroker,
             readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
             webFetchMaxChars: options.webFetchMaxChars,
+            codecSinkBudget: options.codecSinkBudget,
             network: options.broker.network,
             deploymentSchema: config?.deployment,
           },
@@ -841,9 +850,10 @@ async function bind(
     deploymentSchema,
     readOrgAdmissionPolicy,
     webFetchMaxChars,
+    codecSinkBudget,
   }: Pick<
     RevisionOptions,
-    "manifest" | "revision" | "readOrgAdmissionPolicy" | "webFetchMaxChars"
+    "manifest" | "revision" | "readOrgAdmissionPolicy" | "webFetchMaxChars" | "codecSinkBudget"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -951,6 +961,7 @@ async function bind(
             maxReferences: codecCall?.credentialOperation ? 16 : 1,
             laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
             ...(codecCall?.sinkBytes !== undefined && { sinkBytes: codecCall.sinkBytes }),
+            ...(codecSinkBudget && { sinkBudget: codecSinkBudget }),
             ...(codecCall?.netFetchLimit !== undefined && {
               netFetchLimit: codecCall.netFetchLimit,
             }),
@@ -1590,7 +1601,12 @@ async function bind(
                 fetchReply(value, codec.sink, codec.netFetchCount, maxChars),
               // the child may fail outright once a request is refused (a provider that does not
               // catch it): the kernel's own count still decides the error
-              failed: (error, codec) => (codec.netFetchCount.exceeded ? netLimitError() : error),
+              failed: (error, codec) =>
+                codec.netFetchCount.exceeded
+                  ? netLimitError()
+                  : codec.sink?.overloaded
+                    ? sinkFullError()
+                    : error,
             },
           );
         },

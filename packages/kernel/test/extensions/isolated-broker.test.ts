@@ -18,7 +18,11 @@ import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js"
 import { bindCredentialResponse, credentialResponseSignals } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
-import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  CodecInvocation,
+  type CodecScope,
+  CodecSinkBudget,
+} from "../../src/extensions/isolated/codecs/index.js";
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import { HttpExchange } from "../../src/extensions/isolated/http-exchange.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
@@ -142,7 +146,9 @@ describe("codec invocations (3.2e)", () => {
     revision: "revision",
     orgId: "org-a",
   };
-  const codecOf = (options: { sinkBytes?: number; netFetchLimit?: number } = {}) =>
+  const codecOf = (
+    options: { sinkBytes?: number; netFetchLimit?: number; sinkBudget?: CodecSinkBudget } = {},
+  ) =>
     new CodecInvocation<unknown, unknown>(scope, {
       parentDeadline: performance.now() + 60_000,
       maxTimeoutMs: 60_000,
@@ -176,6 +182,21 @@ describe("codec invocations (3.2e)", () => {
     await expect(
       broker("broker.codec.write", [new Uint8Array(1)], call, current.signal),
     ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("answers overloaded past the replica's sink budget and logs it once (L1)", async () => {
+    const codec = codecOf({ sinkBytes: 64, sinkBudget: new CodecSinkBudget(4) });
+    const call = { ...org, codec };
+    const write = (size: number) =>
+      broker("broker.codec.write", [new Uint8Array(size)], call, current.signal);
+    await write(4);
+    await expect(write(1)).rejects.toMatchObject({ code: "overloaded" });
+    await expect(write(1)).rejects.toMatchObject({ code: "overloaded" });
+    const warned = logs.filter((line) => line.includes("sink budget exhausted"));
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain('"plugin":"isolated-fixture"');
+    expect(warned[0]).toContain('"orgId":"org-a"');
+    codec.close();
   });
 
   it("refuses net.fetch past the invocation's bound and logs closed fields only", async () => {
