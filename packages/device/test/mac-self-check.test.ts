@@ -7,6 +7,7 @@ import { createRestrictedProof, macRestrictedSelfCheck } from "../src/exec/mac-s
 import {
   discardSpareWorker,
   type MacWorkerRequest,
+  spareWorkerLoaded,
   startMacOperationWorker,
 } from "../src/exec/operation-worker.js";
 import { privateTempParentName } from "../src/exec/runtime-config.js";
@@ -25,6 +26,8 @@ afterAll(async () => {
 });
 const dirs: string[] = [];
 afterEach(async () => {
+  // a sandboxed command's end may still be staging a spare in a state directory: wait for it
+  await discardSpareWorker();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 async function stateDir() {
@@ -64,6 +67,16 @@ it.runIf(darwin)(
     expect(existsSync(join(userTemp, privateTempParentName(deviceIds[0] as string)))).toBe(false);
     // only the staged worker runtime stays; the scratch directories are gone
     expect((await readdir(dir)).filter((n) => n.startsWith("restricted-check-"))).toEqual([]);
+    // and nothing of the check still writes there once it answered: it starts no spare worker
+    let idle = false;
+    void spareWorkerLoaded().then(() => {
+      idle = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(idle).toBe(true);
+    expect(await spareWorkerLoaded()).toBeUndefined();
+    const staged = await readdir(join(dir, "operation-runtime"));
+    expect(staged.filter((n) => n.endsWith(".tmp"))).toEqual([]);
   },
 );
 

@@ -28,6 +28,8 @@ afterAll(async () => {
 
 const dirs: string[] = [];
 afterEach(async () => {
+  // a sandboxed command's end may still be staging a spare in a state directory: wait for it
+  await discardSpareWorker();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 const rules = {
