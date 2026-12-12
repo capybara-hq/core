@@ -8,6 +8,7 @@ import { setTimeout as pace } from "node:timers/promises";
 import { IsolatedRpcError, IsolatedRpcPeer } from "../../../kernel/src/extensions/isolated/rpc.js";
 import {
   type ExtensionSandbox,
+  ExtensionSandboxError,
   startExtensionSandbox,
 } from "../../../kernel/src/extensions/isolated/sandbox.js";
 import { readSandboxCheck } from "../../../kernel/src/extensions/isolated/sandbox-diagnostic.js";
@@ -76,6 +77,23 @@ const measured: {
   residentBytes?: number;
   warmP95?: number | null;
 }[] = [];
+// Disconnect can start Docker AutoRemove before the guard's DELETE. As in lane teardown,
+// keep the same identity until the guard confirms removal. Never replay a measured call.
+async function confirmRemoval(sandbox: ExtensionSandbox, id: string | undefined) {
+  const deadline = performance.now() + 5000;
+  let delay = 25;
+  for (;;) {
+    try {
+      await sandbox.close();
+      return;
+    } catch (error) {
+      if (!(error instanceof ExtensionSandboxError) || performance.now() >= deadline) throw error;
+      console.warn("Awaiting sandbox removal confirmation", id, delay);
+      await pace(delay);
+      delay = Math.min(500, delay * 2);
+    }
+  }
+}
 async function sample(
   isolation: IsolationStack,
   root: string,
@@ -233,7 +251,7 @@ async function sample(
       failure: { phase, attempt: Math.min(target, bindings.length + 1), code: error.code },
     });
   } finally {
-    await Promise.all(sandboxes.map((s) => s.close()));
+    await Promise.all(sandboxes.map((sandbox, index) => confirmRemoval(sandbox, ids[index])));
   }
 }
 const out = process.argv[2];
