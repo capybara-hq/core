@@ -1,5 +1,80 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.83
+
+### Minor Changes
+
+- a511bb4: Host services and signatures (device model simplification phase 2, spec §6.10).
+  
+  - A running host service has signed statements verified by the machine: a `verify` frame on its
+    event socket is answered with a `verified` frame. A `host-call` of that service is spent at its
+    first verify; a delegation listing the service answers its scope for it; revocations refuse; the
+    result echoes the statement digest. At most 20 verifies per second per service (more answer
+    `rate_limited`, reported once a second; a connection over the rate five seconds in a row is
+    closed); a malformed request is answered `malformed` and the socket stays open. Refusals are
+    logged and reported for the kernel's audit.
+  - A host service start needs a signature, checked before any consent dialog and spent only when
+    the start is admitted: a `host-service` call for exactly this service, files and arguments, the
+    machine consent answering exactly this start (applied here; one start each), or a delegation
+    listing the service. Without an enrolled key no host service starts. A revival relaunches only
+    the last signed start under the same enrollment.
+  - `service.ensure` and `service.request` carry `approvals`; a request passes them to the service
+    unread in its request envelope.
+  - `@capybara-hq/testing`: `fakeHostVerifySocket`, the machine's side of the event socket for plugin
+    tests.
+- a511bb4: Signed approvals (device model simplification, phase 2), the SDK foundation.
+  
+  - Signed statements (`SignedStatement`, `ApprovalKind`, `Lifetime`), their canonical form and
+    digest (`canonicalStatement`, `statementDigest`, `statementDigestId`), the subjects
+    (`outsideSandboxSubject`, `hostCallSubject`, `machineConsentSubject`, `signingKeySubject`,
+    `delegationSubject` and their parsers), `scopeIssue`, `keyFingerprint`, delegations
+    (`DelegationBody`, `delegationAdmits`) and the lifetimes (`LIFETIME_MS`,
+    `RECORDED_DELIVERY_MS`, `DELEGATION_MAX_MS`, `CLOCK_SKEW_MS`).
+  - `verifySignedApproval`: a WebCrypto verifier of WebAuthn assertions (ES256, RS256, EdDSA) and
+    mobile app key signatures against pinned keys, with injected replay, revocation and enrollment
+    checks. Every call names a binding (`VerifyBinding`: `expect`, `service` or `recorded`);
+    `verifyWebAuthnAssertion` checks one assertion and `signingKeyIssue` a key to pin.
+  - The machine's refusal head: `signedApprovalRefusalMessage` / `signedApprovalRefusalOf`.
+  - Device protocol 8 (breaking for machines and providers of protocol 7): the hello carries the
+    pinned `keys` and a required `keysRevision`; new `keys` and `signature.refused` events; a new
+    `signed` operation (`DeviceSignedOp`, `DeviceSignedResult`); `OperationRules.approvals` (at most
+    `OPERATION_RULES_MAX_APPROVALS`, sized by `operationRulesApprovalsFit`).
+  - `DeviceProvider.deliverSigned`; `DeviceAccessErrorCode` gains `approval_signature_invalid`,
+    `signature_unavailable`, `signature_required` and `approval_denied`;
+    `DeviceConsentRefusalDetails.signingRequestId`.
+  - `@capybara-hq/testing`: `createFakePasskey` and `createFakeAppKey`, software signing keys for
+    tests.
+
+### Patch Changes
+
+- a511bb4: Require successful machine consent application before using it to start a host service.
+  Check for a live pinned key before launch and revival. Pause verification replies under
+  backpressure and mirror connection closure for sustained overuse in the test socket.
+- e38bcbd: Catalog 14 lets isolated revisions register policy hooks and tightens in-process checks too.
+  In both modes only a successful `undefined` return allows the action. Return exactly
+  `{ deny: string }` to deny with a reason. Verdicts must fit in 16 KiB. Missing, malformed, late or
+  revoked decisions deny the action. Existing policy-only server grants move to isolation
+  without another approval. The kernel retires those forcing reasons after all live replicas
+  upgrade and preserves unrelated server permissions.
+- 7807582: Add a same-host comparison of verified stream throughput and first-delta latency to the isolation load harness.
+- Updated dependencies [09c333e]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [e38bcbd]
+- Updated dependencies [6f8fdf9]
+- Updated dependencies [7807582]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+  - @capybara-hq/kernel@0.1.0-rc.177
+  - @capybara-hq/plugin-sdk@0.1.0-rc.124
+  - @capybara-hq/plugin-tools@0.1.0-rc.46
+
 ## 0.1.0-rc.82
 
 ### Patch Changes

@@ -1,5 +1,58 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.177
+
+### Minor Changes
+
+- a511bb4: Add device signing key enrollment, verified human approvals, remote machine consent, and ordered delivery of signed operations.
+- a511bb4: Signed statements are bound to the machine's enrollment, exactly.
+  
+  - `SignedStatement.keysEpoch` (required): the machine's keys epoch (`DeviceKeysRevision.epoch`)
+    the statement is for; `verifySignedApproval` takes the current `keysEpoch` and refuses another
+    one as `revoked`. The enrollment time no longer carries a clock-skew margin, so a person can sign
+    right after a `login` or `keys add`.
+  - A revocation of a subject or key still refuses what was issued up to `CLOCK_SKEW_MS` after it.
+  - `SignedAdmissionReason` gains `full` (`SIGNED_ADMISSION_REASONS`): the machine remembers as many
+    signed approvals as it can.
+  - Kernel: `SigningRequests.create` fills in the machine's mirrored keys epoch, and verification
+    binds it.
+- a511bb4: Require scoped, signed delegations for automatic approvals on owner devices. Owners can list and revoke delegations. Automations can use signed private hosts in either approval mode. Uncovered private hosts follow the task’s fail or wait setting. Switching back to Request approval revokes the conversation delegation. Automations still review sensitive commands separately.
+- a511bb4: Ask owners to sign host service starts, calls and delegations with reviewed extension text. Activate tool delegations on approval and expose only the requesting service’s scope. Pass signed mode and answer choices to conversation targets.
+- a511bb4: Require signatures for owner-device sandbox widening and add the provider option for passing a signed host-start approval. Retry project signing requests after re-enrollment and revoke every recorded signature when the last project alias is removed. Host-start enforcement follows in Tasks 8b and 9.
+
+### Patch Changes
+
+- 09c333e: Keep isolated lanes dedicated to one organization in both auto and dedicated mode. Reject pooled capacity overrides and preserve independent limits when reading an unsupported stored mode.
+- a511bb4: Host service starts bind their arguments, and service verifications have a rate refusal.
+  
+  - `hostServiceArgsDigest` and `hostServiceStartSubject`: a `host-service` statement's subject is
+    the digest of the start's files and arguments. A `MachineConsentSubject` for a service (alone or
+    with the host-services switch) carries `argsDigest`.
+  - `ServiceVerifyRefusal`: a service verification may be refused `rate_limited`; the
+    `SignedAdmissionReason` `rate_limited` reports it.
+  - Kernel: the machine consent offered for a refused host start binds the start's arguments, and a
+    retry checks them.
+- e38bcbd: Catalog 14 lets isolated revisions register policy hooks and tightens in-process checks too.
+  In both modes only a successful `undefined` return allows the action. Return exactly
+  `{ deny: string }` to deny with a reason. Verdicts must fit in 16 KiB. Missing, malformed, late or
+  revoked decisions deny the action. Existing policy-only server grants move to isolation
+  without another approval. The kernel retires those forcing reasons after all live replicas
+  upgrade and preserves unrelated server permissions.
+- 6f8fdf9: Warm isolated demand and policy groups before serving. Report degraded warm-up, release idle
+  policy lanes and drain dispatched calls and streams on generation replacement and shutdown.
+- 7807582: Add opt-in, credit-limited event streams to isolated RPC. Model provider registration remains unchanged.
+- a511bb4: Verify deferred delegations and host approvals on delivery, preserving the passkey counter at verification without spending a call. Bundle pending verifications with direct operations so newer signatures cannot overtake them. Review subagent delegations against the root conversation and keep signed project prompts complete after reload.
+- a511bb4: Add storage for signing keys, device delegations, and ordered signed operations, with tenant isolation and erasure coverage.
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [e38bcbd]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.124
+
 ## 0.1.0-rc.176
 
 ### Minor Changes
