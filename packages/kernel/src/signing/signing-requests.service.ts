@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { DeviceServiceSpec } from "@capybara-hq/plugin-sdk";
 import {
   type ExpectedSubject,
+  isDeferredStatement,
   keyFingerprint,
   type MachineConsent,
   type PinnedKey,
@@ -766,7 +767,26 @@ export class SigningRequests {
     if (reason !== null) return reason;
     if (expected.kind === "delegation" && !request.approvalId)
       await this.delegations.accept(accountId, request.id, approval, request.prior);
-    if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
+    if (
+      isDeferredStatement(expected) &&
+      !(await this.recordExists(orgId, deviceId, approval, "remember"))
+    ) {
+      await this.ops.owe(orgId, deviceId, { type: "remember", approval });
+    }
+    if (request.renewProject) {
+      await this.renewProject(orgId, accountId, request, approval);
+      if (expected.conversationId) {
+        const conversationId = expected.conversationId;
+        const [event] = await this.events.appendIn(conversationId, [
+          {
+            type: "project_signature_completed",
+            payload: { signingRequestId: request.id },
+            idemKey: `project-signature-completed:${request.id}`,
+          },
+        ]);
+        if (event) afterCommit(() => this.events.notify(conversationId, event.seq));
+      }
+    }
     if ((expected.kind === "host-call" || expected.kind === "host-service") && !request.approvalId)
       await audit(this.kdb.db, {
         orgId,
@@ -1219,13 +1239,18 @@ export class SigningRequests {
       .execute();
   }
 
-  private async recordExists(orgId: string, deviceId: string, approval: SignedApproval) {
+  private async recordExists(
+    orgId: string,
+    deviceId: string,
+    approval: SignedApproval,
+    kind: "record" | "remember" = "record",
+  ) {
     const row = await this.kdb.db
       .selectFrom("device_signed_ops")
       .select("seq")
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
-      .where("kind", "=", "record")
+      .where("kind", "=", kind)
       .where(
         sql<boolean>`payload @> ${JSON.stringify({ approval: { statement: approval.statement } })}::jsonb`,
       )

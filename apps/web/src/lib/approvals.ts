@@ -199,6 +199,8 @@ export interface Approval {
   conversationPath: string;
   /** Set when the approval belongs to a sub-agent: the conversation it was dispatched from. */
   parentConversationId?: string;
+  /** Root resolved from the run lineage for subagent approval review. */
+  rootConversationId?: string;
   initiatorAccountId: string;
 }
 
@@ -253,6 +255,7 @@ export type ApprovalPublic = Omit<
   | "agent"
   | "conversationPath"
   | "parentConversationId"
+  | "rootConversationId"
   | "initiatorAccountId"
   | "decidedByPerson"
 >;

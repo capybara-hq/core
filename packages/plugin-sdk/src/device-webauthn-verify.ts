@@ -307,7 +307,7 @@ export async function verifySignedApproval(
     return refuse("malformed");
   }
   const s = approval.statement;
-  if (statementIssue(s) !== null) return refuse("malformed");
+  if (approval.rememberOnly || statementIssue(s) !== null) return refuse("malformed");
   if (s.kind === "host-call" && s.subject !== (await hostCallSubject(s.scope ?? null)))
     return refuse("malformed");
   const key = opts.keys.find((k) => k.keyId === approval.keyId);

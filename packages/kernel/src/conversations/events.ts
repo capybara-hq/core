@@ -987,6 +987,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       }),
     }),
   ),
+  ev("project_signature_completed", z.object({ signingRequestId: z.uuid() })),
   ev("machine_consent_signed", z.object({ signingRequestId: z.uuid() })),
   ev(
     "project_signature_requested",

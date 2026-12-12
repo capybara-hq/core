@@ -69,6 +69,10 @@ export function testOwner(
  */
 export function signedHostStarts(): HostSignatures {
   return {
+    rememberPending: async () => ({
+      ok: false,
+      message: "No bundled verification in this fixture",
+    }),
     admitHostStart: async () => ({ ok: true, commit: () => ({ ok: true }) }),
     verifyForService: async () => ({ valid: false, reason: "unknown_key" }),
     reportRateLimited: () => {},

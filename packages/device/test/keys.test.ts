@@ -16,6 +16,7 @@ import { ConsentStore } from "../src/consent/consent-store.js";
 import { KeyStore } from "../src/keys/key-store.js";
 import { ReplayStore } from "../src/keys/replay-store.js";
 import { Revocations } from "../src/keys/revocations.js";
+import { SignedStore } from "../src/keys/signed-store.js";
 import { readCredential, writeCredential } from "../src/state.js";
 import {
   createFakeAppKey,
@@ -109,6 +110,9 @@ describe("keys on the machine", () => {
       approval: await m.passkey.sign(statement("key-add", keyAdd(phone), "device", T0)),
     });
     const d = await phone.sign(delegation({ kinds: ["private-host"], hosts: ["db.lan:5432"] }, T0));
+    expect(await m.signatures.applySigned({ type: "remember", approval: d })).toEqual({
+      applied: true,
+    });
     const r = rules({ privateHosts: ["db.lan:5432"], approvals: [d] });
     const verdict = await m.signatures.admitWidening({ operationId: "op-d" }, r);
     expect(verdict).toMatchObject({ ok: true, admitted: [{ via: "delegation" }] });
@@ -138,6 +142,7 @@ describe("keys on the machine", () => {
     } finally {
       watch.close();
     }
+    expect(m.signatures.signed.read().verified).toHaveLength(0);
     // and the delegation admits nothing more
     expect(await m.signatures.admitWidening({ operationId: "op-e" }, r)).toMatchObject({
       ok: false,
@@ -169,6 +174,7 @@ describe("keys on the machine", () => {
       approval: await m.passkey.sign(statement("key-remove", phone.key.keyId, "device", T0 + 1000)),
     });
     expect(stopped).toEqual([ref]);
+    expect(m.signatures.signed.read().verified).toHaveLength(0);
   });
 });
 
@@ -395,6 +401,22 @@ describe("enrollment", () => {
     await login({ command: "login", url: BASE, browser: false }, one.deps);
     const dir = connectionDir(one.deps.machineDir, DEVICE);
     const before = new KeyStore(dir).read();
+    const store = new SignedStore(dir);
+    expect(
+      store.remember(
+        [
+          {
+            digest: "A".repeat(43),
+            keyId: first.laptop.key.keyId,
+            signCount: 10,
+            verifiedAt: T0,
+            expiresAt: T0 + 60000,
+            deferred: true,
+          },
+        ],
+        T0,
+      ),
+    ).toBe(true);
     const second = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN, clientName: "New" });
     const two = loginDeps(home, deployment([second.key]).fetch, { now: () => T0 + 5000 });
     expect(await login({ command: "login", url: BASE, browser: false }, two.deps)).toBe(0);
@@ -402,6 +424,7 @@ describe("enrollment", () => {
     expect(after?.keys.map((k) => k.keyId)).toEqual([second.key.keyId]);
     // a new enrollment: a new epoch and a later cutoff
     expect(after?.epoch).not.toBe(before?.epoch);
+    expect(store.read().verified).toEqual([]);
     expect(after?.enrolledAt).toBe(T0 + 5000);
   });
 

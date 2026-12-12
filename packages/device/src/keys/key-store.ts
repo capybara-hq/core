@@ -21,6 +21,7 @@ import {
   storeFile,
   watchFile,
 } from "./private-file.js";
+import { SignedStore } from "./signed-store.js";
 
 /** The pinned keys' file in a connection's directory (0600). */
 export const KEYS_FILE = "keys.json";
@@ -260,6 +261,12 @@ export class KeyStore {
       ].slice(-RETIRED_KEYS_MAX);
       return { ...f, keys: f.keys.filter((k) => k.keyId !== keyId), retired };
     }, true);
+    // The key is already unpinned. Even if cleanup fails, it cannot admit deferred work.
+    try {
+      new SignedStore(this.dir).forgetDeferred(keyId);
+    } catch {
+      // Keep revocation and running-command cancellation independent of cache availability.
+    }
     return removed;
   }
 

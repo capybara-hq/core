@@ -1749,6 +1749,9 @@ export type DeviceSignedOp = {
     type: "revocations";
     digests: string[];
 } | {
+    type: "remember";
+    approval: SignedApproval;
+} | {
     type: "record";
     approval: SignedApproval;
 };
@@ -1758,7 +1761,7 @@ export type DeviceSignedResult = {
     applied: true;
 } | {
     applied: false;
-    reason: VerifyReason | "never";
+    reason: VerifyReason | "never" | "full";
 };
 
 // @public
@@ -3572,6 +3575,9 @@ export function isChannelSendError(e: unknown): e is ChannelSendError;
 
 // @public
 export function isCompactForm(v: unknown): v is CompactForm;
+
+// @public
+export function isDeferredStatement(s: Pick<SignedStatement, "kind">): boolean;
 
 // @public
 export function isDeviceOfflineError(e: unknown): e is DeviceOfflineError;
@@ -6509,6 +6515,7 @@ export type SignedAdmissionReason = VerifyReason | "missing" | "full" | "rate_li
 // @public
 export interface SignedApproval {
     keyId: string;
+    rememberOnly?: true;
     signature: WebAuthnSignature | AppKeySignature;
     statement: SignedStatement;
 }

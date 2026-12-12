@@ -425,7 +425,11 @@ export class HostServiceAccess {
         let started: DeviceServiceStatus;
         try {
           started = await this.onDevice(caller, name, a, (h, p, sig) =>
-            ensureOf(p)(h, providerSpec, sig, approvals ? { approvals } : undefined),
+            approvals?.length
+              ? this.signedOps.withPending(a.orgId, a.deviceId, approvals, (wire) =>
+                  ensureOf(p)(h, providerSpec, sig, { approvals: wire }),
+                )
+              : ensureOf(p)(h, providerSpec, sig, approvals ? { approvals } : undefined),
           );
         } catch (e) {
           // refused before anything started (consent, gate): nothing runs where nothing ran
@@ -638,13 +642,17 @@ export class HostServiceAccess {
     }
     // from here the service may act: a timeout of this call never says nothing was sent
     if (scope !== null) scope.reached = true;
-    return this.onDevice(caller, req.service, a, (h, p, sig) =>
-      (p.serviceRequest as NonNullable<DeviceServiceMethods["serviceRequest"]>)(h, id, req.body, {
-        timeoutMs: req.timeoutMs,
-        ...(approvals && { approvals }),
-        signal: sig,
-      }),
-    );
+    return this.onDevice(caller, req.service, a, (h, p, sig) => {
+      const send = (wire?: SignedApproval[]) =>
+        (p.serviceRequest as NonNullable<DeviceServiceMethods["serviceRequest"]>)(h, id, req.body, {
+          timeoutMs: req.timeoutMs,
+          ...(wire && { approvals: wire }),
+          signal: sig,
+        });
+      return approvals?.length
+        ? this.signedOps.withPending(a.orgId, a.deviceId, approvals, send)
+        : send(approvals);
+    });
   }
 
   /**

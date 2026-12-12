@@ -1563,7 +1563,7 @@ export interface DeviceSignedOpsTable {
   org_id: string;
   device_id: string;
   seq: ColumnType<string, number | string, number | string>;
-  kind: "revocations" | "record";
+  kind: "revocations" | "record" | "remember";
   payload: ColumnType<unknown, string, string>;
   created_at: Ts;
   acked_at: TsNullable;

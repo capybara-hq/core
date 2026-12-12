@@ -507,6 +507,8 @@ export interface ApprovalView extends ApprovalPublicRecord {
   conversationPath: string;
   /** Set when the approval belongs to a sub-agent: the conversation it was dispatched from. */
   parentConversationId?: string;
+  /** Root resolved from the run lineage for subagent approval review. */
+  rootConversationId?: string;
   /** 发起本次运行的人。 */
   initiatorAccountId: string;
   /** The person who decided (next to `decidedBy`); null while pending or when the account is gone. */
@@ -3925,6 +3927,7 @@ export class ApprovalsService {
             ? {
                 conversationPath: `/chat/${roots.get(c.parent_conversation_id) ?? c.parent_conversation_id}?subagent=${r.conversationId}`,
                 parentConversationId: c.parent_conversation_id,
+                rootConversationId: roots.get(c.parent_conversation_id) ?? c.parent_conversation_id,
               }
             : { conversationPath: `/chat/${r.conversationId}` }),
           initiatorAccountId: c.trigger_account_id,

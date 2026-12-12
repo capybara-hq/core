@@ -3158,6 +3158,7 @@ it("pairs a machine signature with its request and preserves the reason on proje
         null,
       ),
       ev(3, "machine_consent_signed", { signingRequestId: "req" }, null),
+      ev(4, "project_signature_completed", { signingRequestId: "project" }, null),
     ],
     [],
     new Map(),
@@ -3165,6 +3166,6 @@ it("pairs a machine signature with its request and preserves the reason on proje
   );
   expect(timeline).toMatchObject([
     { kind: "signing", request, completed: true },
-    { kind: "signing", projectReason: "failed", projectName: "Atlas", completed: false },
+    { kind: "signing", projectReason: "failed", projectName: "Atlas", completed: true },
   ]);
 });

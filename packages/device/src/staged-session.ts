@@ -194,7 +194,7 @@ export type StagedEvent =
   | ServiceEventMessage;
 
 /**
- * The `signed` operation (§5.4): a revocation or a recorded statement, verified and applied by the
+ * The `signed` operation (§5.4): a revocation, a deferred approval or a recorded statement, verified and applied by the
  * machine's signature checks in this process. Its result is the SDK's `DeviceSignedResult`.
  */
 async function serveSigned(

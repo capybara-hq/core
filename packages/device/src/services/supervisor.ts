@@ -293,6 +293,9 @@ interface Running {
 
 /** What the supervisor needs of the machine's signature checks (`MachineSignatures`). */
 export interface HostSignatures {
+  rememberPending(
+    approvals: readonly SignedApproval[],
+  ): Promise<{ ok: true; approvals: SignedApproval[] } | { ok: false; message: string }>;
   /**
    * Checks a host start's signature (nothing spent); `commit` spends it, run only when the start
    * is admitted, in the turn that launches it.
@@ -609,6 +612,15 @@ export class ServiceSupervisor {
       : { name, state: "stopped", startedAt: null, stateDir, codeDir };
   }
 
+  private async unbundle(approvals: readonly SignedApproval[]) {
+    const result = await this.o.hostSignatures?.rememberPending(approvals);
+    if (!result?.ok)
+      throw new SandboxScopeDeniedError(
+        result?.message ?? "Device signature verification is unavailable.",
+      );
+    return result.approvals;
+  }
+
   /** Resolves once the service's current process is gone (now, when none runs). */
   async exited(name: string): Promise<void> {
     await this.running.get(name)?.gone;
@@ -639,6 +651,10 @@ export class ServiceSupervisor {
     } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
+    if (opts.approvals?.some((a) => a.rememberOnly))
+      return this.unbundle(opts.approvals).then((approvals) =>
+        this.ensure(spec, network, signal, { ...opts, approvals }),
+      );
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
     // files: {} }`): it never starts a service from the request's spec
     if (opts.ifRunning) checkName(spec.name);
@@ -1138,7 +1154,10 @@ export class ServiceSupervisor {
       approvals?: readonly SignedApproval[];
     },
   ): Promise<Uint8Array> {
-    const conn = await this.connect(name, "request", opts.signal, opts.approvals);
+    const approvals = opts.approvals?.some((a) => a.rememberOnly)
+      ? await this.unbundle(opts.approvals)
+      : opts.approvals;
+    const conn = await this.connect(name, "request", opts.signal, approvals);
     return new Promise<Uint8Array>((resolve, reject) => {
       const decoder = new ServiceMessageDecoder();
       let settled = false;

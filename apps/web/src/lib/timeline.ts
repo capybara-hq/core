@@ -2405,6 +2405,7 @@ export function buildEventTimeline(
         });
         break;
       }
+      case "project_signature_completed":
       case "machine_consent_signed": {
         const index = signing.get(e.payload.signingRequestId);
         const entry = index === undefined ? null : out[index];

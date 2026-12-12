@@ -4,6 +4,7 @@ import {
   isDeviceOfflineError,
   isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
+  operationRulesApprovalsFit,
   outsideSandboxConsentOf,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
@@ -12,6 +13,7 @@ import {
   type SandboxBrowse,
   type SandboxExecutionRef,
   SandboxOperationOutcomeUnknownError,
+  type SandboxOperationScope,
   SandboxPermissionUnsupportedError,
   type SandboxPreparation,
   type SandboxPreparationScope,
@@ -24,6 +26,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
 import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
 import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
+import { SignedOps } from "../signing/signed-ops.js";
 import { SigningRequests } from "../signing/signing-requests.service.js";
 import {
   createHeldOperations,
@@ -774,6 +777,7 @@ export class SandboxService {
     @Optional()
     @Inject(SigningRequests)
     private readonly signingRequests?: SigningRequests,
+    @Optional() @Inject(SignedOps) private readonly signedOps?: SignedOps,
   ) {}
 
   /** Poll interval while waiting for a lease (the leases' own). */
@@ -2014,6 +2018,34 @@ export class SandboxService {
     return e;
   }
 
+  private async invokeSigned<T>(
+    orgId: string,
+    scope: SandboxOperationScope,
+    signal: AbortSignal,
+    invoke: (scope: SandboxOperationScope, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const { rules, deviceId } = scope;
+    const own = rules?.approvals;
+    const ops = this.signedOps;
+    if (!rules || !own?.length) return invoke(scope, signal);
+    if (!ops) throw new SandboxScopeDeniedError("Device signature delivery unavailable.");
+    return runOutsideTransaction(() =>
+      ops.withPending(orgId, deviceId, own, async (approvals) => {
+        const combined = { ...rules, approvals };
+        if (approvals !== rules.approvals) {
+          const cap =
+            (await this.relay?.connection(deviceId))?.maxFrameBytes ??
+            this.config.get().devices.dialIn.maxFrameBytes;
+          if (!operationRulesApprovalsFit(combined, cap))
+            throw new SandboxScopeDeniedError(
+              "Pending verifications exceed the signature frame limit. Retry after delivery.",
+            );
+        }
+        return invoke(parseSandboxOperationScope({ ...scope, rules: combined }), signal);
+      }),
+    );
+  }
+
   /** Runs the route as the holder `e`, under its lease's signal. */
   private async runAs<T>(
     e: Entered,
@@ -2176,7 +2208,12 @@ export class SandboxService {
         sig.throwIfAborted();
         let result: Awaited<ReturnType<typeof invoke>>;
         try {
-          result = await invoke(parseSandboxOperationScope(admitted.scope), sig);
+          result = await this.invokeSigned(
+            ctx.orgId,
+            parseSandboxOperationScope(admitted.scope),
+            sig,
+            invoke,
+          );
         } catch (error) {
           if (isSandboxScopeDeniedError(error) || isSandboxPermissionUnsupportedError(error)) {
             if (["dispatching", "started-or-unknown"].includes(pending.state)) {
@@ -2355,7 +2392,12 @@ export class SandboxService {
       }
       sig.throwIfAborted();
       try {
-        const value = await invoke(parseSandboxOperationScope(admitted.scope), sig);
+        const value = await this.invokeSigned(
+          ctx.orgId,
+          parseSandboxOperationScope(admitted.scope),
+          sig,
+          invoke,
+        );
         await runOutsideTransaction(() =>
           this.operationIntents.complete(
             admitted.operation_id,
