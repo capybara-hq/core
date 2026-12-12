@@ -10,6 +10,7 @@ import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.job.js";
+import { reviewDisplay, revisionReviewHash } from "../../src/extensions/review-hash.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
   ExtensionRevisionGrants,
@@ -179,6 +180,44 @@ describe("package sha512 backfill cursor", () => {
 });
 
 describe("revision decisions", () => {
+  it("admits a catalog 13 network-only grant without replacing its review hash in catalog 14", async () => {
+    const { revision, bytes } = await stored("prior-catalog", "1.0.0");
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: 64 * 1024 * 1024,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const set = permissionSetOfPackage(pkg);
+    const display = reviewDisplay({
+      revision,
+      set,
+      server: true,
+      host: "not_configured",
+      approvalScope: { mode: "all" },
+      authority: "super_admin",
+      publisher,
+    });
+    const reviewHash = revisionReviewHash({ ...display, catalog: 13 });
+    expect(revisionReviewHash(display)).not.toBe(reviewHash);
+    await grants.record({
+      revision,
+      reviewHash,
+      purposes: display.rows.map(({ key, zh, en }) => ({ key, zh, en })),
+      realms: display.execution.realms,
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    expect(
+      await approvals.decideRevision({ revision, set, section: pkg.section, required: false }),
+    ).toMatchObject({ status: "granted", wouldServe: true, generation: 1 });
+    expect(await grants.live(revision)).toMatchObject({
+      reviewHash,
+      generation: 1,
+      state: "approved",
+    });
+  });
+
   it("matches individual decisions for multiple subjects and exact named grants", async () => {
     const plugin = "batch-review";
     const first = await stored(plugin, "1.0.0");

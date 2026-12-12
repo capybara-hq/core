@@ -13,6 +13,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import {
+  type BootstrapReview,
   BootstrapReviewError,
   BootstrapReviewService,
   BootstrapStartGateError,
@@ -22,6 +23,7 @@ import {
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
+import * as reviews from "../../src/extensions/review-hash.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -446,6 +448,53 @@ describe("bootstrap review and approve", () => {
       batchHash: r.hash,
     });
     expect(gateLogs(logs)).toEqual([]);
+  });
+
+  it("keeps approved bootstrap pins serving across catalog 13 to 14 with the old preseed", async () => {
+    // These pins declare no policy hooks. Only the catalog number changed in their displays.
+    const display = reviews.reviewDisplay;
+    const prior = vi
+      .spyOn(reviews, "reviewDisplay")
+      .mockImplementation((input) => ({ ...display(input), catalog: 13 }));
+    let previous: BootstrapReview;
+    try {
+      const first = await boot();
+      const { review: batch, service, inputs } = await review(first.k);
+      previous = batch;
+      await asPlatform("approve the catalog 13 bootstrap batch", () =>
+        service.approve(inputs, batch.hash, "config"),
+      );
+      await first.k.close();
+    } finally {
+      prior.mockRestore();
+    }
+    const { k, refused } = await boot({ bootstrap: { approvedReviews: [previous.hash] } });
+    expect(refused).toBeUndefined();
+    const { review: batch, service } = await review(k);
+    expect(batch.hash).not.toBe(previous.hash);
+    expect(batch.entries.map((entry) => entry.name)).toEqual(["rv-alpha", "rv-beta"]);
+    for (const entry of batch.entries) {
+      expect(entry).toMatchObject({ status: "granted", generation: 1, serving: true });
+      const old = previous.entries.find((e) => e.name === entry.name);
+      expect(old?.display?.catalog).toBe(13);
+      expect(old?.reviewHash).toBeDefined();
+      expect(entry.reviewHash).not.toBe(old?.reviewHash);
+      expect(
+        await k.app
+          .get(ExtensionRevisionGrants)
+          .live({ plugin: entry.name, version: entry.version, sha512: entry.sha512 }),
+      ).toMatchObject({ reviewHash: old?.reviewHash, generation: 1 });
+    }
+    expect((await service.gate(batch)).missingRequired).toEqual([]);
+    expect((await installRevisions()).map((row) => row.candidate_version)).toEqual([null, null]);
+    const host = k.app.get(ExtensionHost);
+    await waitFor(
+      async () =>
+        batch.entries.every((entry) => host.current(entry.name)?.version === entry.version),
+      undefined,
+      "the trusted bootstrap pins",
+    );
+    expect(await approvals()).toHaveLength(2);
   });
 
   it("ignores a stale preseed: nothing is granted and the gate names the command", async () => {
