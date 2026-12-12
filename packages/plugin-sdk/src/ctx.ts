@@ -446,7 +446,18 @@ export type DeviceAccessErrorCode =
    */
   | "host_consent_missing"
   /** A host service call for a device that is not the person's own personal device. */
-  | "not_personal_device";
+  | "not_personal_device"
+  /** The machine refused the signed approval that came with the call (device model §5.4). */
+  | "approval_signature_invalid"
+  /**
+   * A signature is needed and cannot be made: the device has no owner, or no enrolled signing key
+   * (connect one: `capybara-device keys add` on the computer).
+   */
+  | "signature_unavailable"
+  /** A host start begun outside a conversation needs a signature or a delegation first. */
+  | "signature_required"
+  /** The person declined to sign. */
+  | "approval_denied";
 
 /**
  * Why the machine refused a host service start for its owner's consent, as `capybara-device`
@@ -476,6 +487,11 @@ export type DeviceConsentRefusalReason =
 export interface DeviceConsentRefusalDetails {
   reason: DeviceConsentRefusalReason;
   prompt?: string;
+  /**
+   * The device-scoped signing request the kernel raised for this refusal (a host start begun from
+   * a plugin page, outside a conversation): the person answers it on the device page.
+   */
+  signingRequestId?: string;
 }
 
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */

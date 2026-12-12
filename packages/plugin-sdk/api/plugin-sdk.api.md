@@ -150,6 +150,18 @@ export type AgentTemplateTier = "inherit" | "fast" | "standard" | "capable";
 export function appearanceIssues(manifest: PluginManifest, themeIds: readonly string[]): string[];
 
 // @public
+export type AppKeySignature = {
+    type: "app";
+    signature: string;
+};
+
+// @public
+export const APPROVAL_KINDS: readonly ApprovalKind[];
+
+// @public
+export type ApprovalKind = "outside-sandbox" | "private-host" | "directory" | "host-service" | "host-call" | "machine-consent" | "machine-consent-remove" | "delegation" | "key-add" | "key-remove";
+
+// @public
 export function asCode(s: string): string;
 
 // @public
@@ -305,6 +317,9 @@ export interface CacheWriteByTtl {
     tokens: number;
     ttl: number;
 }
+
+// @public
+export function canonicalStatement(s: SignedStatement): string;
 
 // @public
 export function canonicalThemeValue(group: "color" | "shadow", value: unknown): string | undefined;
@@ -612,6 +627,9 @@ export type ClientRealm = (typeof CLIENT_REALMS)[number];
 
 // @public
 export function clipMediaName(name: string, max?: number): string;
+
+// @public
+export const CLOCK_SKEW_MS = 120000;
 
 // @public
 export type CodecCallbackId = string & {
@@ -1207,6 +1225,40 @@ export const DEFAULT_SANDBOX_ROOTS: Readonly<SandboxRoots>;
 export function defineExtension(input: ExtensionDefinition): ExtensionManifest;
 
 // @public
+export const DELEGATION_MAX_MS: Readonly<{
+    conversation: 86400000;
+    task: 2592000000;
+}>;
+
+// @public
+export function delegationAdmits(body: DelegationBody, request: {
+    kind: DelegationKind;
+    path?: string;
+    host?: string;
+    service?: string;
+}, now: number): boolean;
+
+// @public
+export interface DelegationBody {
+    conversationId?: string;
+    deviceId: string;
+    directories?: string[];
+    expiresAt: number;
+    hosts?: string[];
+    kinds: DelegationKind[];
+    notBefore: number;
+    services?: string[];
+    serviceScopes?: Record<string, JsonValue>;
+    taskId?: string;
+}
+
+// @public
+export type DelegationKind = "outside-sandbox" | "directory" | "private-host" | "host-service";
+
+// @public
+export function delegationSubject(body: DelegationBody): string;
+
+// @public
 export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 
 // @public
@@ -1416,7 +1468,18 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 */
 | "host_consent_missing"
 /** A host service call for a device that is not the person's own personal device. */
-| "not_personal_device";
+| "not_personal_device"
+/** The machine refused the signed approval that came with the call (device model §5.4). */
+| "approval_signature_invalid"
+/**
+* A signature is needed and cannot be made: the device has no owner, or no enrolled signing key
+* (connect one: `capybara-device keys add` on the computer).
+*/
+| "signature_unavailable"
+/** A host start begun outside a conversation needs a signature or a delegation first. */
+| "signature_required"
+/** The person declined to sign. */
+| "approval_denied";
 
 // @public
 export type DeviceAccessScope = {
@@ -1429,6 +1492,7 @@ export type DeviceAccessScope = {
 export interface DeviceConsentRefusalDetails {
     prompt?: string;
     reason: DeviceConsentRefusalReason;
+    signingRequestId?: string;
 }
 
 // @public
@@ -1477,6 +1541,7 @@ export interface DeviceProvider {
         limits: SandboxLimits;
         signal: AbortSignal;
     }): Promise<FileSystemHandle_2>;
+    deliverSigned?(device: DeviceRef, op: DeviceSignedOp, signal: AbortSignal): Promise<DeviceSignedResult>;
     destroy(h: SandboxHandle, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyByName(name: string, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyFileSystem(fs: FileSystemHandle_2, signal: AbortSignal): Promise<void>;
@@ -1639,6 +1704,23 @@ export interface DeviceServiceViewerContext {
     kind: "viewer";
     rootConversationId: string;
 }
+
+// @public
+export type DeviceSignedOp = {
+    type: "revocations";
+    digests: string[];
+} | {
+    type: "record";
+    approval: SignedApproval;
+};
+
+// @public
+export type DeviceSignedResult = {
+    applied: true;
+} | {
+    applied: false;
+    reason: VerifyReason | "never";
+};
 
 // @public
 export interface DeviceStream {
@@ -2136,6 +2218,15 @@ export interface ExecResult {
 
 // @public
 export type ExecWriteMerge = Pick<ExecResult, "dropped" | "droppedCount" | "conflicts" | "conflictCount" | "mergeError">;
+
+// @public
+export type ExpectedSubject = {
+    kind: Exclude<ApprovalKind, "delegation">;
+    subject: string;
+    lifetime: Lifetime;
+} | {
+    kind: "delegation";
+};
 
 // @public
 export const EXTENSION_NAME_RE: RegExp;
@@ -2968,6 +3059,9 @@ export type HookVerdict = void | {
 export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"];
 
 // @public
+export function hostCallSubject(scope: JsonValue): Promise<string>;
+
+// @public
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
 
 // @public
@@ -3466,6 +3560,9 @@ export function isProjectPathRefusedError(e: unknown): e is ProjectPathRefusedEr
 export function isPublicHostname(host: string): boolean;
 
 // @public
+export function isRecordedStatement(s: Pick<SignedStatement, "kind" | "lifetime">): boolean;
+
+// @public
 export function isRetryableKind(kind: ModelErrorKind): boolean;
 
 // @public
@@ -3531,6 +3628,12 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | {
 export type KernelCloseCode = 1001 | 1008 | 1009 | 1011;
 
 // @public
+export const KEY_FINGERPRINT_RE: RegExp;
+
+// @public
+export function keyFingerprint(spki: string | Uint8Array): Promise<string>;
+
+// @public
 export interface Lease {
     release(): Promise<void>;
     renew(): Promise<boolean>;
@@ -3538,6 +3641,15 @@ export interface Lease {
 
 // @public
 export const LIFECYCLE_HOOKS: readonly ["org.member_removed", "agent.deleted", "org.deleted"];
+
+// @public
+export type Lifetime = "call" | "conversation" | "device";
+
+// @public
+export const LIFETIME_MS: Readonly<{
+    call: 900000;
+    conversation: 86400000;
+}>;
 
 // @public
 export function lintPermissionPurposes(input: PermissionKeyInput, inline?: ReadonlyMap<string, PermissionPurpose>): {
@@ -3611,6 +3723,23 @@ export interface MachineConsent {
         digest: string;
     }[];
 }
+
+// @public
+export type MachineConsentSubject = {
+    switch: "outside-sandbox";
+} | {
+    switch: "host-services";
+    service: string;
+    digest: string;
+    entry: string;
+} | {
+    service: string;
+    digest: string;
+    entry: string;
+};
+
+// @public
+export function machineConsentSubject(subject: MachineConsentSubject): string;
 
 // @public
 export type MachineWriteRootRefusal = "root" | "system" | "home" | "home-ancestor" | "denied" | "protected";
@@ -4185,6 +4314,9 @@ export interface OpenExternalCapabilityV1 {
 export const OPERATION_RULES_MAX_ALLOWLIST = 100;
 
 // @public
+export const OPERATION_RULES_MAX_APPROVALS = 32;
+
+// @public
 export const OPERATION_RULES_MAX_PRIVATE_HOSTS = 256;
 
 // @public
@@ -4192,6 +4324,7 @@ export const OPERATION_RULES_MAX_WRITE_ROOTS = 64;
 
 // @public
 export interface OperationRules {
+    approvals?: SignedApproval[];
     outsideSandbox?: true;
     privateHosts: string[];
     publicNetwork: "open" | {
@@ -4199,6 +4332,9 @@ export interface OperationRules {
     };
     writeRoots: string[] | "instance";
 }
+
+// @public
+export function operationRulesApprovalsFit(rules: OperationRules, maxFrameBytes: number): boolean;
 
 // @public
 export const ORG_CLIENT_ACCENT_SELECTOR = "[data-part=\"org-style-accent\"]";
@@ -4237,6 +4373,24 @@ export interface OutboundMessage {
 }
 
 // @public
+export const OUTSIDE_SANDBOX_BACKGROUND_FIELDS: Readonly<{
+    readonly outputPath: "bound";
+    readonly retainUntilMs: "bound";
+    readonly taskId: "unbound";
+}>;
+
+// @public
+export const OUTSIDE_SANDBOX_EXEC_FIELDS: Readonly<{
+    readonly command: "bound";
+    readonly cwd: "bound";
+    readonly env: "bound";
+    readonly timeoutMs: "bound";
+    readonly maxOutputBytes: "unbound";
+    readonly tag: "unbound";
+    readonly actor: "unbound";
+}>;
+
+// @public
 export function outsideSandboxConsentMessage(refusal: OutsideSandboxConsentRefusal, text: string): string;
 
 // @public
@@ -4250,6 +4404,18 @@ export interface OutsideSandboxConsentRefusal {
     prompt?: string;
     reason: OutsideSandboxConsentReason;
 }
+
+// @public
+export function outsideSandboxSubject(args: {
+    command: string;
+    cwd?: string;
+    env?: Record<string, string>;
+    timeoutMs: number;
+    background?: {
+        outputPath: string;
+        retainUntilMs: number;
+    };
+}): Promise<string>;
 
 // @public
 export interface ParamIssue {
@@ -4303,7 +4469,16 @@ export function parseConnectorTemplateFile(json: unknown): ConnectorTemplateFile
 export function parseConversationDeleted(body: Uint8Array | string): DeviceServiceConversationDeleted | null;
 
 // @public
+export function parseDelegationBody(subject: string): DelegationBody;
+
+// @public
 export function parseDeviceReport(value: unknown): DeviceReport;
+
+// @public
+export function parseDeviceSignedOp(x: unknown): DeviceSignedOp;
+
+// @public
+export function parseDeviceSignedResult(x: unknown): DeviceSignedResult;
 
 // @public
 export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKernelFrame;
@@ -4378,6 +4553,9 @@ export function parseLoopbackPorts(value: unknown, what: string): number[];
 export function parseMachineConsent(x: unknown): MachineConsent;
 
 // @public
+export function parseMachineConsentSubject(subject: string): MachineConsentSubject;
+
+// @public
 export function parseMarketplaceManifest(json: unknown, opts?: MarketplaceParseOptions): MarketplaceManifest | {
     errors: string[];
 };
@@ -4416,6 +4594,12 @@ export function parseServiceEventFrame(b: Uint8Array): {
 
 // @public
 export function parseSetupGuide(source: string): ParsedSetupGuide;
+
+// @public
+export function parseSignedApproval(x: unknown): SignedApproval;
+
+// @public
+export function parseSigningKeySubject(subject: string): SigningKeySubject;
 
 // @public
 export function parseSkillArguments(args: string): string[];
@@ -4905,6 +5089,16 @@ export function pickImageSize(info: ModelImageGenerationInfo, opts: {
 };
 
 // @public
+export interface PinnedKey {
+    alg: -7 | -257 | -8;
+    clientName: string;
+    keyId: string;
+    kind: "webauthn" | "app";
+    publicKeySpki: string;
+    signCount: number;
+}
+
+// @public
 export interface PlatformEmbedClaims extends EmbedClaimsBase {
     accountId: string;
     agentId?: undefined;
@@ -5324,6 +5518,9 @@ export type ReadabilityIssue = {
     floor: number;
     detail?: string;
 };
+
+// @public
+export const RECORDED_DELIVERY_MS = 900000;
 
 // @public
 export function renderCardAsText(card: ChannelCard, locale: Locale): string;
@@ -5860,6 +6057,9 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
+export function scopeIssue(scope: JsonValue): string | null;
+
+// @public
 export const SDK_VERSION = "0.1.0-rc.121";
 
 // @public
@@ -6157,9 +6357,71 @@ export interface ShellChromeTokens {
 }
 
 // @public
+export const SIGNED_SCOPE_MAX_BYTES = 4096;
+
+// @public
+export type SignedAdmissionReason = VerifyReason | "missing";
+
+// @public
+export interface SignedApproval {
+    keyId: string;
+    signature: WebAuthnSignature | AppKeySignature;
+    statement: SignedStatement;
+}
+
+// @public
+export function signedApprovalRefusalMessage(r: {
+    reason: SignedAdmissionReason;
+    kind: ApprovalKind;
+}, text: string): string;
+
+// @public
+export function signedApprovalRefusalOf(e: unknown): {
+    reason: SignedAdmissionReason;
+    kind: ApprovalKind;
+} | undefined;
+
+// @public
+export interface SignedStatement {
+    conversationId?: string;
+    deviceId: string;
+    expiresAt: number;
+    issuedAt: number;
+    kind: ApprovalKind;
+    lifetime: Lifetime;
+    nonce: string;
+    orgId: string;
+    origin: string;
+    scope?: JsonValue;
+    service?: string;
+    subject: string;
+    text?: {
+        zh: string;
+        en: string;
+    };
+    toolCallId?: string;
+    v: 1;
+}
+
+// @public
 export interface SignInCapabilityV1 {
     start(): Promise<"signedIn" | "cancelled">;
 }
+
+// @public
+export const SIGNING_KEY_ID_RE: RegExp;
+
+// @public
+export const SIGNING_KEY_MIN_RSA_BITS = 2048;
+
+// @public
+export function signingKeyIssue(key: Pick<PinnedKey, "alg" | "publicKeySpki">): Promise<string | null>;
+
+// @public
+export type SigningKeySubject = Omit<PinnedKey, "signCount">;
+
+// @public
+export function signingKeySubject(key: SigningKeySubject): string;
 
 // @public
 export const SILENT_TOOL_KEY_PREFIX = "permissions.tools.silent:";
@@ -6276,6 +6538,18 @@ export const STANDARD_KNOBS: readonly StandardKnob[];
 
 // @public
 export type StandardKnob = "effort" | "thinking" | "temperature" | "maxOutputTokens";
+
+// @public
+export const STATEMENT_DIGEST_ID_RE: RegExp;
+
+// @public
+export function statementDigest(s: SignedStatement): Promise<Uint8Array>;
+
+// @public
+export function statementDigestId(s: SignedStatement): Promise<string>;
+
+// @public
+export function statementIssue(s: SignedStatement): string | null;
 
 // @public
 export interface StaticConfigField {
@@ -7569,6 +7843,72 @@ export function validateUiView(v: unknown, opts?: {
 }): string[];
 
 // @public
+export const VERIFY_REASONS: readonly VerifyReason[];
+
+// @public
+export type VerifyBinding = {
+    expect: ExpectedSubject;
+    service?: never;
+    recorded?: never;
+} | {
+    service: string;
+    expect?: never;
+    recorded?: never;
+} | {
+    recorded: true;
+    expect?: never;
+    service?: never;
+};
+
+// @public
+export interface VerifyContext {
+    deviceId: string;
+    enrolledAt?: number;
+    keys: PinnedKey[];
+    now: number;
+    orgId: string;
+    origin: string;
+    revokedBefore?: (s: SignedStatement) => number | undefined;
+    rpId: string;
+    seen?: (nonce: string) => boolean;
+}
+
+// @public
+export type VerifyOptions = VerifyContext & VerifyBinding;
+
+// @public
+export type VerifyReason = "bad_signature" | "unknown_key" | "wrong_device" | "wrong_service" | "expired" | "not_yet_valid" | "replayed" | "revoked" | "malformed";
+
+// @public
+export type VerifyResult = {
+    valid: true;
+    keyId: string;
+    clientName: string;
+    newSignCount: number;
+} | {
+    valid: false;
+    reason: VerifyReason;
+};
+
+// @public
+export function verifySignedApproval(a: SignedApproval, opts: VerifyOptions): Promise<VerifyResult>;
+
+// Warning: (ae-internal-missing-underscore) The name "verifyWebAuthnAssertion" should be prefixed with an underscore because the declaration is marked as @internal
+//
+// @internal
+export function verifyWebAuthnAssertion(signature: WebAuthnSignature, key: Pick<PinnedKey, "alg" | "publicKeySpki">, opts: {
+    challenge: Uint8Array;
+    origin: string;
+    rpId: string;
+    requireUserVerification?: boolean;
+}): Promise<{
+    valid: true;
+    signCount: number;
+} | {
+    valid: false;
+}>;
+
+// @public
 export const WARNINGS_KEY_PREFIX = "migration.warnings:";
 
 // @public
@@ -7576,6 +7916,15 @@ export const WEB_FETCH_EXTENSION_POINT = "web-fetch@1";
 
 // @public
 export const WEB_SEARCH_EXTENSION_POINT = "web-search@1";
+
+// @public
+export type WebAuthnSignature = {
+    type: "webauthn";
+    credentialId: string;
+    authenticatorData: string;
+    clientDataJSON: string;
+    signature: string;
+};
 
 // @public
 export interface WebFetchPage {
