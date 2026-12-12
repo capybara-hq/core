@@ -4,7 +4,8 @@ import type { ExtensionEffectEnvelope } from "../../ctx/durable-effects.service.
 import { ExtensionEffectFailure } from "../../ctx/durable-failure.js";
 import { pluginSchemaName } from "../../db/extension-db.js";
 
-export const isExtensionTransaction = (db: Kysely<unknown>): boolean => db.isTransaction;
+export const isExtensionTransaction = (db: Pick<Kysely<unknown>, "isTransaction">): boolean =>
+  db.isTransaction;
 
 export const EXTENSION_EFFECT_HANDOFF = "_capybara_effect_handoff";
 

@@ -1,4 +1,5 @@
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { isExtensionTransaction } from "../../infra/database/extension-handoff.js";
 import { asPlatform, currentScope } from "../../infra/database/org-scope.js";
 import { currentStore } from "../../infra/database/transaction-host.js";
 import { admittedPoolGrant } from "../approved-permissions.js";
@@ -22,7 +23,7 @@ export async function readPoolAuthority(
     scope?.kind !== "org" ||
     scope.orgId !== input.orgId ||
     currentStore() ||
-    db.isTransaction ||
+    isExtensionTransaction(db) ||
     !epoch
   )
     throw new Error("Pool authority requires a fresh epoch and an independent org scope");
