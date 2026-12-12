@@ -111,6 +111,7 @@
   "extensions/isolated-registration-log.test.ts",
   "extensions/isolated-request-bus.test.ts",
   "extensions/isolated-revision.test.ts",
+  "extensions/isolated-rpc-stream.test.ts",
   "extensions/isolated-rpc.test.ts",
   "extensions/isolated-sandbox.test.ts",
   "extensions/matches-section.test.ts",

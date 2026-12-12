@@ -1,7 +1,13 @@
-import { type ExtensionContext, NetDeniedError, type ObjectHead } from "@capybara-hq/plugin-sdk";
+import {
+  type ExtensionContext,
+  type ModelStreamEvent,
+  NetDeniedError,
+  type ObjectHead,
+} from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
 import { ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
-import { RpcByteChunk } from "./rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
+import { recordEncoder, type StreamLimits, type StreamWriter } from "./rpc-stream.js";
 
 export type InvokeBroker = <T>(
   domain: string,
@@ -238,4 +244,66 @@ export function childStorage(
     presignGet: deny,
     presignPut: deny,
   };
+}
+
+/**
+ * The model codec supplies its validated source and operation limits. Send a terminal
+ * promptly but withhold the RPC reply until the iterator confirms EOF.
+ */
+export async function writeModelStream(
+  source: AsyncIterable<ModelStreamEvent>,
+  writer: StreamWriter,
+  signal: AbortSignal,
+  limits: StreamLimits,
+): Promise<void> {
+  signal.throwIfAborted();
+  const encode = recordEncoder(limits);
+  const iterator = source[Symbol.asyncIterator]();
+  let done = false;
+  async function pump() {
+    let first = true;
+    let tool: string | undefined;
+    let terminal = false;
+    for (;;) {
+      signal.throwIfAborted();
+      const next = await iterator.next();
+      signal.throwIfAborted();
+      if (next.done) {
+        done = true;
+        if (!terminal) throw new IsolatedRpcError("invalid");
+        return;
+      }
+      if (terminal) throw new IsolatedRpcError("invalid");
+      const event = next.value;
+      const start = event.type === "tool_call_start";
+      const current = event.type === "tool_call_delta" || start ? event.id : undefined;
+      terminal = event.type === "message_complete";
+      if (start || terminal || current !== tool) writer.flush();
+      await writer.append(encode(event));
+      if (first || start || terminal) writer.flush();
+      first = false;
+      tool = current;
+    }
+  }
+  // A provider may ignore the signal while blocked in next(). Do not retain a
+  // separate abort listener or losing promise for each event.
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  const running = pump();
+  try {
+    await Promise.race([running, cancelled]);
+  } catch (error) {
+    // A rejected read leaves the signal live. Stop the flush timer before return() can block.
+    writer.dispose();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    // Hold the incoming slot through both next() and return(). A stuck provider
+    // cannot admit another stream in its place or acknowledge cancellation early.
+    if (!done)
+      await Promise.allSettled([running, Promise.resolve().then(() => iterator.return?.())]);
+  }
 }

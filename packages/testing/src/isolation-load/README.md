@@ -583,3 +583,36 @@ done
 Nothing may print `DIFFERS`. `shadow` compares checksums only, never the file's content. The
 deployment's lane containers may come and go, so take the `engine` snapshots at quiet moments, or
 read a difference there against its own logs.
+
+## Comparing child event streams (#1519, 4.1a)
+
+From the repository root, run the synthetic transport comparison with Node 24.
+
+```sh
+pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
+  packages/testing/src/isolation-load/stream-comparison.ts /tmp/streams.json
+```
+
+The same generator and verifying sink run directly in one process and across an isolated RPC peer
+in a separate Node process over local pipes. This measures transport without Docker or a provider
+registration. Each paced shape warms up, then runs four alternating pairs. The paced shapes use the ci
+profile's 20 deltas/s and 40 deltas per stream at 20, 30 and 45 concurrent streams. The unpaced
+burst uses 20 streams of 4,096 deltas. Every stream must match the ordered sequence and terminal
+including usage. Counts exclude requests, replies and the terminal event from verified deltas.
+
+The gate per paced shape uses the median paired loss in verified deltas per wall second
+(1 − isolated/direct, at most 5%) and the median paired difference in first-delta p95
+(isolated − direct, at most 10 ms). Each sample includes startup of the call and completion
+through the final reply. The unpaced run reports the median of four samples per arm.
+It measures the ceiling in verified deltas/s, CPU microseconds per delta (user + system in each
+process), speedup over one event per frame with the same window, and headroom over the highest
+paced offer (45 × 20 deltas/s). Direct generator speed is outside the paced gate. After both revisions run, the
+manual workflow fails on a missing or failed paced comparison. The artifact upload runs on
+failure too. The unpaced results are informational.
+
+For Linux regressions dispatch the Isolation load workflow with a full ancestor SHA in
+`stream_base`. This mode takes precedence over other manual comparisons. It adds the synthetic
+report, per-revision images, commit IDs and shortened ci and model-heavy capacity samples in
+AB/BA order on one runner. The existing SSE fixture measures the inbound tool path. Only the
+synthetic comparison exercises outbound events until the provider codec lands. These results
+support relative comparisons only. They do not set deployment defaults or certify capacity.

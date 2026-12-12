@@ -15,6 +15,13 @@ import {
   VERSION,
 } from "./rpc-frame.js";
 
+import {
+  type StreamConsumer,
+  type StreamHandler,
+  StreamReader,
+  StreamWriter,
+} from "./rpc-stream.js";
+
 export {
   childErrorDetail,
   IsolatedRpcError,
@@ -173,6 +180,8 @@ export interface IsolatedRpcOptions {
   budget?: RpcBudget;
   requestBudget?: RpcBudget;
   handle?: RpcHandler;
+  /** Streaming handlers are opt-in. No unary method implicitly accepts stream frames. */
+  streams?: ReadonlyMap<string, StreamHandler>;
   onClose?: (error: IsolatedRpcError, cause: RpcCloseCause) => void;
   /**
    * An incoming request was answered `overloaded` without dispatch: too many in flight, or the
@@ -200,6 +209,7 @@ export interface IsolatedRpcOptions {
 }
 
 export interface RpcCallOptions {
+  stream?: StreamConsumer;
   signal?: AbortSignal;
   /** The unary deadline; with `lease`, the length of each term (at most the unary ceiling). */
   timeoutMs?: number;
@@ -220,6 +230,8 @@ export interface RpcCallOptions {
 }
 
 interface Pending {
+  reader?: StreamReader;
+  replied?: boolean;
   resolve(value: unknown): void;
   reject(error: IsolatedRpcError): void;
   cleanup(): void;
@@ -231,6 +243,7 @@ interface Pending {
 export class IsolatedRpcPeer {
   private readonly limits: RpcLimits;
   private readonly budget: RpcBudget;
+  private readonly writers = new Map<number, StreamWriter>();
   private readonly outgoing = new Map<number, Pending>();
   private readonly incoming = new Map<number, AbortController>();
   /** The ids of incoming requests counted as waits (`IsolatedRpcOptions.waits`). */
@@ -284,7 +297,13 @@ export class IsolatedRpcPeer {
   async call(
     method: string,
     payload: unknown,
-    { signal, timeoutMs = this.limits.timeoutMs, cancelGraceMs, lease }: RpcCallOptions = {},
+    {
+      stream,
+      signal,
+      timeoutMs = this.limits.timeoutMs,
+      cancelGraceMs,
+      lease,
+    }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
     if (signal?.aborted) throw new IsolatedRpcError("cancelled");
@@ -305,10 +324,18 @@ export class IsolatedRpcPeer {
     // a lease's first term never passes its hard limit
     const term = lease ? Math.min(timeoutMs, lease.hardMs) : timeoutMs;
     // the monotonic clock: a wall clock change neither lengthens nor shortens a lease
-    const hardAt = lease ? performance.now() + lease.hardMs : undefined;
+    const startedAt = performance.now();
+    const hardAt = lease ? startedAt + lease.hardMs : undefined;
+    let expiresAt = startedAt + term;
     return new Promise((resolve, reject) => {
       const onAbort = () => this.cancelOutgoing(id, "cancelled", cancelGraceMs);
       const expire = () => this.cancelOutgoing(id, "deadline", cancelGraceMs);
+      // A buffered read or a promise continuation can beat an overdue timeout callback.
+      const currentTerm = (now = performance.now()) => {
+        if (now < expiresAt) return true;
+        expire();
+        return false;
+      };
       let timer = setTimeout(expire, term);
       let renewal: ReturnType<typeof setTimeout> | undefined;
       // Renew every half term until the hard limit: each renewal resets both peers' deadline to
@@ -317,8 +344,11 @@ export class IsolatedRpcPeer {
         renewal = setTimeout(
           () => {
             if (!this.outgoing.has(id) || hardAt === undefined) return;
-            const next = Math.min(term, hardAt - performance.now());
+            const now = performance.now();
+            if (stream && !currentTerm(now)) return;
+            const next = Math.min(term, Math.floor(hardAt - now));
             if (next < 1) return;
+            expiresAt = Math.min(now + next, hardAt);
             clearTimeout(timer);
             timer = setTimeout(expire, next);
             this.writeOrClose({ v: VERSION, t: "renew", id, timeoutMs: next });
@@ -331,12 +361,27 @@ export class IsolatedRpcPeer {
         resolve,
         reject,
         cleanup: () => {
+          pending.reader?.dispose();
           clearTimeout(timer);
           clearTimeout(renewal);
           clearTimeout(pending.graceTimer);
           signal?.removeEventListener("abort", onAbort);
         },
       };
+      if (stream) {
+        try {
+          pending.reader = new StreamReader(
+            stream,
+            currentTerm,
+            (bytes, events) => this.writeOrClose({ v: VERSION, t: "credit", id, bytes, events }),
+            (value) => this.takeOutgoing(id)?.resolve(value),
+            () => this.cancelOutgoing(id, "invalid", cancelGraceMs),
+          );
+        } catch (error) {
+          pending.cleanup();
+          throw error;
+        }
+      }
       this.outgoing.set(id, pending);
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
@@ -391,11 +436,15 @@ export class IsolatedRpcPeer {
     return pending;
   }
 
-  private cancelOutgoing(id: number, code: "cancelled" | "deadline", graceMs?: number): void {
+  private cancelOutgoing(
+    id: number,
+    code: "cancelled" | "deadline" | "invalid",
+    graceMs?: number,
+  ): void {
     const pending = this.outgoing.get(id);
     if (!pending || pending.cancellation) return;
     const cancellation = new IsolatedRpcError(code);
-    if (graceMs === undefined) {
+    if (graceMs === undefined || pending.replied) {
       this.takeOutgoing(id);
       pending.reject(cancellation);
     } else {
@@ -407,7 +456,7 @@ export class IsolatedRpcPeer {
       );
       pending.graceTimer.unref();
     }
-    this.writeOrClose({ v: VERSION, t: "cancel", id });
+    if (!pending.replied) this.writeOrClose({ v: VERSION, t: "cancel", id });
   }
 
   private read(chunk: unknown, offset = 0): void {
@@ -480,6 +529,23 @@ export class IsolatedRpcPeer {
 
   private receive(frame: RpcFrame, bytes: number): void {
     switch (frame.t) {
+      case "data": {
+        if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
+        const pending = this.outgoing.get(frame.id);
+        if (!pending || pending.cancellation) return;
+        if (!pending.reader) throw new IsolatedRpcError("invalid");
+        pending.reader.data(frame.payload);
+        return;
+      }
+      case "credit": {
+        if (frame.id > this.lastReceived) throw new IsolatedRpcError("invalid");
+        const ctrl = this.incoming.get(frame.id);
+        if (!ctrl || ctrl.signal.aborted) return;
+        const writer = this.writers.get(frame.id);
+        if (!writer) throw new IsolatedRpcError("invalid");
+        writer.credit(frame.bytes, frame.events);
+        return;
+      }
       case "request":
         if (frame.id <= this.lastReceived) throw new IsolatedRpcError("invalid");
         this.lastReceived = frame.id;
@@ -521,6 +587,13 @@ export class IsolatedRpcPeer {
       case "reply":
       case "error": {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
+        const live = this.outgoing.get(frame.id);
+        if (live?.replied) throw new IsolatedRpcError("invalid");
+        if (frame.t === "reply" && live?.reader && !live.cancellation) {
+          live.replied = true;
+          live.reader.finish(frame.payload);
+          return;
+        }
         // A reply to a cancelled outgoing request may already be in the pipe.
         const pending = this.takeOutgoing(frame.id);
         if (pending?.cancellation) pending.reject(pending.cancellation);
@@ -549,8 +622,24 @@ export class IsolatedRpcPeer {
     if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
     try {
-      if (!this.options.handle) throw new IsolatedRpcError("refused");
-      const result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
+      const handler = this.options.streams?.get(frame.method);
+      let result: unknown;
+      if (handler) {
+        const writer = new StreamWriter(ctrl, (payload) =>
+          this.write({ v: VERSION, t: "data", id: frame.id, payload }),
+        );
+        this.writers.set(frame.id, writer);
+        try {
+          await handler(frame.payload, ctrl.signal, writer);
+          result = writer.finish();
+        } finally {
+          writer.dispose();
+          this.writers.delete(frame.id);
+        }
+      } else {
+        if (!this.options.handle) throw new IsolatedRpcError("refused");
+        result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
+      }
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
       const code = safeError(error, "failed").code;
