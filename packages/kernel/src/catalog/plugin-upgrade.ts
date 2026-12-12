@@ -338,7 +338,6 @@ interface TargetContents {
 /** What the confirm's transaction reuses from the diff computed before it. */
 interface Pre {
   frozen?: FrozenInstall;
-  reviewed?: PermissionApproveResult["grant"];
   contents: TargetContents;
   /** The extension step the update ran before the transaction (null: none). */
   extension: ExtensionStep | null;
@@ -887,7 +886,6 @@ export class PlatformPluginUpdater {
         : await this.permissions.prepareTargetReview(checked.name, reviewTarget, { publisher });
     let frozen: FrozenInstall | undefined;
     let targetReview: RevisionReview | undefined;
-    let reviewed: PermissionApproveResult["grant"] | undefined;
     let acknowledgedReview: RevisionReview | undefined;
     const checkTargetConsent =
       rebuildReview &&
@@ -895,13 +893,7 @@ export class PlatformPluginUpdater {
         const review = await rebuildReview();
         assertReviewConfirmable(review);
         targetReview = review;
-        if (reviewed && reviewed.status !== "skipped") {
-          if (
-            review.consent.kind !== "granted" ||
-            review.consent.generation !== reviewed.generation
-          )
-            throw stale();
-        } else checkAcknowledgement(review, ack);
+        checkAcknowledgement(review, ack);
         if (mode === "reviewed-import" && review.consent.kind !== "granted") {
           throw new ApiError(
             "plugin.review_stale",
@@ -960,9 +952,6 @@ export class PlatformPluginUpdater {
             ...(checkTargetConsent && { checkTargetConsent }),
             review: () => targetReview,
             ...(ack && { acknowledgement: ack }),
-            reviewed: (outcome) => {
-              reviewed = outcome;
-            },
             deferPublication: (install) => {
               frozen = install;
             },
@@ -1013,7 +1002,6 @@ export class PlatformPluginUpdater {
         {
           contents: checked.contents,
           ...(frozen && { frozen }),
-          ...(reviewed && { reviewed }),
           extension: ext,
           createOrgs: [...new Set(checked.creates.map((c) => c.orgId))],
           ...(publisherProof !== undefined && { publisherProof }),
@@ -1407,15 +1395,15 @@ export class PlatformPluginUpdater {
         });
         return { diff, grant };
       }
-      return { diff, ...(pre.reviewed && { grant: pre.reviewed }) };
+      return { diff };
     };
     if (!pre.frozen) return apply();
     let result: Awaited<ReturnType<typeof apply>> | undefined;
-    await pre.frozen.publish(async () => {
+    const grant = await pre.frozen.publish(async () => {
       result = await apply();
     });
     if (!result) throw stale();
-    return result;
+    return grant ? { ...result, grant } : result;
   }
 
   /**

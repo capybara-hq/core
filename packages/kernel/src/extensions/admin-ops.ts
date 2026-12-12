@@ -42,6 +42,7 @@ import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { packagePath } from "../packages/tgz.js";
+import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
 import type { InstallWarmPermit } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
@@ -169,13 +170,12 @@ export function pendingGrantFromReview(review: RevisionReview): RevisionGrant {
 }
 
 export interface FrozenInstall {
-  publish(finish: () => Promise<void>): Promise<void>;
+  publish(finish: () => Promise<void>): Promise<RevisionGrantOutcome | undefined>;
   abort(): Promise<void>;
 }
 type InstallOptions = {
   review?: () => RevisionReview | undefined;
   acknowledgement?: FullAccessAcknowledgement;
-  reviewed?: (outcome: RevisionGrantOutcome) => void;
   deferPublication?: (install: FrozenInstall) => void;
   catalogItemId?: string;
   liveItem?: true;
@@ -490,7 +490,7 @@ export class ExtensionAdminOps {
         const frozen: FrozenInstall = {
           abort,
           publish: async (finish) => {
-            await write({ permit, finish });
+            return (await write({ permit, finish })).reviewed;
           },
         };
         if (opts.deferPublication) opts.deferPublication(frozen);
@@ -600,6 +600,7 @@ export class ExtensionAdminOps {
     publish?: { permit: InstallWarmPermit; finish: () => Promise<void> },
   ): Promise<{
     permit?: InstallWarmPermit;
+    reviewed?: RevisionGrantOutcome;
     pending?: boolean;
     changed: boolean;
     state: "enabled" | "disabled";
@@ -819,42 +820,42 @@ export class ExtensionAdminOps {
       const after = revisionPlacementOf(
         { name, version: pkg.version, section: target.section },
         "available",
-        targetGrant ?? opts.verifiedEvidence?.reviewedGrant?.(),
+        opts.verifiedEvidence?.reviewedGrant?.() ?? targetGrant,
         points,
       );
       if (
         before.placement === "isolated" &&
-        after.placement === "isolated" &&
+        (after.placement === "isolated" ||
+          (after.placement === "pending_review" && after.decision.server.mode === "isolated")) &&
         previous &&
         (previous.state === "approved" || previous.state === "partially_revoked")
       ) {
         if (!pkg.sha512) throw new ApiError("conflict", "The target digest is unavailable");
         const permissions = permissionSetOfSection(target.section, target.migrationSql);
         const revision = { plugin: name, version: pkg.version, sha512: pkg.sha512 };
+        const base = {
+          plugin: name,
+          previousSha: row.sha256,
+          installGeneration: row.install_generation,
+          sha256,
+          permissions,
+          configHash: await this.attempts.configHash(name),
+          drainSeconds: this.config.get().extensionHost.drainSeconds,
+        };
         if (review?.consent.kind === "review" && actor && opts.acknowledgement) {
-          if (
-            review.revision.plugin !== name ||
-            review.revision.version !== pkg.version ||
-            review.revision.sha512 !== pkg.sha512
-          )
-            throw new ApiError("conflict", "The reviewed package changed");
-          const outcome = await this.reviews.confirm({
-            actor,
-            actorTokenId,
-            prepared: review,
-            pkg: target,
-            set: permissions,
-            approvalScope: review.display.approvalScope,
-            ack: opts.acknowledgement,
-            requireConfirmable: true,
-            replaceScope: true,
-          });
-          if (outcome === "stale" || outcome.status === "skipped")
+          refuseTokenGrantConfirmation(actorTokenId, opts.acknowledgement);
+          if (opts.owner || !opts.checkTargetConsent || !opts.deferPublication)
             throw new ApiError(
-              "extension.permission_review_stale",
-              "Review the target revision again",
+              "forbidden",
+              "An acknowledged upgrade requires a platform catalog update",
             );
-          opts.reviewed?.(outcome);
+          const permit = await this.attempts.prepare({
+            ...base,
+            reviewer: actor,
+            review,
+            ack: opts.acknowledgement,
+          });
+          return { changed: true, state: "enabled", permit };
         }
         const plan = await this.revisions.prepareForCutover(
           revision,
@@ -864,19 +865,14 @@ export class ExtensionAdminOps {
         );
         if (
           plan.status === "pending" ||
-          (review?.consent.kind === "review" && !(actor && opts.acknowledgement))
+          review?.consent.kind === "review" ||
+          after.placement === "pending_review"
         ) {
           await this.grants.setCandidate(name, revision);
           return { changed: false, state: "enabled", pending: true };
         }
         const permit = await this.attempts.prepare({
-          plugin: name,
-          previousSha: row.sha256,
-          installGeneration: row.install_generation,
-          sha256,
-          permissions,
-          configHash: await this.attempts.configHash(name),
-          drainSeconds: this.config.get().extensionHost.drainSeconds,
+          ...base,
           ...(plan.continued
             ? { continuity: evidence }
             : { targetGeneration: plan.grant.generation, reviewHash: plan.grant.reviewHash }),
@@ -948,11 +944,44 @@ export class ExtensionAdminOps {
     await this.deploymentLock.lock(name);
     if ((await this.attempts.configHash(name)) !== publish.permit.configHash)
       throw new ApiError("conflict", "Deployment config changed during cutover");
-    await this.attempts.publish(publish.permit, evidence, async () => {
-      await persist();
-      await publish.finish();
-    });
-    return { changed: true, state: "enabled" };
+    let reviewed: RevisionGrantOutcome | undefined;
+    const confirmation =
+      review?.consent.kind === "review" && actor && opts.acknowledgement
+        ? {
+            actor,
+            hash: review.hash,
+            confirm: async () => {
+              const outcome = await this.reviews.confirm({
+                actor,
+                actorTokenId,
+                prepared: review,
+                pkg: target,
+                set: publish.permit.permissions,
+                approvalScope: review.display.approvalScope,
+                ack: opts.acknowledgement,
+                requireConfirmable: true,
+                replaceScope: true,
+              });
+              if (outcome === "stale" || outcome.status !== "granted")
+                throw new ApiError(
+                  "extension.permission_review_stale",
+                  "Review the target revision again",
+                );
+              reviewed = outcome;
+              return outcome.generation;
+            },
+          }
+        : undefined;
+    await this.attempts.publish(
+      publish.permit,
+      evidence,
+      async () => {
+        await persist();
+        await publish.finish();
+      },
+      confirmation,
+    );
+    return { changed: true, state: "enabled", ...(reviewed && { reviewed }) };
   }
 
   /**
@@ -1427,7 +1456,7 @@ export class ExtensionAdminOps {
         );
       if (isVerifiedExtraBootstrapPin) return;
     }
-    const grant = (await readGrantSurfaceBySha256(db, sha256)) ?? pendingGrant;
+    const grant = pendingGrant ?? (await readGrantSurfaceBySha256(db, sha256));
     // Placement follows the execution decision (plan task 1.5a), on the host profile the review
     // binds: without a live grant the revision waits for its review (nothing to check yet), and
     // one the decision runs in the kernel process under a grant covering every forcing key needs

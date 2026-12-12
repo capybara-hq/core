@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS extension_install_attempts (
   -- A continuity proposal has only its exact source and review digest until publication.
   target_generation integer,
   review_hash text NOT NULL,
+  -- An acknowledged catalog review is warm-only until the catalog transaction publishes.
+  reviewer text REFERENCES accounts(id) ON DELETE SET NULL,
+  review_intent jsonb,
+  CHECK (review_intent IS NULL OR
+    (review_hash ~ '^review:v[0-9]+:[0-9a-f]{64}$' AND review_intent @> '{"replaceScope":true}'::jsonb)),
   config_hash text NOT NULL,
   phase text NOT NULL DEFAULT 'warming' CHECK (phase IN ('warming', 'freezing', 'published', 'aborted')),
   expires_at timestamptz NOT NULL,
@@ -52,7 +57,7 @@ CREATE TABLE IF NOT EXISTS extension_install_attempts (
   drain_until timestamptz,
   CHECK (drain_until <= expires_at + make_interval(secs => drain_seconds)),
   CHECK (target_generation IS NOT NULL OR
-    (phase <> 'published' AND review_hash ~ '^continuity:[0-9a-f]{64}$')),
+    (phase <> 'published' AND (review_intent IS NOT NULL OR review_hash ~ '^continuity:[0-9a-f]{64}$'))),
   CHECK (previous_sha <> target_sha),
   CHECK (phase NOT IN ('freezing','published') OR migrated_at IS NOT NULL),
   CHECK ((phase = 'published') = (published_generation IS NOT NULL)),

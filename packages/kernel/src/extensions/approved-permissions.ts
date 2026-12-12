@@ -711,7 +711,8 @@ function assertInstallScope(orgId: string | undefined) {
     throw new Error("Expected the matching org scope for cutover");
 }
 
-/** During continuity preparation only the attempt's exact source grants warm authority. */
+/** Warm authority is limited to an exact target grant, continuity source, or acknowledged
+ * catalog intent. The latter two use the source row for the lock, never for live B dispatch. */
 export function warmInstallQuery(db: KernelSchemaDb, permit: InstallWarmPermit, orgId?: string) {
   assertInstallScope(orgId);
   let q = grants(db)
@@ -758,26 +759,30 @@ export function warmInstallQuery(db: KernelSchemaDb, permit: InstallWarmPermit, 
           eb("g.version", "=", eb.ref("a.previous_version")),
           eb("g.sha512", "=", eb.ref("a.previous_sha512")),
           eb("g.generation", "=", eb.ref("a.previous_generation")),
-          // A separate review or terminal history supersedes the proposal.
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom("extension_revision_grants as history")
-                .select("history.plugin")
-                .whereRef("history.plugin", "=", "a.plugin")
-                .whereRef("history.version", "=", "a.target_version")
-                .whereRef("history.sha512", "=", "a.target_sha512"),
-            ),
-          ),
+          // A concurrent approval, replacement or withdrawal invalidates warm authority.
+          // Continuity requires no target history. A scope replacement binds its exact prior row.
+          sql<boolean>`(
+            (a.review_intent is null or a.reviewer is not null) and
+            (select history.xmin::text from capybara.extension_revision_grants history
+              where history.plugin=a.plugin and history.version=a.target_version
+                and history.sha512=a.target_sha512 order by history.generation desc limit 1)
+              is not distinct from (a.review_intent->>'previousStamp')
+          )`,
         ]),
       ]),
     );
   if (!autoGrantsCount())
     q = q.where("g.authority", "<>", "auto").where("old_grant.authority", "<>", "auto");
-  for (const key of blockingKeys(permissionKeysOf(permit.permissions))) q = q.where(servesKey(key));
+  for (const key of blockingKeys(permissionKeysOf(permit.permissions))) {
+    q = q.where(sql<boolean>`case when a.review_intent is null then ${servesKey(key)}
+      else (a.review_intent->'keys') ? ${key}::text end`);
+  }
   if (orgId !== undefined) {
     q = q
-      .where(grantReachesOrg(expressionBuilder<GrantsDb, "g">(), orgId))
+      .where(sql<boolean>`case when a.review_intent is null then
+        (${grantReachesOrg(expressionBuilder<GrantsDb, "g">(), orgId)})
+        else (a.review_intent->'scope'->>'mode' in ('all','optional')
+          or (a.review_intent->'scope'->'orgHashes') ? encode(sha256(convert_to(a.id::text || ${orgId}::text,'UTF8')),'hex')) end`)
       .where(({ exists }) => exists(enabledExtensionsQuery(db, orgId, permit.plugin)));
   }
   return q;

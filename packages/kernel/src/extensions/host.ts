@@ -3599,6 +3599,7 @@ export class ExtensionHost {
       plugin: string;
       id: string;
       target_sha: string;
+      review_intent: { keys: string[]; realms: Record<string, string[]> } | null;
       target_version: string;
       previous_sha: string;
       previous_generation: number;
@@ -3638,7 +3639,19 @@ export class ExtensionHost {
         if (freeze) throw new Error("The replica missed the warm phase");
         const section = input.section as PluginExtensionSection;
         const d = { name, version: input.target_version, sha256: input.target_sha, section };
-        const surface = await readGrantSurfaceBySha256(db, d.sha256);
+        // Only the staged registration uses this reviewed surface. Its lease stays
+        // suspended until the real grant and the matching install generation commit.
+        const surface: GrantSurface | undefined = input.review_intent
+          ? {
+              keys: input.review_intent.keys,
+              realms: input.review_intent.realms,
+              disabledKeys: [],
+              retiredKeys: [],
+              retiredForcing: {},
+              state: "approved",
+              generation: 0,
+            }
+          : await readGrantSurfaceBySha256(db, d.sha256);
         if (
           revisionPlacementOf(d, this.hostIsolation(), surface, this.testPoints(name)).placement !==
           "isolated"
@@ -4952,7 +4965,7 @@ export class ExtensionHost {
           revision,
           observer,
           section: spec.isolated.section,
-          grant: await this.isolatedGrantFor(spec),
+          grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,

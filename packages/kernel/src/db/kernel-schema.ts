@@ -1973,6 +1973,14 @@ export interface ExtensionInstallAttemptsTable {
   target_version: string;
   target_sha512: string;
   target_generation: number | null;
+  reviewer: Generated<string | null>;
+  review_intent: Json<{
+    replaceScope: true;
+    previousStamp: string | null;
+    keys: string[];
+    realms: Record<string, string[]>;
+    scope: { mode: "all" | "optional" | "named"; orgHashes: string[] };
+  } | null>;
   drain_seconds: number;
   review_hash: string;
   config_hash: string;

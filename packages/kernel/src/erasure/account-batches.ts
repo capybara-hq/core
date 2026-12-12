@@ -164,6 +164,7 @@ const rules: Rule[] = [
     "requested_by = NULL, note = '', status = CASE WHEN status='pending' THEN 'cancelled' ELSE status END",
   ),
   clear("deployment_settings", "updated_by", deployment, "key"),
+  clear("extension_install_attempts", "reviewer", deployment, "id"),
   clear("extension_installs", "installed_by", deployment, "name"),
   clear("extension_installs", "updated_by", deployment, "name"),
   clear("extension_revision_grants", "approved_by", deployment, "plugin,version,sha512,generation"),

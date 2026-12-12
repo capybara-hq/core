@@ -26,6 +26,7 @@ import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
@@ -41,6 +42,7 @@ import {
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -552,6 +554,164 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       spy.mockRestore();
     }
   });
+
+  it.each(["abort", "failure", "scope", "success"] as const)(
+    "frozen catalog %s binds browser confirmation to publication",
+    async (mode) => {
+      const name = `rr-frozen-${mode}`;
+      await prepareAndGrant(name, "1.1.0");
+      const entry = "./dist/client/client.mjs";
+      const code = "export default {}";
+      const sri = `sha384-${createHash("sha384").update(code).digest("base64")}`;
+      const target = await prepare(
+        await pluginTgz({
+          manifest: { name, version: "1.0.0" },
+          packageName: `@acme/plugin-${name}`,
+          extension: {
+            manifest: { permissions: { client: true } },
+            section: {
+              client: { entry, realm: "inPage", apiVersion: 1, integrity: { [entry]: sri } },
+            },
+          },
+          files: { [entry.slice(2)]: code },
+        }),
+      );
+      let itemId: string;
+      if (mode === "scope") {
+        const imported = await confirm(target.stagingId, {
+          reviewHash: target.review.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: target.permission.hash,
+            realms: target.permission.acknowledge,
+          },
+        });
+        expect(imported.statusCode, imported.body).toBe(201);
+        itemId = imported.json().item.id;
+        await db
+          .updateTable("extension_revision_grants")
+          .set({ approval_scope: "optional" })
+          .where("plugin", "=", name)
+          .where("version", "=", "1.0.0")
+          .execute();
+        await db
+          .updateTable("catalog_items")
+          .set({ scope: "all" })
+          .where("id", "=", itemId)
+          .execute();
+      } else itemId = (await confirmWithoutPerson(target)).item.id;
+      const before = await grantRows(name);
+      const store = k.app.get(InstallAttempts);
+      // Model a configured writer without serving replicas. The dual test exercises membership.
+      const profile = vi
+        .spyOn(k.app.get(IsolationStatusReader), "reviewProfile")
+        .mockResolvedValue("available");
+      const members = vi
+        .spyOn(store as unknown as { live(plugin: string): Promise<never[]> }, "live")
+        .mockResolvedValue([]);
+      const ops = k.app.get(ExtensionAdminOps);
+      const install = ops.install.bind(ops);
+      let deferred = false;
+      let previous: typeof before | undefined;
+      const stage = vi.spyOn(ops, "install").mockImplementationOnce(async (...args) => {
+        const result = await install(...args);
+        previous = await grantRows(name);
+        const attempt = await db
+          .selectFrom("extension_install_attempts")
+          .selectAll()
+          .where("plugin", "=", name)
+          .executeTakeFirstOrThrow();
+        deferred = attempt.phase === "freezing";
+        if (mode === "abort") await store.abort(name, attempt.id);
+        return result;
+      });
+      const platform = k.app.get(PlatformComponents);
+      const apply = platform.applySyncIn.bind(platform);
+      let during: string | undefined;
+      let promoted: string | null | undefined;
+      const applying = vi.spyOn(platform, "applySyncIn").mockImplementationOnce(async (...args) => {
+        during = (
+          await k.app
+            .get(KernelDb)
+            .db.selectFrom("extension_install_attempts")
+            .select("phase")
+            .where("plugin", "=", name)
+            .executeTakeFirstOrThrow()
+        ).phase;
+        promoted = (
+          await k.app
+            .get(KernelDb)
+            .db.selectFrom("extension_installs")
+            .select("approved_version")
+            .where("name", "=", name)
+            .executeTakeFirstOrThrow()
+        ).approved_version;
+        const synced = await apply(...args);
+        if (mode === "failure" || mode === "scope")
+          throw new Error("Reject catalog apply after grant promotion");
+        return synced;
+      });
+      try {
+        const preview = await previewTo(itemId, "1.0.0");
+        const review = preview.extension.review;
+        expect(review.acknowledge).toEqual(["browser"]);
+        const result = await updateTo(itemId, "1.0.0", preview.diffHash, {
+          reviewHash: review.hash,
+          realms: review.acknowledge,
+        });
+        expect(deferred, result.body).toBe(true);
+        expect.soft(previous).toEqual(before);
+        expect(promoted, result.body).toBe(mode === "abort" ? undefined : "1.0.0");
+        expect(during, result.body).toBe(mode === "abort" ? undefined : "freezing");
+        const attempt = await db
+          .selectFrom("extension_install_attempts")
+          .selectAll()
+          .where("plugin", "=", name)
+          .executeTakeFirstOrThrow();
+        const catalog = await db
+          .selectFrom("catalog_items")
+          .select("platform_synced_version")
+          .where("id", "=", itemId)
+          .executeTakeFirstOrThrow();
+        expect(attempt.reviewer).toBe(adminId);
+        expect(attempt.review_hash).toBe(review.hash);
+        expect(attempt.review_intent).toMatchObject({
+          replaceScope: true,
+          realms: { browser: expect.any(Array) },
+        });
+        expect(catalog.platform_synced_version).toBe(mode === "success" ? "1.0.0" : "1.1.0");
+        if (mode === "success") {
+          expect(result.statusCode, result.body).toBe(200);
+          expect(result.json()).toMatchObject({ grant: { status: "granted" } });
+          expect(attempt.phase).toBe("published");
+          expect((await installRow(name)).approved_version).toBe("1.0.0");
+          expect(await grantRows(name)).toHaveLength(2);
+        } else {
+          expect(result.statusCode).toBeGreaterThanOrEqual(400);
+          expect(attempt.phase).toBe("aborted");
+          expect(await grantRows(name)).toEqual(before);
+          expect((await installRow(name)).approved_version).toBe("1.1.0");
+          if (mode === "scope") {
+            expect(before[0]?.approval_scope).toBe("optional");
+            return;
+          }
+          await expect(
+            asPlatform("retry without acknowledgement", () =>
+              ops.install(name, attempt.target_sha, null, undefined, { catalogItemId: itemId }),
+            ),
+          ).rejects.toMatchObject({ code: "extension.permission_review_stale" });
+          expect(await installRow(name)).toMatchObject({
+            version: "1.1.0",
+            candidate_version: "1.0.0",
+          });
+        }
+      } finally {
+        applying.mockRestore();
+        stage.mockRestore();
+        members.mockRestore();
+        profile.mockRestore();
+      }
+    },
+  );
 
   it("takes the acknowledgement on the catalog item update: refused when wrong, granted in the update (#1512)", async () => {
     // 1.1.0 deployed and granted; 1.0.0 imported afterwards stays catalog-only with no grant

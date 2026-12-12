@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -7,16 +7,33 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { freshReplica, type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
 import { CUTOVER_PROTOCOL } from "./lifecycle-topics.js";
 import { PluginInstallLock } from "./locks.js";
+import { revisionReviewHash } from "./review-hash.js";
 import { ExtensionRevisionApprovals, type PromotionEvidence } from "./revision-approvals.js";
 import { ExtensionRevisionGrants } from "./revision-grants.js";
+import {
+  assertReviewConfirmable,
+  checkAcknowledgement,
+  type FullAccessAcknowledgement,
+  type RevisionReview,
+} from "./revision-review.js";
 
 export { CUTOVER_PROTOCOL };
+
+interface Confirmation {
+  actor: string;
+  hash: string;
+  confirm(): Promise<number>;
+}
 
 type Preparation = Omit<InstallWarmPermit, "attemptId"> & {
   previousSha: string;
   installGeneration: string;
   drainSeconds: number;
-} & ({ targetGeneration: number; reviewHash: string } | { continuity: PromotionEvidence });
+} & (
+    | { targetGeneration: number; reviewHash: string }
+    | { continuity: PromotionEvidence }
+    | { reviewer: string; review: RevisionReview; ack: FullAccessAcknowledgement }
+  );
 
 interface Receipt {
   replicaId: string;
@@ -62,7 +79,50 @@ export class InstallAttempts {
     const revision = { plugin: input.plugin, version: target.version, sha512: target.sha512 };
     let reviewHash: string;
     let generation: number | null;
-    if ("continuity" in input) {
+    const attemptId = randomUUID();
+    let intent: string | undefined;
+    if ("review" in input) {
+      const { review } = input;
+      assertReviewConfirmable(review);
+      checkAcknowledgement(review, input.ack);
+      if (
+        review.consent.kind !== "review" ||
+        review.display.authority !== "super_admin" ||
+        revisionReviewHash(review.display) !== review.hash ||
+        review.revision.plugin !== revision.plugin ||
+        review.revision.version !== revision.version ||
+        review.revision.sha512 !== revision.sha512
+      )
+        throw new Error("Review the exact target revision before staging it.");
+      const prior = await db
+        .selectFrom("extension_revision_grants")
+        .where("plugin", "=", revision.plugin)
+        .where("version", "=", revision.version)
+        .where("sha512", "=", revision.sha512)
+        .orderBy("generation", "desc")
+        .select([sql<string>`xmin::text`.as("stamp"), "disabled_keys"])
+        .forShare()
+        .executeTakeFirst();
+      if (prior?.disabled_keys.length)
+        throw new Error("Restore withdrawn keys before staging a new review.");
+      intent = JSON.stringify({
+        replaceScope: true,
+        previousStamp: prior?.stamp ?? null,
+        keys: review.display.rows.map((r) => r.key),
+        realms: review.display.execution.realms,
+        scope: {
+          mode: review.display.approvalScope.mode,
+          // Do not duplicate organization identifiers in deployment records.
+          orgHashes: review.display.approvalScope.orgs.map((id) =>
+            createHash("sha256")
+              .update(attemptId + id)
+              .digest("hex"),
+          ),
+        },
+      });
+      reviewHash = review.hash;
+      generation = null;
+    } else if ("continuity" in input) {
       const plan = await this.approvals.prepareForCutover(
         revision,
         input.permissions,
@@ -110,7 +170,7 @@ export class InstallAttempts {
       )
       .execute();
     const permit: InstallWarmPermit = {
-      attemptId: randomUUID(),
+      attemptId,
       plugin: input.plugin,
       sha256: input.sha256,
       configHash: input.configHash,
@@ -131,6 +191,7 @@ export class InstallAttempts {
         target_sha512: target.sha512,
         target_generation: generation,
         review_hash: reviewHash,
+        ...("review" in input && { reviewer: input.reviewer, review_intent: intent }),
         drain_seconds: input.drainSeconds,
         config_hash: input.configHash,
         expires_at: sql<Date>`clock_timestamp() + interval '120 seconds'`,
@@ -363,6 +424,7 @@ export class InstallAttempts {
     permit: InstallWarmPermit,
     evidence: PromotionEvidence,
     finish: () => Promise<void>,
+    confirmation?: Confirmation,
   ) {
     const db = this.kdb.db;
     // Bound lock acquisition and each statement while heartbeats wait. Respect tighter
@@ -381,7 +443,7 @@ export class InstallAttempts {
     await sql`LOCK TABLE capybara.extension_replica_isolation, capybara.extension_replica_status IN SHARE MODE`.execute(
       db,
     );
-    const grant = await this.promoteFrozenGrant(permit, evidence);
+    const grant = await this.promoteFrozenGrant(permit, evidence, confirmation);
     await db
       .updateTable("extension_installs")
       .set({ sha256: permit.sha256, version: grant.revision.version, migrated_sha: permit.sha256 })
@@ -416,18 +478,51 @@ export class InstallAttempts {
     return grant;
   }
 
-  private async promoteFrozenGrant(permit: InstallWarmPermit, evidence: PromotionEvidence) {
+  private async promoteFrozenGrant(
+    permit: InstallWarmPermit,
+    evidence: PromotionEvidence,
+    confirmation?: Confirmation,
+  ) {
     if (!(await this.barrier(permit, "freezing")))
       throw new Error("The cutover barrier is no longer satisfied.");
     const attempt = await warmInstallQuery(this.kdb.db, permit)
       .where("a.phase", "=", "freezing")
-      .select(["a.target_version", "a.target_sha512", "a.target_generation", "a.review_hash"])
+      .select([
+        "a.target_version",
+        "a.target_sha512",
+        "a.target_generation",
+        "a.review_hash",
+        "a.review_intent",
+        "a.reviewer",
+      ])
       .executeTakeFirstOrThrow();
     const revision = {
       plugin: permit.plugin,
       version: attempt.target_version,
       sha512: attempt.target_sha512,
     };
+    if (attempt.review_intent) {
+      if (
+        !confirmation ||
+        !attempt.review_intent.replaceScope ||
+        confirmation.actor !== attempt.reviewer ||
+        confirmation.hash !== attempt.review_hash
+      )
+        throw new Error("The catalog confirmation no longer matches the attempt.");
+      const generation = await confirmation.confirm();
+      const grant = await this.grants.live(revision);
+      if (
+        !grant ||
+        grant.generation !== generation ||
+        grant.reviewHash !== attempt.review_hash ||
+        grant.approvedBy !== attempt.reviewer ||
+        grant.state !== "approved"
+      )
+        throw new Error("The target review changed during confirmation.");
+      await this.grants.promote(revision);
+      return grant;
+    }
+    if (confirmation) throw new Error("Unexpected catalog confirmation.");
     const plan = await this.approvals.prepareForCutover(
       revision,
       permit.permissions,
