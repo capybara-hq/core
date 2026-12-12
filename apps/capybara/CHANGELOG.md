@@ -1,5 +1,36 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.205
+
+### Minor Changes
+
+- a511bb4: Ask owners to sign host service starts, calls and delegations with reviewed extension text. Activate tool delegations on approval and expose only the requesting service’s scope. Pass signed mode and answer choices to conversation targets.
+
+### Patch Changes
+
+- a511bb4: Add device signing key enrollment, verified human approvals, remote machine consent, and ordered delivery of signed operations.
+- e38bcbd: Catalog 14 lets isolated revisions register policy hooks and tightens in-process checks too.
+  In both modes only a successful `undefined` return allows the action. Return exactly
+  `{ deny: string }` to deny with a reason. Verdicts must fit in 16 KiB. Missing, malformed, late or
+  revoked decisions deny the action. Existing policy-only server grants move to isolation
+  without another approval. The kernel retires those forcing reasons after all live replicas
+  upgrade and preserves unrelated server permissions.
+- a511bb4: Verify deferred delegations and host approvals on delivery, preserving the passkey counter at verification without spending a call. Bundle pending verifications with direct operations so newer signatures cannot overtake them. Review subagent delegations against the root conversation and keep signed project prompts complete after reload.
+- a511bb4: Register passkeys when linking a computer and review signed requests, automatic access and computer permissions in the web app. Verify the device and signed scope before signing, and require a fresh review when another session changes a delegation.
+- Updated dependencies [09c333e]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [e38bcbd]
+- Updated dependencies [6f8fdf9]
+- Updated dependencies [7807582]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+- Updated dependencies [a511bb4]
+  - @capybara-hq/kernel@0.1.0-rc.177
+
 ## 0.1.0-rc.204
 
 ### Patch Changes

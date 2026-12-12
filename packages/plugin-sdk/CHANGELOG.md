@@ -1,5 +1,66 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.124
+
+### Minor Changes
+
+- a511bb4: Add signed approval request and verification contracts for host services, reviewed signing text
+  templates, and signed conversation target options.
+- a511bb4: Host service starts bind their arguments, and service verifications have a rate refusal.
+  
+  - `hostServiceArgsDigest` and `hostServiceStartSubject`: a `host-service` statement's subject is
+    the digest of the start's files and arguments. A `MachineConsentSubject` for a service (alone or
+    with the host-services switch) carries `argsDigest`.
+  - `ServiceVerifyRefusal`: a service verification may be refused `rate_limited`; the
+    `SignedAdmissionReason` `rate_limited` reports it.
+  - Kernel: the machine consent offered for a refused host start binds the start's arguments, and a
+    retry checks them.
+- a511bb4: Verify deferred delegations and host approvals on delivery, preserving the passkey counter at verification without spending a call. Bundle pending verifications with direct operations so newer signatures cannot overtake them. Review subagent delegations against the root conversation and keep signed project prompts complete after reload.
+- a511bb4: Signed approvals (device model simplification, phase 2), the SDK foundation.
+  
+  - Signed statements (`SignedStatement`, `ApprovalKind`, `Lifetime`), their canonical form and
+    digest (`canonicalStatement`, `statementDigest`, `statementDigestId`), the subjects
+    (`outsideSandboxSubject`, `hostCallSubject`, `machineConsentSubject`, `signingKeySubject`,
+    `delegationSubject` and their parsers), `scopeIssue`, `keyFingerprint`, delegations
+    (`DelegationBody`, `delegationAdmits`) and the lifetimes (`LIFETIME_MS`,
+    `RECORDED_DELIVERY_MS`, `DELEGATION_MAX_MS`, `CLOCK_SKEW_MS`).
+  - `verifySignedApproval`: a WebCrypto verifier of WebAuthn assertions (ES256, RS256, EdDSA) and
+    mobile app key signatures against pinned keys, with injected replay, revocation and enrollment
+    checks. Every call names a binding (`VerifyBinding`: `expect`, `service` or `recorded`);
+    `verifyWebAuthnAssertion` checks one assertion and `signingKeyIssue` a key to pin.
+  - The machine's refusal head: `signedApprovalRefusalMessage` / `signedApprovalRefusalOf`.
+  - Device protocol 8 (breaking for machines and providers of protocol 7): the hello carries the
+    pinned `keys` and a required `keysRevision`; new `keys` and `signature.refused` events; a new
+    `signed` operation (`DeviceSignedOp`, `DeviceSignedResult`); `OperationRules.approvals` (at most
+    `OPERATION_RULES_MAX_APPROVALS`, sized by `operationRulesApprovalsFit`).
+  - `DeviceProvider.deliverSigned`; `DeviceAccessErrorCode` gains `approval_signature_invalid`,
+    `signature_unavailable`, `signature_required` and `approval_denied`;
+    `DeviceConsentRefusalDetails.signingRequestId`.
+  - `@capybara-hq/testing`: `createFakePasskey` and `createFakeAppKey`, software signing keys for
+    tests.
+- a511bb4: Signed statements are bound to the machine's enrollment, exactly.
+  
+  - `SignedStatement.keysEpoch` (required): the machine's keys epoch (`DeviceKeysRevision.epoch`)
+    the statement is for; `verifySignedApproval` takes the current `keysEpoch` and refuses another
+    one as `revoked`. The enrollment time no longer carries a clock-skew margin, so a person can sign
+    right after a `login` or `keys add`.
+  - A revocation of a subject or key still refuses what was issued up to `CLOCK_SKEW_MS` after it.
+  - `SignedAdmissionReason` gains `full` (`SIGNED_ADMISSION_REASONS`): the machine remembers as many
+    signed approvals as it can.
+  - Kernel: `SigningRequests.create` fills in the machine's mirrored keys epoch, and verification
+    binds it.
+- a511bb4: Ask owners to sign host service starts, calls and delegations with reviewed extension text. Activate tool delegations on approval and expose only the requesting service’s scope. Pass signed mode and answer choices to conversation targets.
+- a511bb4: Require signatures for owner-device sandbox widening and add the provider option for passing a signed host-start approval. Retry project signing requests after re-enrollment and revoke every recorded signature when the last project alias is removed. Host-start enforcement follows in Tasks 8b and 9.
+
+### Patch Changes
+
+- e38bcbd: Catalog 14 lets isolated revisions register policy hooks and tightens in-process checks too.
+  In both modes only a successful `undefined` return allows the action. Return exactly
+  `{ deny: string }` to deny with a reason. Verdicts must fit in 16 KiB. Missing, malformed, late or
+  revoked decisions deny the action. Existing policy-only server grants move to isolation
+  without another approval. The kernel retires those forcing reasons after all live replicas
+  upgrade and preserves unrelated server permissions.
+
 ## 0.1.0-rc.123
 
 ### Minor Changes
