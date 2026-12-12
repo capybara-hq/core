@@ -1960,7 +1960,7 @@ export interface ExtensionInstallsTable {
   candidate_sha512: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
-/** 0264: candidate approval and predecessor identity stay separate from serving authority. */
+/** 0266: candidate approval and predecessor identity stay separate from serving authority. */
 export interface ExtensionInstallAttemptsTable {
   id: string;
   plugin: string;
