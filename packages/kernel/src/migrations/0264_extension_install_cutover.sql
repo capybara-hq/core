@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS extension_install_attempts (
   expires_at timestamptz NOT NULL,
   migrated_at timestamptz,
   published_generation bigint,
-  drain_seconds integer NOT NULL CHECK (drain_seconds > 0),
+  drain_seconds integer NOT NULL CHECK (drain_seconds BETWEEN 1 AND 600),
   drain_until timestamptz,
   CHECK (drain_until <= expires_at + make_interval(secs => drain_seconds)),
   CHECK (target_generation IS NOT NULL OR

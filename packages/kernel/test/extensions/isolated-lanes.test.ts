@@ -375,6 +375,17 @@ it("fences staged and retiring generations and cancels only leftover calls with 
   expect(lanes.warmStatus(targets)).toBe(1);
   await expect(lanes.invoke("run", [], org("a"))).rejects.toMatchObject({ code: "refused" });
   lanes.activate();
+  const resume = lanes.freezeDispatch();
+  expect(() => lanes.assertServing()).toThrow();
+  const sent = vi.fn(async () => "resumed");
+  handleInvocation = sent;
+  const waiting = lanes.invoke("run", ["held"], org("a"));
+  await Promise.resolve();
+  expect(sent).not.toHaveBeenCalled();
+  resume();
+  await expect(waiting).resolves.toBe("resumed");
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(() => lanes.assertServing()).not.toThrow();
   const finish = gate();
   const stream = gate();
   handleInvocation = async (_method, payload) => {
@@ -390,7 +401,7 @@ it("fences staged and retiring generations and cancels only leftover calls with 
   });
   const cancelled = expect(long).rejects.toMatchObject({ code: "draining" });
   await vi.advanceTimersByTimeAsync(1);
-  expect(created.at(-1)?.invoked).toEqual(["short", "long"]);
+  expect(created.at(-1)?.invoked).toEqual(["held", "short", "long"]);
   const deadline = performance.now() + 100;
   const done = vi.fn();
   const draining = lanes.beginDrain(deadline).then(done);

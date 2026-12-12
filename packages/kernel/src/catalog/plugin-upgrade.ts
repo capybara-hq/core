@@ -8,7 +8,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb, SkillManifest } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
-import { ExtensionAdminOps, pendingGrantFromReview } from "../extensions/admin-ops.js";
+import {
+  ExtensionAdminOps,
+  type FrozenInstall,
+  pendingGrantFromReview,
+} from "../extensions/admin-ops.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import type { LoadedBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { PluginInstallLock } from "../extensions/locks.js";
@@ -333,6 +337,8 @@ interface TargetContents {
 
 /** What the confirm's transaction reuses from the diff computed before it. */
 interface Pre {
+  frozen?: FrozenInstall;
+  reviewed?: PermissionApproveResult["grant"];
   contents: TargetContents;
   /** The extension step the update ran before the transaction (null: none). */
   extension: ExtensionStep | null;
@@ -879,13 +885,23 @@ export class PlatformPluginUpdater {
       reviewTarget === undefined
         ? undefined
         : await this.permissions.prepareTargetReview(checked.name, reviewTarget, { publisher });
+    let frozen: FrozenInstall | undefined;
+    let targetReview: RevisionReview | undefined;
+    let reviewed: PermissionApproveResult["grant"] | undefined;
     let acknowledgedReview: RevisionReview | undefined;
     const checkTargetConsent =
       rebuildReview &&
       (async () => {
         const review = await rebuildReview();
         assertReviewConfirmable(review);
-        checkAcknowledgement(review, ack);
+        targetReview = review;
+        if (reviewed && reviewed.status !== "skipped") {
+          if (
+            review.consent.kind !== "granted" ||
+            review.consent.generation !== reviewed.generation
+          )
+            throw stale();
+        } else checkAcknowledgement(review, ack);
         if (mode === "reviewed-import" && review.consent.kind !== "granted") {
           throw new ApiError(
             "plugin.review_stale",
@@ -942,11 +958,19 @@ export class PlatformPluginUpdater {
             catalogItemId: itemId,
             ...(opsOwner && { owner: opsOwner }),
             ...(checkTargetConsent && { checkTargetConsent }),
+            review: () => targetReview,
+            ...(ack && { acknowledgement: ack }),
+            reviewed: (outcome) => {
+              reviewed = outcome;
+            },
+            deferPublication: (install) => {
+              frozen = install;
+            },
             ...(bootstrapManifest !== undefined && { bootstrapManifest }),
             ...(verifiedEvidence !== undefined && { verifiedEvidence }),
           },
         );
-        extensionMoved = true;
+        extensionMoved = !frozen;
         // A new version newly providing a held single-provider point: left disabled by the install
         leftDisabled = installed.leftDisabled;
         if (ext.previous === null) {
@@ -969,7 +993,7 @@ export class PlatformPluginUpdater {
       // transaction. Load the installed package outside that transaction without rebasing
       // the review's previous grant after a replica's automatic promotion.
       let approval: PreparedApproval | undefined;
-      if (ack !== undefined) {
+      if (ack !== undefined && !frozen) {
         if (!ext?.sha256 || acknowledgedReview === undefined) {
           throw new Error("Catalog update lost its checked approval target");
         }
@@ -988,6 +1012,8 @@ export class PlatformPluginUpdater {
         opts,
         {
           contents: checked.contents,
+          ...(frozen && { frozen }),
+          ...(reviewed && { reviewed }),
           extension: ext,
           createOrgs: [...new Set(checked.creates.map((c) => c.orgId))],
           ...(publisherProof !== undefined && { publisherProof }),
@@ -1009,6 +1035,7 @@ export class PlatformPluginUpdater {
         ...(grant !== undefined && { grant }),
       };
     } catch (e) {
+      if (frozen) await frozen.abort();
       let rolledBack = true;
       if (extensionMoved && ext) {
         // An owner update was authorized at its start: the put-back is not checked again
@@ -1173,7 +1200,7 @@ export class PlatformPluginUpdater {
       .executeTakeFirst();
     if (!named) throw itemNotFound();
     await this.itemLock.lock(named.name);
-    if (pre.recheckConsent !== undefined) {
+    if (pre.recheckConsent !== undefined || pre.frozen) {
       // Take the item row before the install lock, like ExtensionAdminOps.install.
       const item = await this.db
         .selectFrom("catalog_items")
@@ -1185,198 +1212,210 @@ export class PlatformPluginUpdater {
       if (!item) throw itemNotFound();
       await this.installLock.lock(named.name);
     }
-    const diff = await this.diff(itemId, input.version, {
-      pre,
-      ...(owner && { owner }),
-    });
-    if (diff.diffHash !== input.diffHash) throw stale();
-    await pre.recheckConsent?.();
-    const t = this.db;
-
-    if (pre.publisherProof !== undefined) {
-      const { revision } = pre.publisherProof;
-      if (
-        diff.to.integrity !== revision.integrity ||
-        diff.to.source_ref !== `official:${revision.name}@${revision.version}`
-      ) {
-        throw stale();
-      }
-      await t
-        .updateTable("catalog_item_versions")
-        .set({
-          source_detail: JSON.stringify({
-            ...(diff.to.source_detail as object | null),
-            publisherProof: pre.publisherProof,
-          }),
-        })
-        .where("item_id", "=", itemId)
-        .where("version", "=", input.version)
-        .execute();
-    }
-
-    // The platform versions (files copied before the transaction; rows only here)
-    try {
-      await this.platform.applySyncIn(prepared);
-    } catch (e) {
-      if (e instanceof PlanStale) throw stale();
-      throw e;
-    }
-
-    // Removals (spec §7.3): kept while agents use it; otherwise soft-deleted
-    const now = sql<Date>`now()`;
-    let removedConnectorTemplate = false;
-    for (const c of diff.components) {
-      if (c.change !== "removed" || c.id === null || c.kept !== undefined) continue;
-      if (c.kind === "connector_template") removedConnectorTemplate = true;
-      const table =
-        c.kind === "skill"
-          ? "platform_skills"
-          : c.kind === "agent_template"
-            ? "platform_agent_templates"
-            : c.kind === "theme"
-              ? "platform_themes"
-              : "platform_connector_templates";
-      await t
-        .updateTable(table as "platform_skills")
-        .set({ deleted_at: now, updated_at: now })
-        .where("id", "=", c.id)
-        .execute();
-      // every org's pending enable requests that name it (target, subject or a follower's)
-      await reconcileEnableRequestsOf(t, this.hints, { kind: c.kind, id: c.id }, null);
-    }
-
-    // Pins of linked copies: moved to the plugin's version (spec §7.1)
-    for (const c of diff.components) {
-      if (c.change === "removed" || c.id === null || c.pinnedOrgs.length === 0) continue;
-      if (c.kind === "skill") {
-        await t
-          .updateTable("skills")
-          .set({ pinned_version: null, updated_at: now })
-          .where("platform_skill_id", "=", c.id)
-          .where("org_id", "in", c.pinnedOrgs)
-          .where("pinned_version", "is not", null)
-          .execute();
-      } else if (c.kind === "agent_template") {
-        await t
-          .updateTable("agent_templates")
-          .set({ pinned_version: null, updated_at: now })
-          .where("platform_template_id", "=", c.id)
-          .where("org_id", "in", c.pinnedOrgs)
-          .where("pinned_version", "is not", null)
-          .execute();
-      }
-    }
-
-    // Connectors made from changed templates, in every org (ruling E2)
-    const orgs = [...new Set(diff.connectors.map((c) => c.orgId))].sort();
-    for (const orgId of orgs) {
-      if (!liveOrgs.has(orgId)) {
-        // Locked before the item (P3-50): an org not locked then is deleted (its connectors go
-        // with it), or its connector was made since, which changes what the update does
-        const live = await t
-          .selectFrom("orgs")
-          .select("id")
-          .where("id", "=", orgId)
-          .where("deleted_at", "is", null)
-          .executeTakeFirst();
-        if (live === undefined) continue;
-        throw stale();
-      }
-      for (const c of diff.connectors.filter((x) => x.orgId === orgId)) {
-        const prepared = await this.prepare(actor, itemId, diff.to.version, c);
-        await this.connectors.applyTemplateIn(orgId, c.id, actor, prepared, opts.actorTokenId);
-      }
-    }
-
-    // Connectors of the templates the update turns on, in every org where the plugin is on (plugin
-    // pages spec §5.2.3): rows only, no outbound call; a ready one's tool list is owed through the
-    // outbox. Created by the kernel itself (no actor: the super admin need not be an org member)
-    for (const c of diff.creates) {
-      // Locked before the item (P3-50) from the diff before the transaction, which the diffHash
-      // check matched: the recomputed diff names only live, locked orgs (an org deleted since
-      // drops out of it and fails the hash check as stale), so this guards the invariant only
-      if (!liveOrgs.has(c.orgId)) throw stale();
-      await this.createTemplateConnectorIn(itemId, diff.to.version, c);
-    }
-    // A deferred connector writes nothing (ruling R27): the org's ensure creates it once its
-    // connector extension is on there and loaded (the job retries while it is not loaded)
-    for (const orgId of diff.deferredOrgs) await oweTemplateConnectors(this.outbox, t, orgId);
-
-    // One version for the deployment: every live org install of the plugin moves with it (one
-    // still installing too; an install marked installed later records the platform version
-    // current at its commit, PluginInstaller.markInstalled)
-    await t
-      .updateTable("plugin_installs")
-      .set({ version: diff.to.version })
-      .where("item_id", "=", itemId)
-      .where("version", "is not", null)
-      .execute();
-    if (owner !== undefined) {
-      // An org's version becomes its latest once applied
-      await t
-        .updateTable("catalog_items")
-        .set({ latest_version: diff.to.version })
-        .where("id", "=", itemId)
-        .execute();
-      await markVersionApplied(t, itemId, diff.to.version);
-    }
-    await refreshCatalogDependencyEdges(t);
-    if (removedConnectorTemplate) {
-      afterCommit(() => this.events.emit("catalog.org-intent-changed", {}));
-    }
-    // The orgs using a shared org-owned plugin are told, one notice per plugin (a platform-owned
-    // plugin tells nobody); a plugin never synced before has no version to come from
-    if (diff.from !== null) {
-      await notifySharedUpdate(
-        t,
-        this.hints,
-        { kind: "plugin", id: itemId },
-        { name: diff.name, from: diff.from, to: diff.to.version },
-      );
-    }
-    await audit(t, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "plugin.platform_updated",
-      target: itemId,
-      detail: {
-        name: diff.name,
-        from: diff.from,
-        to: diff.to.version,
-        ...(owner !== undefined && { ownerOrgId: owner.orgId }),
-        components: diff.components.map((c) => ({
-          kind: c.kind,
-          name: c.name,
-          change: c.change,
-          ...(c.kept !== undefined && { kept: true }),
-          ...(c.pinnedOrgs.length > 0 && c.change !== "removed" && { unpinned: c.pinnedOrgs }),
-        })),
-        ...(diff.extension && {
-          extension: extensionView(diff.extension, pre.approval === undefined),
-        }),
-        connectors: diff.connectors.map((c) => ({
-          orgId: c.orgId,
-          id: c.id,
-          credentialsReset: c.credentialsReset,
-        })),
-        ...(diff.deferredOrgs.length > 0 && {
-          deferredConnectors: diff.connectorOrgs.flatMap((o) =>
-            o.deferred.map((d) => ({ orgId: o.orgId, templateId: d.templateId, kind: d.kind })),
-          ),
-        }),
-        ...opts.auditDetail,
-      },
-    });
-    // The scope sync of the item and its dependencies is owed with the update (outbox spec §8.1)
-    for (const id of [itemId, ...diff.dependencies]) await this.sync.enqueueItem(id);
-    // The acknowledged revision's grant commits with the update or not at all (#1512)
-    if (pre.approval !== undefined && actor !== null) {
-      const grant = await this.permissions.approvePrepared(actor, pre.approval, {
-        ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+    const apply = async (): Promise<{
+      diff: UpdateDiff;
+      grant?: PermissionApproveResult["grant"];
+    }> => {
+      const diff = await this.diff(itemId, input.version, {
+        pre,
+        ...(owner && { owner }),
       });
-      return { diff, grant };
-    }
-    return { diff };
+      if (diff.diffHash !== input.diffHash) throw stale();
+      if (!pre.frozen) await pre.recheckConsent?.();
+      const t = this.db;
+
+      if (pre.publisherProof !== undefined) {
+        const { revision } = pre.publisherProof;
+        if (
+          diff.to.integrity !== revision.integrity ||
+          diff.to.source_ref !== `official:${revision.name}@${revision.version}`
+        ) {
+          throw stale();
+        }
+        await t
+          .updateTable("catalog_item_versions")
+          .set({
+            source_detail: JSON.stringify({
+              ...(diff.to.source_detail as object | null),
+              publisherProof: pre.publisherProof,
+            }),
+          })
+          .where("item_id", "=", itemId)
+          .where("version", "=", input.version)
+          .execute();
+      }
+
+      // The platform versions (files copied before the transaction; rows only here)
+      try {
+        await this.platform.applySyncIn(prepared);
+      } catch (e) {
+        if (e instanceof PlanStale) throw stale();
+        throw e;
+      }
+
+      // Removals (spec §7.3): kept while agents use it; otherwise soft-deleted
+      const now = sql<Date>`now()`;
+      let removedConnectorTemplate = false;
+      for (const c of diff.components) {
+        if (c.change !== "removed" || c.id === null || c.kept !== undefined) continue;
+        if (c.kind === "connector_template") removedConnectorTemplate = true;
+        const table =
+          c.kind === "skill"
+            ? "platform_skills"
+            : c.kind === "agent_template"
+              ? "platform_agent_templates"
+              : c.kind === "theme"
+                ? "platform_themes"
+                : "platform_connector_templates";
+        await t
+          .updateTable(table as "platform_skills")
+          .set({ deleted_at: now, updated_at: now })
+          .where("id", "=", c.id)
+          .execute();
+        // every org's pending enable requests that name it (target, subject or a follower's)
+        await reconcileEnableRequestsOf(t, this.hints, { kind: c.kind, id: c.id }, null);
+      }
+
+      // Pins of linked copies: moved to the plugin's version (spec §7.1)
+      for (const c of diff.components) {
+        if (c.change === "removed" || c.id === null || c.pinnedOrgs.length === 0) continue;
+        if (c.kind === "skill") {
+          await t
+            .updateTable("skills")
+            .set({ pinned_version: null, updated_at: now })
+            .where("platform_skill_id", "=", c.id)
+            .where("org_id", "in", c.pinnedOrgs)
+            .where("pinned_version", "is not", null)
+            .execute();
+        } else if (c.kind === "agent_template") {
+          await t
+            .updateTable("agent_templates")
+            .set({ pinned_version: null, updated_at: now })
+            .where("platform_template_id", "=", c.id)
+            .where("org_id", "in", c.pinnedOrgs)
+            .where("pinned_version", "is not", null)
+            .execute();
+        }
+      }
+
+      // Connectors made from changed templates, in every org (ruling E2)
+      const orgs = [...new Set(diff.connectors.map((c) => c.orgId))].sort();
+      for (const orgId of orgs) {
+        if (!liveOrgs.has(orgId)) {
+          // Locked before the item (P3-50): an org not locked then is deleted (its connectors go
+          // with it), or its connector was made since, which changes what the update does
+          const live = await t
+            .selectFrom("orgs")
+            .select("id")
+            .where("id", "=", orgId)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst();
+          if (live === undefined) continue;
+          throw stale();
+        }
+        for (const c of diff.connectors.filter((x) => x.orgId === orgId)) {
+          const prepared = await this.prepare(actor, itemId, diff.to.version, c);
+          await this.connectors.applyTemplateIn(orgId, c.id, actor, prepared, opts.actorTokenId);
+        }
+      }
+
+      // Connectors of the templates the update turns on, in every org where the plugin is on (plugin
+      // pages spec §5.2.3): rows only, no outbound call; a ready one's tool list is owed through the
+      // outbox. Created by the kernel itself (no actor: the super admin need not be an org member)
+      for (const c of diff.creates) {
+        // Locked before the item (P3-50) from the diff before the transaction, which the diffHash
+        // check matched: the recomputed diff names only live, locked orgs (an org deleted since
+        // drops out of it and fails the hash check as stale), so this guards the invariant only
+        if (!liveOrgs.has(c.orgId)) throw stale();
+        await this.createTemplateConnectorIn(itemId, diff.to.version, c);
+      }
+      // A deferred connector writes nothing (ruling R27): the org's ensure creates it once its
+      // connector extension is on there and loaded (the job retries while it is not loaded)
+      for (const orgId of diff.deferredOrgs) await oweTemplateConnectors(this.outbox, t, orgId);
+
+      // One version for the deployment: every live org install of the plugin moves with it (one
+      // still installing too; an install marked installed later records the platform version
+      // current at its commit, PluginInstaller.markInstalled)
+      await t
+        .updateTable("plugin_installs")
+        .set({ version: diff.to.version })
+        .where("item_id", "=", itemId)
+        .where("version", "is not", null)
+        .execute();
+      if (owner !== undefined) {
+        // An org's version becomes its latest once applied
+        await t
+          .updateTable("catalog_items")
+          .set({ latest_version: diff.to.version })
+          .where("id", "=", itemId)
+          .execute();
+        await markVersionApplied(t, itemId, diff.to.version);
+      }
+      await refreshCatalogDependencyEdges(t);
+      if (removedConnectorTemplate) {
+        afterCommit(() => this.events.emit("catalog.org-intent-changed", {}));
+      }
+      // The orgs using a shared org-owned plugin are told, one notice per plugin (a platform-owned
+      // plugin tells nobody); a plugin never synced before has no version to come from
+      if (diff.from !== null) {
+        await notifySharedUpdate(
+          t,
+          this.hints,
+          { kind: "plugin", id: itemId },
+          { name: diff.name, from: diff.from, to: diff.to.version },
+        );
+      }
+      await audit(t, {
+        actorAccountId: actor,
+        ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+        action: "plugin.platform_updated",
+        target: itemId,
+        detail: {
+          name: diff.name,
+          from: diff.from,
+          to: diff.to.version,
+          ...(owner !== undefined && { ownerOrgId: owner.orgId }),
+          components: diff.components.map((c) => ({
+            kind: c.kind,
+            name: c.name,
+            change: c.change,
+            ...(c.kept !== undefined && { kept: true }),
+            ...(c.pinnedOrgs.length > 0 && c.change !== "removed" && { unpinned: c.pinnedOrgs }),
+          })),
+          ...(diff.extension && {
+            extension: extensionView(diff.extension, pre.approval === undefined),
+          }),
+          connectors: diff.connectors.map((c) => ({
+            orgId: c.orgId,
+            id: c.id,
+            credentialsReset: c.credentialsReset,
+          })),
+          ...(diff.deferredOrgs.length > 0 && {
+            deferredConnectors: diff.connectorOrgs.flatMap((o) =>
+              o.deferred.map((d) => ({ orgId: o.orgId, templateId: d.templateId, kind: d.kind })),
+            ),
+          }),
+          ...opts.auditDetail,
+        },
+      });
+      // The scope sync of the item and its dependencies is owed with the update (outbox spec §8.1)
+      for (const id of [itemId, ...diff.dependencies]) await this.sync.enqueueItem(id);
+      // The acknowledged revision's grant commits with the update or not at all (#1512)
+      if (pre.approval !== undefined && actor !== null) {
+        const grant = await this.permissions.approvePrepared(actor, pre.approval, {
+          ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+        });
+        return { diff, grant };
+      }
+      return { diff, ...(pre.reviewed && { grant: pre.reviewed }) };
+    };
+    if (!pre.frozen) return apply();
+    let result: Awaited<ReturnType<typeof apply>> | undefined;
+    await pre.frozen.publish(async () => {
+      result = await apply();
+    });
+    if (!result) throw stale();
+    return result;
   }
 
   /**

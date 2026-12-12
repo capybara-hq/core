@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   extensionPointRefs,
   type PluginExtensionSection,
@@ -29,7 +31,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
-import { TransactionHost } from "../infra/database/transaction-host.js";
+import { currentStore, TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
@@ -39,12 +41,16 @@ import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "../lifecycle/tokens.js
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
+import { packagePath } from "../packages/tgz.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
+import type { InstallWarmPermit } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap-extra.js";
 import { recordedBootstrapPins } from "./bootstrap-recorded-pins.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import { InstallAttempts } from "./install-attempts.js";
 import type { DesiredExtension } from "./installs.js";
+import { IsolationStatusReader } from "./isolated/status.js";
 import {
   assertPlacementFits,
   BootstrapPinMovedError,
@@ -55,11 +61,13 @@ import {
   publisherProofRefusal,
   REVIEWED_GRANTS,
   type ReviewedGrants,
+  revisionPlacementOf,
 } from "./isolated/tier.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
+import { CUTOVER_TOPIC } from "./lifecycle-topics.js";
 import { PluginInstallLock } from "./locks.js";
-import { unrunMigrations } from "./migrate-lock.js";
+import { ensureMigrated, unrunMigrations } from "./migrate-lock.js";
 import {
   ExtensionPackageError,
   extensionPackageApiError,
@@ -70,8 +78,13 @@ import type { AdminExtensionView } from "./permission-view.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 import { ExtensionRegistry } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
-import type { RevisionGrant } from "./revision-grants.js";
-import type { RevisionReview } from "./revision-review.js";
+import { ExtensionRevisionGrants, type RevisionGrant } from "./revision-grants.js";
+import {
+  type FullAccessAcknowledgement,
+  type RevisionGrantOutcome,
+  type RevisionReview,
+  RevisionReviews,
+} from "./revision-review.js";
 import { readGrantSurfaceBySha256 } from "./revocation-leases.js";
 import {
   isSingleProviderCode,
@@ -80,6 +93,7 @@ import {
   singleProviderNote,
 } from "./single-provider.js";
 import { captureSourceIntent, restoreSourceIntent } from "./source-intent.js";
+import { packageRootOf, syncPackage } from "./sync.js";
 
 /**
  * Deployment-level extension install / enable / disable / uninstall (C16 / D15): writes only the PG
@@ -154,7 +168,15 @@ export function pendingGrantFromReview(review: RevisionReview): RevisionGrant {
   };
 }
 
+export interface FrozenInstall {
+  publish(finish: () => Promise<void>): Promise<void>;
+  abort(): Promise<void>;
+}
 type InstallOptions = {
+  review?: () => RevisionReview | undefined;
+  acknowledgement?: FullAccessAcknowledgement;
+  reviewed?: (outcome: RevisionGrantOutcome) => void;
+  deferPublication?: (install: FrozenInstall) => void;
   catalogItemId?: string;
   liveItem?: true;
   /** Checks catalog update consent under the item and install locks, before changing the install. */
@@ -182,6 +204,7 @@ type EnableOptions = {
 @Injectable()
 export class ExtensionAdminOps {
   constructor(
+    @Inject(IsolationStatusReader) private readonly isolation: IsolationStatusReader,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The super admin lock (identity/super-admin.ts): joins the transaction. */
@@ -195,6 +218,9 @@ export class ExtensionAdminOps {
      * ops logs an error and returns {@link fallbackView}, so an operation that took effect is not
      * reported as failed.
      */
+    @Inject(RevisionReviews) private readonly reviews: RevisionReviews,
+    @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
+    @Inject(InstallAttempts) private readonly attempts: InstallAttempts,
     @Inject(ExtensionAdmin) private readonly admin: ExtensionAdmin,
     /** The config-declared extension names (they cannot be installed / disabled / uninstalled, C15). */
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
@@ -219,7 +245,10 @@ export class ExtensionAdminOps {
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
     /** The install's approved / candidate revision (plan task 1.3a). */
     @Inject(ExtensionRevisionApprovals)
-    private readonly revisions: Pick<ExtensionRevisionApprovals, "promoteInstalled">,
+    private readonly revisions: Pick<
+      ExtensionRevisionApprovals,
+      "promoteInstalled" | "prepareForCutover"
+    >,
     /**
      * The extension's login follows the deployment state in split mode: enabled wants it active,
      * disabled and an uninstall that keeps data want it disabled.
@@ -427,17 +456,49 @@ export class ExtensionAdminOps {
     const preloadedManifest = needsBootstrapManifest
       ? await this.bootstrapManifest(opts.bootstrapManifest)
       : undefined;
-    const changed = await this.writeInstall(
-      name,
-      sha256,
-      pkg,
-      bytes,
-      target,
-      preloadedManifest,
-      actor,
-      actorTokenId,
-      opts,
-    );
+    const write = (publish?: { permit: InstallWarmPermit; finish: () => Promise<void> }) =>
+      this.writeInstall(
+        name,
+        sha256,
+        pkg,
+        bytes,
+        target,
+        preloadedManifest,
+        actor,
+        actorTokenId,
+        opts,
+        publish,
+      );
+    const nested = currentStore() !== undefined;
+    const changed = await write();
+    if (changed.pending)
+      throw new ApiError(
+        "extension.permission_review_stale",
+        "Review the pending target revision, then repeat the isolated update.",
+      );
+    if (changed.permit) {
+      if (nested)
+        throw new ApiError("conflict", "Stage the isolated upgrade outside a transaction");
+      const permit = changed.permit;
+      const abort = async () => {
+        await this.attempts.abort(name, permit.attemptId);
+        await this.signalCutover(name);
+      };
+      try {
+        await this.prepareReplicas(permit, target.section);
+        const frozen: FrozenInstall = {
+          abort,
+          publish: async (finish) => {
+            await write({ permit, finish });
+          },
+        };
+        if (opts.deferPublication) opts.deferPublication(frozen);
+        else await frozen.publish(async () => {});
+      } catch (err) {
+        await abort();
+        throw err;
+      }
+    }
     const view = await this.viewAfterCommit(name, {
       version: pkg.version,
       sha256,
@@ -454,6 +515,66 @@ export class ExtensionAdminOps {
     return { ...view, leftDisabled: changed.leftDisabled };
   }
 
+  private async signalCutover(name: string) {
+    await this.bus
+      .publish(CUTOVER_TOPIC, { plugin: name })
+      .catch((err: unknown) =>
+        this.log.warn("Install decision hint failed", { plugin: name, err }),
+      );
+  }
+
+  /** Never wait for another replica under the install lock or inside a transaction. */
+  private async prepareReplicas(permit: InstallWarmPermit, section: PluginExtensionSection) {
+    const name = permit.plugin;
+    const config = this.config.get();
+    const url = await syncPackage(config.extensionHost.dir, name, permit.sha256, this.blobs, {
+      maxBytes: config.packages.maxBytes,
+    });
+    const dir = section.migrations
+      ? resolve(packageRootOf(url, packagePath(section.entry)), packagePath(section.migrations))
+      : undefined;
+    if (
+      (await ensureMigrated(
+        {
+          db: this.db,
+          dbUrl: config.db.url,
+          extensionDb: () => this.extensionDbIdentity.resolve(name),
+          connectTimeoutMs: config.db.connectTimeoutMs,
+          timeoutMs: Math.min(120000, config.extensionHost.migrationTimeoutSeconds * 1000),
+          bus: this.bus,
+        },
+        name,
+        permit.sha256,
+        dir,
+        permit,
+      )) !== "migrated"
+    )
+      throw new ApiError("conflict", "The staged migration did not complete");
+    await this.lifecycle.cutoverHint(name);
+    const blockers = await this.attempts.blockers(name);
+    if (blockers.length)
+      this.log.warn("Restore isolation or upgrade the blocking replicas before retrying", {
+        plugin: name,
+        blockers,
+      });
+    let freezing = false;
+    for (;;) {
+      const phase = await this.attempts.phase(permit.attemptId);
+      if (phase === "aborted" || phase === "published")
+        throw new ApiError(
+          "conflict",
+          "The isolated update expired or was cancelled. The prior revision remains installed.",
+        );
+      if (!freezing && (await this.attempts.freeze(permit))) {
+        freezing = true;
+        await this.signalCutover(name);
+      }
+      if (freezing && (await this.txHost.run(() => this.attempts.barrier(permit, "freezing"))))
+        return;
+      await sleep(freezing ? 25 : 150);
+    }
+  }
+
   @Transactional()
   private async writeInstall(
     name: string,
@@ -467,12 +588,18 @@ export class ExtensionAdminOps {
       section: unknown;
     },
     bytes: Uint8Array,
-    target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
+    target: {
+      migrationSql: { file: string; sql: string }[];
+      section: PluginExtensionSection & { name: string; version: string };
+    },
     preloadedManifest: LoadedBootstrapManifest | undefined,
     actor: string | null,
     actorTokenId: string | undefined,
     opts: InstallOptions,
+    publish?: { permit: InstallWarmPermit; finish: () => Promise<void> },
   ): Promise<{
+    permit?: InstallWarmPermit;
+    pending?: boolean;
     changed: boolean;
     state: "enabled" | "disabled";
     leftDisabled?: SingleProviderNote;
@@ -500,6 +627,8 @@ export class ExtensionAdminOps {
       }
     }
     const row = await this.lockRow(name);
+    if (publish && row?.desired_state !== "enabled")
+      throw new ApiError("conflict", "The install is no longer enabled");
     await opts.checkTargetConsent?.();
     // Blob metadata records the first upload of these bytes. Admission follows this install
     // and, for a catalog install, the exact catalog revision selected by its caller.
@@ -557,13 +686,15 @@ export class ExtensionAdminOps {
         .executeTakeFirst())
         ? await captureSourceIntent(db, name, "add")
         : undefined;
-    if (opts.catalogItemId !== undefined) {
-      await db
-        .insertInto("extension_catalog_sources")
-        .values({ plugin: name, item_id: opts.catalogItemId })
-        .onConflict((oc) => oc.columns(["plugin", "item_id"]).doNothing())
-        .execute();
-    }
+    const linkSource = async () => {
+      if (opts.catalogItemId !== undefined) {
+        await db
+          .insertInto("extension_catalog_sources")
+          .values({ plugin: name, item_id: opts.catalogItemId })
+          .onConflict((oc) => oc.columns(["plugin", "item_id"]).doNothing())
+          .execute();
+      }
+    };
     if (row && row.package_name !== pkg.package_name) {
       throw new ApiError(
         "extension.name_conflict",
@@ -601,6 +732,8 @@ export class ExtensionAdminOps {
     }
     // The same bytes can be selected through a different source.
     if (row?.sha256 === sha256) {
+      if (publish) throw new ApiError("conflict", "The install changed during cutover");
+      await linkSource();
       if (row.catalog_item_id !== catalogItemId || row.source !== source) {
         await db
           .updateTable("extension_installs")
@@ -650,6 +783,7 @@ export class ExtensionAdminOps {
       const added = providesOf(pkg.section).filter((p) => !before.has(p));
       const block = await this.singleProvider.lockedOccupant(name, added);
       if (block) {
+        if (publish) throw new ApiError("conflict", "The new provider is occupied");
         leftDisabled = await this.singleProvider.note(block, name);
         await db
           .updateTable("extension_installs")
@@ -664,59 +798,159 @@ export class ExtensionAdminOps {
         });
       }
     }
-    await db
-      .insertInto("extension_installs")
-      .values({
-        name,
-        sha256,
-        version: pkg.version,
-        source,
-        desired_state: "disabled",
-        installed_by: actor,
-        updated_by: actor,
-        catalog_item_id: catalogItemId,
-      })
-      .onConflict((oc) =>
-        oc.column("name").doUpdateSet({
+    const review = opts.review?.();
+    const evidence = { publisher: review?.publisher ?? { evidence: "none" as const } };
+    if (
+      !publish &&
+      !leftDisabled &&
+      row?.desired_state === "enabled" &&
+      (await this.isolation.reviewProfile()) === "available"
+    ) {
+      const points = testIsolatedPointsFor(this.appOptions, name);
+      const previous = await readGrantSurfaceBySha256(db, row.sha256);
+      const targetGrant = await readGrantSurfaceBySha256(db, sha256);
+      const before = revisionPlacementOf(
+        { name, version: row.version, section: row.section as PluginExtensionSection },
+        "available",
+        previous,
+        points,
+      );
+      const after = revisionPlacementOf(
+        { name, version: pkg.version, section: target.section },
+        "available",
+        targetGrant ?? opts.verifiedEvidence?.reviewedGrant?.(),
+        points,
+      );
+      if (
+        before.placement === "isolated" &&
+        after.placement === "isolated" &&
+        previous &&
+        (previous.state === "approved" || previous.state === "partially_revoked")
+      ) {
+        if (!pkg.sha512) throw new ApiError("conflict", "The target digest is unavailable");
+        const permissions = permissionSetOfSection(target.section, target.migrationSql);
+        const revision = { plugin: name, version: pkg.version, sha512: pkg.sha512 };
+        if (review?.consent.kind === "review" && actor && opts.acknowledgement) {
+          if (
+            review.revision.plugin !== name ||
+            review.revision.version !== pkg.version ||
+            review.revision.sha512 !== pkg.sha512
+          )
+            throw new ApiError("conflict", "The reviewed package changed");
+          const outcome = await this.reviews.confirm({
+            actor,
+            actorTokenId,
+            prepared: review,
+            pkg: target,
+            set: permissions,
+            approvalScope: review.display.approvalScope,
+            ack: opts.acknowledgement,
+            requireConfirmable: true,
+            replaceScope: true,
+          });
+          if (outcome === "stale" || outcome.status === "skipped")
+            throw new ApiError(
+              "extension.permission_review_stale",
+              "Review the target revision again",
+            );
+          opts.reviewed?.(outcome);
+        }
+        const plan = await this.revisions.prepareForCutover(
+          revision,
+          permissions,
+          evidence,
+          isDowngrade(pkg.version, row.version) ? "rollback" : "upgrade",
+        );
+        if (
+          plan.status === "pending" ||
+          (review?.consent.kind === "review" && !(actor && opts.acknowledgement))
+        ) {
+          await this.grants.setCandidate(name, revision);
+          return { changed: false, state: "enabled", pending: true };
+        }
+        const permit = await this.attempts.prepare({
+          plugin: name,
+          previousSha: row.sha256,
+          installGeneration: row.install_generation,
+          sha256,
+          permissions,
+          configHash: await this.attempts.configHash(name),
+          drainSeconds: this.config.get().extensionHost.drainSeconds,
+          ...(plan.continued
+            ? { continuity: evidence }
+            : { targetGeneration: plan.grant.generation, reviewHash: plan.grant.reviewHash }),
+        });
+        return { changed: true, state: "enabled", permit };
+      }
+    }
+    const persist = async (): Promise<{
+      changed: boolean;
+      state: "enabled" | "disabled";
+      leftDisabled?: SingleProviderNote;
+    }> => {
+      await linkSource();
+      await db
+        .insertInto("extension_installs")
+        .values({
+          name,
           sha256,
           version: pkg.version,
           source,
+          desired_state: "disabled",
+          installed_by: actor,
           updated_by: actor,
           catalog_item_id: catalogItemId,
-          updated_at: sql<Date>`now()` as unknown as Date,
-        }),
-      )
-      .execute();
-    if (sourceIntent) await restoreSourceIntent(db, name, sourceIntent, actor);
-    await this.promoteRevision(name, sha256, pkg.version, target, row ?? undefined);
-    if (
-      leftDisabled !== undefined ||
-      staticPermissionDeclarations(target.section.manifest).permissions.deviceAccess?.siteAccess !==
-        true
-    ) {
-      await revokeSiteGrantsOfExtensionEverywhere(db, name);
-    }
-    await this.audit(actor, actorTokenId, "extension.installed", name, pkg.version, sha256, {
-      catalogItemId,
-      ...ownerDetail(opts.owner),
+        })
+        .onConflict((oc) =>
+          oc.column("name").doUpdateSet({
+            sha256,
+            version: pkg.version,
+            source,
+            updated_by: actor,
+            catalog_item_id: catalogItemId,
+            updated_at: sql<Date>`now()` as unknown as Date,
+          }),
+        )
+        .execute();
+      if (sourceIntent) await restoreSourceIntent(db, name, sourceIntent, actor);
+      if (!publish) await this.promoteRevision(name, sha256, pkg.version, target, row ?? undefined);
+      if (
+        leftDisabled !== undefined ||
+        staticPermissionDeclarations(target.section.manifest).permissions.deviceAccess
+          ?.siteAccess !== true
+      ) {
+        await revokeSiteGrantsOfExtensionEverywhere(db, name);
+      }
+      await this.audit(actor, actorTokenId, "extension.installed", name, pkg.version, sha256, {
+        catalogItemId,
+        ...ownerDetail(opts.owner),
+      });
+      afterCommit(() => (publish ? this.signalCutover(name) : this.notify(name)));
+      if (leftDisabled !== undefined) {
+        await oweHostServicesStop(
+          db,
+          this.outbox,
+          { extension: name },
+          "an extension installed disabled on the deployment",
+        );
+        return { changed: true, state: "disabled", leftDisabled };
+      }
+      // A new version of an enabled extension is a deploy: it owes its plugin's scope sync, and
+      // what it offers every org may change (`platform-caps`)
+      if (row?.desired_state === "enabled") {
+        publishPlatformCapabilities(this.hints);
+        await oweDeployedExtensionSync(this.outbox, db, name);
+      }
+      return { changed: true, state: row?.desired_state ?? "disabled" };
+    };
+    if (!publish) return persist();
+    if ((await this.attempts.configHash(name)) !== publish.permit.configHash)
+      throw new ApiError("conflict", "Deployment config changed during cutover");
+    await this.attempts.publish(publish.permit, evidence, async () => {
+      await persist();
+      await publish.finish();
     });
-    afterCommit(() => this.notify(name));
-    if (leftDisabled !== undefined) {
-      await oweHostServicesStop(
-        db,
-        this.outbox,
-        { extension: name },
-        "an extension installed disabled on the deployment",
-      );
-      return { changed: true, state: "disabled", leftDisabled };
-    }
-    // A new version of an enabled extension is a deploy: it owes its plugin's scope sync, and
-    // what it offers every org may change (`platform-caps`)
-    if (row?.desired_state === "enabled") {
-      publishPlatformCapabilities(this.hints);
-      await oweDeployedExtensionSync(this.outbox, db, name);
-    }
-    return { changed: true, state: row?.desired_state ?? "disabled" };
+    return { changed: true, state: "enabled" };
   }
 
   /**
@@ -1196,7 +1430,7 @@ export class ExtensionAdminOps {
     // binds: without a live grant the revision waits for its review (nothing to check yet), and
     // one the decision runs in the kernel process under a grant covering every forcing key needs
     // no isolated section
-    const host = this.config.get().extensionHost.isolation ? "available" : "not_configured";
+    const host = await this.isolation.reviewProfile();
     try {
       // the host's own placement check, whatever the trust tier (one function: they never differ)
       assertPlacementFits(
@@ -1222,6 +1456,7 @@ export class ExtensionAdminOps {
       .innerJoin("extension_packages", "extension_packages.sha256", "extension_installs.sha256")
       .select([
         "extension_installs.sha256",
+        "extension_installs.install_generation",
         "extension_installs.version",
         "extension_installs.source",
         "extension_installs.desired_state",

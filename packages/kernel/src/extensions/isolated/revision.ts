@@ -583,6 +583,7 @@ interface RevisionOptions {
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   staged?: boolean | undefined;
+  beforeBind?: ((lanes: IsolatedLanes, policy: boolean) => Promise<void>) | undefined;
   demand?: IsolatedLaneOptions["demand"];
   onStartFailure?: IsolatedLaneOptions["onStartFailure"];
   /** Metrics and usage counters of this revision. */
@@ -866,6 +867,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       ) {
         throw new IsolatedRpcError("refused");
       }
+      // Even queue definitions and bus subscriptions stay behind the publication decision.
+      await options.beforeBind?.(
+        instance,
+        descriptors.some((d) => d.kind === "hook.policy"),
+      );
       for (const descriptor of descriptors) {
         await bind(
           ctx,
@@ -1184,6 +1190,8 @@ async function bind(
           if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
           config = resolved.config;
         }
+        if (lanes.frozen)
+          await lanes.waitForDecision(meta.signal, codec?.deadline ?? facts?.deadlineAt);
         grant = preflightTrace
           ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
           : await authorize(orgId);

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -5,6 +6,7 @@ import { KernelConfigService } from "../../infra/config/kernel-config.service.js
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { freshReplica, replicaStaleSeconds } from "../approved-permissions.js";
 import type { HostIsolation } from "../execution-realm.js";
+import { CUTOVER_PROTOCOL } from "../lifecycle-topics.js";
 import type {
   IsolationPausedPlugin,
   PermissionReplicaPlacement,
@@ -38,6 +40,7 @@ export type DeploymentIsolation = "not_configured" | "available" | "failing" | "
 /** Writes this replica's row (the extension lifecycle, after each convergence). */
 @Injectable()
 export class ReplicaIsolationStore {
+  readonly incarnation = randomUUID();
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -49,6 +52,9 @@ export class ReplicaIsolationStore {
     if (!probe && this.config.get().extensionHost.isolation) return;
     const values = {
       replica_id: replicaId,
+      cutover_protocol: CUTOVER_PROTOCOL,
+      cutover_incarnation: this.incarnation,
+      cutover_reported_at: sql<Date>`now()` as unknown as Date,
       state: !probe
         ? ("not_configured" as const)
         : probe.result.ok
@@ -69,6 +75,9 @@ export class ReplicaIsolationStore {
       .values(values)
       .onConflict((oc) =>
         oc.column("replica_id").doUpdateSet({
+          cutover_protocol: values.cutover_protocol,
+          cutover_incarnation: values.cutover_incarnation,
+          cutover_reported_at: values.cutover_reported_at,
           state: values.state,
           failed_check: values.failed_check,
           message: values.message,
@@ -94,10 +103,14 @@ export class ReplicaIsolationStore {
 
   /** A clean stop: this replica no longer counts. */
   async remove(replicaId: string): Promise<void> {
-    await this.kdb.db
-      .deleteFrom("extension_replica_isolation")
-      .where("replica_id", "=", replicaId)
-      .execute();
+    // Called after intake, the host and serving status have stopped. A stale process
+    // cannot withdraw a replacement's receipt, even with a reused replica id.
+    await sql`with departed as (
+      delete from capybara.extension_replica_isolation
+      where replica_id=${replicaId} and cutover_incarnation=${this.incarnation}::uuid
+      returning replica_id,cutover_incarnation
+    ) delete from capybara.extension_install_participants p using departed d
+      where p.replica_id=d.replica_id and p.incarnation=d.cutover_incarnation`.execute(this.kdb.db);
   }
 
   private httpReplicaId(): string | null {

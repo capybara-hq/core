@@ -585,7 +585,7 @@ describe("promotion", () => {
           }
           if (phase === "warming") expect(await attempts.freeze(staged)).toBe(true);
         }
-        const grant = await attempts.promoteFrozenGrant(staged, { publisher });
+        const grant = await attempts.publish(staged, { publisher }, async () => {});
         expect(grant.source).toBe("continuity");
         expect((await grants.live(b.revision))?.reviewHash).toBe(grant.reviewHash);
         expect((await grants.installRevisions(name)).approved).toMatchObject(b.revision);
@@ -619,6 +619,22 @@ describe("promotion", () => {
     ).toBe("migrated");
     expect(await mayPrewarmInstall(db, permit)).toBe(true);
     expect(await grants.live(b.revision)).toBeUndefined();
+    await expect(
+      tx.run(async () => {
+        await grants.record({
+          revision: b.revision,
+          purposes: [{ key: "permissions.network:api.example.com", ...purpose }],
+          reviewHash: "independent",
+          approvalScope: { mode: "optional" },
+          source: "review",
+          publisher,
+          approvedBy: null,
+        });
+        await grants.revoke(b.revision, null);
+        expect(await mayPrewarmInstall(k.app.get(KernelDb).db, permit)).toBe(false);
+        throw new Error("Undo independent review");
+      }),
+    ).rejects.toThrow("Undo independent review");
     await attempts.abort(name, permit.attemptId);
     expect(await mayPrewarmInstall(db, permit)).toBe(false);
     await db

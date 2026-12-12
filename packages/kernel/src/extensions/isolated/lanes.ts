@@ -976,8 +976,45 @@ export class IsolatedLanes {
     this.staged = false;
   }
 
+  private freeze?: { decision: Promise<void>; release: () => void };
+  freezeDispatch() {
+    if (this.freeze) throw new LocalLaneDrain();
+    let release!: () => void;
+    const decision = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const token = { decision, release };
+    this.freeze = token;
+    return () => {
+      if (this.freeze === token) delete this.freeze;
+      release();
+    };
+  }
+
+  get frozen() {
+    return !!this.freeze;
+  }
+
+  /** A bound call can resume on abort only. Never replay a pinned call against a new child. */
+  async waitForDecision(signal?: AbortSignal, deadline?: number) {
+    const freeze = this.freeze;
+    if (!freeze) return;
+    const wait = linkSignals([this.lifetime, signal]);
+    try {
+      wait.deadline(Math.min(5000, deadline === undefined ? 5000 : remainingCallMs(deadline)));
+      await untilAborted(freeze.decision, wait.signal);
+      this.assertServing();
+    } catch (error) {
+      if (wait.signal.aborted && !signal?.aborted && !this.lifetime.aborted)
+        throw new IsolatedRpcError("deadline");
+      throw error;
+    } finally {
+      wait.dispose();
+    }
+  }
+
   assertServing(): void {
-    if (this.draining) throw new LocalLaneDrain();
+    if (this.draining || this.freeze) throw new LocalLaneDrain();
     if (this.staged) throw new IsolatedRpcError("refused");
   }
 
@@ -987,6 +1024,7 @@ export class IsolatedLanes {
       this.draining = new Promise<void>((resolve) => {
         this.resolveDrain = resolve;
       });
+      this.freeze?.release();
       this.clearWake();
       this.rejectQueued("draining");
       for (const call of this.pendingCalls) call.abort(new LocalLaneDrain());
@@ -1303,6 +1341,8 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    if (this.freeze)
+      await this.waitForDecision(scope.signal, scope.codec?.deadline ?? scope.deadline);
     this.assertServing();
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const now = performance.now();
@@ -1490,6 +1530,8 @@ export class IsolatedLanes {
    * own invocation ({@link invokeOn}) with its own grant check, deadline and database lease.
    */
   async leaseSession(scope: Invocation): Promise<IsolatedSessionLease> {
+    if (this.freeze)
+      await this.waitForDecision(scope.signal, scope.codec?.deadline ?? scope.deadline);
     this.assertServing();
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const { mode, orgId, role } = scope;
@@ -1591,6 +1633,8 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    if (this.freeze)
+      await this.waitForDecision(scope.signal, scope.codec?.deadline ?? scope.deadline);
     this.assertServing();
     const lane = this.pinned.get(lease);
     if (!lane || lease.signal.aborted || this.lifetime.aborted || lane.ended.aborted)
@@ -1691,7 +1735,8 @@ export class IsolatedLanes {
     onDispatch: () => void,
   ): Promise<unknown> {
     const { signal } = call;
-    const dispatch = (configVersion?: string) => {
+    const dispatch = async (configVersion?: string) => {
+      if (this.freeze) await this.waitForDecision(signal, deadlineAt);
       this.assertServing();
       this.pendingCalls.delete(call);
       this.dispatched.add(call);

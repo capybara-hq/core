@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -11,6 +14,7 @@ import {
   mayPrewarmInstall,
 } from "../../src/extensions/approved-permissions.js";
 import { CUTOVER_PROTOCOL, InstallAttempts } from "../../src/extensions/install-attempts.js";
+import { ReplicaIsolationStore } from "../../src/extensions/isolated/status.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { buildPermissionSet } from "../../src/extensions/permission-set.js";
@@ -54,8 +58,12 @@ beforeAll(async () => {
     handles.txHost,
     new PluginInstallLock(handles.xactLock, handles.txHost),
     {
-      prepareForCutover: async () => {
-        throw new Error("Expected the target's own grant");
+      prepareForCutover: async (revision) => {
+        const grant = await new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX).live(
+          revision,
+        );
+        if (!grant) throw new Error("Missing own grant");
+        return { status: "prepared" as const, continued: false as const, grant };
       },
     },
     new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX),
@@ -150,6 +158,33 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       })
       .execute();
   const permit = await prepare();
+  await expect
+    .soft(
+      db
+        .updateTable("extension_install_attempts")
+        .set({ drain_seconds: 601 })
+        .where("id", "=", permit.attemptId)
+        .execute(),
+    )
+    .rejects.toThrow(/check constraint/);
+  const dir = await mkdtemp(join(tmpdir(), "overlap-"));
+  try {
+    await writeFile(
+      join(dir, "0001_contract.sql"),
+      "-- capybara:allow-destructive obsolete table\nDROP TABLE IF EXISTS obsolete;",
+    );
+    await expect(
+      ensureMigrated(
+        { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
+        plugin,
+        b,
+        dir,
+        permit,
+      ),
+    ).rejects.toThrow(/expand-only/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
   const migrateTarget = () =>
     ensureMigrated(
       {
@@ -293,6 +328,22 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   ).toBe("busy");
   await store.abort(plugin, retry.attemptId);
   const unknown = await prepare();
+  for (const state of ["failing", "not_configured"] as const) {
+    await db
+      .updateTable("extension_replica_isolation")
+      .set({ state, failed_check: state === "failing" ? "image" : null })
+      .where("replica_id", "=", second.replicaId)
+      .execute();
+    expect(await store.blockers(plugin)).toContainEqual({
+      replicaId: second.replicaId,
+      reason: state,
+    });
+  }
+  await db
+    .updateTable("extension_replica_isolation")
+    .set({ state: "available" })
+    .where("replica_id", "=", second.replicaId)
+    .execute();
   await db
     .updateTable("extension_replica_isolation")
     .set({ heartbeat_at: sql<Date>`clock_timestamp()` })
@@ -331,7 +382,26 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     .updateTable("extension_replica_isolation")
     .set({ heartbeat_at: sql<Date>`now()`, cutover_reported_at: sql<Date>`now()` })
     .execute();
+  const leaving = new ReplicaIsolationStore(handles.db, {
+    get: () => ({ extensionHost: { isolation: {} }, http: {} }),
+  } as never);
+  await leaving.write("leaving", {
+    probe: { at: new Date(), result: { ok: true } },
+    placement: [],
+  });
   const next = await prepare();
+  const participant = () =>
+    db
+      .selectFrom("extension_install_participants")
+      .select("incarnation")
+      .where("attempt_id", "=", next.attemptId)
+      .where("replica_id", "=", "leaving")
+      .executeTakeFirst();
+  expect(await participant()).toMatchObject({ incarnation: leaving.incarnation });
+  await new ReplicaIsolationStore(handles.db, {} as never).remove("leaving");
+  expect(await participant()).toBeDefined();
+  await leaving.remove("leaving");
+  expect(await participant()).toBeUndefined();
   expect(
     await ensureMigrated(
       { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
@@ -344,32 +414,26 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   for (const peer of peers) expect(await store.acknowledge(next, peer, "warming")).toBe(true);
   expect(await store.freeze(next)).toBe(true);
   for (const peer of peers) expect(await store.acknowledge(next, peer, "freezing")).toBe(true);
-  await handles.txHost.run(async () => {
-    expect(await store.barrier(next, "freezing")).toBe(true);
-    const snapshot = handles.db.db;
-    const row = await snapshot
-      .updateTable("extension_installs")
-      .set({
-        sha256: b,
-        version: "2",
-        migrated_sha: b,
-        approved_version: "2",
-        approved_sha512: target.sha512,
-        approved_generation: 1,
-      })
-      .where("name", "=", plugin)
-      .returning("install_generation")
-      .executeTakeFirstOrThrow();
-    await snapshot
-      .updateTable("extension_install_attempts")
-      .set({
-        phase: "published",
-        published_generation: row.install_generation,
-        drain_until: sql<Date>`clock_timestamp()+interval '30 seconds'`,
-      })
-      .where("id", "=", next.attemptId)
-      .execute();
-  });
+  const publish = (finish: () => Promise<void>) =>
+    handles.txHost.run(() => store.publish(next, { publisher: { evidence: "none" } }, finish));
+  for (const change of [
+    { expires_at: sql<Date>`clock_timestamp()` },
+    { phase: "aborted" as const },
+  ]) {
+    await expect(
+      publish(async () => {
+        await handles.db.db
+          .updateTable("extension_install_attempts")
+          .set(change)
+          .where("id", "=", next.attemptId)
+          .execute();
+      }),
+    ).rejects.toThrow(/lost its freeze/);
+    expect(await current()).toMatchObject({ sha256: a, migrated_sha: a, approved_version: "1" });
+  }
+  await publish(async () => {});
+  expect(await current()).toMatchObject({ sha256: b, migrated_sha: b, approved_version: "2" });
+  await expect(publish(async () => {})).rejects.toThrow(/barrier/);
   await store.abort(plugin, next.attemptId);
   const original = { ...predecessor, attemptId: next.attemptId };
   const confirm = (orgId: string) =>

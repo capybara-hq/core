@@ -6,6 +6,7 @@ import pg from "pg";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "./extension-db.js";
 import { EXTENSION_RLS_PREDICATE } from "./extension-rls-predicate.js";
 import { pgConnectOptions } from "./pool.js";
+import { isDestructiveSql, splitSqlStatements } from "./sql-statements.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
 export const MIGRATION_FILE_RE = /^\d{4}_[a-z0-9_]+\.sql$/;
@@ -145,6 +146,8 @@ export async function migrate(
     extensionLogin?: string | undefined;
     /** Dedicated logins own a pre-provisioned schema and cannot create schemas. */
     extensionDedicated?: boolean | undefined;
+    /** An older revision still serves during staged migration. */
+    expandOnly?: boolean;
     /** 迁移会话的 `statement_timeout`（毫秒）；不给不设。 */
     statementTimeoutMs?: number | undefined;
     /** 迁移会话的 `lock_timeout`（毫秒，含按 schema 的咨询锁）；不给不设。 */
@@ -265,6 +268,19 @@ export async function migrate(
       }
     }
 
+    // Check every pending file before running the first one. A packaging waiver cannot
+    // authorize contracting a shared schema or executing an opaque block during overlap.
+    if (opts.expandOnly) {
+      for (const f of files) {
+        if (
+          !done.has(f.name) &&
+          splitSqlStatements(f.content).some(
+            ({ text }) => isDestructiveSql(text) || /^DO\b/i.test(text),
+          )
+        )
+          throw new Error(`Staged migration ${schema}/${f.name} must be expand-only`);
+      }
+    }
     const applied: string[] = [];
 
     for (const f of files) {

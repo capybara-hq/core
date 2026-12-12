@@ -5,11 +5,13 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { freshReplica, type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
+import { CUTOVER_PROTOCOL } from "./lifecycle-topics.js";
 import { PluginInstallLock } from "./locks.js";
 import { ExtensionRevisionApprovals, type PromotionEvidence } from "./revision-approvals.js";
 import { ExtensionRevisionGrants } from "./revision-grants.js";
 
-export const CUTOVER_PROTOCOL = 1;
+export { CUTOVER_PROTOCOL };
+
 type Preparation = Omit<InstallWarmPermit, "attemptId"> & {
   previousSha: string;
   installGeneration: string;
@@ -159,6 +161,7 @@ export class InstallAttempts {
       .forShare("r")
       .select([
         "r.replica_id",
+        "r.state",
         "r.cutover_incarnation",
         sql<boolean>`r.cutover_protocol = ${CUTOVER_PROTOCOL} and r.cutover_reported_at = r.heartbeat_at and r.state = 'available'`.as(
           "supported",
@@ -177,7 +180,81 @@ export class InstallAttempts {
     for (const row of serving) members.set(row.replica_id, null);
     for (const row of replicas)
       members.set(row.replica_id, row.supported ? row.cutover_incarnation : null);
-    return [...members].map(([id, incarnation]) => ({ id, incarnation }));
+    return [...members].map(([id, incarnation]) => {
+      const state = replicas.find((r) => r.replica_id === id)?.state;
+      return {
+        id,
+        incarnation,
+        reason: state && state !== "available" ? state : "unknown cutover protocol",
+      };
+    });
+  }
+
+  async blockers(plugin: string) {
+    return (await this.live(plugin))
+      .filter((m) => !m.incarnation)
+      .map(({ id, reason }) => ({ replicaId: id, reason }));
+  }
+
+  /** Only new ids join. A restarted id must never inherit a frozen receipt. */
+  @Transactional()
+  async participating(replicaId: string, incarnation: string) {
+    const db = this.kdb.db;
+    const active = await db
+      .selectFrom("extension_install_attempts as a")
+      .innerJoin("extension_packages as p", "p.sha256", "a.target_sha")
+      .innerJoin("extension_replica_isolation as r", (j) =>
+        j.on("r.replica_id", "=", replicaId).on("r.cutover_incarnation", "=", incarnation),
+      )
+      .where("r.state", "=", "available")
+      .where("r.cutover_protocol", "=", CUTOVER_PROTOCOL)
+      .whereRef("r.heartbeat_at", "=", "r.cutover_reported_at")
+      .where((eb) => freshReplica(eb, "r"))
+      .where("a.phase", "in", ["warming", "freezing"])
+      .where("a.expires_at", ">", sql<Date>`clock_timestamp()`)
+      .selectAll("a")
+      .select("p.section")
+      .select(
+        sql<number>`extract(epoch from (a.expires_at-clock_timestamp()))*1000`.as("remaining"),
+      )
+      .orderBy("a.plugin")
+      .forUpdate("a")
+      .execute();
+    for (const a of active) {
+      if (a.phase !== "warming") continue;
+      await db
+        .insertInto("extension_install_participants")
+        .values({
+          attempt_id: a.id,
+          replica_id: replicaId,
+          incarnation,
+          targets_hash: null,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+    }
+    return active;
+  }
+
+  async phase(id: string) {
+    const row = await this.kdb.db
+      .selectFrom("extension_install_attempts")
+      .select("phase")
+      .where("id", "=", id)
+      .where((eb) =>
+        eb.or([eb("phase", "=", "published"), eb("expires_at", ">", sql<Date>`clock_timestamp()`)]),
+      )
+      .executeTakeFirst();
+    return row?.phase ?? "aborted";
+  }
+
+  async configHash(plugin: string) {
+    const row = await this.kdb.db
+      .selectFrom("extension_deployment_configs")
+      .select(sql<string>`md5(xmin::text || updated_at::text)`.as("stamp"))
+      .where("plugin", "=", plugin)
+      .executeTakeFirst();
+    return row?.stamp ?? "unset";
   }
 
   @Transactional()
@@ -277,14 +354,55 @@ export class InstallAttempts {
     return result.numUpdatedRows === 1n;
   }
 
-  /**
-   * Join publication only. The caller must publish the install and the returned generation
-   * on this attempt before the freeze expires in this same transaction, or roll it all back.
-   * The barrier holds the exact source under FOR SHARE until commit. Recompute the proposal
-   * with freshly verified publisher evidence before creating any reusable authority.
-   */
+  /** The caller holds the ordered item and install locks. Its effects and the last
+   * database-time fence must commit together with the grant and both install pointers. */
   @Transactional({ propagation: "mandatory" })
-  async promoteFrozenGrant(permit: InstallWarmPermit, evidence: PromotionEvidence) {
+  async publish(
+    permit: InstallWarmPermit,
+    evidence: PromotionEvidence,
+    finish: () => Promise<void>,
+  ) {
+    const db = this.kdb.db;
+    // Exclude a new participant registration between the last membership read and commit.
+    await sql`LOCK TABLE capybara.extension_replica_isolation, capybara.extension_replica_status IN SHARE MODE`.execute(
+      db,
+    );
+    const grant = await this.promoteFrozenGrant(permit, evidence);
+    await db
+      .updateTable("extension_installs")
+      .set({ sha256: permit.sha256, version: grant.revision.version, migrated_sha: permit.sha256 })
+      .where("name", "=", permit.plugin)
+      .executeTakeFirstOrThrow();
+    await finish();
+    const row = await db
+      .selectFrom("extension_installs")
+      .select("install_generation")
+      .where("name", "=", permit.plugin)
+      .where("sha256", "=", permit.sha256)
+      .where("desired_state", "=", "enabled")
+      .where("migrated_sha", "=", permit.sha256)
+      .where("approved_version", "=", grant.revision.version)
+      .where("approved_generation", "=", grant.generation)
+      .where("approved_sha512", "=", grant.revision.sha512)
+      .executeTakeFirstOrThrow();
+    const updated = await db
+      .updateTable("extension_install_attempts")
+      .set({
+        phase: "published",
+        target_generation: grant.generation,
+        published_generation: row.install_generation,
+        drain_until: sql<Date>`clock_timestamp()+make_interval(secs => drain_seconds)`,
+      })
+      .where("id", "=", permit.attemptId)
+      .where("phase", "=", "freezing")
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .executeTakeFirst();
+    if (updated.numUpdatedRows !== 1n)
+      throw new Error("The cutover lost its freeze before publication.");
+    return grant;
+  }
+
+  private async promoteFrozenGrant(permit: InstallWarmPermit, evidence: PromotionEvidence) {
     if (!(await this.barrier(permit, "freezing")))
       throw new Error("The cutover barrier is no longer satisfied.");
     const attempt = await warmInstallQuery(this.kdb.db, permit)
