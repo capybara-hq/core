@@ -969,7 +969,12 @@ describe("codec result sink budget (3.2e L1)", () => {
   it("fails a fetch whose page did not fit as unavailable, whatever the child answers", async () => {
     const budget = new CodecSinkBudget(4);
     const sink = new CodecSink(webFetchSinkBytes(10), budget);
-    const call = fetchRequest({ url: "https://example.test/", orgId: "org", maxChars: 10 });
+    const call = fetchRequest({
+      url: "https://example.test/",
+      orgId: "org",
+      maxChars: 10,
+      config: {},
+    });
     const reply = await runFetch(
       call,
       async () => ({ finalUrl: "https://example.test/", markdown: "abcdefgh" }),
@@ -988,7 +993,13 @@ describe("codec result sink budget (3.2e L1)", () => {
 });
 
 describe("web fetch codec (3.2e)", () => {
-  const call = fetchRequest({ url: "https://example.test/page", orgId: "org", maxChars: 5 });
+  const call = fetchRequest({
+    url: "https://example.test/page",
+    orgId: "org",
+    maxChars: 5,
+    config: { readerUrl: "https://r.example" },
+    credentialPresent: { apiKey: true },
+  });
 
   async function fetched(markdown: string, request = call) {
     const sink = new CodecSink(webFetchSinkBytes(request.maxChars));
@@ -1015,7 +1026,11 @@ describe("web fetch codec (3.2e)", () => {
     expect(() => fetchRequest({ ...call, maxChars: WEB_FETCH_MAX_CHARS + 1 })).toThrow(
       IsolatedRpcError,
     );
-    expect(() => fetchRequest({ ...call, config: {} })).toThrow(IsolatedRpcError);
+    // public config and presence only: no other field, and presence is boolean
+    expect(() => fetchRequest({ ...call, apiKey: "secret" })).toThrow(IsolatedRpcError);
+    expect(() => fetchRequest({ ...call, credentialPresent: { apiKey: "secret" } })).toThrow(
+      IsolatedRpcError,
+    );
   });
 
   it("cuts the markdown to maxChars, sends it through the sink and checks it on return", async () => {

@@ -80,6 +80,7 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "web-search.configured" &&
     callback !== "web-search.search" &&
     callback !== "web-fetch.configured" &&
+    callback !== "web-fetch.fetch" &&
     callback !== "counter.configured" &&
     callback !== "identity-source.authorizeUrl" &&
     callback !== "identity-source.callback" &&

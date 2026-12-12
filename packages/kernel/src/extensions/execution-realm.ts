@@ -59,6 +59,13 @@ export interface ExecutionInput {
    */
   configSchemaIsolatable?: boolean;
   /**
+   * The secret fields of the deployment config schema that no reviewed credential broker names
+   * (`unbrokeredSecretFields`): each forces server full access through
+   * {@link SECRET_UNBROKERED_KEY_PREFIX} when nothing else does, since the isolated tier hands an
+   * extension no secret value. Defaults to none.
+   */
+  unbrokeredSecrets?: readonly string[];
+  /**
    * TESTS ONLY: extension points the isolated test harness treats as isolatable for this revision,
    * sourced only from `KERNEL_ISOLATION_TEST_SEAMS` through `testIsolatedPointsFor` (never config,
    * manifest, catalog, CLI or HTTP). A provided or consumed point listed here fits isolation like
@@ -150,6 +157,14 @@ export const CONFIG_SCHEMA_UNSUPPORTED_KEY = "execution.config.unsupported";
  */
 export const IDENTITY_SHAPE_UNSUPPORTED_KEY = "execution.identity.unsupported";
 
+/**
+ * The kernel's forcing key prefix of a secret config field no reviewed broker uses (3.3a
+ * prerequisite (b)), followed by the field's path. Like {@link IDENTITY_SHAPE_UNSUPPORTED_KEY}, it
+ * is added only for a server nothing else forces: a revision already in full access keeps the
+ * grant it was reviewed under.
+ */
+export const SECRET_UNBROKERED_KEY_PREFIX = "execution.config.secret-unbrokered:";
+
 const IDENTITY_SOURCE_POINT = "identity-source@1";
 
 /** Families an isolated identity source may declare besides its identity policy and its point. */
@@ -235,6 +250,18 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
     !identitySourceShapeFits(input.keys)
   ) {
     forcing.server.push(IDENTITY_SHAPE_UNSUPPORTED_KEY);
+  }
+  // The isolated tier hands an extension no secret value (3.3a prerequisite (b)): a secret field
+  // no reviewed broker uses could only work in process, so it forces the server there. Only then,
+  // as above: a server another key already forces keeps its keys.
+  if (
+    input.host !== "not_configured" &&
+    forcing.server.length === 0 &&
+    input.unbrokeredSecrets?.length
+  ) {
+    forcing.server.push(
+      ...input.unbrokeredSecrets.map((f) => `${SECRET_UNBROKERED_KEY_PREFIX}${f}`),
+    );
   }
   if (!input.server && input.client === undefined) {
     return {

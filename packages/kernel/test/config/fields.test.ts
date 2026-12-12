@@ -11,6 +11,7 @@ import {
   configFields,
   secretValues,
   unreachableSecrets,
+  withoutSecrets,
 } from "../../src/config/fields.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema, meta } from "../../src/config/schema.js";
@@ -367,5 +368,38 @@ describe("an extension's schema from another zod instance", () => {
     } finally {
       rmSync(copy, { recursive: true, force: true });
     }
+  });
+});
+
+describe("withoutSecrets (3.3a)", () => {
+  const secret = <T extends z.ZodType>(type: T) =>
+    type.meta(meta({ secret: true, description: "" }));
+  const schema = z.object({
+    apiKey: secret(z.string()),
+    region: z.string(),
+    nested: z.object({ token: secret(z.string()), url: z.string() }),
+    // a secret object: every value under it is secret
+    keys: secret(z.record(z.string(), z.string())),
+  });
+  const config = {
+    apiKey: "key-canary",
+    region: "eu",
+    nested: { token: "token-canary", url: "https://x.example" },
+    keys: { a: "record-canary" },
+  };
+
+  it("drops every secret value, keeps the public fields and never changes its input", () => {
+    expect(withoutSecrets(schema, config)).toEqual({
+      region: "eu",
+      nested: { url: "https://x.example" },
+    });
+    expect(config.apiKey).toBe("key-canary");
+    expect(JSON.stringify(withoutSecrets(schema, config))).not.toMatch(/canary/);
+  });
+
+  it("passes through what it cannot strip", () => {
+    expect(withoutSecrets(undefined, config)).toBe(config);
+    expect(withoutSecrets(schema, undefined)).toBeUndefined();
+    expect(withoutSecrets(schema, { region: "eu" })).toEqual({ region: "eu" });
   });
 });

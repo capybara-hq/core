@@ -1,4 +1,5 @@
 import {
+  type CredentialOperationName,
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
   isCanonicalSecretOrigin,
@@ -11,12 +12,26 @@ import { linkSignals } from "../../linked-signal.js";
 import { isolatedConfigFingerprint } from "../effective-config.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import { WEB_FETCH_MAX_MS } from "./codecs/web-fetch.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 const MAX_EXCHANGE_BYTES = 32 * 1024;
 const MAX_CACHE_ENTRIES = 256;
 const TTL_MARGIN_MS = 30_000;
+/** A config reference must be claimed (used by one `net.fetch`) this soon after it is issued. */
 export const CONFIG_REFERENCE_TTL_MS = 30_000;
+
+/**
+ * How long one credentialed request may run once its reference is claimed, by operation, the
+ * response body read included; never past the invocation's own deadline. A new operation states
+ * its budget here or the kernel does not compile (3.3a prerequisite (c)). `web-fetch.fetch` is a
+ * leased codec method (`WEB_FETCH_MAX_MS`); the others are unary calls.
+ */
+export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<Record<CredentialOperationName, number>> = {
+  "directory.listMembers": 30_000,
+  "web-search.search": 30_000,
+  "web-fetch.fetch": WEB_FETCH_MAX_MS,
+};
 
 const refuse = (): never => {
   throw new IsolatedRpcError("refused");
@@ -72,7 +87,6 @@ class ConfigReference {
     readonly origin: string,
     readonly prefix: string,
     readonly exchangeUrl: URL | undefined,
-    readonly expires: number,
   ) {}
 }
 
@@ -226,7 +240,6 @@ export class ConfigCredentialBroker {
         base.origin,
         prefix,
         exchangeUrl,
-        expires,
       ),
       expires,
     );
@@ -254,19 +267,25 @@ export class ConfigCredentialBroker {
       !containsPath(ref.prefix, url.pathname)
     )
       return refuse();
+    // The request may run for its operation's budget from the claim, within the invocation's
+    // deadline (the reference's own expiry only bounded when it could be claimed).
+    const ends = Math.min(
+      invocation.deadline,
+      this.now() + CREDENTIAL_REQUEST_BUDGET_MS[ref.declaration.operation],
+    );
     // The request's signal, the invocation and the revision bound this credential's use and
     // outlive the claim. Nothing composes over them (plan 2.7a-4): guard checks them, the exchange
     // runs under a linked signal detached when it returns, and resolve() hands them to the request
     // as sources it follows until it ends.
     const bounds = [signal, invocation.signal, this.options.retired];
-    const remaining = () => Math.max(0, Math.floor(ref.expires - this.now()));
+    const remaining = () => Math.max(0, Math.floor(ends - this.now()));
     const guard = async () => {
       invocation.remainingMs();
-      if (this.now() >= ref.expires) return refuse();
+      if (this.now() >= ends) return refuse();
       for (const bound of bounds) bound.throwIfAborted();
       const lease = await this.options.authorize(ref.org, ref.key);
       invocation.remainingMs();
-      if (this.now() >= ref.expires || ref.generation !== lease.generation) return refuse();
+      if (this.now() >= ends || ref.generation !== lease.generation) return refuse();
       for (const bound of [...bounds, lease.signal]) bound.throwIfAborted();
       return { lease: lease.signal };
     };

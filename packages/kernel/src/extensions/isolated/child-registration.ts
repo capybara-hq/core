@@ -297,12 +297,19 @@ export class ChildRegistrationLedger {
           const handlers = this.configured("web-fetch", provider);
           handlers.push([
             "web-fetch.fetch",
-            ([value], signal, config) => {
+            ([value], signal) => {
               const call = fetchRequest(value);
               if (!broker) throw new Error("The isolated fetch result sink is unavailable");
               return runFetch(
                 call,
-                () => provider.fetch({ url: call.url, orgId: call.orgId, config, signal }),
+                () =>
+                  provider.fetch({
+                    url: call.url,
+                    orgId: call.orgId,
+                    config: call.config,
+                    ...(call.credentialPresent && { credentialPresent: call.credentialPresent }),
+                    signal,
+                  }),
                 async (chunk) => {
                   await broker("codec", "write", [], signal, chunk);
                 },

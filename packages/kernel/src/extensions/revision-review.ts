@@ -1,3 +1,4 @@
+import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
@@ -17,7 +18,7 @@ import {
   type HostIsolation,
   type RealmPlacement,
 } from "./execution-realm.js";
-import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { unreviewedForcing } from "./isolated/tier.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
@@ -150,12 +151,17 @@ export function revisionExecutionInput(
   set: PermissionSet,
   /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
   testIsolatedPoints?: readonly string[],
-): Omit<ExecutionInput, "host"> & { server: true; configSchemaIsolatable: boolean } {
+): Omit<ExecutionInput, "host"> & {
+  server: true;
+  configSchemaIsolatable: boolean;
+  unbrokeredSecrets: string[];
+} {
   return {
     keys: permissionKeys(set),
     server: true,
     client: pkg.section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(pkg.section as never),
+    unbrokeredSecrets: unbrokeredSecretFields(pkg.section as PluginExtensionSection),
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   };
 }
@@ -192,7 +198,8 @@ const REVOKED_KEY_BY_KEY =
 export function buildRevisionReview(input: RevisionReviewInput): RevisionReview {
   const approvalScope = sortedScope(input.approvalScope);
   const execution = revisionExecutionInput(input.pkg, input.set, input.testIsolatedPoints);
-  const { server, client, configSchemaIsolatable, testIsolatedPoints } = execution;
+  const { server, client, configSchemaIsolatable, unbrokeredSecrets, testIsolatedPoints } =
+    execution;
   const decision = executionDecision({ ...execution, host: input.host });
   const { rows } = grantPurposeRows(input.set, decision);
   const { own } = input;
@@ -288,6 +295,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     server,
     client,
     configSchemaIsolatable,
+    unbrokeredSecrets,
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
     approvalScope,
     authority,

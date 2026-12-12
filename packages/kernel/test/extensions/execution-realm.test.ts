@@ -19,10 +19,13 @@ import {
   executionDecision,
   fullAccessKeys,
   HOST_NO_ISOLATION_KEY,
+  SECRET_UNBROKERED_KEY_PREFIX,
 } from "../../src/extensions/execution-realm.js";
 import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
+  secretMarkMismatches,
+  unbrokeredSecretFields,
 } from "../../src/extensions/isolated/admission.js";
 import {
   EMBEDS_TEST_POINT,
@@ -338,6 +341,7 @@ describe("parity with today's isolated admission", () => {
       server: true,
       host: "available",
       configSchemaIsolatable: deploymentConfigIsolatable(section),
+      unbrokeredSecrets: unbrokeredSecretFields(section),
     }).server.mode === "isolated";
 
   it.each<[string, Record<string, unknown>]>([
@@ -395,6 +399,96 @@ describe("parity with today's isolated admission", () => {
     ],
   ])("config: %s: the decision agrees with admission", (_name, section) => {
     expect(decided(section)).toBe(admitted(section));
+  });
+
+  // 3.3a prerequisite (b): every secret field of an isolated revision is named by a broker
+  const placement = (field: string) => ({
+    id: "search",
+    operation: "web-search.search",
+    scheme: "bearer",
+    field,
+    destination: { kind: "origin", origin: "https://vendor.example" },
+    pathPrefix: "/",
+    method: "GET",
+    placement: { kind: "bearer" },
+    purpose: { zh: "放置密钥", en: "Place the key" },
+  });
+  const secretFields = (paths: string[]): StaticConfigField[] => [
+    ...paths.map((path) => ({ path, secret: true, hot: false })),
+    { path: "region", secret: false, hot: false },
+  ];
+  const withSecrets = (paths: string[], permissions: Record<string, unknown>) => {
+    const section = sectionOf({
+      provides: ["web-search@1"],
+      permissions: { kv: true, ...permissions },
+    });
+    const properties = Object.fromEntries([
+      ...paths.map((path) => [path, { type: "string", "x-secret": true }]),
+      ["region", { type: "string" }],
+    ]);
+    return {
+      ...section,
+      manifest: { ...section.manifest, config: { deployment: secretFields(paths) } },
+      configSchemas: { deployment: { type: "object", properties } },
+    } as PluginExtensionSection;
+  };
+
+  it.each<[string, PluginExtensionSection, boolean]>([
+    ["an unbrokered secret", withSecrets(["apiKey"], {}), false],
+    [
+      "a secret named by a credential placement",
+      withSecrets(["apiKey"], { credentialPlacements: [placement("apiKey")] }),
+      true,
+    ],
+    [
+      "one of two secrets named by a placement",
+      withSecrets(["apiKey", "other"], { credentialPlacements: [placement("apiKey")] }),
+      false,
+    ],
+    ["no secret at all", withSecrets([], {}), true],
+  ])("secrets: %s: the decision agrees with admission", (_name, section, isolated) => {
+    expect(decided(section)).toBe(isolated);
+    expect(admitted(section)).toBe(isolated);
+  });
+
+  it("refuses a revision whose manifest and config schema disagree on a secret, even a brokered one (#1880 L1)", () => {
+    const section = withSecrets(["apiKey"], { credentialPlacements: [placement("apiKey")] });
+    // the compiled schema no longer marks apiKey secret: the kernel would hand it to the child
+    // while the review shows a broker for it
+    const altered = {
+      ...section,
+      configSchemas: {
+        deployment: {
+          type: "object",
+          properties: { apiKey: { type: "string" }, region: { type: "string" } },
+        },
+      },
+    } as PluginExtensionSection;
+    expect(secretMarkMismatches(altered)).toEqual(["apiKey"]);
+    expect(unbrokeredSecretFields(altered)).toEqual(["apiKey"]);
+    expect(() => assertIsolatedSection(altered)).toThrow(
+      /secret mark of config field apiKey differs between the manifest and its config schema/,
+    );
+    expect(decided(altered)).toBe(false);
+    // the other way round: the schema marks a field the manifest does not
+    const hidden = {
+      ...section,
+      configSchemas: {
+        deployment: {
+          type: "object",
+          properties: {
+            apiKey: { type: "string", "x-secret": true },
+            region: { type: "string", "x-secret": true },
+          },
+        },
+      },
+    } as PluginExtensionSection;
+    expect(secretMarkMismatches(hidden)).toEqual(["region"]);
+    expect(() => assertIsolatedSection(hidden)).toThrow(/config field region/);
+    expect(decided(hidden)).toBe(false);
+    // agreeing marks: isolated
+    expect(secretMarkMismatches(section)).toEqual([]);
+    expect(decided(section)).toBe(true);
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -532,5 +626,53 @@ describe("parity with today's isolated admission", () => {
         host: "available",
       }),
     ).toMatchObject({ server: { mode: "isolated" }, browser: { mode: "full-access" } });
+  });
+});
+
+describe("secrets no broker names (3.3a prerequisite (b))", () => {
+  const keys = ["config.deployment.secret:apiKey", "permissions.kv"];
+
+  it("force server full access, one key per field, when nothing else does", () => {
+    const d = executionDecision({
+      keys,
+      server: true,
+      host: "available",
+      unbrokeredSecrets: ["apiKey", "nested.token"],
+    });
+    expect(d.server).toEqual({
+      mode: "full-access",
+      forcingKeys: [
+        `${SECRET_UNBROKERED_KEY_PREFIX}apiKey`,
+        `${SECRET_UNBROKERED_KEY_PREFIX}nested.token`,
+      ],
+    });
+    const [match] = permissionCatalogMatches(`${SECRET_UNBROKERED_KEY_PREFIX}apiKey`);
+    expect(match).toMatchObject({
+      family: "execution.config.secret-unbrokered",
+      risk: "fullAccess",
+    });
+    expect(d.confirmable).toBe(true);
+  });
+
+  it("leave a revision another key already forces as it was reviewed (its review hash stays)", () => {
+    const forced = ["config.deployment.secret:apiKey", "provides:model-provider@2"];
+    const without = executionDecision({ keys: forced, server: true, host: "available" });
+    const withSecrets = executionDecision({
+      keys: forced,
+      server: true,
+      host: "available",
+      unbrokeredSecrets: ["apiKey"],
+    });
+    expect(withSecrets).toEqual(without);
+  });
+
+  it("change nothing without isolation configured", () => {
+    const d = executionDecision({
+      keys,
+      server: true,
+      host: "not_configured",
+      unbrokeredSecrets: ["apiKey"],
+    });
+    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [HOST_NO_ISOLATION_KEY] });
   });
 });

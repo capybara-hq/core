@@ -36,9 +36,22 @@ const placement = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("body-field"), path: bodyPath }),
 ]);
 
+/**
+ * The provider operations a credential placement can serve. Each is one kernel call whose
+ * isolated invocation may claim references; the kernel bounds each with its own request budget.
+ */
+export const CREDENTIAL_OPERATIONS = [
+  "directory.listMembers",
+  "web-search.search",
+  "web-fetch.fetch",
+] as const;
+
+/** One of {@link CREDENTIAL_OPERATIONS}. */
+export type CredentialOperationName = (typeof CREDENTIAL_OPERATIONS)[number];
+
 const base = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
-  operation: z.enum(["directory.listMembers", "web-search.search"]),
+  operation: z.enum(CREDENTIAL_OPERATIONS),
   destination,
   pathPrefix: path,
   method: z.enum(["GET", "POST"]),
@@ -91,7 +104,7 @@ export type CredentialPlacement =
 
 interface CredentialOperation {
   id: string;
-  operation: "directory.listMembers" | "web-search.search";
+  operation: CredentialOperationName;
   destination: CredentialDestination;
   pathPrefix: string;
   method: "GET" | "POST";

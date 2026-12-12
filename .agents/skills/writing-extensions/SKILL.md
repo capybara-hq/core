@@ -134,8 +134,9 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   answers `overloaded`, logged once per sink, and the fetch fails as `unavailable`. Each `net.fetch` of a
   `web-fetch.fetch` invocation counts, every redirect hop included: the eleventh is refused, logged
   with `plugin`, `orgId` and `hops` only (never the URL), and the call fails with an actionable
-  `ToolError`. The reply's `chars` is at most the `maxChars` asked for. `web-fetch.fetch` reads the org's effective config through its invocation, like a
-  tool. Credential placements cover only `directory.listMembers` and `web-search.search`.
+  `ToolError`. The reply's `chars` is at most the `maxChars` asked for. `web-fetch.fetch` gets the
+  org's public config and `credentialPresent` in its request, like `web-search.search`; its key
+  reaches a request only through a `web-fetch.fetch` credential placement.
 - Review only looks at the static manifest and migration SQL in the package and does not execute extension code; statements in a migration that write outside the extension's own schema, change permissions / roles, create functions / triggers or control transactions (`foreign_schema`), destructive statements (`destructive_migration`) and `DO` blocks (`dynamic_sql`) are listed as sensitive warnings (not rejected). **The digest of the warnings counts toward the revision review** (permission key `migration.warnings:<digest>`, Ruling P4): a new version whose permissions are unchanged but whose migration warnings changed (such as a newly added `GRANT`) also needs re-approval.
 - **Do not run `pnpm pack-plugin` on untrusted source**: packing uses esbuild, resolving against the extension's `node_modules` and bundling dependencies, and then `import`s the bundled entry module to generate the static manifest, so the extension's module top-level code executes on your machine.
 - Unpacking on the kernel side always goes through `extractExtensionPackage` (`packages/kernel/src/extensions/package.ts`, with the same path / type / entry count / unpacked size limits as `readExtensionPackage`; validate with the latter first); do not write your own `tar -x` or use a third-party unpacker.
@@ -369,15 +370,33 @@ the destination policy. The request rejects caller-supplied auth, cookie and aut
 even in manual mode. The host strips authentication, cookie and reflected credential headers.
 The vendor receives the credential and can disclose it in its own response content.
 
-For isolated directory and web search, declare `permissions.credentialPlacements`, then use
+For isolated directory, web search and web fetch, declare `permissions.credentialPlacements`, then use
 `ctx.secrets.configReference(id)` with `ctx.net.fetch`. The host matches the operation, method
 and destination, and adds the reviewed Bearer, named-header or body-field placement. The
 `credentialPresent` flags report whether the declared config fields contain a value. The server
 checks where the secret and URL came from before placing the credential. A platform secret can
 use a reviewed fixed origin or a platform-only URL. An org-overridable URL needs an org-owned
 secret. Directory credential exchanges run in the host against a separate reviewed endpoint.
-The reference lifetime also bounds the final response read. A long-running provider needs a
-contract with an explicit larger request budget before it can use this mechanism.
+A config reference must be claimed by one `net.fetch` within 30 seconds of issue, and works once:
+a provider takes one reference per request (each redirect hop is a new request). Once claimed, the
+request, its response body read included, may run for its operation's request budget
+(`CREDENTIAL_REQUEST_BUDGET_MS` in `credential-broker.ts`: `directory.listMembers` and
+`web-search.search` 30 s, `web-fetch.fetch` 600 s), never past the invocation's deadline;
+revoking the placement key ends it at once. A new operation joins `CREDENTIAL_OPERATIONS` in the
+SDK and states its budget in that table (the kernel does not compile otherwise).
+
+**The isolated tier hands an extension no secret value (3.3a).** Every config version and
+projection an isolated child receives has its secret fields removed; projections carry their
+presence (`credentialPresent`). An isolated tool cannot read a secret from its config: it uses a
+placement. Every secret deployment field of a revision must be named by a reviewed broker (a
+credential placement's `field` or exchange `configField`, a push delivery endpoint's credential
+fields, an identity policy's `clientSecretField`); otherwise the execution decision forces server
+full access with `execution.config.secret-unbrokered:<field>` (when nothing else forces it) and
+`assertIsolatedSection` refuses the revision, through the one predicate
+`unbrokeredSecretFields`. A field's secret mark must be the same in the manifest and the
+compiled config schema (the kernel strips, stores and redacts by the schema's): one that differs
+counts as unbrokered and is refused isolation with the field named (`secretMarkMismatches`;
+`capybara-plugin check` rule `perm-secret-mark`).
 
 Use `ctx.secrets.get(orgId, name)` only when the protocol needs plaintext. It requires a separate
 named raw-read permission in the verified org. Neither capability can list stored names. Secret

@@ -33,7 +33,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { z } from "zod";
-import { secretValues } from "../../config/fields.js";
+import { secretValues, withoutSecrets } from "../../config/fields.js";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import {
   assertExtensionSchemaOwner,
@@ -1118,7 +1118,9 @@ async function bind(
           orgId,
           role,
           mode: setupCheck ? "setupCheck" : mode,
-          config: codecCall?.credentialOperation ? {} : config,
+          // the isolated tier hands an extension no secret value (3.3a): a brokered secret reaches
+          // a request only through its broker; the rest of the config travels as is
+          config: codecCall?.credentialOperation ? {} : withoutSecrets(deploymentSchema, config),
           ...(credentialConfig && { credentialConfig }),
           signal,
           authoritySignal: grant.authoritySignal,
@@ -1597,7 +1599,9 @@ async function bind(
     case "web-fetch": {
       // plan task 3.2e: `fetch` is leased (past the unary ceiling, bounded by the WebFetch call's
       // deadline), its markdown arrives through the invocation's sink, and its `net.fetch`
-      // requests are bounded; `configured` stays a short unary call
+      // requests are bounded; `configured` stays a short unary call. 3.3a prerequisite (a): the
+      // child gets the public config and credential presence only; the key reaches the provider's
+      // request through a `web-fetch.fetch` credential placement
       // `configured` answers through the lane, so asynchronously; the kernel awaits it either way
       const point: Omit<WebFetchProvider, "configured"> & { configured?: ProviderConfigured } = {
         ...(descriptor.configured && {
@@ -1618,13 +1622,19 @@ async function bind(
               ),
             ),
         }),
-        fetch: async ({ url, orgId, config, signal }) => {
+        fetch: async ({ url, orgId, signal }) => {
           const maxChars = webFetchChars(webFetchMaxChars?.() ?? WEB_FETCH_DEFAULT_CHARS);
           return send<WebFetchPage>(
             "web-fetch.fetch",
-            (codec) => [fetchRequest({ url, orgId: codec.laneScope().orgId, maxChars })],
-            // the provider reads the org's effective config through the invocation, like a tool
-            { orgId, config, signal },
+            (codec, config) => [
+              fetchRequest({
+                url,
+                orgId: codec.laneScope().orgId,
+                maxChars,
+                ...projectProviderConfig(deploymentSchema, config),
+              }),
+            ],
+            { orgId, config: {}, signal },
             {
               codecCall: {
                 point: webFetchCodec.point,
@@ -1633,6 +1643,7 @@ async function bind(
                 roles: ["api", "worker"],
                 sinkBytes: webFetchSinkBytes(maxChars),
                 netFetchLimit: WEB_FETCH_NET_LIMIT,
+                credentialOperation: "web-fetch.fetch",
               },
               finish: (value, codec) =>
                 fetchReply(value, codec.sink, codec.netFetchCount, maxChars),

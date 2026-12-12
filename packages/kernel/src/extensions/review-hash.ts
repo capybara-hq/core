@@ -110,6 +110,8 @@ export interface ReviewInput {
   server: boolean;
   client?: ExecutionInput["client"];
   configSchemaIsolatable?: boolean;
+  /** {@link ExecutionInput.unbrokeredSecrets}: shown only through the decision it changes. */
+  unbrokeredSecrets?: readonly string[];
   /**
    * TESTS ONLY ({@link ExecutionInput.testIsolatedPoints}, from `KERNEL_ISOLATION_TEST_SEAMS`):
    * only the decision it changes is displayed, never the list itself.
@@ -189,6 +191,7 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
     ...(input.configSchemaIsolatable !== undefined && {
       configSchemaIsolatable: input.configSchemaIsolatable,
     }),
+    ...(input.unbrokeredSecrets !== undefined && { unbrokeredSecrets: input.unbrokeredSecrets }),
     ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
   const { rows, missing } = grantPurposeRows(input.set, execution);

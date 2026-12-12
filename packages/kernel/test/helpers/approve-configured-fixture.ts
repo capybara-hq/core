@@ -1,13 +1,16 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test handles over an untyped Kysely
 import { createHash } from "node:crypto";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import type { Kysely } from "kysely";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { executionDecision, type HostIsolation } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { deploymentConfigIsolatable } from "../../src/extensions/isolated/admission.js";
+import {
+  deploymentConfigIsolatable,
+  unbrokeredSecretFields,
+} from "../../src/extensions/isolated/admission.js";
 import { PLUGINS_CHANGED_TOPIC } from "../../src/extensions/lifecycle-topics.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
@@ -40,6 +43,7 @@ export async function grantDeclaredRevision(
     client: facts.section.client !== undefined ? {} : undefined,
     host: opts.host ?? "not_configured",
     configSchemaIsolatable: deploymentConfigIsolatable(facts.section as never),
+    unbrokeredSecrets: unbrokeredSecretFields(facts.section as PluginExtensionSection),
   });
   const { rows, missing } = grantPurposeRows(facts.set, decision);
   if (missing.length > 0) {

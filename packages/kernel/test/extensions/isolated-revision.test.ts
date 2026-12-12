@@ -113,16 +113,39 @@ const section: PluginExtensionSection = {
     name: "isolated",
     sdk: "*",
     version: "1.0.0",
-    provides: [],
+    // a search provider whose key the kernel places (3.3a): its secret `token` is brokered, so
+    // the revision fits the isolated tier, and no config version carries the token
+    provides: ["web-search@1"],
     requires: [],
     optional: [],
-    permissions: { tools: ["check"], setupChecks: ["check"] },
-    config: { deployment: [] },
+    permissions: {
+      tools: ["check"],
+      setupChecks: ["check"],
+      credentialPlacements: [
+        {
+          id: "search",
+          operation: "web-search.search",
+          scheme: "bearer",
+          field: "token",
+          destination: { kind: "origin", origin: "https://vendor.example" },
+          pathPrefix: "/",
+          method: "GET",
+          placement: { kind: "bearer" },
+          purpose: { en: "Place the key", zh: "放置密钥" },
+        },
+      ],
+    },
+    config: {
+      deployment: [
+        { path: "token", secret: true, hot: false },
+        { path: "region", secret: false, hot: false },
+      ],
+    },
   },
   configSchemas: {
     deployment: {
       type: "object",
-      properties: { token: { type: "string", "x-secret": true } },
+      properties: { token: { type: "string", "x-secret": true }, region: { type: "string" } },
     },
   },
 };
@@ -139,7 +162,7 @@ const call: Parameters<ToolHandler>[1] = {
   conversationId: "conversation",
   rootConversationId: "conversation",
   callId: "call",
-  config: { token: "config-sek" },
+  config: { token: "config-sek", region: "eu" },
   signal: new AbortController().signal,
 };
 
@@ -164,7 +187,12 @@ async function fixture(
   let source: TriggerSourceWithDeadline | undefined;
   let identitySource: IdentitySource | undefined;
   const logs: string[] = [];
-  const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
+  const effective = vi.fn(async () => ({
+    ok: true as const,
+    config: { token: "config-sek", region: "eu" },
+    // where the config came from: a revision with credential placements requires it
+    source: "platform" as const,
+  }));
   const draining = new AbortController();
   const ctx = {
     signal: new AbortController().signal,
@@ -192,6 +220,8 @@ async function fixture(
       if (point === "identity-source@1") identitySource = impl as IdentitySource;
       else source = impl as TriggerSourceWithDeadline;
     },
+    // the credential broker of the fixture's placement holds it; no test sends a request
+    net: { fetch: vi.fn() },
     ...identity?.context,
   } as unknown as KernelExtensionContext;
   const adapter = await isolatedRevision({
@@ -341,16 +371,20 @@ it("keeps reviewed read-only hints when the tool explicitly requires approval", 
   await expect(adapter.tool()).resolves.toEqual({ content: [] });
 });
 
-it.each([{ token: "resolved-by-kernel" }, undefined])(
-  "passes the caller's resolved config %j without another lookup",
-  async (config) => {
+it.each([
+  { config: { token: "resolved-by-kernel", region: "eu" }, child: { region: "eu" } },
+  { config: undefined, child: undefined },
+])(
+  "passes the caller's resolved config $config without another lookup, without its secrets",
+  async ({ config, child }) => {
     const adapter = await fixture();
     await adapter.setup();
     await expect(adapter.tool({ ...call, config })).resolves.toEqual({ content: [] });
     expect(adapter.effective).not.toHaveBeenCalled();
     const [, args, scope] = transport.invoke.mock.lastCall ?? [];
     expect(args?.[1]).not.toHaveProperty("config");
-    expect(scope).toMatchObject({ config });
+    // the isolated tier hands an extension no secret value (3.3a): the token stays with the kernel
+    expect(scope?.config).toEqual(child);
   },
 );
 
@@ -573,7 +607,7 @@ it("binds worker callbacks to the worker role even on an API-only replica", asyn
   expect(transport.invoke).toHaveBeenCalledWith(
     "queue:job",
     [{ job: "id" }],
-    expect.objectContaining({ role: "worker", orgId: "org-a", config: { token: "config-sek" } }),
+    expect.objectContaining({ role: "worker", orgId: "org-a", config: { region: "eu" } }),
   );
   const api = await fixture(["api"]);
   await api.setup();
@@ -599,7 +633,7 @@ it("keeps API and worker invocations of the same callback on distinct roles", as
   expect(transport.invoke).toHaveBeenLastCalledWith(
     "tool:check",
     expect.any(Array),
-    expect.objectContaining({ role: "worker", orgId: "org-a", config: { token: "config-sek" } }),
+    expect.objectContaining({ role: "worker", orgId: "org-a", config: { region: "eu" } }),
   );
 });
 
@@ -611,8 +645,6 @@ async function identitySetupCheckFixture(
   const schema = z.object({
     clientId: z.string().meta(platform),
     secret: secret(z.string()).meta({ ...platform, secret: true }),
-    // A secret the policy does not name is still kept from the child, by its secret metadata.
-    probeKey: secret(z.string()).meta({ ...platform, secret: true }),
     allowed: z.array(z.string()).meta(platform),
     unlisted: z.string().meta(platform),
   });
@@ -667,7 +699,7 @@ async function identitySetupCheckFixture(
 
 describe("an isolated call's method limit starts at its lane (#1519)", () => {
   const METHOD_MS = identitySourceCodec.methods.authorizeUrl.maxTimeoutMs;
-  const config = { clientId: "client", secret: "s", probeKey: "p", allowed: [], unlisted: "u" };
+  const config = { clientId: "client", secret: "s", allowed: [], unlisted: "u" };
   const args = (signal: AbortSignal) => ({
     signal,
     config,
@@ -817,7 +849,6 @@ it("gives an isolated identity source's setup checks the policy projection, neve
   await adapter.setupCheck({
     clientId: "client",
     secret: "host-client-secret",
-    probeKey: "host-probe-key",
     allowed: ["team.example"],
     unlisted: "raw-only",
   });
@@ -849,7 +880,7 @@ it("never forwards a target's config for an isolated identity source, whatever i
   const adapter = await identitySetupCheckFixture();
   await adapter.setup();
   await adapter.setupCheck(
-    { clientId: "client", secret: "host-client-secret", probeKey: "k", allowed: [], unlisted: "u" },
+    { clientId: "client", secret: "host-client-secret", allowed: [], unlisted: "u" },
     { kind: "channel-connection", connectionId: "c1", config: { botToken: "host-bot-token" } },
   );
   const [, args] = transport.invoke.mock.calls.at(-1) ?? [];
@@ -933,7 +964,7 @@ it("redacts isolated config and dedicated login credentials before logging", asy
   });
 });
 
-it("keeps the kernel's redaction snapshot independent of config mutations by the child", async () => {
+it("never hands an isolated tool a secret config value, and keeps the kernel's copy from the child's mutations", async () => {
   const adapter = await fixture();
   await adapter.setup();
   const root = await mkdtemp(join(tmpdir(), "cap-isolated-config-log-"));
@@ -959,9 +990,8 @@ it("keeps the kernel's redaction snapshot independent of config mutations by the
         permissions: { tools: ["check"] },
         setup(ctx) {
           ctx.tools.register({name: "check", description: "Check", inputSchema: {}}, (_input, call) => {
-            const original = call.config.token;
-            call.config.token = "changed by the child";
-            ctx.log.info("Status: " + original);
+            ctx.log.info("Status: " + JSON.stringify(call.config));
+            call.config.region = "changed by the child";
             return { content: [] };
           });
         },
@@ -988,12 +1018,13 @@ it("keeps the kernel's redaction snapshot independent of config mutations by the
       });
       return { content: [] };
     });
-    const config = { token: "original-private-token" };
+    const config = { token: "original-private-token", region: "eu" };
     await adapter.tool({ ...call, config });
     await Promise.all(requests);
-    expect(config.token).toBe("original-private-token");
+    expect(config).toEqual({ token: "original-private-token", region: "eu" });
+    // the child saw the public field only (3.3a): no secret value to leak, redacted or not
     expect(JSON.parse(adapter.logs[0] ?? "{}")).toMatchObject({
-      extensionMessage: "Status: [REDACTED]",
+      extensionMessage: 'Status: {"region":"eu"}',
     });
     const telemetry = adapter.logs.join("\n");
     expect(telemetry).not.toContain(config.token);
@@ -1272,7 +1303,7 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
         query: "query canary",
         maxResults: 1,
         orgId: "org-a",
-        config: {},
+        config: { region: "eu" },
         credentialPresent: { token: true },
       },
     ]);
@@ -1302,7 +1333,7 @@ it("dispatches isolated search with the caller's absolute deadline and suppresse
 describe("isolated web fetch (3.2e)", () => {
   const page = "héllo ".repeat(20_000);
 
-  it("leases the fetch in a stream slot, gives the provider the org's config and reads the page from the sink", async () => {
+  it("leases the fetch in a stream slot, gives the provider the org's public config and reads the page from the sink", async () => {
     transport.register.mockResolvedValue([
       { kind: "web-fetch", id: "web-fetch", configured: false },
     ]);
@@ -1310,11 +1341,18 @@ describe("isolated web fetch (3.2e)", () => {
       const codec = scope.codec;
       if (!codec) throw new Error("Fetch did not have a codec");
       codec.bindLane({ ...codec.scope, lane: "test-lane" });
+      // the org's effective config, resolved by the kernel: public fields and the key's presence
+      // only (3.3a prerequisite (a)); the key reaches the request through its placement
       expect((args as unknown as () => unknown[])()).toEqual([
-        { url: "https://example.test/page", orgId: "org-a", maxChars: 400_000 },
+        {
+          url: "https://example.test/page",
+          orgId: "org-a",
+          maxChars: 400_000,
+          config: { region: "eu" },
+          credentialPresent: { token: true },
+        },
       ]);
-      // the provider reads its credentials from the org's effective config, like a tool
-      expect(scope.config).toEqual({ token: "fetch-sek" });
+      expect(scope.config).toEqual({});
       expect(scope.work).toBe("stream");
       expect(scope.lease).toEqual({ hardMs: 610_000 });
       // two phases: the lane start budget before the lane is ready, then the method limit (600 s)

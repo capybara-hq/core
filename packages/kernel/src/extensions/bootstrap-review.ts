@@ -21,7 +21,7 @@ import type { MergedBootstrapEntry, MergedBootstrapManifest } from "./bootstrap-
 import { resolveBootstrapPackages, scanOfflineDir } from "./bootstrap-packages.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import type { HostIsolation } from "./execution-realm.js";
-import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { uncoveredForcing, unreviewedForcing } from "./isolated/tier.js";
@@ -320,6 +320,7 @@ export function bootstrapRevisionDisplay(
     server: true,
     client: section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
+    unbrokeredSecrets: unbrokeredSecretFields(section),
     ...(o.testIsolatedPoints !== undefined && { testIsolatedPoints: o.testIsolatedPoints }),
     approvalScope: o.approvalScope ?? scopeOf(input),
     authority: o.authority,

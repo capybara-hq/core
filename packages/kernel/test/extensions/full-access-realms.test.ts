@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import {
+  configJsonSchema,
   defineExtension,
   type PluginExtensionSection,
+  secret,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
-import { HOST_NO_ISOLATION_KEY } from "../../src/extensions/execution-realm.js";
+import {
+  HOST_NO_ISOLATION_KEY,
+  SECRET_UNBROKERED_KEY_PREFIX,
+} from "../../src/extensions/execution-realm.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import {
@@ -109,6 +115,36 @@ describe("revision placements by execution decision", () => {
     const e = revisionPlacementOf(install(kvOnly), "failing", undefined);
     expect(e).toMatchObject({ placement: "unavailable" });
     expect(e.decision.server).toEqual({ mode: "unavailable", reason: "isolation_unavailable" });
+  });
+
+  it("a secret no broker names surfaces once another forcing reason is retired: review, never isolation (#1880 L2)", () => {
+    // a web-fetch provider whose key no placement names, in full access for its point today
+    const deployment = z.object({ apiKey: secret(z.string()) });
+    const section = sectionOf(
+      { provides: ["web-fetch@1"], config: { deployment } },
+      { configSchemas: { deployment: configJsonSchema(deployment) } },
+    );
+    const provider = "execution.provider.unsupported:web-fetch@1";
+    const reviewed = grant({ server: [provider] });
+    // today: the point's own key forces full access; the secret adds nothing (the grant fits)
+    expect(revisionPlacementOf(install(section), "available", reviewed)).toMatchObject({
+      placement: "in_process",
+      uncovered: {},
+    });
+    // the point becomes isolatable (the seam stands in for the catalog marking it, 3.3a): the
+    // provider key is gone, the unbrokered secret now forces full access, which the grant never
+    // reviewed: the revision waits for a review instead of running isolated with its key
+    const marked = revisionPlacementOf(install(section), "available", reviewed, ["web-fetch@1"]);
+    expect(marked).toMatchObject({
+      placement: "pending_review",
+      uncovered: { server: [`${SECRET_UNBROKERED_KEY_PREFIX}apiKey`] },
+    });
+    expect(marked.decision.server).toEqual({
+      mode: "full-access",
+      forcingKeys: [`${SECRET_UNBROKERED_KEY_PREFIX}apiKey`],
+    });
+    // and admission refuses to isolate it whatever placement a caller computed
+    expect(() => assertIsolatedSection(section)).toThrow();
   });
 
   it("an unsupported contract runs in process under its reviewed full access", () => {
