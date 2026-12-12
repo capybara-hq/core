@@ -6,19 +6,25 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
-import { databaseOf } from "../../src/db/extension-db.js";
+import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
+import { databaseOf, pluginSchemaName } from "../../src/db/extension-db.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
+import {
+  EXTENSION_DB_RECONCILE_QUEUE,
+  extensionDbReconcileJobId,
+} from "../../src/extensions/db-login-jobs.js";
 import { ExtensionDbLoginReconciler } from "../../src/extensions/db-login-reconcile.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { handoffTable } from "../../src/infra/database/extension-handoff.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import {
   buildKernelWithConfig,
   prepareRlsTestConfig,
@@ -163,6 +169,43 @@ it("provisions the login once: a late reconcile on the other replica changes not
   expect(await provisionedAudits(name)).toHaveLength(1);
 });
 
+it("does not request a repair when another worker registers the handoff after the relay scan", async () => {
+  const name = "dbr-relay";
+  const schema = pluginSchemaName(name);
+  await desire(a, name);
+  // Discovery can see the new table before the first reconcile records its identity.
+  await db.insertInto("extension_handoff_tables").values({ schema_name: schema }).execute();
+  const relay = b.app.get(ExtensionEffectRelay);
+  const acquire = relay.lockService.acquire.bind(relay.lockService);
+  // Only intercept this pass, even if a scheduled relay runs on the same replica.
+  const { signal } = new AbortController();
+  const lock = vi.spyOn(relay.lockService, "acquire").mockImplementation(async (key, opts) => {
+    if (key === `extension-effect-relay-${name}` && opts.signal === signal) {
+      await a.app.get(ExtensionDbLoginReconciler).reconcile(name);
+    }
+    return acquire(key, opts);
+  });
+  try {
+    await relay.relayOnce(signal);
+  } finally {
+    lock.mockRestore();
+  }
+  expect(
+    await db
+      .selectFrom("extension_db_logins")
+      .select(["state", "generation", "reconciled_generation"])
+      .where("name", "=", name)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ state: "ready", generation: 1, reconciled_generation: 1 });
+  expect(
+    await db
+      .selectFrom("extension_handoff_tables")
+      .select("missing")
+      .where("schema_name", "=", schema)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ missing: false });
+});
+
 it("keeps an extension off on the api and gateway replica while its login is not ready", async () => {
   expect(edge.app.get(ExtensionRegistry).current(GATED)).toBeUndefined();
   expect(
@@ -221,3 +264,58 @@ it("single mode: the writers owe nothing and the retry refuses", async () => {
     code: "extension.db_login_unavailable",
   });
 });
+
+it.each(["handoff_missing", "handoff_foreign"] as const)(
+  "records %s and queues one repair across replicas for an unchanged registration",
+  async (code) => {
+    // Drive both passes explicitly so the scheduled relay cannot report the fault first.
+    for (const worker of [a, b])
+      worker.app.get(LockedIntervalScheduler).stop("extension-handoff-relay");
+    const name = code === "handoff_missing" ? "dbr-missing" : "dbr-owner";
+    await desire(a, name);
+    expect(await a.app.get(ExtensionDbLoginReconciler).reconcile(name)).toEqual({
+      outcome: "ready",
+    });
+    const registration = () =>
+      db
+        .selectFrom("extension_handoff_tables")
+        .select(["handoff_oid", "handoff_owner", "missing"])
+        .where("schema_name", "=", pluginSchemaName(name))
+        .executeTakeFirstOrThrow();
+    const before = await registration();
+    expect(before.missing).toBe(false);
+    const table = sql.table(handoffTable(name));
+    if (code === "handoff_missing") await sql`drop table ${table}`.execute(raw);
+    else await sql`alter table ${table} owner to current_user`.execute(raw);
+
+    const relay = a.app.get(ExtensionEffectRelay);
+    const error = vi.spyOn(relay.log, "error");
+    try {
+      await relay.relayOnce();
+      expect(error).toHaveBeenCalledWith(
+        "Extension handoff health fault",
+        expect.objectContaining({ plugin: name, code }),
+      );
+    } finally {
+      error.mockRestore();
+    }
+    await b.app.get(ExtensionEffectRelay).relayOnce();
+    expect(await registration()).toEqual({ ...before, missing: true });
+    expect(
+      await db
+        .selectFrom("extension_db_logins")
+        .select(["generation", "reconciled_generation"])
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ generation: 2, reconciled_generation: 1 });
+    // Generation 1 is the original install. Only one repair should follow it.
+    const jobs = await db
+      .selectFrom("outbox")
+      .select("job_id")
+      .where("queue", "=", EXTENSION_DB_RECONCILE_QUEUE)
+      .where(sql<boolean>`data->>'name' = ${name}`)
+      .where("job_id", "!=", extensionDbReconcileJobId(name, 1))
+      .execute();
+    expect(jobs).toEqual([{ job_id: extensionDbReconcileJobId(name, 2) }]);
+  },
+);
