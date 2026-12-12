@@ -15,6 +15,7 @@ import {
 import {
   type Expression,
   type ExpressionBuilder,
+  expressionBuilder,
   type RawBuilder,
   type SqlBool,
   sql,
@@ -691,4 +692,123 @@ export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<bo
     .limit(1)
     .executeTakeFirst();
   return historical !== undefined;
+}
+
+/** A warm permit cannot be supplied to readIsolatedGrant or used to acquire a serving lease. */
+export interface InstallWarmPermit {
+  attemptId: string;
+  plugin: string;
+  sha256: string;
+  configHash: string;
+  permissions: PermissionSet;
+}
+
+/** Internal predicate for a migration or lane preparation. Both revisions must still be live. */
+export function warmInstallQuery(db: KernelSchemaDb, permit: InstallWarmPermit, orgId?: string) {
+  let q = grants(db)
+    .innerJoin("extension_install_attempts as a", "a.plugin", "g.plugin")
+    .innerJoin("extension_installs as i", "i.name", "a.plugin")
+    .innerJoin("extension_packages as p", "p.sha256", "a.target_sha")
+    .innerJoin("extension_packages as old_package", "old_package.sha256", "a.previous_sha")
+    .innerJoin("extension_revision_grants as old_grant", "old_grant.plugin", "a.plugin")
+    .where("a.id", "=", permit.attemptId)
+    .where("a.plugin", "=", permit.plugin)
+    .where("a.config_hash", "=", permit.configHash)
+    .where("a.target_sha", "=", permit.sha256)
+    .where("a.phase", "in", ["warming", "freezing"])
+    .where("a.expires_at", ">", sql<Date>`clock_timestamp()`)
+    .where("i.desired_state", "=", "enabled")
+    .whereRef("i.install_generation", "=", "a.install_generation")
+    .whereRef("i.sha256", "=", "a.previous_sha")
+    .whereRef("i.version", "=", "a.previous_version")
+    .whereRef("i.approved_version", "=", "a.previous_version")
+    .whereRef("i.approved_sha512", "=", "a.previous_sha512")
+    .whereRef("i.approved_generation", "=", "a.previous_generation")
+    .whereRef("old_package.name", "=", "a.plugin")
+    .whereRef("old_package.version", "=", "a.previous_version")
+    .whereRef("old_package.sha512", "=", "a.previous_sha512")
+    .whereRef("old_grant.version", "=", "a.previous_version")
+    .whereRef("old_grant.sha512", "=", "a.previous_sha512")
+    .whereRef("old_grant.generation", "=", "a.previous_generation")
+    .where("old_grant.state", "in", ["approved", "partially_revoked"])
+    .whereRef("p.name", "=", "a.plugin")
+    .whereRef("p.package_name", "=", "old_package.package_name")
+    .whereRef("p.version", "=", "a.target_version")
+    .whereRef("p.sha512", "=", "a.target_sha512")
+    .whereRef("g.version", "=", "a.target_version")
+    .whereRef("g.sha512", "=", "a.target_sha512")
+    .whereRef("g.generation", "=", "a.target_generation")
+    .whereRef("g.review_hash", "=", "a.review_hash")
+    .where("g.state", "=", "approved");
+  if (!autoGrantsCount())
+    q = q.where("g.authority", "<>", "auto").where("old_grant.authority", "<>", "auto");
+  for (const key of blockingKeys(permissionKeysOf(permit.permissions))) q = q.where(servesKey(key));
+  if (orgId !== undefined) {
+    q = q
+      .where(grantReachesOrg(expressionBuilder<GrantsDb, "g">(), orgId))
+      .where(({ exists }) => exists(enabledExtensionsQuery(db, orgId, permit.plugin)));
+  }
+  return q;
+}
+
+/** Authorization for a warm start only. A staged migration must have finished first. */
+export async function mayPrewarmInstall(
+  db: KernelSchemaDb,
+  permit: InstallWarmPermit,
+  orgId?: string,
+): Promise<boolean> {
+  const row = await warmInstallQuery(db, permit, orgId)
+    .where("a.migrated_at", "is not", null)
+    .select("a.id")
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+/** Only the old invocation's recheck may use this, never fresh admission or a retry. */
+export async function confirmInstallPredecessor(
+  db: KernelSchemaDb,
+  input: {
+    plugin: string;
+    attemptId: string;
+    sha256: string;
+    generation: number;
+    orgId?: string;
+    permissions: PermissionSet;
+  },
+): Promise<boolean> {
+  let q = grants(db)
+    .innerJoin("extension_install_attempts as a", "a.plugin", "g.plugin")
+    .innerJoin("extension_installs as i", "i.name", "a.plugin")
+    .innerJoin("extension_revision_grants as successor", "successor.plugin", "a.plugin")
+    .whereRef("successor.version", "=", "a.target_version")
+    .whereRef("successor.sha512", "=", "a.target_sha512")
+    .whereRef("successor.generation", "=", "a.target_generation")
+    .whereRef("successor.review_hash", "=", "a.review_hash")
+    .where("successor.state", "in", ["approved", "partially_revoked"])
+    .where("a.id", "=", input.attemptId)
+    .where("a.plugin", "=", input.plugin)
+    .where("a.phase", "=", "published")
+    .where("a.drain_until", ">", sql<Date>`clock_timestamp()`)
+    .where("a.previous_sha", "=", input.sha256)
+    .where("g.generation", "=", input.generation)
+    .whereRef("g.version", "=", "a.previous_version")
+    .whereRef("g.sha512", "=", "a.previous_sha512")
+    .whereRef("g.generation", "=", "a.previous_generation")
+    .where("g.state", "in", ["approved", "partially_revoked"])
+    .where("i.desired_state", "=", "enabled")
+    .whereRef("i.install_generation", "=", "a.published_generation")
+    .whereRef("i.sha256", "=", "a.target_sha")
+    .whereRef("i.approved_version", "=", "a.target_version")
+    .whereRef("i.approved_sha512", "=", "a.target_sha512")
+    .whereRef("i.approved_generation", "=", "a.target_generation");
+  if (!autoGrantsCount())
+    q = q.where("g.authority", "<>", "auto").where("successor.authority", "<>", "auto");
+  for (const key of blockingKeys(permissionKeysOf(input.permissions))) q = q.where(servesKey(key));
+  const orgId = input.orgId;
+  if (orgId !== undefined) {
+    q = q
+      .where(grantReachesOrg(expressionBuilder<GrantsDb, "g">(), orgId))
+      .where(({ exists }) => exists(enabledExtensionsQuery(db, orgId, input.plugin)));
+  }
+  return (await q.select("a.id").executeTakeFirst()) !== undefined;
 }

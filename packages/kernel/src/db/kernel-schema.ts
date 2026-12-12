@@ -1924,6 +1924,7 @@ export interface ExtensionBlobsTable {
 
 /** 0030, renamed in 0041: one install record (desired state) per extension. */
 export interface ExtensionInstallsTable {
+  install_generation: Generated<string>;
   name: string;
   sha256: string;
   version: string;
@@ -1957,6 +1958,37 @@ export interface ExtensionInstallsTable {
   /** 0235: a candidate revision waiting for review (it may have no grant), or NULL. */
   candidate_version: ColumnType<string | null, string | null | undefined, string | null>;
   candidate_sha512: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
+/** 0264: candidate approval and predecessor identity stay separate from serving authority. */
+export interface ExtensionInstallAttemptsTable {
+  id: string;
+  plugin: string;
+  install_generation: string;
+  previous_sha: string;
+  previous_version: string;
+  previous_sha512: string;
+  previous_generation: number;
+  target_sha: string;
+  target_version: string;
+  target_sha512: string;
+  target_generation: number;
+  review_hash: string;
+  config_hash: string;
+  phase: Generated<"warming" | "freezing" | "published" | "aborted">;
+  expires_at: Ts;
+  migrated_at: TsNullable;
+  published_generation: Generated<string | null>;
+  drain_until: TsNullable;
+}
+
+export interface ExtensionInstallParticipantsTable {
+  attempt_id: string;
+  replica_id: string;
+  incarnation: string | null;
+  targets_hash: string | null;
+  warmed_at: TsNullable;
+  frozen_at: TsNullable;
 }
 
 /** 0235: one admin approval bound to an exact package revision (see extensions/revision-grants.ts). */
@@ -2126,6 +2158,9 @@ export interface ExtensionUsageBatchesTable {
 
 /** Each replica's isolation supervisor readiness and revision placements (0239, 0247). */
 export interface ExtensionReplicaIsolationTable {
+  cutover_protocol: Generated<number | null>;
+  cutover_incarnation: Generated<string | null>;
+  cutover_reported_at: TsNullable;
   replica_id: string;
   state: "available" | "failing" | "not_configured";
   failed_check: "guard_reachability" | "engine_runtime" | "image" | "postgres_socket" | null;
@@ -2839,6 +2874,8 @@ export interface KernelDatabase {
   extension_packages: ExtensionPackagesTable;
   extension_blobs: ExtensionBlobsTable;
   extension_installs: ExtensionInstallsTable;
+  extension_install_attempts: ExtensionInstallAttemptsTable;
+  extension_install_participants: ExtensionInstallParticipantsTable;
   extension_revision_grants: ExtensionRevisionGrantsTable;
   extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;

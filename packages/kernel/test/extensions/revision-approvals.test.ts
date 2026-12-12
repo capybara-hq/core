@@ -489,6 +489,44 @@ describe("enforcing decisions", () => {
 });
 
 describe("promotion", () => {
+  it("prepares continuity without publishing either a serving or a review pointer", async () => {
+    const name = "prepare-continuity";
+    const a = await stored(name, "1.0.0");
+    const b = await stored(name, "2.0.0");
+    await asPlatform("install the serving package", () =>
+      k.app.get(ExtensionAdminOps).install(name, a.sha256, null),
+    );
+    await grants.record({
+      revision: a.revision,
+      purposes: [{ key: "permissions.network:api.example.com", ...purpose }],
+      reviewHash: "source",
+      approvalScope: { mode: "optional" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    await approvals.promote(a.revision, { publisher });
+    const before = await grants.installRevisions(name);
+    const set = permissionSetOfPackage(
+      await readExtensionPackage(b.bytes, {
+        maxBytes: 64 * 1024 * 1024,
+        hostSdkVersion: SDK_VERSION,
+      }),
+    );
+    const tx = k.app.get(TransactionHost);
+    const prepare = () => approvals.prepareForCutover(b.revision, set, { publisher }, "upgrade");
+    await expect(
+      tx.run(async () => {
+        expect(await prepare()).toMatchObject({ status: "prepared", continued: true });
+        throw new Error("Catalog approval failed");
+      }),
+    ).rejects.toThrow("Catalog approval failed");
+    expect(await grants.live(b.revision)).toBeUndefined();
+    expect(await grants.installRevisions(name)).toEqual(before);
+    expect(await tx.run(prepare)).toMatchObject({ status: "prepared", continued: true });
+    expect(await grants.installRevisions(name)).toEqual(before);
+  });
+
   it("promotes under its own grant, continues to a later revision, and rolls back to its own grant", async () => {
     const v1 = await stored("promote-p", "1.0.0");
     const v2 = await stored("promote-p", "2.0.0");

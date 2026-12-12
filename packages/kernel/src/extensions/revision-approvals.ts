@@ -631,6 +631,18 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     return this.promoteIn(candidate, evidence, kind, purposes);
   }
 
+  /** The caller has verified the package and evidence. Keep the serving pointer on A.
+   * Recording a continuity grant joins the attempt transaction and rolls back with it. */
+  @Transactional({ propagation: "mandatory" })
+  async prepareForCutover(
+    candidate: RevisionIdentity,
+    set: PermissionSet,
+    evidence: PromotionEvidence,
+    kind: PromotionKind,
+  ) {
+    return this.resolvePromotion(candidate, evidence, kind, purposeRowsOf(set));
+  }
+
   @Transactional()
   private async promoteIn(
     candidate: RevisionIdentity,
@@ -638,10 +650,34 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     kind: PromotionKind,
     purposes: PromotionPurposes,
   ): Promise<PromotionOutcome> {
-    const pending = async (reason: string): Promise<PromotionOutcome> => {
+    const result = await this.resolvePromotion(candidate, evidence, kind, purposes);
+    if (result.status === "pending") {
       await this.grants.setCandidate(candidate.plugin, candidate);
-      return { status: "pending", reason };
-    };
+      return result;
+    }
+    try {
+      await this.grants.promote(candidate);
+    } catch (err) {
+      if (
+        !result.continued &&
+        err instanceof RevisionGrantError &&
+        (err.code === "not_found" || err.code === "terminal")
+      ) {
+        await this.grants.setCandidate(candidate.plugin, candidate);
+        return { status: "pending", reason: err.message };
+      }
+      throw err;
+    }
+    return { ...result, status: "promoted" };
+  }
+
+  private async resolvePromotion(
+    candidate: RevisionIdentity,
+    evidence: PromotionEvidence,
+    kind: PromotionKind,
+    purposes: PromotionPurposes,
+  ) {
+    const pending = (reason: string) => ({ status: "pending" as const, reason });
     // the install row first, then the grant: the lock order every grant writer keeps
     await this.kdb.db
       .selectFrom("extension_installs")
@@ -650,22 +686,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .forNoKeyUpdate()
       .execute();
     const own = await this.grants.live(candidate);
-    if (own) {
-      try {
-        // rechecked under the grant's row lock: a revocation committed since the read leaves the
-        // revision a candidate (pending review); it never fails the install that called
-        await this.grants.promote(candidate);
-      } catch (err) {
-        if (
-          err instanceof RevisionGrantError &&
-          (err.code === "not_found" || err.code === "terminal")
-        ) {
-          return pending(err.message);
-        }
-        throw err;
-      }
-      return { status: "promoted", grant: own, continued: false };
-    }
+    if (own) return { status: "prepared" as const, grant: own, continued: false };
     const newest = await this.grants.get(candidate);
     if (newest) return pending(`its grant is ${newest.state}; it needs a new review`);
     if (kind === "rollback") return pending("a rollback is served only under its own grant");
@@ -713,8 +734,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       }
       throw err;
     }
-    await this.grants.promote(candidate);
-    return { status: "promoted", grant, continued: true };
+    return { status: "prepared" as const, grant, continued: true };
   }
 
   /** Whether the plugin serves every org: a required install, or a live builtin catalog item. */

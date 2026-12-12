@@ -10,6 +10,7 @@ import {
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { pgConnectOptions } from "../db/pool.js";
+import { type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
 
 /** An extension connection, or a function resolving it when it is first needed. */
 export type ExtensionDbSource = ExtensionDbConnection | (() => Promise<ExtensionDbConnection>);
@@ -76,6 +77,7 @@ export async function ensureMigrated(
   name: string,
   sha256: string,
   dir: string | undefined,
+  staged?: InstallWarmPermit,
 ): Promise<"migrated" | "busy"> {
   const client = new pg.Client({
     connectionString: d.dbUrl,
@@ -90,14 +92,24 @@ export async function ensureMigrated(
       [`${MIGRATE_LOCK_PREFIX}${name}`],
     );
     if (lock.rows[0]?.ok !== true) return "busy";
-    const row = (
-      await client.query<{ sha256: string; migrated_sha: string | null }>(
-        "SELECT sha256, migrated_sha FROM capybara.extension_installs WHERE name = $1",
-        [name],
-      )
-    ).rows[0];
-    if (row?.sha256 !== sha256) return "busy";
-    if (row.migrated_sha === sha256) return "migrated";
+    if (staged) {
+      if (staged.plugin !== name || staged.sha256 !== sha256) return "busy";
+      const target = await warmInstallQuery(d.db, staged)
+        .where("a.phase", "=", "warming")
+        .select("a.migrated_at")
+        .executeTakeFirst();
+      if (!target) return "busy";
+      if (target.migrated_at !== null) return "migrated";
+    } else {
+      const row = (
+        await client.query<{ sha256: string; migrated_sha: string | null }>(
+          "SELECT sha256, migrated_sha FROM capybara.extension_installs WHERE name = $1",
+          [name],
+        )
+      ).rows[0];
+      if (row?.sha256 !== sha256) return "busy";
+      if (row.migrated_sha === sha256) return "migrated";
+    }
     if (dir !== undefined) {
       const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
@@ -136,6 +148,20 @@ export async function ensureMigrated(
         }
         throw e;
       }
+    }
+    if (staged) {
+      // The install still serves A. Mark only the exact attempt under the migration lock.
+      const mark = d.db
+        .updateTable("extension_install_attempts")
+        .set({ migrated_at: sql<Date>`clock_timestamp()` })
+        .where(
+          "id",
+          "in",
+          warmInstallQuery(d.db, staged).where("a.phase", "=", "warming").select("a.id"),
+        )
+        .compile();
+      const result = await client.query(mark.sql, [...mark.parameters]);
+      return result.rowCount === 1 ? "migrated" : "busy";
     }
     await client.query(
       "UPDATE capybara.extension_installs SET migrated_sha = $2 WHERE name = $1 AND sha256 = $2",
