@@ -324,10 +324,18 @@ export class IsolatedRpcPeer {
     // a lease's first term never passes its hard limit
     const term = lease ? Math.min(timeoutMs, lease.hardMs) : timeoutMs;
     // the monotonic clock: a wall clock change neither lengthens nor shortens a lease
-    const hardAt = lease ? performance.now() + lease.hardMs : undefined;
+    const startedAt = performance.now();
+    const hardAt = lease ? startedAt + lease.hardMs : undefined;
+    let expiresAt = startedAt + term;
     return new Promise((resolve, reject) => {
       const onAbort = () => this.cancelOutgoing(id, "cancelled", cancelGraceMs);
       const expire = () => this.cancelOutgoing(id, "deadline", cancelGraceMs);
+      // A buffered read or a promise continuation can beat an overdue timeout callback.
+      const currentTerm = (now = performance.now()) => {
+        if (now < expiresAt) return true;
+        expire();
+        return false;
+      };
       let timer = setTimeout(expire, term);
       let renewal: ReturnType<typeof setTimeout> | undefined;
       // Renew every half term until the hard limit: each renewal resets both peers' deadline to
@@ -336,8 +344,11 @@ export class IsolatedRpcPeer {
         renewal = setTimeout(
           () => {
             if (!this.outgoing.has(id) || hardAt === undefined) return;
-            const next = Math.min(term, hardAt - performance.now());
+            const now = performance.now();
+            if (stream && !currentTerm(now)) return;
+            const next = Math.min(term, Math.floor(hardAt - now));
             if (next < 1) return;
+            expiresAt = Math.min(now + next, hardAt);
             clearTimeout(timer);
             timer = setTimeout(expire, next);
             this.writeOrClose({ v: VERSION, t: "renew", id, timeoutMs: next });
@@ -361,6 +372,7 @@ export class IsolatedRpcPeer {
         try {
           pending.reader = new StreamReader(
             stream,
+            currentTerm,
             (bytes, events) => this.writeOrClose({ v: VERSION, t: "credit", id, bytes, events }),
             (value) => this.takeOutgoing(id)?.resolve(value),
             () => this.cancelOutgoing(id, "invalid", cancelGraceMs),

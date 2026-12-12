@@ -292,13 +292,14 @@ export async function writeModelStream(
     abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
   });
+  const running = pump();
   try {
-    await Promise.race([pump(), cancelled]);
+    await Promise.race([running, cancelled]);
   } finally {
     signal.removeEventListener("abort", abort);
+    // Hold the incoming slot through both next() and return(). A stuck provider
+    // cannot admit another stream in its place or acknowledge cancellation early.
     if (!done)
-      void Promise.resolve()
-        .then(() => iterator.return?.())
-        .catch(() => {});
+      await Promise.allSettled([running, Promise.resolve().then(() => iterator.return?.())]);
   }
 }

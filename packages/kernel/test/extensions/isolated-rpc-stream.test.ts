@@ -37,9 +37,10 @@ const consumer: StreamConsumer = {
 const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
   for (const peer of peers.splice(0)) peer.close();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
-function pair(handler: StreamHandler) {
+function pair(handler: StreamHandler, inFlight = 32) {
   const input = new PassThrough(),
     output = new PassThrough();
   const frames: RpcFrame[] = [];
@@ -49,6 +50,7 @@ function pair(handler: StreamHandler) {
     );
   const caller = new IsolatedRpcPeer(input, output);
   const child = new IsolatedRpcPeer(output, input, {
+    limits: { inFlight },
     streams: new Map([["test.stream", handler]]),
     handle: () => 42,
   });
@@ -278,8 +280,8 @@ it.each(["cancel", "deadline"])(
     await vi.advanceTimersByTimeAsync(1);
     if (kind === "cancel") ctrl.abort();
     await vi.advanceTimersByTimeAsync(12);
-    await rejected;
     stalled.resolve();
+    await rejected;
     await vi.advanceTimersByTimeAsync(50);
     expect(frames.filter((f) => f.t === "data")).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
@@ -310,3 +312,196 @@ it.each(["before flush", "mid-record", "after terminal"])(
     }
   },
 );
+
+function wire() {
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const peer = new IsolatedRpcPeer(input, output, { lease: "grant" });
+  peers.push(peer);
+  const sent: RpcFrame[] = [];
+  output.on("data", (buf: Buffer) =>
+    sent.push(decodeFrame(buf.subarray(4), readFrameHeader(buf).binary, 60000)),
+  );
+  const write = (...frames: RpcFrame[]) =>
+    input.write(Buffer.concat(frames.map((frame) => encodeFrame(frame, 65536, 65536))));
+  return { peer, write, sent };
+}
+function transcript(events: unknown[]) {
+  const bytes = Buffer.concat(events.map(recordEncoder(limits)));
+  return [
+    data(bytes),
+    { ...reply, payload: { frames: 1, events: events.length, bytes: bytes.length } },
+  ] as const;
+}
+it.each(["inline", "delayed", "lease", "renewed"])(
+  "enforces monotonic expiry during %s delivery",
+  async (mode) => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { peer, write, sent } = wire();
+    const blocked = gate();
+    const consume = vi.fn(() => {
+      if (mode === "delayed") return blocked.promise;
+      now = mode === "renewed" ? 15 : 10;
+    });
+    const success = vi.fn();
+    const call = peer
+      .call("test.stream", null, {
+        timeoutMs: 10,
+        ...(mode === "lease" || mode === "renewed"
+          ? { lease: { hardMs: mode === "renewed" ? 15 : 100 } }
+          : {}),
+        stream: { ...modelConsumer, consume },
+      })
+      .then(success);
+    if (mode === "renewed") {
+      now = 5;
+      vi.advanceTimersByTime(5);
+    }
+    write(...transcript([delta("x"), delta("y"), terminal]));
+    now = 20;
+    blocked.resolve();
+    await expect(call).rejects.toMatchObject({ code: "deadline" });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(success).not.toHaveBeenCalled();
+    expect(sent.some((frame) => frame.t === "credit")).toBe(false);
+  },
+);
+it("cannot renew an expired lease even before the expiry timer runs", async () => {
+  vi.useFakeTimers();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { peer, write, sent } = wire();
+  const call = peer.call("test.stream", null, {
+    timeoutMs: 10,
+    lease: { hardMs: 100 },
+    stream: consumer,
+  });
+  now = 12;
+  vi.advanceTimersByTime(5);
+  write(data(end), reply);
+  await expect(call).rejects.toMatchObject({ code: "deadline" });
+  expect(sent.map((f) => f.t)).toEqual(["request", "cancel"]);
+});
+it.each([0, 1])("stops fragmented writes after %i emissions", async (count) => {
+  vi.useFakeTimers();
+  const ctrl = new AbortController();
+  const send = vi.fn(() => {
+    if (count) ctrl.abort();
+  });
+  const writer = new StreamWriter(ctrl, send);
+  const appending = writer.append(recordEncoder(limits)("x".repeat(8193)));
+  if (!count) ctrl.abort();
+  await expect(appending).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(count);
+  expect(vi.getTimerCount()).toBe(0);
+});
+it("does not arm a timer after a small write wakes into cancellation", async () => {
+  vi.useFakeTimers();
+  const ctrl = new AbortController();
+  const writer = new StreamWriter(ctrl, () => {});
+  const encode = recordEncoder(limits);
+  for (let i = 0; i < 64; i++) await writer.append(encode(1));
+  const pending = writer.append(encode(2));
+  writer.credit(160, 32);
+  await Promise.resolve();
+  ctrl.abort();
+  await expect(pending).rejects.toThrow();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it("bounds signal-ignoring sources by the incoming slot limit", async () => {
+  vi.useFakeTimers();
+  const forever = gate();
+  let opened = 0;
+  const { caller } = pair(
+    (_, signal, writer) =>
+      writeModelStream(
+        (async function* () {
+          opened++;
+          await forever.promise;
+          yield terminal;
+        })(),
+        writer,
+        signal,
+        limits,
+      ),
+    2,
+  );
+  for (let i = 0; i < 2; i++) {
+    const ctrl = new AbortController();
+    const call = caller.call("test.stream", null, { stream: modelConsumer, signal: ctrl.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    ctrl.abort();
+    await expect(call).rejects.toMatchObject({ code: "cancelled" });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  for (let i = 0; i < 5; i++) {
+    const attempt = caller.call("test.stream", null, { stream: modelConsumer, timeoutMs: 1 });
+    const rejected = expect(attempt).rejects.toMatchObject({ code: "overloaded" });
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+  }
+  expect(opened).toBe(2);
+});
+it("returns no credit when the last consumer crosses the deadline", async () => {
+  vi.useFakeTimers();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { peer, write, sent } = wire();
+  let count = 0;
+  const call = peer.call("test.stream", null, {
+    timeoutMs: 10,
+    stream: {
+      ...consumer,
+      consume() {
+        if (++count === 32) now = 11;
+      },
+    },
+  });
+  write(...transcript([...Array.from({ length: 32 }, (_, i) => i), "end"]));
+  await expect(call).rejects.toMatchObject({ code: "deadline" });
+  expect(count).toBe(32);
+  expect(sent.map((f) => f.t)).toEqual(["request", "cancel"]);
+});
+it("rejects a delayed final drain after a valid reply", async () => {
+  vi.useFakeTimers();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { peer, write } = wire();
+  const blocked = gate();
+  const success = vi.fn();
+  const call = peer
+    .call("test.stream", null, {
+      timeoutMs: 10,
+      cancelGraceMs: 100,
+      stream: { ...modelConsumer, consume: () => blocked.promise },
+    })
+    .then(success);
+  write(...transcript([delta("first"), terminal]));
+  now = 11;
+  blocked.resolve();
+  await expect(call).rejects.toMatchObject({ code: "deadline" });
+  expect(success).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it("closes the channel on grace expiry if the provider cannot exit", async () => {
+  vi.useFakeTimers();
+  const forever = gate();
+  const { caller } = modelPair(async function* () {
+    await forever.promise;
+    yield terminal;
+  });
+  const ctrl = new AbortController();
+  const call = caller.call("test.stream", null, {
+    stream: modelConsumer,
+    signal: ctrl.signal,
+    cancelGraceMs: 10,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  ctrl.abort();
+  const rejected = expect(call).rejects.toMatchObject({ code: "cancelled" });
+  await vi.advanceTimersByTimeAsync(10);
+  await rejected;
+  expect(caller.closed).toBe(true);
+});

@@ -96,8 +96,10 @@ export class StreamWriter {
     this.emit(data);
   }
   private emit(data: Buffer) {
+    this.check();
     this.bytes += data.length;
     this.send(new RpcByteChunk(++this.frames, data));
+    this.check();
   }
   private async wait(bytes: number, events: number) {
     while (this.available < bytes || this.slots < events) {
@@ -121,9 +123,11 @@ export class StreamWriter {
       this.flush();
     if (record.length > STREAM_FRAME_BYTES) {
       await this.wait(4, 1);
+      this.check();
       this.events++;
       for (let at = 0; at < record.length; ) {
         if (!this.available) await this.wait(1, 0);
+        this.check();
         const part = record.subarray(at, at + Math.min(this.available, STREAM_FRAME_BYTES));
         this.emit(part);
         at += part.length;
@@ -131,6 +135,7 @@ export class StreamWriter {
       return;
     }
     if (this.available < record.length || !this.slots) await this.wait(record.length, 1);
+    this.check();
     if (!this.size) {
       this.due = performance.now() + 16;
       this.timer = setTimeout(() => {
@@ -189,6 +194,7 @@ export class StreamReader {
   private replied = false;
   constructor(
     private readonly consumer: StreamConsumer,
+    private readonly currentTerm: () => boolean,
     private readonly grant: (bytes: number, events: number) => void,
     private readonly resolve: (value: unknown) => void,
     private readonly fail: () => void,
@@ -196,6 +202,7 @@ export class StreamReader {
     checkLimits(consumer);
   }
   data(chunk: RpcByteChunk<number>) {
+    if (!this.currentTerm()) return;
     if (
       this.replied ||
       this.stopped ||
@@ -206,6 +213,7 @@ export class StreamReader {
     const data = Buffer.from(chunk.bytes.buffer, chunk.bytes.byteOffset, chunk.bytes.byteLength);
     let at = 0;
     while (at < data.length) {
+      if (this.stopped || !this.currentTerm()) return;
       if (this.terminal) invalid();
       if (!this.partial) {
         if (
@@ -247,7 +255,7 @@ export class StreamReader {
     this.drain();
   }
   private renew(bytes: number) {
-    if (this.replied || this.stopped) return;
+    if (this.replied || this.stopped || !this.currentTerm()) return;
     if (
       bytes - this.grantedBytes >= BYTES / 2 ||
       this.consumed - this.grantedEvents >= EVENTS / 2
@@ -266,6 +274,7 @@ export class StreamReader {
   }
   private async deliver() {
     while (!this.stopped && this.queue.length) {
+      if (!this.currentTerm()) return;
       const item = this.queue.shift();
       if (!item) invalid();
       const work = this.consumer.consume(item.value);
@@ -274,12 +283,13 @@ export class StreamReader {
       this.renew(item.end);
     }
     this.draining = false;
-    if (this.stopped) return;
+    if (this.stopped || !this.currentTerm()) return;
     // Only the remaining partial record can advance byte credit ahead of event delivery.
     if (this.replied) this.resolve(this.terminal?.value);
     else this.renew(this.bytes);
   }
   finish(value: unknown) {
+    if (!this.currentTerm()) return;
     const end = value as { frames?: unknown; bytes?: unknown; events?: unknown } | null;
     if (
       this.replied ||
