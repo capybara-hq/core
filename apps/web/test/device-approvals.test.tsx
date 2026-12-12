@@ -327,7 +327,16 @@ it("logged out device shows the keys view", async () => {
 it("device page lists a page-started signing request", async () => {
   const req = await signingRequest("machine-consent");
   await render(dev(true), {
-    routes: { [`GET ${BASE}/e1/signing-requests`]: () => json(200, { signingRequests: [req] }) },
+    routes: {
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, {
+          keys: [{ keyId: "other", fingerprint: "fp" }],
+          keysEpoch: "current",
+          signedSubjects: [],
+          consent: { outsideSandbox: "off", hostServices: "off", services: [] },
+        }),
+      [`GET ${BASE}/e1/signing-requests`]: () => json(200, { signingRequests: [req] }),
+    },
   });
   expect(await screen.findByText(req.statement.text.en)).toBeTruthy();
 });
@@ -340,7 +349,7 @@ it("key remove signs a key-remove statement", async () => {
     fingerprint: `${keyId}-fp`,
     pinnedDeviceIds: ["e1"],
   }));
-  await render(dev(true), {
+  const { client } = await render(dev(true), {
     routes: {
       "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys }),
       [`GET ${BASE}/e1/machine-consents`]: () =>
@@ -358,6 +367,14 @@ it("key remove signs a key-remove statement", async () => {
       approvals: [{ statement: { kind: "key-remove", subject: "kid", keysEpoch: "current" } }],
     }),
   );
+  expect(
+    JSON.stringify(
+      client
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state.variables),
+    ),
+  ).not.toContain("authenticatorData");
 });
 
 it("removes an applied machine permission with a signed removal", async () => {

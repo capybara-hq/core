@@ -970,6 +970,7 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         return (
           <SigningCard
             orgId={orgId}
+            conversationId={conversationId}
             request={e.request}
             completed={e.completed}
             {...(e.projectReason && { projectReason: e.projectReason })}
@@ -977,7 +978,14 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           />
         );
       case "approval":
-        return <ApprovalCard orgId={orgId} item={e.item} info={info.get(e.item.toolKey)} />;
+        return (
+          <ApprovalCard
+            orgId={orgId}
+            conversationId={conversationId}
+            item={e.item}
+            info={info.get(e.item.toolKey)}
+          />
+        );
       case "question":
         return (
           <QuestionCard
@@ -1747,7 +1755,14 @@ function DecidedStep({
       );
     }
     case "approval":
-      return <ApprovalCard orgId={c.orgId} item={e.item} info={c.info.get(e.item.toolKey)} />;
+      return (
+        <ApprovalCard
+          orgId={c.orgId}
+          conversationId={c.conversationId}
+          item={e.item}
+          info={c.info.get(e.item.toolKey)}
+        />
+      );
     case "question":
       return (
         <QuestionCard

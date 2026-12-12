@@ -606,7 +606,7 @@ export function useConversationPermission(o: {
   const [failure, setFailure] = useState<unknown>(null);
   /** Filled below with the choice's `clearFullAccess` (the mutation is declared first). */
   const clearConsent = useRef<() => void>(() => {});
-  const signing = useSigningRetry(orgId);
+  const signing = useSigningRetry(orgId, view?.deviceId ?? undefined);
   const patch = useAppMutation({
     fn: async (v: PermissionSelection & { expectedRevision: number }) => {
       const r = await signing.retry(() => setConversationPermissions(orgId, conversationId, v));

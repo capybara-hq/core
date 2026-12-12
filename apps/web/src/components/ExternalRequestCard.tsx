@@ -39,7 +39,7 @@ export function ExternalRequestCard({
   const [lateAnswer, setLateAnswer] = useState(false);
   const [lateClose, setLateClose] = useState(false);
   const [pending, setPending] = useState(false);
-  const signing = useSigningRetry(orgId);
+  const signing = useSigningRetry(orgId, undefined, conversationId);
   const { mutateAsync: post } = useAppMutation({
     fn: (optionId: string) =>
       signing.retry((proof) =>

@@ -929,6 +929,8 @@ it("full access asks for delegation and offers narrower first", async () => {
     "delegation",
     JSON.stringify({ conversationId: "c1", kinds: ["directory", "outside-sandbox"] }),
   );
+  narrow.replacesDelegationId = "req";
+  wider.replacesDelegationId = "req";
   const previous = await signingRequest(
     "delegation",
     JSON.stringify({ conversationId: "c1", kinds: ["directory"], directories: ["/removed"] }),

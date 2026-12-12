@@ -6,11 +6,26 @@ export async function signingRequest(
   kind = "directory",
   subject = "/project",
 ): Promise<SigningRequest & { statement: { text: { en: string; zh: string } } }> {
+  const issuedAt = Date.now();
+  const delegation =
+    kind === "delegation"
+      ? {
+          deviceId: "e1",
+          notBefore: issuedAt,
+          expiresAt: issuedAt + 60000,
+          ...(subject === "/project"
+            ? { kinds: ["directory"], conversationId: "c1" }
+            : JSON.parse(subject)),
+        }
+      : undefined;
   const statement = {
     v: 1 as const,
     kind,
-    subject,
+    subject: delegation ? JSON.stringify(delegation) : subject,
+    ...(kind === "machine-consent" &&
+      subject === "/project" && { subject: JSON.stringify({ switch: "outside-sandbox" }) }),
     ...(kind === "host-call" && {
+      service: "browser.preview",
       subject: await subjectDigest({ option: subject }),
       scope: { option: subject },
     }),
@@ -19,13 +34,15 @@ export async function signingRequest(
     origin: location.origin,
     keysEpoch: "current",
     lifetime: "device",
-    issuedAt: Date.now(),
-    expiresAt: Date.now() + 60000,
+    issuedAt,
+    expiresAt: delegation?.expiresAt ?? issuedAt + 60000,
     nonce: "nonce",
     text: { en: "Review <b>exact</b> text", zh: "确认授权" },
   };
   return {
     id: "req",
+    ...(kind === "machine-consent" && { reason: "pending" }),
+    ...(kind === "delegation" && { replacesDelegationId: null }),
     statement,
     challenge: await statementChallenge(statement),
     allowCredentials: [{ type: "public-key", keyId: "other", id: "AQ" }],

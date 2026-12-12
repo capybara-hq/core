@@ -1,5 +1,13 @@
 {
   "signing": {
+    "subject": "Bound subject",
+    "setting": "Computer setting",
+    "digest": "File digest",
+    "entry": "Entry point",
+    "argsDigest": "Arguments digest",
+    "mismatch": "The device, organization or site does not match this request. Signing is disabled.",
+    "stale": "Access has changed. Review the current permissions and request a new signature.",
+    "renew": "Review updated access",
     "exact": "Exact text being signed",
     "cmd": "Command",
     "cwd": "Working directory",

@@ -9,11 +9,12 @@ import { SigningCard, useSigningRetry } from "../src/components/SigningCard";
 import { ApiClientError } from "../src/lib/api";
 import type { Approval, CommandAskDetail } from "../src/lib/approvals";
 import type { CommandAsk } from "../src/lib/conversations";
-import { outsideSubject } from "../src/lib/signing";
+import { delegationsQuery } from "../src/lib/query/signing";
+import { outsideSubject, statementChallenge } from "../src/lib/signing";
 import type { ApprovalItem } from "../src/lib/timeline";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { renderPage } from "./support/render";
+import { renderPage, testQueryClient } from "./support/render";
 import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -1235,9 +1236,145 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
   });
 });
 
+const boundConversation = () => json(200, { conversation: { deviceId: "e1" } });
+const machineRoutes = (state = "off", pinned = true) => {
+  const keys = pinned
+    ? [{ keyId: "other", credentialId: "AQ", fingerprint: "fp", pinnedDeviceIds: ["e1"] }]
+    : [];
+  return {
+    "GET /api/v1/orgs/o1/devices/e1/machine-consents": () =>
+      json(200, {
+        keys,
+        keysEpoch: "current",
+        consent: { outsideSandbox: state, hostServices: "off", services: [] },
+      }),
+    "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys }),
+  };
+};
+it.each([
+  ["directory", "/private", ["/private"]],
+  ["private-host", "db.corp:443", ["db.corp:443"]],
+  ["host-call", "all", ["browser.preview", '{"option":"all"}']],
+  [
+    "machine-consent",
+    JSON.stringify({
+      switch: "host-services",
+      service: "browser.preview",
+      entry: "run.js",
+      digest: "sha256:1234567890abcdef",
+      argsDigest: "hash",
+    }),
+    ["host-services", "browser.preview", "run.js", /12345678/],
+  ],
+] as const)(
+  "shows %s bindings independently of misleading prose",
+  async (kind, subject, fields) => {
+    const request = await signingRequest(kind, subject);
+    request.statement.text.en = "Allow /project";
+    request.challenge = await statementChallenge(request.statement);
+    stubApi(machineRoutes());
+    renderPage(<SigningCard orgId="o1" deviceId="e1" request={request} />);
+    await screen.findByText("Allow /project");
+    for (const value of fields) expect(screen.getByText(value)).toBeTruthy();
+    expect(screen.getByText("e1")).toBeTruthy();
+  },
+);
+it.each(["never", "unpinned"])(
+  "checks live eligibility before signing after %s",
+  async (change) => {
+    const passkey = fakePasskey();
+    let stale = false;
+    const request = await signingRequest("machine-consent");
+    const routes = machineRoutes();
+    const path = "GET /api/v1/orgs/o1/devices/e1/machine-consents";
+    stubApi({
+      ...routes,
+      [path]: () =>
+        stale
+          ? machineRoutes(change === "never" ? "never" : "off", change !== "unpinned")[path]()
+          : routes[path](),
+    });
+    renderPage(<SigningCard orgId="o1" deviceId="e1" request={request} />);
+    const button = await screen.findByRole("button", { name: en.signing.allow });
+    stale = true;
+    await userEvent.setup().click(button);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: en.signing.allow })).toBeNull(),
+    );
+    expect(passkey.get).not.toHaveBeenCalled();
+  },
+);
+it("blocks a wrong device even with a matching conversation label and a fresh challenge", async () => {
+  const key = fakePasskey();
+  const request = await signingRequest();
+  request.statement.deviceId = "d1";
+  request.challenge = await statementChallenge(request.statement);
+  stubApi({
+    "GET /api/v1/orgs/o1/conversations/c1": boundConversation,
+    "GET /api/v1/orgs/o1/approvals/ap1": () =>
+      json(200, {
+        approval: APPROVAL_COMMAND({ conversationId: "other", signingRequests: [request] }),
+      }),
+  });
+  renderPage(<ApprovalCard orgId="o1" conversationId="c1" item={item()} />);
+  await screen.findByText(en.signing.mismatch);
+  expect(screen.getByText("d1")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Sign" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(key.get).not.toHaveBeenCalled();
+});
+it.each(["failed", "changed"])("blocks cached delegation data after a %s refresh", async (mode) => {
+  const key = fakePasskey();
+  const client = testQueryClient();
+  const expiresAt = Date.now() + 90000;
+  const scope = {
+    conversationId: "c1",
+    kinds: ["directory", "private-host", "host-service", "outside-sandbox"],
+    directories: ["/private"],
+    hosts: ["db.internal"],
+    services: ["browser.preview"],
+    serviceScopes: { "browser.preview": { z: 1, a: true } },
+    expiresAt,
+  };
+  const request = await signingRequest("delegation", JSON.stringify(scope));
+  const prior = await signingRequest(
+    "delegation",
+    JSON.stringify({ conversationId: "c1", kinds: ["directory"], directories: ["/other-tab"] }),
+  );
+  client.setQueryData(delegationsQuery("o1", "e1").queryKey, { delegations: [] });
+  const path = "/api/v1/orgs/o1/devices/e1/delegations";
+  const calls = stubApi({
+    [`GET ${path}`]: () =>
+      mode === "failed"
+        ? json(503, { error: { message: "Unavailable" } })
+        : json(200, { delegations: [prior] }),
+    "POST /api/v1/orgs/o1/signing-requests/req/review": () =>
+      json(201, { signingRequest: { ...request, replacesDelegationId: prior.id } }),
+  });
+  renderPage(<SigningCard orgId="o1" deviceId="e1" request={request} customize />, { client });
+  await screen.findByText(en.signing.stale);
+  const sign = screen.getByRole("button", { name: "Sign" }) as HTMLButtonElement;
+  expect(sign.disabled).toBe(true);
+  expect(calls.some((c) => c.method === "GET")).toBe(true);
+  for (const part of [
+    "/private",
+    "db.internal",
+    "browser.preview",
+    '{"a":true,"z":1}',
+    new Date(expiresAt).toISOString(),
+    en.signing.outsideKind,
+  ])
+    expect(document.body.textContent).toContain(part);
+  if (mode === "changed") {
+    expect(screen.getByText(/other-tab/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByText(en.signing.renew));
+    await waitFor(() => expect(sign.disabled).toBe(false));
+  }
+  expect(key.get).not.toHaveBeenCalled();
+});
 async function pendingSignedCard() {
   const req = await signingRequest();
   const calls = stubApi({
+    "GET /api/v1/orgs/o1/conversations/c1": boundConversation,
     "GET /api/v1/orgs/o1/approvals/ap1": () =>
       json(200, { approval: APPROVAL_COMMAND({ signingRequests: [req] }) }),
     "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
@@ -1271,13 +1408,18 @@ it("allow on this computer shows the machine text and signs a machine-consent", 
   fakePasskey();
   const req = await signingRequest("machine-consent");
   const calls = stubApi({
+    ...machineRoutes(),
     "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
       new Response(null, { status: 204 }),
   });
-  renderPage(<SigningCard orgId="o1" request={req} />);
-  expect(screen.getByText(req.statement.text.en)).toBeTruthy();
+  renderPage(<SigningCard orgId="o1" deviceId="e1" request={req} />);
+  expect(await screen.findByText(req.statement.text.en)).toBeTruthy();
   await userEvent.setup().click(screen.getByRole("button", { name: en.signing.allow }));
-  await waitFor(() => expect(bodyOf(calls[0])).toMatchObject({ statement: req.statement }));
+  await waitFor(() =>
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      statement: req.statement,
+    }),
+  );
 });
 
 it.each([true, false])(
@@ -1302,7 +1444,7 @@ it.each([true, false])(
         new Response(null, { status: 204 }),
     });
     function Retry() {
-      const signing = useSigningRetry("o1");
+      const signing = useSigningRetry("o1", "e1");
       return (
         <>
           <Button onClick={() => void signing.retry(send)}>Send</Button>
@@ -1332,6 +1474,7 @@ it("shows six bound command fields before the literal signed text and refuses ch
   };
   const req = await signingRequest("outside-sandbox", await outsideSubject(exec));
   stubApi({
+    "GET /api/v1/orgs/o1/conversations/c1": boundConversation,
     "GET /api/v1/orgs/o1/approvals/ap1": () =>
       json(200, {
         approval: APPROVAL_COMMAND({

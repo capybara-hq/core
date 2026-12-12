@@ -229,19 +229,25 @@ export function useNewConversationPage(
       const serialized = automatic
         ? JSON.stringify({ ...body, permission: { profile: "request-approval" } })
         : v.serializedBody;
-      const r = await signing.retry((proof) =>
-        submitFirstMessage(v.orgId, proof ? JSON.stringify({ ...body, ...proof }) : serialized),
+      const r = await signing.retry(
+        (proof) =>
+          submitFirstMessage(v.orgId, proof ? JSON.stringify({ ...body, ...proof }) : serialized),
+        undefined,
+        body.deviceId,
       );
       // Creation has committed. Never resubmit a message if the profile change is cancelled.
       if (automatic && alive.current) {
         try {
           const id = r.conversation.id;
           const current = await getConversationPermissions(v.orgId, id);
-          await signing.retry(() =>
-            setConversationPermissions(v.orgId, id, {
-              ...body.permission,
-              expectedRevision: current.revision,
-            }),
+          await signing.retry(
+            () =>
+              setConversationPermissions(v.orgId, id, {
+                ...body.permission,
+                expectedRevision: current.revision,
+              }),
+            undefined,
+            current.deviceId ?? undefined,
           );
         } catch (error) {
           toast.error(errorMessage(error));

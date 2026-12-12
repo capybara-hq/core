@@ -14,7 +14,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiClientError } from "../lib/api";
 import { type Device, type DevicePrivateHost, revokeDevicePrivateHost } from "../lib/devices";
 import { retryOnMountOf } from "../lib/query/client";
@@ -28,7 +28,7 @@ import {
   signingKeysQuery,
 } from "../lib/query/signing";
 import {
-  canOfferConsent,
+  eligibleConsent,
   encode64,
   removeConsent,
   removeKey,
@@ -183,7 +183,7 @@ export function DeviceSigningSections({ orgId, device }: { orgId: string; device
     );
   return <ConnectedSigning orgId={orgId} device={device} />;
 }
-type Removal = { requests: SigningRequest[]; approvals: SignedApproval[] };
+type Removal = { index: number; requests: SigningRequest[]; devices: string[] };
 function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) {
   const id = device.id;
   const t = useTranslations("signing");
@@ -191,6 +191,7 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
   const qc = useQueryClient();
   const toast = useToast();
   const failure = useErrorMessage();
+  const collected = useRef<SignedApproval[]>([]);
   const [removal, setRemoval] = useState<Removal>();
   const pending = requestsQuery(orgId, id);
   const grants = delegationsQuery(orgId, id);
@@ -227,7 +228,7 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
       if (!devices.length) throw new Error("Missing device");
       const list: SigningRequest[] = [];
       for (const deviceId of devices) {
-        const m = await qc.fetchQuery(machineKeysQuery(orgId, deviceId));
+        const m = await qc.fetchQuery({ ...machineKeysQuery(orgId, deviceId), staleTime: 0 });
         const allowCredentials = (enrolled.data?.keys ?? []).flatMap((k) =>
           k.credentialId &&
           k.keyId !== key?.keyId &&
@@ -261,34 +262,42 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
           allowCredentials,
         });
       }
-      return list;
+      return { requests: list, devices };
     },
     invalidates: () => [],
-    onSuccess: (list) => setRemoval({ requests: list, approvals: [] }),
+    onSuccess: (prepared) => {
+      collected.current = [];
+      setRemoval({ ...prepared, index: 0 });
+    },
     onError: () => toast.error(t("otherKey")),
   });
-  const current = removal?.requests[0];
+  const current = removal?.requests[removal.index];
+  const proof = useRef<SignedApproval | null>(null);
   const refresh = useAppMutation({
-    fn: async (approval: SignedApproval) => {
+    fn: async () => {
+      const approval = proof.current;
+      proof.current = null;
+      if (!approval) throw new Error("Missing assertion");
       if (!removal) return;
-      const approvals = [...removal.approvals, approval];
-      if (removal.requests.length > 1) {
-        setRemoval({ approvals, requests: removal.requests.slice(1) });
+      const approvals = [...collected.current, approval];
+      if (removal.index + 1 < removal.requests.length) {
+        collected.current = approvals;
+        setRemoval({ ...removal, index: removal.index + 1 });
         return;
       }
       if (approval.statement.kind === "key-remove")
         await removeKey(orgId, approval.statement.subject, approvals);
       else await removeConsent(orgId, id, approval);
+      collected.current = [];
       setRemoval(undefined);
     },
     invalidates: () => [
       account.queryKey,
-      ...(removal?.approvals ?? []).map((a) => keys.org(orgId).device(a.statement.deviceId)),
-      keys.org(orgId).device(id),
+      ...(removal?.devices ?? [id]).map((d) => keys.org(orgId).device(d)),
     ],
   });
   const pendingList = (requests.data?.signingRequests ?? []).filter(
-    (r) => r.statement.kind !== "machine-consent" || canOfferConsent(r),
+    (r) => r.statement.kind !== "machine-consent" || eligibleConsent(r, machine.data),
   );
   const consent = machine.data?.consent;
   const signed = machine.data?.signedSubjects ?? [];
@@ -323,7 +332,7 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
                 embedded
                 key={request.id}
                 orgId={orgId}
-                device={device.name ?? id}
+                deviceId={id}
                 request={request}
               />
             ))}
@@ -413,8 +422,15 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
           key={current.id}
           orgId={orgId}
           request={current}
-          submit={(approval) => refresh.mutateAsync(approval)}
-          onDismiss={() => setRemoval(undefined)}
+          deviceId={removal?.devices[removal.index]}
+          submit={(approval) => {
+            proof.current = approval;
+            return refresh.mutateAsync(undefined);
+          }}
+          onDismiss={() => {
+            collected.current = [];
+            setRemoval(undefined);
+          }}
         />
       )}
     </>

@@ -211,7 +211,7 @@ function AddProjectDialog({
   const [name, setName] = useState("");
   const [failure, setFailure] = useState<{ field: "path" | "name" | "form"; message: string }>();
   const candidates = useQuery(deviceProjectCandidatesQuery(orgId, device.id));
-  const signing = useSigningRetry(orgId);
+  const signing = useSigningRetry(orgId, device.id);
   const add = useAppMutation({
     fn: (input: { path: string; name?: string }) =>
       signing.retry((proof) => addDeviceProject(orgId, device.id, { ...input, ...proof })),

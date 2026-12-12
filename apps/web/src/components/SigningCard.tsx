@@ -1,18 +1,24 @@
 "use client";
 import { Button, Checkbox, Field, SigningPrompt, Stack, Text, Textarea } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiClientError } from "../lib/api";
+import { conversationQuery } from "../lib/query/conversation";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
-import { delegationsQuery } from "../lib/query/signing";
+import { delegationsQuery, machineKeysQuery, signingKeysQuery } from "../lib/query/signing";
 import {
   assertSignature,
-  canOfferConsent,
+  canonical,
   type DelegationScope,
+  delegationScope,
+  eligibleConsent,
+  machineSubject,
+  matchesContext,
   type OutsideExec,
   requestDelegation,
+  reviewDelegation,
   type SignedApproval,
   type SigningRequest,
   signStatement,
@@ -25,7 +31,8 @@ type Props = {
   dialog?: boolean;
   embedded?: boolean;
   customize?: boolean;
-  device?: string | undefined;
+  deviceId?: string | undefined;
+  conversationId?: string | undefined;
   exec?: OutsideExec | undefined;
   completed?: boolean;
   projectReason?: "missing" | "failed";
@@ -36,9 +43,6 @@ type Props = {
   submit?: (approval: SignedApproval) => Promise<void>;
 };
 
-function scopeOf(subject: string): DelegationScope {
-  return JSON.parse(subject);
-}
 function scopeText(scope: DelegationScope, t: ReturnType<typeof useTranslations<"signing">>) {
   return [
     ...scope.kinds.map((k) =>
@@ -50,7 +54,7 @@ function scopeText(scope: DelegationScope, t: ReturnType<typeof useTranslations<
             ? `${t("hosts")} · ${scope.hosts?.join(", ")}`
             : `${t("services")} · ${scope.services?.join(", ")}`,
     ),
-    ...(scope.serviceScopes ? [`${t("scopeLabel")} · ${JSON.stringify(scope.serviceScopes)}`] : []),
+    ...(scope.serviceScopes ? [`${t("scopeLabel")} · ${canonical(scope.serviceScopes)}`] : []),
     ...(scope.expiresAt ? [`${t("expiry")} · ${new Date(scope.expiresAt).toISOString()}`] : []),
   ].join("\n");
 }
@@ -60,13 +64,22 @@ const lines = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-export function SigningCard({
+// The origin is browser-owned. Render the review only once it can be checked.
+const subscribe = () => () => {};
+const browser = () => true;
+const server = () => false;
+export function SigningCard(props: Props) {
+  const ready = useSyncExternalStore(subscribe, browser, server);
+  return ready ? <StatementReview {...props} /> : null;
+}
+function StatementReview({
   orgId,
   request: original,
   dialog = false,
   embedded = false,
   customize,
-  device,
+  deviceId,
+  conversationId,
   exec,
   completed,
   projectReason,
@@ -84,7 +97,27 @@ export function SigningCard({
   );
   const [hidden, setHidden] = useState(false);
   const { statement: s } = request;
-  const scope = s.kind === "delegation" ? scopeOf(s.subject) : null;
+  const qc = useQueryClient();
+  const conversation = useQuery({
+    ...conversationQuery(orgId, conversationId ?? ""),
+    enabled: !!conversationId,
+    retry: false,
+  });
+  const expected = {
+    orgId,
+    deviceId: conversationId ? (conversation.data?.deviceId ?? "") : (deviceId ?? ""),
+  };
+  const scope = s.kind === "delegation" ? delegationScope(s) : null;
+  const mismatch = !matchesContext(s, expected) || (s.kind === "delegation" && !scope);
+  const machine = s.kind === "machine-consent";
+  const live = useQuery({
+    ...machineKeysQuery(orgId, expected.deviceId),
+    enabled: machine && !completed && !mismatch,
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: false,
+  });
+
   const [directories, setDirectories] = useState(scope?.directories?.join("\n") ?? "");
   const [hosts, setHosts] = useState(scope?.hosts?.join("\n") ?? "");
   const dirty =
@@ -92,20 +125,34 @@ export function SigningCard({
     (directories !== (scope.directories ?? []).join("\n") ||
       hosts !== (scope.hosts ?? []).join("\n"));
   const existing = useQuery({
-    ...delegationsQuery(orgId, s.deviceId),
-    enabled: !!scope && !completed,
+    ...delegationsQuery(orgId, expected.deviceId),
+    staleTime: 0,
+    refetchOnMount: "always",
+    enabled: !!scope && !completed && !mismatch,
     retry: false,
   });
   const prior =
     scope &&
     existing.data?.delegations.find((d) => {
-      const old = scopeOf(d.statement.subject);
+      const old = delegationScope(d.statement);
+      if (!old) return false;
       return scope.taskId
         ? old.taskId === scope.taskId
         : old.conversationId === scope.conversationId;
     });
+  const removed = prior && delegationScope(prior.statement);
+  const stale =
+    !!scope &&
+    (!existing.isFetchedAfterMount ||
+      existing.isFetching ||
+      existing.isError ||
+      existing.data?.delegations.some(
+        (d) => !delegationScope(d.statement) || !matchesContext(d.statement, expected),
+      ) ||
+      (prior?.id ?? null) !== request.replacesDelegationId);
   const update = useAppMutation({
-    fn: (outside: boolean) => {
+    fn: (outside: boolean | "review") => {
+      if (outside === "review") return reviewDelegation(orgId, request.id);
       const roots = lines(directories),
         privateHosts = lines(hosts);
       return requestDelegation(orgId, s.deviceId, {
@@ -127,6 +174,7 @@ export function SigningCard({
     },
     invalidates: () => [],
     onSuccess: (r) => {
+      void existing.refetch();
       setRequest(r);
       setState("pending");
     },
@@ -134,8 +182,36 @@ export function SigningCard({
   });
   const sign = useAppMutation({
     fn: async () => {
-      if (s.orgId !== orgId) throw new Error("Wrong organization");
-      const approval = await signStatement(request, exec);
+      if (mismatch || stale) throw new Error("Stale signing request");
+      let candidate = request;
+      if (machine) {
+        const [pins, account] = await Promise.all([
+          live.refetch({ throwOnError: true }),
+          qc.fetchQuery({ ...signingKeysQuery(orgId), staleTime: 0, retry: false }),
+        ]);
+        const m = pins.data;
+        if (!m || !eligibleConsent(request, m)) throw new Error("Consent unavailable");
+        candidate = {
+          ...request,
+          allowCredentials: request.allowCredentials.filter((c) =>
+            account.keys.some(
+              (k) =>
+                k.keyId === c.keyId &&
+                k.credentialId === c.id &&
+                m.keys.some((p) => p.keyId === k.keyId && p.fingerprint === k.fingerprint),
+            ),
+          ),
+        };
+      }
+      if (scope) {
+        const latest = await existing.refetch({ throwOnError: true });
+        if (
+          !latest.data ||
+          canonical(latest.data.delegations) !== canonical(existing.data?.delegations)
+        )
+          throw new Error("Delegation changed");
+      }
+      const approval = await signStatement(candidate, expected, exec);
       if (submit) await submit(approval);
       else await assertSignature(orgId, request.id, approval);
     },
@@ -150,31 +226,69 @@ export function SigningCard({
       setState("signed");
       onSigned?.(request);
     },
-    onError: (e) =>
-      setState(e.name === "NotAllowedError" || e.name === "AbortError" ? "cancelled" : "error"),
+    onError: (e) => {
+      if (scope) void existing.refetch();
+      setState(e.name === "NotAllowedError" || e.name === "AbortError" ? "cancelled" : "error");
+    },
   });
-  const machine = s.kind === "machine-consent";
-  if (machine && !canOfferConsent(request)) return null;
+  if (conversationId && conversation.isPending) return null;
+  if (
+    machine &&
+    !completed &&
+    !mismatch &&
+    (!live.isFetchedAfterMount || live.isError || !eligibleConsent(request, live.data))
+  )
+    return null;
   if (hidden && !completed) return <Button onClick={() => setHidden(false)}>{t("review")}</Button>;
   const expired = statementChallengeExpired(request);
   const busy = state === "waiting" || update.isPending;
   const outside = scope?.kinds.includes("outside-sandbox") ?? false;
-  const rows = exec
-    ? [
-        { label: t("cmd"), value: exec.command },
-        { label: t("cwd"), value: exec.cwd ?? "—" },
-        { label: t("env"), value: Object.keys(exec.env ?? {}).join(", ") || t("none") },
-        { label: t("timeout"), value: String(exec.timeoutMs) },
-        ...(exec.background
+  const consent = machine || s.kind === "machine-consent-remove" ? machineSubject(s.subject) : null;
+  const rows =
+    exec && s.kind === "outside-sandbox"
+      ? [
+          { label: t("cmd"), value: exec.command },
+          { label: t("cwd"), value: exec.cwd ?? "—" },
+          { label: t("env"), value: Object.keys(exec.env ?? {}).join(", ") || t("none") },
+          { label: t("timeout"), value: String(exec.timeoutMs) },
+          ...(exec.background
+            ? [
+                { label: t("output"), value: exec.background.outputPath },
+                { label: t("until"), value: new Date(exec.background.retainUntilMs).toISOString() },
+              ]
+            : []),
+        ]
+      : consent
+        ? [
+            { label: t("setting"), value: consent.switch },
+            { label: t("services"), value: consent.service },
+            { label: t("digest"), value: consent.digest?.slice(0, 23) },
+            { label: t("entry"), value: consent.entry },
+            { label: t("argsDigest"), value: consent.argsDigest },
+          ].filter((r): r is { label: string; value: string } => !!r.value)
+        : s.kind === "host-call" || s.kind === "host-service"
           ? [
-              { label: t("output"), value: exec.background.outputPath },
-              { label: t("until"), value: new Date(exec.background.retainUntilMs).toISOString() },
+              { label: t("services"), value: s.service ?? "—" },
+              { label: t("scopeLabel"), value: canonical(s.scope ?? null) },
+              { label: t("digest"), value: s.subject },
             ]
-          : []),
-      ]
-    : [];
+          : scope
+            ? []
+            : [
+                {
+                  label: t(
+                    s.kind === "directory"
+                      ? "directories"
+                      : s.kind === "private-host"
+                        ? "hosts"
+                        : "subject",
+                  ),
+                  value: s.subject,
+                },
+              ];
   const signed = completed || state === "signed";
-  const failed = state === "error" || expired || !s.text?.[lang] || (!!scope && existing.isError);
+  const failed =
+    mismatch || state === "error" || expired || !s.text?.[lang] || (!!scope && existing.isError);
   return (
     <SigningPrompt
       dialog={dialog}
@@ -196,7 +310,7 @@ export function SigningCard({
                     ? "remove"
                     : "review",
       )}
-      device={device ?? s.deviceId}
+      device={s.deviceId}
       context={projectName ?? request.projectName ?? ""}
       command={!!exec}
       rows={rows}
@@ -208,10 +322,30 @@ export function SigningCard({
           ? { notice: t(projectReason) }
           : {})}
       state={signed ? "signed" : failed ? "error" : state}
-      status={t(signed ? "done" : expired ? "expired" : failed ? "problem" : state)}
+      status={t(
+        signed
+          ? "done"
+          : mismatch
+            ? "mismatch"
+            : stale && !existing.isFetching
+              ? "stale"
+              : expired
+                ? "expired"
+                : failed
+                  ? "problem"
+                  : state,
+      )}
       action={t(machine ? "allow" : "sign")}
       dismiss={t(onDecline ? "decline" : dialog ? "cancel" : "later")}
-      disabled={busy || !!dirty || !s.text?.[lang] || expired || (!!scope && !existing.data)}
+      disabled={
+        mismatch ||
+        stale ||
+        busy ||
+        !!dirty ||
+        !s.text?.[lang] ||
+        expired ||
+        (!!scope && !existing.data)
+      }
       onDismiss={onDecline ?? onDismiss ?? (() => setHidden(true))}
       onSign={() => {
         setState("waiting");
@@ -220,15 +354,20 @@ export function SigningCard({
     >
       {scope && (
         <Stack gap={8}>
-          {prior && (
+          {removed && !existing.isError && existing.isFetchedAfterMount && (
             <>
               <Text variant="h3">{t("previous")}</Text>
-              <Text pre>{scopeText(scopeOf(prior.statement.subject), t)}</Text>
+              <Text pre>{scopeText(removed, t)}</Text>
             </>
           )}
           <Text variant="h3">{t("next")}</Text>
           <Text pre>{scopeText(scope, t)}</Text>
-          {customize && (
+          {stale && !mismatch && !existing.isFetching && !signed && (
+            <Button disabled={busy} onClick={() => update.mutate("review")}>
+              {t("renew")}
+            </Button>
+          )}
+          {customize && !mismatch && (
             <>
               <Field label={t("directories")} help={t("optional")}>
                 <Textarea
@@ -266,6 +405,7 @@ export function SigningCard({
 }
 
 type Review = {
+  deviceId: string | undefined;
   request: SigningRequest;
   customize: boolean;
   resolve: (r: SigningRequest | null) => void;
@@ -273,7 +413,7 @@ type Review = {
 type Proof = { signingRequestId: string; conversationId?: string };
 /** Keep the originating mutation pending while the person reviews the actual statement.
  * A refusal may reserve a conversation id. Only replay the same operation, once. */
-export function useSigningRetry(orgId: string) {
+export function useSigningRetry(orgId: string, deviceId?: string, conversationId?: string) {
   const current = useRef<Review | null>(null);
   const mounted = useRef(true);
   const [review, setReview] = useState<Review | null>(null);
@@ -295,7 +435,11 @@ export function useSigningRetry(orgId: string) {
       requestDelegation(orgId, deviceId, { taskId, kinds: ["directory"] }),
     invalidates: () => [],
   });
-  async function retry<T>(send: (proof?: Proof) => Promise<T>, taskId?: string): Promise<T> {
+  async function retry<T>(
+    send: (proof?: Proof) => Promise<T>,
+    taskId?: string,
+    targetDevice = deviceId,
+  ): Promise<T> {
     try {
       return await send();
     } catch (e) {
@@ -316,7 +460,12 @@ export function useSigningRetry(orgId: string) {
           : null);
       if (!request || current.current || !mounted.current) throw e;
       const signed = await new Promise<SigningRequest | null>((resolve) => {
-        current.current = { request, customize, resolve };
+        current.current = {
+          request,
+          customize,
+          resolve,
+          deviceId: taskId ? detail?.deviceId : targetDevice,
+        };
         setReview(current.current);
       });
       if (!signed || !mounted.current) throw e;
@@ -332,6 +481,8 @@ export function useSigningRetry(orgId: string) {
       <SigningCard
         key={review.request.id}
         orgId={orgId}
+        deviceId={review.deviceId}
+        conversationId={conversationId}
         request={review.request}
         customize={review.customize}
         dialog

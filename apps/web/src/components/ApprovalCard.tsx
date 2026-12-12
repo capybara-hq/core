@@ -249,11 +249,13 @@ export function ApprovalCard({
   orgId,
   item,
   info,
+  conversationId,
   fromRead = false,
 }: {
   orgId: string;
   item: ApprovalItem;
   info?: ToolInfo | undefined;
+  conversationId?: string;
   fromRead?: boolean;
 }) {
   const t = useTranslations("approval");
@@ -365,6 +367,7 @@ export function ApprovalCard({
           }
         : undefined,
     );
+    if (!r && view?.kind === "signature") setSigned([]);
     if (r) {
       setValues({});
       setFieldErrors({});
@@ -638,7 +641,7 @@ export function ApprovalCard({
           key={next.id}
           request={next}
           orgId={orgId}
-          device={view?.command?.deviceName}
+          conversationId={conversationId ?? view?.conversationId}
           exec={view?.command?.outsideExec}
           onDecline={() => void onDecide("deny", "once")}
           onSigned={() => {

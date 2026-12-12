@@ -13,6 +13,7 @@ export interface Statement {
   expiresAt: number;
   nonce: string;
   scope?: unknown;
+  service?: string;
   text?: { en: string; zh: string };
 }
 export interface SigningRequest {
@@ -21,6 +22,8 @@ export interface SigningRequest {
   challenge: string;
   answerBy?: number;
   projectName?: string;
+  reason?: string;
+  replacesDelegationId?: string | null;
   allowCredentials: { type: "public-key"; id: string; keyId: string }[];
 }
 export interface OutsideExec {
@@ -75,7 +78,7 @@ export function decode64(value: string) {
   );
 }
 // Mirror the SDK's sortedJson, including lexical ordering of numeric property names.
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
@@ -145,28 +148,103 @@ export async function createPasskey(options: RegistrationOptions) {
     },
   };
 }
-export function canOfferConsent(request: SigningRequest & { reason?: string }) {
+export function canOfferConsent(request: SigningRequest) {
   return (
     request.allowCredentials.length > 0 &&
-    (request.reason === undefined ||
-      [
-        "not-now",
-        "timeout",
-        "pending",
-        "changed",
-        "declined",
-        "rate_limited",
-        "revoked",
-        "queued",
-      ].includes(request.reason))
+    request.reason !== undefined &&
+    [
+      "not-now",
+      "timeout",
+      "pending",
+      "changed",
+      "declined",
+      "rate_limited",
+      "revoked",
+      "queued",
+    ].includes(request.reason)
   );
 }
-export async function signStatement(request: SigningRequest, exec?: OutsideExec) {
+export function machineSubject(subject: string) {
+  try {
+    const q = JSON.parse(subject);
+    if (
+      q?.switch === "outside-sandbox" ||
+      ((q?.switch === undefined || q.switch === "host-services") &&
+        ["service", "entry", "digest", "argsDigest"].every(
+          (k) => typeof q?.[k] === "string" && q[k],
+        ))
+    )
+      return q as {
+        switch?: string;
+        service?: string;
+        entry?: string;
+        digest?: string;
+        argsDigest?: string;
+      };
+  } catch {}
+  return null;
+}
+export function eligibleConsent(request: SigningRequest, m: MachineKeys | undefined) {
+  const q = machineSubject(request.statement.subject);
+  const state =
+    q?.switch === "outside-sandbox" ? m?.consent?.outsideSandbox : m?.consent?.hostServices;
+  return (
+    !!q &&
+    canOfferConsent(request) &&
+    (state === "on" || state === "off") &&
+    m?.keysEpoch === request.statement.keysEpoch &&
+    m.keys.some((k) => request.allowCredentials.some((c) => c.keyId === k.keyId))
+  );
+}
+export function delegationScope(statement: Statement): DelegationScope | null {
+  try {
+    const body = JSON.parse(statement.subject);
+    if (
+      !body ||
+      body.deviceId !== statement.deviceId ||
+      body.expiresAt !== statement.expiresAt ||
+      !Number.isFinite(new Date(body.expiresAt).getTime()) ||
+      !Array.isArray(body.kinds) ||
+      !body.kinds.length ||
+      !body.kinds.every(
+        (k: unknown) =>
+          typeof k === "string" &&
+          ["outside-sandbox", "directory", "private-host", "host-service"].includes(k),
+      ) ||
+      !["directories", "hosts", "services"].every(
+        (k) =>
+          body[k] === undefined ||
+          (Array.isArray(body[k]) && body[k].every((s: unknown) => typeof s === "string")),
+      )
+    )
+      return null;
+    canonical(body);
+    return body;
+  } catch {
+    return null;
+  }
+}
+export function matchesContext(statement: Statement, context: { orgId: string; deviceId: string }) {
+  return (
+    !!context.deviceId &&
+    statement.deviceId === context.deviceId &&
+    statement.orgId === context.orgId &&
+    statement.origin === location.origin
+  );
+}
+export async function signStatement(
+  request: SigningRequest,
+  context: { orgId: string; deviceId: string },
+  exec?: OutsideExec,
+) {
   const { statement, challenge, allowCredentials } = structuredClone(request);
   if (
     !statement.text?.en ||
     !statement.text.zh ||
-    statement.origin !== location.origin ||
+    !matchesContext(statement, context) ||
+    (statement.kind === "delegation" && !delegationScope(statement)) ||
+    (statement.kind === "directory" && !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(statement.subject)) ||
+    (statement.kind === "host-call" && !statement.service) ||
     !allowCredentials.length ||
     statementChallengeExpired(request) ||
     (await statementChallenge(statement)) !== challenge ||
@@ -176,7 +254,8 @@ export async function signStatement(request: SigningRequest, exec?: OutsideExec)
     (exec && statement.kind !== "outside-sandbox") ||
     (statement.kind === "outside-sandbox" &&
       (!exec || (await outsideSubject(exec)) !== statement.subject)) ||
-    (statement.kind === "machine-consent" && !canOfferConsent(request))
+    (statement.kind === "machine-consent" &&
+      (!machineSubject(statement.subject) || !canOfferConsent(request)))
   )
     throw new Error("Invalid signing request");
   const credential = (await navigator.credentials.get({
@@ -228,6 +307,13 @@ export const assertSignature = (org: string, id: string, approval: SignedApprova
     `${signingBase(org)}/signing-requests/${encodeURIComponent(id)}/assertion`,
     post(approval),
   );
+export const reviewDelegation = async (org: string, id: string) =>
+  (
+    await apiFetch<{ signingRequest: SigningRequest }>(
+      `${signingBase(org)}/signing-requests/${encodeURIComponent(id)}/review`,
+      { method: "POST" },
+    )
+  ).signingRequest;
 export const requestDelegation = async (org: string, id: string, scope: DelegationScope) =>
   (
     await apiFetch<{ signingRequest: SigningRequest }>(

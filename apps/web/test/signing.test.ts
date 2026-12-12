@@ -1,7 +1,40 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { canOfferConsent, outsideSubject, signStatement } from "../src/lib/signing";
+import {
+  canOfferConsent,
+  outsideSubject,
+  signStatement,
+  statementChallenge,
+} from "../src/lib/signing";
 import { fakePasskey, signingRequest } from "./support/signing";
 
+const context = { orgId: "o1", deviceId: "e1" };
+it.each([
+  "directory",
+  "private-host",
+  "host-call",
+  "outside-sandbox",
+  "delegation",
+  "machine-consent",
+])("rejects a consistent %s challenge from another context", async (kind) => {
+  const passkey = fakePasskey();
+  const exec = kind === "outside-sandbox" ? { command: "pwd", timeoutMs: 100 } : undefined;
+  const request = await signingRequest(kind, exec ? await outsideSubject(exec) : undefined);
+  for (const patch of [
+    { deviceId: "other" },
+    { orgId: "other" },
+    { origin: "https://other.test" },
+  ]) {
+    const statement = { ...request.statement, ...patch };
+    await expect(
+      signStatement(
+        { ...request, statement, challenge: await statementChallenge(statement) },
+        context,
+        exec,
+      ),
+    ).rejects.toThrow();
+  }
+  expect(passkey.get).not.toHaveBeenCalled();
+});
 beforeEach(() => {
   vi.stubGlobal("location", { origin: "https://example.test" });
 });
@@ -25,6 +58,7 @@ it("checks the displayed text, challenge and bound background fields before WebA
   await expect(
     signStatement(
       { ...req, statement: { ...req.statement, text: { ...req.statement.text, en: "changed" } } },
+      context,
       exec,
     ),
   ).rejects.toThrow();
@@ -36,11 +70,11 @@ it("checks the displayed text, challenge and bound background fields before WebA
     { background: { ...exec.background, outputPath: "x" } },
     { background: { ...exec.background, retainUntilMs: 9 } },
   ]) {
-    await expect(signStatement(req, { ...exec, ...change })).rejects.toThrow();
+    await expect(signStatement(req, context, { ...exec, ...change })).rejects.toThrow();
   }
-  await expect(signStatement({ ...req, challenge: "other" }, exec)).rejects.toThrow();
+  await expect(signStatement({ ...req, challenge: "other" }, context, exec)).rejects.toThrow();
   expect(credentials.get).not.toHaveBeenCalled();
-  expect(await signStatement(req, exec)).toMatchObject({
+  expect(await signStatement(req, context, exec)).toMatchObject({
     statement: req.statement,
     keyId: "other",
     signature: { type: "webauthn", credentialId: "AQ" },
@@ -48,6 +82,8 @@ it("checks the displayed text, challenge and bound background fields before WebA
 });
 it("allow on this computer is not offered for never, full or unreadable", async () => {
   const req = await signingRequest("machine-consent");
+  const { reason: _reason, ...missing } = req;
+  expect(canOfferConsent(missing)).toBe(false);
   for (const reason of ["never", "full", "unreadable"])
     expect(canOfferConsent({ ...req, reason })).toBe(false);
   expect(canOfferConsent({ ...req, allowCredentials: [] })).toBe(false);
