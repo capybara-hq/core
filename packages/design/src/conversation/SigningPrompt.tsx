@@ -12,6 +12,10 @@ export type SigningPromptProps = {
   /** The localized statement supplied by the signer. Preserve whitespace and never render markup. */
   statement: string;
   command?: boolean;
+  rows?: { label: string; value: string }[];
+  exactLabel?: string;
+  disabled?: boolean;
+  embedded?: boolean;
   notice?: string;
   children?: ReactNode;
   state: "pending" | "waiting" | "cancelled" | "error" | "signed";
@@ -30,6 +34,10 @@ export function SigningPrompt({
   context,
   statement,
   command,
+  rows,
+  exactLabel,
+  disabled,
+  embedded,
   notice,
   children,
   state,
@@ -44,9 +52,18 @@ export function SigningPrompt({
   const signed = state === "signed";
   const actions = (
     <>
-      {!signed && <Button onClick={onDismiss}>{dismiss}</Button>}
       {!signed && (
-        <Button variant="primary" loading={waiting} onClick={onSign}>
+        <Button disabled={waiting} onClick={onDismiss}>
+          {dismiss}
+        </Button>
+      )}
+      {!signed && (
+        <Button
+          variant="primary"
+          loading={waiting}
+          disabled={waiting || !!disabled}
+          onClick={onSign}
+        >
           {!waiting && <Icon name="lock" size={14} />}
           {action}
         </Button>
@@ -65,10 +82,21 @@ export function SigningPrompt({
       </Stack>
       {children}
       {notice && <Callout tone="warn">{notice}</Callout>}
-      <div data-part="signing-statement" className="cb-signing-statement">
-        <Text pre variant={command ? "body" : "prose"}>
-          {statement}
-        </Text>
+      {rows?.map(({ label, value }) => (
+        <Stack key={label} gap={0}>
+          <Text variant="small" tone="muted">
+            {label}
+          </Text>
+          <Text pre>{value}</Text>
+        </Stack>
+      ))}
+      <div className="cb-signing-statement">
+        {exactLabel && <Text variant="h3">{exactLabel}</Text>}
+        <div data-part="signing-statement">
+          <Text pre variant={command ? "body" : "prose"}>
+            {statement}
+          </Text>
+        </div>
       </div>
       <div role={state === "error" ? "alert" : "status"} data-part="signing-status">
         <Text
@@ -102,13 +130,23 @@ export function SigningPrompt({
         compactForm="fullscreen"
         open
         onOpenChange={(open) => {
-          if (!open) onDismiss();
+          if (!open && !waiting) onDismiss();
         }}
         initialFocus="cancel"
         footer={actions}
       >
         {body}
       </Dialog>
+    );
+  if (embedded)
+    return (
+      <Stack gap={12}>
+        <Text variant="h2">{title}</Text>
+        {body}
+        <Stack direction="row" justify="end" wrap gap={8}>
+          {actions}
+        </Stack>
+      </Stack>
     );
   return (
     <div className="cb-signing-prompt" data-part="signing-prompt">

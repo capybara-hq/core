@@ -4,6 +4,7 @@ import {
   AuthPage,
   Button,
   Card,
+  Checkbox,
   Field,
   type FieldShape,
   Input,
@@ -39,8 +40,10 @@ import { deviceProvidersQuery, pendingDeviceQuery } from "../../../../lib/query/
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { maybeMeQuery } from "../../../../lib/query/shell";
+import { signingKeysQuery } from "../../../../lib/query/signing";
 import { HOME_PATH } from "../../../../lib/routes";
 import type { Me } from "../../../../lib/session";
+import { registerKey, type SigningKey } from "../../../../lib/signing";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
 /** No session or an expired one (apiFetch tried one refresh): sign in and come back here. */
@@ -288,6 +291,28 @@ function ConfirmForm({
   const [chosenTarget, setTarget] = useState(NEW);
   const [name, setName] = useState(machine.name);
   const [error, setError] = useState<string>();
+  const ts = useTranslations("signing");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [added, setAdded] = useState<SigningKey[]>([]);
+  const keyQuery = signingKeysQuery(orgId ?? "");
+  const signingKeys = useQuery({
+    ...keyQuery,
+    enabled: !!orgId,
+    retry: false,
+    retryOnMount: retryOnMountOf(keyQuery.queryKey),
+  });
+  const options = [
+    ...new Map([...(signingKeys.data?.keys ?? []), ...added].map((k) => [k.keyId, k])).values(),
+  ];
+  const register = useAppMutation({
+    fn: (org: string) => registerKey(org, machine.name),
+    invalidates: (org) => [keys.org(org).signingKeys()],
+    onSuccess: (key) => {
+      setAdded((old) => [...old, key]);
+      setSelected((old) => [...old, key.keyId]);
+    },
+    onError: (e) => setError(e.name === "NotAllowedError" ? ts("cancelled") : ts("problem")),
+  });
   const providersQ = deviceProvidersQuery(orgId ?? "", code);
   const providersRead = useQuery({
     ...providersQ,
@@ -312,7 +337,7 @@ function ConfirmForm({
     ],
   });
   const deny = useAppMutation({ fn: () => denyDevice(code), invalidates: () => [] });
-  const busy = confirm.isPending || deny.isPending;
+  const busy = confirm.isPending || deny.isPending || register.isPending;
   const valid =
     orgId !== undefined &&
     provider !== undefined &&
@@ -328,7 +353,7 @@ function ConfirmForm({
         ? { userCode: code, orgId, provider: provider.plugin, name: name.trim() }
         : { userCode: code, orgId, provider: provider.plugin, deviceId: target };
     try {
-      const r = await confirm.mutateAsync(input);
+      const r = await confirm.mutateAsync(selected.length ? { ...input, keyIds: selected } : input);
       onDone({ kind: "confirmed", orgId, deviceId: r.deviceId });
     } catch (e) {
       setError(onFailure(e));
@@ -371,6 +396,8 @@ function ConfirmForm({
               value={orgId}
               disabled={busy}
               onChange={(e) => {
+                setSelected([]);
+                setAdded([]);
                 setOrgId(e.target.value);
                 setChosenProvider(undefined);
                 setTarget(NEW);
@@ -430,6 +457,44 @@ function ConfirmForm({
               />
             </Field>
           )}
+        </Stack>
+      )}
+      {orgId && provider && (
+        <Stack gap={8}>
+          <Text variant="h3">{ts("choose")}</Text>
+          {options.map((k) => (
+            <Checkbox
+              key={k.keyId}
+              disabled={busy}
+              checked={selected.includes(k.keyId)}
+              onChange={(checked) =>
+                setSelected((old) =>
+                  checked ? [...old, k.keyId] : old.filter((id) => id !== k.keyId),
+                )
+              }
+              label={
+                <Stack gap={0}>
+                  <Text>{k.clientName}</Text>
+                  <Text variant="small" tone="muted">
+                    {k.fingerprint}
+                  </Text>
+                </Stack>
+              }
+            />
+          ))}
+          <Button
+            disabled={busy}
+            loading={register.isPending}
+            onClick={() => {
+              setError(undefined);
+              register.mutate(orgId);
+            }}
+          >
+            {ts("add")}
+          </Button>
+          <Text variant="prose" tone="muted">
+            {ts(selected.length ? "fingerprints" : "noSigning")}
+          </Text>
         </Stack>
       )}
       <Disclosure />

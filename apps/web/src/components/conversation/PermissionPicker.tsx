@@ -39,6 +39,7 @@ import {
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { ApiErrorDetail } from "../ApiErrorDetail";
+import { useSigningRetry } from "../SigningCard";
 import { useSession } from "../shell/session";
 
 /**
@@ -131,8 +132,7 @@ export function fullAccessReachesOutside(p: PermissionPreview): boolean {
 
 /**
  * The Auto confirmation's main sentence for a device. On a device with an owner it names what
- * its rules let Full access approve, and that running outside the sandbox stays a per-call
- * approval; elsewhere it names the crossings the consent reach covers.
+ * its rules let a delegation cover and the separate opt-in for commands outside the sandbox; elsewhere it names the crossings the consent reach covers.
  */
 function fullAccessBody(
   p: PermissionPreview,
@@ -606,9 +606,10 @@ export function useConversationPermission(o: {
   const [failure, setFailure] = useState<unknown>(null);
   /** Filled below with the choice's `clearFullAccess` (the mutation is declared first). */
   const clearConsent = useRef<() => void>(() => {});
+  const signing = useSigningRetry(orgId);
   const patch = useAppMutation({
     fn: async (v: PermissionSelection & { expectedRevision: number }) => {
-      const r = await setConversationPermissions(orgId, conversationId, v);
+      const r = await signing.retry(() => setConversationPermissions(orgId, conversationId, v));
       // the barrier first: the reads below may fail, and a cached older view must not unlock
       raisePermissionWatermark(qc, { accountId, orgId, rootId: conversationId }, r.revision);
       return r;
@@ -714,7 +715,7 @@ export function useConversationPermission(o: {
     ) : null;
   return {
     picker: editable ? choice.picker : locked,
-    dialog: editable ? choice.dialog : null,
+    dialog: signing.dialog ?? (editable ? choice.dialog : null),
     notice,
     inheritedRootId: owner && child ? rootId : undefined,
   };

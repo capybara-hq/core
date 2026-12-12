@@ -34,6 +34,7 @@ import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { FormError } from "./form-error";
+import { useSigningRetry } from "./SigningCard";
 
 /** The project instruction file's name, a placeholder in the copy (never translated). */
 const FILE = "AGENTS.md";
@@ -210,8 +211,10 @@ function AddProjectDialog({
   const [name, setName] = useState("");
   const [failure, setFailure] = useState<{ field: "path" | "name" | "form"; message: string }>();
   const candidates = useQuery(deviceProjectCandidatesQuery(orgId, device.id));
+  const signing = useSigningRetry(orgId);
   const add = useAppMutation({
-    fn: (input: { path: string; name?: string }) => addDeviceProject(orgId, device.id, input),
+    fn: (input: { path: string; name?: string }) =>
+      signing.retry((proof) => addDeviceProject(orgId, device.id, { ...input, ...proof })),
     // a project's roots decide a conversation's permission preview there: read those again too
     // (never the suggestions, which would ask the device again)
     invalidates: () => [
@@ -296,6 +299,7 @@ function AddProjectDialog({
       }
     >
       <Stack gap={12}>
+        {signing.dialog}
         <Field label={t("pathLabel")} help={t("pathHelp", { base })} {...pathError}>
           <Input
             value={path}

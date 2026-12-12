@@ -38,7 +38,6 @@ import {
   dateIn,
   type EventDraft,
   type EventFilterClause,
-  type EventSource,
   emptyEventDraft,
   endOfDayIn,
   eventBodyOf,
@@ -77,10 +76,12 @@ import {
   grantableToolsQuery,
 } from "../lib/query/automations";
 import { retryOnMountOf } from "../lib/query/client";
+import { devicesQuery } from "../lib/query/devices";
 import { ApiErrorDetail } from "./ApiErrorDetail";
 
 /** The fields the task form edits (the approved tools are their own section). */
 export interface AutomationDraft {
+  deviceId?: string;
   name: string;
   agentId: string;
   prompt: string;
@@ -137,6 +138,7 @@ export const draftOf = (task: Automation): AutomationDraft => ({
   unattendedAsk: task.unattendedAsk ?? "",
   timeZone: zoneOf(task.trigger),
   mode: task.mode,
+  deviceId: task.deviceId ?? "",
   conversationId: task.conversationId ?? "",
   chat: task.chat,
   model: task.model === null ? "" : encodeModel(task.model),
@@ -173,6 +175,7 @@ export function createBodyOf(
     // an event automation has no zone
     ...(timeZone !== undefined && !event ? { timeZone } : {}),
     mode: d.mode,
+    ...(d.mode === "new" && d.deviceId && { deviceId: d.deviceId }),
     ...(d.unattendedAsk !== "" ? { unattendedAsk: d.unattendedAsk } : {}),
     ...(d.mode === "conversation" ? { conversationId: d.conversationId } : {}),
     ...(d.mode === "chat" && d.chat !== null ? { chat: d.chat } : {}),
@@ -223,6 +226,8 @@ export function patchOf(
     p.unattendedAsk = d.unattendedAsk === "" ? null : d.unattendedAsk;
   }
   if (d.mode !== saved.mode) p.mode = d.mode;
+  if ((d.mode === "new" ? d.deviceId || null : null) !== (saved.deviceId || null))
+    p.deviceId = d.mode === "new" ? d.deviceId || null : null;
   if (d.mode === "conversation" && d.conversationId !== saved.conversationId) {
     p.conversationId = d.conversationId;
   }
@@ -288,6 +293,15 @@ export function AutomationFormSections({
 }) {
   const t = useTranslations("automations.form");
   const tw = useTranslations("automations");
+  const ts = useTranslations("signing");
+  const link = useTranslations("deviceLink");
+  const devices = devicesQuery(orgId);
+  const options =
+    useQuery({
+      ...devices,
+      enabled: !readOnly,
+      retryOnMount: retryOnMountOf(devices.queryKey),
+    }).data?.items.filter((d) => d.ownerKind === "personal") ?? [];
   const te = useTranslations("chat.effort");
   const locale = labelLocale(useLocale());
   const zone = useTimeZone();
@@ -524,6 +538,24 @@ export function AutomationFormSections({
               description: t(`mode.${m}Hint`),
             }))}
           />
+          {draft.mode === "new" && options.length > 0 && (
+            <Field
+              label={link("device")}
+              {...(options.some((d) => d.id === draft.deviceId && d.dialIn) && {
+                help: ts("grantHint"),
+              })}
+            >
+              <Select
+                value={draft.deviceId ?? ""}
+                disabled={readOnly}
+                onChange={(e) => set("deviceId", e.target.value)}
+                options={[
+                  { value: "", label: ts("none") },
+                  ...options.map((d) => ({ value: d.id, label: d.name ?? d.id })),
+                ]}
+              />
+            </Field>
+          )}
           {draft.mode === "conversation" && (
             <TargetConversation
               orgId={orgId}

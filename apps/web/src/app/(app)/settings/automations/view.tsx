@@ -368,6 +368,7 @@ function AllTasks({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilte
   };
   return (
     <FormSection id="automations-tasks" title={t("tasks")} description={t("tasksHint")} flush>
+      {actions.dialog}
       <DataTable<AutomationListItem>
         label={t("tasks")}
         columns={columns}

@@ -1,5 +1,5 @@
 import { findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -7,6 +7,7 @@ import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
+import { fakePasskey, signingRequest, signingRoutes } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -91,6 +92,7 @@ const render = (
     [`GET ${BASE}/e1`]: () => json(200, { device }),
     [`GET ${BASE}/e1/projects`]: () =>
       json(200, { projects: [], base: "/Users/grant", supported: true }),
+    ...signingRoutes(`${BASE}/e1`),
     [`GET ${HOSTS}`]: () => json(200, { items: [host("h1", "nas.lan"), host("h2", "10.0.0.5")] }),
     [`PATCH ${BASE}/e1`]: () => json(200, { device }),
     ...opts.routes,
@@ -316,4 +318,80 @@ describe("keep awake", () => {
     fireEvent.click(await screen.findByRole("option", { name: E.keepAwake.options.off }));
     expect(await screen.findByText(en.errors.device.setting_not_allowed)).toBeTruthy();
   });
+});
+
+it("logged out device shows the keys view", async () => {
+  await render(dev(true, { loggedOut: true }));
+  expect(await screen.findByText(en.signing.loginHint)).toBeTruthy();
+});
+it("device page lists a page-started signing request", async () => {
+  const req = await signingRequest("machine-consent");
+  await render(dev(true), {
+    routes: { [`GET ${BASE}/e1/signing-requests`]: () => json(200, { signingRequests: [req] }) },
+  });
+  expect(await screen.findByText(req.statement.text.en)).toBeTruthy();
+});
+it("key remove signs a key-remove statement", async () => {
+  fakePasskey();
+  const keys = ["kid", "other"].map((keyId) => ({
+    keyId,
+    clientName: keyId,
+    credentialId: "AQ",
+    fingerprint: `${keyId}-fp`,
+    pinnedDeviceIds: ["e1"],
+  }));
+  await render(dev(true), {
+    routes: {
+      "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys }),
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, { keys, keysEpoch: "current", signedSubjects: [] }),
+      "DELETE /api/v1/orgs/o1/signing-keys/kid": () => noContent(),
+    },
+  });
+  const user = userEvent.setup();
+  const [remove] = await screen.findAllByText("Remove");
+  if (!remove) throw new Error("Missing Remove");
+  await user.click(remove);
+  await user.click(await screen.findByRole("button", { name: "Sign" }));
+  await waitFor(() =>
+    expect(bodyOf(calls.find((c) => c.method === "DELETE"))).toMatchObject({
+      approvals: [{ statement: { kind: "key-remove", subject: "kid", keysEpoch: "current" } }],
+    }),
+  );
+});
+
+it("removes an applied machine permission with a signed removal", async () => {
+  fakePasskey();
+  const keys = [
+    {
+      keyId: "other",
+      clientName: "Passkey",
+      fingerprint: "abc",
+      credentialId: "AQ",
+      pinnedDeviceIds: ["e1"],
+    },
+  ];
+  const subject = JSON.stringify({ switch: "outside-sandbox" });
+  await render(dev(true), {
+    routes: {
+      "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys }),
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, {
+          keys,
+          keysEpoch: "current",
+          signedSubjects: [subject],
+          consent: { outsideSandbox: "on", hostServices: "off", services: [] },
+        }),
+      [`DELETE ${BASE}/e1/machine-consents`]: () => noContent(),
+    },
+  });
+  const area = await screen.findByRole("region", { name: en.signing.consents });
+  const user = userEvent.setup();
+  await user.click(within(area).getByText("Remove"));
+  await user.click(await screen.findByRole("button", { name: "Sign" }));
+  await waitFor(() =>
+    expect(bodyOf(calls.find((c) => c.method === "DELETE"))).toMatchObject({
+      statement: { kind: "machine-consent-remove", subject },
+    }),
+  );
 });

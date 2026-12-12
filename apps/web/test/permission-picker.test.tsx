@@ -8,7 +8,7 @@ import {
   usePermissionChoice,
 } from "../src/components/conversation/PermissionPicker";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
-import { json, stubApi } from "./support/api";
+import { bodyOf, json, noContent, stubApi } from "./support/api";
 import {
   AGENTS,
   CONV,
@@ -28,6 +28,7 @@ import { orgSettingsReply } from "./support/org-settings";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 beforeAll(() => preloadRoute("/", "/chat/c1"));
@@ -469,7 +470,7 @@ describe("Auto consent", () => {
     );
     const dialog = await chooseFull(user);
     expect(dialog.textContent).toContain(
-      "Running a command outside the sandbox also needs the owner to turn it on at this computer; after that, each such command is approved automatically per call and recorded.",
+      "Running commands outside the sandbox also requires this computer’s permission and a separate opt-in when you sign.",
     );
     expect(dialog.textContent).not.toContain("(including running commands outside the sandbox)");
   });
@@ -907,5 +908,68 @@ describe("where the choice shows (editable in a new conversation and an owner's 
         "aria-label",
       ),
     ).not.toContain("Approve");
+  });
+});
+
+it("full access asks for delegation and offers narrower first", async () => {
+  resetNavigation("/chat/c1");
+  fakePasskey();
+  const view = permissionsView({
+    profile: "request-approval",
+    owner: true,
+    deviceId: "e1",
+    scopeRevision: "r1",
+    availability: permissionAvailability("supported"),
+  });
+  const narrow = await signingRequest(
+    "delegation",
+    JSON.stringify({ conversationId: "c1", kinds: ["directory"] }),
+  );
+  const wider = await signingRequest(
+    "delegation",
+    JSON.stringify({ conversationId: "c1", kinds: ["directory", "outside-sandbox"] }),
+  );
+  const previous = await signingRequest(
+    "delegation",
+    JSON.stringify({ conversationId: "c1", kinds: ["directory"], directories: ["/removed"] }),
+  );
+  let patches = 0;
+  const routes = {
+    ...chatRoutes("c1", { deviceId: "e1" }, view),
+    "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+    "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () =>
+      ++patches === 1
+        ? json(409, {
+            error: {
+              code: "delegation_required",
+              message: "Sign",
+              details: [{ signingRequest: narrow }],
+            },
+          })
+        : json(200, { revision: 1 }),
+    "GET /api/v1/orgs/o1/devices/e1/delegations": () => json(200, { delegations: [previous] }),
+    "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, { signingRequest: wider }),
+    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () => noContent(),
+  };
+  const calls = stubApi(routes);
+  await renderRouteWithCache("/chat/c1", routes);
+  const user = userEvent.setup();
+  await user.click(full(await openMenu(user)));
+  await user.click(await screen.findByRole("button", { name: "Use Auto" }));
+  const opt = await screen.findByRole("checkbox", {
+    name: "Also allow commands outside the sandbox",
+  });
+  expect((opt as HTMLInputElement).checked).toBe(false);
+  expect(await screen.findByText(/removed/)).toBeTruthy();
+  await user.click(opt);
+  await screen.findByText(/Commands outside the sandbox/);
+  expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+    conversationId: "c1",
+    kinds: ["directory", "outside-sandbox"],
+  });
+  await user.click(screen.getByRole("button", { name: "Sign" }));
+  await waitFor(() => expect(patches).toBe(2));
+  expect(bodyOf(calls.find((c) => c.url.endsWith("/assertion")))).toMatchObject({
+    statement: wider.statement,
   });
 });

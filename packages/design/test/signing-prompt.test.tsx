@@ -13,6 +13,8 @@ function prompt(state: SigningPromptProps["state"], onSign = vi.fn()) {
         context="Release notes"
         title="Sign request"
         statement={"pnpm build\n<output>"}
+        exactLabel="Exact text being signed"
+        rows={[{ label: "Command", value: "pnpm build" }]}
         command
         status={state}
         state={state}
@@ -28,6 +30,8 @@ function prompt(state: SigningPromptProps["state"], onSign = vi.fn()) {
 it("keeps the statement literal and allows keyboard retry after cancellation", async () => {
   const sign = vi.fn();
   render(prompt("cancelled", sign));
+  expect(screen.getByText("Command")).toBeTruthy();
+  expect(screen.getByText("Exact text being signed")).toBeTruthy();
   expect(document.querySelector('[data-part="signing-statement"]')?.textContent).toBe(
     "pnpm build\n<output>",
   );

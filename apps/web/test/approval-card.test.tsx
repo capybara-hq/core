@@ -1,15 +1,20 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { Button } from "@capybara-hq/design";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { ApprovalCard } from "../src/components/ApprovalCard";
+import { SigningCard, useSigningRetry } from "../src/components/SigningCard";
+import { ApiClientError } from "../src/lib/api";
 import type { Approval, CommandAskDetail } from "../src/lib/approvals";
 import type { CommandAsk } from "../src/lib/conversations";
+import { outsideSubject } from "../src/lib/signing";
 import type { ApprovalItem } from "../src/lib/timeline";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderPage } from "./support/render";
+import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -1228,4 +1233,127 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       [...card.querySelectorAll("button")].map((b) => b.textContent?.replace(/从下一条.*$/, "")),
     ).toEqual(["在这台设备上允许", "拒绝"]);
   });
+});
+
+async function pendingSignedCard() {
+  const req = await signingRequest();
+  const calls = stubApi({
+    "GET /api/v1/orgs/o1/approvals/ap1": () =>
+      json(200, { approval: APPROVAL_COMMAND({ signingRequests: [req] }) }),
+    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
+      new Response(null, { status: 204 }),
+    "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+      json(200, { approval: APPROVAL_COMMAND({ status: "approved" }) }),
+  });
+  renderPage(<ApprovalCard orgId="o1" item={item()} />);
+  await screen.findByText(req.statement.text.en);
+  return calls;
+}
+it("widening approve signs and posts assertion", async () => {
+  fakePasskey();
+  const calls = await pendingSignedCard();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Sign" }));
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual([
+      "/api/v1/orgs/o1/signing-requests/req/assertion",
+      "/api/v1/orgs/o1/approvals/ap1/decision",
+    ]),
+  );
+});
+it("cancelled passkey prompt leaves the card pending", async () => {
+  fakePasskey().get.mockRejectedValue(new DOMException("cancel", "NotAllowedError"));
+  const calls = await pendingSignedCard();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Sign" }));
+  expect(await screen.findByText(en.signing.cancelled)).toBeTruthy();
+  expect(calls.some((c) => c.method === "POST")).toBe(false);
+});
+it("allow on this computer shows the machine text and signs a machine-consent", async () => {
+  fakePasskey();
+  const req = await signingRequest("machine-consent");
+  const calls = stubApi({
+    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
+      new Response(null, { status: 204 }),
+  });
+  renderPage(<SigningCard orgId="o1" request={req} />);
+  expect(screen.getByText(req.statement.text.en)).toBeTruthy();
+  await userEvent.setup().click(screen.getByRole("button", { name: en.signing.allow }));
+  await waitFor(() => expect(bodyOf(calls[0])).toMatchObject({ statement: req.statement }));
+});
+
+it.each([true, false])(
+  "retries a signed external option once, preserving a reserved id only on start (%s)",
+  async (start) => {
+    fakePasskey();
+    const request = await signingRequest("host-call");
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiClientError(
+          409,
+          "signature_required",
+          "Sign",
+          [],
+          [{ signingRequest: request, ...(start ? { conversationId: "reserved" } : {}) }],
+        ),
+      )
+      .mockResolvedValue({});
+    stubApi({
+      "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
+        new Response(null, { status: 204 }),
+    });
+    function Retry() {
+      const signing = useSigningRetry("o1");
+      return (
+        <>
+          <Button onClick={() => void signing.retry(send)}>Send</Button>
+          {signing.dialog}
+        </>
+      );
+    }
+    renderPage(<Retry />);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Send"));
+    await user.click(await screen.findByRole("button", { name: "Sign" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls[1]).toEqual([
+      { signingRequestId: "req", ...(start ? { conversationId: "reserved" } : {}) },
+    ]);
+  },
+);
+
+it("shows six bound command fields before the literal signed text and refuses changed dispatch data", async () => {
+  const passkey = fakePasskey();
+  const exec = {
+    command: "pnpm build",
+    cwd: "/atlas",
+    env: { CI: "1", API_TOKEN: "secret" },
+    timeoutMs: 120000,
+    background: { outputPath: "build.log", retainUntilMs: 1800000000000 },
+  };
+  const req = await signingRequest("outside-sandbox", await outsideSubject(exec));
+  stubApi({
+    "GET /api/v1/orgs/o1/approvals/ap1": () =>
+      json(200, {
+        approval: APPROVAL_COMMAND({
+          command: { ...DETAIL, outsideExec: { ...exec, cwd: "/other" } },
+          signingRequests: [req],
+        }),
+      }),
+  });
+  renderPage(<ApprovalCard orgId="o1" item={item()} />);
+  await screen.findByText(en.signing.exact);
+  for (const value of [
+    "pnpm build",
+    "/other",
+    "CI, API_TOKEN",
+    "120000",
+    "build.log",
+    new Date(1800000000000).toISOString(),
+    req.statement.text.en,
+  ])
+    expect(screen.getByText(value)).toBeTruthy();
+  expect(screen.queryByText(/secret/)).toBeNull();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Sign" }));
+  expect(await screen.findByText(en.signing.problem)).toBeTruthy();
+  expect(passkey.get).not.toHaveBeenCalled();
 });

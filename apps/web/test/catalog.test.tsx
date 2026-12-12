@@ -14,6 +14,7 @@ import {
   CATALOG_ROUTES,
   REFERENCE_COMPONENTS,
   REFERENCE_ROUTES,
+  SIGNING_ROUTES,
   TEMPLATE_ROUTES,
 } from "../src/dev/catalog/routes";
 import { ACCEPTED } from "../visual/accepted";
@@ -96,13 +97,21 @@ describe("/dev/ui 目录页", () => {
     expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
   });
 
-  it("目录首页列出所有路由", () => {
+  it("lists the catalog and signing routes on the index", () => {
     renderRoute("");
-    for (const r of CATALOG_ROUTES) {
-      expect(screen.getByRole("link", { name: r })).toHaveProperty(
-        "href",
-        expect.stringContaining(`/dev/ui/${r}`),
-      );
+    // Compute accessibility once for the whole index instead of walking every link per route.
+    const links = new Map<string, Element[]>();
+    screen.getAllByRole("link", {
+      name: (name, element) => {
+        if (element) links.set(name, [...(links.get(name) ?? []), element]);
+        return true;
+      },
+    });
+    for (const r of [...CATALOG_ROUTES, ...SIGNING_ROUTES]) {
+      const matching = links.get(r) ?? [];
+      expect(matching).toHaveLength(1);
+
+      expect(matching[0]).toHaveProperty("href", expect.stringContaining(`/dev/ui/${r}`));
     }
   });
 

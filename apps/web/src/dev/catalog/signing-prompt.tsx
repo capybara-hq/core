@@ -24,7 +24,7 @@ const keys = ["6a12-f03d-919e-4b7c", "db80-4e21-0329-bacc"];
 const noop = () => {};
 
 export function SigningCatalog({ route }: { route: SigningRoute }) {
-  const t = useTranslations("signingPreview");
+  const t = useTranslations("signing");
   const state = route.slice("pages/signing-prompt-".length);
   const [outside, setOutside] = useState(state === "delegation-outside");
   const [second, setSecond] = useState(state === "link-registered");
@@ -93,7 +93,7 @@ export function SigningCatalog({ route }: { route: SigningRoute }) {
         statement={
           toggle
             ? t("machineOutside")
-            : t(updated ? "updateQuestion" : "question", { service }) + "\n\n" + t("residual")
+            : `${t(updated ? "updateQuestion" : "question", { service })}\n\n${t("residual")}`
         }
         status={toggle ? t("pending") : t("machineHint")}
       />
@@ -111,58 +111,50 @@ export function SigningCatalog({ route }: { route: SigningRoute }) {
             </Text>
             <Text variant="h1">{state === "device-requests" ? t("requests") : t("device")}</Text>
           </Stack>
-          {state === "device-requests" ? (
-            machine("machine-combined")
-          ) : (
+          {state === "device-requests" && machine("machine-combined")}
+
+          <FormSection
+            id="keys"
+            title={t("keys")}
+            description={state === "logged-out" ? t("loggedOut") : t("keyHint")}
+            flush
+          >
+            {state === "logged-out" ? (
+              <EmptyState size="panel" text={t("noKeys")} hint={t("loginHint")} />
+            ) : (
+              <ItemList label={t("keys")} inset="flush">
+                {keys.map((key, i) => (
+                  <ItemListItem key={key} title={names[i] ?? ""} actions={remove} meta={key} />
+                ))}
+              </ItemList>
+            )}
+          </FormSection>
+          {state !== "logged-out" && (
             <>
-              <FormSection
-                id="keys"
-                title={t("keys")}
-                description={state === "logged-out" ? t("loggedOut") : t("keyHint")}
-                flush
-              >
-                {state === "logged-out" ? (
-                  <EmptyState size="panel" text={t("noKeys")} hint={t("loginHint")} />
-                ) : (
-                  <ItemList label={t("keys")} inset="flush">
-                    {keys.map((key, i) => (
-                      <ItemListItem key={key} title={names[i] ?? ""} actions={remove} meta={key} />
-                    ))}
-                  </ItemList>
-                )}
+              <FormSection id="delegations" title={t("active")} flush>
+                <ItemList label={t("active")} inset="flush">
+                  <ItemListItem title={t("conversation")} meta={t("convDetails")} actions={revoke}>
+                    <Text pre variant="small">
+                      /Users/lin/Atlas
+                    </Text>
+                  </ItemListItem>
+                  <ItemListItem title={t("task")} meta={t("taskDetails")} actions={revoke}>
+                    <Text pre variant="small">
+                      db.corp:5432
+                    </Text>
+                  </ItemListItem>
+                </ItemList>
               </FormSection>
-              {state === "device" && (
-                <>
-                  <FormSection id="delegations" title={t("active")} flush>
-                    <ItemList label={t("active")} inset="flush">
-                      <ItemListItem
-                        title={t("conversation")}
-                        meta={t("convDetails")}
-                        actions={revoke}
-                      >
-                        <Text pre variant="small">
-                          /Users/lin/Atlas
-                        </Text>
-                      </ItemListItem>
-                      <ItemListItem title={t("task")} meta={t("taskDetails")} actions={revoke}>
-                        <Text pre variant="small">
-                          db.corp:5432
-                        </Text>
-                      </ItemListItem>
-                    </ItemList>
-                  </FormSection>
-                  <FormSection id="consents" title={t("consents")} flush>
-                    <ItemList label={t("consents")} inset="flush">
-                      <ItemListItem title={t("serviceSwitch")} actions={remove} />
-                      <ItemListItem title={t("service")} meta={t("serviceNote")} actions={remove}>
-                        <Text pre variant="small">
-                          {service}
-                        </Text>
-                      </ItemListItem>
-                    </ItemList>
-                  </FormSection>
-                </>
-              )}
+              <FormSection id="consents" title={t("consents")} flush>
+                <ItemList label={t("consents")} inset="flush">
+                  <ItemListItem title={t("serviceSwitch")} actions={remove} />
+                  <ItemListItem title={t("service")} meta={t("serviceNote")} actions={remove}>
+                    <Text pre variant="small">
+                      {service}
+                    </Text>
+                  </ItemListItem>
+                </ItemList>
+              </FormSection>
             </>
           )}
         </Body>
@@ -221,6 +213,15 @@ export function SigningCatalog({ route }: { route: SigningRoute }) {
           dismiss={t(signer === "waiting" ? "cancel" : "decline")}
           title={t("command")}
           command
+          exactLabel={t("exact")}
+          rows={[
+            { label: t("cmd"), value: "pnpm build --filter @atlas/web" },
+            { label: t("cwd"), value: "/Users/lin/Atlas" },
+            { label: t("env"), value: "CI, NODE_ENV" },
+            { label: t("timeout"), value: "120000" },
+            { label: t("output"), value: "/Users/lin/Atlas/logs/build-web.log" },
+            { label: t("until"), value: "2026-12-14T10:00:00.000Z" },
+          ]}
           context={t("commandContext")}
           notice={t("commandWarning")}
           statement={t("statement", {
