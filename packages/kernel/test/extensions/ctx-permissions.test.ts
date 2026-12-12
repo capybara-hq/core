@@ -1389,7 +1389,9 @@ describe("the isolated tier's ctx.queue.add (oweQueueJob, #1519)", () => {
       expect(refused).toBeInstanceOf(ExtensionPermissionError);
       expect((refused as Error).message).toMatch(/declare "outbox"/);
     }
-    await expect(ctx.admitOutboxEffect()).rejects.toThrow(/declare "outbox"/);
+    await expect(
+      ctx.admitStagedEffect({ kind: "queue", orgId: "o1", queue: "jobs", data: {} }),
+    ).rejects.toThrow(/declare "outbox"/);
     expect(committed).toHaveLength(1);
     await ctx.close();
   });
@@ -1405,5 +1407,117 @@ describe("the isolated tier's ctx.queue.add (oweQueueJob, #1519)", () => {
       ),
     ).rejects.toThrow(/declare "queue"/);
     await ctx.close();
+  });
+
+  describe("admitStagedEffect: a staged effect passes its direct form's checks", () => {
+    const TYPE = "item.created";
+    const TRIGGER = `permissions.triggers:${TYPE}`;
+    const queue = { kind: "queue" as const, orgId: "o1", queue: "jobs", data: {} };
+    const resolve = { kind: "inbox.resolve" as const, orgId: "o1", accountId: "a1", postKey: "p" };
+    const post = {
+      kind: "inbox.post" as const,
+      data: { orgId: "o1", accountId: "a1", kind: "item.assigned", title: "Assigned" },
+    };
+    const trigger = (type = TYPE) => ({
+      kind: "trigger" as const,
+      data: {
+        orgId: "o1",
+        type,
+        subject: { kind: "item", id: "1", title: "One" },
+        facts: {},
+        summary: "Item one was created.",
+        dedupeKey: "k",
+      },
+    });
+    const manifest = mf({
+      permissions: { outbox: true, inbox: true, triggers: { emit: [TYPE] } },
+    });
+    /** A grant serving `keys`; `revoke` takes keys away, effective at the next fence. */
+    const grantOf = (keys: string[]) => {
+      const state: LeaseState = {
+        status: "approved",
+        generation: 1,
+        refused: new Set(),
+        serving: new Set(keys),
+        realmsRevoked: [],
+      };
+      const leases = new RevisionLeases({
+        epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+        read: async (sha256s) => new Map(sha256s.map((sha256) => [sha256, { ...state }])),
+        onUnload: () => {},
+        onRestored: () => {},
+        now: () => 0,
+      });
+      const revoke = async (...revoked: string[]) => {
+        state.status = "partially_revoked";
+        state.serving = new Set([...state.serving].filter((k) => !revoked.includes(k)));
+        state.refused = new Set([...state.refused, ...revoked]);
+        await leases.fence();
+      };
+      return { leases, revoke };
+    };
+    const open = (leases: RevisionLeases | undefined, m = manifest) =>
+      createExtensionContext({ ...deps, ...(leases && { leases }) }, m, {}, undefined, {
+        sha256: "d".repeat(64),
+      });
+
+    it("admits each kind under its keys, then refuses a revoked trigger type or inbox at once", async () => {
+      const { leases, revoke } = grantOf(["permissions.outbox", "permissions.inbox", TRIGGER]);
+      const ctx = open(leases);
+      for (const effect of [queue, resolve, post, trigger()]) {
+        await expect(ctx.admitStagedEffect(effect)).resolves.toBeUndefined();
+      }
+      // an undeclared type is the event's error, as ctx.triggers.emit says it
+      await expect(ctx.admitStagedEffect(trigger("item.secret"))).rejects.toMatchObject({
+        code: "type_not_declared",
+      });
+
+      await revoke(TRIGGER);
+      await expect(ctx.admitStagedEffect(trigger())).rejects.toThrow(
+        /the platform revoked permissions\.triggers:item\.created/,
+      );
+      await expect(ctx.admitStagedEffect(post)).resolves.toBeUndefined();
+
+      await revoke("permissions.inbox");
+      for (const effect of [post, resolve]) {
+        const refused = await ctx.admitStagedEffect(effect).catch((err: unknown) => err);
+        expect(refused).toBeInstanceOf(ExtensionPermissionError);
+        expect((refused as Error).message).toMatch(/the platform revoked permissions\.inbox/);
+      }
+      // the queue effect needs only the outbox, which still serves
+      await expect(ctx.admitStagedEffect(queue)).resolves.toBeUndefined();
+      await revoke("permissions.outbox");
+      await expect(ctx.admitStagedEffect(queue)).rejects.toThrow(
+        /the platform revoked permissions\.outbox/,
+      );
+      await ctx.close();
+    });
+
+    it("checks the declaration first, then the grant, and refuses without a grant", async () => {
+      // declared nothing: refused as undeclared, though the grant would serve every key
+      const { leases } = grantOf(["permissions.outbox", "permissions.inbox", TRIGGER]);
+      const bare = open(leases, mf());
+      await expect(bare.admitStagedEffect(queue)).rejects.toThrow(/declare "outbox"/);
+      await expect(bare.admitStagedEffect(post)).rejects.toThrow(/declare "inbox"/);
+      await expect(bare.admitStagedEffect(trigger())).rejects.toMatchObject({
+        code: "type_not_declared",
+      });
+      await bare.close();
+      // inbox.resolve needs the inbox declaration on top of the outbox
+      const outboxOnly = open(leases, mf({ permissions: { outbox: true } }));
+      await expect(outboxOnly.admitStagedEffect(resolve)).rejects.toThrow(/declare "inbox"/);
+      await outboxOnly.close();
+      // no lease at all: fail closed
+      const unleased = open(undefined);
+      for (const effect of [queue, resolve, post, trigger()]) {
+        await expect(unleased.admitStagedEffect(effect)).rejects.toThrow(
+          /cannot be confirmed right now/,
+        );
+      }
+      await expect(unleased.admitStagedEffect({ kind: "other" } as never)).rejects.toThrow(
+        "Unknown extension effect kind",
+      );
+      await unleased.close();
+    });
   });
 });

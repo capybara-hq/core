@@ -61,7 +61,7 @@ const put = vi.fn(async () => {});
 const increment = vi.fn(async () => 1);
 const owe = vi.fn(async () => {});
 const oweQueueJob = vi.fn(async () => {});
-const admitOutboxEffect = vi.fn(async () => {});
+const admitStagedEffect = vi.fn(async (_effect: unknown) => {});
 const emit = vi.fn(async () => {});
 const post = vi.fn(async () => {});
 const publish = vi.fn(async () => {});
@@ -91,7 +91,7 @@ const ctx = {
   hasEffectQueue: (name: string) => name === "registered",
   outbox: { add: owe },
   oweQueueJob,
-  admitOutboxEffect,
+  admitStagedEffect,
   bus: { publish },
   inbox: { post, resolve: resolveInbox },
   ui: { invalidate },
@@ -451,17 +451,20 @@ it("owes only a registered queue job and derives the ID from the extension effec
   );
   // ctx.queue.add is governed by permissions.queue: it never goes through ctx.outbox.add
   expect(owe).not.toHaveBeenCalled();
-  expect(admitOutboxEffect).not.toHaveBeenCalled();
+  expect(admitStagedEffect).not.toHaveBeenCalled();
 });
 
 it.each([
   { kind: "queue", orgId: "org-a", queue: "registered", data: {} },
   { kind: "inbox.resolve", orgId: "org-a", accountId: "acct", postKey: "post" },
-])("stages a $kind outbox effect only under permissions.outbox", async (effect) => {
-  admitOutboxEffect.mockRejectedValueOnce(new Error("not allowed; declare permissions.outbox"));
+  { kind: "inbox.post", data: { orgId: "org-a", accountId: "acct", title: "T" } },
+  { kind: "trigger", data: { orgId: "org-a", type: "item.created" } },
+])("stages a $kind effect only after its direct form's checks pass", async (effect) => {
+  admitStagedEffect.mockRejectedValueOnce(new Error("the platform revoked the grant"));
   await expect(
     broker("broker.outbox.stage", [effect, "stage"], org, current.signal),
-  ).rejects.toThrow(/permissions\.outbox/);
+  ).rejects.toThrow(/revoked/);
+  expect(admitStagedEffect).toHaveBeenCalledWith(effect);
   expect(prepare).not.toHaveBeenCalled();
   await broker("broker.outbox.stage", [effect, "stage"], org, current.signal);
   expect(prepare).toHaveBeenCalledTimes(1);

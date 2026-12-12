@@ -685,20 +685,23 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       const effect = args[0] as ExtensionEffect;
       const key = args[1];
       assertEffectKey(key);
+      // Every staged kind first passes the checks of its direct form (declaration and grant),
+      // as ctx.outbox.add, ctx.triggers.emit and ctx.inbox.post run them in process.
       switch (effect?.kind) {
         case "trigger":
+          await ctx.admitStagedEffect(effect);
           own(org, effect.data.orgId);
           return options
             .effects()
             .prepare(options.plugin, org, key, { ...effect, data: wireCause(effect.data, scope) });
         case "inbox.post":
+          await ctx.admitStagedEffect(effect);
           own(org, effect.data.orgId);
           break;
         case "inbox.resolve":
         case "queue":
-          // ctx.outbox.add's staged form: permissions.outbox, as the in-process add requires
+          await ctx.admitStagedEffect(effect);
           own(org, effect.orgId);
-          await ctx.admitOutboxEffect();
           break;
         default:
           return refuse();
