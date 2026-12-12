@@ -8,18 +8,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { signingOrigin } from "./signing-keys.service.js";
-import { type HostConsentStart, SigningRequests } from "./signing-requests.service.js";
-
-const OFFERABLE_REASONS = new Set([
-  "not-now",
-  "timeout",
-  "pending",
-  "changed",
-  "declined",
-  "rate_limited",
-  "revoked",
-  "queued",
-]);
+import {
+  type HostConsentStart,
+  OFFERABLE_REASONS,
+  SigningRequests,
+} from "./signing-requests.service.js";
 
 /** The same question as the device's dialog, with the effect of a signed answer. */
 function consentText(subject: MachineConsentSubject, reason: string) {
@@ -73,6 +66,7 @@ export class MachineConsentSigning {
     const now = Date.now();
     try {
       return await this.requests.create({
+        reason: input.reason,
         orgId,
         ...(input.hostRetry !== undefined && { hostRetry: input.hostRetry }),
         accountId,

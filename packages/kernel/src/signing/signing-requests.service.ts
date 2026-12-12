@@ -48,7 +48,20 @@ export interface ProjectEpochRenewal {
 export const SIGNATURE_UNAVAILABLE_TEXT =
   "Connect a signing key: run capybara-device keys add on the computer.";
 
+export const OFFERABLE_REASONS = new Set([
+  "not-now",
+  "timeout",
+  "pending",
+  "changed",
+  "declined",
+  "rate_limited",
+  "revoked",
+  "queued",
+]);
+
 export interface SigningRequest {
+  reason?: string;
+  replacesDelegationId?: string | null;
   id: string;
   statement: SignedStatement;
   challenge: string;
@@ -58,6 +71,7 @@ export interface SigningRequest {
 }
 
 interface RequestInput {
+  reason?: string;
   external?: { binding: string; reserve: boolean };
   orgId: string;
   accountId: string;
@@ -161,6 +175,8 @@ function view({
   allowCredentials,
   answerBy,
   projectName,
+  reason,
+  replacesDelegationId,
 }: PendingRequest): SigningRequest {
   return {
     id,
@@ -168,6 +184,8 @@ function view({
     challenge,
     allowCredentials,
     ...(answerBy !== undefined && { answerBy }),
+    ...(reason && { reason }),
+    ...(replacesDelegationId !== undefined && { replacesDelegationId }),
     ...(projectName !== undefined && { projectName }),
   };
 }
@@ -299,6 +317,13 @@ export class SigningRequests {
       )
       .digest("hex");
     const request: PendingRequest = {
+      ...(input.reason && { reason: input.reason }),
+      ...(statement.kind === "delegation" && {
+        replacesDelegationId: await this.delegations.prior(
+          { orgId, deviceId, accountId },
+          statement.subject,
+        ),
+      }),
       ...(input.external && { external: input.external }),
       id: randomUUID(),
       ...(answerBy !== undefined && { answerBy }),
@@ -335,7 +360,7 @@ export class SigningRequests {
       hostRetryKey(key),
       JSON.stringify(request),
       String(answerBy && statement.kind !== "machine-consent" ? answerBy : statement.expiresAt),
-      conversationId === undefined ? "1" : "0",
+      conversationId === undefined && (!input.project || input.project.renew) ? "1" : "0",
       String(now),
       String(answerBy ?? statement.expiresAt),
       retry === undefined ? "" : await this.encodeHostRetry(retry),
@@ -550,6 +575,7 @@ export class SigningRequests {
         if (
           !r ||
           r.approval ||
+          (r.projectName && !r.renewProject) ||
           r.machineId !== machine.id ||
           r.epoch !== machine.epoch ||
           !(await this.approvalRequestExists(orgId, accountId, r))
@@ -559,6 +585,41 @@ export class SigningRequests {
       }),
     );
     return requests.flat();
+  }
+
+  /** Preserve the approval link and deadline. A signature for the old review must not
+   * authorize removal of a grant the person never saw. */
+  async reviewDelegation(orgId: string, accountId: string, id: string) {
+    const key = requestKey(orgId, accountId, id);
+    return this.locks.run(
+      `signing-request:${orgId}:${accountId}:${id}`,
+      { ttlMs: 20_000, waitMs: 5_000 },
+      async (lock) => {
+        const request = await this.read(key);
+        if (
+          request?.statement.kind !== "delegation" ||
+          (request.answerBy ?? request.statement.expiresAt) <= Date.now()
+        )
+          throw new ApiError("not_found", "The delegation request expired.");
+        const { deviceId, subject } = request.statement;
+        await this.assertAvailable(orgId, accountId, deviceId);
+        if (
+          (request.approval && !request.approvalId) ||
+          !(await this.approvalRequestExists(orgId, accountId, request, true))
+        )
+          throw new ApiError("conflict", "The delegation was already decided.");
+        const prior = await this.delegations.prior({ orgId, deviceId, accountId }, subject);
+        if (prior === request.replacesDelegationId) return view(request);
+        request.replacesDelegationId = prior;
+        delete request.approval;
+        request.statement.nonce = randomBytes(16).toString("base64url");
+        request.challenge = await statementDigestId(request.statement);
+        lock.lost.throwIfAborted();
+        if (!(await this.redis.set(key, JSON.stringify(request), "KEEPTTL", "XX")))
+          throw new ApiError("not_found", "The delegation request expired.");
+        return view(request);
+      },
+    );
   }
 
   async assert(
@@ -605,7 +666,7 @@ export class SigningRequests {
       await this.device(orgId, accountId, request.statement.deviceId, true);
     const signed = await this.verifiedResult(orgId, accountId, request);
     if (signed?.statement.kind === "delegation")
-      await this.delegations.accept(accountId, id, signed);
+      await this.delegations.accept(accountId, id, signed, request.replacesDelegationId);
     return signed;
   }
 
@@ -665,6 +726,20 @@ export class SigningRequests {
       machine.epoch !== request.epoch
     )
       throw unavailable();
+    if (expected.kind === "machine-consent") {
+      const consent = machine.consent as MachineConsent | null;
+      const body = parseMachineConsentSubject(expected.subject);
+      const state =
+        "switch" in body && body.switch === "outside-sandbox"
+          ? consent?.outsideSandbox
+          : consent?.hostServices;
+      if (
+        !request.reason ||
+        !OFFERABLE_REASONS.has(request.reason) ||
+        (state !== "off" && state !== "on")
+      )
+        throw unavailable();
+    }
     if (request.approval) {
       if (isDeepStrictEqual(request.approval, approval)) return null;
       return this.auditRefusal(orgId, accountId, deviceId, expected.kind, "replayed");
@@ -687,7 +762,7 @@ export class SigningRequests {
     );
     if (reason !== null) return reason;
     if (expected.kind === "delegation" && !request.approvalId)
-      await this.delegations.accept(accountId, request.id, approval);
+      await this.delegations.accept(accountId, request.id, approval, request.replacesDelegationId);
     if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
     if ((expected.kind === "host-call" || expected.kind === "host-service") && !request.approvalId)
       await audit(this.kdb.db, {
@@ -1017,7 +1092,12 @@ export class SigningRequests {
     return snapshot;
   }
 
-  private async approvalRequestExists(orgId: string, accountId: string, request: PendingRequest) {
+  private async approvalRequestExists(
+    orgId: string,
+    accountId: string,
+    request: PendingRequest,
+    pendingOnly = false,
+  ) {
     if (!request.approvalId) return true;
     const row = await this.kdb.db
       .selectFrom("approvals")
@@ -1027,7 +1107,7 @@ export class SigningRequests {
       .where("requested_for", "=", accountId)
       .where((eb) =>
         eb.or([
-          eb("status", "=", "approved"),
+          ...(pendingOnly ? [] : [eb("status", "=", "approved")]),
           eb.and([eb("status", "=", "pending"), eb("expires_at", ">", new Date())]),
         ]),
       )

@@ -36,6 +36,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Human security consent: signing keys and approvals are managed by the device owner in a human session",
   },
   {
+    route: "POST /api/v1/orgs/:orgId/signing-requests/:id/review",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can review a changed delegation",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/signing-requests/:id/assertion",
     category: "human-only",
     reason:

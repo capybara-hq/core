@@ -237,6 +237,29 @@ async function change(profile = "full-access") {
     payload: { profile, expectedRevision: revision, consentScopeRevision: scopeRevision },
   });
 }
+it("re-offers a stale replacement with a new challenge and the current grant identity", async () => {
+  await enroll();
+  const input = { conversationId, kinds: ["directory"] };
+  const offer = (await request(input)).json().signingRequest;
+  const winner = (await request(input)).json().signingRequest;
+  await assertRequest(winner);
+  const path = orgPath(`/signing-requests/${offer.id}`);
+  const payload = await signer.sign(offer.statement);
+  const submit = () => req({ method: "POST", url: `${path}/assertion`, payload });
+  expect((await submit()).statusCode).toBe(409);
+  const response = await req({ method: "POST", url: `${path}/review` });
+  expect(response.statusCode, response.body).toBe(201);
+  const refreshed = response.json().signingRequest;
+  expect(refreshed).toMatchObject({
+    id: offer.id,
+    replacesDelegationId: winner.id,
+    statement: { subject: offer.statement.subject, expiresAt: offer.statement.expiresAt },
+  });
+  expect(refreshed.challenge).not.toBe(offer.challenge);
+  expect((await submit()).json().error.code).toBe("approval_signature_invalid");
+  await assertRequest(refreshed);
+  expect((await req({ method: "POST", url: `${path}/review` })).statusCode).toBe(409);
+});
 it("full access switch on owner device waits for delegation", async () => {
   await enroll();
   for (const profile of ["full-access", "approve-for-me"]) {
