@@ -1,5 +1,14 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.64
+
+### Patch Changes
+
+- 3d7ece4: The macOS sandbox self-check no longer starts a spare operation worker, so it answers only once
+  nothing of it still writes in the state directory.
+- 3d7ece4: Discarding the spare operation worker now also lets a caller wait until a spare that was still
+  starting has stopped writing to the state directory.
+
 ## 0.1.0-rc.63
 
 ### Patch Changes
