@@ -130,6 +130,13 @@ export const MAX_ISOLATED_RPC_IN_FLIGHT = 1_280;
 export const ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE = 256;
 
 /**
+ * Live request subscriptions one call may hold at once, so a single call (a route that subscribes
+ * on every event and never unsubscribes) cannot take the whole lane's
+ * {@link ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE}. The child and the kernel both enforce it.
+ */
+export const ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL = 32;
+
+/**
  * Ceiling of the waits counted apart (`IsolatedRpcOptions.waits`): two per stream of the largest
  * lane, plus one per live request bus subscription a lane may hold (`bus.next`, at most one per
  * invocation, so at most {@link ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE}).

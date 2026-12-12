@@ -655,7 +655,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       if (pushBroker) pushEgress?.onConfigChange(() => pushBroker.configChanged());
       const identityPolicy = manifest.permissions?.identityPolicy;
       const identityProbes = new IdentityProbeLimiter();
-      /** Child text for a kernel log: the database and config secrets it may hold redacted. */
+      /**
+       * Child text for a kernel log: the database and config secrets it may hold redacted. Since
+       * #1880 a child never receives a config secret (its config versions are `withoutSecrets`),
+       * so the config part finds nothing to redact and stays only as defence in depth.
+       */
       const redactChildText = (message: string, effectiveConfig: unknown): string => {
         const secrets = [
           ...databaseSecrets,
@@ -668,6 +672,40 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         }
         return createRedactor(secrets, 4)(message);
       };
+      // abort-any(cached): built once per revision setup (its credential broker's retirement)
+      const broker = createIsolatedBroker({
+        ...options.broker,
+        revision: options.revision,
+        ...(pushBroker && { pushBroker }),
+        ctx,
+        ...(identityPolicy && {
+          identityProbe: (signal: AbortSignal) =>
+            probeIdentityPolicy(
+              ctx,
+              identityPolicy,
+              // the platform deployment config the kernel holds; only the probe reads its secret
+              identityConfig(config?.deployment, ctx.config, identityPolicy),
+              { network: options.broker.network, limiter: identityProbes, signal },
+            ),
+        }),
+        ...(config?.deployment &&
+          manifest.permissions?.credentialPlacements?.length && {
+            credentials: new ConfigCredentialBroker({
+              revision: options.revision,
+              schema: config.deployment,
+              declarations: manifest.permissions.credentialPlacements,
+              retired: AbortSignal.any([options.signal, ctx.signal]),
+              authorize: (org, key) => {
+                if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
+                return ctx.scopedSecrets.checkConfigReference(org, key);
+              },
+              network: options.broker.network,
+              fetch: ctx.net.fetch.bind(ctx.net),
+            }),
+          }),
+        observer: options.observer,
+        redactLog: redactChildText,
+      });
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         sandbox,
@@ -697,14 +735,19 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           }),
         // the child's own error message, sanitized: in this warn log only, never in the caller's
         // answer, an event or an audit record (an identity source's callbacks are never reported)
-        onHandlerFailed: ({ callback, mode, orgId, message, config: effectiveConfig }) =>
+        // as an extension's own log line: the bound invocation's sensitive values redacted, the
+        // org's log window shared (broker.childLogText)
+        onHandlerFailed: ({ callback, invocation, message }) => {
+          const childMessage = broker.childLogText(invocation, message);
+          if (childMessage === undefined) return;
           ctx.log.warn("Isolated RPC handler failed", {
             revision: options.revision,
             callback,
-            mode,
-            ...(orgId !== undefined && { orgId }),
-            childMessage: redactChildText(message, effectiveConfig),
-          }),
+            mode: invocation.mode,
+            ...(invocation.orgId !== undefined && { orgId: invocation.orgId }),
+            childMessage,
+          });
+        },
         onRequestBusDrop: (orgId) =>
           ctx.log.warn("Isolated request bus subscription dropped events", {
             revision: options.revision,
@@ -715,39 +758,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         ...(gateRefusal && { onPgUpstreamRefusal: gateRefusal }),
         observer: options.observer,
         nodeBudget: options.nodeBudget,
-        broker: createIsolatedBroker({
-          ...options.broker,
-          revision: options.revision,
-          ...(pushBroker && { pushBroker }),
-          ctx,
-          ...(identityPolicy && {
-            identityProbe: (signal: AbortSignal) =>
-              probeIdentityPolicy(
-                ctx,
-                identityPolicy,
-                // the platform deployment config the kernel holds; only the probe reads its secret
-                identityConfig(config?.deployment, ctx.config, identityPolicy),
-                { network: options.broker.network, limiter: identityProbes, signal },
-              ),
-          }),
-          ...(config?.deployment &&
-            manifest.permissions?.credentialPlacements?.length && {
-              credentials: new ConfigCredentialBroker({
-                revision: options.revision,
-                schema: config.deployment,
-                declarations: manifest.permissions.credentialPlacements,
-                retired: AbortSignal.any([options.signal, ctx.signal]),
-                authorize: (org, key) => {
-                  if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
-                  return ctx.scopedSecrets.checkConfigReference(org, key);
-                },
-                network: options.broker.network,
-                fetch: ctx.net.fetch.bind(ctx.net),
-              }),
-            }),
-          observer: options.observer,
-          redactLog: redactChildText,
-        }),
+        broker,
       });
       lanes = instance;
       options.onLanes?.(instance);

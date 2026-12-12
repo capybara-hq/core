@@ -15,11 +15,13 @@ answering 500.
 - An isolated stream route whose client goes away while the stream waits for its next chunk now
   ends at once (its body is cancelled); before, the invocation outlived the kernel's cancel grace
   and the kernel ended the whole lane, failing the lane's other calls.
-- A lane holds at most 256 such subscriptions at once (`ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE`);
-  past it the subscribe throws an error naming the limit and what to do.
+- A call holds at most 32 such subscriptions (`ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL`) and a
+  lane 256 (`ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE`); past either the subscribe throws an error
+  naming the limit and what to do.
 - When an isolated call fails in the extension's own code, the kernel's warn log
   `Isolated RPC handler failed` now carries the child's error message (`childMessage`: first line,
-  control characters removed, at most 300 characters, config secrets redacted). It never reaches
-  the caller, an event or an audit record; an identity source's refusals are never logged.
+  control characters removed, at most 300 characters), redacted and rate-limited as the
+  extension's own log lines are (the call's secrets, the org's log window). It never reaches the
+  caller, an event or an audit record; an identity source's refusals are never logged.
 - `@capybara-hq/testing`: the `isolation-http` fixture has member routes `GET /bus/events` (an SSE
   stream of topic `board`), `POST /bus/publish` and `GET /bus/many`.

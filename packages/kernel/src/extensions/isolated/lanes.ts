@@ -276,11 +276,12 @@ export interface IsolatedLaneOptions {
   onHandlerFailed?: (report: {
     /** The callback's kind (its id up to the first `:`), never the rest of the child's id. */
     callback: string;
-    mode: InvocationMode;
-    orgId?: string | undefined;
+    /**
+     * The BOUND invocation, before its cleanup ran: the broker redacts the sensitive values it
+     * recorded for it (`IsolatedBroker.childLogText`).
+     */
+    invocation: Invocation;
     message: string;
-    /** The call's effective config, whose secrets the log redacts from `message`. */
-    config: unknown;
   }) => void;
   /** A call's request bus subscriptions dropped an event (queue full or too large): once a call. */
   onRequestBusDrop?: (orgId: string | undefined) => void;
@@ -1204,6 +1205,7 @@ export class IsolatedLanes {
 
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
+    let bound: BoundInvocation | undefined;
     const invocation = scope.codec?.scope.invocation ?? randomUUID();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
     let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
@@ -1272,7 +1274,7 @@ export class IsolatedLanes {
       const ingressUpdate = lane.prepareIngress(this.limits);
       if (ingressUpdate) await waitForLane(ingressUpdate, callSignal);
       remainingCallMs(deadlineAt);
-      const bound: BoundInvocation = Object.freeze({
+      bound = Object.freeze({
         ...scope,
         ...(codec && { deadline: deadlineAt }),
         id: invocation,
@@ -1307,7 +1309,8 @@ export class IsolatedLanes {
         },
       );
     } catch (error) {
-      this.handlerFailed(callback, scope, error);
+      // before the finally's cleanup: the broker still holds the call's sensitive values
+      this.handlerFailed(callback, bound, error);
       if (requestedDeadline !== undefined && !(error instanceof IsolatedLaneColdStart)) {
         try {
           remainingCallMs(deadlineAt);
@@ -1465,13 +1468,14 @@ export class IsolatedLanes {
     );
     const invocation = codec?.scope.invocation ?? randomUUID();
     const cleanup = new Set<() => Promise<unknown> | undefined>();
+    let bound: BoundInvocation | undefined;
     const call = linkSignals([this.lifetime, codec?.signal, scope.signal, lease.signal]);
     try {
       call.deadline(remainingCallMs(deadlineAt));
       const ingressUpdate = lane.prepareIngress(this.limits);
       if (ingressUpdate) await waitForLane(ingressUpdate, call.signal);
       remainingCallMs(deadlineAt);
-      const bound: BoundInvocation = Object.freeze({
+      bound = Object.freeze({
         ...scope,
         ...(codec && { deadline: deadlineAt }),
         id: invocation,
@@ -1494,7 +1498,7 @@ export class IsolatedLanes {
         () => this.options.observer?.invoked(scope.orgId),
       );
     } catch (error) {
-      this.handlerFailed(callback, scope, error);
+      this.handlerFailed(callback, bound, error);
       // the session's lane is gone (stopped, dead, revoked) or its lease was released: `closed`;
       // a lease that ran out is the parent operation's deadline
       if (lane.ended.aborted) throw new IsolatedRpcError("closed");
@@ -1515,16 +1519,14 @@ export class IsolatedLanes {
    * The child's own code failed the call and sent its error's sanitized message: the host's warn
    * log gets it (never the caller). An identity source's callbacks are never reported (#1815).
    */
-  private handlerFailed(callback: string, scope: Invocation, error: unknown): void {
+  private handlerFailed(callback: string, bound: Invocation | undefined, error: unknown): void {
     const message = childErrorDetail(error);
-    if (message === undefined || callback.startsWith("identity-source.")) return;
+    if (message === undefined || !bound || callback.startsWith("identity-source.")) return;
     try {
       this.options.onHandlerFailed?.({
         callback: callback.split(":", 1)[0]?.slice(0, 64) ?? "",
-        mode: scope.mode,
-        orgId: scope.orgId,
+        invocation: bound,
         message,
-        config: scope.config,
       });
     } catch {
       // Diagnostics must leave the caller's result intact.

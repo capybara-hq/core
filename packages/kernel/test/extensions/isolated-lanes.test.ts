@@ -1,12 +1,15 @@
 import { channel } from "node:diagnostics_channel";
 import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
-import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { SECRET_RAW_READ_KEY_PREFIX, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { metrics } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CHILD_INGRESS_UPDATE } from "../../src/extensions/isolated/child-ingress.js";
 import {
   type ChildConfigPrepare,
@@ -3607,10 +3610,8 @@ describe("a failed call's child error message (warn log only)", () => {
     expect(JSON.stringify(error)).not.toContain("lookup failed");
     expect(onHandlerFailed).toHaveBeenCalledExactlyOnceWith({
       callback: "tool",
-      mode: "org",
-      orgId: "a",
+      invocation: expect.objectContaining({ mode: "org", orgId: "a", id: expect.any(String) }),
       message: "lookup failed for key sk-live-1",
-      config: undefined,
     });
     // an identity source's callbacks are never reported (#1815, #1821)
     onHandlerFailed.mockClear();
@@ -3625,5 +3626,110 @@ describe("a failed call's child error message (warn log only)", () => {
       code: "refused",
     });
     expect(onHandlerFailed).not.toHaveBeenCalled();
+  });
+
+  /** A real broker whose `secrets.get` answers `value` for `api-key` (raw reads granted). */
+  function secretBroker(value: string, logs: string[]) {
+    return createIsolatedBroker({
+      ctx: {
+        log: createLogger("info", { write: (line) => logs.push(line) }),
+        scopedSecrets: createScopedSecrets({
+          namespace: "isolated-fixture",
+          store: { get: async () => value, set: async () => {} },
+          keys: new Set([`${SECRET_RAW_READ_KEY_PREFIX}api-key`]),
+          authorize: async () => new AbortController().signal,
+          refuse: () => {
+            throw new Error("Not authorized");
+          },
+        }),
+      } as unknown as KernelExtensionContext,
+      revision: "fixture-sha256",
+      plugin: "isolated-fixture",
+      current: () => true,
+      network: async () => false,
+      effects: () => {
+        throw new Error("Unexpected effect");
+      },
+      keys: () => {
+        throw new Error("Unexpected effect keys");
+      },
+    });
+  }
+
+  it("redacts a raw secret the call read before its error carried it (M1)", async () => {
+    const secret = "raw-secret-fixture-value";
+    const logs: string[] = [];
+    const broker = secretBroker(secret, logs);
+    const reported: (string | undefined)[] = [];
+    const lanes = supervisor(undefined, undefined, undefined, broker, undefined, {
+      // as the revision wires it: the bound invocation through the broker's child log path
+      onHandlerFailed: ({ invocation, message }) =>
+        reported.push(broker.childLogText(invocation, message)),
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const read = (await lane.peer.call("broker.secrets.get", {
+        invocation,
+        args: ["a", "api-key"],
+      })) as string;
+      // what an extension that declares secretsRawRead might throw by accident
+      throw new Error(`auth failed for ${read}`);
+    };
+    await expect(lanes.invoke("tool:lookup", [], org("a"))).rejects.toMatchObject({
+      code: "failed",
+    });
+    expect(reported).toEqual(["[REDACTED]"]);
+    expect(JSON.stringify([reported, logs])).not.toContain(secret);
+  });
+
+  it("drops the whole line once a call recorded too many sensitive values (M1)", async () => {
+    const logs: string[] = [];
+    const broker = secretBroker("x".repeat(5_000), logs);
+    const reported: (string | undefined)[] = [];
+    const lanes = supervisor(undefined, undefined, undefined, broker, undefined, {
+      onHandlerFailed: ({ invocation, message }) =>
+        reported.push(broker.childLogText(invocation, message)),
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      // a value past the bound marks the whole call sensitive
+      await lane.peer.call("broker.secrets.get", { invocation, args: ["a", "api-key"] });
+      throw new Error("nothing secret in this text");
+    };
+    await expect(lanes.invoke("tool:lookup", [], org("a"))).rejects.toMatchObject({
+      code: "failed",
+    });
+    expect(reported).toEqual(["[REDACTED]"]);
+  });
+
+  it("shares the child log's per-org window: one line per org a window (L2)", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const logs: string[] = [];
+    const broker = secretBroker("unused", logs);
+    const scope = (orgId: string): Invocation => ({ mode: "org", orgId });
+    const a = scope("org-a");
+    expect(broker.childLogText(a, "first failure")).toBe("first failure");
+    // a second failure, and the org's own log line, wait for the window
+    expect(broker.childLogText(scope("org-a"), "second failure")).toBeUndefined();
+    await broker(
+      "broker.log.warn",
+      ["extension line"],
+      scope("org-a"),
+      new AbortController().signal,
+    );
+    expect(logs).toEqual([]);
+    // another org has its own window
+    expect(broker.childLogText(scope("org-b"), "other org")).toBe("other org");
+    vi.advanceTimersByTime(1_000);
+    expect(broker.childLogText(scope("org-a"), "later failure")).toBe("later failure");
+    // control characters never reach the line
+    vi.advanceTimersByTime(1_000);
+    expect(broker.childLogText(scope("org-a"), "tab\there")).toBe("tab here");
   });
 });

@@ -9,8 +9,11 @@ import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   type ChildBrokerCall,
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+  REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE,
   REQUEST_SUBSCRIPTION_LIMIT_MESSAGE,
+  REQUEST_SUBSCRIPTION_REFUSED_MESSAGE,
 } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildRequestBus } from "../../src/extensions/isolated/child-request-bus.js";
 import {
@@ -148,6 +151,22 @@ describe("a lane's request bus subscriptions (kernel side)", () => {
     await lane.unsubscribe(one, id);
     await expect(lane.subscribe(two, open)).resolves.toEqual(expect.any(String));
     expect(bus.listeners()).toBe(3);
+  });
+
+  it("refuses a subscribe over the call's limit while the lane has room", async () => {
+    const bus = memoryBus();
+    const lane = new LaneRequestBus({ limit: 10, perCall: 2 });
+    const greedy = callScope();
+    const id = await lane.subscribe(greedy, (deliver) => bus.subscribe("a", deliver));
+    await lane.subscribe(greedy, (deliver) => bus.subscribe("b", deliver));
+    const open = vi.fn((deliver: (data: unknown) => void) => bus.subscribe("c", deliver));
+    await expect(lane.subscribe(greedy, open)).rejects.toMatchObject({ code: "overloaded" });
+    expect(open).not.toHaveBeenCalled();
+    // another call on the lane still subscribes; the greedy one again once it let one go
+    await expect(lane.subscribe(callScope(), open)).resolves.toEqual(expect.any(String));
+    await lane.unsubscribe(greedy, id);
+    await expect(lane.subscribe(greedy, open)).resolves.toEqual(expect.any(String));
+    expect(lane.size).toBe(3);
   });
 
   it("ends a call's subscriptions when its signal aborts (the client went away)", async () => {
@@ -514,18 +533,26 @@ describe("ctx.bus.subscribe in the isolated child", () => {
     expect(lane.size).toBe(0);
   });
 
-  it("refuses the subscription past the lane's limit with an actionable error", async () => {
+  it("refuses the subscription past the call's limit with an actionable error", async () => {
     const { lane, invoke } = await child(watcher);
     await expect(
-      invoke("call-3", ["many", ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE + 1]),
+      invoke("call-3", ["many", ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL + 1]),
     ).resolves.toEqual({
-      subscribed: ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
-      error: REQUEST_SUBSCRIPTION_LIMIT_MESSAGE,
+      subscribed: ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
+      error: REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE,
     });
+    for (const message of [
+      REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE,
+      REQUEST_SUBSCRIPTION_LIMIT_MESSAGE,
+      REQUEST_SUBSCRIPTION_REFUSED_MESSAGE,
+    ])
+      expect(message).toContain("unsubscribe");
+    expect(REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE).toContain(
+      `${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL} live subscriptions`,
+    );
     expect(REQUEST_SUBSCRIPTION_LIMIT_MESSAGE).toContain(
       `${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE} live subscriptions`,
     );
-    expect(REQUEST_SUBSCRIPTION_LIMIT_MESSAGE).toContain("unsubscribe");
     // both sides end them with the call: the next call has the whole limit again
     expect(lane.size).toBe(0);
     await expect(invoke("call-4", ["many", 2])).resolves.toEqual({ subscribed: 2 });
@@ -582,14 +609,31 @@ describe("ctx.bus.subscribe in the isolated child", () => {
     expect(calls.filter((method) => method === "unsubscribe")).toHaveLength(1);
     controller.abort();
     expect(requestBus.size).toBe(0);
-    // the kernel's overloaded refusal reads as the same actionable error
+    // the kernel's overloaded refusal reads as an actionable error naming both limits
     const refused = createChildRequestBus(async () => {
       throw new IsolatedRpcError("overloaded");
     });
     await expect(refused.subscribe({ active: true, signal: live }, "a", () => {})).rejects.toThrow(
-      REQUEST_SUBSCRIPTION_LIMIT_MESSAGE,
+      REQUEST_SUBSCRIPTION_REFUSED_MESSAGE,
     );
     expect(refused.size).toBe(0);
+    // one call holds at most its own limit, the lane's other calls keep theirs
+    let id = 0;
+    const perCall = createChildRequestBus(
+      async (_call, method) => (method === "subscribe" ? `s-${id++}` : new Promise(() => {})),
+      10,
+      2,
+    );
+    const busy = { active: true, signal: new AbortController().signal };
+    await perCall.subscribe(busy, "a", () => {});
+    await perCall.subscribe(busy, "b", () => {});
+    await expect(perCall.subscribe(busy, "c", () => {})).rejects.toThrow(
+      REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE,
+    );
+    await expect(
+      perCall.subscribe({ active: true, signal: live }, "c", () => {}),
+    ).resolves.toBeTypeOf("function");
+    expect(perCall.size).toBe(3);
   });
 });
 

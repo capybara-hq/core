@@ -1,6 +1,9 @@
 import {
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+  REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE,
   REQUEST_SUBSCRIPTION_LIMIT_MESSAGE,
+  REQUEST_SUBSCRIPTION_REFUSED_MESSAGE,
 } from "./child-protocol.js";
 import { IsolatedRpcError } from "./rpc.js";
 
@@ -21,6 +24,8 @@ export type RequestBusBroker = (
 
 interface Subscriptions {
   readonly handlers: Map<string, Handler>;
+  /** Subscribes of the call still waiting for the kernel. */
+  opening: number;
   pumping: boolean;
   readonly end: () => void;
 }
@@ -45,6 +50,7 @@ function isEvent(value: unknown): value is { id: string; data?: unknown } {
 export function createChildRequestBus(
   broker: RequestBusBroker,
   limit = ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+  perCall = ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
 ) {
   const calls = new WeakMap<RequestBusCall, Subscriptions>();
   let live = 0;
@@ -64,7 +70,7 @@ export function createChildRequestBus(
   function subscriptionsOf(call: RequestBusCall): Subscriptions {
     let subscriptions = calls.get(call);
     if (!subscriptions) {
-      subscriptions = { handlers: new Map(), pumping: false, end: () => end(call) };
+      subscriptions = { handlers: new Map(), opening: 0, pumping: false, end: () => end(call) };
       calls.set(call, subscriptions);
       call.signal.addEventListener("abort", subscriptions.end, { once: true });
     }
@@ -114,22 +120,29 @@ export function createChildRequestBus(
       if (typeof topic !== "string" || typeof handler !== "function")
         throw new Error("ctx.bus.subscribe needs a topic and a handler function");
       call.signal.throwIfAborted();
+      if (!call.active) throw new Error("ctx.bus.subscribe failed: the call ended");
+      const subscriptions = subscriptionsOf(call);
+      if (subscriptions.handlers.size + subscriptions.opening >= perCall)
+        throw new Error(REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE);
       if (live >= limit) throw limitError();
       live++;
+      subscriptions.opening++;
       let id: unknown;
       try {
         id = await broker(call, "subscribe", [topic]);
       } catch (error) {
         live--;
-        if (error instanceof IsolatedRpcError && error.code === "overloaded") throw limitError();
+        if (error instanceof IsolatedRpcError && error.code === "overloaded")
+          throw new Error(REQUEST_SUBSCRIPTION_REFUSED_MESSAGE);
         throw error;
+      } finally {
+        subscriptions.opening--;
       }
       if (typeof id !== "string" || call.signal.aborted || !call.active) {
         live--;
         call.signal.throwIfAborted();
         throw new Error("ctx.bus.subscribe failed: the call ended");
       }
-      const subscriptions = subscriptionsOf(call);
       subscriptions.handlers.set(id, handler);
       if (!subscriptions.pumping) void pump(call, subscriptions);
       return async () => {

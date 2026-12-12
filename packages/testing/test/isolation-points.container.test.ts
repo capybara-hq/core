@@ -17,7 +17,7 @@ import type {
 import { Redis } from "ioredis";
 import { afterAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE } from "../../kernel/src/extensions/isolated/child-protocol.js";
+import { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL } from "../../kernel/src/extensions/isolated/child-protocol.js";
 // the kernel's render entry point attaches the file's read source to the args it passes; the
 // harness's kernel runs from source, so this is the module instance its isolated adapter reads
 import { previewSources } from "../../kernel/src/extensions/isolated/codecs/file-preview.js";
@@ -596,9 +596,9 @@ describe.skipIf(skip !== null)(
             await two.ended;
             await waitFor(async () => (await listening("board")) === 0, 15_000, "no listener");
 
-            // the lane's limit: refused with an actionable error, and all end with the call
+            // a call's limit: refused with an actionable error, and all end with the call
             const many = await fetch(
-              `${base}/bus/many?n=${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE + 1}`,
+              `${base}/bus/many?n=${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL + 1}`,
               { headers: { authorization: auth } },
             );
             if (many.status !== 200)
@@ -606,12 +606,14 @@ describe.skipIf(skip !== null)(
                 `many answered HTTP ${many.status}: ${await errorCode(many)}\n${problems()}`,
               );
             const answer = (await many.json()) as { subscribed: number; error?: string };
-            expect(answer.subscribed).toBe(ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE);
+            expect(answer.subscribed).toBe(ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL);
             expect(answer.error).toContain(
-              `${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE} live subscriptions`,
+              `${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL} live subscriptions`,
             );
             await waitFor(
-              async () => (await listening("many-0")) === 0 && (await listening("many-255")) === 0,
+              async () =>
+                (await listening("many-0")) === 0 &&
+                (await listening(`many-${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL - 1}`)) === 0,
               15_000,
               "the call's subscriptions to end",
             );

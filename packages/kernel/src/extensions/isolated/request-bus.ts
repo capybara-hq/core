@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE } from "./child-protocol.js";
+import {
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+} from "./child-protocol.js";
 import { IsolatedRpcError } from "./rpc.js";
 
 /**
@@ -50,8 +53,8 @@ interface Holder {
  *
  * A subscription ends at the first of: its explicit unsubscribe, the call's end (its signal or its
  * cleanup), the lane's end ({@link close}: crash, drain, recycle, revocation). Each end removes
- * the kernel bus listener. At most `limit` subscriptions are live at once on the lane; beyond
- * that a subscribe is refused `overloaded`. Nothing is shared beyond this replica's lane.
+ * the kernel bus listener. At most `limit` subscriptions are live at once on the lane, and
+ * `perCall` in one call; beyond either a subscribe is refused `overloaded`. Nothing is shared beyond this replica's lane.
  */
 export class LaneRequestBus {
   private live = 0;
@@ -62,6 +65,8 @@ export class LaneRequestBus {
   constructor(
     private readonly options: {
       limit?: number;
+      /** At most this many per call (default {@link ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL}). */
+      perCall?: number;
       /** An event was dropped (queue full or too large): once per call. */
       onDrop?: (scope: RequestBusScope) => void;
     } = {},
@@ -83,6 +88,9 @@ export class LaneRequestBus {
     if (this.closed || !scope.signal || !scope.cleanup) throw new IsolatedRpcError("refused");
     if (scope.signal.aborted) throw new IsolatedRpcError("cancelled");
     if (this.live >= (this.options.limit ?? ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE))
+      throw new IsolatedRpcError("overloaded");
+    const held = this.holders.get(scope)?.subscriptions.size ?? 0;
+    if (held >= (this.options.perCall ?? ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL))
       throw new IsolatedRpcError("overloaded");
     const holder = this.holderOf(scope);
     const id = randomUUID();
