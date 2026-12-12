@@ -865,9 +865,9 @@ it("registers a web fetch provider whose page goes through the sink before the r
       setup(ctx) {
         ctx.provide("web-fetch@1", {
           configured: (config) => config.enabled === true,
-          fetch: async ({ url, orgId, config }) => ({
+          fetch: async ({ url, orgId, config, credentialPresent }) => ({
             finalUrl: url + "#" + orgId,
-            title: config.title,
+            title: config.title + (credentialPresent.apiKey ? " with a key" : ""),
             markdown: "é".repeat(70000),
           }),
         });
@@ -896,22 +896,29 @@ it("registers a web fetch provider whose page goes through the sink before the r
       signal,
     ),
   ).resolves.toBe(true);
-  // the provider gets the invocation's effective config, never one from the arguments
-  await prepareFixtureConfig(handle, { title: "Configured" });
+  // the provider gets the public config and the key's presence from the request (3.3a): no
+  // config version, so nothing secret could travel beside them
   await expect(
     handle(
       "invoke",
       {
         callback: "web-fetch.fetch",
         invocation: "fetch-invocation",
-        configVersion: fixtureConfigVersion,
-        args: [{ url: "https://example.test/", orgId: "org", maxChars: 50_000 }],
+        args: [
+          {
+            url: "https://example.test/",
+            orgId: "org",
+            maxChars: 50_000,
+            config: { title: "Configured" },
+            credentialPresent: { apiKey: true },
+          },
+        ],
       },
       signal,
     ),
   ).resolves.toEqual({
     finalUrl: "https://example.test/#org",
-    title: "Configured",
+    title: "Configured with a key",
     chars: 50_000,
   });
   // 50,000 two-byte characters, cut to maxChars, in chunks of at most 64 KiB

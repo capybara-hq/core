@@ -1,7 +1,30 @@
-import { defineExtension, type WebFetchProvider, WebProviderError } from "@capybara-hq/plugin-sdk";
+import {
+  defineExtension,
+  platformOnly,
+  type SecretReference,
+  secret,
+  type WebFetchProvider,
+  WebProviderError,
+} from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
 
 /** More hops than the kernel's bound per fetch, so a redirect loop reaches the bound first. */
 const MAX_HOPS = 20;
+/** The reviewed origin its key is placed on (and the only host it may reach). */
+const ORIGIN = "https://fetch.isolation.test";
+
+const DeploymentConfig = platformOnly(
+  z.object({
+    apiKey: secret(z.string())
+      .optional()
+      .meta({
+        purpose: {
+          en: "Authenticate fixture page requests to the test page server.",
+          zh: "向测试页面服务器验证测试页面请求。",
+        },
+      }),
+  }),
+);
 
 /**
  * Fixture of `@capybara-hq/testing/isolation`: a `web-fetch@1` provider (plan task 3.2e; isolated
@@ -10,6 +33,10 @@ const MAX_HOPS = 20;
  * its own brokered request), and answers the final body as the page's markdown, titled `page from
  * process <pid>`. A refused hop or a status other than 2xx is an `unavailable` provider error. It
  * may reach `fetch.isolation.test` only.
+ *
+ * With its secret `apiKey` set (3.3a prerequisite (a)), every request to that origin carries it as
+ * a bearer: in isolation through one `web-fetch.fetch` credential placement reference per request
+ * (the child never sees the key, only its presence); in process from the config.
  */
 export default defineExtension({
   name: "isolation-web-fetch",
@@ -24,6 +51,7 @@ export default defineExtension({
       },
     },
   ],
+  config: { deployment: DeploymentConfig },
   permissions: {
     network: [
       {
@@ -34,13 +62,46 @@ export default defineExtension({
         },
       },
     ],
+    credentialPlacements: [
+      {
+        id: "page",
+        operation: "web-fetch.fetch",
+        scheme: "bearer",
+        field: "apiKey",
+        destination: { kind: "origin", origin: ORIGIN },
+        pathPrefix: "/",
+        method: "GET",
+        placement: { kind: "bearer" },
+        purpose: {
+          en: "In isolation, the platform attaches the fixture key to page requests; the extension never reads it.",
+          zh: "隔离运行时由平台在页面请求上附加测试密钥，扩展本身读不到密钥。",
+        },
+      },
+    ],
   },
   setup(ctx) {
     const provider: WebFetchProvider = {
-      async fetch({ url, signal }) {
+      async fetch({ url, config, credentialPresent, signal }) {
+        const apiKey = (config as { apiKey?: string } | undefined)?.apiKey;
+        const configReference = ctx.secrets.configReference;
+        // one reference per request: each is claimed once, and only for the reviewed origin
+        const auth = async (
+          target: string,
+        ): Promise<{ headers?: Record<string, string>; secretRef?: SecretReference }> => {
+          if (new URL(target).origin !== ORIGIN) return {};
+          if (apiKey !== undefined) return { headers: { authorization: `Bearer ${apiKey}` } };
+          if (credentialPresent?.apiKey === true && configReference)
+            return { secretRef: await configReference.call(ctx.secrets, "page") };
+          return {};
+        };
         let current = url;
         for (let hop = 0; hop < MAX_HOPS; hop++) {
-          const response = await ctx.net.fetch(current, { redirect: "manual", signal });
+          const { headers, secretRef } = await auth(current);
+          const response = await ctx.net.fetch(
+            current,
+            { redirect: "manual", signal, ...(headers && { headers }) },
+            secretRef ? { secretRef } : undefined,
+          );
           const location = response.headers.get("location");
           if (response.status >= 300 && response.status < 400 && location) {
             await response.body?.cancel();

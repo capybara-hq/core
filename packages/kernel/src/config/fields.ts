@@ -179,6 +179,30 @@ export function secretValues(schema: core.$ZodType, config: unknown): string[] {
   return out;
 }
 
+/**
+ * A copy of `config` without the values of its secret fields (a secret leaf, or a whole subtree
+ * under a secret object). What an isolated extension receives (3.3a): it learns only whether a
+ * secret is set, from the projections that carry presence, and reaches a secret only through a
+ * reviewed broker. Not an object: returned as is (nothing to strip).
+ */
+export function withoutSecrets(schema: core.$ZodType | undefined, config: unknown): unknown {
+  if (schema === undefined || typeof config !== "object" || config === null) return config;
+  const copy = structuredClone(config) as Record<string, unknown>;
+  for (const field of configFields(schema)) {
+    if (!field.meta?.secret) continue;
+    const segments = field.path.split(".");
+    let node: unknown = copy;
+    for (const segment of segments.slice(0, -1)) {
+      if (typeof node !== "object" || node === null) break;
+      node = (node as Record<string, unknown>)[segment];
+    }
+    const last = segments[segments.length - 1];
+    if (last !== undefined && typeof node === "object" && node !== null)
+      delete (node as Record<string, unknown>)[last];
+  }
+  return copy;
+}
+
 const isSecretNode = (node: core.$ZodType): boolean => metaOf(node)?.secret === true;
 
 /**

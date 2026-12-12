@@ -78,7 +78,11 @@ export interface WebFetchProvider {
    * False when this org's effective config lacks what the provider needs (see `fetch`'s
    * `config`).
    */
-  configured?(config: unknown): boolean;
+  configured?(
+    config: unknown,
+    /** In isolation, flags by config field path replace credential values. */
+    credentialPresent?: Readonly<Record<string, boolean>>,
+  ): boolean | Promise<boolean>;
   fetch(args: {
     /** Already validated and upgraded by the kernel. */
     url: string;
@@ -94,6 +98,12 @@ export interface WebFetchProvider {
      * URL an org set is checked against that org's network rules. The kernel always sets it.
      */
     orgId?: string;
+    /**
+     * Presence by config field path for isolated providers using brokered credentials: in
+     * isolation `config` carries no secret values, and the key reaches the request only through
+     * a `credentialPlacements` reference for `web-fetch.fetch`.
+     */
+    credentialPresent?: Readonly<Record<string, boolean>>;
     signal: AbortSignal;
   }): Promise<WebFetchPage>;
 }

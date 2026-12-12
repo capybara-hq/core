@@ -16,8 +16,10 @@ export * from "./connector-credential-origin.js";
 export * from "./context.js";
 export * from "./conversation-target.js";
 export {
+  CREDENTIAL_OPERATIONS,
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   type CredentialDestination,
+  type CredentialOperationName,
   type CredentialPlacement,
   type CredentialPlacementDeclaration,
   credentialPlacementKey,

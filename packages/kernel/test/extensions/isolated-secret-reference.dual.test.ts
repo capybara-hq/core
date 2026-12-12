@@ -6,6 +6,7 @@ import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
@@ -35,7 +36,7 @@ import {
 } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { PushBroker, PushDeliveryBinding } from "../../src/extensions/isolated/push-broker.js";
-import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcPeer, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { leaseStateOf, RevisionLeases } from "../../src/extensions/revocation-leases.js";
 import { selfSigned } from "../net/self-signed.js";
 
@@ -96,16 +97,28 @@ async function child(
   );
   const exited = once(worker, "exit");
   const active = new Map<string, Invocation>();
-  const rpc = new IsolatedRpcPeer(worker.stdout, worker.stdin, {
+  // every byte the kernel sends the child, for the canary checks
+  const toChild: Buffer[] = [];
+  const tap = new PassThrough();
+  tap.on("data", (chunk: Buffer) => toChild.push(Buffer.from(chunk)));
+  tap.pipe(worker.stdin);
+  const rpc = new IsolatedRpcPeer(worker.stdout, tap, {
     handle(method, payload, signal) {
-      const { invocation, args } = payload as { invocation: string; args: unknown[] };
+      // a binary broker call (a codec result chunk) carries its bytes beside its arguments
+      const binary = payload instanceof RpcByteChunk;
+      const { invocation, args } = (binary ? payload.metadata : payload) as {
+        invocation: string;
+        args: unknown[];
+      };
       const scope = active.get(invocation);
       if (!scope) throw new Error("Missing test invocation");
-      return broker(method, args, scope, signal, scope.codec?.laneScope());
+      const all = binary ? [...args, payload.bytes] : args;
+      return broker(method, all, scope, signal, scope.codec?.laneScope());
     },
   });
   const close = async () => {
     rpc.close();
+    // the peer may destroy the tap, which then never ends the pipe: end the child's input itself
     worker.stdin.end();
     await exited;
   };
@@ -136,6 +149,7 @@ async function child(
   let number = 0;
   return {
     close,
+    sent: () => Buffer.concat(toChild),
     async push(origin: string, path: string, token: string, endpointId = "push") {
       const invocation = `push-${++number}`;
       const codec = new CodecInvocation<unknown, unknown>(
@@ -185,6 +199,10 @@ async function child(
         config: unknown;
         source?: CredentialConfig["source"];
         args: unknown;
+        /** A result sink of this many bytes (a `web-fetch.fetch` page). */
+        sinkBytes?: number;
+        /** Receives the codec invocation before it ends (its sink). */
+        onCodec?: (codec: CodecInvocation<unknown, unknown>) => void;
       },
     ) {
       const invocation = String(++number);
@@ -205,6 +223,7 @@ async function child(
           parentDeadline: performance.now() + 10_000,
           maxReferences: 16,
           signal: lifetime.signal,
+          ...(provider.sinkBytes !== undefined && { sinkBytes: provider.sinkBytes }),
         });
       active.set(invocation, {
         mode: "org",
@@ -222,12 +241,14 @@ async function child(
           }),
       });
       try {
-        return await rpc.call("invoke", {
+        const answer = await rpc.call("invoke", {
           invocation,
           ...(provider
             ? { callback: provider.operation, args: [provider.args] }
             : { configVersion: "fixture-config", callback: "tool:vendor", args: [input, {}] }),
         });
+        if (codec) provider?.onCodec?.(codec);
+        return answer;
       } finally {
         lifetime.abort();
         active.delete(invocation);
@@ -881,6 +902,153 @@ it("classifies a sanitized APNs response in the child and fences cached credenti
     }
     await db.destroy();
     await postgres.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps a web fetch provider's key in the host: one reference per request, never a child frame (3.3a)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "capybara-web-fetch-child-"));
+  const canary = "reader-key-canary-1f6b2d8e9a3c4705";
+  const life = new AbortController();
+  const requests: { url: string | undefined; method: string | undefined; auth: unknown }[] = [];
+  const vendor = createServer({ cert, key }, (req, res) => {
+    requests.push({ url: req.url, method: req.method, auth: req.headers.authorization });
+    req.resume();
+    req.on("end", () => res.end(`page ${req.url}`));
+  });
+  let lane: Awaited<ReturnType<typeof child>> | undefined;
+  try {
+    await writeFile(
+      join(root, "index.mjs"),
+      `
+      export default {
+        name: "${plugin}", version: "1.0.0", sdk: "*", provides: ["web-fetch@1"],
+        setup(ctx) {
+          ctx.provide("web-fetch@1", {
+            async fetch({ url, orgId, config, credentialPresent, signal }) {
+              if (config.apiKey !== undefined || credentialPresent.apiKey !== true)
+                throw new Error("Unexpected configuration projection");
+              const read = async (path, ref) => {
+                const res = await ctx.net.fetch(config.readerUrl + path, { method: "POST", body: url, signal }, { orgId, secretRef: ref });
+                return res.text();
+              };
+              const first = await ctx.secrets.configReference("reader");
+              const a = await read("/read", first);
+              const b = await read("/read", await ctx.secrets.configReference("reader"));
+              // a reference works once: replaying the first one is refused by the host
+              const replay = await read("/read", first).then(() => "replayed", () => "replay refused");
+              return { finalUrl: url, markdown: [a, b, replay].join("|") };
+            },
+          });
+        },
+      };
+    `,
+    );
+    vendor.listen(0, "127.0.0.1");
+    await once(vendor, "listening");
+    const { port } = vendor.address() as AddressInfo;
+    const origin = `https://vendor.test:${port}`;
+    const reader: CredentialPlacementDeclaration = {
+      id: "reader",
+      operation: "web-fetch.fetch",
+      scheme: "bearer",
+      field: "apiKey",
+      destination: { kind: "config-url", field: "readerUrl" },
+      pathPrefix: "/read",
+      method: "POST",
+      placement: { kind: "bearer" },
+      purpose: { en: "Read pages", zh: "Read pages" },
+    };
+    const netConfig = KernelConfigSchema.parse({
+      db: { url: "postgresql://fixture@localhost/db" },
+      redis: { url: "redis://localhost" },
+      masterKey: Buffer.alloc(32, 7).toString("base64"),
+      marketplaces: { official: { enabled: false } },
+    });
+    const connect = buildConnector({ ca: cert });
+    const net = createExtensionNet({
+      config: { get: () => netConfig },
+      allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+      log: { warn() {} },
+      plugin,
+      signal: life.signal,
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      seams: {
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        dispatcherFor: () =>
+          new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) }),
+      },
+    });
+    const credentials = new ConfigCredentialBroker({
+      revision: "fixture-sha256",
+      schema: z.object({ readerUrl: z.string(), apiKey: secret(z.string()).optional() }),
+      declarations: [reader],
+      network: async () => true,
+      fetch: net.fetch,
+      retired: life.signal,
+      authorize: async () => ({ signal: life.signal, generation: 1 }),
+    });
+    const logs: string[] = [];
+    lane = await child(
+      root,
+      "org-a",
+      createIsolatedBroker({
+        credentials,
+        ctx: {
+          net,
+          log: { warn: (line: string) => logs.push(line) },
+        } as unknown as KernelExtensionContext,
+        plugin,
+        revision: "fixture-sha256",
+        network: async () => true,
+        current: () => true,
+        effects() {
+          throw new Error("Unexpected effect");
+        },
+        keys() {
+          throw new Error("Unexpected keyring");
+        },
+      }),
+    );
+    let page = "";
+    const answer = await lane.invoke(
+      {},
+      {
+        operation: "web-fetch.fetch",
+        config: { readerUrl: origin, apiKey: canary },
+        args: {
+          url: "https://example.test/article",
+          orgId: "org-a",
+          maxChars: 1_000,
+          config: { readerUrl: origin },
+          credentialPresent: { apiKey: true },
+        },
+        sinkBytes: 4_000,
+        onCodec: (codec) => {
+          page = codec.sink?.take().toString("utf8") ?? "";
+        },
+      },
+    );
+    expect(answer).toMatchObject({ finalUrl: "https://example.test/article" });
+    expect(page).toBe("page /read|page /read|replay refused");
+    // the kernel placed the key on both requests, and the replay never left the host
+    expect(requests).toEqual([
+      { url: "/read", method: "POST", auth: `Bearer ${canary}` },
+      { url: "/read", method: "POST", auth: `Bearer ${canary}` },
+    ]);
+    // the canary: in no byte the kernel sent the child, nor in a log line
+    const sent = lane.sent().toString("latin1");
+    expect(sent.length).toBeGreaterThan(0);
+    for (const text of [sent, logs.join("\n")]) {
+      expect(text).not.toContain(canary);
+      expect(text).not.toContain(Buffer.from(canary).toString("base64"));
+    }
+  } finally {
+    life.abort();
+    await lane?.close();
+    vendor.closeAllConnections();
+    await new Promise<void>((resolve) => vendor.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
 });

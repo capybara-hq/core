@@ -7,7 +7,7 @@ import {
   secret,
   secretReferenceKey,
 } from "@capybara-hq/plugin-sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import {
@@ -906,6 +906,102 @@ it.each([
     }
   },
 );
+
+describe("a placement's claim window and request budget (3.3a prerequisite (c))", () => {
+  const scope: CodecScope = {
+    invocation: "test",
+    lane: "lane",
+    role: "api",
+    mode: "org",
+    revision: "rev",
+    orgId: "org-a",
+  };
+
+  async function claimed(
+    op: CredentialPlacementDeclaration["operation"],
+    invocationMs: number,
+    waitBeforeClaimMs = 0,
+  ) {
+    const auth = new AbortController();
+    const call = new CodecInvocation(scope, {
+      parentDeadline: performance.now() + invocationMs,
+      maxTimeoutMs: invocationMs,
+      maxReferences: 1,
+    });
+    const credentials = new ConfigCredentialBroker({
+      revision: scope.revision,
+      schema: z.object({ key: secret(z.string()), url: platformOnly(z.string()) }),
+      declarations: [{ ...configPolicy, operation: op }],
+      authorize: async () => ({ signal: auth.signal, generation: 1 }),
+      network: async () => true,
+      fetch: async () => new Response("unused"),
+      retired: auth.signal,
+    });
+    const id = await credentials.issue(
+      "search",
+      {
+        operation: op,
+        config: { key: "fixture-token", url: destination.origin },
+        source: "platform",
+      },
+      call,
+      "org-a",
+      current.signal,
+    );
+    await vi.advanceTimersByTimeAsync(waitBeforeClaimMs);
+    const ref = credentials.claim(
+      id,
+      new URL(destination.origin),
+      "GET",
+      call,
+      scope,
+      current.signal,
+      () => {},
+      () => {},
+    );
+    return { ref, auth, call };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    { op: "web-search.search", budget: 30_000 },
+    { op: "directory.listMembers", budget: 30_000 },
+    { op: "web-fetch.fetch", budget: 600_000 },
+  ] as const)("lets a $op request run for its budget from the claim", async ({ op, budget }) => {
+    const { ref, auth, call } = await claimed(op, 900_000);
+    const resolved = await ref?.resolve();
+    expect(resolved?.timeoutMs).toBe(budget);
+    call.close();
+    auth.abort();
+  });
+
+  it("never lets a request outlive its invocation", async () => {
+    const { ref, auth, call } = await claimed("web-fetch.fetch", 120_000);
+    expect((await ref?.resolve())?.timeoutMs).toBe(120_000);
+    call.close();
+    auth.abort();
+  });
+
+  it("still has to be claimed within 30 s of issue, whatever the budget", async () => {
+    const { ref, auth, call } = await claimed("web-fetch.fetch", 900_000, 30_001);
+    expect(ref).toBeUndefined();
+    call.close();
+    auth.abort();
+  });
+
+  it("keeps a long fetch's request bound to the placement's authority", async () => {
+    const { ref, auth, call } = await claimed("web-fetch.fetch", 900_000);
+    const resolved = await ref?.resolve();
+    // the request follows the authority lease: revoking the placement key ends it at once
+    expect(resolved?.sources).toContain(auth.signal);
+    call.close();
+    auth.abort();
+  });
+});
 
 it("refuses already buffered response bytes when the credential grant ends", async () => {
   const grant = new AbortController();

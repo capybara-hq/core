@@ -213,3 +213,50 @@ budget.** Renewing a placement with the lease is not needed.
    kernel (30 s, 30 s and 600 s, always within the invocation deadline), instead of renewing
    placements with the lease.
 5. One core PR (SDK, kernel, fixture, skill), reviewed alone by 8634d152. Then jina, then the pin.
+
+## Approval (coordinator, 2026-12-12)
+
+All five decisions approved, defense in depth included. The changeset states that an isolated tool
+can no longer read a secret from its config and needs a placement. The tests must keep google and
+the push providers isolated.
+
+## As built
+
+- **(a)** The SDK exports `CREDENTIAL_OPERATIONS` (now with `web-fetch.fetch`) and
+  `CredentialOperationName`.
+  - `WebFetchProvider.fetch` and `configured` take `credentialPresent`.
+  - The web-fetch binding passes `credentialOperation: "web-fetch.fetch"`.
+  - The codec request carries `config` (the public projection) and `credentialPresent`.
+  - `web-fetch.fetch` joins the `invocationUsesConfig` exclusions.
+- **(b)**
+  - `unbrokeredSecretFields(manifest)` (`isolated/admission.ts`, exported by the kernel) is the
+    one predicate. It feeds `unbrokeredSecrets` of the execution decision at every caller:
+    bootstrap review, tier, approvals, revision review, the review display and
+    `capybara-plugin check`. `assertIsolatedSection` refuses the same revisions.
+  - The key `execution.config.secret-unbrokered:<field>` is a kernel catalog row with risk
+    `fullAccess`. It is added only when nothing else forces the server, as
+    `execution.identity.unsupported` is. A revision already in full access keeps its decision, so
+    the bootstrap review hashes and preseeds do not change.
+  - In core, `fake-push` (its secret `key`, no broker) now decides full access. No test expected
+    it isolated.
+- **Defense in depth:** `withoutSecrets(schema, config)` (`config/fields.ts`) strips every secret
+  field from the scope's config in `revision.ts`, the one source of every invocation's config
+  version. The projections already carried presence only.
+- **(c)** `CREDENTIAL_REQUEST_BUDGET_MS` is a `Record<CredentialOperationName, number>`. The claim
+  window stays 30 s through the handle's expiry; the request bound is `min(invocation deadline,
+  claim + budget)`.
+- **Tests:**
+  - `isolated-broker.test.ts`: the budget per operation, the invocation cap, the claim window, and
+    the authority lease kept. The 600 s case fails with a 30 s budget.
+  - `execution-realm.test.ts`: the decision and admission parity with secrets, the forcing keys,
+    the unchanged decision for an already forced revision, and no isolation configured.
+  - `fields.test.ts`: `withoutSecrets`.
+  - `isolated-revision.test.ts`: tools, routes and hooks get config without secrets; web fetch
+    and web search get the projection.
+  - `fixtures.test.ts`: `isolation-push` and `isolation-identity` broker every secret.
+  - **The canary:** `isolated-secret-reference.dual.test.ts` runs the real child session in its
+    own process. A web fetch provider makes two requests with two references and a refused
+    replay. The vendor saw the bearer twice, and no byte sent to the child and no log line holds
+    the key or its base64.
+  - `isolation-points.container.test.ts`: the `isolation-web-fetch` fixture with a secret key.
+    Every page request carried the kernel-placed bearer, and the kernel log holds no key.

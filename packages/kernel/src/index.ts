@@ -264,6 +264,7 @@ export {
 export {
   deploymentConfigIsolatable,
   isolatedDeploymentSchema,
+  unbrokeredSecretFields,
 } from "./extensions/isolated/admission.js";
 // Isolation load harness only. These diagnostics have no API stability guarantee.
 export {

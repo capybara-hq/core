@@ -86,6 +86,10 @@ async function withIsolatedPoint(
   flags?: IsolationTestAdmission,
   /** The test seam's reviewed destinations sent to local fakes, and their CA. */
   net?: IsolationSeamsInput["net"],
+  /** The fixture's deployment config (`extensionConfig`), e.g. a secret key. */
+  extensionConfig?: Record<string, unknown>,
+  /** The kernel's log lines, when the test checks them. */
+  log?: (line: string) => void,
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), `isolation-points-${fixture}-`));
   dirs.push(work);
@@ -93,9 +97,13 @@ async function withIsolatedPoint(
   const kernel = await startIsolatedTestKernel({
     stack: await sharedStack(),
     extensions: [archive.file],
-    config: { roles: ["api", "worker"] },
+    config: {
+      roles: ["api", "worker"],
+      ...(extensionConfig && { extensionConfig: { [fixture]: extensionConfig } }),
+    },
     ...(flags && { admission: { [fixture]: flags } }),
     ...(net && { net }),
+    ...(log && { log: { level: "debug", write: log } }),
   });
   try {
     await expectIsolated(kernel, fixture);
@@ -507,10 +515,15 @@ describe.skipIf(skip !== null)(
       const host = "fetch.isolation.test";
       const { cert, key } = selfSigned([host], ["127.0.0.1"]);
       const seen: string[] = [];
+      const authorization = new Set<string | undefined>();
+      // 3.3a prerequisite (a): the key reaches the page server and nothing else
+      const canary = "fetch-key-canary-5e1c9a7d3b2f4086";
+      const lines: string[] = [];
       const page = "a".repeat(300_000);
       const fake: Server = createServer({ cert, key }, (req, res) => {
         const path = req.url ?? "";
         seen.push(path);
+        authorization.add(req.headers.authorization);
         const loop = /^\/loop\/(\d+)$/.exec(path);
         if (path === "/start") res.writeHead(302, { location: "/page" }).end();
         else if (path === "/page") res.writeHead(200, { "content-type": "text/plain" }).end(page);
@@ -555,10 +568,15 @@ describe.skipIf(skip !== null)(
             seen.length = 0;
             await expect(fetch("/private")).rejects.toMatchObject({ kind: "unavailable" });
             expect(seen).toEqual(["/private"]);
+            // every request to the page server carried the key, placed by the kernel
+            expect([...authorization]).toEqual([`Bearer ${canary}`]);
           },
           { webFetchFixture: true },
           { hosts: { [`${host}:443`]: { address: "127.0.0.1", port } }, ca: cert },
+          { apiKey: canary },
+          (line) => lines.push(line),
         );
+        expect(lines.join("\n")).not.toContain(canary);
       } finally {
         await new Promise<void>((resolve) => fake.close(() => resolve()));
       }

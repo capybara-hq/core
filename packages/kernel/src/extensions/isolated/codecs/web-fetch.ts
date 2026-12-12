@@ -62,6 +62,10 @@ const request = z.strictObject({
   url: z.string().min(1).max(URL_MAX),
   orgId: z.string().min(1),
   maxChars: z.number().int().min(1).max(WEB_FETCH_MAX_CHARS),
+  // the org's public config and the presence of its credentials (3.3a prerequisite (a)): the key
+  // stays with the kernel, which places it on the provider's request through a reference
+  config: z.record(z.string(), z.unknown()),
+  credentialPresent: z.record(z.string(), z.boolean()).optional(),
 });
 
 const kind = z.enum(["not_found", "blocked", "auth", "rate_limited", "unavailable", "invalid"]);

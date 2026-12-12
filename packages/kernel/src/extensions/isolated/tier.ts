@@ -27,6 +27,7 @@ import {
   deploymentConfigIsolatable,
   type IsolatedSectionGrant,
   isTrustedPublisherRevision,
+  unbrokeredSecretFields,
 } from "./admission.js";
 
 export type ExtensionTier = "trusted" | "isolated" | "refused";
@@ -444,6 +445,7 @@ export function decidePlacement(input: {
     ...(section.client !== undefined && { client: {} }),
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
+    unbrokeredSecrets: unbrokeredSecretFields(section.manifest),
     ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
   const uncovered = uncoveredForcing(decision, grant);

@@ -6,6 +6,7 @@ import {
   type PermissionSet,
   permissionKeys,
   permissionSetOfPackage,
+  unbrokeredSecretFields,
 } from "@capybara-hq/kernel";
 import { lintPermissionPurposes, permissionCatalogMatches } from "@capybara-hq/plugin-sdk";
 import type { Finding } from "./source.js";
@@ -55,6 +56,7 @@ export function permissionReviewFindings(
   return reviewSetFindings(file, set, {
     client: pkg.section.client !== undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
+    unbrokeredSecrets: unbrokeredSecretFields(pkg.section.manifest),
     published: opts.published ?? true,
   });
 }
@@ -63,7 +65,13 @@ export function permissionReviewFindings(
 export function reviewSetFindings(
   file: string,
   set: PermissionSet,
-  opts: { client: boolean; configSchemaIsolatable: boolean; published?: boolean },
+  opts: {
+    client: boolean;
+    configSchemaIsolatable: boolean;
+    /** The secret config fields no reviewed broker names (`unbrokeredSecretFields`). */
+    unbrokeredSecrets?: readonly string[];
+    published?: boolean;
+  },
 ): Finding[] {
   // the lint adds the raw egress purpose, which the set keeps on its declaration
   const { errors, warnings, purposes } = lintPermissionPurposes(
@@ -85,6 +93,7 @@ export function reviewSetFindings(
     client: opts.client ? {} : undefined,
     host: "available",
     configSchemaIsolatable: opts.configSchemaIsolatable,
+    ...(opts.unbrokeredSecrets && { unbrokeredSecrets: opts.unbrokeredSecrets }),
   });
   const unknown = new Set(decision.unknownKeys);
   for (const error of errors) {

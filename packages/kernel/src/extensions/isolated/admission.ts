@@ -3,6 +3,8 @@ import {
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   type PluginExtensionSection,
+  pushCredentialFields,
+  type StaticExtensionManifest,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { unreachableSecrets } from "../../config/fields.js";
@@ -288,6 +290,33 @@ export function deploymentConfigIsolatable(section: PluginExtensionSection): boo
   }
 }
 
+/**
+ * The secret deployment config fields of a revision that no reviewed credential broker names
+ * (3.3a prerequisite (b)): a credential placement (its `field`, or an exchange's `configField`s),
+ * a push delivery endpoint (`pushCredentialFields`) or an identity policy (`clientSecretField`).
+ * The isolated tier hands an extension no secret value, so each one forces the server into full
+ * access (`unbrokeredSecrets` of the execution decision) and {@link assertIsolatedSection}
+ * refuses it: the one predicate both read. Sorted paths; empty when every secret is brokered.
+ */
+export function unbrokeredSecretFields(
+  manifest: Pick<StaticExtensionManifest, "config" | "permissions">,
+): string[] {
+  const permissions = manifest.permissions ?? {};
+  const named = new Set<string>();
+  for (const placement of permissions.credentialPlacements ?? []) {
+    if (placement.scheme === "bearer") named.add(placement.field);
+    else for (const { configField } of placement.exchange.fields) named.add(configField);
+  }
+  for (const endpoint of permissions.pushDelivery ?? []) {
+    for (const { path } of pushCredentialFields(endpoint.credential)) named.add(path);
+  }
+  if (permissions.identityPolicy) named.add(permissions.identityPolicy.clientSecretField);
+  return manifest.config.deployment
+    .filter((field) => field.secret && !named.has(field.path))
+    .map((field) => field.path)
+    .sort();
+}
+
 /** The permission declarations an isolated identity source may carry beside its policy. */
 // capybara:allow-module-state read-only constant
 /** What the isolated server admission takes from a revision's grant. */
@@ -368,7 +397,9 @@ export function assertIsolatedSection(
     permissions?.deviceAccess ||
     permissions?.policyHooks?.length ||
     // raw egress opens its own connections: only the server full-access realm carries it
-    permissions?.fullAccess?.rawEgress
+    permissions?.fullAccess?.rawEgress ||
+    // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
+    unbrokeredSecretFields(manifest).length > 0
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }

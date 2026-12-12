@@ -914,7 +914,8 @@
                             "type": "string",
                             "enum": [
                               "directory.listMembers",
-                              "web-search.search"
+                              "web-search.search",
+                              "web-fetch.fetch"
                             ]
                           },
                           "destination": {
@@ -1080,7 +1081,8 @@
                             "type": "string",
                             "enum": [
                               "directory.listMembers",
-                              "web-search.search"
+                              "web-search.search",
+                              "web-fetch.fetch"
                             ]
                           },
                           "destination": {

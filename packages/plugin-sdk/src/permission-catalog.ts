@@ -506,6 +506,12 @@ export const PERMISSION_CATALOG = {
     reason:
       "The identity source declares more than the isolated sign-in slice: a reviewed identity policy, network access and setup checks.",
   },
+  "execution.config.secret-unbrokered": {
+    pattern: /^execution\.config\.secret-unbrokered:(.+)$/,
+    risk: "fullAccess",
+    reason:
+      "A secret config field no reviewed credential broker (a credential placement, push delivery or an identity policy) uses: the isolated tier never hands secret values to the extension.",
+  },
   "execution.provider.unsupported": {
     pattern: /^execution\.provider\.unsupported:(.+)$/,
     risk: "fullAccess",
@@ -594,6 +600,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "host.no-isolation": "kernel",
     "execution.config.unsupported": "kernel",
     "execution.identity.unsupported": "kernel",
+    "execution.config.secret-unbrokered": "kernel",
     "execution.provider.unsupported": "kernel",
     "permissions.fullaccess.rawegress": "server",
   });

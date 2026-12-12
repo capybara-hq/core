@@ -18,6 +18,7 @@ import {
   readPluginPackage,
   StorageService,
   startKernelApp,
+  unbrokeredSecretFields,
 } from "@capybara-hq/kernel";
 import {
   type BootstrapEntry,
@@ -182,6 +183,22 @@ describe("packing", () => {
         hostSdkVersion: SDK_VERSION,
       });
       expect(pkg.section.manifest.name).toBe(name);
+    },
+  );
+
+  // 3.3a prerequisite (b): an isolated revision's secrets are all named by a broker. These two
+  // model google (an identity policy) and the push providers (push delivery), which run isolated
+  it.each(["isolation-push", "isolation-identity"] as const)(
+    "%s brokers every secret config field, so it stays isolatable",
+    async (name) => {
+      const plugin = await readPluginPackage(packed.get(name) as Uint8Array, {
+        maxBytes: MAX_BYTES,
+        hostSdkVersion: SDK_VERSION,
+      });
+      const ext = plugin.manifest.extension;
+      if (!ext) throw new Error(`${name} did not pack an extension`);
+      expect(ext.manifest.config.deployment.some((field) => field.secret)).toBe(true);
+      expect(unbrokeredSecretFields(ext.manifest)).toEqual([]);
     },
   );
 

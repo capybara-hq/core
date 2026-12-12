@@ -12,7 +12,7 @@ import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { executionDecision, type HostIsolation } from "./execution-realm.js";
-import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
@@ -280,6 +280,7 @@ export function revisionDecision(
     client: facts.section.client !== undefined ? {} : undefined,
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(facts.section as PluginExtensionSection),
+    unbrokeredSecrets: unbrokeredSecretFields((facts.section as PluginExtensionSection).manifest),
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   });
   // awaiting_acknowledgement only where a person's catalog review grants it: a required
