@@ -5536,6 +5536,8 @@
         "deviceKeyEnrolled": "登记了签名密钥",
         "deviceKeyRemoved": "移除了签名密钥",
         "deviceSignatureRefused": "拒绝了一次签名",
+        "deviceApprovalSigned": "签署了设备审批",
+        "deviceDelegationSigned": "签署了设备委托",
         "deviceDelegationRevoked": "撤销了签名委托",
         "deviceMachineConsentSigned": "签署了设备授权同意",
         "deviceMachineConsentRemoved": "移除了设备授权同意",
