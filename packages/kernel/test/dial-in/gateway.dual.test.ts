@@ -14,7 +14,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DEVICE_CLOSE } from "../../src/dial-in/gateway.js";
-import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import {
+  deviceLeaseKey,
+  deviceReqTopic,
+  deviceRevokedTopic,
+  deviceTakeoverTopic,
+} from "../../src/dial-in/keys.js";
 import { DeviceControls } from "../../src/extensions/isolated/codecs/device-controls.js";
 import {
   CodecInvocation,
@@ -337,7 +342,15 @@ describe("the dial-in channel across replicas (dual replica)", () => {
       expect(JSON.parse(closing)).toMatchObject({ orgId, connectionId: old.connectionId });
       const lease = await redis.get(deviceLeaseKey(deviceId));
       expect(lease).toBeTruthy();
+      const topics = [deviceTakeoverTopic, deviceReqTopic, deviceRevokedTopic].map(
+        (topic) => `cap:kernel:${topic(deviceId)}`,
+      );
+      const counts = async () =>
+        (await redis.pubsub("NUMSUB", ...topics)).filter((_, i) => i % 2 === 1).map(Number);
+      // NUMSUB counts both replicas. Only the new holder may remain, even before SIGKILL.
+      expect(await counts()).toEqual([1, 1, 1]);
       await holder.kill();
+      expect(await counts()).toEqual([1, 1, 1]);
       expect(await kv(`closed:${deviceId}`)).toBeNull();
       expect(await kv(`closed-connection:${deviceId}`)).toBeNull();
       expect(await redis.get(deviceLeaseKey(deviceId))).toBe(lease);
@@ -346,6 +359,9 @@ describe("the dial-in channel across replicas (dual replica)", () => {
         ok: true,
         body: "still serving",
       });
+      await current.close();
+      await until(`closed:${deviceId}`, "offline");
+      expect(await counts()).toEqual([0, 0, 0]);
     } finally {
       await holder.kill();
     }
