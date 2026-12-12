@@ -3,6 +3,7 @@ import {
   type ExtensionContext,
   type IdentityPolicyProbe,
   isCanonicalSecretOrigin,
+  isNetDeniedError,
   type Lease,
   SCOPED_SECRET_NAME_RE,
   type SecretReferenceUse,
@@ -278,6 +279,11 @@ export interface BrokerOptions {
   effects: () => ExtensionEffects;
   keys: () => ExtensionEffectKeys;
   current: () => boolean;
+  /**
+   * Whether the revision may send a request to `url` (its declared hosts, the org's trusted
+   * origins). A connector session call may also reach its endpoint's origins
+   * (`Invocation.connector`); every other destination is refused, with one warning per invocation.
+   */
   network: (url: URL, orgId?: string) => Promise<boolean>;
   /**
    * An identity source revision's `ctx.net.probeIdentityPolicy()` (setup checks only): the kernel
@@ -418,6 +424,25 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     }
   };
   const isCurrent = (signal: AbortSignal) => !signal.aborted && options.current();
+  /** Invocations whose refused destination was logged: one warning each, never a flood. */
+  const warnedDestinations = new WeakSet<Invocation>();
+  /**
+   * A request to a destination the revision may not reach: refused, logged once per invocation
+   * with closed fields only (plugin, org, host; never the path, query or any endpoint value), and
+   * reported to a connector call, which then fails with an actionable error.
+   */
+  const refuseDestination = (url: URL, org: string | undefined, scope: Invocation): never => {
+    scope.connector?.refused(url.hostname);
+    if (!warnedDestinations.has(scope)) {
+      warnedDestinations.add(scope);
+      ctx.log.warn("Isolated extension request to an unapproved destination refused", {
+        plugin: options.plugin,
+        orgId: org,
+        host: url.hostname,
+      });
+    }
+    return refuse();
+  };
   const issueSecret = async (
     args: unknown[],
     org: string,
@@ -597,26 +622,40 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
           placement ??
           claimSecret(secretRef, url.origin, org, scope, signal));
     const authorize = async () => {
-      if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
+      // a connector session call reaches its endpoint's origins (decided by the kernel from the
+      // endpoint it opened the session with); only the destination: ctx.net's rules still apply
+      const endpointOrigin = org !== undefined && scope.connector?.reaches(url) === true;
+      if (!endpointOrigin && !(await options.network(url, org))) {
+        if (!isCurrent(signal)) return refuse();
+        return refuseDestination(url, org, scope);
+      }
+      if (!isCurrent(signal)) return refuse();
     };
     if (org !== undefined) await authorize();
     if (!isCurrent(signal)) return refuse();
     if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
-    return ctx.net.fetch(
-      url.href,
-      {
-        method: init.method,
-        headers: init.headers,
-        redirect: init.redirect ?? "error",
-        ...(init.body !== undefined && { body: bytes(init.body) }),
-        signal,
-      },
-      org === undefined ? {} : { orgId: org },
-      // A platform setup probe must satisfy broker policy unless the host uses a live alias.
-      org === undefined ? authorize : undefined,
-      credential,
-      scope.authoritySignal,
-    );
+    try {
+      return await ctx.net.fetch(
+        url.href,
+        {
+          method: init.method,
+          headers: init.headers,
+          redirect: init.redirect ?? "error",
+          ...(init.body !== undefined && { body: bytes(init.body) }),
+          signal,
+        },
+        org === undefined ? {} : { orgId: org },
+        // A platform setup probe must satisfy broker policy unless the host uses a live alias.
+        org === undefined ? authorize : undefined,
+        credential,
+        scope.authoritySignal,
+      );
+    } catch (error) {
+      // ctx.net refused it (a private address, plain http, a redirect): a connector call fails
+      // with the kernel's reason rather than the bare refusal its child receives
+      if (isNetDeniedError(error)) scope.connector?.refused(error.host, error.message);
+      throw error;
+    }
   };
   const dispatch: Record<string, Dispatch> = {
     "kv.get": ([key], org) => ctx.kv.get(`${org}:${string(key)}`),

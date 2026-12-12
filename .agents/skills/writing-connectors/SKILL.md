@@ -105,6 +105,23 @@ isolatable yet (a later phase-3 task with its own evidence): only tests run it, 
   boundary for personal credentials is the lane: one child serves every session of one org and one
   extension, so a hostile child could carry what one user's session returned into another user's
   session of the same org. Never treat sessions of one lane as isolated from each other.
+- **Egress is destination-bound (#1519).** A connector extension declares no network hosts; the
+  broker lets a broker `net.fetch` of a live call of a session (and of an `inspect`) reach the
+  exact origins of the endpoint's URL fields: the `credentialOrigin()` fields and the other
+  `format: "uri"` fields (`z.url()`; OpenAPI's `specUrl`). The kernel computes them once per
+  session with the SDK's `connectorEndpointOrigins`, over the registered endpoint JSON Schema and
+  the endpoint it opened the session with (`EndpointDestinations` in `isolated/connector-adapter.ts`;
+  the check is `IsolatedConnectorCallScope.reaches` in the broker's `authorize`). Anything else (a
+  call that ended, an invocation that is no connector call, another scheme, port or subdomain, an
+  OpenAPI document's `servers`) is refused unless the revision declares the host or the org trusts
+  the origin; the broker logs one warning per invocation (`plugin`, `orgId`, `host`; never a path,
+  query or endpoint value), and the call fails with a ToolError naming the host and the endpoint
+  field to set (`set baseUrl`), unless the plugin threw its own ToolError. A `ctx.net` refusal of
+  an allowed origin (a private or metadata address, plain http) is reported the same way, with
+  `ctx.net`'s reason. The binding decides only the destination: `ctx.net`'s rules all still apply,
+  so an administrator's internal endpoint still needs the org's private-host allowance. Tests:
+  `isolated-connector-destinations.test.ts` (unit) and `isolated-connector.test.ts` (end to end,
+  https through TLS fronts, the real check; never mock `network`).
 - **Paging and results** (`isolated/codecs/connector.ts`). The plugin keeps returning whole arrays;
   the child caches each list per handle (stable pages within one listing) and the kernel pulls
   pages that fit one Control frame, checks every entry and refuses a list past

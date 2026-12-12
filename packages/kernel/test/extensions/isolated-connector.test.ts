@@ -1,4 +1,6 @@
+import { connect as tcpConnect } from "node:net";
 import { PassThrough } from "node:stream";
+import { createServer as createTlsServer, type TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
 import {
   type Connector,
@@ -34,6 +36,7 @@ import {
   CONNECTOR_PAGE_BYTES,
 } from "../../src/extensions/isolated/codecs/connector.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { isolatedDestinationAllowed } from "../../src/extensions/isolated/network-allowance.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcPeer, MAX_ISOLATED_RPC_IN_FLIGHT } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -43,6 +46,7 @@ import { ConnectorReferences, connectorAuth } from "../../src/tools/connector-re
 import type { AuthInjection } from "../../src/tools/credentials.js";
 import { listChangedJobId, ToolDrift } from "../../src/tools/drift.js";
 import { ElicitationSession } from "../../src/tools/elicitation.js";
+import { selfSigned } from "../net/self-signed.js";
 
 // connector@1 on the isolated tier (plan task 3.2d), end to end on the mocked tier: the real revision
 // adapter, lanes, RPC framing, broker and kernel `ctx.net` drive the real `fake-connector` package
@@ -109,25 +113,71 @@ const API_KEY = "key-canary-0b9c2e7f5a1d4e86";
 const BEARER: AuthInjection = { headers: { Authorization: `Bearer ${TOKEN}` } };
 
 /**
- * The fake servers' public name: it resolves to a public address (the isolated egress refuses
- * private ones) and the dispatcher seam connects it to the local fake, over plain http that the org
- * allows for this origin.
+ * The fake servers' public names: they resolve to public addresses (the isolated egress refuses
+ * private ones) and the dispatcher seam connects them to a local TLS front of the fake, over https
+ * (the org trusts no origin: what an isolated connector reaches is decided by the destination
+ * check alone). `DOCS_HOST` is a second endpoint URL, `OTHER_HOST` an origin no endpoint names,
+ * `INTERNAL_HOST` a private address.
  */
 const HOST = "mcp.vendor.example";
+const DOCS_HOST = "docs.vendor.example";
+const OTHER_HOST = "api.other.example";
+const INTERNAL_HOST = "internal.vendor.example";
+const DNS: Record<string, string> = {
+  [HOST]: "93.184.216.34",
+  [DOCS_HOST]: "93.184.216.35",
+  [OTHER_HOST]: "93.184.216.36",
+  [INTERNAL_HOST]: "10.9.0.1",
+};
+const { cert, key } = selfSigned(Object.keys(DNS), ["127.0.0.1"]);
 const lookup = async (host: string) => {
-  if (host !== HOST) throw new Error(`no such host ${host}`);
-  return [{ address: "93.184.216.34", family: 4 }];
+  const address = DNS[host];
+  if (address === undefined) throw new Error(`no such host ${host}`);
+  return [{ address, family: 4 }];
 };
 const toLocal = () => {
-  const connect = buildConnector({});
+  const connect = buildConnector({ ca: cert });
   return new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) });
 };
-/** A fake server's URL under the public name. */
-const publicUrl = (url: string) => {
+/** The org's network policy: no trusted origin, no private host. */
+const policyFor = async () => ({ allowPrivateHosts: [], trustedOrigins: [] });
+/** Fake server port -> the port of its TLS front. */
+const fronts = new Map<string, number>();
+/** A fake server's URL under a public name, through its TLS front. */
+const publicUrl = (url: string, host = HOST) => {
   const u = new URL(url);
-  u.hostname = HOST;
-  return u.href;
+  const port = fronts.get(u.port);
+  if (port === undefined) throw new Error(`no TLS front for ${url}`);
+  return `https://${host}:${port}${u.pathname}${u.search}`;
 };
+
+/** A TLS front for a local fake server (it speaks plain http): https under the public names. */
+async function front(url: string): Promise<{ stop(): Promise<void> }> {
+  const target = Number(new URL(url).port);
+  const sockets = new Set<TLSSocket>();
+  const server = createTlsServer({ cert, key }, (socket) => {
+    sockets.add(socket);
+    const upstream = tcpConnect(target, "127.0.0.1");
+    socket.pipe(upstream).pipe(socket);
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+    socket.on("close", () => {
+      sockets.delete(socket);
+      upstream.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no TLS front port");
+  fronts.set(String(target), address.port);
+  return {
+    stop: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
 
 /** One sandbox the mocked tier started: what the kernel sent it, and a way to kill it. */
 interface Child {
@@ -239,6 +289,7 @@ function expectNoCanary(value: Buffer | string, extra: readonly string[] = []) {
 async function serve(options: FakeMcpServerOptions): Promise<FakeMcpServer> {
   const server = await startFakeMcpServer(options);
   servers.push(server);
+  servers.push(await front(server.url));
   mcp = server;
   return server;
 }
@@ -251,11 +302,9 @@ async function revision(capacity = STANDARD_CAPACITY) {
   let lanes: IsolatedLanes | undefined;
   const grant = new AbortController();
   const lifetime = new AbortController();
-  const trusted = () => (mcp ? [new URL(publicUrl(mcp.url)).origin] : []);
   const net = createExtensionNet({
     config: { get: () => ({ net: { allowInsecureLoopback: false, noProxy: [] } }) } as never,
-    // the org allows the fake server's http origin (an isolated egress never gets loopback)
-    allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: trusted() }) },
+    allowances: { policyFor },
     seams: { lookup, dispatcherFor: () => toLocal() },
     connectorReferences: references,
     log: { warn: (message: string) => logs.push(message) },
@@ -310,7 +359,9 @@ async function revision(capacity = STANDARD_CAPACITY) {
       plugin: "fake-connector",
       connectorReferences: references,
       current: () => !grant.signal.aborted,
-      network: async () => true,
+      // the host's destination check (host.ts): fake-connector declares no network host, so
+      // only a connector session call's endpoint origins are reachable
+      network: (url, orgId) => isolatedDestinationAllowed([], url, orgId, policyFor),
       effects: () => {
         throw new Error("No effects available");
       },
@@ -817,4 +868,93 @@ it("gives a call on a session's pinned lane the method limit, not the lane start
     }
   });
   expect(text(result)).toBe("done");
+});
+
+// Destination-bound egress (#1519): a session's calls reach the origins of the endpoint's URL fields
+// the kernel opened it with, nothing else; ctx.net's rules still decide those requests.
+
+/** The refused-destination warnings, each as its own fields (the logger's standard keys removed). */
+function destinationWarnings(): Record<string, unknown>[] {
+  return logs
+    .filter((line) => line.includes("unapproved destination"))
+    .map((line) => {
+      const { level, time, pid, hostname, msg, ...fields } = JSON.parse(line) as Record<
+        string,
+        unknown
+      >;
+      return fields;
+    });
+}
+
+const fetchVia = (session: ConnectorSession, url: string) =>
+  session.callTool("fake_fetch", { url }, new AbortController().signal);
+
+it("reaches the endpoint's other URL fields (as an OpenAPI specUrl) within a session call", async () => {
+  const server = await serve({ tools: [echoTool] });
+  const { operate } = await revision();
+  const docs = publicUrl(server.url, DOCS_HOST).replace(/\/mcp$/, "/openapi.json");
+  const endpoint = { url: publicUrl(server.url), apiUrl: publicUrl(server.url, DOCS_HOST) };
+  // the second URL field's origin is reached (whatever the fake answers), with the endpoint's url
+  expect(text(await operate((session) => fetchVia(session, docs), { endpoint }))).toMatch(
+    /^status \d{3}$/,
+  );
+  expect(server.requests.some((request) => request.url === "/openapi.json")).toBe(true);
+  // the same origin, for a session whose endpoint does not name it: refused
+  logs.length = 0;
+  await expect(operate((session) => fetchVia(session, docs))).rejects.toMatchObject({
+    name: "ToolError",
+  });
+  expect(destinationWarnings()).toHaveLength(1);
+});
+
+it("refuses an origin no endpoint URL names (a document's server) with an actionable error and one closed warning", async () => {
+  const server = await serve({ tools: [echoTool] });
+  const { operate } = await revision();
+  logs.length = 0;
+  const other = `${publicUrl(server.url, OTHER_HOST).replace(/\/mcp$/, "")}/v1/items?q=path-canary`;
+  const failure = await operate((session) => fetchVia(session, other)).catch(
+    (error: unknown) => error as Error,
+  );
+  expect(failure).toMatchObject({
+    name: "ToolError",
+    kind: "error",
+    message: `The request to ${OTHER_HOST} was refused: an isolated connector may reach only the origins of its endpoint's URLs. Ask an administrator to set url in the connector's endpoint to the address of the service it calls.`,
+  });
+  // one warning, with exactly the plugin, the org and the host: no path, query or endpoint value
+  expect(destinationWarnings()).toEqual([
+    { plugin: "fake-connector", orgId: ORG, host: OTHER_HOST },
+  ]);
+  expect(logs.join("\n")).not.toContain("path-canary");
+  expect(server.requests.some((request) => request.url.startsWith("/v1/items"))).toBe(false);
+  // the endpoint's host on another port is another origin: refused too (exact origin match)
+  const port = new URL(publicUrl(server.url)).port;
+  const otherPort = publicUrl(server.url).replace(`:${port}/`, `:${Number(port) + 1}/`);
+  await expect(operate((session) => fetchVia(session, otherPort))).rejects.toMatchObject({
+    name: "ToolError",
+    message: expect.stringContaining(`The request to ${HOST} was refused`),
+  });
+});
+
+it.each([
+  { what: "a private address", host: INTERNAL_HOST },
+  { what: "a metadata address", host: "169.254.169.254" },
+])("still refuses $what an endpoint names, by ctx.net's rules", async ({ host }) => {
+  const server = await serve({ tools: [echoTool] });
+  const { operate } = await revision();
+  logs.length = 0;
+  const endpoint = { url: publicUrl(server.url, host) };
+  const failure = await operate((session) => session.listTools(), { endpoint }).catch(
+    (error: unknown) => error as Error,
+  );
+  expect(failure).toMatchObject({
+    name: "ToolError",
+    message: expect.stringMatching(
+      new RegExp(
+        `^The request to ${host.replace(/\./g, "\\.")} was refused by the platform's network rules: .+ Ask an administrator to check the connector's endpoint\\.$`,
+      ),
+    ),
+  });
+  // the destination was the endpoint's: no destination warning; ctx.net refused before connecting
+  expect(destinationWarnings()).toEqual([]);
+  expect(server.requests).toEqual([]);
 });

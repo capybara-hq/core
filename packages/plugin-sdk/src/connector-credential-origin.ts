@@ -83,26 +83,43 @@ export function credentialOriginFields(schema: JsonSchema): string[] {
 }
 
 /**
- * The credential origins of a validated endpoint: the origin (`scheme://host[:port]`, the URL
- * standard's serialization) of each marked field's value that is an http or https URL without
- * user info. Requests are matched against these exactly: no suffix or subdomain matching.
+ * Whether a property's schema (or a branch of a union) is a URL field: one marked as a credential
+ * origin, or a string of JSON Schema `format: "uri"` (what `z.url()` becomes).
  */
-export function credentialOrigins(schema: JsonSchema, endpoint: unknown): string[] {
+function urlField(node: unknown): boolean {
+  if (!isObject(node)) return false;
+  if (node[CREDENTIAL_ORIGIN_KEYWORD] === true || node.format === "uri") return true;
+  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+    const branches = node[key];
+    if (Array.isArray(branches) && branches.some(urlField)) return true;
+  }
+  return false;
+}
+
+/**
+ * The origins of the values of the fields `field` selects: each value that is an http or https URL
+ * without user info gives its origin (`scheme://host[:port]`, the URL standard's serialization).
+ */
+function originsOf(
+  schema: JsonSchema,
+  endpoint: unknown,
+  field: (node: unknown) => boolean,
+): string[] {
   const out = new Set<string>();
   const walk = (node: unknown, value: unknown, depth: number) => {
     if (depth > 8 || !isObject(value)) return;
     for (const object of objectSchemas(node)) {
       for (const [name, property] of Object.entries(object.properties as JsonSchema)) {
         if (!Object.hasOwn(value, name)) continue;
-        const field = value[name];
-        if (!marked(property)) {
-          walk(property, field, depth + 1);
+        const item = value[name];
+        if (!field(property)) {
+          walk(property, item, depth + 1);
           continue;
         }
-        if (typeof field !== "string") continue;
+        if (typeof item !== "string") continue;
         let url: URL;
         try {
-          url = new URL(field);
+          url = new URL(item);
         } catch {
           continue;
         }
@@ -114,4 +131,24 @@ export function credentialOrigins(schema: JsonSchema, endpoint: unknown): string
   };
   walk(schema, endpoint, 0);
   return [...out];
+}
+
+/**
+ * The credential origins of a validated endpoint: the origin (`scheme://host[:port]`, the URL
+ * standard's serialization) of each marked field's value that is an http or https URL without
+ * user info. Requests are matched against these exactly: no suffix or subdomain matching.
+ */
+export function credentialOrigins(schema: JsonSchema, endpoint: unknown): string[] {
+  return originsOf(schema, endpoint, marked);
+}
+
+/**
+ * The destination origins of a validated endpoint: the origin of each URL field's value, the
+ * fields marked {@link credentialOrigin} and the other string fields of format `uri` (what
+ * `z.url()` becomes; an OpenAPI `specUrl`, say), for http or https values without user info. An
+ * isolated connector session may send requests to these origins (matched exactly, as credential
+ * origins are); the kernel's network rules (private addresses, plain http, redirects) still apply.
+ */
+export function connectorEndpointOrigins(schema: JsonSchema, endpoint: unknown): string[] {
+  return originsOf(schema, endpoint, urlField);
 }

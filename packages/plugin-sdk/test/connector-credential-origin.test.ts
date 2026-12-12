@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   CREDENTIAL_ORIGIN_KEYWORD,
   connectorEndpointJsonSchema,
+  connectorEndpointOrigins,
   credentialOrigin,
   credentialOriginFields,
   credentialOrigins,
@@ -74,5 +75,43 @@ describe("credentialOrigins", () => {
   it("reads own fields only", () => {
     const inherited = Object.create({ baseUrl: "https://evil.test" }) as Record<string, unknown>;
     expect(credentialOrigins(json, inherited)).toEqual([]);
+  });
+});
+
+describe("connectorEndpointOrigins", () => {
+  const json = connectorEndpointJsonSchema(
+    schema.extend({
+      notes: z.string().optional(),
+      labels: z.object({ docs: z.url().optional() }).optional(),
+    }),
+  );
+
+  it("is the exact origin of every URL field: marked ones and the other uri fields", () => {
+    expect(
+      connectorEndpointOrigins(json, {
+        specUrl: "https://docs.example.com/openapi.json",
+        baseUrl: "https://api.example.com:8443/v1?x=1",
+        nested: { api: "http://10.0.0.5/rpc" },
+        labels: { docs: "https://DOCS.example.com:443/guide" },
+        notes: "https://not-a-url-field.example",
+        headers: { referer: "https://header.example" },
+      }).sort(),
+    ).toEqual(["http://10.0.0.5", "https://api.example.com:8443", "https://docs.example.com"]);
+  });
+
+  it("gives nothing for an absent, non-URL, user-info or non-http value, or inherited fields", () => {
+    expect(connectorEndpointOrigins(json, {})).toEqual([]);
+    expect(connectorEndpointOrigins(json, { specUrl: "not a url" })).toEqual([]);
+    expect(connectorEndpointOrigins(json, { specUrl: "https://user:pw@a.test" })).toEqual([]);
+    expect(connectorEndpointOrigins(json, { specUrl: "ftp://a.test" })).toEqual([]);
+    const inherited = Object.create({ specUrl: "https://evil.test" }) as Record<string, unknown>;
+    expect(connectorEndpointOrigins(json, inherited)).toEqual([]);
+  });
+
+  it("includes every credential origin", () => {
+    const endpoint = { baseUrl: "https://api.example.com/v1", nested: { api: "https://b.test" } };
+    expect(connectorEndpointOrigins(json, endpoint)).toEqual(
+      expect.arrayContaining(credentialOrigins(json, endpoint)),
+    );
   });
 });

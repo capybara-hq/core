@@ -173,7 +173,7 @@ describe("child connector sessions", () => {
         endpoint: { url: "https://api.example.com/mcp" },
         callbacks: { auth: reference().slice(4), unauthorized: reference().slice(4) },
       },
-      { callback: async () => ({}), owns: () => false },
+      { callback: async () => ({}), owns: () => false, reaches: () => false, refused: () => {} },
     )) as { handle: string };
     const handle = reply.handle;
     // the same handle on another lane is unknown there
