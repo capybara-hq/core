@@ -13,13 +13,18 @@ import { databaseOf, pluginSchemaName } from "../../src/db/extension-db.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
+import {
+  EXTENSION_DB_RECONCILE_QUEUE,
+  extensionDbReconcileJobId,
+} from "../../src/extensions/db-login-jobs.js";
 import { ExtensionDbLoginReconciler } from "../../src/extensions/db-login-reconcile.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { handoffTable } from "../../src/infra/database/extension-handoff.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import {
   buildKernelWithConfig,
   prepareRlsTestConfig,
@@ -259,3 +264,58 @@ it("single mode: the writers owe nothing and the retry refuses", async () => {
     code: "extension.db_login_unavailable",
   });
 });
+
+it.each(["handoff_missing", "handoff_foreign"] as const)(
+  "records %s and queues one repair across replicas for an unchanged registration",
+  async (code) => {
+    // Drive both passes explicitly so the scheduled relay cannot report the fault first.
+    for (const worker of [a, b])
+      worker.app.get(LockedIntervalScheduler).stop("extension-handoff-relay");
+    const name = code === "handoff_missing" ? "dbr-missing" : "dbr-owner";
+    await desire(a, name);
+    expect(await a.app.get(ExtensionDbLoginReconciler).reconcile(name)).toEqual({
+      outcome: "ready",
+    });
+    const registration = () =>
+      db
+        .selectFrom("extension_handoff_tables")
+        .select(["handoff_oid", "handoff_owner", "missing"])
+        .where("schema_name", "=", pluginSchemaName(name))
+        .executeTakeFirstOrThrow();
+    const before = await registration();
+    expect(before.missing).toBe(false);
+    const table = sql.table(handoffTable(name));
+    if (code === "handoff_missing") await sql`drop table ${table}`.execute(raw);
+    else await sql`alter table ${table} owner to current_user`.execute(raw);
+
+    const relay = a.app.get(ExtensionEffectRelay);
+    const error = vi.spyOn(relay.log, "error");
+    try {
+      await relay.relayOnce();
+      expect(error).toHaveBeenCalledWith(
+        "Extension handoff health fault",
+        expect.objectContaining({ plugin: name, code }),
+      );
+    } finally {
+      error.mockRestore();
+    }
+    await b.app.get(ExtensionEffectRelay).relayOnce();
+    expect(await registration()).toEqual({ ...before, missing: true });
+    expect(
+      await db
+        .selectFrom("extension_db_logins")
+        .select(["generation", "reconciled_generation"])
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ generation: 2, reconciled_generation: 1 });
+    // Generation 1 is the original install. Only one repair should follow it.
+    const jobs = await db
+      .selectFrom("outbox")
+      .select("job_id")
+      .where("queue", "=", EXTENSION_DB_RECONCILE_QUEUE)
+      .where(sql<boolean>`data->>'name' = ${name}`)
+      .where("job_id", "!=", extensionDbReconcileJobId(name, 1))
+      .execute();
+    expect(jobs).toEqual([{ job_id: extensionDbReconcileJobId(name, 2) }]);
+  },
+);
