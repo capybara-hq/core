@@ -1,0 +1,11 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-embed",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fixture: a UI embed and its embed routes served by an isolated extension, for the isolated plugin harness",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

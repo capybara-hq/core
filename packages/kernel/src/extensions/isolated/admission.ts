@@ -311,6 +311,12 @@ export interface IsolatedSectionGrant {
   connectorFixture?: true;
   /** TESTS ONLY: `web-fetch@1` runs isolated before the catalog marks it (3.2e). */
   webFetchFixture?: true;
+  /**
+   * TESTS ONLY: `ui` entries of kind `embed` are admitted beside an isolated server before the
+   * catalog marks embeds isolatable (P3.2, prerequisite of 3.3a). Embed routes still need
+   * `httpRoutesFixture`.
+   */
+  embedsFixture?: true;
 }
 
 /**
@@ -351,7 +357,11 @@ export function assertIsolatedSection(
     !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
     !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
     manifest.ui?.some(
-      (entry) => entry.kind !== "view" && !(inPage && entry.kind === "component"),
+      (entry) =>
+        entry.kind !== "view" &&
+        !(inPage && entry.kind === "component") &&
+        // tests only: the isolation test seam's `embedsFixture`; production grants never carry it
+        !(grant.embedsFixture === true && entry.kind === "embed"),
     ) ||
     (permissions?.http && grant.httpRoutesFixture !== true) ||
     permissions?.dialIn ||

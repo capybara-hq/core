@@ -24,6 +24,10 @@ import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
 } from "../../src/extensions/isolated/admission.js";
+import {
+  EMBEDS_TEST_POINT,
+  HTTP_ROUTES_TEST_POINT,
+} from "../../src/extensions/isolation-test-seam.js";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
 
@@ -407,6 +411,110 @@ describe("parity with today's isolated admission", () => {
   ])("isolated points come from the catalog: %s", (_name, manifest) => {
     const section = sectionOf(manifest);
     expect(decided(section)).toBe(admitted(section));
+  });
+
+  describe("UI embeds and the isolation test seam's embedsFixture (P3.2)", () => {
+    const purpose = { zh: "原因", en: "Why" };
+    const embedManifest = {
+      ui: [
+        {
+          id: "board",
+          title: { zh: "看板", en: "Board" },
+          slot: "org.page",
+          kind: "embed",
+          path: "/ui/board",
+        },
+      ],
+      permissions: {
+        http: [
+          { method: "GET", path: "/ui/board", access: "public", purpose },
+          { method: "GET", path: "/ui/data", access: "embed", surfaces: ["board"], purpose },
+        ],
+        ui: { embeds: [{ covers: ["board"], purpose }] },
+      },
+    };
+    const section = sectionOf(embedManifest);
+    const keys = permissionKeys(permissionSetOfSection(section, []));
+    const admittedWith = (grant: Parameters<typeof assertIsolatedSection>[1]) => {
+      try {
+        assertIsolatedSection(section, grant);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const placed = (testIsolatedPoints?: string[]) =>
+      executionDecision({
+        keys,
+        server: true,
+        host: "available",
+        ...(testIsolatedPoints && { testIsolatedPoints }),
+      });
+
+    it("refuses embeds on the isolated tier without the seam, and with only httpRoutesFixture", () => {
+      expect(keys).toEqual(
+        expect.arrayContaining(["ui.embed:board", "permissions.http.embed:GET /ui/data"]),
+      );
+      expect(admittedWith(undefined)).toBe(false);
+      expect(admittedWith({ httpRoutesFixture: true })).toBe(false);
+      expect(admittedWith({ browserFullAccess: true, httpRoutesFixture: true })).toBe(false);
+      // the decision agrees: ui.embed still forces the server realm
+      expect(placed().server).toMatchObject({ mode: "full-access" });
+      expect(placed([HTTP_ROUTES_TEST_POINT]).server).toEqual({
+        mode: "full-access",
+        forcingKeys: ["ui.embed:board"],
+      });
+      expect(PERMISSION_REALM_FIT["ui.embed"]).toBe("server");
+    });
+
+    it("admits embeds with embedsFixture; embed routes still need httpRoutesFixture", () => {
+      expect(admittedWith({ embedsFixture: true, httpRoutesFixture: true })).toBe(true);
+      expect(placed([HTTP_ROUTES_TEST_POINT, EMBEDS_TEST_POINT]).server).toEqual({
+        mode: "isolated",
+      });
+      // the embed routes are permissions.http: embedsFixture alone does not open them
+      expect(admittedWith({ embedsFixture: true })).toBe(false);
+      expect(placed([EMBEDS_TEST_POINT]).server).toEqual({
+        mode: "full-access",
+        forcingKeys: [
+          "permissions.http.embed:GET /ui/data",
+          "permissions.http.public:GET /ui/board",
+        ],
+      });
+    });
+
+    it("opens nothing else: other UI kinds and trusted-only declarations stay refused", () => {
+      // a component entry (the manifest edited directly: the SDK would also ask for a client)
+      const component: PluginExtensionSection = {
+        ...section,
+        manifest: {
+          ...section.manifest,
+          ui: [
+            ...(section.manifest.ui ?? []),
+            {
+              id: "c",
+              title: { zh: "组件", en: "Component" },
+              slot: "org.page",
+              kind: "component",
+            },
+          ],
+        } as PluginExtensionSection["manifest"],
+      };
+      expect(() =>
+        assertIsolatedSection(component, { embedsFixture: true, httpRoutesFixture: true }),
+      ).toThrow("requires trusted execution");
+      const hooked = sectionOf({
+        ...embedManifest,
+        permissions: {
+          ...embedManifest.permissions,
+          hooks: ["tool.preExecute"],
+          policyHooks: ["tool.preExecute"],
+        },
+      });
+      expect(() =>
+        assertIsolatedSection(hooked, { embedsFixture: true, httpRoutesFixture: true }),
+      ).toThrow("requires trusted execution");
+    });
   });
 
   it("keeps the one intended divergence: a client entry beside an isolated server (plan task 1.3b)", () => {

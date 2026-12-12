@@ -203,6 +203,20 @@ describe("the isolated grants", () => {
     ]);
   });
 
+  it("pass embedsFixture through as the ui.embed fixture point, beside httpRoutesFixture", () => {
+    expect(admissionPoints({ embedsFixture: true })).toEqual(["ui.embed"]);
+    expect(admissionPoints({ embedsFixture: true, httpRoutesFixture: true })).toEqual([
+      "permissions.http",
+      "ui.embed",
+    ]);
+    expect(
+      isolationTestSeams(
+        { admission: { board: { embedsFixture: true, httpRoutesFixture: true } } },
+        ["board"],
+      ),
+    ).toEqual({ admission: { board: { embedsFixture: true, httpRoutesFixture: true } } });
+  });
+
   it("grant no full-access realm except browser with browserFullAccess", () => {
     expect(ungrantedRealms({}, undefined)).toEqual([]);
     expect(ungrantedRealms({ server: ["k"] }, { browserFullAccess: true })).toEqual(["server"]);
