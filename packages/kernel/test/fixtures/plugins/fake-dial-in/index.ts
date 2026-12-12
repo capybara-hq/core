@@ -551,7 +551,13 @@ export default defineExtension(
         async serviceRequest(h, name, body, opts) {
           const result = (await serviceCall(
             h.id,
-            { op: "service.request", name, body: b64(body), timeoutMs: opts.timeoutMs },
+            {
+              op: "service.request",
+              name,
+              body: b64(body),
+              timeoutMs: opts.timeoutMs,
+              ...(opts.approvals && { approvals: opts.approvals }),
+            },
             opts.signal,
             opts.timeoutMs,
           )) as { body?: unknown } | null;

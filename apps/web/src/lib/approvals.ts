@@ -156,7 +156,7 @@ export interface Approval {
    * `network`: a device refused a command network hosts; `command`: a command review ask;
    * `secure_input`: the person types a call's secret fields (`input` is null).
    */
-  kind?: "tool" | "network" | "git" | "command" | "secure_input";
+  kind?: "tool" | "network" | "git" | "command" | "secure_input" | "signature";
   /** A network ask's detail; null for other approvals. */
   detail?: NetworkApprovalDetail | null;
   /** A command review ask's detail; null for other approvals. */

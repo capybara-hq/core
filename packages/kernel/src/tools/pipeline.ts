@@ -1847,6 +1847,17 @@ export class ToolPipeline {
     // grant or ask) took one attempt more: input rounds asked after a re-run come after it, so
     // every re-run point the count has passed adds one, in order
     const reruns = rerunPoints(ask, grant, readyRerun, site);
+    // A signature is asked inside a handler. Each persisted ask authorizes one return
+    // to that handler, including a denial the caller needs to observe as approval_denied.
+    const signatures = await this.deps.db
+      .selectFrom("approvals")
+      .select(["id", "status", "expires_at", "detail"])
+      .where("org_id", "=", ctx.orgId)
+      .where("run_id", "=", ctx.runId)
+      .where("call_id", "=", call.id)
+      .where("kind", "=", "signature")
+      .execute();
+    for (const s of signatures) reruns.add((s.detail as { callAttempt: number }).callAttempt);
     if (rounds.length > 0) {
       for (const p of [...reruns].sort((a, b) => a - b)) if (attempt > p) attempt += 1;
     }
@@ -1874,6 +1885,18 @@ export class ToolPipeline {
       started = next;
     }
     if (started?.type === "tool_call_started") {
+      const signature = signatures.find(
+        (s) => (s.detail as { callAttempt: number }).callAttempt === attempt,
+      );
+      if (signature) {
+        if (signature.status === "pending")
+          return {
+            kind: "approval",
+            id: signature.id,
+            expiresAt: new Date(signature.expires_at).toISOString(),
+          };
+        return this.runCall(ctx, call, await resolve(), attempt + 1, resume, carriedOf(rounds));
+      }
       // a command that ran and was refused a network host waits for the device owner (network
       // ask-to-allow spec §6.2, P-D2): pending → wait on; settled → its kept result and the
       // outcome's note (the command is never run again; its tool.called was audited when it ran).
@@ -2536,6 +2559,7 @@ export class ToolPipeline {
       return changedPolicy(error);
     }
     const t0 = Date.now();
+    const signing: { wait?: WaitingFor } = {};
     let outcome = await this.execute(
       tool,
       input,
@@ -2559,7 +2583,10 @@ export class ToolPipeline {
       policyTool.defaultPolicy === "allow" && decision === "allow" && !approvedHere
         ? silentDefault?.generation
         : undefined,
+      attempt,
+      signing,
     );
+    if (signing.wait) return signing.wait;
     const durationMs = Date.now() - t0;
     await this.deps.hooks?.afterExecute?.(ctx.runId, call.id);
     // what earlier input rounds collected: a launch reviewed in a round that asked, the hosts a
@@ -5494,6 +5521,8 @@ export class ToolPipeline {
     siteAccess?: SiteAccessApproval,
     /** Generation authorized by a silent default for this call. */
     silentGeneration?: number,
+    callAttempt = 1,
+    signing?: { wait?: WaitingFor },
   ): Promise<ExecOutcome> {
     const reviewedWorkingRoot = reviewed?.workingRoot;
     const reviewedAgainstRoot = reviewed?.against;
@@ -5619,6 +5648,8 @@ export class ToolPipeline {
           // the call scope lives on this call's own context object (never a module map)
           const call = { ...base, ...config, signal };
           scope = attachCallScope(call, {
+            toolKey: tool.key,
+            callAttempt,
             runId: ctx.runId,
             step: ctx.step,
             rootConversationId,
@@ -5671,7 +5702,12 @@ export class ToolPipeline {
               kind: "unavailable",
             });
           }
-          return handler(input, call);
+          try {
+            return await handler(input, call);
+          } finally {
+            if (scope.signatureWait && signing)
+              signing.wait = { kind: "approval", ...scope.signatureWait };
+          }
         },
         undefined,
         timeoutMs,

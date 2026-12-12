@@ -38,11 +38,15 @@ import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { REDIS } from "../../src/infra/tokens.js";
+import { SigningRequests } from "../../src/signing/signing-requests.service.js";
+import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -119,7 +123,11 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "cap-external-"));
   const base = runConfig(
     { pg: pgc.url, redis: rd.url },
-    { roles: ["api", "worker"], extensionConfig: { "device-fake": { root } } },
+    {
+      roles: ["api", "worker"],
+      http: { publicUrl: "https://cap.example" },
+      extensionConfig: { "device-fake": { root } },
+    },
   );
   k = await startKernel(
     { ...base, extensions: [...base.extensions, DEVICE_FAKE, fakeExtensionEntry(EXT)] },
@@ -608,6 +616,161 @@ describe("later calls", () => {
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["x", "y"]);
   });
 
+  it("signs target modes and answers against the exact reserved conversation and reviewed option", async () => {
+    const deviceId = await seedDevice(raw, orgId, ownerId);
+    const signer = await withOrgScope(orgId, async () => {
+      await db
+        .insertInto("device_machines")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          account_id: ownerId,
+          name: "Machine",
+          credential_hash: randomUUID(),
+          os: "linux",
+          arch: "x64",
+        })
+        .execute();
+      return pinTestDeviceKey(db, {
+        orgId,
+        deviceId,
+        accountId: ownerId,
+        origin: "https://cap.example",
+      });
+    });
+    const registry = k.app.get(ExtensionRegistry);
+    const current = registry.current.bind(registry);
+    const inst = current(EXT);
+    if (!inst) throw Error("No target");
+    const deviceAccess = {
+      services: ["echo", "other"],
+      hostServices: ["echo", "other"],
+      signingTexts: { ask: { zh: "允许 {mode}", en: "Allow {mode}" } },
+    };
+    const spy = vi.spyOn(registry, "current").mockImplementation((name) =>
+      name === EXT
+        ? new Proxy(inst, {
+            get: (target, key) =>
+              key === "manifest"
+                ? {
+                    ...target.manifest,
+                    permissions: { ...target.manifest.permissions, deviceAccess },
+                  }
+                : Reflect.get(target, key),
+          })
+        : current(name),
+    );
+    try {
+      const option = {
+        id: "ask",
+        label: { en: "Ask", zh: "询问" },
+        signing: { text: "ask", scope: { mode: "ask", id: "$conversationId" } },
+      };
+      setFakeTargetDevices([{ ...onDevice(deviceId), modes: [option], defaults: { mode: "ask" } }]);
+      const start = {
+        deviceId,
+        message: { text: "hello", clientMessageId: randomUUID(), locale: "en" },
+      };
+      const bad = await firstMessage("", start);
+      expect(bad.body).toContain(
+        "signed options need a single host service until a selector exists",
+      );
+      deviceAccess.hostServices = ["echo"];
+      const offered = await firstMessage("", start);
+      expect(offered.statusCode, offered.body).toBe(409);
+      const { signingRequest, conversationId } = offered.json().error.details[0];
+      expect(signingRequest.statement.text.en).toBe(`Allow ask\nid: ${conversationId}`);
+      const sign = async (r: typeof signingRequest) => {
+        const approval = await signer.sign(r.statement);
+        const res = await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/signing-requests/${r.id}/assertion`,
+          payload: approval,
+        });
+        expect(res.statusCode, res.body).toBe(204);
+        return approval;
+      };
+      const approval = await sign(signingRequest);
+      const retry = { ...start, conversationId, signingRequestId: signingRequest.id };
+      expect((await firstMessage("", { ...retry, conversationId: randomUUID() })).statusCode).toBe(
+        422,
+      );
+      const cross = await other({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+        payload: { target: { extension: EXT, targetKey: "echo" }, ...retry },
+      });
+      expect(cross.statusCode).toBeGreaterThanOrEqual(400);
+      expect(cross.statusCode).toBeLessThan(500);
+      const redis = k.app.get(REDIS);
+      const reservation = JSON.parse(
+        await redis.get(`signing:request:${orgId}:${ownerId}:${signingRequest.id}`),
+      );
+      expect(
+        await withOrgScope(orgId, () =>
+          k.app
+            .get(SigningRequests)
+            .externalResult(orgId, otherId, signingRequest.id, reservation.external.binding),
+        ),
+      ).toBeNull();
+      const second = { ...start, message: { ...start.message, clientMessageId: randomUUID() } };
+      const expired = (await firstMessage("", second)).json().error.details[0];
+      await sign(expired.signingRequest);
+      const key = `signing:request:${orgId}:${ownerId}:${expired.signingRequest.id}`;
+      const ttl = await redis.pttl(key);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(600_000);
+      expect(await redis.pexpireat(key, Date.now() - 1)).toBe(1);
+      expect(
+        (
+          await firstMessage("", {
+            ...second,
+            conversationId: expired.conversationId,
+            signingRequestId: expired.signingRequest.id,
+          })
+        ).statusCode,
+      ).toBe(422);
+      const created = await firstMessage("", retry);
+      expect(created.statusCode, created.body).toBe(201);
+      await waitFor(async () => callsOf(conversationId, "start")[0]);
+      expect(callsOf(conversationId, "start")[0]?.args).toMatchObject({ approval, mode: "ask" });
+      const duplicate = await firstMessage("", retry);
+      expect(duplicate.statusCode, duplicate.body).toBe(200);
+      expect(duplicate.json().conversation.id).toBe(conversationId);
+      expect((await firstMessage("", { ...retry, message: second.message })).statusCode).toBe(422);
+      expect(callsOf(conversationId, "start")).toHaveLength(1);
+      await withOrgScope(orgId, () =>
+        fakeTargetConversations().appendExternal({
+          orgId,
+          conversationId,
+          events: [
+            {
+              type: "external_request",
+              payload: { requestId: "r", title: "Run?", options: [option] },
+            },
+          ],
+        }),
+      );
+      const answer = (signingRequestId?: string) =>
+        owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/conversations/${conversationId}/external-requests/r`,
+          payload: { optionId: "ask", signingRequestId },
+        });
+      const challenge = await answer();
+      expect(challenge.statusCode, challenge.body).toBe(409);
+      expect((await answer(signingRequest.id)).statusCode).toBe(422);
+      const ask = challenge.json().error.details[0].signingRequest;
+      const signed = await sign(ask);
+      const done = await answer(ask.id);
+      expect(done.statusCode, done.body).toBe(202);
+      await waitFor(async () => callsOf(conversationId, "answer")[0]);
+      expect(callsOf(conversationId, "answer")[0]?.args.approval).toEqual(signed);
+      expect(errCode(await answer())).toBe("conversation.request_answered");
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it("answer is accepted once and reaches the target", async () => {
     const id = await startConversation("ask me");
     await withOrgScope(orgId, () =>

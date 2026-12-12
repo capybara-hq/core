@@ -150,6 +150,7 @@ export interface PermissionSet {
       siteAccess?: true;
       /** Services that may run on the owner's machine outside the sandbox: one blocking key each. */
       hostServices?: string[];
+      signingTexts?: Record<string, import("@capybara-hq/plugin-sdk").SigningTextTemplate>;
     };
     /**
      * The event types the extension may emit (`permissions.triggers.emit`, collaboration spec
@@ -357,6 +358,9 @@ export function buildPermissionSet(input: {
         ? {
             deviceAccess: {
               services: sortedUnique(p.deviceAccess.services),
+              ...(p.deviceAccess.signingTexts && {
+                signingTexts: structuredClone(p.deviceAccess.signingTexts),
+              }),
               ...(p.deviceAccess.loopbackPorts === true && { loopbackPorts: true as const }),
               ...(p.deviceAccess.siteAccess === true && { siteAccess: true as const }),
               ...(p.deviceAccess.hostServices && p.deviceAccess.hostServices.length > 0

@@ -126,7 +126,7 @@ export type ApprovalScope = "once" | "session" | "always";
  * a git push the gateway held, a person about a command the review held (auto mode spec §5.4), or
  * the person for a call's secret fields (`secure_input`; profiles govern every approval, R4).
  */
-export type ApprovalKind = "tool" | "network" | "git" | "command" | "secure_input";
+export type ApprovalKind = "tool" | "network" | "git" | "command" | "secure_input" | "signature";
 
 /**
  * The formatted `tool_result` of a command an ask kept (≤ 16 KB; larger output already archived),
@@ -540,6 +540,7 @@ export interface ApprovalRequestInput {
   detail?: ToolAskDetail;
   /** Previous attempt invalidated by a change to its fixed org ask binding. */
   supersedesOrgAsk?: string;
+  signatureAsk?: { id: string; request: SigningRequest; callAttempt: number };
 }
 
 /**
@@ -794,7 +795,7 @@ function toRecord(r: Selectable<ApprovalsTable>): ApprovalRecord {
     callId: r.call_id,
     attempt: r.attempt,
     kind: r.kind,
-    ...((r.kind === "network" || r.kind === "command") &&
+    ...((r.kind === "network" || r.kind === "command" || r.kind === "signature") &&
       (r.detail as CommandAskDetail | null)?.signingRequests !== undefined && {
         signingRequests: (r.detail as CommandAskDetail).signingRequests,
       }),
@@ -838,7 +839,8 @@ function canHandle(
   accountId: string,
   role: OrgRole | null,
 ): boolean {
-  if (a.kind === "secure_input") return a.requestedFor !== null && a.requestedFor === accountId;
+  if (a.kind === "secure_input" || a.kind === "signature")
+    return a.requestedFor !== null && a.requestedFor === accountId;
   if (a.requestedFor !== null) return a.requestedFor === accountId;
   return (
     a.approverRole !== null &&
@@ -930,14 +932,14 @@ export class ApprovalsService {
       throw new Error("approval requires requestedFor or approverRole");
     }
     const { record, toSeq } = await this.requestIn(input);
-    await this.eventLog.notify(record.conversationId, toSeq);
+    if (toSeq !== null) await this.eventLog.notify(record.conversationId, toSeq);
     return record;
   }
 
   @Transactional()
   private async requestIn(
     input: ApprovalRequestInput,
-  ): Promise<{ record: ApprovalRecord; toSeq: number }> {
+  ): Promise<{ record: ApprovalRecord; toSeq: number | null }> {
     const hours = this.config.get().tools.approvalTimeoutHours;
     const t = this.db.db;
     // Lock the conversation row (the append's lock) before inserting the approval: the insert's
@@ -950,6 +952,21 @@ export class ApprovalsService {
       .where("org_id", "=", input.orgId)
       .forUpdate()
       .execute();
+    const sig = input.signatureAsk;
+    let attempt = input.attempt ?? 1;
+    if (sig) {
+      const rows = await t
+        .selectFrom("approvals")
+        .selectAll()
+        .where("org_id", "=", input.orgId)
+        .where("run_id", "=", input.runId)
+        .where("call_id", "=", input.callId)
+        .orderBy("attempt", "desc")
+        .execute();
+      const prior = rows.find((r) => r.kind === "signature" && r.spec_hash === input.specHash);
+      if (prior) return { record: toRecord(prior), toSeq: null };
+      attempt = (rows[0]?.attempt ?? 0) + 1;
+    }
     if (input.supersedesOrgAsk !== undefined) {
       const superseded = await t
         .updateTable("approvals")
@@ -967,12 +984,16 @@ export class ApprovalsService {
     await t
       .insertInto("approvals")
       .values({
-        id: randomUUID(),
+        id: sig?.id ?? randomUUID(),
         org_id: input.orgId,
         conversation_id: input.conversationId,
         run_id: input.runId,
         call_id: input.callId,
-        attempt: input.attempt ?? 1,
+        attempt,
+        ...(sig && {
+          kind: "signature" as const,
+          detail: JSON.stringify({ callAttempt: sig.callAttempt, signingRequests: [sig.request] }),
+        }),
         tool_key: input.toolKey,
         spec_hash: input.specHash,
         connector_id: input.connectorId,
@@ -984,7 +1005,9 @@ export class ApprovalsService {
         ...(input.detail !== undefined && { detail: JSON.stringify(input.detail) }),
         scope: null,
         decided_by: null,
-        expires_at: sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
+        expires_at: sig
+          ? new Date(sig.request.answerBy ?? sig.request.statement.expiresAt)
+          : sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
       })
       .onConflict((oc) => oc.columns(["run_id", "call_id", "attempt"]).doNothing())
       .execute();
@@ -994,7 +1017,7 @@ export class ApprovalsService {
       .where("org_id", "=", input.orgId)
       .where("run_id", "=", input.runId)
       .where("call_id", "=", input.callId)
-      .where("attempt", "=", input.attempt ?? 1)
+      .where("attempt", "=", attempt)
       .executeTakeFirstOrThrow();
     const rec = toRecord(row);
     this.hintApproval(rec);
@@ -1009,6 +1032,7 @@ export class ApprovalsService {
           approvalId: rec.id,
           toolKey: rec.toolKey,
           expiresAt: rec.expiresAt,
+          ...(sig && { signatureRequired: true as const }),
           ...(input.policy !== undefined && { policy: input.policy }),
           requestedFor: rec.requestedFor,
           approverRole: rec.approverRole,
@@ -2773,6 +2797,16 @@ export class ApprovalsService {
       await this.permissionGrants.assertCurrent(before.command.permissionCandidate.binding);
     }
     const approved = body.decision === "approve";
+    let signed: SignedApproval | null | undefined;
+    if (before.kind === "signature") {
+      if (actorTokenId !== undefined || via === "im")
+        throw new ApiError("auth.session_required", "Sign in to answer this signing request.");
+      const request = before.signingRequests?.[0];
+      if (approved && request)
+        signed = await this.signing?.approveTool(orgId, accountId, id, request.id);
+      if (approved && !signed)
+        throw new ApiError("signature_required", "Sign the statement before approving.");
+    }
     if (approved && before.orgAskRevisions && actorTokenId !== undefined) {
       throw new ApiError(
         "auth.session_required",
@@ -2892,14 +2926,14 @@ export class ApprovalsService {
               : commandCandidate.permissionScope.writeDirectories,
           )
         : [];
-    const outsideSignature = signatures.find(
-      ({ statement }) => statement.kind === "outside-sandbox",
-    );
+    if (signed) signatures.push(signed);
+    const callSignature =
+      signed ?? signatures.find(({ statement }) => statement.kind === "outside-sandbox");
     const updated = await t
       .updateTable("approvals")
       .set({
         status: approved ? "approved" : "denied",
-        ...(outsideSignature && { signature: JSON.stringify(outsideSignature) }),
+        ...(callSignature && { signature: JSON.stringify(callSignature) }),
         scope,
         decided_by: accountId,
         decided_at: sql<Date>`now()`,

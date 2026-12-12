@@ -129,6 +129,10 @@ ALTER TABLE device_private_hosts ADD CONSTRAINT device_private_hosts_signature_s
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS pinned_keys jsonb;
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS keys_revision jsonb;
 
+ALTER TABLE approvals DROP CONSTRAINT IF EXISTS approvals_kind_check;
+ALTER TABLE approvals ADD CONSTRAINT approvals_kind_check
+  CHECK (kind IN ('tool', 'network', 'git', 'command', 'secure_input', 'signature'));
+
 -- A task delegation settles only the crossing recorded in the review event.
 ALTER TABLE permission_call_grants DROP CONSTRAINT IF EXISTS permission_call_grants_source_check;
 ALTER TABLE permission_call_grants ADD CONSTRAINT permission_call_grants_source_check

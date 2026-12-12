@@ -81,13 +81,14 @@ export function reviewPermissionRows(set: PermissionSet) {
 
 /**
  * Review digest: the first 16 hex digits of `sha256(permissionKeys(set).join("\n"))`; with migration
- * warnings their digest (kind, file, line and statement) is folded in, without warnings it equals the
- * permissions-only digest. The caller sends it back when approving, and approval is refused when it
+ * warnings or signing texts their reviewed contents are folded in. The caller sends it back when approving, and approval is refused when it
  * differs from the one recomputed now (permissions or warnings changed after the review,
  * `extension.approval_stale`).
  */
 export function reviewHash(set: PermissionSet, warnings: readonly PackageWarning[] = []): string {
   const h = createHash("sha256").update(permissionKeys(set).join("\n"));
+  const texts = signingTextRows(set);
+  if (texts.length) h.update(JSON.stringify(texts));
   if (warnings.length > 0) {
     h.update("\n--warnings--\n");
     h.update(warnings.map((w) => `${w.kind}\t${w.file}:${w.line}\t${w.statement}`).join("\n"));
@@ -524,6 +525,9 @@ export function permissionGroups(
       category: "deviceAccess",
       items: [
         ...(p.deviceAccess?.services ?? []),
+        ...Object.entries(p.deviceAccess?.signingTexts ?? {})
+          .sort(([a], [b]) => (a < b ? -1 : 1))
+          .map(([id, t]) => `signing:${id} (zh: ${t.zh}, en: ${t.en})`),
         ...(p.deviceAccess?.loopbackPorts === true ? [LOOPBACK_PORTS_ITEM] : []),
         ...(p.deviceAccess?.siteAccess === true ? [SITE_ACCESS_ITEM] : []),
         ...(p.deviceAccess?.hostServices ?? []).map((s) => `${HOST_ITEM_PREFIX}${s}`),
@@ -974,4 +978,16 @@ export interface ExtensionOrgCounts {
   name: string;
   enabledOrgs: number;
   orgsNeedingConfig?: number;
+}
+
+/** Display-only rows. Templates describe a host permission, they grant no additional authority. */
+export function signingTextRows(set: PermissionSet) {
+  const texts = set.permissions.deviceAccess?.signingTexts ?? {};
+  return Object.keys(texts)
+    .sort()
+    .map((id) => ({
+      key: `permissions.deviceAccess.signingTexts:${id}`,
+      zh: texts[id]?.zh ?? "",
+      en: texts[id]?.en ?? "",
+    }));
 }

@@ -1616,6 +1616,7 @@ export interface DeviceProvider {
     serviceRequest?(h: SandboxHandle, name: string, body: Uint8Array, opts: {
         timeoutMs: number;
         signal: AbortSignal;
+        approvals?: readonly SignedApproval[];
     }): Promise<Uint8Array>;
     serviceStatus?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<DeviceServiceStatus>;
     readonly sessionIsolation?: boolean;

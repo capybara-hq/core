@@ -158,6 +158,7 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: [],
     permissions: {
+      kv: true,
       tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
       silentTools: [
         {
@@ -173,6 +174,7 @@ export default defineExtension(
         loopbackPorts: true,
         siteAccess: true,
         hostServices: ["echo-host"],
+        signingTexts: { ask: { en: "Run {action}", zh: "运行 {action}" } },
       },
       ui: { views: ["host-echo-page"] },
     },
@@ -211,10 +213,16 @@ export default defineExtension(
       const hostEcho = async (
         at: DeviceToolScope | DevicePersonScope,
         body: string,
+        approvals?: import("@capybara-hq/plugin-sdk").SignedApproval[],
       ): Promise<string> => {
-        await ctx.deviceAccess.ensureHostService(at, echoHostServiceSpec());
+        await ctx.deviceAccess.ensureHostService(
+          at,
+          echoHostServiceSpec(),
+          approvals ? { approvals } : undefined,
+        );
         const answer = await ctx.deviceAccess.hostRequest(at, {
           service: "echo-host",
+          ...(approvals && { approvals }),
           body: new TextEncoder().encode(body),
           timeoutMs: 10_000,
         });
@@ -285,6 +293,58 @@ export default defineExtension(
                       }
                     : { call, deviceId };
           try {
+            if (t === "sign-twice") {
+              const spend = async (action: string) => {
+                const approval = await ctx.deviceAccess.requestSignature(
+                  { call, deviceId },
+                  { service: "echo-host", kind: "host-call", scope: { action }, text: "ask" },
+                );
+                const bytes = await ctx.deviceAccess.hostRequest(
+                  { call, deviceId },
+                  {
+                    service: "echo-host",
+                    body: new TextEncoder().encode(action),
+                    timeoutMs: 1000,
+                    approvals: [approval],
+                  },
+                );
+                return new TextDecoder().decode(bytes);
+              };
+              // Handlers re-enter from the beginning. Persist completed effects across replicas.
+              const key = `spent:${call.conversationId}:${call.callId}`;
+              let first = await ctx.kv.get(key);
+              if (!first) {
+                first = await spend("A");
+                await ctx.kv.set(key, first, { ttlSeconds: 1800 });
+              }
+              return text(first + (await spend("B")));
+            }
+            if (t.startsWith("sign-")) {
+              const req: Parameters<typeof ctx.deviceAccess.requestSignature>[1] = {
+                kind:
+                  t.startsWith("sign-delegation") || t === "sign-mixed"
+                    ? "delegation"
+                    : "host-call",
+                ...(t === "sign-mixed" && { services: ["echo-host", "other.daemon"] }),
+                service: "echo-host",
+                scope:
+                  t === "sign-invalid"
+                    ? {}
+                    : { action: "tests", roots: ["$project"], id: "$conversationId" },
+                text: "ask",
+              };
+              const pending = ctx.deviceAccess.requestSignature({ call, deviceId }, req);
+              if (t === "sign-mutate") {
+                Object.assign(req, { service: "other", text: "other", kind: "delegation" });
+                Object.assign(req.scope as object, { action: "other" });
+              }
+              const approval = await pending;
+              const live = await ctx.deviceAccess.delegations(
+                { call, deviceId },
+                { service: "echo-host" },
+              );
+              return text(JSON.stringify({ approval, live }));
+            }
             return text(await hostEcho(at, t));
           } catch (e) {
             return text(refusal(e));
@@ -297,7 +357,13 @@ export default defineExtension(
       ctx.ui.action("host-echo-page", async (args) => {
         if (args.scope === "platform") return { toast: { zh: "需要组织", en: "Needs an org" } };
         keptPerson = args.person;
-        const payload = args.payload as { deviceId?: string; text?: string } | undefined;
+        const payload = args.payload as
+          | {
+              deviceId?: string;
+              text?: string;
+              approvals?: import("@capybara-hq/plugin-sdk").SignedApproval[];
+            }
+          | undefined;
         const message = (m: string) => ({ toast: { zh: m, en: m } });
         if (payload?.deviceId === undefined) return message("deviceId is required");
         try {
@@ -305,6 +371,7 @@ export default defineExtension(
             await hostEcho(
               { person: args.person, deviceId: payload.deviceId },
               payload.text ?? "page",
+              payload.approvals,
             ),
           );
         } catch (e) {

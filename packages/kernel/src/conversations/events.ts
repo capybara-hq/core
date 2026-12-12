@@ -42,6 +42,7 @@ import {
   TOOL_VIEW_LINE_MAX_CHARS,
   TOOL_VIEW_PATH_MAX_CHARS,
 } from "../tools/view.js";
+import { TargetSigningSchema } from "./external/external.schemas.js";
 import { AllowedProfilesSchema } from "./permission-profiles.schemas.js";
 
 /** Code-point ordering is independent of the host locale and UTF-16 surrogate ordering. */
@@ -2428,6 +2429,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .array(
           z.object({
             id: z.string().regex(EXTERNAL_OPTION_ID_RE),
+            signing: TargetSigningSchema.optional(),
             label: z.object({
               zh: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
               en: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),

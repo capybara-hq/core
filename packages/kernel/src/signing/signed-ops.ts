@@ -143,6 +143,7 @@ export class SignedOps {
       accountId: device.owner_account_id,
       requestId: row.host_retry_request_id,
       subject: op.approval.statement.subject,
+      approval: op.approval,
     };
   }
 
