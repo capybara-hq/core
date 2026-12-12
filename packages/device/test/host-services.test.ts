@@ -42,6 +42,7 @@ import {
 import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import {
+  HOST_SERVICE_START_TIMEOUT_MS,
   type ServiceLauncher,
   ServiceSupervisor,
   serviceInstallRoot,
@@ -53,10 +54,19 @@ import { bytes, echoLauncher, text } from "./service-fixture.js";
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
+  vi.restoreAllMocks();
 });
 const signal = () => AbortSignal.timeout(10_000);
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 const KEY = "ext.agents";
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 async function fixture(
   o: {
@@ -70,7 +80,8 @@ async function fixture(
     /** The answers the fake dialog gives, in order (then Not now). */
     answers?: DialogAnswer[];
     /** Another dialog (default: the fake one answering {@link answers}). */
-    dialog?: (queue: PromptsQueue) => Dialog;
+    dialog?: ((queue: PromptsQueue) => Dialog) | null;
+    beforeLaunch?: () => Promise<void>;
     /** The clock of the remembered refusals. */
     now?: () => number;
     /** The first wait of the host event resend timer. */
@@ -104,7 +115,7 @@ async function fixture(
     launcher: () => sandboxed.launcher,
     hostLauncher: () => o.hostLauncher ?? host.launcher,
     hostConsent: new HostConsent(consent, {
-      dialog: () => dialog,
+      dialog: () => (o.dialog === null ? undefined : dialog),
       queue,
       ...(o.now && { now: o.now }),
     }),
@@ -113,6 +124,7 @@ async function fixture(
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
     socketAliasRoot: join(root, "a"),
     ...(o.eventResendMs !== undefined && { eventResendMs: o.eventResendMs }),
+    ...(o.beforeLaunch && { beforeLaunch: o.beforeLaunch }),
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   return { root, deviceDir, connDir, supervisor, sandboxed, host, consent, queue, asked, answers };
@@ -406,6 +418,275 @@ it("Don't ask again sets never; concurrent requests share one dialog", async () 
   expect(consent.read().hostServices).toBe("never");
 });
 
+it.each(["not-now", "allow"] as const)(
+  "concurrent ensures share the open dialog's %s answer, within each request's deadline",
+  async (answer) => {
+    const opened = deferred<EventEmitter>();
+    const stdout = new PassThrough();
+    const spawn: DialogSpawn = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), { stdout, kill: () => true });
+      opened.resolve(child);
+      return child;
+    });
+    const { supervisor, host, consent } = await fixture({
+      dialog: (queue) => pickDialog({ queue, platform: "darwin", lang: "en", spawn }),
+    });
+    allow(consent);
+    const request = hostEnsure(files("// updated"));
+    const first = serveServiceOp(supervisor, request, signal());
+    const child = await opened.promise;
+    const waiting = serveServiceOp(supervisor, request, signal());
+    const expired = await serveServiceOp(supervisor, request, AbortSignal.timeout(500), {
+      deadlineMs: 250,
+    });
+    stdout.write(answer === "allow" ? "Allow\n" : "Not now\n");
+    child.emit("exit", 0);
+    const results = await Promise.all([first, waiting]);
+
+    expect(expired).toMatchObject({
+      ok: false,
+      error: { kind: "consent_needed", reason: "pending" },
+    });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    if (answer === "allow") {
+      expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+      expect(host.calls).toHaveLength(1);
+    } else {
+      expect(results[0]).toMatchObject({ ok: false, error: { reason: "not-now" } });
+      expect(results[1]).toEqual(results[0]);
+      expect(host.calls).toHaveLength(0);
+    }
+  },
+);
+
+it("a queued update does not delay a refusal from the open dialog", async () => {
+  const first = deferred<DialogAnswer>();
+  const firstOpened = deferred();
+  const update = deferred<DialogAnswer>();
+  const ask = vi
+    .fn<Dialog["ask"]>()
+    .mockImplementationOnce(async () => {
+      firstOpened.resolve();
+      return { answer: await first.promise };
+    })
+    .mockImplementationOnce(async () => ({ answer: await update.promise }));
+  const { supervisor } = await fixture({ dialog: () => ({ ask }) });
+  const original = serveServiceOp(supervisor, hostEnsure(), signal());
+  await firstOpened.promise;
+  const updated = serveServiceOp(supervisor, hostEnsure(files("// queued update")), signal());
+  const joined = serveServiceOp(supervisor, hostEnsure(), AbortSignal.timeout(500));
+  let fresh: ReturnType<typeof serveServiceOp>;
+  try {
+    first.resolve("not-now");
+    expect(await joined).toEqual(await original);
+    expect(await original).toMatchObject({ ok: false, error: { reason: "not-now" } });
+    fresh = serveServiceOp(supervisor, hostEnsure(), signal());
+  } finally {
+    update.resolve("not-now");
+    await updated;
+  }
+  expect(await fresh).toMatchObject({ ok: false, error: { reason: "declined" } });
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("reports pending while a different service is showing the combined consent dialog", async () => {
+  const opened = deferred<DialogQuestion>();
+  const answer = deferred();
+  const ask = vi.fn<Dialog["ask"]>(async (question) => {
+    opened.resolve(question);
+    await answer.promise;
+    return { answer: "not-now" };
+  });
+  const { supervisor } = await fixture({ dialog: () => ({ ask }) });
+  const first = serveServiceOp(supervisor, hostEnsure(), signal());
+  const named = hostEnsure();
+  const other = { ...named, spec: { ...named.spec, name: "ext.other" } };
+  try {
+    expect(await opened.promise).toMatchObject({ kind: "host-services" });
+    expect(await serveServiceOp(supervisor, other, signal(), { deadlineMs: 250 })).toMatchObject({
+      ok: false,
+      error: { reason: "pending", key: "ext.other" },
+    });
+  } finally {
+    answer.resolve();
+    await first;
+  }
+  await supervisor.stop("ext.other", signal());
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it.each(["allow", "not-now"] as const)(
+  "a different entry of the same files has its own dialog after %s",
+  async (answer) => {
+    const { supervisor, asked, host } = await fixture({ answers: [answer, "not-now"] });
+    const first = hostEnsure({ "main.js": "// main", "other.js": "// other" });
+    const other = { ...first, spec: { ...first.spec, entry: "other.js" } };
+    const results = await Promise.all([
+      serveServiceOp(supervisor, first, signal()),
+      serveServiceOp(supervisor, other, signal()),
+    ]);
+    expect(results).toMatchObject([
+      answer === "allow" ? { ok: true } : { error: { reason: "not-now" } },
+      { error: { reason: "not-now" } },
+    ]);
+    expect(asked).toMatchObject([
+      { service: { entry: "main.js" } },
+      { service: { entry: "other.js" } },
+    ]);
+    expect(host.calls).toHaveLength(answer === "allow" ? 1 : 0);
+  },
+);
+
+it.each(["changed", "revoked"] as const)(
+  "a joiner checks consent again after the first launch is refused as %s",
+  async (reason) => {
+    const { supervisor, consent, host, asked } = await fixture({
+      answers: ["allow"],
+      watch: false,
+    });
+    allow(consent);
+    vi.spyOn(consent, "holds").mockImplementationOnce(() => {
+      if (reason === "changed") allow(consent, files("// different files"));
+      else consent.revokeService(KEY);
+      return false;
+    });
+    const results = await Promise.all([
+      serveServiceOp(supervisor, hostEnsure(), signal()),
+      serveServiceOp(supervisor, hostEnsure(), signal()),
+    ]);
+    expect(results).toMatchObject([
+      { error: { reason } },
+      { ok: true, result: { state: "running" } },
+    ]);
+    expect(asked).toHaveLength(1);
+    expect(host.calls).toHaveLength(1);
+  },
+);
+
+it("a device with no dialog does not report or remember Not now", async () => {
+  const { supervisor, host } = await fixture({ dialog: null });
+  for (let attempt = 0; attempt < 2; attempt++)
+    expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+      error: { reason: "timeout" },
+    });
+  expect(host.calls).toHaveLength(0);
+});
+
+it("a late Allow saves consent without launching on an expired request", async () => {
+  const opened = deferred();
+  const allowLate = deferred();
+  const ask = vi.fn(async () => {
+    opened.resolve();
+    await allowLate.promise;
+    return { answer: "allow" as const };
+  });
+  const { supervisor, host } = await fixture({ dialog: () => ({ ask }) });
+  const request = serveServiceOp(supervisor, hostEnsure(), signal(), { deadlineMs: 250 });
+  await opened.promise;
+  try {
+    expect(await request).toMatchObject({ ok: false, error: { reason: "pending" } });
+  } finally {
+    allowLate.resolve();
+  }
+  await supervisor.stop(KEY, signal());
+  expect(host.calls).toHaveLength(0);
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it("a deadline during the old process's stop prevents the replacement launch", async () => {
+  const stopping = deferred();
+  const stopped = deferred();
+  const host = echoLauncher();
+  const { supervisor, consent } = await fixture({
+    watch: false,
+    hostLauncher: {
+      async launch(req, sig) {
+        const child = await host.launcher.launch(req, sig);
+        return {
+          ...child,
+          async stop(grace) {
+            stopping.resolve();
+            await stopped.promise;
+            await child.stop(grace);
+          },
+        };
+      },
+    },
+  });
+  allow(consent);
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+  const updated = files("// new");
+  allow(consent, updated);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const deadline = new AbortController();
+  setTimeout(() => deadline.abort(new Error("Request deadline elapsed")), 100);
+  const replacement = serveServiceOp(supervisor, hostEnsure(updated), deadline.signal);
+  try {
+    await stopping.promise;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await replacement).toMatchObject({ error: { message: "Request deadline elapsed" } });
+  } finally {
+    vi.useRealTimers();
+    stopped.resolve();
+    await supervisor.stop(KEY, signal());
+  }
+  expect(host.calls).toHaveLength(1);
+});
+
+it("a deadline after launch admission preserves the successful launch result", async () => {
+  const admitted = deferred();
+  const proceed = deferred();
+  const { supervisor, consent } = await fixture({
+    watch: false,
+    beforeLaunch: async () => {
+      admitted.resolve();
+      await proceed.promise;
+    },
+  });
+  allow(consent);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const deadline = new AbortController();
+  setTimeout(() => deadline.abort(new Error("Request deadline elapsed")), 100);
+  const launch = serveServiceOp(supervisor, hostEnsure(), deadline.signal);
+  try {
+    await admitted.promise;
+    await vi.advanceTimersByTimeAsync(100);
+  } finally {
+    vi.useRealTimers();
+    proceed.resolve();
+  }
+  expect(await launch).toMatchObject({ ok: true, result: { state: "running" } });
+});
+
+it("the host start timeout bounds a stalled admitted launch and prevents a late spawn", async () => {
+  const admitted = deferred();
+  const proceed = deferred();
+  const { supervisor, consent, host } = await fixture({
+    watch: false,
+    beforeLaunch: async () => {
+      admitted.resolve();
+      await proceed.promise;
+    },
+  });
+  allow(consent);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const launch = serveServiceOp(supervisor, hostEnsure(), new AbortController().signal);
+  try {
+    await admitted.promise;
+    await vi.advanceTimersByTimeAsync(HOST_SERVICE_START_TIMEOUT_MS);
+    expect(await launch).toMatchObject({
+      ok: false,
+      error: { kind: "error", message: expect.stringContaining("did not start within") },
+    });
+  } finally {
+    vi.useRealTimers();
+    proceed.resolve();
+    await supervisor.reconcile(signal());
+  }
+  expect(host.calls).toHaveLength(0);
+});
+
 it("a host entry with control or format characters is refused before any dialog", async () => {
   const { supervisor, asked, host } = await fixture({ answers: ["allow"] });
   for (const entry of [
@@ -460,7 +741,7 @@ it("a digest-only start without stored files answers files_needed before asking"
   expect(asked).toEqual([]);
 });
 
-it("Not now is remembered per service and files for five minutes", async () => {
+it("Not now is remembered for the same question for five minutes", async () => {
   let now = 1_000_000;
   const { supervisor, asked } = await fixture({ now: () => now });
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
@@ -489,10 +770,18 @@ it("a plugin gets at most three dialogs per ten minutes", async () => {
   let now = 1_000_000;
   const { supervisor, asked } = await fixture({ now: () => now });
   const named = (name: string) => ({ ...hostEnsure(), spec: { ...hostEnsure().spec, name } });
-  for (const name of ["ext.a", "ext.b", "ext.c"])
+  for (const name of ["ext.a", "ext.b"])
     expect(await serveServiceOp(supervisor, named(name), signal())).toMatchObject({
       error: { reason: "not-now" },
     });
+  const concurrent = await Promise.all([
+    serveServiceOp(supervisor, named("ext.c"), signal()),
+    serveServiceOp(supervisor, named("ext.c"), signal()),
+  ]);
+  expect(concurrent).toMatchObject([
+    { error: { reason: "not-now" } },
+    { error: { reason: "not-now" } },
+  ]);
   // a fourth distinct service of the same plugin: refused without a dialog
   expect(await serveServiceOp(supervisor, named("ext.d"), signal())).toMatchObject({
     ok: false,
@@ -532,6 +821,7 @@ it("consent_needed reasons are the full enum", () => {
     "never",
     "not-now",
     "timeout",
+    "pending",
     "declined",
     "changed",
     "revoked",

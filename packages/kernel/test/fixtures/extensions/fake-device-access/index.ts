@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import {
+  DeviceAccessError,
   type DevicePersonHandle,
   type DevicePersonScope,
   type DeviceServiceSpec,
@@ -307,6 +308,8 @@ export default defineExtension(
             ),
           );
         } catch (e) {
+          if (args.actionId === "consent-details" && e instanceof DeviceAccessError)
+            return message(JSON.stringify({ code: e.code, details: e.details }));
           return message(refusal(e));
         }
       });
