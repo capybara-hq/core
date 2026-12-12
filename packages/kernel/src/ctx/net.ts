@@ -331,6 +331,24 @@ const AUTH_HEADERS = new Set([
   "set-cookie2",
 ]);
 
+/**
+ * Proxy headers (`Forwarded`, `X-Forwarded-*`): they do not move the connection, but an upstream
+ * proxy that trusts them builds URLs or routes from them. A plain request drops them; the
+ * credentialed paths refuse a request that carries them.
+ */
+const isProxyHeader = (name: string): boolean =>
+  name === "forwarded" || name.startsWith("x-forwarded-");
+
+/** `init` without the plugin's proxy headers ({@link isProxyHeader}). */
+function withoutProxyHeaders(init: RequestInit | undefined): RequestInit {
+  if (init?.headers === undefined) return init ?? {};
+  const headers = new Headers(init.headers);
+  const proxy = [...headers.keys()].filter(isProxyHeader);
+  if (proxy.length === 0) return init;
+  for (const name of proxy) headers.delete(name);
+  return { ...init, headers };
+}
+
 function sanitizeCredentialedResponse(response: Response, value: string): Response {
   const headers = new Headers();
   for (const [name, header] of response.headers) {
@@ -849,14 +867,15 @@ export function createExtensionNet(
       }
     }
     try {
+      const request = withoutProxyHeaders(init);
       let headerFingerprint: string | undefined;
-      if (pool && init?.headers !== undefined) {
-        const headers = new Headers(init.headers);
+      if (pool && request.headers !== undefined) {
+        const headers = new Headers(request.headers);
         const auth = [...AUTH_HEADERS].map((name) => headers.get(name));
         if (auth.some((value) => value !== null)) headerFingerprint = fingerprint(auth);
       }
       return await dispatch(
-        init ?? {},
+        request,
         init?.redirect === "manual" ? "return" : "refuse",
         headerFingerprint,
       );
