@@ -288,13 +288,15 @@ describe("verifySignedApproval", () => {
     const call = await auth.sign(
       statement({ ...base, lifetime: "call", expiresAt: now - 1000 + LIFETIME_MS.call }),
     );
-    expect(await reasonOf(auth, call, { service: "local-agents.cli" })).toBe("valid");
+    expect(await reasonOf(auth, call)).toBe("valid");
+    // a start statement does not cover a running service's calls (§6.10: host-call, delegation)
+    expect(await reasonOf(auth, call, { service: "local-agents.cli" })).toBe("wrong_service");
     const device = await auth.sign(statement({ ...base, lifetime: "device" }));
-    expect(await reasonOf(auth, device, { service: "local-agents.cli" })).toBe("malformed");
+    expect(await reasonOf(auth, device)).toBe("malformed");
     const long = await auth.sign(
       statement({ ...base, lifetime: "call", expiresAt: now - 1000 + LIFETIME_MS.call + 1 }),
     );
-    expect(await reasonOf(auth, long, { service: "local-agents.cli" })).toBe("malformed");
+    expect(await reasonOf(auth, long)).toBe("malformed");
   });
 
   it("every verification is bound: none, or the wrong one, refuses", async () => {
@@ -395,6 +397,12 @@ describe("verifySignedApproval", () => {
         recorded: true,
       }),
     ).toBe("malformed");
+    // the bad key is never reached before the signature: an unpinned or forged key-add is refused
+    // for its signature, not for its key
+    const bad = await keyAdd({ ...key, alg: -7 });
+    expect(await reasonOf(added, bad, { recorded: true })).toBe("unknown_key");
+    const forged = { ...bad, statement: { ...bad.statement, nonce: "AQEBAQEBAQEBAQEBAQEBAQ" } };
+    expect(await reasonOf(auth, forged, { recorded: true })).toBe("bad_signature");
   });
 
   it("an ES256 signature with a high S verifies as its low-S twin; S out of range does not", async () => {

@@ -7893,7 +7893,9 @@ export type VerifyResult = {
 // @public
 export function verifySignedApproval(a: SignedApproval, opts: VerifyOptions): Promise<VerifyResult>;
 
-// @public
+// Warning: (ae-internal-missing-underscore) The name "verifyWebAuthnAssertion" should be prefixed with an underscore because the declaration is marked as @internal
+//
+// @internal
 export function verifyWebAuthnAssertion(signature: WebAuthnSignature, key: Pick<PinnedKey, "alg" | "publicKeySpki">, opts: {
     challenge: Uint8Array;
     origin: string;

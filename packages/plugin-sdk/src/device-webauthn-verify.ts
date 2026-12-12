@@ -81,9 +81,9 @@ export interface VerifyContext {
  * signature without checking what it approves:
  *
  * - `expect`: the operation's exact need ({@link ExpectedSubject});
- * - `service`: the calling host service (`<extension>.<service>`, §6.10 `verify`): a
- *   `host-service` or `host-call` of this service, or a delegation listing it (`wrong_service`
- *   otherwise);
+ * - `service`: the calling host service (`<extension>.<service>`, §6.10 `verify`): a `host-call`
+ *   of this service, or a delegation listing it; anything else, a `host-service` start statement
+ *   included (it approves the start, not the running service's calls), is `wrong_service`;
  * - `recorded`: a recorded statement the kernel delivered (`isRecordedStatement`); the caller then
  *   applies its kind and subject.
  *
@@ -213,6 +213,11 @@ const equalBytes = (a: Uint8Array, b: Uint8Array) =>
  * flag, and the signature over `authenticatorData ‖ SHA-256(clientDataJSON)` by `key` (ES256 DER,
  * RS256 or EdDSA). The sign count is returned, not checked: {@link verifySignedApproval} checks
  * it. Signed approvals always require UV; `false` is for checking external vectors.
+ *
+ * @internal Exported for the external test vectors only; not for verifying approvals. It is a
+ * partial check: `requireUserVerification: false` accepts an assertion made without the person's
+ * verification, and it checks neither the sign count nor that the key is a passkey (not an app
+ * key). Signed approvals go through {@link verifySignedApproval}.
  */
 export async function verifyWebAuthnAssertion(
   signature: WebAuthnSignature,
@@ -270,10 +275,11 @@ function fitsBinding(s: SignedStatement, opts: VerifyBinding): boolean {
 }
 
 /**
- * Verifies a signed approval (§5.4, §6.10). In order: the shape and the rules of its kind, and for
- * a `key-add` the added key itself (`malformed`); a pinned key (`unknown_key`); the signature or
- * assertion, a sign count not below the passed one when not zero, and the statement's origin
- * (`bad_signature`); the org and device (`wrong_device`); the binding ({@link VerifyBinding}:
+ * Verifies a signed approval (§5.4, §6.10). In order: the shape and the rules of its kind
+ * (`malformed`); a pinned key (`unknown_key`); the signature or assertion, a sign count not below
+ * the passed one when not zero, and the statement's origin (`bad_signature`); for a `key-add`, the
+ * added key itself, imported only now that the statement is authentic (`malformed`); the org and
+ * device (`wrong_device`); the binding ({@link VerifyBinding}:
  * `wrong_service`, or `bad_signature` when the signature does not cover this operation); the time
  * (`not_yet_valid` past {@link CLOCK_SKEW_MS}, `expired`); revocation and the enrollment cutoff
  * (`revoked`); then the nonce (`replayed`). Only an authentic statement reaches the checks after
@@ -298,8 +304,6 @@ export async function verifySignedApproval(
   const s = approval.statement;
   if (statementIssue(s) !== null) return refuse("malformed");
   if (s.kind === "host-call" && s.subject !== (await hostCallSubject(s.scope ?? null)))
-    return refuse("malformed");
-  if (s.kind === "key-add" && (await signingKeyIssue(parseSigningKeySubject(s.subject))) !== null)
     return refuse("malformed");
   const key = opts.keys.find((k) => k.keyId === approval.keyId);
   if (!key) return refuse("unknown_key");
@@ -329,12 +333,15 @@ export async function verifySignedApproval(
     count = null;
   }
   if (count === null || s.origin !== origin) return refuse("bad_signature");
+  // the added key is imported only for an authentic statement
+  if (s.kind === "key-add" && (await signingKeyIssue(parseSigningKeySubject(s.subject))) !== null)
+    return refuse("malformed");
   if (s.orgId !== opts.orgId || s.deviceId !== opts.deviceId) return refuse("wrong_device");
   const delegation = s.kind === "delegation" ? parseDelegationBody(s.subject) : undefined;
   if (opts.service !== undefined) {
     const covers = delegation
       ? (delegation.services ?? []).includes(opts.service)
-      : (s.kind === "host-service" || s.kind === "host-call") && s.service === opts.service;
+      : s.kind === "host-call" && s.service === opts.service;
     if (!covers) return refuse("wrong_service");
   } else if (!fitsBinding(s, opts)) return refuse("bad_signature");
   if (s.issuedAt > opts.now + CLOCK_SKEW_MS) return refuse("not_yet_valid");
