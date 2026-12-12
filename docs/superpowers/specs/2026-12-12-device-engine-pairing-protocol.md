@@ -66,15 +66,16 @@ request. Trusted first provisioning still needs the root. No user copies Engine 
   releases this exclusion.
 - Require one OS-enforced supervisor instance, exclusive ownership of all guard admission
   channels and a non-exportable boot key. Use a host-protected monotonic conditional head
-  outside disk snapshots for boot sequence, delegated revision, freeze phase and drain
-  journal digest. Bind each update to the preceding head. Never sign against a lower,
+  outside disk snapshots for boot sequence, delegated revision, freeze phase and the
+  joint normal and drain journal digest. Bind each update to the preceding head. Never sign against a lower,
   missing or conflicting head. Require a mechanism that disables old boot keys and
   listeners before issuing a restart certificate. A PID file or filesystem lock alone
   cannot fence a restored VM. Loss of the supervisor closes guard channels and streams.
   No hot standby, live snapshot restore or concurrent execution of two boot instances.
 - At cold start fence prior processes and sockets, verify protected storage continuity
   and reconcile the local head against the independent root. Start with a fresh boot
-  sequence, keys and empty reservations. A frozen or incomplete transition may resume
+  sequence and keys. Invalidate old reservations and permits, but carry every unresolved
+  journal entry forward across boots. A frozen or incomplete transition may resume
   only in its recorded restricted phase. Never reopen from the last active certificate.
   While the root is offline an intact delegated boot can continue under unchanged policy
   and can always freeze locally. No cold start, new delegation or reassignment can finish.
@@ -116,7 +117,7 @@ paired mode or refuse. Never infer absence from an unreachable daemon.
 | --- | --- | --- |
 | Independent authority | Lineage, slot history, outstanding delegation, host public key, unique domain, ever-issued flag, monotonic revision, highest reserved generation, phase, transition ID, mode, protocol floor, public manifest digest, evidence digest and retired domains | Atomic compare-and-set on exact previous revision and digest. Every mutation advances revision, including freezes and cancelled preparations. Never recycle generations or slots. |
 | Platform PostgreSQL | Singleton deployment row mirroring the signed authority state and a transition row per random transaction ID with expected revision, proposed generation, opaque candidate commitment, approval binding, receipts and status | Platform-only service access. Restrict extension logins. Unique domain/generation and transaction constraints. No external action inside a database transaction. The row cannot override the register. |
-| Host supervisor | Host credential, protected boot and phase head, approved service graph, member set and drain journal | Private host storage outside Compose. Seal keys to the provisioned host. Recover journal entries only against fresh authoritative state. Rebuild the live inventory under a closed fence. |
+| Host supervisor | Host credential, protected boot and phase head, approved service graph, member set and joint normal and drain journal | Private host storage outside Compose. Seal keys to the provisioned host. Recover journal entries only against fresh authoritative state. Rebuild the live inventory under a closed fence. |
 | Each guard | Its own signing and transport keys, role assignment commitment, comparison key, accepted public manifest and prepared transaction | Separate restricted persistent stores outside stage, shared volumes and backups available to kernels. Atomic durable replacement before acknowledgement. A missing store blocks service. |
 | Each kernel replica | Public trust bundle plus a short-lived role and incarnation scoped mutual TLS credential | Inject at authenticated startup over a private mount. No guard signing key, comparison key, enrollment capability or raw socket. Expire and revoke on fencing. |
 
@@ -277,9 +278,9 @@ normal launch. Internal operations never add a route to the frontend ACL.
    No child inherits a previous probe. Keep private details off the kernel channel.
 3. Under the guard dispatch lock obtain the final asynchronous single-use authorization from
    the unique supervisor. Under its serialized gate the supervisor checks phase and boot,
-   inserts the operation into its outstanding set **before** issuing the permit and refuses
-   new normal permits after freeze begins. Count lost replies and unresolved writes until
-   positively reconciled. Register parent reservations and active streams separately.
+   refuses normal issuance once freezing begins and durably records the pending operation
+   as specified below **before signing or releasing** a normal permit. Register parent
+   reservations and active streams separately.
 4. After the **last await**, synchronously recheck the local freeze latch, permit, boot,
    nonce, parent and sequence, owner, grant and cancellation fences, deadlines, peer and
    socket liveness, and immutable request bytes. Reject on any mismatch. With no yield,
@@ -293,6 +294,33 @@ normal launch. Internal operations never add a route to the frontend ACL.
    within the stricter of the grant freshness window and operation lease. Close on loss,
    expiry or revocation. Release capacity once, after close and effect reconciliation.
    Any reconnect needs a new parent and fresh measurements.
+
+### Normal permit crash boundary
+
+Under the same gate as freeze, append a unique pending record containing the operation ID,
+domain, generation, boot, guard, parent and sequence, exact request digest, owner and
+reconciliation target (for create, the reserved name and incarnation). Flush the record
+durably, then CAS the protected local head to its digest and sequence from the expected
+active predecessor. Only a confirmed advance permits signing. Bind the permit to that
+committed entry. On failure or ambiguous CAS issue nothing and read back the protected
+head before proceeding. A committed entry counts even if the supervisor died before
+delivering the permit. Never reissue it.
+
+Keep the entry outstanding through dispatch. Moving its count from reserved to in-flight
+does not erase the durable obligation. Append and protect the terminal outcome by the
+same durable head advance before decrementing the outstanding count. Require positive
+evidence of non-dispatch or a verified result with any resulting workload recorded for
+inventory. Lost replies, socket closure and permit expiry prove neither. An uncertain
+terminal commit leaves the entry counted until verified against the head.
+
+After a supervisor crash, reconstruct outstanding work from the authenticated journal
+before normal admission or barrier certification. Missing or inconsistent history keeps
+the gate closed. Fence old writers and use freshly proved restricted inventory reads to
+reconcile effects under the old assignment. Never replay a request to discover its result.
+An empty scan while a write may still complete is inconclusive. Require evidence that
+the daemon has settled the operation and correlate any created resource with the recorded
+owner, name and incarnation. Without conclusive evidence retain the obligation and stay
+closed.
 
 ## 6. Fencing, replacement and recovery
 
@@ -318,7 +346,9 @@ a different transition.
    waiting for any guard. Deliver a latched stop to each guard, cancel pending handles,
    close streams and cross every dispatch lock. A stop can latch during an asynchronous
    permit read. A write that won the race remains counted, including partial writes.
-   Reconcile issued, cancelled, dispatched and uncertain entries against each guard.
+   Reconcile issued, cancelled, dispatched and uncertain entries against each guard,
+   including normal obligations from earlier boots. Carry any discovered workloads into
+   the sealed drain inventory. Unknown effects block sealing that inventory.
    No new normal write can linearize after the last lock barrier. A missing member
    requires positive physical fencing. The durable frozen receipt after that barrier
    linearizes completion of the normal freeze. It does not certify zero workloads.
@@ -335,7 +365,9 @@ a different transition.
    irrevocably invalidating all unspent tickets and stopping issuance and renewal.
    After closure latch both paths shut and cross **all** dispatch locks again, including
    cleanup and startup. Reject late replies and reconcile every outstanding permit and
-   effect. Only now collect zero counts. Reboot cannot revert drain-closed to draining.
+   effect across all boots. Require the protected journal to show no pending normal or
+   drain entry and the reconciled inventory to show no surviving workload before signing
+   zero counts. Reboot cannot revert drain-closed to draining.
    After collecting the receipts below, the root records the signed final barrier and
    surrender by CAS before any replacement delegation. No issuance lock is held while waiting for a guard lock.
 
@@ -389,6 +421,7 @@ both initiating roles where enabled. No real Engine is required for these tests.
 | Replacement on a new slot while the old host is partitioned, duplicate supervisor or restored boot key | No second delegation, successful remote freeze or replacement activation. |
 | Root unreachable during uninterrupted boot, then peer loss or cold restart | Only the intact delegated boot with both live measurements may operate in paired mode. Missing peer or restart yields zero admission. |
 | Pause after final permit read, then latch freeze, revoke or close socket | No first write after latch. A write already queued remains counted through reconciliation. No premature zero receipt. |
+| Persist a normal create permit, observe the fake Engine accept the write, withhold its reply and crash the supervisor. Restart with empty reservations and delay visibility of the created container. | Exactly one create write across boots. The old permit is invalid, its pending effect remains counted and an early empty scan yields no signed zero receipt. Reveal the matching container, verify durable reconciliation and inclusion in restricted drain. Only after cleanup, drain closure, the final lock barrier and verified empty inventory may the supervisor sign zero. |
 | Crash after drain spend, replay after restart, race late cleanup with drain-closed | No second dispatch, no reopened ticket and no final receipt until both barriers and the final inventory agree. |
 
 ### Implementation boundary
