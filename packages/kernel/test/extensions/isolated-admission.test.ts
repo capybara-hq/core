@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { configJsonSchema } from "@capybara-hq/plugin-sdk";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
+import type { LoadedBootstrapManifest } from "../../src/extensions/bootstrap-extra.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import {
   assertIsolatedToolSchema,
@@ -9,6 +11,7 @@ import {
   isTrustedPublisherRevision,
 } from "../../src/extensions/isolated/admission.js";
 import {
+  BootstrapPinMovedError,
   installedExtensionTier,
   PUBLISHER_PROOF_MISSING,
   publisherProofMissing,
@@ -243,4 +246,51 @@ it("advises an upgrade for a missing proof only when the platform requires publi
   expect(pinOnly.detail).not.toMatch(/upgrade/);
   expect(pinOnly.action).toMatch(/record no proof/);
   expect(pinOnly.action).toMatch(/require/);
+});
+
+describe("a bootstrap install on another version than the kernel's pin", () => {
+  const integrityOf = (bytes: Uint8Array) =>
+    `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  const oldBytes = new Uint8Array([1, 2, 3]);
+  const newBytes = new Uint8Array([4, 5, 6]);
+  const manifest = async () =>
+    ({
+      plugins: [
+        { name: "alpha", version: "1.1.0", source: "npm", integrity: integrityOf(newBytes) },
+      ],
+    }) as unknown as LoadedBootstrapManifest;
+  const install = {
+    name: "alpha",
+    source: "bootstrap",
+    sha256: "b".repeat(64),
+    version: "1.0.0",
+  } as DesiredExtension;
+  const blobs = (bytes: Uint8Array) => ({ get: async () => bytes });
+  const recorded = (pins: Record<string, string>) => ({
+    integrity: async (name: string, version: string) => pins[`${name}@${version}`],
+  });
+
+  it("is trusted when the deployment recorded that version as a bootstrap pin, checked by its bytes", async () => {
+    const pins = recorded({ "alpha@1.0.0": integrityOf(oldBytes) });
+    const tier = (bytes: Uint8Array) =>
+      installedExtensionTier(install, manifest, blobs(bytes), true, undefined, undefined, pins);
+    await expect(tier(oldBytes)).resolves.toBe("trusted");
+    // other bytes under the recorded version are refused, as for the kernel's own pin
+    await expect(tier(newBytes)).resolves.toBe("refused");
+  });
+
+  it("waits as a moved pin, not a refused revision, when no run recorded it", async () => {
+    const err = await installedExtensionTier(
+      install,
+      manifest,
+      blobs(oldBytes),
+      true,
+      undefined,
+      undefined,
+      recorded({}),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BootstrapPinMovedError);
+    expect(err).toMatchObject({ plugin: "alpha", installed: "1.0.0", pinned: "1.1.0" });
+    expect((err as BootstrapPinMovedError).action).toContain("Update alpha to 1.1.0");
+  });
 });

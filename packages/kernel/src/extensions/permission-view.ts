@@ -627,7 +627,12 @@ export type DeploymentExtensionStatus =
   | "degraded"
   | "failed"
   | "dependency"
-  | "conflict";
+  | "conflict"
+  /**
+   * A bootstrap install on a version that is neither this kernel's pin nor one the deployment
+   * recorded: no trust to admit it by (`BootstrapPinMovedError`); updating it to the pin fixes it.
+   */
+  | "bootstrap_pin_moved";
 
 /**
  * 需要超级管理员处理的状态（后台概览「需要处理的插件」）：待批准、待配置、失败、依赖缺失，以及副本不一致
@@ -810,7 +815,7 @@ export interface StatusInput {
 
 /**
  * 由期望状态、快照、配置校验、`migrated_sha` 与各副本状态推出部署级状态，优先级：
- * `failed` > `dependency` > `conflict` > `pending_approval` > `pending_config` > `pending_migration` > `converging` > `enabled` / `disabled`。
+ * `failed` > `dependency` > `conflict` > `bootstrap_pin_moved` > `pending_approval` > `pending_config` > `pending_migration` > `converging` > `enabled` / `disabled`。
  * - 安装记录只看目标包（`desired.sha256`）的副本行：旧包的失败不算；
  * - 停用的安装记录不看迁移；仍有副本加载着时为 `converging`；
  * - 配置声明始终期望启用。
@@ -824,6 +829,9 @@ export function deriveExtensionStatus(i: StatusInput): DeploymentExtensionStatus
   )
     return "dependency";
   if (rows.some((r) => r.reason === "conflict" && r.state === "pending")) return "conflict";
+  if (rows.some((r) => r.reason === "bootstrap_pin_moved" && r.state === "pending")) {
+    return "bootstrap_pin_moved";
+  }
   if (i.pendingApproval) return "pending_approval";
   if (!i.configValid) return "pending_config";
   const wantLoaded = i.desired === null || i.desired.state === "enabled";

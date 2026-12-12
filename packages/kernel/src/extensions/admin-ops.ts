@@ -42,10 +42,13 @@ import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap-extra.js";
+import { recordedBootstrapPins } from "./bootstrap-recorded-pins.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import type { DesiredExtension } from "./installs.js";
 import {
   assertPlacementFits,
+  BootstrapPinMovedError,
+  type ExtensionTier,
   installedExtensionTier,
   type PinOnlyAdmission,
   publisherProofMissing,
@@ -1151,14 +1154,22 @@ export class ExtensionAdminOps {
       if (input.preloadedManifest === undefined) throw revisionChanged();
       return input.preloadedManifest;
     };
-    const tier = await installedExtensionTier(
-      candidate,
-      manifestForBootstrap,
-      { get: readBytes },
-      true,
-      this.pinOnlyAdmission(pendingGrant),
-      this.reviewedGrants,
-    );
+    let tier: ExtensionTier;
+    try {
+      tier = await installedExtensionTier(
+        candidate,
+        manifestForBootstrap,
+        { get: readBytes },
+        true,
+        this.pinOnlyAdmission(pendingGrant),
+        this.reviewedGrants,
+        recordedBootstrapPins(() => this.db),
+      );
+    } catch (err) {
+      // a bootstrap version this deployment never pinned: nothing to trust it by, so refused
+      if (!(err instanceof BootstrapPinMovedError)) throw err;
+      tier = "refused";
+    }
     if (tier === "refused") {
       throw await this.admissionRefused(candidate);
     }

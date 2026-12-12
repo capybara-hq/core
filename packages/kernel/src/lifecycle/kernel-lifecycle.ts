@@ -36,6 +36,7 @@ import {
   missingExtraManifestMessage,
   syncExtraMarketplaces,
 } from "../extensions/bootstrap-extra.js";
+import { recordedBootstrapPins } from "../extensions/bootstrap-recorded-pins.js";
 import { BootstrapReviewService } from "../extensions/bootstrap-review.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
@@ -367,6 +368,9 @@ export class KernelLifecycle
             // #1371: the extra pin's own grant, from the same reviewed-grant lookup as pin-only
             // admission (extraPinTier still rechecks a live human-made grant covering the server)
             this.reviewedGrants,
+            // a pin an earlier (or a newer) kernel's bootstrap step recorded: a rolling upgrade
+            // keeps serving the install on either pin
+            recordedBootstrapPins(() => this.kdb.db),
           ),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {

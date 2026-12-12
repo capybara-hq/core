@@ -16,6 +16,7 @@ const MARK: Record<ExtensionStatus, "success" | "cancelled" | "failed" | "runnin
   failed: "failed",
   dependency: "failed",
   conflict: "waiting",
+  bootstrap_pin_moved: "waiting",
 };
 
 /** Admin extension status (shared by the list and the detail page header). */

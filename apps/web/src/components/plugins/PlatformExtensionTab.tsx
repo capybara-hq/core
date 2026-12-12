@@ -97,7 +97,12 @@ const REPLICA_STATUS: Partial<Record<string, "enabled" | "disabled" | "failed">>
 const PENDING_STATUS: Partial<
   Record<
     string,
-    "pending_config" | "pending_approval" | "pending_migration" | "dependency" | "conflict"
+    | "pending_config"
+    | "pending_approval"
+    | "pending_migration"
+    | "dependency"
+    | "conflict"
+    | "bootstrap_pin_moved"
   >
 > = {
   config: "pending_config",
@@ -105,6 +110,7 @@ const PENDING_STATUS: Partial<
   migration: "pending_migration",
   dependency: "dependency",
   conflict: "conflict",
+  bootstrap_pin_moved: "bootstrap_pin_moved",
 };
 
 /**

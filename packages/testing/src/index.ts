@@ -41,6 +41,7 @@ export {
   createDualReplicaHarness,
   type DualReplicaOptions,
   type ExtraReplicaHandle,
+  type ExtraReplicaOptions,
   type Harness,
   REPLICA_HEADER,
   type ReplicaHandle,

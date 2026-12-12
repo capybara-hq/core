@@ -31,6 +31,43 @@ import {
 
 export type ExtensionTier = "trusted" | "isolated" | "refused";
 
+/**
+ * The bootstrap pins this deployment recorded: the integrity of `name@version` when a bootstrap
+ * step imported it as a platform catalog version (source `bootstrap`, its bytes checked against
+ * the pin of the manifest that run read), else undefined. A kernel trusts these besides its own
+ * manifest's pins, so during a rolling upgrade the old and the new kernel both serve an install on
+ * either pin ({@link installedExtensionTier}).
+ */
+export interface RecordedBootstrapPins {
+  integrity(name: string, version: string): Promise<string | undefined>;
+}
+
+/**
+ * A bootstrap install on a version that is neither this kernel's pin nor a pin this deployment
+ * recorded: the kernel has nothing to trust it by. Not a failed import: the host reports it pending
+ * (reason {@link BOOTSTRAP_PIN_MOVED}) with what to do.
+ */
+export class BootstrapPinMovedError extends Error {
+  constructor(
+    readonly plugin: string,
+    readonly installed: string,
+    readonly pinned: string,
+  ) {
+    super(
+      `This bootstrap plugin runs ${installed}, but this kernel pins ${pinned} and the deployment has no record of ${installed} as a bootstrap pin`,
+    );
+    this.name = "BootstrapPinMovedError";
+  }
+
+  /** What the super admin does about it. */
+  get action(): string {
+    return `Update ${this.plugin} to ${this.pinned} on its platform plugin page (or run capybara bootstrap); approve the pinned revision first if it asks for a review.`;
+  }
+}
+
+/** The pending reason of a {@link BootstrapPinMovedError} revision. */
+export const BOOTSTRAP_PIN_MOVED = "bootstrap_pin_moved";
+
 export const PUBLISHER_PROOF_MISSING =
   "Publisher proof missing for this revision; upgrade it from the official marketplace";
 
@@ -216,7 +253,9 @@ async function extraPinTier(
  * Source, reviewed package revision and integrity jointly determine admission, never the plugin
  * name. `pinOnly` (absent in the CLI) admits a proofless official revision a human reviewed under
  * pin-only (see {@link PinOnlyAdmission}); `extraPins` places an extra-manifest npm pin under its
- * reviewed full-access grant ({@link extraPinTier}).
+ * reviewed full-access grant ({@link extraPinTier}). A bootstrap install on another version than
+ * the built-in pin is trusted when `recorded` holds that version as a pin of this deployment (its
+ * bytes checked against the recorded integrity), else it throws {@link BootstrapPinMovedError}.
  */
 export async function installedExtensionTier(
   extension: DesiredExtension,
@@ -226,6 +265,8 @@ export async function installedExtensionTier(
   pinOnly?: PinOnlyAdmission,
   /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
   extraPins?: ReviewedGrants,
+  /** The pins earlier bootstrap runs recorded; absent: only the built-in pin is trusted. */
+  recorded?: RecordedBootstrapPins,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
@@ -234,11 +275,17 @@ export async function installedExtensionTier(
       (entry) => entry.name === extension.name && !extra.has(entry.name),
     );
     if (pin) {
-      if (pin.version !== extension.version || pin.source === "git") return "refused";
+      if (pin.source === "git") return "refused";
+      let integrity = pin.integrity;
+      if (pin.version !== extension.version) {
+        const pinned = await recorded?.integrity(extension.name, extension.version);
+        if (pinned === undefined) {
+          throw new BootstrapPinMovedError(extension.name, extension.version, pin.version);
+        }
+        integrity = pinned;
+      }
       if (!verifyBytes) return "trusted";
-      return integrityOf(await blobs.get(extension.sha256)) === pin.integrity
-        ? "trusted"
-        : "refused";
+      return integrityOf(await blobs.get(extension.sha256)) === integrity ? "trusted" : "refused";
     }
     const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
     if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {

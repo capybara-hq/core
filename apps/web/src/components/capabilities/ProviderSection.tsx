@@ -56,6 +56,7 @@ const PROBLEMS: readonly ExtensionStatus[] = [
   "failed",
   "dependency",
   "conflict",
+  "bootstrap_pin_moved",
 ];
 
 /**

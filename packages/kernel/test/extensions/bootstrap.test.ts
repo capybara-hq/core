@@ -573,6 +573,46 @@ describe("a core upgrade (Review Focus 3)", () => {
   });
 });
 
+describe("an upgrade whose pin has no grant yet (rc.199 on prod)", () => {
+  it("keeps the serving revision, records nothing as done, and moves once the pin is approved", async () => {
+    await reset();
+    const v1 = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: false },
+    ]);
+    // autoApprove grants 1.0.0 at the first start (the serving revision has a live grant)
+    await boot(v1);
+    await stopAll();
+    const v2 = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.1.0", policy: true }), required: false },
+    ]);
+    // a stale preseed: nothing grants the new pin, so the step must not move the install
+    let k = await boot(v2, { extensionPermissions: { autoApprove: false } });
+    expect(await installs()).toEqual([
+      {
+        name: "alpha",
+        version: "1.0.0",
+        source: "bootstrap",
+        desired_state: "enabled",
+        required: false,
+      },
+    ]);
+    expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.0.0");
+    expect(
+      await db
+        .selectFrom("bootstrap_runs")
+        .select("manifest_sha256")
+        .where("manifest_sha256", "=", bootstrapManifestSha256(v2.manifest))
+        .execute(),
+    ).toEqual([]);
+    expect((await liveGrants("alpha")).map((g) => g.version)).toEqual(["1.0.0"]);
+    await stopAll();
+    // the batch approved (autoApprove stands in for the operator): the next start moves it
+    k = await boot(v2);
+    expect((await installs()).map((i) => `${i.name}@${i.version}`)).toEqual(["alpha@1.1.0"]);
+    expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.1.0");
+  });
+});
+
 describe("a builtin plugin moved off its pin (core#1226)", () => {
   afterAll(stopAll);
 

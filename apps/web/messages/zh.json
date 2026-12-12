@@ -171,7 +171,8 @@
         "degraded": "部分副本无法加载扩展",
         "failed": "扩展无法启动",
         "dependency": "必需的依赖无法启动",
-        "conflict": "另一个扩展提供了同一项单提供方能力"
+        "conflict": "另一个扩展提供了同一项单提供方能力",
+        "bootstrap_pin_moved": "内置版本已不再被固定，请更新"
       }
     }
   },
@@ -4919,6 +4920,7 @@
           "approval": "待批准权限",
           "dependency": "依赖缺失",
           "conflict": "冲突",
+          "bootstrap_pin_moved": "内置版本固定已变",
           "converging": "正在收敛",
           "isolation": "副本隔离检查失败"
         },
@@ -5866,6 +5868,7 @@
         "failed": "失败",
         "dependency": "依赖缺失",
         "conflict": "冲突",
+        "bootstrap_pin_moved": "固定版本已变",
         "runningOrgsConfigure": "运行中 · 组织需各自配置（{count}）"
       },
       "replicas": {
@@ -5912,6 +5915,7 @@
           "migration": "另一个副本正在执行迁移",
           "dependency": "它需要的功能没有可用的提供方",
           "conflict": "它提供的功能只能有一个提供方，已由其他扩展提供",
+          "bootstrap_pin_moved": "运行的内置版本已不再被当前内核固定，请更新到固定版本",
           "sync_failed": "同步扩展包失败",
           "sha_mismatch": "扩展包内容与记录的校验值不符",
           "import_failed": "导入扩展模块失败",

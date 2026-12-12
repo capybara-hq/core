@@ -53,7 +53,9 @@ export function unavailableReason(status: DeploymentExtensionStatus): ExtensionU
       return "dependency";
     case "conflict":
       return "conflict";
+    // not running and only the super admin can fix it, as for a failed load
     case "failed":
+    case "bootstrap_pin_moved":
       return "failed";
     case "degraded":
       return "isolation_unavailable";

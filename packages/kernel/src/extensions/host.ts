@@ -203,6 +203,8 @@ import {
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
   assertPlacementFits,
+  BOOTSTRAP_PIN_MOVED,
+  BootstrapPinMovedError,
   decidePlacement,
   type ExtensionTier,
   GrantReadError,
@@ -2364,6 +2366,8 @@ export class ExtensionHost {
     const awaitingReview = new Map<string, string>();
     /** Revisions whose grant could not be read: they wait for the next convergence. */
     const grantUnavailable = new Set<string>();
+    /** Bootstrap installs on a version no pin this kernel trusts names (pending, never failed). */
+    const pinMoved = new Map<string, BootstrapPinMovedError>();
     /** Revisions without a live grant when this convergence read them: not activated in it. */
     const awaitingGrant = new Set<string>();
     /** Revisions that run isolated while this replica's supervisor fails (fail closed here). */
@@ -2449,6 +2453,7 @@ export class ExtensionHost {
           admittedTiers.set(d.name, serving as ExtensionTier);
         } else if (error instanceof GrantReadError) grantUnavailable.add(d.name);
         else if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
+        else if (error instanceof BootstrapPinMovedError) pinMoved.set(d.name, error);
         else rejected.set(d.name, errMsg(error));
       }
     }
@@ -2556,6 +2561,19 @@ export class ExtensionHost {
         state: "pending",
         reason: "approval",
         detail: waiting,
+      });
+    }
+    for (const d of desired) {
+      const moved = pinMoved.get(d.name);
+      if (moved === undefined) continue;
+      await this.writeStatus({
+        plugin: d.name,
+        version: d.version,
+        sha256: d.sha256,
+        source: "install",
+        state: "pending",
+        reason: BOOTSTRAP_PIN_MOVED,
+        detail: `${moved.message}. ${moved.action}`,
       });
     }
     for (const d of desired) {

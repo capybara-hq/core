@@ -57,6 +57,7 @@ import {
 } from "./bootstrap-packages.js";
 import { ExtensionInstalls } from "./installs.js";
 import { ExtensionRegistry } from "./registry.js";
+import { isLive } from "./revision-grants.js";
 import type { SingleProviderNote } from "./single-provider.js";
 
 /**
@@ -174,6 +175,32 @@ export interface BootstrapFailure {
   required: boolean;
   code: string;
   message: string;
+  /**
+   * The entry's upgrade was held ({@link BootstrapUpgradeHeldError}): the serving revision keeps
+   * serving, so it never stops a start, but the run is not done and `capybara bootstrap` fails.
+   */
+  held?: true;
+}
+
+/**
+ * Why the bootstrap step does not move a serving install to its new pin: the serving revision has
+ * a live grant and the pinned one has none. Moving it would leave the plugin without a revision
+ * any replica may run until someone approves the pin, so the install stays where it is and the run
+ * is not recorded done; once the batch is approved, the next bootstrap or start moves it.
+ */
+export class BootstrapUpgradeHeldError extends Error {
+  readonly code = "bootstrap.upgrade_awaiting_approval";
+
+  constructor(
+    readonly plugin: string,
+    readonly from: string,
+    readonly to: string,
+  ) {
+    super(
+      `${plugin} stays on ${from}: its pinned ${to} has no grant yet, and moving the install would stop the revision that serves now. Approve the batch first (capybara bootstrap review, then capybara bootstrap approve --review-hash <hash>, or add the hash to bootstrap.approvedReviews), then run capybara bootstrap again`,
+    );
+    this.name = "BootstrapUpgradeHeldError";
+  }
 }
 
 /**
@@ -202,9 +229,17 @@ export class BootstrapFailedError extends Error {
     this.name = "BootstrapFailedError";
   }
 
-  /** A required entry failed: the kernel must not serve without it. */
+  /**
+   * A required entry failed: the kernel must not serve without it. A held upgrade is no such
+   * failure: its serving revision keeps serving.
+   */
   get requiredFailed(): boolean {
-    return this.failures.some((f) => f.required);
+    return this.failures.some((f) => f.required && f.held !== true);
+  }
+
+  /** Entries whose upgrade waits for the batch's approval ({@link BootstrapUpgradeHeldError}). */
+  get held(): BootstrapFailure[] {
+    return this.failures.filter((f) => f.held === true);
   }
 }
 
@@ -436,6 +471,22 @@ export class BootstrapService {
           const c = carried(r, o.carry);
           results.push(fromExtra.has(e.name) ? { ...c, extra: true } : c);
         } catch (err) {
+          if (err instanceof BootstrapUpgradeHeldError) {
+            this.log.warn("bootstrap: an upgrade waits for the batch's approval", {
+              plugin: e.name,
+              from: err.from,
+              to: err.to,
+              hint: err.message,
+            });
+            failures.push({
+              name: e.name,
+              required: e.required,
+              code: err.code,
+              message: err.message,
+              held: true,
+            });
+            continue;
+          }
           this.log.error("bootstrap: a plugin could not be installed", {
             plugin: e.name,
             version: e.version,
@@ -451,7 +502,12 @@ export class BootstrapService {
           });
         }
       }
-      results.push(...(await this.clearRemoved(o.manifest)));
+      const cleared = await this.clearRemoved(o.manifest);
+      // an earlier pass of this start cleared them: this pass finds nothing left to clear
+      const clearedBefore = (o.carry ?? []).filter(
+        (c) => c.action === "required_cleared" && !cleared.some((r) => r.name === c.name),
+      );
+      results.push(...cleared, ...clearedBefore);
       if (failures.length > 0 || deferred.length > 0) {
         throw new BootstrapFailedError(failures, results, deferred, files);
       }
@@ -757,6 +813,9 @@ export class BootstrapService {
       leftDisabled = await this.deploy(e, bytes, source, true, imports, git, at.manifest);
       result = { name: e.name, action: "installed", version: e.version };
     } else if (row.source === "bootstrap" && isLower(row.version, e.version)) {
+      if (row.desired_state === "enabled") {
+        await this.assertUpgradeGranted(e, bytes, row.version, source.ref);
+      }
       // The desired state the admin chose is kept; a required plugin is enabled below anyway
       leftDisabled = await this.deploy(
         e,
@@ -801,6 +860,36 @@ export class BootstrapService {
       result = { name: e.name, action: "upgraded", version: e.version };
     }
     return leftDisabled === undefined ? result : { ...result, leftDisabled };
+  }
+
+  /**
+   * An enabled install moves to its new pin only when that revision has a live grant, or when the
+   * revision it runs has none either (nothing that serves is lost): otherwise its package is
+   * stored for the review and {@link BootstrapUpgradeHeldError} is thrown. The batch's grants (a
+   * matching preseed, autoApprove outside production) are applied after a held first pass, and
+   * the second pass of the same start or `capybara bootstrap` then moves it; otherwise
+   * `capybara bootstrap approve` does, followed by the next bootstrap or start.
+   */
+  private async assertUpgradeGranted(
+    e: MergedBootstrapEntry,
+    bytes: Uint8Array,
+    from: string,
+    ref: string,
+  ): Promise<void> {
+    const sha512 = createHash("sha512").update(bytes).digest("hex");
+    const grants = await this.db
+      .selectFrom("extension_revision_grants")
+      .select(["version", "sha512", "state"])
+      .where("plugin", "=", e.name)
+      .where("version", "in", [from, e.version])
+      .execute();
+    const live = (g: (typeof grants)[number]) => isLive(g.state);
+    if (grants.some((g) => live(g) && g.version === e.version && g.sha512 === sha512)) return;
+    if (!grants.some((g) => live(g) && g.version === from)) return;
+    // the verified package goes to the store (not installed), so the batch's review reads it
+    // offline and a preseed, autoApprove or the operator can grant it before the next pass
+    await this.installs.ingest(null, bytes, { source: "bootstrap", ref }, { store: "pg" });
+    throw new BootstrapUpgradeHeldError(e.name, from, e.version);
   }
 
   /**

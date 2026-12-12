@@ -196,6 +196,17 @@ export async function runBootstrap(
       } catch (e2) {
         if (!(e2 instanceof BootstrapFailedError) || e2.requiredFailed) throw e2;
         for (const r of e2.results) io.stdout.write(entryLine(r));
+        if (e2.held.length > 0) {
+          // A held upgrade keeps its serving revision, but the operator must act: approve the
+          // batch, then run the step again (an exit 0 here would let init pass as if done)
+          for (const f of e2.failures) {
+            io.stderr.write(`capybara: bootstrap: ${f.name}: ${f.message}\n`);
+          }
+          io.stderr.write(
+            "capybara: bootstrap: upgrades wait for the batch's approval; the installs stay on the revisions that serve now. Nothing is recorded as done\n",
+          );
+          return 1;
+        }
         for (const f of e2.failures) {
           io.stderr.write(`capybara: bootstrap: warning: ${f.name}: ${f.message}\n`);
         }

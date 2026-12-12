@@ -56,7 +56,9 @@ export type AttentionExtensionReason =
   | "conflict"
   | "converging"
   /** Some replica's isolation supervisor fails: that replica does not serve it. */
-  | "isolation";
+  | "isolation"
+  /** A bootstrap install no pin of this kernel or the deployment's record trusts: update it. */
+  | "bootstrap_pin_moved";
 
 /** What is wrong with a model provider: its model list failed, or it lists no usable chat model. */
 export type AttentionProviderProblem = "list_failed" | "no_chat_model";
@@ -154,6 +156,8 @@ export function extensionReason(
       return "converging";
     case "degraded":
       return "isolation";
+    case "bootstrap_pin_moved":
+      return "bootstrap_pin_moved";
     case "enabled":
       return e.configValid ? null : "config";
     case "disabled":

@@ -52,6 +52,13 @@ export interface DualReplicaOptions {
    */
   bootstrap?: { dir?: string; manifest: BootstrapManifest; extraManifest?: string };
   /**
+   * Whether the replicas trust the test fixtures without the kernel's trust admission (default
+   * true, so config-declared fixtures load in process). False runs the kernel's own admission, as
+   * in a deployment: installed packages are admitted by their source, pin and grant (a bootstrap
+   * pin's trust, for example); config-declared fixtures then need it too.
+   */
+  fixtureTrust?: boolean;
+  /**
    * 复用已有的 PostgreSQL（管理员连接串，需能 CREATE DATABASE）。传入则只创建并在 stop() 时删除本 harness 的 `cap_*` 库。
    * Omitted: use the run-wide shared PostgreSQL of the vitest globalSetup (same per-harness database),
    * or, without one / with `CAPYBARA_TEST_NO_SHARED=1`, start a container and stop it in stop().
@@ -104,6 +111,17 @@ export interface ReplicaHandle {
   stoppedCrons: string[];
 }
 
+/**
+ * Options of one replica added with `Harness.startExtraReplica`. `bootstrap` replaces the
+ * harness's bootstrap step for this replica (another kernel's manifest, as in a rolling upgrade);
+ * `bootstrapManifest` gives it only a manifest, without running the step (a kernel whose
+ * bootstrap already ran elsewhere). Omitted: the harness's own.
+ */
+export interface ExtraReplicaOptions {
+  bootstrap?: DualReplicaOptions["bootstrap"];
+  bootstrapManifest?: BootstrapManifest;
+}
+
 /** A replica added with `Harness.startExtraReplica`; `kill()` SIGKILLs it like `Harness.kill(index)`. */
 export interface ExtraReplicaHandle extends ReplicaHandle {
   kill(): Promise<void>;
@@ -145,7 +163,7 @@ export interface Harness {
    * once it is ready. It gets the next index (2, 3, …): `requestTo(index)` and `kill(index)` reach
    * it, an `api` replica joins the `request()` rotation, and `stop()` stops it too.
    */
-  startExtraReplica(roles: string[]): Promise<ExtraReplicaHandle>;
+  startExtraReplica(roles: string[], options?: ExtraReplicaOptions): Promise<ExtraReplicaHandle>;
   /** 本 harness 独占数据库的连接串，测试可直接连上去查表。 */
   dbUrl: string;
   /**
@@ -494,20 +512,23 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
           { masterKey },
         )
       : undefined;
+    const bootstrapConfig = (b: DualReplicaOptions["bootstrap"]) =>
+      b === undefined
+        ? {}
+        : {
+            bootstrap: {
+              ...(b.dir !== undefined && { dir: resolve(b.dir) }),
+              ...(b.extraManifest !== undefined && { extraManifest: resolve(b.extraManifest) }),
+            },
+            bootstrapManifest: b.manifest,
+          };
     const config = {
       dbUrl: replicaDb?.url ?? db.url,
       redisUrl,
       masterKey,
       extensions: opts.extensions,
-      ...(opts.bootstrap !== undefined && {
-        bootstrap: {
-          ...(opts.bootstrap.dir !== undefined && { dir: resolve(opts.bootstrap.dir) }),
-          ...(opts.bootstrap.extraManifest !== undefined && {
-            extraManifest: resolve(opts.bootstrap.extraManifest),
-          }),
-        },
-        bootstrapManifest: opts.bootstrap.manifest,
-      }),
+      ...bootstrapConfig(opts.bootstrap),
+      ...(opts.fixtureTrust === false && { fixtureTrust: false }),
       // 副本进程的 cwd 不是调用方的 cwd，相对路径必须先按调用方 cwd 绝对化再经 IPC 传过去
       resolveFrom: resolve(opts.resolveFrom ?? process.cwd()),
       extensionConfig: opts.extensionConfig ?? {},
@@ -588,17 +609,28 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       stop,
       kill,
       stopReplica: (index) => stopRunner(runnerAt(index).runner),
-      startExtraReplica(extraRoles) {
+      startExtraReplica(extraRoles, extra) {
         // Extra starts run one at a time: the index is the next free slot when the start begins,
         // and a failed start appends nothing, so there are never holes in the replica indexes
         const p = extraChain.then(async (): Promise<ExtraReplicaHandle> => {
           if (stopPromise) throw new Error("harness is stopped");
           const index = handles.length;
-          const started = await startReplica(
-            { ...config, roles: [...extraRoles] },
-            index,
-            typescript,
-          );
+          // another bootstrap setting replaces the harness's for this replica alone
+          const {
+            bootstrap: _b,
+            bootstrapManifest: _m,
+            ...shared
+          } = config as typeof config & {
+            bootstrap?: unknown;
+            bootstrapManifest?: unknown;
+          };
+          const own =
+            extra?.bootstrap !== undefined
+              ? { ...shared, ...bootstrapConfig(extra.bootstrap) }
+              : extra?.bootstrapManifest !== undefined
+                ? { ...shared, bootstrapManifest: extra.bootstrapManifest }
+                : config;
+          const started = await startReplica({ ...own, roles: [...extraRoles] }, index, typescript);
           runners.push(started.runner);
           // A stop() that began while this replica was starting must not leave it running
           if (stopPromise) {

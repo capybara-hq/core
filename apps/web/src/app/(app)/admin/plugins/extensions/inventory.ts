@@ -34,6 +34,7 @@ const blockedStates: readonly ExtensionStatus[] = [
   "degraded",
   "dependency",
   "conflict",
+  "bootstrap_pin_moved",
   "pending_approval",
 ];
 

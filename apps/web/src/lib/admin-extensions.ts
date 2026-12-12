@@ -33,6 +33,7 @@ export const EXTENSION_STATUSES = [
   "failed",
   "dependency",
   "conflict",
+  "bootstrap_pin_moved",
 ] as const;
 export type ExtensionStatus = (typeof EXTENSION_STATUSES)[number];
 
