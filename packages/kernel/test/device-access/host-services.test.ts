@@ -6,6 +6,7 @@ import {
   type DeviceServiceSpec,
   type DeviceToolScope,
   deviceServiceFilesDigest,
+  hostServiceArgsDigest,
   keyFingerprint,
   type MachineConsent,
   machineConsentSubject,
@@ -657,6 +658,8 @@ describe("host device services", () => {
           service: KEY,
           digest: deviceServiceFilesDigest(spec.files),
           entry: spec.entry,
+          // the start's arguments are bound with its files (the machine checks the same digest)
+          argsDigest: await hostServiceArgsDigest(spec.args),
         });
       } finally {
         setFakeHostRefusal(deviceId, KEY, null);
@@ -699,6 +702,7 @@ describe("host device services", () => {
     ["oversized snapshot", "request_unavailable"],
     ["different digest", "approval_signature_invalid"],
     ["different entry", "approval_signature_invalid"],
+    ["different args", "approval_signature_invalid"],
     ["new epoch", "request_unavailable"],
     ["new epoch during admission", "signature_unavailable"],
   ] as const)("checks an acknowledged host retry with %s", async (scenario, outcome) => {
@@ -717,10 +721,15 @@ describe("host device services", () => {
           if (scenario === "expired snapshot") {
             await redis.pexpireat(snapshotKey, Date.now() - 1);
           }
-          if (scenario === "different digest" || scenario === "different entry") {
+          if (
+            scenario === "different digest" ||
+            scenario === "different entry" ||
+            scenario === "different args"
+          ) {
             const snapshot = JSON.parse((await redis.get(snapshotKey)) ?? "null");
             if (scenario === "different digest")
               snapshot.spec.files[spec.entry] = Buffer.from("changed contents").toString("base64");
+            else if (scenario === "different args") snapshot.spec.args = ["changed"];
             else snapshot.spec.entry = "alternate.js";
             // Changing the cached subject too must not change what the device acknowledged.
             const files = Object.fromEntries(
@@ -733,6 +742,7 @@ describe("host device services", () => {
               service: KEY,
               entry: snapshot.spec.entry,
               digest: deviceServiceFilesDigest(files),
+              argsDigest: await hostServiceArgsDigest(snapshot.spec.args),
             });
             await redis.set(snapshotKey, JSON.stringify(snapshot), "KEEPTTL");
           }

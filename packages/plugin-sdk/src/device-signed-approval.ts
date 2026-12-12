@@ -56,8 +56,8 @@ const LIFETIMES: readonly Lifetime[] = ["call", "conversation", "device"];
  * - `outside-sandbox`: {@link outsideSandboxSubject} of the exec as sent;
  * - `private-host`: the host (`validatePrivateHost`);
  * - `directory`: the absolute, normalized path;
- * - `host-service`: the `deviceServiceFilesDigest` of the start's files, with `service`
- *   (lifetime `call`: spent once, by the start's admission or the §6.10 `verify`);
+ * - `host-service`: {@link hostServiceStartSubject} of the start's files and arguments, with
+ *   `service` (lifetime `call`: spent once, by the start's admission);
  * - `host-call`: {@link hostCallSubject} of `scope`, with `service`;
  * - `machine-consent` and `machine-consent-remove`: {@link machineConsentSubject};
  * - `delegation`: {@link delegationSubject} of the {@link DelegationBody};
@@ -91,12 +91,13 @@ export interface SignedStatement {
  * A machine consent question a signed statement answers remotely (§5.4, amendments of
  * 2026-12-12): the outside-sandbox switch; the host-services switch together with a service's
  * first start (the machine's combined dialog); or a service's start or "updated" files. `digest`
- * is the kernel's `deviceServiceFilesDigest` of the start's files, `entry` the start's entry.
+ * is the kernel's `deviceServiceFilesDigest` of the start's files, `entry` the start's entry and
+ * `argsDigest` the {@link hostServiceArgsDigest} of its arguments.
  */
 export type MachineConsentSubject =
   | { switch: "outside-sandbox" }
-  | { switch: "host-services"; service: string; digest: string; entry: string }
-  | { service: string; digest: string; entry: string };
+  | { switch: "host-services"; service: string; digest: string; entry: string; argsDigest: string }
+  | { service: string; digest: string; entry: string; argsDigest: string };
 
 /** The kinds a delegation may grant. */
 export type DelegationKind = "outside-sandbox" | "directory" | "private-host" | "host-service";
@@ -194,14 +195,16 @@ export const VERIFY_REASONS: readonly VerifyReason[] = Object.freeze([
 /**
  * Why the machine refused a widening part: a verify reason, no approval at all (`missing`), or
  * a valid approval the machine cannot remember because it already remembers as many as it can
- * (`full`: the person revokes some remembered approvals on the device page).
+ * (`full`: the person revokes some remembered approvals on the device page), or a host service
+ * asking the machine to verify more often than it may (`rate_limited`, reported once a second).
  */
-export type SignedAdmissionReason = VerifyReason | "missing" | "full";
+export type SignedAdmissionReason = VerifyReason | "missing" | "full" | "rate_limited";
 /** The {@link SignedAdmissionReason} values. */
 export const SIGNED_ADMISSION_REASONS: readonly SignedAdmissionReason[] = Object.freeze([
   ...VERIFY_REASONS,
   "missing",
   "full",
+  "rate_limited",
 ]);
 const ADMISSION_REASONS: readonly string[] = SIGNED_ADMISSION_REASONS;
 
@@ -522,6 +525,33 @@ export async function outsideSandboxSubject(args: {
   return `sha256:${hex(await sha256Bytes(utf8(sortedJson(subject))))}`;
 }
 
+/**
+ * The digest of a host service start's arguments: `sha256:` and the hex SHA-256 of their canonical
+ * JSON (an empty array when there are none). A signature over a start binds its arguments with
+ * it, so other arguments need a new signature.
+ */
+export async function hostServiceArgsDigest(args: readonly string[]): Promise<string> {
+  if (!Array.isArray(args) || args.some((a) => typeof a !== "string"))
+    throw new TypeError("host service arguments must be an array of strings");
+  return `sha256:${hex(await sha256Bytes(utf8(sortedJson([...args]))))}`;
+}
+
+/**
+ * The subject of a `host-service` statement (a start): `sha256:` and the hex SHA-256 of the
+ * canonical `{ files, args }`: the start's `deviceServiceFilesDigest` and its
+ * {@link hostServiceArgsDigest}.
+ */
+export async function hostServiceStartSubject(start: {
+  filesDigest: string;
+  argsDigest: string;
+}): Promise<string> {
+  for (const d of [start.filesDigest, start.argsDigest])
+    if (!SHA256_SUBJECT_RE.test(d)) throw new TypeError("a start digest must be sha256:<hex>");
+  return `sha256:${hex(
+    await sha256Bytes(utf8(sortedJson({ files: start.filesDigest, args: start.argsDigest }))),
+  )}`;
+}
+
 /** The subject of a `host-call` statement: `sha256:` and the hex SHA-256 of its canonical scope. */
 export async function hostCallSubject(scope: JsonValue): Promise<string> {
   const issue = scopeIssue(scope);
@@ -542,7 +572,11 @@ function canonicalJson(subject: string, what: string): unknown {
 }
 
 function machineConsentFields(v: unknown): MachineConsentSubject {
-  const o = fields(v, ["switch", "service", "digest", "entry"], "machine consent subject");
+  const o = fields(
+    v,
+    ["switch", "service", "digest", "entry", "argsDigest"],
+    "machine consent subject",
+  );
   if (o.switch === "outside-sandbox") {
     if (Object.keys(o).length !== 1)
       throw new TypeError("the outside-sandbox switch takes no other field");
@@ -558,9 +592,12 @@ function machineConsentFields(v: unknown): MachineConsentSubject {
     throw new TypeError("machine consent digest must be a files digest (sha256:<hex>)");
   const entry = str(o.entry, "machine consent entry", 1024);
   if (entry.includes("\0")) throw new TypeError("machine consent entry must not contain NUL");
+  const argsDigest = str(o.argsDigest, "machine consent argsDigest");
+  if (!SHA256_SUBJECT_RE.test(argsDigest))
+    throw new TypeError("machine consent argsDigest must be an arguments digest (sha256:<hex>)");
   return o.switch === "host-services"
-    ? { switch: "host-services", service, digest, entry }
-    : { service, digest, entry };
+    ? { switch: "host-services", service, digest, entry, argsDigest }
+    : { service, digest, entry, argsDigest };
 }
 
 /**

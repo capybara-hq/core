@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { DialogService } from "../src/consent/texts.js";
 import { type Machine, machine, statement, T0 } from "./helpers/signing.js";
 
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
 let m: Machine;
 afterEach(() => m?.cleanup());
 
@@ -62,6 +65,7 @@ describe("machine consent from a signed statement", () => {
           service: "agents.claude",
           digest: D1,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         m.clock.now,
@@ -81,7 +85,12 @@ describe("machine consent from a signed statement", () => {
     const a = await m.passkey.sign(
       statement(
         "machine-consent",
-        machineConsentSubject({ service: "agents.claude", digest: D1, entry: "main.js" }),
+        machineConsentSubject({
+          service: "agents.claude",
+          digest: D1,
+          entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
+        }),
         "device",
         T0,
       ),
@@ -106,6 +115,7 @@ describe("machine consent from a signed statement", () => {
           service: "agents.claude",
           digest: D1,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,
@@ -139,6 +149,7 @@ describe("machine consent from a signed statement", () => {
           service: "agents.claude",
           digest: D2,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,
@@ -154,6 +165,7 @@ describe("machine consent from a signed statement", () => {
           service: "agents.claude",
           digest: D1,
           entry: "main.js",
+          argsDigest: NO_ARGS_DIGEST,
         }),
         "device",
         T0,

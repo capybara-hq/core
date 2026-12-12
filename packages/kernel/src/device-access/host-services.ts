@@ -11,6 +11,7 @@ import {
   deviceServiceFilesDigest,
   deviceServiceId,
   type ExtensionContext,
+  hostServiceArgsDigest,
   isDeviceOfflineError,
   type Logger,
   type PersonalDeviceView,
@@ -425,7 +426,13 @@ export class HostServiceAccess {
   ) {
     try {
       const consent = await this.gate.consent(a.orgId, a.deviceId);
-      const service = { service: id, digest, entry: spec.entry };
+      // the start's arguments are bound with its files: the machine refuses other arguments
+      const service = {
+        service: id,
+        digest,
+        entry: spec.entry,
+        argsDigest: await hostServiceArgsDigest(spec.args),
+      };
       const { superseded, ...snapshot } = caller;
       if (superseded?.()) return null;
       return await this.consentSigning.offer({
@@ -505,7 +512,8 @@ export class HostServiceAccess {
           !("service" in subject) ||
           subject.service !== deviceServiceId(retry.caller.extension, spec.name) ||
           subject.entry !== spec.entry ||
-          subject.digest !== deviceServiceFilesDigest(spec.files)
+          subject.digest !== deviceServiceFilesDigest(spec.files) ||
+          subject.argsDigest !== (await hostServiceArgsDigest(spec.args))
         )
           throw new ApiError(
             "approval_signature_invalid",

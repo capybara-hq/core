@@ -5,6 +5,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { AdmitResult, WideningOp } from "../../src/keys/admit.js";
 import type { SignatureAdmission, StagedOwner } from "../../src/server-ops.js";
+import type { HostSignatures } from "../../src/services/supervisor.js";
 
 /** The widening parts a test treats as signed; everything else is refused. */
 export interface SignedParts {
@@ -59,4 +60,18 @@ export function testOwner(
   extra: Omit<StagedOwner, "signatures"> = {},
 ): StagedOwner {
   return { ...extra, signatures: signedParts(signed) };
+}
+
+/**
+ * Host signature checks for tests of everything but signatures (consent dialogs, events,
+ * lifecycles): every host start is treated as signed, nothing verifies. The gate has its own
+ * tests (host-verify.test.ts) on the machine's real checks.
+ */
+export function signedHostStarts(): HostSignatures {
+  return {
+    admitHostStart: async () => ({ ok: true, commit: () => ({ ok: true }) }),
+    verifyForService: async () => ({ valid: false, reason: "unknown_key" }),
+    reportRateLimited: () => {},
+    keysEpoch: () => "test-epoch",
+  };
 }

@@ -47,6 +47,7 @@ import {
 } from "./services/install-cache.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
 import {
+  type HostSignatures,
   ServiceSupervisor,
   serviceCodeRoot,
   serviceHostInstallRoot,
@@ -154,6 +155,12 @@ export interface StagedDeviceOptions {
    */
   sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
   netns?: ConnectionNetns;
+  /**
+   * Test seam: the host services' signature checks (default: this connection's machine
+   * signatures). Tests of the host service lifecycle treat every start as signed; the gate has its
+   * own tests on the real checks.
+   */
+  hostSignatures?: HostSignatures;
 }
 
 /** What `start` serves a staged connection with: one per process and machine credential. */
@@ -533,6 +540,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       budget,
       keysHint,
     }),
+    // a host start is admitted by a signature before any dialog; a running host service has
+    // statements verified on its event socket (spec §6.10)
+    hostSignatures: o.hostSignatures ?? signatures,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });

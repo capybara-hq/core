@@ -33,6 +33,9 @@ import {
 } from "../helpers/runs.js";
 import { seedSigningDelegation } from "./fixtures.js";
 
+/** The arguments digest of a start without arguments (`hostServiceArgsDigest([])`). */
+const NO_ARGS_DIGEST = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
 const origin = "https://cap.example.test";
 let pg: TestContainer;
 let redis: TestContainer;
@@ -61,6 +64,7 @@ function statement(kind: "machine-consent" | "machine-consent-remove"): SignedSt
       service: `example.s${++subjectNumber}`,
       digest: `sha256:${"0".repeat(64)}`,
       entry: "main.js",
+      argsDigest: NO_ARGS_DIGEST,
     }),
     lifetime: "device",
     issuedAt,

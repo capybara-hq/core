@@ -109,6 +109,7 @@ export {
   type FakeGitServerOptions,
   startFakeGitServer,
 } from "./fake-git-server.js";
+export { type FakeHostVerifySocket, fakeHostVerifySocket } from "./fake-host-verify-socket.js";
 export {
   encryptLarkWebhook,
   type FakeLarkAck,

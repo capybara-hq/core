@@ -4,7 +4,11 @@ import { join } from "node:path";
 import {
   DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_ID_RE,
+  encodeServiceVerifiedFrame,
+  HOST_SERVICE_VERIFY_LIMITS,
   parseServiceFrameFromService,
+  type ServiceVerifyResult,
+  type SignedApproval,
 } from "@capybara-hq/plugin-sdk";
 
 /** The event socket's file name, beside the service socket in its state directory. */
@@ -31,6 +35,15 @@ export type ServiceEventSink = (m: ServiceEventMessage) => boolean;
 
 /** Closes the current connection so the program reconnects (and the events go again). */
 export type ServiceEventRestart = () => void;
+
+/**
+ * Verifies a signed statement for the running host service `service` (spec §6.10): the machine's
+ * signature checks, in the program process (`MachineSignatures.verifyForService`).
+ */
+export type HostVerifier = (
+  service: string,
+  approval: SignedApproval,
+) => Promise<ServiceVerifyResult>;
 
 /** A pending event's file name: the seq, zero padded so names sort in seq order. */
 const fileOf = (seq: number) => String(seq).padStart(16, "0");
@@ -76,6 +89,9 @@ export const SERVICE_EVENT_WINDOW = 16;
  * (up to {@link SERVICE_EVENT_RESTART_MAX_MS}), so a long outage does not reconnect every minute.
  */
 export const SERVICE_EVENT_RESTART_MS = 60_000;
+
+/** Seconds in a row over the verify rate after which a service's event connection is closed. */
+export const VERIFY_ABUSE_SECONDS = 5;
 /** The longest wait before an unanswered probe closes the connection. */
 const SERVICE_EVENT_RESTART_MAX_MS = 480_000;
 
@@ -175,12 +191,32 @@ export class HostServiceEvents {
   /** A send happened while a timer pass was running and needs a wait armed after it. */
   private needsSchedule = false;
 
+  /** Verifies a statement for a service (the machine's signature checks); none refuses all. */
+  private readonly verifier: HostVerifier | undefined;
+  /** The clock of the verify rate (a test seam). */
+  private readonly now: () => number;
+  /**
+   * The verify attempts of each service in its current one-second window, for
+   * {@link HOST_SERVICE_VERIFY_LIMITS}: a counter, so a flood costs nothing but the count.
+   */
+  private readonly rates = new Map<string, { since: number; count: number; reported: boolean }>();
+  /** Reports a service over the verify rate (once per window): logged and sent for audit. */
+  private readonly onRateLimited: ((service: string) => void) | undefined;
+
   constructor(
     private readonly root: string,
     private readonly warn?: (line: string) => void,
-    opts: { resendMs?: number } = {},
+    opts: {
+      resendMs?: number;
+      verify?: HostVerifier;
+      now?: () => number;
+      onRateLimited?: (service: string) => void;
+    } = {},
   ) {
     this.resendMs = opts.resendMs ?? SERVICE_EVENT_RESEND_MS;
+    this.verifier = opts.verify;
+    this.now = opts.now ?? Date.now;
+    this.onRateLimited = opts.onRateLimited;
   }
 
   /**
@@ -547,10 +583,16 @@ export class HostServiceEvents {
   /** Reads one connection's frames in order; a malformed one ends the connection. */
   private serve(name: string, conn: Socket): void {
     let buf = Buffer.alloc(0);
+    const send = verifiedWriter(conn);
+    // this connection's run of seconds over the verify rate
+    const abuse: { lastOver: number | undefined; streak: number } = {
+      lastOver: undefined,
+      streak: 0,
+    };
     conn.on("error", () => {});
     conn.on("data", (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
-      while (buf.byteLength >= 4) {
+      while (!conn.destroyed && buf.byteLength >= 4) {
         const total = 4 + buf.readUInt32BE(0);
         if (total > MAX_FRAME_BYTES) {
           this.warn?.(`The host service ${name} wrote an event frame that is too large; closed`);
@@ -558,16 +600,26 @@ export class HostServiceEvents {
           return;
         }
         if (buf.byteLength < total) break;
-        const frame = parseServiceFrameFromService(new Uint8Array(buf.subarray(0, total)));
+        const raw = new Uint8Array(buf.subarray(0, total));
+        const frame = parseServiceFrameFromService(raw);
         buf = buf.subarray(total);
         if (!frame) {
+          // a verification request the SDK cannot read (a malformed approval, past the limits) is
+          // answered malformed under its id; anything else ends the connection
+          const id = verifyRequestId(raw);
+          if (id !== undefined) {
+            // counted against the rate too: a flood of malformed requests is one as well
+            this.answer(name, send, id, this.verifyFor(name, conn, abuse, undefined));
+            continue;
+          }
           this.warn?.(`The host service ${name} wrote a malformed event frame; closed`);
           conn.destroy();
           return;
         }
-        // a verification request is answered by the machine's verify path (phase 2 Task 9);
-        // until then it is ignored, and the service's own deadline ends its wait
-        if ("op" in frame) continue;
+        if ("op" in frame) {
+          this.answer(name, send, frame.id, this.verifyFor(name, conn, abuse, frame.approval));
+          continue;
+        }
         const prev = this.accepting.get(name) ?? Promise.resolve();
         const next = prev
           .then(() => this.accept(name, frame.body))
@@ -577,6 +629,86 @@ export class HostServiceEvents {
         this.accepting.set(name, next);
       }
     });
+  }
+
+  /**
+   * The verdict on one `verify` of `name` on `conn`: past {@link HOST_SERVICE_VERIFY_LIMITS}
+   * `verifiesPerSecond` attempts of this service in the current second, `rate_limited` without a
+   * check (reported once per second; a connection over the rate {@link VERIFY_ABUSE_SECONDS}
+   * seconds in a row is closed); otherwise the machine's checks (none configured: refused).
+   */
+  private verifyFor(
+    name: string,
+    conn: Socket,
+    abuse: { lastOver: number | undefined; streak: number },
+    /** The approval to verify; undefined for a request the SDK could not read (malformed). */
+    approval: SignedApproval | undefined,
+  ): Promise<ServiceVerifyResult> {
+    const now = this.now();
+    let rate = this.rates.get(name);
+    if (!rate || now - rate.since >= 1000) {
+      rate = { since: now, count: 0, reported: false };
+      this.rates.set(name, rate);
+    }
+    rate.count++;
+    if (rate.count > HOST_SERVICE_VERIFY_LIMITS.verifiesPerSecond) {
+      if (!rate.reported) {
+        rate.reported = true;
+        this.warn?.(`The host service ${name} asks to verify more than it may; refused for now`);
+        try {
+          this.onRateLimited?.(name);
+        } catch {
+          // a report never changes the refusal
+        }
+      }
+      if (abuse.lastOver !== rate.since) {
+        // another second over the rate: consecutive when the last one ended just before
+        abuse.streak =
+          abuse.lastOver !== undefined && rate.since - abuse.lastOver < 2000 ? abuse.streak + 1 : 1;
+        abuse.lastOver = rate.since;
+        if (abuse.streak >= VERIFY_ABUSE_SECONDS) {
+          this.warn?.(
+            `The host service ${name} asked to verify past the rate ${abuse.streak} seconds in a row; its event connection is closed`,
+          );
+          conn.destroy();
+        }
+      }
+      return Promise.resolve({ valid: false, reason: "rate_limited" });
+    }
+    if (approval === undefined) return Promise.resolve({ valid: false, reason: "malformed" });
+    if (!this.verifier) return Promise.resolve({ valid: false, reason: "unknown_key" });
+    return this.verifier(name, approval);
+  }
+
+  /**
+   * Writes the `verified` answer to `id` once `result` settles (failures: malformed).
+   * Backpressure: while the service does not read its answers, its connection is not read either.
+   */
+  private answer(
+    name: string,
+    send: (frame: Uint8Array) => void,
+    id: string,
+    result: Promise<ServiceVerifyResult>,
+  ): void {
+    void result
+      .catch((error: unknown): ServiceVerifyResult => {
+        this.warn?.(`Verifying a statement for ${name} failed: ${(error as Error).message}`);
+        return { valid: false, reason: "malformed" };
+      })
+      .then((r) => {
+        let frame: Uint8Array;
+        try {
+          frame = encodeServiceVerifiedFrame({ op: "verified", id, result: r });
+        } catch {
+          // claims the frame cannot carry (an id of another shape): refused, never half-sent
+          frame = encodeServiceVerifiedFrame({
+            op: "verified",
+            id,
+            result: { valid: false, reason: "malformed" },
+          });
+        }
+        send(frame);
+      });
   }
 
   /** The last seq given to the service: its record, or its highest kept event, or 0. */
@@ -644,4 +776,47 @@ export class HostServiceEvents {
     }
     return ok;
   }
+}
+
+/**
+ * The id of a `verify` request the SDK refused to read (`{ op: "verify", id, … }` with a valid
+ * id), so it can be answered `malformed`; undefined for anything else.
+ */
+function verifyRequestId(frame: Uint8Array): string | undefined {
+  try {
+    const msg = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frame.subarray(4)));
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return undefined;
+    const { op, id } = msg as { op?: unknown; id?: unknown };
+    return op === "verify" && typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)
+      ? id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Already decoded requests may finish while reads are paused. Only drain restarts writes. */
+function verifiedWriter(conn: Socket) {
+  const pending: Uint8Array[] = [];
+  let blocked = false;
+  function flush() {
+    while (!conn.destroyed && pending.length) {
+      const frame = pending.shift();
+      if (frame && !conn.write(frame)) {
+        blocked = true;
+        conn.pause();
+        conn.once("drain", () => {
+          blocked = false;
+          flush();
+          if (!blocked && !conn.destroyed) conn.resume();
+        });
+        return;
+      }
+    }
+  }
+  return (frame: Uint8Array) => {
+    if (conn.destroyed) return;
+    pending.push(frame);
+    if (!blocked) flush();
+  };
 }
