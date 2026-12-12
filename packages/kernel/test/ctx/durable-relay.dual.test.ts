@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { TriggerEvent } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   registerTestExtensionNames,
@@ -7,13 +8,15 @@ import {
   type TestContainer,
   testExtensionDbUrl,
 } from "@capybara-hq/testing";
-import { sql } from "kysely";
+import { type Kysely, sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { fakeTriggerSourceProbe } from "../../../testing/fixtures/extensions/fake-trigger-source/src/index.js";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import {
   type ExtensionEffectEnvelope,
   ExtensionEffects,
 } from "../../src/ctx/durable-effects.service.js";
+import { effectHash } from "../../src/ctx/durable-envelope.js";
 import {
   EXTENSION_EFFECT_REDRIVE_JOB,
   EXTENSION_QUEUE_EFFECT_JOB,
@@ -25,8 +28,12 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import {
+  appendEffect,
   EXTENSION_EFFECT_HANDOFF,
   handoffTable,
 } from "../../src/infra/database/extension-handoff.js";
@@ -569,4 +576,170 @@ it("reports a missing handoff once across replicas and clears the fault after re
   expect(await reports()).not.toContainEqual({ detail });
   expect(await handoffs()).toEqual([]);
   expect(await visibleItems()).toHaveLength(1);
+});
+
+/*
+ * The apply checks the revision's current grant (#1519): a staged effect passed its request-time
+ * check, but a key the super admin revokes between staging and the commit stops it at apply. It is
+ * cancelled (`permission_revoked`, a terminal record) and never retried; an effect whose key is
+ * still served is delivered as usual. These revoke only trigger types (the other cases here stage
+ * inbox posts), so they come last.
+ */
+
+const triggerEvent = (type: string, dedupeKey: string): TriggerEvent => ({
+  orgId,
+  type,
+  subject: { kind: "item", id: dedupeKey, title: `Item ${dedupeKey}` },
+  facts: {},
+  summary: `Item ${dedupeKey} changed.`,
+  dedupeKey,
+});
+const triggerEvents = () =>
+  db
+    .selectFrom("trigger_events")
+    .select(["type", "dedupe_key"])
+    .where("org_id", "=", orgId)
+    .execute();
+const revokedCancellations = () =>
+  db
+    .selectFrom("extension_effect_cancellations")
+    .select(["id", "reason"])
+    .where("plugin", "=", PLUGIN)
+    .where("reason", "=", "permission_revoked")
+    .execute();
+
+/** Revokes `key` of the fixture's live grant and makes both replicas' leases see it now. */
+async function revokeKey(key: string): Promise<void> {
+  const grant = await db
+    .selectFrom("extension_revision_grants")
+    .select(["version", "sha512"])
+    .where("plugin", "=", PLUGIN)
+    .where("state", "in", ["approved", "partially_revoked"])
+    .executeTakeFirstOrThrow();
+  await a.app
+    .get(ExtensionRevocations)
+    .revokeKeys({ plugin: PLUGIN, version: grant.version, sha512: grant.sha512 }, [key], {
+      accountId: null,
+    });
+  for (const replica of [a, b]) {
+    const host = replica.app.get(ExtensionHost) as unknown as {
+      revisionLeases: { fence: (plugin?: string) => Promise<void> };
+    };
+    await host.revisionLeases.fence(PLUGIN);
+  }
+}
+
+/** The settled outcome of one staged trigger revoked before its commit and one served post. */
+async function expectRevokedTriggerCancelled(key: string, before: number) {
+  // the revoked type never ran; the inbox item still served was delivered
+  expect(await triggerEvents()).toEqual([]);
+  expect(await visibleItems()).toEqual([{ org_id: orgId, title: "Staged inbox item" }]);
+  // a terminal record and no retry: the handoff is settled and nothing is parked for a redrive
+  const cancelled = await revokedCancellations();
+  expect(cancelled).toHaveLength(before + 1);
+  expect(cancelled).toContainEqual({
+    id: effectHash([orgId, PLUGIN, "trigger", key]),
+    reason: "permission_revoked",
+  });
+  expect(await handoffs()).toEqual([]);
+  expect(await redrives()).toEqual([]);
+  expect((await receipts()).map((row) => row.kind)).toEqual(["inbox.post"]);
+  // a later pass finds nothing owed
+  await tick(a);
+  expect(await triggerEvents()).toEqual([]);
+  expect(await revokedCancellations()).toHaveLength(before + 1);
+}
+
+it("cancels an in-process staged effect whose key is revoked before the commit", async () => {
+  const { effects, inbox } = fakeTriggerSourceProbe();
+  if (!effects || !inbox) throw new Error("Missing extension fixture context");
+  const before = (await revokedCancellations()).length;
+  await effects.db.transaction().execute(async (tx) => {
+    // both pass their request-time checks: every key is served while staging
+    await expect(
+      effects.triggers.emit(triggerEvent("item.created", "revoked"), {
+        idempotencyKey: "revoked",
+        tx,
+      }),
+    ).resolves.toEqual({ status: "staged", idempotencyKey: "revoked" });
+    await inbox.post(
+      { orgId, accountId, kind: "item.assigned", title: "Staged inbox item" },
+      { idempotencyKey: "served", tx },
+    );
+    // the super admin revokes the trigger type before the extension's transaction commits
+    await revokeKey("permissions.triggers:item.created");
+  });
+  expect(await handoffs()).toHaveLength(2);
+  await tick(b);
+  await expectRevokedTriggerCancelled("revoked", before);
+});
+
+it("cancels an effect staged through the isolated broker whose key is revoked before the commit", async () => {
+  const { effects } = fakeTriggerSourceProbe();
+  if (!effects) throw new Error("Missing extension fixture context");
+  const instance = a.app.get(ExtensionRegistry).current(PLUGIN);
+  if (!instance) throw new Error("The extension fixture is not loaded");
+  // the isolated tier's path: the child asks the broker to stage (outbox.stage: the direct form's
+  // checks, then a signed envelope) and appends the envelope in its own transaction
+  const broker = createIsolatedBroker({
+    ctx: (instance as unknown as { ctx: KernelExtensionContext }).ctx,
+    plugin: PLUGIN,
+    effects: () => a.app.get(ExtensionEffects),
+    keys: () => a.app.get(ExtensionEffectKeys),
+    current: () => true,
+    network: async () => false,
+  });
+  const invocation: Invocation = { mode: "org", orgId };
+  const stageThroughBroker = async (tx: unknown, effect: unknown, key: string) => {
+    const envelope = await broker(
+      "broker.outbox.stage",
+      [effect, key],
+      invocation,
+      new AbortController().signal,
+    );
+    await appendEffect(tx as Kysely<unknown>, PLUGIN, envelope as ExtensionEffectEnvelope);
+  };
+  const before = (await revokedCancellations()).length;
+  await effects.db.transaction().execute(async (tx) => {
+    await stageThroughBroker(
+      tx,
+      { kind: "trigger", data: triggerEvent("item.updated", "isolated") },
+      "isolated",
+    );
+    await stageThroughBroker(
+      tx,
+      {
+        kind: "inbox.post",
+        data: { orgId, accountId, kind: "item.assigned", title: "Staged inbox item" },
+      },
+      "isolated-served",
+    );
+    await revokeKey("permissions.triggers:item.updated");
+  });
+  expect(await handoffs()).toHaveLength(2);
+  await tick(b);
+  await expectRevokedTriggerCancelled("isolated", before);
+});
+
+it("retries an owed effect while the grant cannot be confirmed, then delivers it", async () => {
+  const { id } = await stage();
+  const before = (await revokedCancellations()).length;
+  // the grant read fails now (as an epoch outage would): refused as at request time, kept owed
+  // with the handoff backoff
+  const unconfirmed = [a, b].map((replica) => {
+    const instance = replica.app.get(ExtensionRegistry).current(PLUGIN);
+    if (!instance) throw new Error("The extension fixture is not loaded");
+    return vi.spyOn(instance, "owedEffectGrant").mockResolvedValue("unconfirmed");
+  });
+  try {
+    await tick(b);
+    await expectRetry(id, /^grant_unconfirmed: .+/);
+  } finally {
+    for (const spy of unconfirmed) spy.mockRestore();
+  }
+  expect(await revokedCancellations()).toHaveLength(before);
+  await sql`update ${source()} set next_attempt_at = now() where id = ${id}`.execute(raw);
+  await tick(a);
+  expect(await handoffs()).toEqual([]);
+  expect(await visibleItems()).toEqual([{ org_id: orgId, title: "Staged inbox item" }]);
 });

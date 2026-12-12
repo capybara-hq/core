@@ -271,6 +271,20 @@ export class ExtensionInstance {
     return lease.confirm(`${SILENT_TOOL_KEY_PREFIX}${name}`);
   }
 
+  /**
+   * Whether this revision's current grant still serves `key` for an effect owed after its commit
+   * (the outbox apply): `served`; `revoked` when the grant no longer serves it (the effect is
+   * cancelled); `unconfirmed` when the grant cannot be confirmed now (the apply is retried). The
+   * same lease check as the request-time one, so within the 5 s grant epoch; no lease confirms
+   * nothing (fail closed, as a staged effect is only admitted under a lease).
+   */
+  async owedEffectGrant(key: string): Promise<"served" | "revoked" | "unconfirmed"> {
+    const lease = this.permissionLease;
+    if (!lease) return "unconfirmed";
+    if (await lease.check(key)) return "served";
+    return lease.refusalOf(key) === "unconfirmed" ? "unconfirmed" : "revoked";
+  }
+
   /** Personal credentials may only be handed to this exact serving revision. */
   async confirmPersonalCredentials(): Promise<boolean> {
     const lease = this.permissionLease;

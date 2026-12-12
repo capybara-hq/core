@@ -1,4 +1,10 @@
-import type { ExtensionOutboxEffect, InboxPost, TriggerEvent } from "@capybara-hq/plugin-sdk";
+import {
+  type ExtensionOutboxEffect,
+  INBOX_KEY,
+  type InboxPost,
+  TRIGGERS_KEY_PREFIX,
+  type TriggerEvent,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Kysely, sql } from "kysely";
 import {
@@ -16,7 +22,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
-import { cancelDeletedOrgEffect } from "./durable-cancellation.js";
+import { cancelDeletedOrgEffect, cancelOwedEffect } from "./durable-cancellation.js";
 import type { EnvelopeKeyring } from "./durable-envelope.js";
 import {
   effectHash,
@@ -57,6 +63,23 @@ export type ExtensionEffectEnvelope = SignedEnvelope<EffectBody>;
 
 const MAX_KEY_BYTES = 256;
 const RUN_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$/;
+/**
+ * The grant key an owed effect is applied under: its trigger type's key, the inbox key for an
+ * inbox post or resolution, and the outbox key for a queue job (its run is gated again by
+ * `permissions.queue`).
+ */
+function owedEffectKey(effect: PreparedEffect): string {
+  switch (effect.kind) {
+    case "trigger":
+      return `${TRIGGERS_KEY_PREFIX}${String(effect.data.type)}`;
+    case "inbox.post":
+    case "inbox.resolve":
+      return INBOX_KEY;
+    case "queue":
+      return "permissions.outbox";
+  }
+}
+
 export function assertEffectKey(key: unknown): asserts key is string {
   if (typeof key !== "string" || !key.trim() || Buffer.byteLength(key) > MAX_KEY_BYTES) {
     throw new Error("An extension effect requires an idempotency key of 1 to 256 bytes");
@@ -199,7 +222,7 @@ export class ExtensionEffects {
   @Transactional({ propagation: "requires_new" })
   async deliver(body: EffectBody): Promise<unknown> {
     if (await this.cancelIfDeleted(body)) return;
-    return this.apply(body.plugin, body.orgId, body.key, body.effect);
+    return this.apply(body.plugin, body.orgId, body.key, body.effect, false, true);
   }
 
   @Transactional()
@@ -231,6 +254,7 @@ export class ExtensionEffects {
     key: string,
     effect: PreparedEffect,
     legacy = false,
+    owed = false,
   ): Promise<unknown> {
     await this.lock.admitOrgShared(orgId);
     if (!(await this.activeOrg(orgId))) throw new Error("Extension effect org is no longer active");
@@ -268,6 +292,38 @@ export class ExtensionEffects {
       return existing.result;
     }
     const instance = this.instance(plugin);
+    // An effect owed after its commit (staged in the extension's transaction) passed its
+    // request-time check against the grant then; a revocation between staging and the commit
+    // must still stop it, so the apply checks the revision's current grant again, on both tiers.
+    if (owed) {
+      const grant = await instance.owedEffectGrant(owedEffectKey(effect));
+      if (grant === "unconfirmed") {
+        // as the request-time check refuses an unconfirmed grant: not applied now, retried with
+        // the outbox backoff (the transaction rolls back, receipt included)
+        throw new ExtensionEffectFailure(
+          "grant_unconfirmed",
+          "The revision's grant could not be confirmed right now",
+        );
+      }
+      if (grant === "revoked") {
+        // terminal: the receipt of this attempt goes (the key stays free), the cancellation is
+        // recorded and the caller settles the handoff without a retry
+        await this.kdb.db
+          .deleteFrom("extension_effect_receipts")
+          .where("org_id", "=", orgId)
+          .where("plugin", "=", plugin)
+          .where("kind", "=", effect.kind)
+          .where("effect_key", "=", key)
+          .execute();
+        await cancelOwedEffect(
+          this.kdb.db,
+          plugin,
+          effectHash([orgId, plugin, effect.kind, key]),
+          "permission_revoked",
+        );
+        return undefined;
+      }
+    }
     if (!(await isExtensionEnabled(this.kdb.db, orgId, plugin))) {
       throw new ExtensionEffectFailure(
         "org_disabled",
