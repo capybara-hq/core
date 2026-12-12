@@ -139,8 +139,6 @@ const KERNEL_HANDSHAKE_HEADERS = new Set([
   "te",
   "trailer",
   "keep-alive",
-  "forwarded",
-  "x-forwarded-host",
 ]);
 
 /** At most this many redirects of an upgrade handshake are followed. */
@@ -330,6 +328,31 @@ const AUTH_HEADERS = new Set([
   "set-cookie",
   "set-cookie2",
 ]);
+
+/**
+ * Proxy headers (`Forwarded`, `X-Forwarded-*`): they do not move the connection, but an upstream
+ * proxy that trusts them builds URLs or routes from them. A plain request drops them; the
+ * credentialed paths refuse a request that carries them.
+ */
+const isProxyHeader = (name: string): boolean =>
+  name === "forwarded" || name.startsWith("x-forwarded-");
+
+/** `headers` without the plugin's proxy headers ({@link isProxyHeader}); `headers` if none. */
+function stripProxyHeaders(headers: Headers): Headers {
+  const proxy = [...headers.keys()].filter(isProxyHeader);
+  if (proxy.length === 0) return headers;
+  const out = new Headers(headers);
+  for (const name of proxy) out.delete(name);
+  return out;
+}
+
+/** `init` without the plugin's proxy headers ({@link isProxyHeader}). */
+function withoutProxyHeaders(init: RequestInit | undefined): RequestInit {
+  if (init?.headers === undefined) return init ?? {};
+  const headers = new Headers(init.headers);
+  const stripped = stripProxyHeaders(headers);
+  return stripped === headers ? init : { ...init, headers: stripped };
+}
 
 function sanitizeCredentialedResponse(response: Response, value: string): Response {
   const headers = new Headers();
@@ -849,14 +872,15 @@ export function createExtensionNet(
       }
     }
     try {
+      const request = withoutProxyHeaders(init);
       let headerFingerprint: string | undefined;
-      if (pool && init?.headers !== undefined) {
-        const headers = new Headers(init.headers);
+      if (pool && request.headers !== undefined) {
+        const headers = new Headers(request.headers);
         const auth = [...AUTH_HEADERS].map((name) => headers.get(name));
         if (auth.some((value) => value !== null)) headerFingerprint = fingerprint(auth);
       }
       return await dispatch(
-        init ?? {},
+        request,
         init?.redirect === "manual" ? "return" : "refuse",
         headerFingerprint,
       );
@@ -1261,7 +1285,9 @@ export function createExtensionNet(
         ]);
         link.deadline(cfg.handshakeTimeoutMs);
         try {
-          let hopHeaders = headers;
+          // without a credential the plugin's proxy headers are dropped, as for a fetch; a
+          // credentialed handshake refuses them below
+          let hopHeaders = credential === undefined ? stripProxyHeaders(headers) : headers;
           if (credential !== undefined) {
             hopHeaders = new Headers(headers);
             if (

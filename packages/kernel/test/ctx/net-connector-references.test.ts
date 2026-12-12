@@ -414,6 +414,59 @@ describe("ctx.net.fetch with a connector reference", () => {
   });
 });
 
+/** The proxy headers a plugin sets on a request (review of #1884, N1). */
+const PROXY_HEADERS = {
+  forwarded: "for=203.0.113.9;host=evil.example;proto=https",
+  "x-forwarded-host": "evil.example",
+  "x-forwarded-proto": "http",
+  "x-forwarded-for": "203.0.113.9",
+  "x-forwarded-port": "8443",
+};
+
+/** The request headers the fake server received, per request (set as the handler). */
+const received: Record<string, string | string[] | undefined>[] = [];
+const recordHeaders = (req: IncomingMessage, res: ServerResponse) => {
+  received.push({ ...req.headers });
+  res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+};
+
+describe("ctx.net.fetch without a credential", () => {
+  beforeEach(() => {
+    received.length = 0;
+    handler = recordHeaders;
+  });
+
+  it("drops the plugin's Forwarded and X-Forwarded-* headers and sends the rest", async () => {
+    for (const opts of [{ orgId: "org-a" }, {}]) {
+      const res = await makeNet().fetch(
+        api(),
+        { headers: { ...PROXY_HEADERS, "x-custom": "kept" } },
+        opts,
+      );
+      expect(await res.text()).toBe("ok");
+    }
+    expect(received).toHaveLength(2);
+    for (const headers of received) {
+      expect(headers["x-custom"]).toBe("kept");
+      for (const name of Object.keys(PROXY_HEADERS)) expect(headers[name], name).toBeUndefined();
+    }
+  });
+
+  it("still refuses them on the credentialed path, before sending", async () => {
+    for (const name of ["forwarded", "x-forwarded-host"] as const) {
+      const { error } = await failure(
+        makeNet().fetch(
+          api(),
+          { headers: { [name]: PROXY_HEADERS[name] } },
+          { orgId: "org-a", secretRef: issue(BEARER) },
+        ),
+      );
+      expect(error.message).toBe("The request secret reference is unavailable");
+    }
+    expect(received).toEqual([]);
+  });
+});
+
 describe("the isolated broker with a connector reference", () => {
   const logs: string[] = [];
   const unavailable = (): never => {
@@ -452,6 +505,27 @@ describe("the isolated broker with a connector reference", () => {
 
   beforeEach(() => {
     logs.length = 0;
+  });
+
+  it("drops a child's Forwarded and X-Forwarded-* headers on a request without a credential", async () => {
+    received.length = 0;
+    handler = recordHeaders;
+    const broker = brokerFor(makeNet({ isolated: true }));
+    const reply = (await broker(
+      "broker.net.fetch",
+      [
+        api(),
+        { method: "GET", headers: [...Object.entries(PROXY_HEADERS), ["x-custom", "kept"]] },
+        { orgId: "org-a" },
+      ],
+      scope,
+      new AbortController().signal,
+    )) as { status: number };
+    expect(reply.status).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0]?.["x-custom"]).toBe("kept");
+    for (const name of Object.keys(PROXY_HEADERS))
+      expect(received[0]?.[name], name).toBeUndefined();
   });
 
   it("claims it for the revision's extension and the invocation's org, and ctx.net sends it", async () => {

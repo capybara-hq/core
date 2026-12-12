@@ -660,3 +660,113 @@ describe("a plugin with a template connector", () => {
     expect(byPerson.statusCode, byPerson.body).toBe(200);
   });
 });
+
+describe("an agent's connectors.preview follows its effective WebFetch policy (#1519)", () => {
+  /** An agent of the org owner with `definition` on top of a minimal one. */
+  const agentWith = async (definition: Record<string, unknown>) => {
+    const res = await env.root({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/agents`,
+      payload: {
+        definition: {
+          name: `preview-${randomUUID().slice(0, 8)}`,
+          instructions: "Be helpful.",
+          model: { provider: "model-fake", model: "fake-1" },
+          ...definition,
+        },
+        visibility: "private",
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return (res.json() as { agent: { id: string } }).agent.id;
+  };
+  /** An agent that leaves WebFetch on with no policy of its own. */
+  let open: string;
+  beforeAll(async () => {
+    open = await agentWith({});
+  });
+
+  const setWebFetch = async (policy: "allow" | "ask" | "deny" | null) => {
+    await env.db.deleteFrom("org_tool_policies").where("org_id", "=", env.orgId).execute();
+    if (policy === null) return;
+    await env.db
+      .insertInto("org_tool_policies")
+      .values({ org_id: env.orgId, tool_key: "WebFetch", policy, unattended_policy: policy })
+      .execute();
+  };
+  /** The preview as the Platform tool runs it for an agent; the requests the server received. */
+  const agentPreview = async (agentId = open) => {
+    const o = op("connectors.preview");
+    const before = env.mcp.requests.length;
+    const ctx = ctxOf({ agentId });
+    const outcome = await withOrgScope(ctx.orgId, () =>
+      o.run(o.input.parse({ connector: "fake", endpoint: { url: env.mcp.url } }), ctx),
+    ).then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error: error as { code?: string; message: string } }),
+    );
+    return { outcome, sent: env.mcp.requests.length - before };
+  };
+
+  afterAll(async () => {
+    await setWebFetch(null);
+  });
+
+  it("is refused, with nothing sent, when the org turns WebFetch off or has it ask", async () => {
+    for (const policy of ["deny", "ask"] as const) {
+      await setWebFetch(policy);
+      const { outcome, sent } = await agentPreview();
+      expect(sent, policy).toBe(0);
+      expect("error" in outcome && outcome.error.code, policy).toBe(
+        "connector.preview_web_fetch_off",
+      );
+      if ("error" in outcome) expect(outcome.error.message).toContain("WebFetch");
+    }
+  });
+
+  it("calls the endpoint's server when the org allows WebFetch", async () => {
+    for (const policy of [null, "allow"] as const) {
+      await setWebFetch(policy);
+      const { outcome, sent } = await agentPreview();
+      expect("result" in outcome, JSON.stringify(outcome)).toBe(true);
+      expect(sent, String(policy)).toBeGreaterThan(0);
+    }
+  });
+
+  it("is refused, with nothing sent, when the agent turns WebFetch off though the org allows it", async () => {
+    await setWebFetch("allow");
+    const agents = [
+      await agentWith({ disabledTools: [{ kind: "builtin", name: "WebFetch" }] }),
+      await agentWith({ toolPolicies: { WebFetch: "deny" } }),
+      await agentWith({ toolPolicies: { WebFetch: "ask" } }),
+    ];
+    for (const agentId of agents) {
+      const { outcome, sent } = await agentPreview(agentId);
+      expect(sent).toBe(0);
+      expect("error" in outcome && outcome.error.code).toBe("connector.preview_web_fetch_off");
+      if ("error" in outcome) expect(outcome.error.message).toContain("this agent");
+    }
+  });
+
+  it("an agent allowed at both levels previews (another builtin off changes nothing)", async () => {
+    await setWebFetch("allow");
+    const other = await agentWith({ disabledTools: [{ kind: "builtin", name: "WebSearch" }] });
+    for (const agentId of [open, other]) {
+      const { outcome, sent } = await agentPreview(agentId);
+      expect("result" in outcome, JSON.stringify(outcome)).toBe(true);
+      expect(sent).toBeGreaterThan(0);
+    }
+  });
+
+  it("a person's preview on the web works whatever the org's WebFetch policy", async () => {
+    await setWebFetch("deny");
+    const before = env.mcp.requests.length;
+    const res = await env.root({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/connectors/preview`,
+      payload: { connector: "fake", endpoint: { url: env.mcp.url } },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(env.mcp.requests.length).toBeGreaterThan(before);
+  });
+});

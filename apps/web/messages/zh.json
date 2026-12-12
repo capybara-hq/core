@@ -467,6 +467,7 @@
       },
       "not_personal": "该连接器整个组织共用一个凭据，没有按成员设置的工具权限。",
       "git_push_widen_not_allowed": "放宽连接器的 git 推送策略需要由人在连接器的设置页操作。",
+      "preview_web_fetch_off": "该智能体的网页获取已关闭或需要审批，因此不能预览连接器。请在连接器页面预览。",
       "destination_widening_not_allowed": "连接器的端点决定它向哪里发送请求：请在网页的连接器页面新建连接器，或修改它发送请求的地址。"
     },
     "approval": {

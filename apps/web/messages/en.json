@@ -467,6 +467,7 @@
       },
       "not_personal": "This connector uses one credential for the whole organization, so it has no per-member tool permissions.",
       "git_push_widen_not_allowed": "Loosening the connector's git push policy needs a person on the connector's settings page.",
+      "preview_web_fetch_off": "Web fetching is turned off or needs approval for this agent, so it cannot preview a connector. Preview it on the Connectors page.",
       "destination_widening_not_allowed": "A connector's endpoint decides where it sends requests: create a connector or change where it sends requests on the Connectors page."
     },
     "approval": {
