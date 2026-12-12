@@ -519,10 +519,9 @@ export class DialInMachines {
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
     await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
-    if (reason === "deleted") {
+    if (reason === "deleted" || reason === "replaced")
       await this.signedOps.cancelPending(device.org_id, deviceId);
-      await this.revokeDelegations(device.org_id, deviceId, "deleted");
-    }
+    if (reason === "deleted") await this.revokeDelegations(device.org_id, deviceId, "deleted");
     if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
     const row = await this.db
       .updateTable("device_machines")

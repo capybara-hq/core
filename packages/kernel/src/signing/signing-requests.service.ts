@@ -16,6 +16,7 @@ import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { EventLog } from "../conversations/event-log.js";
 import type { DeviceAccessCaller } from "../device-access/device-access.service.js";
+import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -59,7 +60,6 @@ interface HostRetrySnapshot extends HostConsentStart {
   epoch: string;
   deviceId: string;
   conversationId?: string;
-  subject: string;
 }
 
 interface PendingRequest extends SigningRequest {
@@ -84,6 +84,8 @@ const requestKey = (orgId: string, accountId: string, id: string) =>
   `signing:request:${orgId}:${accountId}:${id}`;
 // Let a retry job outlive an acknowledgment received at the end of the delivery window.
 const HOST_RETRY_GRACE_MS = 120_000;
+// device-local reserves this much of the negotiated frame when it sizes a service's encoded files.
+const SERVICE_FRAME_OVERHEAD_BYTES = 64 * 1024;
 const hostRetryKey = (key: string) => `${key}:host-start`;
 const deviceIndex = (orgId: string, accountId: string, deviceId: string) =>
   `signing:device:${orgId}:${accountId}:${deviceId}`;
@@ -148,6 +150,7 @@ export class SigningRequests {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(REDIS) private readonly redis: Redis,
+    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "capacity">,
     @Inject(LockService) private readonly locks: LockService,
     @Inject(SignedOps) private readonly ops: SignedOps,
     @Inject(EventLog) private readonly events: EventLog,
@@ -237,7 +240,6 @@ export class SigningRequests {
             machineId: machine.id,
             epoch: machine.epoch,
             ...(conversationId !== undefined && { conversationId }),
-            subject: statement.subject,
           };
     const selected = await this.redis.eval(
       CREATE_REQUEST,
@@ -251,7 +253,7 @@ export class SigningRequests {
       conversationId === undefined ? "1" : "0",
       String(now),
       String(answerBy ?? statement.expiresAt),
-      retry === undefined ? "" : JSON.stringify(retry),
+      retry === undefined ? "" : await this.encodeHostRetry(retry),
       String(statement.expiresAt + HOST_RETRY_GRACE_MS),
     );
     const stored = selected === key ? request : await this.read(String(selected));
@@ -564,6 +566,16 @@ export class SigningRequests {
       },
     });
     return null;
+  }
+
+  private async encodeHostRetry(retry: HostRetrySnapshot): Promise<string> {
+    const capacity = await this.relay.capacity(retry.deviceId);
+    if (capacity === null) return "";
+    const limit =
+      Math.min(capacity.maxFrameBytes, this.config.get().devices.dialIn.maxFrameBytes) -
+      SERVICE_FRAME_OVERHEAD_BYTES;
+    const encoded = JSON.stringify(retry);
+    return Buffer.byteLength(encoded) <= limit ? encoded : "";
   }
 
   /** Resolves the spec reference of an acknowledged host consent against its enrollment. */

@@ -461,9 +461,12 @@ export class HostServiceAccess {
 
   async retryConsentedStart(data: SignedOpsJobData): Promise<void> {
     const ref = await this.signedOps.claimHostRetry(data);
-    if (!ref) return;
+    if (!ref) {
+      await this.auditConsentRetry(data, "device_gone");
+      return;
+    }
     const { accountId, requestId } = ref;
-    const { orgId, deviceId, seq } = data;
+    const { orgId, deviceId } = data;
     let outcome: string;
     try {
       const retry = await this.signingRequests.hostRetry(orgId, deviceId, accountId, requestId);
@@ -497,7 +500,7 @@ export class HostServiceAccess {
             ]),
           ),
         };
-        const subject = parseMachineConsentSubject(retry.subject);
+        const subject = parseMachineConsentSubject(ref.subject);
         if (
           !("service" in subject) ||
           subject.service !== deviceServiceId(retry.caller.extension, spec.name) ||
@@ -523,24 +526,21 @@ export class HostServiceAccess {
       outcome = err instanceof ApiError || err instanceof DeviceAccessError ? err.code : "failed";
       this.log.warn("Signed host service retry failed", { orgId, deviceId, requestId, outcome });
     }
-    await this.auditConsentRetry(orgId, accountId, deviceId, seq, requestId, outcome);
+    await this.auditConsentRetry(data, outcome, ref);
   }
 
   @Transactional()
   private async auditConsentRetry(
-    orgId: string,
-    accountId: string,
-    deviceId: string,
-    seq: string,
-    requestId: string,
+    { orgId, deviceId, seq }: SignedOpsJobData,
     outcome: string,
+    ref?: { accountId: string; requestId: string },
   ) {
     await audit(this.db, {
       orgId,
-      actorAccountId: accountId,
+      actorAccountId: ref?.accountId ?? null,
       action: "device.machine_consent_retry",
       target: deviceId,
-      detail: { deviceId, seq, requestId, outcome },
+      detail: { deviceId, seq, ...(ref && { requestId: ref.requestId }), outcome },
     });
   }
 

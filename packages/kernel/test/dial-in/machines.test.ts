@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { keyFingerprint, statementDigestId } from "@capybara-hq/plugin-sdk";
+import { keyFingerprint, machineConsentSubject, statementDigestId } from "@capybara-hq/plugin-sdk";
 import {
+  createFakeAppKey,
   createFakePasskey,
   startTestPostgres,
   startTestRedis,
@@ -446,22 +447,31 @@ it("a keys revision audits a local removal and revokes the device's delegations 
   });
 });
 
-it.each(["logout", "deleted"] as const)(
-  "settles pending signed operations as cancelled on %s",
+it.each(["logout", "deleted", "replaced"] as const)(
+  "settles a pending consent record as cancelled on %s",
   async (reason) => {
     const { deviceId, machineId } = await connected(ownerId);
+    const signer = await createFakeAppKey();
+    const now = Date.now();
+    const approval = await signer.sign({
+      v: 1,
+      origin: "https://cap.example",
+      orgId,
+      deviceId,
+      kind: "machine-consent",
+      subject: machineConsentSubject({ switch: "outside-sandbox" }),
+      lifetime: "device",
+      issuedAt: now,
+      expiresAt: now + 60_000,
+      nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+    });
     const seq = await withOrgScope(orgId, () =>
-      txHost.run(() =>
-        k.app.get(SignedOps).owe(orgId, deviceId, {
-          type: "revocations",
-          digests: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
-        }),
-      ),
+      txHost.run(() => k.app.get(SignedOps).owe(orgId, deviceId, { type: "record", approval })),
     );
     await withOrgScope(orgId, () =>
-      reason === "deleted"
-        ? machines.revokeActive(deviceId, "deleted")
-        : machines.logOut({ orgId, deviceId, machineId, accountId: ownerId }),
+      reason === "logout"
+        ? machines.logOut({ orgId, deviceId, machineId, accountId: ownerId })
+        : machines.revokeActive(deviceId, reason),
     );
     const row = await db
       .selectFrom("device_signed_ops")

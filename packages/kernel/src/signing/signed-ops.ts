@@ -133,11 +133,16 @@ export class SignedOps {
       .where("host_retry_request_id", "is not", null)
       .where("host_retry_claimed_at", "is", null)
       .where("acked_at", "is not", null)
-      .returning("host_retry_request_id")
+      .returning(["host_retry_request_id", "payload"])
       .executeTakeFirst();
-    return row?.host_retry_request_id == null
-      ? null
-      : { accountId: device.owner_account_id, requestId: row.host_retry_request_id };
+    if (row?.host_retry_request_id == null) return null;
+    const op = parseDeviceSignedOp(row.payload);
+    if (op.type !== "record" || op.approval.statement.kind !== "machine-consent") return null;
+    return {
+      accountId: device.owner_account_id,
+      requestId: row.host_retry_request_id,
+      subject: op.approval.statement.subject,
+    };
   }
 
   /** A key removal revokes the delegations that relied on it and owes their digests in order. */

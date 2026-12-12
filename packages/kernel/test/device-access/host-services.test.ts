@@ -8,6 +8,7 @@ import {
   deviceServiceFilesDigest,
   keyFingerprint,
   type MachineConsent,
+  machineConsentSubject,
   parseMachineConsentSubject,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
@@ -55,6 +56,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -67,6 +69,7 @@ import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { MachineConsentSigning } from "../../src/signing/machine-consent-signing.js";
 import { SignedOpsSweep } from "../../src/signing/signed-ops-sweep.js";
+import { SigningRequests } from "../../src/signing/signing-requests.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
 import {
   echoHostServiceSpec,
@@ -688,75 +691,153 @@ describe("host device services", () => {
     }
   });
 
-  it.each(["on", "never"] as const)(
-    "retries an acknowledged consent once through the host gate (%s)",
-    async (gate) => {
-      const me = await newMember();
-      let starts = 0;
-      let records = 0;
-      const { deviceId } = await machineOf(me, {
-        hello: { consent: consentOf({ services: [] }) },
-        wrap: (handle) => async (body) => {
-          const req = body as { op: string; host?: boolean };
-          if (req.op === "signed") {
-            records++;
-            if (gate === "never") {
-              const active = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
-              if (!active) throw new Error("Fixture machine disconnected");
-              await inOrg(() =>
-                k.app
-                  .get(MachineConsents)
-                  .record(active.id, consentOf({ hostServices: "never", revision: 2 })),
-              );
-            }
-            setFakeHostRefusal(deviceId, KEY, null);
-            setFakeHostConsent(deviceId, KEY, true);
-            return { applied: true };
+  it.each([
+    ["on", "running"],
+    ["never", "host_consent_missing"],
+    ["expired snapshot", "request_unavailable"],
+    ["oversized snapshot", "request_unavailable"],
+    ["different digest", "approval_signature_invalid"],
+    ["different entry", "approval_signature_invalid"],
+    ["new epoch", "request_unavailable"],
+    ["new epoch during admission", "signature_unavailable"],
+  ] as const)("checks an acknowledged host retry with %s", async (scenario, outcome) => {
+    const me = await newMember();
+    let starts = 0;
+    let records = 0;
+    let snapshotKey = "";
+    const spec = echoHostServiceSpec();
+    spec.files["alternate.js"] = spec.files[spec.entry] ?? new Uint8Array();
+    const { deviceId } = await machineOf(me, {
+      hello: { consent: consentOf({ services: [] }) },
+      wrap: (handle) => async (body) => {
+        const req = body as { op: string; host?: boolean };
+        if (req.op === "signed") {
+          records++;
+          if (scenario === "expired snapshot") {
+            await redis.pexpireat(snapshotKey, Date.now() - 1);
           }
-          if (req.op === "service.ensure" && req.host) starts++;
-          return handle(body);
-        },
-      });
-      const signer = await enrollForConsent(me, deviceId);
-      setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
-      try {
-        const at = person(me, deviceId);
-        await expect(
-          access.ensureHostService(CALLER, at, echoHostServiceSpec()),
-        ).rejects.toMatchObject({ details: { signingRequestId: expect.any(String) } });
-        const list = await me.req({
-          method: "GET",
-          url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
-        });
-        const [request] = list.json().signingRequests;
-        const approval = await signer.sign(request.statement);
-        const url = `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`;
-        for (const _ of [0, 1]) {
-          const reply = await me.req({ method: "POST", url, payload: approval });
-          expect(reply.statusCode, reply.body).toBe(204);
+          if (scenario === "different digest" || scenario === "different entry") {
+            const snapshot = JSON.parse((await redis.get(snapshotKey)) ?? "null");
+            if (scenario === "different digest")
+              snapshot.spec.files[spec.entry] = Buffer.from("changed contents").toString("base64");
+            else snapshot.spec.entry = "alternate.js";
+            // Changing the cached subject too must not change what the device acknowledged.
+            const files = Object.fromEntries(
+              Object.entries(snapshot.spec.files as Record<string, string>).map(([path, bytes]) => [
+                path,
+                Buffer.from(bytes, "base64"),
+              ]),
+            );
+            snapshot.subject = machineConsentSubject({
+              service: KEY,
+              entry: snapshot.spec.entry,
+              digest: deviceServiceFilesDigest(files),
+            });
+            await redis.set(snapshotKey, JSON.stringify(snapshot), "KEEPTTL");
+          }
+          if (scenario === "new epoch") {
+            const active = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
+            if (!active) throw new Error("Fixture machine disconnected");
+            await inOrg(() =>
+              k.app.get(DialInMachines).recordKeys(active.id, {
+                keys: [],
+                keysRevision: { epoch: "replacement-epoch", revision: 0 },
+              }),
+            );
+          }
+          if (scenario === "never") {
+            const active = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
+            if (!active) throw new Error("Fixture machine disconnected");
+            await inOrg(() =>
+              k.app
+                .get(MachineConsents)
+                .record(active.id, consentOf({ hostServices: "never", revision: 2 })),
+            );
+          }
+          setFakeHostRefusal(deviceId, KEY, null);
+          setFakeHostConsent(deviceId, KEY, true);
+          return { applied: true };
         }
-        const retryAudit = await waitFor(
-          async () =>
-            await db
-              .selectFrom("audit_events")
-              .select("detail")
-              .where("org_id", "=", orgId)
-              .where("action", "=", "device.machine_consent_retry")
-              .where("target", "=", deviceId)
-              .executeTakeFirst(),
-          5000,
-          "retry audit",
-        );
-        expect(retryAudit?.detail).toMatchObject({
-          outcome: gate === "on" ? "running" : "host_consent_missing",
+        if (req.op === "service.ensure" && req.host) starts++;
+        return handle(body);
+      },
+    });
+    const signer = await enrollForConsent(me, deviceId);
+    setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
+    try {
+      if (scenario === "new epoch during admission") {
+        const requests = k.app.get(SigningRequests);
+        const read = requests.hostRetry.bind(requests);
+        vi.spyOn(requests, "hostRetry").mockImplementationOnce(async (...args) => {
+          const snapshot = await read(...args);
+          if (!snapshot) throw new Error("The original enrollment should still be live");
+          await k.app.get(DialInMachines).recordKeys(snapshot.machineId, {
+            keys: [
+              {
+                keyId: signer.key.keyId,
+                fingerprint: await keyFingerprint(signer.key.publicKeySpki),
+              },
+            ],
+            keysRevision: { epoch: "replacement-after-lookup", revision: 0 },
+          });
+          return snapshot;
         });
-        expect({ records, starts }).toEqual({ records: 1, starts: gate === "on" ? 2 : 1 });
-        expect(await startAudits(deviceId)).toHaveLength(gate === "on" ? 1 : 0);
-      } finally {
-        setFakeHostRefusal(deviceId, KEY, null);
       }
-    },
-  );
+      if (scenario === "oversized snapshot")
+        vi.spyOn(k.app.get(DialInRelay), "capacity").mockResolvedValue({
+          maxFrameBytes: 64 * 1024 + 32,
+        });
+      const at = person(me, deviceId);
+      await expect(access.ensureHostService(CALLER, at, spec)).rejects.toMatchObject({
+        details: { signingRequestId: expect.any(String) },
+      });
+      const list = await me.req({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
+      });
+      const [request] = list.json().signingRequests;
+      snapshotKey = `signing:request:${orgId}:${me.accountId}:${request.id}:host-start`;
+      expect(await redis.exists(snapshotKey)).toBe(scenario === "oversized snapshot" ? 0 : 1);
+      const approval = await signer.sign(request.statement);
+      const url = `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`;
+      for (const _ of scenario.startsWith("new epoch") ? [0] : [0, 1]) {
+        const reply = await me.req({ method: "POST", url, payload: approval });
+        expect(reply.statusCode, reply.body).toBe(204);
+      }
+      const retryAudit = await waitFor(
+        async () =>
+          await db
+            .selectFrom("audit_events")
+            .select("detail")
+            .where("org_id", "=", orgId)
+            .where("action", "=", "device.machine_consent_retry")
+            .where("target", "=", deviceId)
+            .executeTakeFirst(),
+        5000,
+        "retry audit",
+      );
+      expect(retryAudit?.detail).toMatchObject({ outcome });
+      expect({ records, starts }).toEqual({ records: 1, starts: scenario === "on" ? 2 : 1 });
+      expect(await startAudits(deviceId)).toHaveLength(scenario === "on" ? 1 : 0);
+    } finally {
+      setFakeHostRefusal(deviceId, KEY, null);
+    }
+  });
+
+  it("audits a retry whose device was already removed", async () => {
+    const deviceId = randomUUID();
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).retryConsentedStart({ orgId, deviceId, seq: "1" }),
+    );
+    const event = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("org_id", "=", orgId)
+      .where("target", "=", deviceId)
+      .where("action", "=", "device.machine_consent_retry")
+      .executeTakeFirstOrThrow();
+    expect(event.detail).toEqual({ deviceId, seq: "1", outcome: "device_gone" });
+  });
 
   it("keeps the machine refusal when the signing offer fails", async () => {
     const me = await newMember();
