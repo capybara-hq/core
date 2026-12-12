@@ -1018,6 +1018,8 @@ it("refuses ctx.net.websocket and ctx.net.upgrade in the child without a broker 
           async () => {
             const outcomes = [];
             for (const open of [
+              () => ctx.net.deviceEngine("docker").fetch("/v1.44/version"),
+              () => ctx.net.deviceEngine("docker").upgrade("/v1.44/exec/test/start",{body:"{}"}),
               () => ctx.net.websocket("wss://socket.example/feed"),
               () => ctx.net.upgrade("https://engine.example/attach", { protocol: "tcp" }),
             ]) {
@@ -1046,6 +1048,15 @@ it("refuses ctx.net.websocket and ctx.net.upgrade in the child without a broker 
     signal,
   );
   expect(outcomes).toEqual([
+    expect.objectContaining({
+      name: "NetDeniedError",
+      code: "net.private_address",
+      host: "device-engine",
+    }),
+    expect.objectContaining({
+      name: "NetDeniedError",
+      code: "egress.upgrade_isolated_unsupported",
+    }),
     {
       name: "NetDeniedError",
       code: "egress.upgrade_isolated_unsupported",

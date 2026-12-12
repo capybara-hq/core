@@ -28,6 +28,7 @@ export type SensitiveReason =
   | "device_site_access"
   | "device_host_service"
   | "raw_egress"
+  | "device_engine"
   | "private_endpoint"
   | "people_field"
   | "personal_credential"

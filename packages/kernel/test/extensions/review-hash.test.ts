@@ -129,6 +129,22 @@ describe("revisionReviewHash", () => {
     );
   });
 
+  it("requires a new review for every Engine name, purpose and catalog change", () => {
+    const named = (name: string, en: string) =>
+      buildPermissionSet({
+        provides: [],
+        config: { deployment: [] },
+        tables: [],
+        permissions: { net: { deviceEngine: [{ name, purpose: { zh: "命令", en } }] } },
+      });
+    const set = named("docker", "Run");
+    const display = reviewDisplay(input({ set }));
+    expect(display.catalog).toBe(13);
+    expect(hash({ set })).not.toBe(revisionReviewHash({ ...display, catalog: 12 }));
+    expect(hash({ set })).not.toBe(hash({ set: named("other", "Run") }));
+    expect(hash({ set })).not.toBe(hash({ set: named("docker", "Execute") }));
+  });
+
   it("binds a private endpoint alias and its purpose, never the alias's configured origin", () => {
     const store = { zh: "访问内部存储", en: "Reach the internal store" };
     const aliased = (alias: string, purpose = store) =>

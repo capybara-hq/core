@@ -143,7 +143,10 @@ export interface StaticExtensionManifest {
     people?: { read: true };
     fullAccess?: { rawEgress?: { purpose: { zh: string; en: string } } };
     /** The private endpoint aliases it may be granted (SDK `net.privateEndpoints`). */
-    net?: { privateEndpoints: { alias: string; purpose: { zh: string; en: string } }[] };
+    net?: {
+      deviceEngine?: { name: string; purpose: { zh: string; en: string } }[];
+      privateEndpoints?: { alias: string; purpose: { zh: string; en: string } }[];
+    };
   };
   /** The config fields the extension declares (SDK `StaticConfigField`). */
   config?: { deployment: StaticConfigField[] };
@@ -1923,6 +1926,11 @@ export function declaredPermissions(
     },
     { category: "models", items: (p.models ?? []).map((x) => x.purpose) },
     { category: "network", items: p.network ?? [] },
+    {
+      category: "deviceEngine",
+      items: (p.net?.deviceEngine ?? []).map((e) => e.name),
+      sensitive: true,
+    },
     {
       category: "privateEndpoints",
       items: (p.net?.privateEndpoints ?? []).map((e) => e.alias),

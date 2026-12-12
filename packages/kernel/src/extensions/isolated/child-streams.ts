@@ -103,6 +103,16 @@ export function childNet(
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
     // never sent to the broker: no RPC frame carries an upgraded connection (the broker refuses
     // `net.websocket` / `net.upgrade` too)
+    deviceEngine: () => ({
+      async fetch() {
+        throw new NetDeniedError(
+          "net.private_address",
+          "device-engine",
+          "Isolated extensions cannot use device Engines.",
+        );
+      },
+      upgrade: () => refuseUpgrade(""),
+    }),
     websocket: (url) => refuseUpgrade(url),
     upgrade: (url) => refuseUpgrade(url),
     probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),

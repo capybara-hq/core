@@ -2,6 +2,9 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { Socket } from "node:net";
 import type {
   CredentialPlacementDeclaration,
+  DeviceEngineClient,
+  DeviceEngineRequest,
+  DeviceEngineUpgrade,
   ExtensionUpgradeInit,
   ExtensionUpgradeResult,
   ExtensionWebSocket,
@@ -10,6 +13,7 @@ import type {
 import {
   type ExtensionNet,
   type Logger,
+  PRIVATE_ENDPOINT_ALIAS_RE,
   NetDeniedError as SdkNetDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import type { Agent } from "undici";
@@ -23,6 +27,13 @@ import {
   type UpgradeKind,
 } from "../infra/metrics/kernel-metrics.js";
 import { type LinkedSignal, linkSignals } from "../linked-signal.js";
+import {
+  ENGINE_DEADLINES_MS,
+  engineDenied,
+  engineExchange,
+  type FakeEngineBinding,
+} from "../net/device-engine.js";
+import { checkEngineRequest, collidesWithIsolation } from "../net/device-engine-policy.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
@@ -79,6 +90,7 @@ import {
 
 /** Tests only: `safeFetch`'s DNS and dispatcher seams for `ctx.net`. */
 export type ExtensionNetSeams = {
+  fakeEngine?: FakeEngineBinding;
   /** The isolation test harness's resolution (`KERNEL_ISOLATION_TEST_SEAMS`; never config). */
   testResolution?: TestResolution;
   lookup?: LookupFn;
@@ -270,6 +282,7 @@ export function releaseCredentialResponse(response: Response): void {
 
 /** The host can require its broker policy and supply a credential without exposing it to the SDK. */
 export type KernelExtensionNet = {
+  deviceEngine?(name: string): DeviceEngineClient;
   fetch(
     ...args: [
       ...Parameters<ExtensionNet["fetch"]>,
@@ -498,6 +511,7 @@ export function createExtensionNet(
   deps: ExtensionNetServices & {
     log: Pick<Logger, "warn">;
     plugin: string;
+    deviceEngineGrant?(name: string): Promise<AbortSignal | undefined>;
     privateEndpointDeclared(alias: string): boolean;
     /** A serving grant (with an optional revocation signal), or why the alias is refused. */
     privateEndpointGranted(
@@ -534,6 +548,12 @@ export function createExtensionNet(
   /** Open or opening upgraded connections per org key (`""`: none), for `perInstancePerOrg`. */
   const perOrg = new Map<string, number>();
   const api: Required<KernelExtensionNet> = {
+    deviceEngine(name) {
+      return {
+        fetch: (path, init = {}) => deviceRequest(name, path, init, false),
+        upgrade: (path, init) => deviceRequest(name, path, init, true),
+      };
+    },
     async fetch(url, init, opts, authorizeWithoutAlias, credential, authoritySignal) {
       const ambient = currentScope();
       const orgs = [opts?.orgId, ambient?.kind === "org" ? ambient.orgId : undefined] as const;
@@ -1199,29 +1219,12 @@ export function createExtensionNet(
     if (deps.signal.aborted) throw closedError(kind);
     req.signal?.throwIfAborted();
     authoritySignal?.throwIfAborted();
-    const orgKey = owner ?? "";
-    if ((perOrg.get(orgKey) ?? 0) >= cfg.perInstancePerOrg) {
-      throw refusal(
-        new NetDeniedError(
-          "egress.upgrade_limit",
-          firstHost,
-          `Too many upgraded connections: this extension instance holds ${cfg.perInstancePerOrg} for ${owner === undefined ? "the deployment" : "this organization"} (net.upgrades.perInstancePerOrg). Close an open connection and retry, or ask a super admin to raise net.upgrades.`,
-        ),
-        orgId,
-        undefined,
-        kind,
-      );
-    }
-    perOrg.set(orgKey, (perOrg.get(orgKey) ?? 0) + 1);
+    const releaseInstance = reserveInstance(owner, cfg, firstHost, orgId, kind);
     let releaseLimiter: (() => void) | undefined;
-    let released = false;
     const release = () => {
-      if (released) return;
-      released = true;
       releaseLimiter?.();
-      const left = (perOrg.get(orgKey) ?? 1) - 1;
-      if (left <= 0) perOrg.delete(orgKey);
-      else perOrg.set(orgKey, left);
+      releaseLimiter = undefined;
+      releaseInstance();
     };
     const headers = req.headers;
     let alias: string | undefined;
@@ -1344,7 +1347,21 @@ export function createExtensionNet(
               ...(resolved?.sources ?? []),
               resolved?.authoritySignal,
             ].filter((signal): signal is AbortSignal => signal !== undefined);
-            return connection(outcome.value, url.href, auth.match, grants);
+            return {
+              value: outcome.value,
+              url: url.href,
+              ...(resolved !== undefined && { secret: resolved.value }),
+              ...connection({
+                kind,
+                cfg,
+                orgs,
+                owner,
+                signal: req.signal,
+                release,
+                match: auth.match,
+                grants,
+              }),
+            };
           }
           if (req.redirect !== "follow") {
             throw new NetDeniedError(
@@ -1429,80 +1446,282 @@ export function createExtensionNet(
     } finally {
       pending.delete(inFlight);
     }
+  }
 
-    function connection(
-      value: T,
-      href: string,
-      match: PrivateEndpointMatch | undefined,
-      grants: AbortSignal[],
-    ) {
-      const limits = match?.limits;
-      const policy: ConnectionPolicy = {
-        plugin: deps.plugin,
+  function connection({
+    kind,
+    cfg,
+    orgs,
+    owner,
+    signal: callerSignal,
+    release,
+    match,
+    grants,
+  }: {
+    kind: UpgradeKind;
+    cfg: UpgradeLimitsConfig;
+    orgs: readonly (string | undefined)[];
+    owner: string | undefined;
+    signal: AbortSignal | undefined;
+    release: () => void;
+    match?: PrivateEndpointMatch | undefined;
+    grants: AbortSignal[];
+  }) {
+    const limits = match?.limits;
+    const policy: ConnectionPolicy = {
+      plugin: deps.plugin,
+      kind,
+      maxMessageBytes: cfg.maxMessageBytes,
+      maxBytesIn: limits?.maxBytesIn,
+      maxBytesOut: limits?.maxBytesOut,
+      idleMs: Math.min(cfg.idleSeconds, limits?.idleSeconds ?? Number.POSITIVE_INFINITY) * 1000,
+      ...(kind === "websocket" && { pingMs: cfg.pingSeconds * 1000 }),
+      ...(limits?.maxDurationSeconds !== undefined && {
+        maxDurationMs: limits.maxDurationSeconds * 1000,
+      }),
+      bucket: limiter.bucket(deps.plugin, cfg),
+      meter: (direction, bytes) => meter(owner, direction, bytes),
+    };
+    let detach = () => {};
+    let entry: OpenUpgrade | undefined;
+    let ended = false;
+    return {
+      policy,
+      release,
+      closed(why: UpgradeCloseReason) {
+        if (ended) return;
+        ended = true;
+        detach();
+        if (entry) open.delete(entry);
+        release();
+        recordUpgradeClosed(deps.plugin, kind, why);
+      },
+      track(close: (close: KernelClose) => void) {
+        entry = { orgs, close };
+        open.add(entry);
+        recordUpgradeOpened(deps.plugin, kind);
+        const listeners: [AbortSignal, () => void][] = [
+          [deps.signal, () => close({ code: 1001, reason: "going away", why: "retired" })],
+          ...grants.map(
+            (signal) =>
+              [
+                signal,
+                () => close({ code: 1008, reason: "permission revoked", why: "revoked" }),
+              ] as [AbortSignal, () => void],
+          ),
+        ];
+        if (callerSignal !== undefined) {
+          listeners.push([callerSignal, () => close({ code: 1000, reason: "", why: "caller" })]);
+        }
+        for (const [signal, listener] of listeners) {
+          signal.addEventListener("abort", listener, { once: true });
+        }
+        detach = () => {
+          for (const [signal, listener] of listeners) {
+            signal.removeEventListener("abort", listener);
+          }
+        };
+        // a source that ended while the handshake completed
+        for (const [signal, listener] of listeners) {
+          if (signal.aborted) {
+            listener();
+            break;
+          }
+        }
+      },
+    };
+  }
+
+  function reserveInstance(
+    owner: string | undefined,
+    cfg: UpgradeLimitsConfig,
+    firstHost: string,
+    orgId: string | undefined,
+    kind: UpgradeKind,
+  ) {
+    const orgKey = owner ?? "";
+    if ((perOrg.get(orgKey) ?? 0) >= cfg.perInstancePerOrg) {
+      throw refusal(
+        new NetDeniedError(
+          "egress.upgrade_limit",
+          firstHost,
+          `Too many upgraded connections: this extension instance holds ${cfg.perInstancePerOrg} for ${owner === undefined ? "the deployment" : "this organization"} (net.upgrades.perInstancePerOrg). Close an open connection and retry, or ask a super admin to raise net.upgrades.`,
+        ),
+        orgId,
+        undefined,
         kind,
-        maxMessageBytes: cfg.maxMessageBytes,
-        maxBytesIn: limits?.maxBytesIn,
-        maxBytesOut: limits?.maxBytesOut,
-        idleMs: Math.min(cfg.idleSeconds, limits?.idleSeconds ?? Number.POSITIVE_INFINITY) * 1000,
-        ...(kind === "websocket" && { pingMs: cfg.pingSeconds * 1000 }),
-        ...(limits?.maxDurationSeconds !== undefined && {
-          maxDurationMs: limits.maxDurationSeconds * 1000,
-        }),
-        bucket: limiter.bucket(deps.plugin, cfg),
-        meter: (direction, bytes) => meter(owner, direction, bytes),
+      );
+    }
+    perOrg.set(orgKey, (perOrg.get(orgKey) ?? 0) + 1);
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+
+      const left = (perOrg.get(orgKey) ?? 1) - 1;
+      if (left <= 0) perOrg.delete(orgKey);
+      else perOrg.set(orgKey, left);
+    };
+  }
+
+  function deviceRequest(
+    name: string,
+    path: string,
+    init: DeviceEngineRequest,
+    upgrade: false,
+  ): Promise<Response>;
+  function deviceRequest(
+    name: string,
+    path: string,
+    init: DeviceEngineUpgrade,
+    upgrade: true,
+  ): Promise<ExtensionUpgradeResult>;
+  async function deviceRequest(
+    name: string,
+    path: string,
+    init: DeviceEngineRequest | DeviceEngineUpgrade,
+    upgrade: boolean,
+  ): Promise<Response | ExtensionUpgradeResult> {
+    const ambient = currentScope();
+    const owner = ambient?.kind === "org" ? ambient.orgId : undefined;
+    const guard = new AbortController();
+    pending.set(guard, [owner]);
+    const link = linkSignals([deps.signal, guard.signal]);
+    let releaseInstance: (() => void) | undefined;
+    let releaseLimit: (() => void) | undefined;
+    const release = () => {
+      releaseInstance?.();
+      releaseLimit?.();
+      releaseLimit = undefined;
+    };
+    let retained = false;
+    try {
+      if (deps.isolated && upgrade) refuseIsolated("", "upgrade");
+      const config = deps.config.get();
+      const engines = config.net.deviceEngines;
+      if (
+        deps.isolated ||
+        typeof name !== "string" ||
+        !PRIVATE_ENDPOINT_ALIAS_RE.test(name) ||
+        !engines ||
+        !Object.hasOwn(engines, name)
+      )
+        throw engineDenied();
+      const engine = engines[name];
+      const isolation = config.extensionHost.isolation;
+      if (
+        !engine?.plugins.includes(deps.plugin) ||
+        collidesWithIsolation(engine.endpoint, isolation?.engineUrl)
+      )
+        throw engineDenied();
+      if (
+        !init ||
+        typeof init !== "object" ||
+        Object.keys(init).some((k) => k !== "signal" && k !== "body" && (upgrade || k !== "method"))
+      )
+        throw engineDenied();
+      const { body, signal } = init;
+      const method = upgrade ? "POST" : ((init as DeviceEngineRequest).method ?? "GET");
+      const op = checkEngineRequest(engine, path, method, body, upgrade);
+      if (!op) throw engineDenied();
+      link.follow(signal);
+      link.signal.throwIfAborted();
+      const grant = await deps.deviceEngineGrant?.(name);
+      if (!grant) throw engineDenied();
+      link.follow(grant);
+      link.signal.throwIfAborted();
+      const cfg = upgradeConfig(deps.config);
+      if (upgrade) {
+        releaseInstance = reserveInstance(owner, cfg, "device-engine", owner, "upgrade");
+        const orgOverride =
+          owner === undefined ? undefined : await deps.upgradeOverride?.(deps.plugin, owner);
+        releaseLimit = limiter.reserve(
+          { plugin: deps.plugin, orgId: owner, orgOverride, host: "device-engine" },
+          cfg,
+        );
+      }
+      const answer = await engineExchange(
+        deps.seams?.fakeEngine,
+        engine,
+        isolation !== undefined,
+        op,
+        path,
+        body,
+        link,
+        cfg.handshakeTimeoutMs,
+      );
+      if (link.signal.aborted) {
+        answer.socket?.destroy();
+        throw engineDenied();
+      }
+      meter(owner, "out", requestBytes(body));
+      meter(owner, "in", answer.bytes.length);
+      const status = answer.status;
+      if (upgrade) {
+        const headers = new Headers();
+        if (!answer.socket) return { status, headers };
+        const opened = connection({
+          kind: "upgrade",
+          cfg,
+          orgs: [owner],
+          owner,
+          signal,
+          release,
+          grants: [grant, guard.signal],
+        });
+        const { duplex, kernelClose } = upgradeDuplex(
+          answer.socket,
+          (close) => new ConnectionGuard(opened.policy, close),
+          ({ why }) => opened.closed(why),
+        );
+        opened.track(kernelClose);
+        retained = true;
+        return { status, headers, socket: duplex };
+      }
+      if (!answer.bytes.length) return new Response(null, { status });
+      link.deadline(ENGINE_DEADLINES_MS.unread);
+      // The body was validated in full. Retain the fence until consumed, cancelled
+      // or expired, so revocation also removes pending reads.
+      const finish = () => {
+        pending.delete(guard);
+        link.dispose();
       };
-      let detach = () => {};
-      let entry: OpenUpgrade | undefined;
-      let ended = false;
-      return {
-        value,
-        url: href,
-        policy,
-        ...(resolved !== undefined && { secret: resolved.value }),
-        release,
-        closed(why: UpgradeCloseReason) {
-          if (ended) return;
-          ended = true;
-          detach();
-          if (entry) open.delete(entry);
-          release();
-          recordUpgradeClosed(deps.plugin, kind, why);
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            link.signal.addEventListener(
+              "abort",
+              () => {
+                controller.error(engineDenied());
+                finish();
+              },
+              { once: true },
+            );
+          },
+          pull(controller) {
+            controller.enqueue(new Uint8Array(answer.bytes));
+            controller.close();
+            finish();
+          },
+          cancel: finish,
         },
-        track(close: (close: KernelClose) => void) {
-          entry = { orgs, close };
-          open.add(entry);
-          recordUpgradeOpened(deps.plugin, kind);
-          const listeners: [AbortSignal, () => void][] = [
-            [deps.signal, () => close({ code: 1001, reason: "going away", why: "retired" })],
-            ...grants.map(
-              (signal) =>
-                [
-                  signal,
-                  () => close({ code: 1008, reason: "permission revoked", why: "revoked" }),
-                ] as [AbortSignal, () => void],
-            ),
-          ];
-          const callerSignal = req.signal;
-          if (callerSignal !== undefined) {
-            listeners.push([callerSignal, () => close({ code: 1000, reason: "", why: "caller" })]);
-          }
-          for (const [signal, listener] of listeners) {
-            signal.addEventListener("abort", listener, { once: true });
-          }
-          detach = () => {
-            for (const [signal, listener] of listeners) {
-              signal.removeEventListener("abort", listener);
-            }
-          };
-          // a source that ended while the handshake completed
-          for (const [signal, listener] of listeners) {
-            if (signal.aborted) {
-              listener();
-              break;
-            }
-          }
-        },
-      };
+        { highWaterMark: 0 },
+      );
+      const response = new Response(stream, {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+      retained = true;
+      return response;
+    } catch (error) {
+      throw refusal(error, owner, undefined, upgrade ? "upgrade" : "fetch");
+    } finally {
+      if (!retained || upgrade) {
+        pending.delete(guard);
+        link.dispose();
+      }
+      if (!retained) release();
     }
   }
 

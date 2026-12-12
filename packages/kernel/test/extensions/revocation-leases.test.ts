@@ -81,6 +81,29 @@ it("classifies keys by what revoking them does", () => {
   expect(unrevocableKeys(["permissions.kv", alias, "table:todos"])).toEqual(["table:todos"]);
 });
 
+it("fences only the withdrawn named device Engine and requires a new lease signal", async () => {
+  const key = "permissions.net.deviceengine:docker";
+  const alias = "permissions.net.privateendpoints:docker";
+  const approved = grant({ keys: [key, alias] });
+  const { owner, state } = leases(leaseStateOf(approved));
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  if (!lease) throw new Error("No lease");
+  expect(classifyKey(key)).toEqual({ kind: "capability" });
+  expect(unrevocableKeys([key])).toEqual([]);
+  expect(await lease.check(key)).toBe(true);
+  const signal = lease.signal(key);
+  state.grant = leaseStateOf({ ...approved, state: "partially_revoked", disabledKeys: [key] });
+  await owner.fence("p");
+  expect(signal.aborted).toBe(true);
+  expect(await lease.check(key)).toBe(false);
+  expect(await lease.check(alias)).toBe(true);
+  state.grant = leaseStateOf(approved);
+  await owner.fence("p");
+  expect(await lease.check(key)).toBe(true);
+  expect(lease.signal(key).aborted).toBe(false);
+  expect(signal.aborted).toBe(true);
+});
+
 it("revokes and restores silent invocation without withdrawing the tool or reloading", async () => {
   const registration = "permissions.tools:echo";
   const silence = "permissions.tools.silent:echo";

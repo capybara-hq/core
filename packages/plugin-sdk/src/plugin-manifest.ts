@@ -335,8 +335,20 @@ const staticExtensionManifest = z.strictObject({
             }),
           )
           .min(1)
-          .max(PRIVATE_ENDPOINT_DECLARATIONS_MAX),
+          .max(PRIVATE_ENDPOINT_DECLARATIONS_MAX)
+          .optional(),
+        deviceEngine: z
+          .array(
+            z.strictObject({
+              name: z.string().regex(PRIVATE_ENDPOINT_ALIAS_RE),
+              purpose: permissionPurpose,
+            }),
+          )
+          .min(1)
+          .max(PRIVATE_ENDPOINT_DECLARATIONS_MAX)
+          .optional(),
       })
+      .meta({ minProperties: 1 })
       .optional(),
   }),
   tables: z.array(inlineString).optional(),

@@ -15,6 +15,7 @@ import {
   type ConversationsCtx,
   CtxReadError,
   DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_ENGINE_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
   DEVICE_LOOPBACK_PORTS_KEY,
   DEVICE_PROVIDER_EXTENSION_POINT,
@@ -834,10 +835,9 @@ export function createExtensionContext(
   const tag = (fields?: Record<string, unknown>) => ({ ...fields, plugin: name });
   let closing: Promise<void> | undefined;
   const perms = manifest.permissions ?? {};
-  const privateEndpointKeys =
-    perms.net && new Set(permissionKeys({ permissions: { net: perms.net } }));
+  const netKeys = perms.net && new Set(permissionKeys({ permissions: { net: perms.net } }));
   const privateEndpointDeclared = (alias: string): boolean =>
-    privateEndpointKeys?.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) === true;
+    netKeys?.has(`${PRIVATE_ENDPOINT_KEY_PREFIX}${alias}`) === true;
   /** Denial audits being written (close waits for them, so none outlives the ctx). */
   const audits = new Set<Promise<void>>();
   const auditDenial = (item: string): void => {
@@ -2188,6 +2188,14 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
+          deviceEngineGrant: async (engine) => {
+            const key = DEVICE_ENGINE_KEY_PREFIX + engine;
+            if (!netKeys?.has(key) || !lease || !(await lease.confirm(key))) {
+              auditDenial(key);
+              return;
+            }
+            return lease.signal(key);
+          },
           reuseConnections: true,
           ...(identity.inProcess === false && { isolated: true }),
           privateEndpointDenied: (alias, reason) =>

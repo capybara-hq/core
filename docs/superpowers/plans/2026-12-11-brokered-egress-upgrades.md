@@ -247,3 +247,88 @@ outlives invocations (gateway-paired hosts, later wave); until then the child ge
    `net.upgrades`), PR2 (device-engine broker). Both are reviewed independently; merge on ci-ok and
    isolation-load green. The plugins side (slack, lark, device-docker dropping `rawEgress`) follows
    the core release under P3.1/P3.2.
+
+## 6. PR2 review decisions (2026-12-12)
+
+These limits supersede §2.6 and §5.4 where they differ. The SDK contract lands first for
+independent review. The kernel follows on the same branch. Neither step changes the proxies.
+
+- Optional `ctx.net.deviceEngine(name)` returns a client bound to a platform destination.
+  A manifest may declare up to ten unique names with bilingual purposes alongside private
+  aliases. Each requires its own sensitive, blocking `permissions.net.deviceengine:<name>`
+  grant and operator plugin allowlist entry. A declaration cannot move a revision into
+  full access. Isolated calls fail closed. Check live authority on each operation.
+- Paths include the API version. The client supplies no URL, socket, headers, credentials,
+  redirect policy or org override. The kernel validates request and response framing,
+  methods, paths, queries and JSON. Only the existing POST exec start route may switch to
+  TCP. Return the guarded duplex only after a validated 101. No attach or raw socket.
+  Never expose probe responses or Engine IDs through the client, logs or errors.
+- Require fresh measured identity at first use and on reconnect. A pin is an additional
+  constraint. Only a host genuinely without isolation may skip the isolation comparison.
+  Unknown, missing or equal identities fail closed. One connection to a proxy does not
+  prove that probes and operations reach the same backend. Refuse without that proof.
+- The Compose sandbox proxy rejects /info and the isolation guard omits ID. Keep both
+  filters intact. A backend-bound identity probe requires separate review. Default Compose
+  acceptance remains open, as do provider migration and removal of rawEgress.
+- Use fake Engines only. Assert zero dials on policy failures, zero business requests on
+  probe failures or identity mismatches, fresh checks after reconnect, teardown and limit
+  release on revocation, no identity disclosure, and denial under the current Compose ACL.
+  The last case documents a blocker and cannot satisfy Compose acceptance.
+
+### 6.1 Operation inventory and acceptance
+
+Compared the provider and HTTP client in the read-only device-docker rc.41 source snapshot
+(b25820307) with the sandbox proxy ACL. Each entry below is a literal `allowedPaths`
+selector. The broker adds no route when the operator supplies a selector. It matches the
+method and versioned path against the built-in operation first, validates parameters and
+then restricts the result to the configured set. Omission selects the full intersection.
+
+| Selector | Condition |
+| --- | --- |
+| `GET /version` | Versioned provider request |
+| `POST /containers/create` | One name parameter, cap- resource, restricted container body |
+| `GET /containers/{container}/json` | cap- resource |
+| `POST /containers/{container}/start` | No query |
+| `POST /containers/{container}/stop` | t=5 |
+| `POST /containers/{container}/restart` | t=0 |
+| `POST /containers/{container}/unpause` | No query |
+| `POST /containers/{container}/exec` | Restricted non-TTY exec creation |
+| `DELETE /containers/{container}` | force=true |
+| `GET /exec/{id}/json` | Lowercase 64-digit hex ID |
+| `POST /exec/{id}/start` | TCP upgrade only, Detach and Tty false |
+| `POST /volumes/create` | cap- volume, restricted driver options |
+| `GET /volumes/{volume}` | cap- volume |
+| `DELETE /volumes/{volume}` | cap- volume |
+| `POST /networks/create` | cap network, bridge driver |
+| `GET /networks/{network}` | cap network |
+| `DELETE /networks/{network}` | cap network |
+| `GET /images/{image}/json` | Image reference including registry and repository segments |
+| `POST /images/create` | Single encoded fromImage parameter, JSON lines response |
+
+The ACL also admits HEAD, kill, unversioned routes and other API versions. They stay
+outside this contract. The provider uses v1.44 and has no additional route. Names outside
+the ACL, unsupported options and oversized bodies remain refused. The broker alone uses
+/_ping and /info for fake backend proofs. The latter remains unavailable through Compose.
+
+Local acceptance covers all 19 templates on fake transport, negative requests and responses,
+revocation during probes, before response consumption and during duplex use, and catalog
+12 to 13 review invalidation without moving existing realms. Production requires online
+verification for every new connection, including a backend binding independent of frontend
+connection reuse. No operator assertion may substitute for it. A separate review must cover
+the identity protocol, default Compose compatibility and provider lifecycle tests, including
+image pulls, container creation, streamed exec, cleanup and failure recovery. No release or
+provider migration until those gates pass.
+
+### 6.2 First review fixes
+
+- Authorize with a grant confirmed at the current epoch. If the epoch expires or moves
+  throughout the bounded confirmation attempts, no device connection opens.
+- Network creation accepts two bridge profiles. The shared network disables inter-container
+  communication. An internal network requires Internal true, EnableIPv6 false and the
+  inhibit_ipv4 option true. Mixing profiles is refused. Inspect responses keep only size
+  from volume options and inhibit_ipv4 from network options. Start and stop can return
+  a bodyless 304.
+- Separate deadlines cap identity acquisition and probes together at 10 seconds, ordinary
+  operations at 60 seconds and image pulls at 15 minutes. Only the TCP handshake uses
+  net.upgrades.handshakeTimeoutMs. A validated body has a fresh 60 seconds to be read.
+  The caller, context, lease and revocation fence remain effective throughout.

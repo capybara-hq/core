@@ -2,6 +2,7 @@ import {
   CLIENT_KEY,
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_ENGINE_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
   deviceServiceId,
   PRIVATE_ENDPOINT_KEY_PREFIX,
@@ -680,6 +681,7 @@ export async function everApprovedDataCapability(db: KernelSchemaDb): Promise<bo
       sql<boolean>`(g.keys ?| ${sql.val([...DATA_CAPABILITY_KEYS])}::text[] or exists (
         select 1 from jsonb_array_elements_text(g.keys) as k(key)
         where k.key like 'table:%' or k.key like 'permissions.network:%'
+          or k.key like ${`${DEVICE_ENGINE_KEY_PREFIX}%`}
           or k.key like ${`${PRIVATE_ENDPOINT_KEY_PREFIX}%`}
           or k.key like ${`${SECRET_RAW_READ_KEY_PREFIX}%`}
           or k.key like ${`${SECRET_REFERENCE_KEY_PREFIX}%`}

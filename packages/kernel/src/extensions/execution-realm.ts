@@ -173,6 +173,7 @@ const IDENTITY_SLICE_FAMILIES: ReadonlySet<string> = new Set([
   // placements), permissions.setupChecks
   "permissions.network",
   "permissions.net.privateendpoints",
+  "permissions.net.deviceengine",
   "permissions.net.bearer",
   "permissions.net.credential-exchange",
   "permissions.net.basic",

@@ -51,7 +51,11 @@ export interface ExtensionPermissions {
    * review. The alias name is fixed here: the operator configures exactly this alias
    * (`net.privateEndpoints.<alias>` with this plugin in its `plugins`). One reviewed key per alias.
    */
-  net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
+  net?: {
+    privateEndpoints?: { alias: string; purpose: PermissionPurpose }[];
+    /** At most ten named device Engine brokers, each with its own sensitive permission. */
+    deviceEngine?: { name: string; purpose: PermissionPurpose }[];
+  };
   /** Reviewed policy for the identity-source OAuth exchange. */
   identityPolicy?: IdentityPolicy;
   /** Writes encrypted org secrets to the extension namespace. */
@@ -275,14 +279,28 @@ const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** The errors of `permissions.net` (only `privateEndpoints`, each alias once with a purpose). */
-function privateEndpointErrors(net: unknown): string[] {
-  if (!isObj(net) || Object.keys(net).some((key) => key !== "privateEndpoints")) {
-    return ["permissions.net accepts only privateEndpoints"];
+function netErrors(net: unknown): string[] {
+  if (
+    !isObj(net) ||
+    Object.keys(net).some((key) => key !== "privateEndpoints" && key !== "deviceEngine")
+  ) {
+    return ["permissions.net accepts only privateEndpoints and deviceEngine"];
   }
-  const list = net.privateEndpoints;
-  if (list === undefined) return ["permissions.net needs privateEndpoints"];
-  const label = "permissions.net.privateEndpoints";
+  if (net.privateEndpoints === undefined && net.deviceEngine === undefined)
+    return ["permissions.net needs privateEndpoints or deviceEngine"];
+  return [
+    ...netListErrors(net.privateEndpoints, "privateEndpoints", "alias"),
+    ...netListErrors(net.deviceEngine, "deviceEngine", "name"),
+  ];
+}
+
+function netListErrors(
+  list: unknown,
+  family: "privateEndpoints" | "deviceEngine",
+  field: "alias" | "name",
+): string[] {
+  if (list === undefined) return [];
+  const label = `permissions.net.${family}`;
   if (!Array.isArray(list) || list.length === 0) return [`${label} must be a nonempty array`];
   if (list.length > PRIVATE_ENDPOINT_DECLARATIONS_MAX) {
     return [`${label} has more than ${PRIVATE_ENDPOINT_DECLARATIONS_MAX} entries`];
@@ -292,20 +310,21 @@ function privateEndpointErrors(net: unknown): string[] {
   for (const row of list) {
     if (
       !isObj(row) ||
-      Object.keys(row).some((key) => key !== "alias" && key !== "purpose") ||
-      typeof row.alias !== "string"
+      Object.keys(row).some((key) => key !== field && key !== "purpose") ||
+      typeof row[field] !== "string"
     ) {
-      errs.push(`${label} entries must be { alias, purpose: { zh, en } }`);
+      errs.push(`${label} entries must be { ${field}, purpose: { zh, en } }`);
       continue;
     }
-    if (!PRIVATE_ENDPOINT_ALIAS_RE.test(row.alias)) {
+    const value = row[field];
+    if (!PRIVATE_ENDPOINT_ALIAS_RE.test(value)) {
       errs.push(
-        `${label} alias "${row.alias}" must be lower-case words of letters and digits joined by single hyphens, starting with a letter (at most 63 characters)`,
+        `${label} ${field} "${value}" must be lower-case words of letters and digits joined by single hyphens, starting with a letter (at most 63 characters)`,
       );
-    } else if (seen.has(row.alias)) errs.push(`${label} has duplicate alias "${row.alias}"`);
-    seen.add(row.alias);
+    } else if (seen.has(value)) errs.push(`${label} has duplicate ${field} "${value}"`);
+    seen.add(value);
     if (!validPermissionPurpose(row.purpose)) {
-      errs.push(`${label} alias "${row.alias}" needs a purpose with nonempty zh/en text`);
+      errs.push(`${label} ${field} "${value}" needs a purpose with nonempty zh/en text`);
     }
   }
   return errs;
@@ -434,7 +453,7 @@ function validateNormalizedPermissions(
       );
     }
   }
-  if (p.net !== undefined) errs.push(...privateEndpointErrors(p.net));
+  if (p.net !== undefined) errs.push(...netErrors(p.net));
   if (p.identityPolicy !== undefined) {
     if (!identityPolicySchema.safeParse(p.identityPolicy).success) {
       errs.push("permissions.identityPolicy must be a valid reviewed identity policy");

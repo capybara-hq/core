@@ -459,6 +459,23 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(await retirement.catalogFloor()).toBe(PERMISSION_CATALOG_VERSION);
   });
 
+  it("keeps existing grants unchanged across the catalog 12 to 13 rollout", async () => {
+    await clearReplicas();
+    const rev = revision("engine-rollout");
+    await record(rev, { server: ["permissions.fullaccess.rawegress"] });
+    const before = await grants.live(rev);
+    await replica("old", { catalog: 12, status: true });
+    await replica("new", { catalog: 13, status: true });
+    expect(await retirement.catalogFloor()).toBe(12);
+    await retirement.retireIsolatedPoints();
+    expect(await grants.live(rev)).toEqual(before);
+    await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 13,
+      heartbeat_at = now(), catalog_reported_at = now() WHERE replica_id = 'old'`.execute(raw);
+    expect(await retirement.catalogFloor()).toBe(13);
+    await retirement.retireIsolatedPoints();
+    expect(await grants.live(rev)).toEqual(before);
+  });
+
   it("retires surface reasons once across catalog 11 to 12 without withdrawing the permissions", async () => {
     await clearReplicas();
     const rev = revision("board-rollout");
