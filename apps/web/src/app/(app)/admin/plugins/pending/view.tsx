@@ -19,7 +19,11 @@ import { useState } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
-import { useComponentsLabel, usePluginsHead } from "../../../../../components/PluginsHead";
+import {
+  pendingPluginRows,
+  useComponentsLabel,
+  usePluginsHead,
+} from "../../../../../components/PluginsHead";
 import { usePendingRevisionText } from "../../../../../components/plugins/review/PendingRevision";
 import {
   PermissionReviewSections,
@@ -31,9 +35,7 @@ import type { AdminExtension } from "../../../../../lib/admin-extensions";
 import {
   hasUnsupportedHost,
   inventoryActionHref,
-  isPendingRevision,
   needsRepublish,
-  type PermissionInventoryEntry,
 } from "../../../../../lib/admin-permission-inventory";
 import {
   type CatalogItem,
@@ -78,7 +80,7 @@ import NotFound from "../../../not-found";
  * organizations' requests (`access`: use a plugin shown to them; `import`: bring in a marketplace
  * entry): 批准 takes effect at once, except an `import` request, whose approval stages the entry and
  * opens its import review (the scope defaults to the requesting org there); 拒绝 asks for an optional
- * reason the requester sees. From the query cache (the layout prefetched both reads
+ * reason the requester sees. From the query cache (the layout prefetched the reads
  * on a first load); the requests are a section of the page.
  */
 export default function PendingView() {
@@ -121,9 +123,11 @@ function PendingRead({ orgId }: { orgId: string | null }) {
   }
   return (
     <Pending
-      items={read.data.items}
-      requests={requests.data?.requests ?? []}
-      revisions={inventory.kind === "ready" ? inventory.data.entries.filter(isPendingRevision) : []}
+      {...pendingPluginRows(
+        read.data.items,
+        requests.data?.requests ?? [],
+        inventory.kind === "ready" ? inventory.data.entries : [],
+      )}
       extensions={extensions.kind === "ready" ? extensions.data.extensions : []}
       orgId={orgId}
     />
@@ -134,12 +138,10 @@ function Pending({
   items,
   requests,
   revisions,
+  total,
   extensions,
   orgId,
-}: {
-  items: CatalogItem[];
-  requests: CatalogRequest[];
-  revisions: PermissionInventoryEntry[];
+}: ReturnType<typeof pendingPluginRows> & {
   extensions: AdminExtension[];
   orgId: string | null;
 }) {
@@ -199,7 +201,6 @@ function Pending({
 
   const ti = useTranslations("catalog.admin.permissionInventory");
   const pendingText = usePendingRevisionText();
-  const total = items.length + requests.length + revisions.length;
   return (
     <>
       <ListPage

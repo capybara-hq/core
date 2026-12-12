@@ -611,17 +611,22 @@ describe("AppFrame contexts", () => {
     expect(screen.queryByRole("region", { name: "会话" })).toBeNull();
   });
 
-  it("/admin/*: the 插件 item counts what waits in 待确认 (pending plugins + requests)", async () => {
+  it("/admin/*: the Plugins item counts pending plugins, requests and revisions", async () => {
     stubApi({
       "GET /api/v1/admin/catalog/items?pending=true": () =>
-        json(200, { items: [{ id: "i1" }], nextOffset: null }),
+        json(200, { items: [{ id: "i1", name: "browser" }], nextOffset: null }),
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, {
+          entries: [{ plugin: "memory", candidate: null, decision: { wouldServe: false } }],
+          missingRequired: [],
+        }),
       "GET /api/v1/admin/catalog/requests": () =>
         json(200, { requests: [{ id: "r1" }, { id: "r2" }] }),
     });
     resetNavigation("/admin");
     renderFrame();
     const nav = screen.getByRole("navigation", { name: "主导航" });
-    const plugins = await within(nav).findByRole("link", { name: /^插件.*3/ });
+    const plugins = await within(nav).findByRole("link", { name: /^插件.*4/ });
     expect(plugins.getAttribute("href")).toBe("/admin/plugins");
   });
 

@@ -270,8 +270,12 @@ const atLeast = (me: Me | null, min: OrgRole): boolean =>
 /** Whether the session is a super admin's (the admin console reads nothing for anyone else). */
 const superAdmin = (me: Me | null): boolean => me?.account.isSuperAdmin === true;
 
-/** The admin 插件 head's counts: the plugins waiting for a confirmation and the pending requests. */
-const pluginsHead = () => [q(pendingPluginsQuery()), q(deploymentRequestsQuery())];
+/** The admin plugin head's counts: pending plugins, requests and revision reviews. */
+const pluginsHead = () => [
+  q(pendingPluginsQuery()),
+  q(deploymentRequestsQuery()),
+  q(permissionInventoryQuery()),
+];
 
 // The sidebar's groups name the agent most recently talked to (the shell reads them too).
 const newConversationQueries: RouteEntry["queries"] = ({ orgId }) =>
@@ -789,7 +793,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/plugins",
-    // The items, the head's counts (pending plugins, requests), the deployment's extensions (each
+    // The items, the head's counts, the deployment's extensions (each
     // plugin's extension state, the Deployment extensions block), and the marketplaces and orgs
     // that name the rows' sources and named scopes (sections).
     queries: ({ me }) =>
@@ -901,21 +905,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // The plugins waiting for a confirmation and the requests (the page and the head's counts),
     // the items, revision inventory and installed extensions for review links.
     queries: ({ me }) =>
-      superAdmin(me)
-        ? [
-            ...pluginsHead(),
-            q(catalogItemsQuery()),
-            q(permissionInventoryQuery()),
-            q(adminExtensionsQuery()),
-          ]
-        : [],
+      superAdmin(me) ? [...pluginsHead(), q(catalogItemsQuery()), q(adminExtensionsQuery())] : [],
   },
   {
     pattern: "/admin/plugins/inventory",
-    queries: ({ me }) =>
-      superAdmin(me)
-        ? [...pluginsHead(), q(catalogItemsQuery()), q(permissionInventoryQuery())]
-        : [],
+    queries: ({ me }) => (superAdmin(me) ? [...pluginsHead(), q(catalogItemsQuery())] : []),
   },
   {
     pattern: "/admin/settings",

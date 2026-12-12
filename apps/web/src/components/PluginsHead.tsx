@@ -3,28 +3,46 @@
 import { versionLabel } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
+import {
+  isPendingRevision,
+  type PermissionInventoryEntry,
+} from "../lib/admin-permission-inventory";
 import { type PluginTab, pluginTabs } from "../lib/admin-tabs";
-import type { CatalogItem, ComponentCounts } from "../lib/catalog";
+import type { CatalogItem, CatalogRequest, ComponentCounts } from "../lib/catalog";
 import {
   adminOrgsQuery,
   catalogItemsQuery,
   deploymentRequestsQuery,
   pendingPluginsQuery,
+  permissionInventoryQuery,
 } from "../lib/query/admin";
 import { retryOnMountOf } from "../lib/query/client";
 
-/**
- * How many things wait in the admin 待确认 tab: the plugins whose permissions need confirming
- * plus the pending requests (undefined until both are read, or when `enabled` is false). The
- * sidebar's 插件 item shows the same number (spec §9, Ruling I).
- */
+/** Installed revisions come first and carry the specific review or republish action.
+ * The catalog also flags unapproved installs by plugin name. Org requests are independent. */
+export function pendingPluginRows(
+  pending: CatalogItem[],
+  requests: CatalogRequest[],
+  entries: PermissionInventoryEntry[],
+) {
+  const revisions = entries.filter(isPendingRevision);
+  const reviewing = new Set(revisions.map((revision) => revision.plugin));
+  const items = pending.filter((item) => !reviewing.has(item.name));
+  return { items, requests, revisions, total: items.length + requests.length + revisions.length };
+}
+
+/** The tab and sidebar show a count only when all three reads succeeded. */
 export function usePluginPendingCount(enabled = true): number | undefined {
   const pq = pendingPluginsQuery();
   const rq = deploymentRequestsQuery();
-  const pending = useQuery({ ...pq, enabled, retryOnMount: retryOnMountOf(pq.queryKey) }).data;
-  const requests = useQuery({ ...rq, enabled, retryOnMount: retryOnMountOf(rq.queryKey) }).data;
-  if (pending === undefined || requests === undefined) return undefined;
-  return pending.items.length + requests.requests.length;
+  const iq = permissionInventoryQuery();
+  const pending = useQuery({ ...pq, enabled, retryOnMount: retryOnMountOf(pq.queryKey) });
+  const requests = useQuery({ ...rq, enabled, retryOnMount: retryOnMountOf(rq.queryKey) });
+  const inventory = useQuery({ ...iq, enabled, retryOnMount: retryOnMountOf(iq.queryKey) });
+  if (!enabled || !pending.isSuccess || !requests.isSuccess || !inventory.isSuccess)
+    return undefined;
+  return pendingPluginRows(pending.data.items, requests.data.requests, inventory.data.entries)
+    .total;
 }
 
 /**
