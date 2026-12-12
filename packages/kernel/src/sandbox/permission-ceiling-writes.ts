@@ -182,31 +182,51 @@ export class PermissionCeilingWrites {
       );
     for (const row of await candidates.forUpdate().execute()) {
       if (typeof revoke === "function" && !revoke(row.scope, row)) continue;
+      await this.revokeIntent(row);
+    }
+  }
+
+  /** A key removal locks the org once. Do not invalidate unrelated devices' epochs. */
+  @Transactional({ propagation: "mandatory" })
+  async revokeDeviceCommandsLocked(orgId: string, deviceIds: string[]) {
+    this.locks.assertHeld("org", orgId, true);
+    if (!deviceIds.length) return;
+    const commands = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("device_id", "in", deviceIds)
+      .where("method", "in", ["exec", "backgroundStart"])
+      .where("state", "in", ["admitted", "dispatching", "started-or-unknown", "background-running"])
+      .forUpdate()
+      .execute();
+    for (const row of commands) await this.revokeIntent(row);
+  }
+  private async revokeIntent(row: Selectable<SandboxOperationIntentsTable>) {
+    await this.db
+      .updateTable("sandbox_operation_intents")
+      .set({
+        state: "revoked",
+        outcome_unknown: row.state !== "admitted",
+        updated_at: new Date(),
+      })
+      .where("operation_id", "=", row.operation_id)
+      .where("org_id", "=", row.org_id)
+      .execute();
+    if (row.state === "background-running")
       await this.db
-        .updateTable("sandbox_operation_intents")
-        .set({
-          state: "revoked",
-          outcome_unknown: row.state !== "admitted",
-          updated_at: new Date(),
-        })
+        .updateTable("background_tasks")
+        .set({ launch_state: "cancel-pending", cancel_requested_at: new Date() })
         .where("operation_id", "=", row.operation_id)
         .where("org_id", "=", row.org_id)
+        .where("launch_state", "=", "acknowledged")
         .execute();
-      if (row.state === "background-running")
-        await this.db
-          .updateTable("background_tasks")
-          .set({ launch_state: "cancel-pending", cancel_requested_at: new Date() })
-          .where("operation_id", "=", row.operation_id)
-          .where("org_id", "=", row.org_id)
-          .where("launch_state", "=", "acknowledged")
-          .execute();
-      await this.outbox.add({
-        queue: "cap-kernel-maintenance",
-        name: "sandbox-operation-revoke",
-        jobId: `sandbox-operation-revoke-${row.operation_id}`,
-        data: { operationId: row.operation_id },
-      });
-    }
+    await this.outbox.add({
+      queue: "cap-kernel-maintenance",
+      name: "sandbox-operation-revoke",
+      jobId: `sandbox-operation-revoke-${row.operation_id}`,
+      data: { operationId: row.operation_id },
+    });
   }
   /** The devices among `deviceIds` with a Full access consent given as a device with an owner. */
   private async ownerConsentDevices(deviceIds: readonly string[]): Promise<Set<string>> {

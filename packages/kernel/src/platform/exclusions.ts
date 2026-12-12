@@ -42,6 +42,21 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Human security consent: signing keys and approvals are managed by the device owner in a human session",
   },
   {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/delegations",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can manage signed delegations",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/devices/:id/delegations",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can manage signed delegations",
+  },
+  {
+    route: "DELETE /api/v1/orgs/:orgId/devices/:id/delegations/:delegationId",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can manage signed delegations",
+  },
+  {
     route: "GET /api/v1/orgs/:orgId/devices/:id/signing-requests",
     category: "human-only",
     reason:

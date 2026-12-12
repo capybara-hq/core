@@ -13,6 +13,7 @@ import type { ModelRef } from "../agents/definition.js";
 import { ConversationAccess } from "../conversations/access.js";
 import { readMessageContext } from "../conversations/message-context.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
@@ -43,6 +44,7 @@ import { ProviderRegistry } from "../runtime/providers.js";
 import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
+import { liveDelegation } from "../signing/live-delegation.js";
 import { isTimeZone } from "../time-zone.js";
 import {
   readOrgGitPushDenials,
@@ -340,6 +342,7 @@ export interface ChatTarget {
 @Injectable()
 export class AutomationsService {
   constructor(
+    @Inject(DevicesService) private readonly devices: DevicesService,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
@@ -429,12 +432,14 @@ export class AutomationsService {
     };
     await this.checkPick(orgId, accountId, agent, target.mode, pick);
     const expiresAt = expiryOf(input.expiresAt ?? null, trigger, now, settings);
+    const deviceId = await this.taskDeviceOf(orgId, { ...target, deviceId: pick.deviceId });
+    const pending = deviceId !== null && (await this.devices.needsSigning(orgId, deviceId));
     const grants = await this.resolveGrants(
       orgId,
       role,
       agent,
       input.grants ?? [],
-      await this.taskDeviceOf(orgId, { ...target, deviceId: pick.deviceId }),
+      deviceId,
       source,
     );
     const id = randomUUID();
@@ -450,8 +455,8 @@ export class AutomationsService {
       ...target,
       ...pick,
       unattendedAsk: input.unattendedAsk ?? null,
-      status: "active",
-      nextRunAt: fireAt(trigger, now, jitter),
+      status: pending ? "paused" : "active",
+      nextRunAt: pending ? null : fireAt(trigger, now, jitter),
       jitterSeconds: jitter,
       expiresAt,
     });
@@ -614,6 +619,16 @@ export class AutomationsService {
       if (pick.model !== task.model) changes.model = pick.model;
       if (pick.effort !== task.effort) changes.effort = pick.effort;
       if (pick.deviceId !== task.deviceId) changes.deviceId = pick.deviceId;
+      const nextDevice = await this.taskDeviceOf(orgId, { ...target, deviceId: pick.deviceId });
+      if (
+        task.status === "active" &&
+        nextDevice &&
+        nextDevice !== (await this.taskDeviceOf(orgId, task)) &&
+        (await this.devices.needsSigning(orgId, nextDevice))
+      ) {
+        changes.status = "paused";
+        changes.nextRunAt = null;
+      }
     }
     if (patch.expiresAt !== undefined) {
       changes.expiresAt = expiryOf(patch.expiresAt, changes.trigger ?? task.trigger, now, settings);
@@ -659,6 +674,21 @@ export class AutomationsService {
   async resume(orgId: string, actor: AutomationActor, id: string): Promise<Automation> {
     const { task, byAdmin } = await this.lockManaged(orgId, actor.accountId, id, "automations.use");
     if (task.status === "active") return task;
+    const deviceId = await this.taskDeviceOf(orgId, task);
+    if (
+      deviceId &&
+      (await this.devices.needsSigning(orgId, deviceId)) &&
+      !(await liveDelegation(this.db.db, {
+        orgId,
+        accountId: task.accountId,
+        deviceId,
+        taskId: id,
+      }))
+    )
+      throw new ApiError(
+        "delegation_required",
+        "Sign a delegation for this automation before enabling it.",
+      );
     if (task.status === "ended") throw new ApiError("conflict", "This automation has ended");
     const settings = await readAutomationSettings(this.db.db, this.config, orgId);
     if (!settings.enabled) throw automationDisabled();

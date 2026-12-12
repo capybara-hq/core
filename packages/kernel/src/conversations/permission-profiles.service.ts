@@ -13,6 +13,9 @@ import { PermissionAuthorityEpochStore } from "../sandbox/permission-authority-e
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { PermissionTransitions } from "../sandbox/permission-transitions.js";
+import { Delegations } from "../signing/delegations.service.js";
+import { liveDelegation } from "../signing/live-delegation.js";
+import { SigningRequests } from "../signing/signing-requests.service.js";
 import { EventLog } from "./event-log.js";
 import type { ConversationEvent } from "./events.js";
 import { PermissionProfileStore } from "./permission-profile-store.js";
@@ -28,6 +31,8 @@ export class PermissionProfilesService {
     @Inject(DeviceAccess) private readonly devices: DeviceAccess,
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
+    @Inject(SigningRequests) private readonly signing: SigningRequests,
+    @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(EventLog) private readonly events: EventLog,
   ) {}
   preview(orgId: string, accountId: string, deviceId: string, project?: string) {
@@ -72,6 +77,15 @@ export class PermissionProfilesService {
     await this.locks.acquire(subject, { kind: "write", level: "root" });
     await this.epochs.readLocked(subject);
     await this.assertAllowed(orgId, selection.profile);
+    if (
+      deviceId &&
+      selection.profile !== "request-approval" &&
+      (await this.facts.readDevice(orgId, deviceId)).owner
+    )
+      throw new ApiError(
+        "delegation_required",
+        "Start this conversation with Request approval, then sign a delegation before switching profiles.",
+      );
     const oldProfile = await this.defaultProfile(orgId);
     const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
     await this.db
@@ -146,7 +160,7 @@ export class PermissionProfilesService {
       rootConversationId: id,
       ...(row.device_id ? { deviceId: row.device_id } : {}),
     };
-    return withTransactionFencePrelude(
+    const result = await withTransactionFencePrelude(
       () => this.locks.acquire(subject, { kind: "write", level: "root" }),
       () =>
         this.setLocked(orgId, id, accountId, body, {
@@ -154,6 +168,20 @@ export class PermissionProfilesService {
           projectName: row.project_name,
           projectPath: row.project_path,
         }),
+    );
+    if (result.revision !== undefined) return { revision: result.revision };
+    // The narrow default grants no new paths. The person can select roots, hosts,
+    // services or outside access explicitly on the device delegation endpoint.
+    const signingRequest = await this.signing.create(
+      await this.delegations.prepare(
+        { orgId, accountId, deviceId: result.deviceId },
+        { conversationId: id, kinds: ["directory"] },
+      ),
+    );
+    throw new ApiError(
+      "delegation_required",
+      "Sign a delegation for this conversation before switching profiles.",
+      [{ signingRequest }],
     );
   }
   @Transactional()
@@ -187,6 +215,18 @@ export class PermissionProfilesService {
     if (row.permission_revision !== body.expectedRevision)
       throw new ApiError("conflict", "Permissions changed; refresh and retry");
     await this.assertAllowed(orgId, body.profile);
+    if (
+      row.device_id &&
+      body.profile !== "request-approval" &&
+      (await this.facts.readDevice(orgId, row.device_id)).owner &&
+      !(await liveDelegation(this.db.db, {
+        orgId,
+        accountId,
+        deviceId: row.device_id,
+        rootConversationId: id,
+      }))
+    )
+      return { deviceId: row.device_id };
     const consent = await this.consent(
       orgId,
       accountId,

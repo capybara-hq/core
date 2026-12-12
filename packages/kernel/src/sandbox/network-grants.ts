@@ -159,7 +159,7 @@ export class NetworkGrants {
   }
 
   /** The run tree's once-approved hosts as exec grants (source: the root run). */
-  private async runGrants(input: {
+  async runGrants(input: {
     orgId: string;
     runId: string;
     deviceId: string;
