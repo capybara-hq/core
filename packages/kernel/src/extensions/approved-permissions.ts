@@ -21,6 +21,7 @@ import {
   sql,
 } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
+import { currentScope } from "../infra/database/org-scope.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { enabledExtensionsQuery } from "./enabled.js";
 import { STALE_RECONCILE_PERIODS } from "./lifecycle-topics.js";
@@ -95,7 +96,7 @@ export function freshReplica<DB, TB extends keyof DB>(
       ? sql`${staleSeconds}::int`
       : sql`coalesce(nullif(current_setting(${REPLICA_STALE_SECONDS_SETTING}, true), '')::int, ${DEFAULT_REPLICA_STALE_SECONDS}::int)`;
   void eb;
-  return sql<boolean>`${sql.ref(`${alias}.heartbeat_at`)} > now() - make_interval(secs => ${seconds})`;
+  return sql<boolean>`${sql.ref(`${alias}.heartbeat_at`)} > clock_timestamp() - make_interval(secs => ${seconds})`;
 }
 
 /**
@@ -703,8 +704,16 @@ export interface InstallWarmPermit {
   permissions: PermissionSet;
 }
 
-/** Internal predicate for a migration or lane preparation. Both revisions must still be live. */
+function assertInstallScope(orgId: string | undefined) {
+  if (orgId === undefined) return;
+  const scope = currentScope();
+  if (scope?.kind !== "org" || scope.orgId !== orgId)
+    throw new Error("Expected the matching org scope for cutover");
+}
+
+/** During continuity preparation only the attempt's exact source grants warm authority. */
 export function warmInstallQuery(db: KernelSchemaDb, permit: InstallWarmPermit, orgId?: string) {
+  assertInstallScope(orgId);
   let q = grants(db)
     .innerJoin("extension_install_attempts as a", "a.plugin", "g.plugin")
     .innerJoin("extension_installs as i", "i.name", "a.plugin")
@@ -735,11 +744,34 @@ export function warmInstallQuery(db: KernelSchemaDb, permit: InstallWarmPermit, 
     .whereRef("p.package_name", "=", "old_package.package_name")
     .whereRef("p.version", "=", "a.target_version")
     .whereRef("p.sha512", "=", "a.target_sha512")
-    .whereRef("g.version", "=", "a.target_version")
-    .whereRef("g.sha512", "=", "a.target_sha512")
-    .whereRef("g.generation", "=", "a.target_generation")
-    .whereRef("g.review_hash", "=", "a.review_hash")
-    .where("g.state", "=", "approved");
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb("g.version", "=", eb.ref("a.target_version")),
+          eb("g.sha512", "=", eb.ref("a.target_sha512")),
+          eb("g.generation", "=", eb.ref("a.target_generation")),
+          eb("g.review_hash", "=", eb.ref("a.review_hash")),
+          eb("g.state", "=", "approved"),
+        ]),
+        eb.and([
+          eb("a.target_generation", "is", null),
+          eb("g.version", "=", eb.ref("a.previous_version")),
+          eb("g.sha512", "=", eb.ref("a.previous_sha512")),
+          eb("g.generation", "=", eb.ref("a.previous_generation")),
+          // A separate review or terminal history supersedes the proposal.
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("extension_revision_grants as history")
+                .select("history.plugin")
+                .whereRef("history.plugin", "=", "a.plugin")
+                .whereRef("history.version", "=", "a.target_version")
+                .whereRef("history.sha512", "=", "a.target_sha512"),
+            ),
+          ),
+        ]),
+      ]),
+    );
   if (!autoGrantsCount())
     q = q.where("g.authority", "<>", "auto").where("old_grant.authority", "<>", "auto");
   for (const key of blockingKeys(permissionKeysOf(permit.permissions))) q = q.where(servesKey(key));
@@ -764,7 +796,9 @@ export async function mayPrewarmInstall(
   return row !== undefined;
 }
 
-/** Only the old invocation's recheck may use this, never fresh admission or a retry. */
+/** Only the old invocation's recheck may use this, never fresh admission or a retry.
+ * The caller must bracket this read with a fresh grant epoch and revalidate on change.
+ * Pass the original invocation's org, generation and permission set. */
 export async function confirmInstallPredecessor(
   db: KernelSchemaDb,
   input: {
@@ -776,6 +810,7 @@ export async function confirmInstallPredecessor(
     permissions: PermissionSet;
   },
 ): Promise<boolean> {
+  assertInstallScope(input.orgId);
   let q = grants(db)
     .innerJoin("extension_install_attempts as a", "a.plugin", "g.plugin")
     .innerJoin("extension_installs as i", "i.name", "a.plugin")

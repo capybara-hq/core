@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -35,6 +35,7 @@ const candidate = {
   targetGeneration: 1,
   reviewHash: "target",
   configHash: "cfg",
+  drainSeconds: 30,
   permissions,
 };
 const peers = ["first", "second"].map((replicaId) => ({
@@ -52,6 +53,12 @@ beforeAll(async () => {
     handles.db,
     handles.txHost,
     new PluginInstallLock(handles.xactLock, handles.txHost),
+    {
+      prepareForCutover: async () => {
+        throw new Error("Expected the target's own grant");
+      },
+    },
+    new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX),
   );
 });
 afterAll(async () => {
@@ -168,6 +175,9 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   });
   expect(await mayPrewarmInstall(db, permit)).toBe(true);
   expect(await mayPrewarmInstall(db, { ...permit, configHash: "stale" })).toBe(false);
+  await expect
+    .soft(withOrgScope("excluded", () => mayPrewarmInstall(db, permit, "allowed")))
+    .rejects.toThrow(/org scope/);
   expect(await withOrgScope("allowed", () => mayPrewarmInstall(db, permit, "allowed"))).toBe(true);
   expect(await withOrgScope("excluded", () => mayPrewarmInstall(db, permit, "excluded"))).toBe(
     false,
@@ -189,6 +199,73 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   );
   for (const peer of peers) expect(await store.acknowledge(permit, peer, "freezing")).toBe(true);
   expect(await publishable()).toBe(true);
+  await db
+    .insertInto("extension_replica_status")
+    .values({
+      replica_id: "legacy",
+      plugin,
+      version: "1",
+      sha256: a,
+      source: "install",
+      state: "loaded",
+      reason: null,
+      detail: null,
+      serving_sha256: a,
+      serving_sha512: old.sha512,
+      http_replica_id: null,
+      heartbeat_at: sql<Date>`now()`,
+    })
+    .execute();
+  expect.soft(await publishable(), "serving without isolation heartbeat").toBe(false);
+  await db.deleteFrom("extension_replica_status").where("replica_id", "=", "legacy").execute();
+  await db
+    .insertInto("extension_replica_isolation")
+    .values({
+      replica_id: "joining",
+      state: "available",
+      cutover_incarnation: randomUUID(),
+      cutover_protocol: CUTOVER_PROTOCOL,
+      cutover_reported_at: sql<Date>`now()`,
+    })
+    .execute();
+  expect.soft(await publishable(), "joining replica").toBe(false);
+  const heartbeat = (time: ReturnType<typeof sql<Date>>) =>
+    db
+      .updateTable("extension_replica_isolation")
+      .set({ heartbeat_at: time, cutover_reported_at: time })
+      .where("replica_id", "=", second.replicaId)
+      .execute();
+  await heartbeat(sql<Date>`now()-interval '1 day'`);
+  expect.soft(await publishable(), "replacement with same member count").toBe(false);
+  await db.deleteFrom("extension_replica_isolation").where("replica_id", "=", "joining").execute();
+  expect.soft(await publishable(), "departed replica").toBe(false);
+  await heartbeat(sql<Date>`now()`);
+  await db
+    .updateTable("extension_install_participants")
+    .set({ frozen_at: sql<Date>`clock_timestamp()-interval '6 seconds'` })
+    .where("attempt_id", "=", permit.attemptId)
+    .where("replica_id", "=", first.replicaId)
+    .execute();
+  expect.soft(await publishable(), "stale freeze receipt").toBe(false);
+  expect(await store.acknowledge(permit, first, "freezing")).toBe(true);
+  expect(await publishable()).toBe(true);
+
+  // Expire the attempt between the initial check and the receipt read in this transaction.
+  const membership = store as unknown as {
+    live(plugin: string): Promise<{ id: string; incarnation: string | null }[]>;
+  };
+  const live = membership.live.bind(store);
+  const spy = vi.spyOn(membership, "live").mockImplementationOnce(async (name) => {
+    const members = await live(name);
+    await handles.db.db
+      .updateTable("extension_install_attempts")
+      .set({ expires_at: sql<Date>`clock_timestamp()` })
+      .where("id", "=", permit.attemptId)
+      .execute();
+    return members;
+  });
+  expect.soft(await publishable(), "expired while checking receipts").toBe(false);
+  spy.mockRestore();
   // The catalog transaction rolled back. No successful warm or freeze ever publishes B.
   await store.abort(plugin, permit.attemptId);
   expect(await publishable()).toBe(false);
@@ -298,6 +375,56 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   const confirm = (orgId: string) =>
     withOrgScope(orgId, () => confirmInstallPredecessor(db, { ...original, orgId }));
   expect(await confirm("allowed")).toBe(true);
+  await expect
+    .soft(
+      withOrgScope("excluded", () =>
+        confirmInstallPredecessor(db, { ...original, orgId: "allowed" }),
+      ),
+    )
+    .rejects.toThrow(/org scope/);
+  expect
+    .soft(await confirmInstallPredecessor(db, { ...original, sha256: b }), "wrong predecessor sha")
+    .toBe(false);
+  for (const revision of [old, target]) {
+    const change = (state: "revoked" | "approved") =>
+      db
+        .updateTable("extension_revision_grants")
+        .set({ state })
+        .where("plugin", "=", plugin)
+        .where("version", "=", revision.version)
+        .execute();
+    await change("revoked");
+    expect
+      .soft(await confirmInstallPredecessor(db, original), `revoked version ${revision.version}`)
+      .toBe(false);
+    await change("approved");
+  }
+  // Isolate the enabled predicate from the independently enforced generation fence.
+  for (const desired_state of ["disabled", "enabled"] as const) {
+    const updated = await db
+      .updateTable("extension_installs")
+      .set({ desired_state })
+      .where("name", "=", plugin)
+      .returning("install_generation")
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("extension_install_attempts")
+      .set({ published_generation: updated.install_generation })
+      .where("id", "=", next.attemptId)
+      .execute();
+    expect
+      .soft(await confirmInstallPredecessor(db, original), desired_state)
+      .toBe(desired_state === "enabled");
+  }
+  await expect
+    .soft(
+      db
+        .updateTable("extension_install_attempts")
+        .set({ drain_until: sql<Date>`now()+interval '1 day'` })
+        .where("id", "=", next.attemptId)
+        .execute(),
+    )
+    .rejects.toThrow(/check constraint/);
   expect(await confirm("excluded")).toBe(false);
   expect(await confirmInstallPredecessor(db, { ...original, generation: 2 })).toBe(false);
   expect(

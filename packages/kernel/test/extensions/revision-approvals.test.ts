@@ -6,8 +6,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { mayPrewarmInstall } from "../../src/extensions/approved-permissions.js";
 import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
+import { CUTOVER_PROTOCOL, InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.job.js";
 import { reviewDisplay, revisionReviewHash } from "../../src/extensions/review-hash.js";
@@ -524,7 +527,110 @@ describe("promotion", () => {
     expect(await grants.live(b.revision)).toBeUndefined();
     expect(await grants.installRevisions(name)).toEqual(before);
     expect(await tx.run(prepare)).toMatchObject({ status: "prepared", continued: true });
+    expect(await grants.live(b.revision)).toBeUndefined();
     expect(await grants.installRevisions(name)).toEqual(before);
+    const serving = await db
+      .updateTable("extension_installs")
+      .set({ desired_state: "enabled" })
+      .where("name", "=", name)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    const attempts = k.app.get(InstallAttempts);
+    const stage = () =>
+      attempts.prepare({
+        plugin: name,
+        previousSha: a.sha256,
+        sha256: b.sha256,
+        installGeneration: serving.install_generation,
+        permissions: set,
+        configHash: "fixture",
+        drainSeconds: 30,
+        continuity: { publisher },
+      });
+    // Model the grant part of a failed publication inside one rollback-only transaction.
+    await expect(
+      tx.run(async () => {
+        const snapshot = k.app.get(KernelDb).db;
+        const peers = await snapshot
+          .updateTable("extension_replica_isolation")
+          .set({
+            state: "available",
+            cutover_protocol: CUTOVER_PROTOCOL,
+            cutover_incarnation: sql<string>`gen_random_uuid()`,
+            cutover_reported_at: sql<Date>`now()`,
+            heartbeat_at: sql<Date>`now()`,
+          })
+          .returningAll()
+          .execute();
+        const staged = await stage();
+        await snapshot
+          .updateTable("extension_install_attempts")
+          .set({ migrated_at: sql<Date>`clock_timestamp()` })
+          .where("id", "=", staged.attemptId)
+          .execute();
+        for (const phase of ["warming", "freezing"] as const) {
+          for (const peer of peers) {
+            if (!peer.cutover_incarnation) throw new Error("Missing incarnation");
+            expect(
+              await attempts.acknowledge(
+                staged,
+                {
+                  replicaId: peer.replica_id,
+                  incarnation: peer.cutover_incarnation,
+                  targetsHash: "ready",
+                },
+                phase,
+              ),
+            ).toBe(true);
+          }
+          if (phase === "warming") expect(await attempts.freeze(staged)).toBe(true);
+        }
+        const grant = await attempts.promoteFrozenGrant(staged, { publisher });
+        expect(grant.source).toBe("continuity");
+        expect((await grants.live(b.revision))?.reviewHash).toBe(grant.reviewHash);
+        expect((await grants.installRevisions(name)).approved).toMatchObject(b.revision);
+        throw new Error("Catalog rejected publication");
+      }),
+    ).rejects.toThrow("Catalog rejected publication");
+    expect(await grants.live(b.revision)).toBeUndefined();
+    expect(await grants.installRevisions(name)).toEqual(before);
+    const permit = await tx.run(stage);
+    expect(
+      await db
+        .selectFrom("extension_install_attempts")
+        .selectAll()
+        .where("id", "=", permit.attemptId)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({
+      previous_version: a.revision.version,
+      previous_sha512: a.revision.sha512,
+      previous_generation: serving.approved_generation,
+      target_generation: null,
+      review_hash: expect.stringMatching(/^continuity:/),
+    });
+    expect(
+      await ensureMigrated(
+        { db, dbUrl: pgc.url, bus: { publish: async () => {} } },
+        name,
+        b.sha256,
+        undefined,
+        permit,
+      ),
+    ).toBe("migrated");
+    expect(await mayPrewarmInstall(db, permit)).toBe(true);
+    expect(await grants.live(b.revision)).toBeUndefined();
+    await attempts.abort(name, permit.attemptId);
+    expect(await mayPrewarmInstall(db, permit)).toBe(false);
+    await db
+      .updateTable("extension_installs")
+      .set({ desired_state: "disabled" })
+      .where("name", "=", name)
+      .execute();
+    await grants.revoke(a.revision, null);
+    await asPlatform("install after abandoning preparation", () =>
+      k.app.get(ExtensionAdminOps).install(name, b.sha256, null),
+    );
+    expect(await grants.installRevisions(name)).toMatchObject({ candidate: b.revision });
   });
 
   it("promotes under its own grant, continues to a later revision, and rolls back to its own grant", async () => {

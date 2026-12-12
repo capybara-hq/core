@@ -1972,7 +1972,8 @@ export interface ExtensionInstallAttemptsTable {
   target_sha: string;
   target_version: string;
   target_sha512: string;
-  target_generation: number;
+  target_generation: number | null;
+  drain_seconds: number;
   review_hash: string;
   config_hash: string;
   phase: Generated<"warming" | "freezing" | "published" | "aborted">;

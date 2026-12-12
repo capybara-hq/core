@@ -6,14 +6,15 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { freshReplica, type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
 import { PluginInstallLock } from "./locks.js";
+import { ExtensionRevisionApprovals, type PromotionEvidence } from "./revision-approvals.js";
+import { ExtensionRevisionGrants } from "./revision-grants.js";
 
 export const CUTOVER_PROTOCOL = 1;
 type Preparation = Omit<InstallWarmPermit, "attemptId"> & {
   previousSha: string;
   installGeneration: string;
-  targetGeneration: number;
-  reviewHash: string;
-};
+  drainSeconds: number;
+} & ({ targetGeneration: number; reviewHash: string } | { continuity: PromotionEvidence });
 
 interface Receipt {
   replicaId: string;
@@ -21,13 +22,16 @@ interface Receipt {
   targetsHash: string;
 }
 
-/** Durable preparation only. No method here moves an install or promotes a grant. */
+/** Durable preparation and the grant part of the caller's publication transaction. */
 @Injectable()
 export class InstallAttempts {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PluginInstallLock) private readonly installs: PluginInstallLock,
+    @Inject(ExtensionRevisionApprovals)
+    private readonly approvals: Pick<ExtensionRevisionApprovals, "prepareForCutover">,
+    @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
   ) {}
 
   /** Join the transaction that checked the source, package integrity, consent and placement. */
@@ -47,22 +51,48 @@ export class InstallAttempts {
     if (!current?.approved_version || !current.approved_sha512 || !current.approved_generation)
       throw new Error("The serving extension changed. Review the update again.");
     const target = await db
-      .selectFrom("extension_packages as p")
-      .innerJoin("extension_revision_grants as g", (j) =>
-        j
-          .onRef("g.plugin", "=", "p.name")
-          .onRef("g.sha512", "=", "p.sha512")
-          .onRef("g.version", "=", "p.version"),
-      )
-      .select(["g.version", "g.sha512"])
-      .where("p.name", "=", input.plugin)
-      .where("p.sha256", "=", input.sha256)
-      .where("g.generation", "=", input.targetGeneration)
-      .where("g.review_hash", "=", input.reviewHash)
-      .where("g.state", "=", "approved")
-      .forShare("g")
+      .selectFrom("extension_packages")
+      .select(["version", "sha512"])
+      .where("name", "=", input.plugin)
+      .where("sha256", "=", input.sha256)
       .executeTakeFirst();
-    if (!target) throw new Error("Review the exact target revision before staging it.");
+    if (!target?.sha512) throw new Error("Review the exact target revision before staging it.");
+    const revision = { plugin: input.plugin, version: target.version, sha512: target.sha512 };
+    let reviewHash: string;
+    let generation: number | null;
+    if ("continuity" in input) {
+      const plan = await this.approvals.prepareForCutover(
+        revision,
+        input.permissions,
+        input.continuity,
+        "upgrade",
+      );
+      if (
+        plan.status !== "prepared" ||
+        !plan.continued ||
+        plan.source.revision.version !== current.approved_version ||
+        plan.source.revision.sha512 !== current.approved_sha512 ||
+        plan.source.generation !== current.approved_generation
+      )
+        throw new Error("The serving grant no longer covers this update.");
+      reviewHash = plan.proposal.reviewHash;
+      generation = null;
+    } else {
+      const grant = await db
+        .selectFrom("extension_revision_grants")
+        .select("generation")
+        .where("plugin", "=", revision.plugin)
+        .where("version", "=", revision.version)
+        .where("sha512", "=", revision.sha512)
+        .where("generation", "=", input.targetGeneration)
+        .where("review_hash", "=", input.reviewHash)
+        .where("state", "=", "approved")
+        .forShare()
+        .executeTakeFirst();
+      if (!grant) throw new Error("Review the exact target revision before staging it.");
+      generation = grant.generation;
+      reviewHash = input.reviewHash;
+    }
     await db
       .deleteFrom("extension_install_attempts")
       .where("plugin", "=", input.plugin)
@@ -97,8 +127,9 @@ export class InstallAttempts {
         target_sha: input.sha256,
         target_version: target.version,
         target_sha512: target.sha512,
-        target_generation: input.targetGeneration,
-        review_hash: input.reviewHash,
+        target_generation: generation,
+        review_hash: reviewHash,
+        drain_seconds: input.drainSeconds,
         config_hash: input.configHash,
         expires_at: sql<Date>`clock_timestamp() + interval '120 seconds'`,
       })
@@ -244,6 +275,44 @@ export class InstallAttempts {
       })
       .executeTakeFirst();
     return result.numUpdatedRows === 1n;
+  }
+
+  /**
+   * Join publication only. The caller must publish the install and the returned generation
+   * on this attempt before the freeze expires in this same transaction, or roll it all back.
+   * The barrier holds the exact source under FOR SHARE until commit. Recompute the proposal
+   * with freshly verified publisher evidence before creating any reusable authority.
+   */
+  @Transactional({ propagation: "mandatory" })
+  async promoteFrozenGrant(permit: InstallWarmPermit, evidence: PromotionEvidence) {
+    if (!(await this.barrier(permit, "freezing")))
+      throw new Error("The cutover barrier is no longer satisfied.");
+    const attempt = await warmInstallQuery(this.kdb.db, permit)
+      .where("a.phase", "=", "freezing")
+      .select(["a.target_version", "a.target_sha512", "a.target_generation", "a.review_hash"])
+      .executeTakeFirstOrThrow();
+    const revision = {
+      plugin: permit.plugin,
+      version: attempt.target_version,
+      sha512: attempt.target_sha512,
+    };
+    const plan = await this.approvals.prepareForCutover(
+      revision,
+      permit.permissions,
+      evidence,
+      "upgrade",
+    );
+    if (
+      plan.status !== "prepared" ||
+      (plan.continued
+        ? attempt.target_generation !== null || plan.proposal.reviewHash !== attempt.review_hash
+        : plan.grant.generation !== attempt.target_generation ||
+          plan.grant.reviewHash !== attempt.review_hash)
+    )
+      throw new Error("The prepared review changed before publication.");
+    const grant = plan.continued ? await this.grants.record(plan.proposal) : plan.grant;
+    await this.grants.promote(revision);
+    return grant;
   }
 
   @Transactional()

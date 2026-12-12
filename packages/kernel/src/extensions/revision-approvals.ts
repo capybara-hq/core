@@ -632,7 +632,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
   }
 
   /** The caller has verified the package and evidence. Keep the serving pointer on A.
-   * Recording a continuity grant joins the attempt transaction and rolls back with it. */
+   * Continuity is evidence for this attempt only. Only promotion can create a grant. */
   @Transactional({ propagation: "mandatory" })
   async prepareForCutover(
     candidate: RevisionIdentity,
@@ -640,7 +640,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     evidence: PromotionEvidence,
     kind: PromotionKind,
   ) {
-    return this.resolvePromotion(candidate, evidence, kind, purposeRowsOf(set));
+    return this.planPromotion(candidate, evidence, kind, purposeRowsOf(set));
   }
 
   @Transactional()
@@ -671,7 +671,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     return { ...result, status: "promoted" };
   }
 
-  private async resolvePromotion(
+  private async planPromotion(
     candidate: RevisionIdentity,
     evidence: PromotionEvidence,
     kind: PromotionKind,
@@ -686,7 +686,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .forNoKeyUpdate()
       .execute();
     const own = await this.grants.live(candidate);
-    if (own) return { status: "prepared" as const, grant: own, continued: false };
+    if (own) return { status: "prepared" as const, grant: own, continued: false as const };
     const newest = await this.grants.get(candidate);
     if (newest) return pending(`its grant is ${newest.state}; it needs a new review`);
     if (kind === "rollback") return pending("a rollback is served only under its own grant");
@@ -711,10 +711,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       publisher: evidence.publisher,
     });
     if (problem) return pending(problem);
-    let grant: RevisionGrant;
-    try {
-      // The store checks continuity again under the source's share lock.
-      grant = await this.grants.record({
+    return {
+      status: "prepared" as const,
+      continued: true as const,
+      source,
+      proposal: {
         revision: candidate,
         purposes: purposes.rows,
         reviewHash: continuityReviewHash(source, candidate, purposes.rows),
@@ -723,14 +724,29 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         publisher: evidence.publisher,
         continuedFrom: source.revision,
         approvedBy: null,
-      });
+      } satisfies NewRevisionGrant,
+    };
+  }
+
+  private async resolvePromotion(
+    candidate: RevisionIdentity,
+    evidence: PromotionEvidence,
+    kind: PromotionKind,
+    purposes: PromotionPurposes,
+  ) {
+    const plan = await this.planPromotion(candidate, evidence, kind, purposes);
+    if (plan.status === "pending" || !plan.continued) return plan;
+    let grant: RevisionGrant;
+    try {
+      // Recheck continuity under the source share lock in the promotion transaction.
+      grant = await this.grants.record(plan.proposal);
     } catch (err) {
       // The source was revoked meanwhile, or no longer continues: the candidate waits.
       if (
         err instanceof RevisionGrantError &&
         (err.code === "not_live" || err.code === "not_continuous" || err.code === "terminal")
       ) {
-        return pending(err.message);
+        return { status: "pending" as const, reason: err.message };
       }
       throw err;
     }

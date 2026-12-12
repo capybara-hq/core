@@ -6,7 +6,14 @@ ALTER TABLE extension_installs ADD COLUMN IF NOT EXISTS install_generation bigin
 
 CREATE OR REPLACE FUNCTION advance_extension_install_generation() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  -- Match the grant epoch exclusions in 0234, including account erasure via SET NULL.
+  ignored constant text[] := ARRAY['installed_at','installed_by','updated_at','updated_by','install_generation'];
 BEGIN
+  IF (to_jsonb(NEW) - ignored) = (to_jsonb(OLD) - ignored) THEN
+    NEW.install_generation := OLD.install_generation;
+    RETURN NEW;
+  END IF;
   NEW.install_generation := OLD.install_generation + 1;
   RETURN NEW;
 END
@@ -33,14 +40,19 @@ CREATE TABLE IF NOT EXISTS extension_install_attempts (
   target_sha text NOT NULL,
   target_version text NOT NULL,
   target_sha512 text NOT NULL,
-  target_generation integer NOT NULL,
+  -- A continuity proposal has only its exact source and review digest until publication.
+  target_generation integer,
   review_hash text NOT NULL,
   config_hash text NOT NULL,
   phase text NOT NULL DEFAULT 'warming' CHECK (phase IN ('warming', 'freezing', 'published', 'aborted')),
   expires_at timestamptz NOT NULL,
   migrated_at timestamptz,
   published_generation bigint,
+  drain_seconds integer NOT NULL CHECK (drain_seconds > 0),
   drain_until timestamptz,
+  CHECK (drain_until <= expires_at + make_interval(secs => drain_seconds)),
+  CHECK (target_generation IS NOT NULL OR
+    (phase <> 'published' AND review_hash ~ '^continuity:[0-9a-f]{64}$')),
   CHECK (previous_sha <> target_sha),
   CHECK (phase NOT IN ('freezing','published') OR migrated_at IS NOT NULL),
   CHECK ((phase = 'published') = (published_generation IS NOT NULL)),
