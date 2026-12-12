@@ -7,6 +7,7 @@ import type {
 import type {
   BindInstanceRequest,
   DeviceResponse,
+  DeviceSignatureRefused,
   KernelRequest,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { RunningOperations } from "./activity.js";
@@ -14,6 +15,7 @@ import type { CommandLog, CommandLogEntry } from "./command-log.js";
 import { execTimingsOf } from "./exec/exec-timing.js";
 import type { InstanceBinder } from "./exec/instance-binding.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
+import type { Admission, MachineSignatures, WideningOp } from "./keys/admit.js";
 
 /** A deployment-supplied string fit for the local log: no control or format characters. */
 function clean(s: unknown, max: number): string {
@@ -29,6 +31,12 @@ function clean(s: unknown, max: number): string {
 export interface StagedOwner {
   log?: CommandLog;
   running?: RunningOperations;
+  /**
+   * The machine's signature checks (§5.4): every operation's widening parts are admitted by them
+   * before anything else runs. Production always has them (`createStagedDevice`); a session built
+   * without them (tests of other parts) checks no signature.
+   */
+  signatures?: MachineSignatures;
 }
 
 /** Appends one line to the local command log: best effort, never fails or delays an operation. */
@@ -76,7 +84,11 @@ function operationEntry(
     rules?: OperationRules;
   },
   exitCode: number | null,
-  outcome: WriteOutcome & { failure?: string; timings?: CommandLogEntry["timings"] } = {},
+  outcome: WriteOutcome & {
+    failure?: string;
+    timings?: CommandLogEntry["timings"];
+    admitted?: readonly Admission[];
+  } = {},
 ): Omit<CommandLogEntry, "time"> {
   const outside = scope.rules?.outsideSandbox === true;
   const dropped = outcome.dropped ?? [];
@@ -105,7 +117,55 @@ function operationEntry(
     ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
     ...(conflicts.length > 0 && { conflicts: conflicts.map((p) => clean(p, 4096)) }),
     ...(outcome.timings && { timings: outcome.timings }),
+    ...(outcome.admitted &&
+      outcome.admitted.length > 0 && {
+        signatures: outcome.admitted.map((a) => ({
+          keyId: a.keyId,
+          kind: a.kind,
+          digest: a.digest,
+          via: a.via,
+        })),
+      }),
   };
+}
+
+/**
+ * Admits the widening parts of an operation's rules by their signatures (§5.4), in this process,
+ * before the backend, any consent dialog or any worker sees the operation: a forged approval is
+ * refused here as a scope denial with the SDK's head, logged, and reported as a
+ * `signature.refused` event. Returns the admitting signatures.
+ */
+async function admitSigned(
+  sdk: typeof import("@capybara-hq/plugin-sdk"),
+  owner: StagedOwner | undefined,
+  scope: import("@capybara-hq/plugin-sdk").SandboxOperationScope,
+  op: WideningOp,
+  emit: ((e: DeviceSignatureRefused) => void) | undefined,
+): Promise<Admission[]> {
+  const signatures = owner?.signatures;
+  if (!signatures || !scope.rules) return [];
+  const verdict = await signatures.admitWidening(
+    { ...op, operationId: scope.operationId },
+    scope.rules,
+  );
+  if (verdict.ok) {
+    signatures.track(
+      { operationId: scope.operationId, admitBeforeMs: scope.admitBeforeMs },
+      verdict.admitted,
+    );
+    return verdict.admitted;
+  }
+  try {
+    emit?.({
+      type: "signature.refused",
+      kind: verdict.kind,
+      reason: verdict.reason,
+      ...(verdict.digest !== undefined && { digest: verdict.digest }),
+    });
+  } catch {
+    // the event is a report; the refusal stands either way
+  }
+  throw new sdk.SandboxScopeDeniedError(verdict.message);
 }
 
 /**
@@ -121,6 +181,8 @@ export async function serveOperationV3(
   signal: AbortSignal,
   binder?: Pick<InstanceBinder, "bind">,
   owner?: StagedOwner,
+  /** Sends a `signature.refused` event on the connection (best effort). */
+  emit?: (e: DeviceSignatureRefused) => void,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
@@ -176,6 +238,27 @@ export async function serveOperationV3(
         browse = parsed.op.startsWith("browse");
       if (parsed.op === "exec" || parsed.op === "backgroundStart") {
         const scope = sdk.parseSandboxOperationScope(a.scope);
+        // the signatures first: a forged approval never reaches a dialog or a worker
+        const admitted = await admitSigned(
+          sdk,
+          owner,
+          scope,
+          {
+            exec: {
+              command: a.command as string,
+              ...(a.cwd !== undefined && { cwd: a.cwd as string }),
+              ...(a.env !== undefined && { env: a.env as Record<string, string> }),
+              timeoutMs: a.timeoutMs as number,
+              ...(parsed.op === "backgroundStart" && {
+                background: {
+                  outputPath: a.outputPath as string,
+                  retainUntilMs: a.retainUntilMs as number,
+                },
+              }),
+            },
+          },
+          emit,
+        );
         const args = {
           command: a.command as string,
           timeoutMs: a.timeoutMs as number,
@@ -210,14 +293,18 @@ export async function serveOperationV3(
                 });
         } catch (error) {
           running?.endOperation(scope.operationId);
+          owner?.signatures?.untrack(scope.operationId);
           note(
             owner?.log,
-            operationEntry(parsed.op, scope, null, { failure: errorKind(sdk, error) }),
+            operationEntry(parsed.op, scope, null, { failure: errorKind(sdk, error), admitted }),
           );
           throw error;
         }
-        if (parsed.op === "exec") running?.endOperation(scope.operationId);
-        else if (running) await keepIfStillRunning(running, backend, handle, result, scope, signal);
+        if (parsed.op === "exec") {
+          running?.endOperation(scope.operationId);
+          owner?.signatures?.untrack(scope.operationId);
+        } else if (running)
+          await keepIfStillRunning(running, backend, handle, result, scope, signal);
         const exec = parsed.op === "exec" ? (result as ExecResult) : undefined;
         // where the command's time went (debug; the log only, never the response)
         const timings = exec && {
@@ -233,14 +320,29 @@ export async function serveOperationV3(
             ...(exec?.conflictCount !== undefined && { conflictCount: exec.conflictCount }),
             ...(exec?.mergeError !== undefined && { mergeError: exec.mergeError }),
             ...(timings && { timings }),
+            admitted,
           }),
         );
       } else {
-        const operation = prep
-          ? await backend.prepare(handle, sdk.parseSandboxPreparationScope(a.scope), signal)
-          : browse
-            ? await backend.browse(handle, sdk.parseSandboxBrowseScope(a.scope), signal)
-            : await backend.operation(handle, sdk.parseSandboxOperationScope(a.scope), signal);
+        let operation: Awaited<ReturnType<MacOperationBackend["operation"]>>;
+        if (prep)
+          operation = (await backend.prepare(
+            handle,
+            sdk.parseSandboxPreparationScope(a.scope),
+            signal,
+          )) as typeof operation;
+        else if (browse)
+          operation = (await backend.browse(
+            handle,
+            sdk.parseSandboxBrowseScope(a.scope),
+            signal,
+          )) as unknown as typeof operation;
+        else {
+          const scope = sdk.parseSandboxOperationScope(a.scope);
+          // a file operation's write roots are admitted by their signatures too
+          await admitSigned(sdk, owner, scope, {}, emit);
+          operation = await backend.operation(handle, scope, signal);
+        }
         const suffix = prep ? parsed.op.slice(7) : browse ? parsed.op.slice(6) : parsed.op;
         const method = suffix.charAt(0).toLowerCase() + suffix.slice(1);
         if (method === "stat") result = await operation.stat(a.path as string, signal);

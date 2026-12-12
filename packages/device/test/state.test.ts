@@ -24,7 +24,7 @@ const cred: Credential = {
   orgId: "o",
   deviceId: "e",
   dir: "/tmp/d",
-  protocol: 7,
+  protocol: 8,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 1_000_000,
 };

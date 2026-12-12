@@ -4,6 +4,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -130,16 +131,38 @@ export function removeOldFormatFiles(dir: string): string[] {
   return removed;
 }
 
+/**
+ * Writes `text` to `file` (0600) atomically and durably: a temporary file in the same directory,
+ * fsynced, then renamed over `file`, and the directory fsynced, so a crash leaves the old or the
+ * new content, never a torn one.
+ */
 export function writePrivate(file: string, text: string): void {
-  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+  const dir = join(file, "..");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
   try {
-    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });
+  }
+  try {
+    const d = openSync(dir, "r");
+    try {
+      fsyncSync(d);
+    } finally {
+      closeSync(d);
+    }
+  } catch {
+    // a directory fsync is not supported everywhere; the rename itself is atomic
   }
 }
 

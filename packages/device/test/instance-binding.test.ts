@@ -706,6 +706,7 @@ it("an unbound first hello admits no operation until the authenticated bind", as
         unavailableReason: "Instance binding pending",
       },
       consent: CONSENT,
+      keysRevision: { epoch: "none", revision: 0 },
       instanceGeneration: null,
     }),
     { maxFrameBytes: 69632 },

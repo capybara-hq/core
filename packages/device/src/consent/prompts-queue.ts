@@ -113,6 +113,32 @@ export class PromptsQueue {
     return dropped;
   }
 
+  /**
+   * Drops the queued prompts a verified signed `machine-consent` answered (§5.4): the
+   * outside-sandbox question, or the question about exactly this service, files digest and entry
+   * (a newer question about other files keeps waiting). Returns how many went.
+   */
+  dropAnswered(
+    subject: { kind: "outside-sandbox" } | { serviceId: string; digest: string; entry: string },
+  ): number {
+    const answered = (p: QueuedPrompt) =>
+      "kind" in subject
+        ? p.kind === "outside-sandbox"
+        : p.kind !== "outside-sandbox" &&
+          p.service.id === subject.serviceId &&
+          p.service.digest === subject.digest &&
+          p.service.entry === subject.entry;
+    if (!this.list().some(answered)) return 0;
+    let dropped = 0;
+    withStateLock(this.dir, () => {
+      const prompts = this.list();
+      const kept = prompts.filter((p) => !answered(p));
+      dropped = prompts.length - kept.length;
+      if (dropped > 0) this.write(kept);
+    });
+    return dropped;
+  }
+
   /** Drops every queued host-service prompt (host services were set to never) and returns how many. */
   dropServices(): number {
     if (!this.list().some((p) => p.kind !== "outside-sandbox")) return 0;

@@ -268,6 +268,7 @@ it("the staged session serves service bodies and stream frames on its socket", a
       background: false,
     },
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
+    keysRevision: { epoch: "none", revision: 0 },
     instanceGeneration: "g",
   };
   serveStagedSession(
@@ -397,6 +398,7 @@ it("the staged session offers binary stream data and uses it once the ready agre
         hostServices: "off",
         services: [],
       },
+      keysRevision: { epoch: "none", revision: 0 },
       instanceGeneration: "g",
     }),
     { maxFrameBytes: 69632 },

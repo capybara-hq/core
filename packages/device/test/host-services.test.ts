@@ -1226,7 +1226,7 @@ async function machineWithConnections(ids: string[]) {
       orgId: "org-1",
       deviceId: id,
       dir: join(home, "work", id),
-      protocol: 7,
+      protocol: 8,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
     });

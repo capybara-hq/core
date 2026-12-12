@@ -1,0 +1,242 @@
+import {
+  outsideSandboxSubject,
+  SandboxScopeDeniedError,
+  signedApprovalRefusalOf,
+} from "@capybara-hq/plugin-sdk";
+import { afterEach, describe, expect, it } from "vitest";
+import { REPLAY_MAX } from "../src/keys/replay-store.js";
+import {
+  createFakePasskey,
+  delegation,
+  type Machine,
+  machine,
+  ORIGIN,
+  RP_ID,
+  rules,
+  statement,
+  T0,
+  WORKSPACE,
+} from "./helpers/signing.js";
+
+let m: Machine;
+afterEach(() => m?.cleanup());
+
+const exec = { command: "make deploy", cwd: "/home/me/src/app", timeoutMs: 60_000 };
+
+describe("the machine admits widening parts only by signatures", () => {
+  it("call nonce is spent once", async () => {
+    m = await machine();
+    const subject = await outsideSandboxSubject(exec);
+    const a = await m.passkey.sign(statement("outside-sandbox", subject, "call", T0));
+    const r = rules({ outsideSandbox: true, approvals: [a] });
+    expect(await m.signatures.admitWidening({ operationId: "op-1", exec }, r)).toMatchObject({
+      ok: true,
+      admitted: [{ kind: "outside-sandbox", via: "approval" }],
+    });
+    // the same operation sent again (its answer lost) is the same use
+    expect((await m.signatures.admitWidening({ operationId: "op-1", exec }, r)).ok).toBe(true);
+    // another operation with the captured statement is a replay
+    expect(await m.signatures.admitWidening({ operationId: "op-2", exec }, r)).toMatchObject({
+      ok: false,
+      reason: "replayed",
+      kind: "outside-sandbox",
+    });
+  });
+
+  it("delegation roots enforced", async () => {
+    m = await machine();
+    const d = await m.passkey.sign(
+      delegation({ kinds: ["directory"], directories: ["/home/me/src/app"] }, T0),
+    );
+    const inside = rules({ writeRoots: [WORKSPACE, "/home/me/src/app/web"], approvals: [d] });
+    expect(await m.signatures.admitWidening({}, inside)).toMatchObject({
+      ok: true,
+      admitted: [{ kind: "directory", via: "delegation" }],
+    });
+    for (const outside of ["/home/me/src/other", "/home/me/src/app-2", "/home/me/src"])
+      expect(
+        await m.signatures.admitWidening(
+          {},
+          rules({ writeRoots: [WORKSPACE, outside], approvals: [d] }),
+        ),
+      ).toMatchObject({ ok: false, reason: "missing", kind: "directory" });
+  });
+
+  it("unsigned approved directory refused", async () => {
+    m = await machine();
+    const r = await m.signatures.admitWidening({}, rules({ writeRoots: [WORKSPACE, "/srv/data"] }));
+    expect(r).toMatchObject({ ok: false, reason: "missing", kind: "directory" });
+    // the scope denial carries the SDK head the kernel reads
+    const message = (r as { message: string }).message;
+    expect(signedApprovalRefusalOf(new SandboxScopeDeniedError(message))).toEqual({
+      reason: "missing",
+      kind: "directory",
+    });
+    // a forged approval (signed by a key the machine never pinned) is refused as such
+    const other = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
+    const forged = await other.sign(statement("directory", "/srv/data", "conversation", T0));
+    expect(
+      await m.signatures.admitWidening(
+        {},
+        rules({ writeRoots: [WORKSPACE, "/srv/data"], approvals: [forged] }),
+      ),
+    ).toMatchObject({ ok: false, reason: "unknown_key" });
+    // signed for the right key and path: admitted
+    const signed = await m.passkey.sign(statement("directory", "/srv/data", "conversation", T0));
+    expect(
+      (
+        await m.signatures.admitWidening(
+          {},
+          rules({ writeRoots: [WORKSPACE, "/srv/data"], approvals: [signed] }),
+        )
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("free-mode home needs no signature", async () => {
+    m = await machine();
+    expect(await m.signatures.admitWidening({}, rules({ writeRoots: [WORKSPACE] }))).toEqual({
+      ok: true,
+      admitted: [],
+    });
+    expect(
+      (await m.signatures.admitWidening({}, rules({ writeRoots: [`${WORKSPACE}/proj`, "/tmp/x"] })))
+        .ok,
+    ).toBe(true);
+    // even without any pinned key
+    m.cleanup();
+    m = await machine({ keys: [] });
+    expect((await m.signatures.admitWidening({}, rules({ writeRoots: [WORKSPACE] }))).ok).toBe(
+      true,
+    );
+    const r = await m.signatures.admitWidening({}, rules({ privateHosts: ["db.lan:5432"] }));
+    expect(r).toMatchObject({ ok: false, reason: "missing", kind: "private-host" });
+    expect((r as { message: string }).message).toContain("capybara-device keys add");
+  });
+
+  it("outside-sandbox with changed env refused", async () => {
+    m = await machine();
+    const signedExec = { ...exec, env: { PATH: "/usr/bin" } };
+    const a = await m.passkey.sign(
+      statement("outside-sandbox", await outsideSandboxSubject(signedExec), "call", T0),
+    );
+    const r = rules({ outsideSandbox: true, approvals: [a] });
+    for (const env of [
+      { PATH: "/tmp/evil:/usr/bin" },
+      { PATH: "/usr/bin", LD_PRELOAD: "/tmp/x.so" },
+      { PATH: "/usr/bin", NODE_OPTIONS: "--require /tmp/x.js" },
+    ])
+      expect(
+        await m.signatures.admitWidening({ operationId: "o", exec: { ...exec, env } }, r),
+      ).toMatchObject({ ok: false, reason: "missing", kind: "outside-sandbox" });
+    // a longer timeout is another exec too
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { operationId: "o", exec: { ...signedExec, timeoutMs: 600_000 } },
+          r,
+        )
+      ).ok,
+    ).toBe(false);
+    expect((await m.signatures.admitWidening({ operationId: "o", exec: signedExec }, r)).ok).toBe(
+      true,
+    );
+  });
+
+  it("a remembered approval keeps verifying after the key signed newer ones", async () => {
+    m = await machine();
+    const host = await m.passkey.sign(statement("private-host", "db.lan:5432", "device", T0));
+    const r = rules({ privateHosts: ["db.lan:5432"], approvals: [host] });
+    expect((await m.signatures.admitWidening({}, r)).ok).toBe(true);
+    // a newer signature raises the key's count past the remembered one's
+    for (let i = 0; i < 3; i++) {
+      const a = await m.passkey.sign(statement("directory", `/srv/d${i}`, "conversation", T0));
+      expect(
+        (
+          await m.signatures.admitWidening(
+            {},
+            rules({ writeRoots: [`/srv/d${i}`], approvals: [a] }),
+          )
+        ).ok,
+      ).toBe(true);
+    }
+    expect((await m.signatures.admitWidening({}, r)).ok).toBe(true);
+  });
+
+  it("a host start needs a host-service approval of exactly this service and files", async () => {
+    m = await machine();
+    const digest = `sha256:${"a".repeat(64)}`;
+    const a = await m.passkey.sign(
+      statement("host-service", digest, "call", T0, { service: "agents.claude" }),
+    );
+    const r = rules({ approvals: [a] });
+    expect(
+      await m.signatures.admitWidening(
+        {
+          operationId: "h",
+          hostStart: { service: "agents.claude", digest: `sha256:${"b".repeat(64)}` },
+        },
+        r,
+      ),
+    ).toMatchObject({ ok: false, reason: "missing", kind: "host-service" });
+    expect(
+      await m.signatures.admitWidening(
+        { operationId: "h", hostStart: { service: "agents.codex", digest } },
+        r,
+      ),
+    ).toMatchObject({ ok: false, reason: "missing" });
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { operationId: "h", hostStart: { service: "agents.claude", digest } },
+          r,
+        )
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("replay store full refuses rather than forgets", async () => {
+    m = await machine();
+    // a full store of live nonces
+    const nonces = Array.from({ length: REPLAY_MAX }, (_, i) => ({
+      nonce: `${String(i).padStart(21, "0")}A`,
+      expiresAt: T0 + 600_000,
+    }));
+    expect(m.signatures.replay.spend(nonces, T0)).toBe(true);
+    const subject = await outsideSandboxSubject(exec);
+    const a = await m.passkey.sign(statement("outside-sandbox", subject, "call", T0));
+    const r = rules({ outsideSandbox: true, approvals: [a] });
+    expect(await m.signatures.admitWidening({ operationId: "x", exec }, r)).toMatchObject({
+      ok: false,
+      reason: "replayed",
+    });
+    // nothing live was forgotten
+    expect(m.signatures.replay.seen(nonces[0]?.nonce as string)).toBe(true);
+    // once they expired, the store takes new ones again
+    m.clock.now = T0 + 600_001;
+    const b = await m.passkey.sign(statement("outside-sandbox", subject, "call", m.clock.now));
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { operationId: "y", exec },
+          rules({ outsideSandbox: true, approvals: [b] }),
+        )
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("an approval of another device or deployment is refused", async () => {
+    m = await machine();
+    const other = await m.passkey.sign(
+      statement("directory", "/srv/x", "conversation", T0, { deviceId: "dev-2" }),
+    );
+    expect(
+      await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/x"], approvals: [other] })),
+    ).toMatchObject({ ok: false, reason: "wrong_device" });
+    const late = await m.passkey.sign(statement("directory", "/srv/x", "conversation", T0 - 5_000));
+    // issued before the enrollment (T0 - 1 s): a statement of an earlier enrollment
+    expect(
+      await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/x"], approvals: [late] })),
+    ).toMatchObject({ ok: false, reason: "revoked" });
+  });
+});

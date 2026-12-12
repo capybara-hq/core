@@ -12,10 +12,14 @@ export async function confirmOnTerminal(o: {
   question: string;
   out: (line: string) => void;
   err: (line: string) => void;
+  /** Said when nothing changed for want of a terminal: on a machine with pinned keys, that the
+   * person can also allow it from Capybara with their key. */
+  hint?: string;
 }): Promise<boolean> {
   if (o.yes === true) return true;
   if (o.ask === undefined) {
     o.err("Not changed: confirm on a terminal, or pass --yes to confirm without a question.");
+    if (o.hint !== undefined) o.err(o.hint);
     return false;
   }
   const answer = (await o.ask(`${o.question} `)).trim().toLowerCase();

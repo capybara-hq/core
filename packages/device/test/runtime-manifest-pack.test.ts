@@ -16,7 +16,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { KeyStore } from "../src/keys/key-store.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
+import { createFakePasskey, DEVICE, ORG, ORIGIN, RP_ID, statement, T0 } from "./helpers/signing.js";
 
 // The published tarball must install exactly the bytes its manifest names (B4 fix round 1, I3):
 // pack it as the release does (pnpm pack: prepack bundles the runtime closure and writes the
@@ -265,4 +267,35 @@ it("a changed installed byte fails verification", async () => {
   await expect(verifyInstalled()).rejects.toThrow(
     /changed node_modules\/@anthropic-ai\/sandbox-runtime/,
   );
+});
+
+it("a signed approval verifies with the installed package's own code", async () => {
+  // the keys pinned as login pins them, and one approval signed by the pinned passkey
+  const state = join(dir, "signed-state");
+  await mkdir(state, { mode: 0o700 });
+  const passkey = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
+  new KeyStore(state).enroll([passkey.key], T0 - 1000);
+  const signed = await passkey.sign(statement("directory", "/srv/data", "conversation", T0));
+  const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
+  const forged = await stranger.sign(statement("directory", "/srv/data", "conversation", T0));
+  const script = `
+    const { MachineSignatures } = await import(${JSON.stringify(join(installed, "dist/keys/admit.js"))});
+    const s = new MachineSignatures({
+      dir: ${JSON.stringify(state)},
+      context: () => (${JSON.stringify({ origin: ORIGIN, rpId: RP_ID, orgId: ORG, deviceId: DEVICE })}),
+      baseRoots: () => [],
+      now: () => ${T0},
+    });
+    const rules = (a) => ({ writeRoots: ["/srv/data"], privateHosts: [], publicNetwork: "open", approvals: [a] });
+    const out = [];
+    for (const a of ${JSON.stringify([signed, forged])}) {
+      const r = await s.admitWidening({}, rules(a));
+      out.push(r.ok ? "ok" : r.reason);
+    }
+    console.log(JSON.stringify(out));`;
+  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: dir,
+    env,
+  });
+  expect(JSON.parse(stdout)).toEqual(["ok", "unknown_key"]);
 });

@@ -14,6 +14,7 @@ import {
   DEVICE_SERVICE_SOCKET_ENV,
   deviceServiceFilesDigest,
   FileSystemGoneError,
+  keyFingerprint,
   parseDialInMachineFrame,
   type SandboxOperationScope,
   SandboxPermissionUnsupportedError,
@@ -54,6 +55,7 @@ import { createStagedDevice, HOST_RECORD_DIR, UNBOUND_SUPPORT } from "../src/sta
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
+import { createFakePasskey } from "./helpers/signing.js";
 import { listenEcho } from "./service-fixture.js";
 
 /** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
@@ -87,7 +89,7 @@ const credential = (over: Partial<Credential> = {}): Credential => ({
   orgId: "o",
   deviceId: "d",
   dir: deviceDir,
-  protocol: 7,
+  protocol: 8,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 69632,
   ...over,
@@ -760,7 +762,7 @@ describe("staged connection (W3-M)", () => {
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
 
-  it("sends x-capybara-device-protocol capybara-device/7", async () => {
+  it("sends x-capybara-device-protocol capybara-device/8", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
@@ -769,7 +771,7 @@ describe("staged connection (W3-M)", () => {
       return conn.done;
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/7");
+    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/8");
     expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe(DEVICE_DIAL_IN_PROTOCOL);
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
@@ -792,7 +794,7 @@ describe("staged connection (W3-M)", () => {
     if (hello.type !== "hello") throw new Error("expected a hello");
     expect(hello).toEqual({
       type: "hello",
-      protocol: "capybara-device/7",
+      protocol: "capybara-device/8",
       // this process's run: every connection it makes names the same one
       programRunId: PROGRAM_RUN_ID,
       program: {
@@ -877,6 +879,7 @@ describe("staged connection (W3-M)", () => {
     const event = await k.waitFor("event", () => k.of("event")[0]);
     const body = parseDeviceFrame(event.body, "event");
     expect(body).toEqual({ type: "consent", consent: s.device.consent.read() });
+    if (body.type !== "consent") throw new Error("expected a consent event");
     expect(body.consent.epoch).toBe(hello.body.consent.epoch);
     expect(body.consent.revision).toBe(hello.body.consent.revision + 1);
     // nothing more while nothing changes
@@ -886,6 +889,38 @@ describe("staged connection (W3-M)", () => {
     rmSync(join(state, "consent.json"));
     const next = await k.waitFor("second event", () => k.of("event")[1]);
     expect(next.body.consent.epoch).not.toBe(hello.body.consent.epoch);
+  });
+
+  it("the hello carries the pinned keys and their revision; a change sends the keys event", async () => {
+    const k = await kernel();
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    const conn = connectStaged(s.device, { err: () => {}, bootId: null, consentPollMs: 10 });
+    cleanups.push(() => {
+      conn.stop();
+      return conn.done;
+    });
+    const hello = await k.waitFor("hello", () => k.of("hello")[0]);
+    // no keys yet: none listed, the empty revision
+    expect(hello.body.keys).toBeUndefined();
+    expect(hello.body.keysRevision).toEqual({ epoch: "none", revision: 0 });
+    ready(k, 0);
+    const laptop = await createFakePasskey({ rpId: "x.test", origin: "https://x.test" });
+    s.device.signatures.keys.enroll([laptop.key], Date.now());
+    const event = await k.waitFor("keys event", () =>
+      k.of("event").find((e) => e.body.type === "keys"),
+    );
+    const body = parseDeviceFrame(event.body, "event");
+    expect(body).toEqual({
+      type: "keys",
+      keys: [
+        { keyId: laptop.key.keyId, fingerprint: await keyFingerprint(laptop.key.publicKeySpki) },
+      ],
+      keysRevision: s.device.signatures.keys.revision(),
+    });
+    // the next hello reports them too
+    const next = await s.device.report();
+    expect(next.body.keys).toEqual((body as { keys: unknown }).keys);
+    expect(next.body.keysRevision).toEqual(s.device.signatures.keys.revision());
   });
 
   it("a kernel stop frame (drain) refuses new work, waits for the owned work and exits 0", async () => {
@@ -1175,7 +1210,7 @@ describe("staged connection (W3-M)", () => {
   // A 426 names the protocol the deployment serves this device with: an older deployment is to
   // be upgraded, not this program.
   for (const [kernelProtocol, expected] of [
-    ["capybara-device/8", OUTDATED_MESSAGE],
+    ["capybara-device/9", OUTDATED_MESSAGE],
     ["capybara-device/6", deploymentOutdatedMessage("capybara-device/6")],
     ["fake-dial-in/1", foreignProtocolMessage("fake-dial-in/1")],
     [undefined, OUTDATED_MESSAGE],
@@ -1189,7 +1224,7 @@ describe("staged connection (W3-M)", () => {
           : {
               error: {
                 code: "device.program_outdated",
-                message: `This device is served with ${kernelProtocol}, not capybara-device/7.`,
+                message: `This device is served with ${kernelProtocol}, not capybara-device/8.`,
               },
             };
       const s = staged({ cred: credential({ connectUrl: k.url }) });
@@ -1205,13 +1240,13 @@ describe("staged connection (W3-M)", () => {
       JSON.stringify({
         error: {
           code: "device.program_outdated",
-          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/7. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
+          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/8. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
         },
       });
     expect(outdatedMessage(body("capybara-device/4"))).toBe(
       deploymentOutdatedMessage("capybara-device/4"),
     );
-    expect(outdatedMessage(body("capybara-device/8"))).toBe(OUTDATED_MESSAGE);
+    expect(outdatedMessage(body("capybara-device/9"))).toBe(OUTDATED_MESSAGE);
   });
 
   it("a machine stop whose cancellations do not settle answers an error naming them (I-2)", async () => {
