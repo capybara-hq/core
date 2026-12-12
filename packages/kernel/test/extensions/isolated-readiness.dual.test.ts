@@ -27,7 +27,7 @@ import { createLogger } from "../../src/log.js";
 import { GatewayRole } from "../../src/roles/gateway-role.js";
 import { WorkerRole } from "../../src/roles/worker-role.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { gate, runConfig } from "../helpers/runs.js";
+import { gate, runConfig, waitFor } from "../helpers/runs.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
@@ -342,6 +342,21 @@ it("holds the joining replica until enabled policy groups without history are wa
     expect(await request(second)).toEqual({ allowed: true });
     expect(calls).toHaveBeenCalledTimes(2);
     expect(warmed).toEqual([orgId, orgId]);
+    // Startup and the withdrawal above advanced the epoch. A poll catching up during
+    // replacement authorization must fail closed, so settle it before testing the drain.
+    const { epoch } = await db
+      .selectFrom("extension_grant_epoch")
+      .select("epoch")
+      .where("id", "=", 1)
+      .executeTakeFirstOrThrow();
+    await waitFor(
+      async () => {
+        const seen = first["grantEpoch"].fresh();
+        return seen !== undefined && BigInt(seen) >= BigInt(epoch);
+      },
+      undefined,
+      "the first replica to observe the startup grant changes",
+    );
     const old = app.get(ExtensionRegistry).current(name);
     if (!old) throw new Error("Missing original generation");
     hold = gate();
