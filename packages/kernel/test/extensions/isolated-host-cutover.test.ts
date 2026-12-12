@@ -181,12 +181,13 @@ it.each(["timeout", "read_failed", "shortfall"])(
       },
       policyOrgs: async () => ["test"],
     };
-    Object.assign(previous, { revisionKey: "fixture" });
+    Object.assign(previous, { revisionKey: "fixture", hooks: [{ mode: "policy" }] });
     Object.assign(previous.manifest, { permissions: { policyHooks: ["tool.preExecute"] } });
     Object.assign(host, {
       startupPending: pending,
-      startupWarmMs: reason === "timeout" ? 0 : 120_000,
+      startupWarmMs: reason === "timeout" ? 100 : 120_000,
       log: { warn },
+      effective: { get: async () => ({ ok: true }) },
       laneDemand: store,
       grantEpoch: { ensureFresh: async () => 1 },
       capacity: () => ({ servingLanes: 2 }),
@@ -215,3 +216,199 @@ it.each(["timeout", "read_failed", "shortfall"])(
     );
   },
 );
+
+it("runs ordinary stop alongside leased requests and leaves two seconds for infra", async () => {
+  const { KernelLifecycle } = await import("../../src/lifecycle/kernel-lifecycle.js");
+  const { GracefulShutdown } = await import(
+    "../../src/infra/lifecycle/graceful-shutdown.service.js"
+  );
+  vi.useFakeTimers();
+  try {
+    const log = { warn: vi.fn(), error: vi.fn() };
+    const shutdown = new GracefulShutdown(log as never);
+    const stop = vi.fn(async () => {});
+    const blocked = () => new Promise<void>(() => {});
+    const http = {
+      finishPluginDrain: vi.fn(),
+      abortPluginRequests: vi.fn(),
+      close: vi.fn(blocked),
+      closeAllConnections: vi.fn(),
+    };
+    const worker = {
+      stopSchedules: stop,
+      drainRuns: vi.fn((_ms: number) => blocked()),
+      drainEvals: stop,
+      closeMaintenance: stop,
+    };
+    const gateway = {
+      unwatch: vi.fn(),
+      unsubscribe: stop,
+      stopDevices: stop,
+      stopSupervisor: vi.fn(stop),
+    };
+    const leased = gate();
+    const host = {
+      drainReplica: () => leased.promise,
+      close: vi.fn(blocked),
+    };
+    const lifecycle = Object.create(KernelLifecycle.prototype);
+    Object.assign(lifecycle, {
+      log,
+      shutdown,
+      host,
+      httpApp: http,
+      worker,
+      gateway,
+      listenStarted: true,
+      presence: { stop },
+      extensionLifecycle: { stop },
+      revocations: { stop },
+      titles: { stop },
+      suggestions: { stop },
+      usageReport: { stop },
+      channelJobs: { close: stop },
+      channelOutbound: { close: stop },
+      replicaStatus: { removeAll: stop },
+    });
+    const done = vi.fn();
+    void lifecycle.stop().then(done);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http.close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(http.closeAllConnections).toHaveBeenCalled();
+    expect(worker.drainRuns).toHaveBeenCalledWith(expect.any(Number));
+    expect(worker.drainRuns.mock.calls[0]?.[0]).toBeGreaterThan(0);
+    expect(gateway.stopSupervisor).toHaveBeenCalled();
+    expect(host.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(17998);
+    leased.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledOnce();
+    expect(shutdown.remainingMs()).toBe(2000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("rejects pending readiness on either side of dependency checks with stop taking precedence", async () => {
+  const { HealthController } = await import("../../src/infra/health/health.controller.js");
+  let pending = true;
+  let stop = false;
+  const check = vi.fn(async () => {
+    pending = true;
+    return { details: {} };
+  });
+  const controller = new HealthController(
+    { check } as never,
+    {} as never,
+    {},
+    { isShuttingDown: () => stop, isStartupPending: () => pending } as never,
+    {} as never,
+  );
+  const reply = { code: vi.fn() };
+  expect(await controller.readyz(reply as never)).toEqual({ ok: false });
+  expect(check).not.toHaveBeenCalled();
+  pending = false;
+  expect(await controller.readyz(reply as never)).toEqual({ ok: false });
+  expect(reply.code).toHaveBeenLastCalledWith(503);
+  stop = true;
+  expect(await controller.readyz(reply as never)).toEqual({ ok: false, stopping: true });
+});
+
+it("freezes cross-revision policy priority and pages past invalid config before allocation", async () => {
+  const { host, previous, instance, isolatedLanes, checkOld } = fixture("install");
+  const policy = {
+    ...instance(),
+    name: "z-policy",
+    hooks: [{ mode: "policy" }],
+    manifest: { permissions: { policyHooks: ["tool.preExecute"] } },
+  };
+  const list = [previous, policy];
+  const seen: string[] = [];
+  const warn = vi.fn();
+  const discovery = gate();
+  const entered = gate();
+  const checks = new WeakMap<object, unknown>([
+    [previous, checkOld],
+    [policy, async () => true],
+  ]);
+  Object.assign(host, {
+    registry: { current: (n: string) => list.find((x) => x.name === n) },
+    isolatedWarmChecks: checks,
+    startupPending: new Set(list),
+    startupWarmMs: 5000,
+    capacity: () => ({ servingLanes: 1 }),
+    grantEpoch: { ensureFresh: async () => 1 },
+    log: { warn },
+    refreshDemandReplicaCount: async () => {},
+    orgLabels: { label: () => "other" },
+    effective: { get: async (org: string) => ({ ok: org === "good" }) },
+    laneDemand: {
+      read: async (n: string) => (n === previous.name ? [{ orgId: "ordinary" }] : []),
+      policyOrgs: async (_n: string, limit: number, after?: string) => {
+        entered.resolve();
+        await discovery.promise;
+        return after ? ["good"] : Array.from({ length: limit }, (_, i) => `bad${i}`);
+      },
+    },
+  });
+  for (const inst of list)
+    isolatedLanes.set(inst, {
+      startupWarmTargets: (rows: { orgId: string }[]) =>
+        rows.map((row) => ({ ...row, mode: "org", count: 1 })),
+      prewarm: async (rows: { orgId: string }[]) => {
+        seen.push(...rows.map((r) => r.orgId));
+        return true;
+      },
+      warmStatus: (rows: unknown[]) => rows.length,
+    });
+  const pass = host.warmBeforeServing(new AbortController().signal);
+  await entered.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  discovery.resolve();
+  await pass;
+  expect(seen).toEqual(["good"]);
+  expect(warn).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ plugin: previous.name, reason: "shortfall", ready: 0 }),
+  );
+});
+
+it("recounts first-pass lanes at the shared gate and refuses late startup after shutdown", async () => {
+  const { host, previous, isolatedLanes } = fixture("install");
+  const warn = vi.fn();
+  let ready = 1;
+  const run = vi.fn();
+  Object.assign(host, {
+    startupPending: new Set([previous]),
+    pendingWorkers: [run],
+    startupWarmMs: 120000,
+    capacity: () => ({ servingLanes: 1 }),
+    grantEpoch: { ensureFresh: async () => 1 },
+    log: { warn },
+    refreshDemandReplicaCount: async () => {},
+    orgLabels: { label: () => "other" },
+    laneDemand: { read: async () => [{ orgId: "a" }] },
+  });
+  isolatedLanes.set(previous, {
+    startupWarmTargets: () => [{ mode: "org", orgId: "a", count: 1 }],
+    prewarm: async () => true,
+    warmStatus: () => ready,
+  });
+  host.holdWorkers();
+  const stop = new AbortController();
+  await host.warmBeforeServing(stop.signal);
+  ready = 0;
+  await host.warmBeforeServing(stop.signal);
+  host.openWorkers();
+  expect(warn).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ reason: "shortfall", ready: 0, requested: 1 }),
+  );
+  expect(run).toHaveBeenCalledOnce();
+  const late = fixture("install").host;
+  Object.assign(late, { stopping: true, pendingWorkers: [run] });
+  late.holdWorkers();
+  late.openWorkers();
+  expect(run).toHaveBeenCalledOnce();
+});

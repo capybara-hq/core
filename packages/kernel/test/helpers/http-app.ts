@@ -70,8 +70,8 @@ export async function testHttpApp(
   await app.init();
   return {
     ...http,
-    close: async () => {
-      await http.close();
+    close: async (drain) => {
+      await http.close(drain);
       await app.close();
     },
   };

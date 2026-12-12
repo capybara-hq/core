@@ -2,6 +2,7 @@ import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { linkSignals } from "../../linked-signal.js";
 import { admittedApprovalCovers } from "../approved-permissions.js";
 import type { PermissionSet } from "../permission-set.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
 
 /** All broker grants are checked against one database snapshot, under the invocation's org scope. */
 export async function readIsolatedGrant(
@@ -22,6 +23,7 @@ export interface IsolatedInvocationGrant {
   signal: AbortSignal;
   /** The org grant outlives any individual invocation of this revision. */
   authoritySignal?: AbortSignal;
+  confirm?(): Promise<boolean>;
   release(): void;
   /** Whether this admission checked the grant against PostgreSQL (a cold grant, for metrics). */
   checked?: boolean;
@@ -121,7 +123,7 @@ export class IsolatedInvocationGrants {
           for (const grant of orgs.values()) {
             this.lru.delete(grant);
             this.rechecks.delete(grant);
-            grant.abort.abort();
+            grant.abort.abort(new IsolatedRpcError("refused"));
           }
           orgs.clear();
         },
@@ -166,6 +168,21 @@ export class IsolatedInvocationGrants {
     entry.calls += 1;
     return {
       checked,
+      confirm: async () => {
+        if (released || call.signal.aborted || orgs.get(orgId) !== entry) return false;
+        const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
+        return (
+          epoch !== undefined &&
+          !released &&
+          !call.signal.aborted &&
+          orgs.get(orgId) === entry &&
+          (this.valid(entry, epoch) || (await this.validate(orgs, orgId, entry))) &&
+          this.epochs.fresh() === epoch &&
+          this.valid(entry, epoch) &&
+          !call.signal.aborted &&
+          !released
+        );
+      },
       authoritySignal: entry.abort.signal,
       signal: call.signal,
       release: () => {
@@ -183,7 +200,7 @@ export class IsolatedInvocationGrants {
       for (const [key, entry] of bucket.orgs) {
         if (orgId !== undefined && orgId !== key) continue;
         this.drop(bucket.orgs, key, entry);
-        entry.abort.abort();
+        entry.abort.abort(new IsolatedRpcError("refused"));
       }
     }
   }
@@ -240,7 +257,7 @@ export class IsolatedInvocationGrants {
     for (const { orgs, orgId, entry } of [...this.retained()]) {
       if (entry.calls === 0 || (epoch !== undefined && this.valid(entry, epoch))) continue;
       this.drop(orgs, orgId, entry);
-      entry.abort.abort();
+      entry.abort.abort(new IsolatedRpcError("refused"));
     }
   }
 
@@ -265,7 +282,7 @@ export class IsolatedInvocationGrants {
     for (const { orgs, orgId, entry } of this.lru.values()) {
       if (entry.calls !== 0 || entry.admitting !== 0 || entry.pending) continue;
       this.drop(orgs, orgId, entry);
-      entry.abort.abort();
+      entry.abort.abort(new IsolatedRpcError("refused"));
       return true;
     }
     return false;
@@ -350,7 +367,7 @@ export class IsolatedInvocationGrants {
       // Only a decision that denies retires the lanes; a failed query (a transient database error
       // during any catalog write's recheck) is not a revocation.
       this.drop(orgs, orgId, entry);
-      entry.abort.abort();
+      entry.abort.abort(new IsolatedRpcError("refused"));
       if (!failed) entry.onRevoked();
       return false;
     };

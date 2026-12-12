@@ -3,30 +3,54 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import * as busModule from "../../src/ctx/bus.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import type { LaneDemandSample } from "../../src/extensions/isolated/demand.js";
-import type { IsolatedLanes, WarmLaneTarget } from "../../src/extensions/isolated/lanes.js";
+import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { ReplicaPresence } from "../../src/infra/presence/replica-presence.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
+import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { createLogger } from "../../src/log.js";
+import { GatewayRole } from "../../src/roles/gateway-role.js";
+import { WorkerRole } from "../../src/roles/worker-role.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { gate, runConfig } from "../helpers/runs.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
-// the supervisor is ready on both replicas: an isolated revision is placed in a lane (a failing
-// one would leave it unavailable there, plan task 1.5a)
+vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
+  ...(await original()),
+  assertExtensionSchemaOwner: async () => {},
+  assertExtensionSession: async () => {},
+}));
+vi.mock("../../src/extensions/isolated/pg-upstream-target.js", { spy: true });
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async () => ({
+    openLane: async () => ({
+      socket: "/gate/.s.PGSQL.5432",
+      lease: () => "test",
+      close: async () => {},
+    }),
+    stats: () => ({}),
+    close: async () => {},
+  }),
+}));
 vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
   probeExtensionSandboxChecks: async () => ({ ok: true }),
+  startExtensionSandbox: vi.fn(),
 }));
 
 it("holds the joining replica until enabled policy groups without history are warm", async () => {
@@ -42,7 +66,7 @@ it("holds the joining replica until enabled policy groups without history are wa
     {
       extensions: [],
       extensionPermissions: { autoApprove: false },
-      roles: ["api"],
+      roles: ["api", "worker", "gateway"],
       extensionHost: {
         dir: join(root, "cache"),
         isolation: {
@@ -65,43 +89,153 @@ it("holds the joining replica until enabled policy groups without history are wa
   });
   const entered = gate();
   const release = gate();
-  const warmed: string[][] = [];
-  vi.mocked(isolatedRevision).mockImplementation(async ({ manifest, onLanes, authorize }) => ({
-    ...manifest,
-    setup(ctx) {
-      ctx.hooks.on("tool.preExecute", () => ({ deny: "blocked" }), { mode: "policy" });
-      const lane = {
-        warmTargets: () => [{ mode: "org", orgId, count: 1 }],
-        startupWarmTargets: (samples: LaneDemandSample[]) =>
-          samples.map((s) => ({ ...s, count: 1 })),
-        prewarm: async (targets: WarmLaneTarget[]) => {
-          warmed.push(targets.map((t) => t.orgId ?? ""));
-          if (warmed.length === 2) {
-            expect(await authorize(orgId)).toBeUndefined();
-            entered.open();
-            await release.promise;
+  const warmed: string[] = [];
+  const disabled = randomUUID(),
+    deleted = randomUUID(),
+    ungranted = randomUUID();
+  const starts = [
+    vi.spyOn(WorkerRole.prototype, "start"),
+    vi.spyOn(GatewayRole.prototype, "start"),
+    vi.spyOn(ReplicaPresence.prototype, "start"),
+    vi.spyOn(KernelLifecycle.prototype, "listen"),
+  ];
+  const url = new URL(postgres.url);
+  const { resolveUpstreamTarget } = await import(
+    "../../src/extensions/isolated/pg-upstream-target.js"
+  );
+  vi.mocked(resolveUpstreamTarget).mockResolvedValue({
+    kind: "tcp",
+    host: url.hostname,
+    port: Number(url.port),
+    tls: false,
+  });
+  vi.spyOn(NodeBudgetReader.prototype, "admits").mockReturnValue(true);
+  const callbacks: ((payload: unknown) => void)[] = [];
+  const originalBus = busModule.createBus;
+  vi.spyOn(busModule, "createBus").mockImplementation((...args) => {
+    const bus = originalBus(...args);
+    return {
+      ...bus,
+      subscribe: async (topic, fn) => {
+        if (topic === "probe") callbacks.push(fn);
+        return bus.subscribe(topic, fn);
+      },
+    };
+  });
+  const deliver = async () => {
+    const callback = callbacks[1];
+    if (!callback) throw new Error("Missing bus subscription");
+    await callback({ orgId, payload: "probe" });
+  };
+  const calls = vi.fn();
+  let hold: ReturnType<typeof gate> | undefined;
+  let called = gate();
+  const cancelled = vi.fn();
+  const secondPass = gate(),
+    openPass = gate();
+  const warm = ExtensionHost.prototype.warmBeforeServing;
+  let passes = 0;
+  vi.spyOn(ExtensionHost.prototype, "warmBeforeServing").mockImplementation(async function (
+    this: ExtensionHost,
+    stop,
+  ) {
+    await warm.call(this, stop);
+    if (++passes === 4) {
+      secondPass.open();
+      await openPass.promise;
+    }
+  });
+  vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+    const input = new PassThrough(),
+      output = new PassThrough(),
+      stderr = new PassThrough();
+    const exit = gate();
+    const peer = new IsolatedRpcPeer(input, output, {
+      onClose: () => exit.open(),
+      handle: async (method, payload, signal) => {
+        if (method === "initialize") {
+          const init = payload as { nonce: string; orgId?: string };
+          if (init.orgId) {
+            warmed.push(init.orgId);
+            if (warmed.length === 2) {
+              entered.open();
+              await release.promise;
+            }
           }
-          return true;
+          const manifest = vi.mocked(isolatedRevision).mock.calls.at(-1)?.[0].section.manifest;
+          return {
+            nonce: init.nonce,
+            manifest,
+            callbacks: [
+              { kind: "bus", topic: "probe", id: "bus:probe:0" },
+              {
+                kind: "hook.policy",
+                mount: "tool.preExecute",
+                id: "hook.policy:tool.preExecute:0",
+              },
+            ],
+          };
+        }
+        if (method === "invoke") {
+          calls();
+          called.open();
+          const wait = hold;
+          if (wait)
+            await Promise.race([
+              wait.promise,
+              new Promise<void>((resolve) =>
+                signal.addEventListener("abort", () => {
+                  cancelled(signal.reason);
+                  resolve();
+                }),
+              ),
+            ]);
+          return { kind: "allow" };
+        }
+        return null;
+      },
+    });
+    return { input, output, stderr, exited: exit.promise, close: async () => peer.close() };
+  });
+  const request = (host: ExtensionHost) =>
+    withOrgScope(orgId, () =>
+      host.hooks.run(
+        "tool.preExecute",
+        {
+          orgId,
+          accountId: "a",
+          agentId: "agent",
+          agentVersion: 1,
+          conversationId: "conversation",
+          runId: "run",
+          step: 1,
+          callId: "call",
+          toolKey: "echo",
+          specHash: "hash",
+          input: {},
         },
-        warmStatus: (targets: WarmLaneTarget[]) => targets.length,
-        revokeOrg: vi.fn(),
-        beginDrain: vi.fn(),
-        abortDraining: vi.fn(),
-        activate: vi.fn(),
-      };
-      onLanes?.(lane as unknown as IsolatedLanes);
-    },
-  }));
+        new AbortController().signal,
+      ),
+    );
   await prepareKernelDatabase(config.db);
   const cli = await openExtensionCli(config, log);
   try {
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
+    for (const id of [disabled, deleted, ungranted])
+      await db
+        .insertInto("orgs")
+        .values({ id, name: id, slug: id, deleted_at: id === deleted ? new Date() : null })
+        .execute();
     await asPlatform("install isolated startup fixture", async () => {
       const bytes = await pluginTgz({
         manifest: { name },
         extension: {
           manifest: {
-            permissions: { hooks: ["tool.preExecute"], policyHooks: ["tool.preExecute"] },
+            permissions: {
+              bus: true,
+              hooks: ["tool.preExecute"],
+              policyHooks: ["tool.preExecute"],
+            },
           },
           entry: 'throw new Error("Unexpected host import")',
         },
@@ -110,19 +244,22 @@ it("holds the joining replica until enabled policy groups without history are wa
       await cli.ops.install(name, review.sha256, null);
       await grantPackageRevision(cli.app as never, bytes, {
         host: "available",
+        approvalScope: { mode: "named", orgs: [orgId, disabled, deleted] },
         purposes: [
+          "permissions.bus",
           "permissions.hooks.policy:tool.preExecute",
           "permissions.hooks:tool.preExecute",
         ].map((key) => ({ key, zh: "检查工具", en: "Check tools" })),
       });
       await cli.ops.enable(name, null);
     });
-    await withOrgScope(orgId, () =>
-      db
-        .insertInto("component_org_switches")
-        .values({ org_id: orgId, kind: "extension", component_id: name, enabled: true })
-        .execute(),
-    );
+    for (const id of [orgId, disabled, deleted, ungranted])
+      await withOrgScope(id, () =>
+        db
+          .insertInto("component_org_switches")
+          .values({ org_id: id, kind: "extension", component_id: name, enabled: id !== disabled })
+          .execute(),
+      );
     const start = (replica: number) =>
       startKernelApp(
         {
@@ -133,48 +270,71 @@ it("holds the joining replica until enabled policy groups without history are wa
         { signals: new EventEmitter() },
       );
     apps.push(await start(0));
-    expect(isolatedRevision).toHaveBeenCalled();
-    expect(warmed).toEqual([[orgId]]);
+    expect(warmed).toEqual([orgId]);
+    const app = apps[0];
+    if (!app) throw new Error("Missing first replica");
+    const first = app.get(ExtensionHost);
+    expect(await request(first)).toEqual({ allowed: true });
+    expect(calls).toHaveBeenCalledTimes(1);
+    for (const spy of starts) spy.mockClear();
     const next = start(1).then((app) => {
       apps.push(app);
     });
     try {
       await Promise.race([entered.promise, next]);
-      expect(apps).toHaveLength(1);
-      expect(warmed).toEqual([[orgId], [orgId]]);
+      expect(warmed).toEqual([orgId, orgId]);
+      const options = vi.mocked(isolatedRevision).mock.calls.at(-1)?.[0];
+      if (!options) throw new Error("Missing replica options");
+      await expect(deliver()).rejects.toMatchObject({ code: "refused" });
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(await options.authorize(orgId)).toBeUndefined();
+      for (const spy of starts) expect(spy).not.toHaveBeenCalled();
+      release.open();
+      await Promise.race([secondPass.promise, next]);
+      for (const spy of starts) expect(spy).not.toHaveBeenCalled();
+      await expect(deliver()).rejects.toMatchObject({ code: "refused" });
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(await options.authorize(orgId)).toBeUndefined();
     } finally {
       release.open();
+      openPass.open();
       await next;
     }
-    expect(apps).toHaveLength(2);
-    const [first, second] = apps;
-    const old = first?.get(ExtensionRegistry).current(name);
-    const sibling = second?.get(ExtensionRegistry).current(name);
-    if (!first || !second || !old || !sibling) throw new Error("Missing isolated generation");
-    const active = old.inflight.enter(new AbortController().signal);
-    const replacement = await first.get(ExtensionHost).reload(name);
-    try {
-      expect(replacement.generation).toBeGreaterThan(old.generation);
-      expect(active.signal.aborted).toBe(false);
-      expect(() => old.inflight.enter(new AbortController().signal)).toThrow(/draining/);
-      expect(second.get(ExtensionRegistry).current(name)).toBe(sibling);
-    } finally {
-      active.leave();
-    }
-    const remaining = replacement.inflight.enter(new AbortController().signal);
-    const reason = new Promise<unknown>((resolve) => {
-      remaining.signal.addEventListener("abort", () => resolve(remaining.signal.reason), {
-        once: true,
-      });
-    });
-    // Leave exactly the infrastructure reserve. The tracker must not use a new 30 s grace.
-    await first.get(ExtensionHost).drainReplica(2000);
-    expect(await reason).toMatchObject({ code: "draining" });
-    remaining.leave();
-    const unaffected = sibling.inflight.enter(new AbortController().signal);
-    expect(unaffected.signal.aborted).toBe(false);
-    unaffected.leave();
+    for (const spy of starts) expect(spy).toHaveBeenCalledOnce();
+    const second = apps[1]?.get(ExtensionHost);
+    if (!second) throw new Error("Missing second replica");
+    expect(await request(second)).toEqual({ allowed: true });
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(warmed).toEqual([orgId, orgId]);
+    const old = app.get(ExtensionRegistry).current(name);
+    if (!old) throw new Error("Missing original generation");
+    hold = gate();
+    called = gate();
+    const pending = request(first);
+    await Promise.race([called.promise, pending]);
+    expect(calls).toHaveBeenCalledTimes(3);
+    const replacement = await first.reload(name);
+    expect(replacement.generation).toBeGreaterThan(old.generation);
+    hold.open();
+    hold = undefined;
+    expect(await pending).toEqual({ allowed: true });
+    hold = gate();
+    called = gate();
+    const long = request(first);
+    await Promise.race([called.promise, long]);
+    expect(calls).toHaveBeenCalledTimes(4);
+    await first.drainReplica(2000);
+    expect(await long).toMatchObject({ allowed: false });
+    expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ code: "draining" }));
+    hold.open();
+    hold = undefined;
+    expect(await request(second)).toEqual({ allowed: true });
+    await deliver();
+    expect(calls).toHaveBeenCalledTimes(6);
   } finally {
+    release.open();
+    openPass.open();
+    hold?.open();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();
     await raw.destroy();

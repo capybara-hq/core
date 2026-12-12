@@ -1263,14 +1263,9 @@ async function bind(
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
           if (descriptor.kind === "hook.policy") {
             if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");
-            const confirmed = await authorize(orgId);
-            if (!confirmed) throw new IsolatedRpcError("refused");
-            try {
-              if (signal.aborted || confirmed.signal.aborted) throw new IsolatedRpcError("refused");
-              codec.remainingMs();
-            } finally {
-              confirmed.release();
-            }
+            if (!(await grant.confirm?.()) || signal.aborted || grant.signal.aborted)
+              throw new IsolatedRpcError("refused");
+            codec.remainingMs();
           }
           if (codecCall?.confirmResult) {
             await asPlatform("Confirm the classified push delivery", codecCall.confirmResult);

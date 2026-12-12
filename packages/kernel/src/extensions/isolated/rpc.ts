@@ -1,5 +1,6 @@
 import type { Readable, Writable } from "node:stream";
 import {
+  type CancelReason,
   decodeFrame,
   encodeFrame,
   frameError,
@@ -21,6 +22,17 @@ import {
   StreamReader,
   StreamWriter,
 } from "./rpc-stream.js";
+
+function cancellationCode(reason: unknown): CancelReason {
+  if (
+    reason instanceof IsolatedRpcError &&
+    (reason.code === "draining" || reason.code === "deadline" || reason.code === "refused")
+  )
+    return reason.code;
+  return reason instanceof DOMException && reason.name === "TimeoutError"
+    ? "deadline"
+    : "cancelled";
+}
 
 export {
   childErrorDetail,
@@ -306,7 +318,7 @@ export class IsolatedRpcPeer {
     }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
-    if (signal?.aborted) throw new IsolatedRpcError("cancelled");
+    if (signal?.aborted) throw new IsolatedRpcError(cancellationCode(signal.reason));
     if (
       !isMethod(method) ||
       !isId(timeoutMs) ||
@@ -328,7 +340,8 @@ export class IsolatedRpcPeer {
     const hardAt = lease ? startedAt + lease.hardMs : undefined;
     let expiresAt = startedAt + term;
     return new Promise((resolve, reject) => {
-      const onAbort = () => this.cancelOutgoing(id, "cancelled", cancelGraceMs);
+      const onAbort = () =>
+        this.cancelOutgoing(id, cancellationCode(signal?.reason), cancelGraceMs);
       const expire = () => this.cancelOutgoing(id, "deadline", cancelGraceMs);
       // A buffered read or a promise continuation can beat an overdue timeout callback.
       const currentTerm = (now = performance.now()) => {
@@ -407,6 +420,9 @@ export class IsolatedRpcPeer {
   private terminate(error: IsolatedRpcError, cause: RpcCloseCause): void {
     if (this.failure) return;
     clearTimeout(this.readTimer);
+    if (error.code === "refused" || error.code === "draining") {
+      for (const id of this.outgoing.keys()) this.cancelOutgoing(id, error.code);
+    }
     this.failure = error;
     this.body = undefined;
     for (const pending of this.outgoing.values()) {
@@ -436,11 +452,7 @@ export class IsolatedRpcPeer {
     return pending;
   }
 
-  private cancelOutgoing(
-    id: number,
-    code: "cancelled" | "deadline" | "invalid",
-    graceMs?: number,
-  ): void {
+  private cancelOutgoing(id: number, code: CancelReason, graceMs?: number): void {
     const pending = this.outgoing.get(id);
     if (!pending || pending.cancellation) return;
     const cancellation = new IsolatedRpcError(code);
@@ -456,7 +468,7 @@ export class IsolatedRpcPeer {
       );
       pending.graceTimer.unref();
     }
-    if (!pending.replied) this.writeOrClose({ v: VERSION, t: "cancel", id });
+    if (!pending.replied) this.writeOrClose({ v: VERSION, t: "cancel", id, code });
   }
 
   private read(chunk: unknown, offset = 0): void {
@@ -567,7 +579,7 @@ export class IsolatedRpcPeer {
         return;
       case "cancel":
         if (frame.id > this.lastReceived) throw new IsolatedRpcError("invalid");
-        this.incoming.get(frame.id)?.abort(new IsolatedRpcError("cancelled"));
+        this.incoming.get(frame.id)?.abort(new IsolatedRpcError(frame.code ?? "cancelled"));
         return;
       case "renew": {
         // only a peer that accepts leases honours renewals; any other gets a protocol error

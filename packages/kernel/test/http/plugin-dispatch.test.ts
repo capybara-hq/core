@@ -1,4 +1,5 @@
 import { request } from "node:http";
+import { connect as tcp } from "node:net";
 import type { RouteCaller } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -1111,6 +1112,41 @@ describe("websocket routes (plan task 3.2b)", () => {
   const nextMessage = (ws: WebSocket) =>
     new Promise<string>((r) => ws.once("message", (data) => r(String(data))));
 
+  it("cuts ordinary HTTP at its deadline while a leased transport finishes", async () => {
+    const a = await app(undefined, limitedTo({}));
+    const route = wsRoute("/plugins/p/ws", echoSocket().socket);
+    a.mountPlugins({
+      routes: () => [route],
+      revision: () => 1,
+      unavailable: () => false,
+      draining: (r) => r === route,
+    });
+    const port = await a.listen(0);
+    const ws = await connect(port, "/plugins/p/ws");
+    const stuck = tcp(port, "127.0.0.1");
+    stuck.on("error", () => {});
+    const closed = new Promise<void>((resolve) => stuck.once("close", () => resolve()));
+    await new Promise<void>((resolve) => stuck.once("connect", resolve));
+    stuck.write("GET /healthz HTTP/1.1\r\nHost: localhost\r\n");
+    let finish!: () => void;
+    const drain = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    a.abortPluginRequests();
+    const closing = a.close(drain);
+    try {
+      a.closeAllConnections(true);
+      await closed;
+      const reply = Promise.race([nextMessage(ws), closeOf(ws)]);
+      ws.send("alive");
+      expect(await reply).toBe("echo alive /plugins/p/ws");
+    } finally {
+      finish();
+      ws.terminate();
+      stuck.destroy();
+      await closing;
+    }
+  });
   it("upgrades, passes messages both ways and tells the handler of the close", async () => {
     const echo = echoSocket();
     const a = await app(undefined, limitedTo({}));

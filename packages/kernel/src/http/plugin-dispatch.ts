@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import {
@@ -166,6 +167,7 @@ export async function registerPluginDispatch(
   log: Logger,
   access: RouteAccessResolver,
 ): Promise<{
+  preservedSockets(): Set<Socket>;
   abortAll(preserveDraining?: boolean): void;
   refresh(plugin: string, change: RouteChange): void;
 }> {
@@ -374,7 +376,12 @@ export async function registerPluginDispatch(
     // client disconnected): long-lived handlers (SSE) unsubscribe on it. A close after a finished
     // response does not abort (writableFinished is true).
     const ac = new AbortController();
-    const flight: Flight = { route, withdrawn: false, end: () => reply.raw.destroy() };
+    const flight: Flight = {
+      transport: req.raw.socket,
+      route,
+      withdrawn: false,
+      end: () => reply.raw.destroy(),
+    };
     inFlight.set(ac, flight);
     if (stopping) ac.abort();
     reply.raw.once("close", () => {
@@ -497,6 +504,7 @@ export async function registerPluginDispatch(
     );
     const ac = new AbortController();
     const flight: Flight = {
+      transport: req.raw.socket,
       route,
       withdrawn: false,
       end: () => end(ROUTE_SOCKET_CLOSE.policy, "route no longer served"),
@@ -561,6 +569,13 @@ export async function registerPluginDispatch(
     scope.route({ method: "GET", url: PLUGIN_DISPATCH_ROUTE, handler, wsHandler: socketHandler });
   });
   return {
+    preservedSockets() {
+      return new Set(
+        [...inFlight.values()]
+          .filter((f) => getTable()?.draining?.(f.route))
+          .map((f) => f.transport),
+      );
+    },
     abortAll(preserveDraining = false) {
       stopping = true;
       for (const [ac, f] of [...inFlight]) {
@@ -597,6 +612,7 @@ interface Held {
 
 /** An in-progress extension request as the dispatcher tracks it. */
 interface Flight {
+  transport: Socket;
   route: Route;
   /** Ends it at once when its route is withdrawn (destroys the response, closes the socket). */
   end(): void;

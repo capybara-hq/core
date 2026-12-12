@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import "reflect-metadata";
 import { HTTP_REQUEST_BYTES_MAX, type Logger } from "@capybara-hq/plugin-sdk";
 import fastifyCookie from "@fastify/cookie";
@@ -52,11 +53,12 @@ export interface KernelHttpApp extends KernelHttp {
   mountPlugins(routes: Route[] | PluginRouteTable): void;
   /** Listens on `host` (default 0.0.0.0, every IPv4 interface); returns the actual port. */
   listen(port: number, host?: string): Promise<number>;
-  close(): Promise<void>;
+  close(drain?: Promise<unknown>): Promise<void>;
+  finishPluginDrain(): void;
   /** 中止进行中（及此后到达）的插件请求的 `req.signal`：停机开始时调用，插件长连接据此收尾。 */
   abortPluginRequests(): void;
   /** 强制断开所有连接（含进行中的请求）；停机时 `close()` 超时后调用。 */
-  closeAllConnections(): void;
+  closeAllConnections(preserveDraining?: boolean): void;
 }
 
 export interface CreateHttpAppOptions {
@@ -185,6 +187,15 @@ export async function createHttpApp(
   // Cookie 解析（会话 Cookie）；必须在 init 之前注册
   await app.register(fastifyCookie);
   const fastify = app.getHttpAdapter().getInstance();
+  const sockets = new Set<Socket>();
+  const protectedSockets = new Set<Socket>();
+  fastify.server.on("connection", (socket: Socket) => {
+    sockets.add(socket);
+    socket.once("close", () => {
+      sockets.delete(socket);
+      protectedSockets.delete(socket);
+    });
+  });
   registerRequestLog(fastify, opts.log);
   const replicaId = opts.replicaId;
   if (replicaId !== undefined) {
@@ -348,12 +359,30 @@ export async function createHttpApp(
       const addr = fastify.server.address();
       return addr && typeof addr === "object" ? addr.port : port;
     },
-    close: () => {
+    close: async (drain) => {
+      // Stop accepting immediately. Fastify preClose also tears down upgraded sockets.
+      if (drain && dispatch?.preservedSockets().size) {
+        fastify.server.close();
+        await drain;
+      }
+
       unwatch?.();
       dispatch?.abortAll();
       return fastify.close();
     },
     abortPluginRequests: () => dispatch?.abortAll(true),
-    closeAllConnections: () => fastify.server.closeAllConnections(),
+    closeAllConnections(preserve) {
+      const keep = preserve ? dispatch?.preservedSockets() : undefined;
+      if (!keep?.size) return fastify.server.closeAllConnections();
+      for (const socket of sockets) {
+        if (keep.has(socket)) protectedSockets.add(socket);
+        else socket.destroy();
+      }
+    },
+    finishPluginDrain() {
+      dispatch?.abortAll();
+      for (const socket of protectedSockets) socket.destroy();
+      protectedSockets.clear();
+    },
   };
 }

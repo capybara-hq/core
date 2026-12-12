@@ -1,5 +1,5 @@
 import { startTestRedis } from "@capybara-hq/testing";
-import { Queue } from "bullmq";
+import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createQueue } from "../../src/ctx/queue.js";
@@ -240,4 +240,50 @@ describe("ctx.queue", () => {
     expect(() => createQueue(box.url, "a.b", { runWorkers: false })).toThrow(TypeError);
     expect(() => createQueue(box.url, "a:b", { runWorkers: false })).toThrow(TypeError);
   });
+});
+
+it("hands a final attempt back as stalled only for local drain", async () => {
+  const { ExtensionDrainingError } = await import("../../src/extensions/inflight.js");
+  const { IsolatedRpcError } = await import("../../src/extensions/isolated/rpc.js");
+  const q = mk("q-last");
+  const inspect = new Queue("cap.q-last.work", { connection: { url: box.url } });
+  const close = vi.spyOn(Worker.prototype, "close");
+  const cleanup = vi.fn();
+  let entered!: () => void;
+  const claimed = new Promise<void>((r) => {
+    entered = r;
+  });
+  let release!: () => void;
+  const stop = new Promise<void>((r) => {
+    release = r;
+  });
+  try {
+    q.define<boolean>("work", async (local) => {
+      if (!local) throw new IsolatedRpcError("draining");
+      entered();
+      try {
+        await stop;
+        throw new ExtensionDrainingError("q-last");
+      } finally {
+        cleanup();
+      }
+    });
+    const forged = await inspect.add("work", false, { attempts: 1 });
+    const job = await inspect.add("work", true, { attempts: 1 });
+    await claimed;
+    expect(await forged.getState()).toBe("failed");
+    await q.pauseWorkers();
+    release();
+    await q.drainWorkers(Date.now() + 5000);
+    await q.stopWorker("work", Date.now());
+    expect(close).toHaveBeenCalledExactlyOnceWith(true);
+    expect(await job.getState()).toBe("active");
+    if (!job.id) throw new Error("Missing BullMQ job id");
+    expect((await inspect.getJob(job.id))?.attemptsMade).toBe(0);
+    expect(cleanup).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    close.mockRestore();
+    await inspect.close();
+  }
 });

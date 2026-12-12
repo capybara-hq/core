@@ -138,6 +138,8 @@ const log = createLogger("error");
 const quota = new IsolatedExtensionQuota();
 let lanes: IsolatedLanes;
 let available = true;
+let retiring = false;
+const confirm = vi.fn(async () => available);
 let authority = new AbortController();
 let timeoutMs = 5000;
 function registry() {
@@ -236,7 +238,8 @@ beforeAll(async () => {
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
     roles: ["api"],
     effective: async () => ({ ok: true, config: {} }),
-    authorize: async () => (available ? { signal: authority.signal, release() {} } : undefined),
+    authorize: async () =>
+      available && !retiring ? { signal: authority.signal, confirm, release() {} } : undefined,
     onLanes: (instance) => {
       lanes = instance;
     },
@@ -332,6 +335,27 @@ it.each([undefined, null, {}, { kind: "allow", deny: "invalid" }, { kind: "deny"
       expect(await isolated.run()).toMatchObject({ allowed: false, cause: "hook_error" });
     } finally {
       invoke.mockRestore();
+    }
+  },
+);
+it.each([true, false])(
+  "confirms a dispatched policy while fenced with authority %s",
+  async (allowed) => {
+    const original = lanes.invoke.bind(lanes);
+    confirm.mockClear();
+    const spy = vi.spyOn(lanes, "invoke").mockImplementationOnce(async (...args) => {
+      const value = await original(...args);
+      retiring = true;
+      available = allowed;
+      return value;
+    });
+    try {
+      expect(await isolated.run()).toMatchObject({ allowed });
+      expect(confirm).toHaveBeenCalledOnce();
+    } finally {
+      retiring = false;
+      available = true;
+      spy.mockRestore();
     }
   },
 );

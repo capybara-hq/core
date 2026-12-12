@@ -109,6 +109,7 @@ import {
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
+import { LocalLaneDrain } from "./rpc-frame.js";
 import {
   ExtensionSandboxCapacityError,
   type ExtensionSandboxOptions,
@@ -813,6 +814,7 @@ interface ControlProcess extends LaneProcess {
 
 interface ServingLane extends LaneProcess, LaneReservationState {
   lane?: Lane;
+  seed?: AbortSignal | undefined;
   lastUsed: number;
   /** `performance.now()` since when the lane has had calls (usage: busy lane time). */
   busySince?: number | undefined;
@@ -975,7 +977,7 @@ export class IsolatedLanes {
   }
 
   assertServing(): void {
-    if (this.draining) throw new IsolatedRpcError("draining");
+    if (this.draining) throw new LocalLaneDrain();
     if (this.staged) throw new IsolatedRpcError("refused");
   }
 
@@ -987,9 +989,9 @@ export class IsolatedLanes {
       });
       this.clearWake();
       this.rejectQueued("draining");
-      for (const call of this.pendingCalls) call.abort(new IsolatedRpcError("draining"));
+      for (const call of this.pendingCalls) call.abort(new LocalLaneDrain());
       this.checkingWarm.clear();
-      this.warming.clear();
+      for (const [group, warm] of this.warming) this.releaseSeed(group, warm.signal);
       for (const wake of this.warmWaiters) wake();
     }
     if (!this.dispatched.size) this.finishDrain();
@@ -1007,9 +1009,9 @@ export class IsolatedLanes {
 
   abortDraining(): void {
     if (!this.draining) return;
-    for (const call of this.dispatched) call.abort(new IsolatedRpcError("draining"));
+    for (const call of this.dispatched) call.abort(new LocalLaneDrain());
     // No other generation uses these pipes. Do not add per-call cancellation grace to the deadline.
-    this.shutdown.abort(new IsolatedRpcError("draining"));
+    this.shutdown.abort(new LocalLaneDrain());
     this.finishDrain();
   }
 
@@ -1127,8 +1129,7 @@ export class IsolatedLanes {
       .map(({ mode, orgId, count }) => {
         const group = this.getGroup(mode, orgId);
         group.stagingWarm = Math.min(count, this.limits.maxLanesPerGroup);
-        if (reason === "prewarm")
-          group.startupWarm = Math.max(group.startupWarm, group.stagingWarm);
+
         this.warming.set(group, { reason, signal: stopped });
         return group;
       });
@@ -1159,12 +1160,39 @@ export class IsolatedLanes {
       this.warmWaiters.delete(check);
       for (const group of groups) {
         if (this.warming.get(group)?.signal !== stopped) continue;
-        this.warming.delete(group);
-        this.checkingWarm.delete(group);
-        group.stagingWarm = 0;
+        this.releaseSeed(group, stopped);
       }
       this.schedule();
     }
+  }
+
+  private releaseSeed(group: ServingGroup, signal: AbortSignal): void {
+    const warm = this.warming.get(group);
+    if (warm?.signal !== signal) return;
+    this.warming.delete(group);
+    this.checkingWarm.delete(group);
+    const ready = this.readyLanes(group);
+    if (warm.reason === "prewarm") {
+      group.startupWarm = Math.max(group.startupWarm, Math.min(ready, group.stagingWarm));
+      if (
+        !ready &&
+        !group.waiting.length &&
+        ![...group.slots].some((slot) => this.callsOn(slot) > 0)
+      ) {
+        group.minWarm = this.configuredWarmFloor(false);
+        if (!group.minWarm && !group.startupWarm) group.demand = undefined;
+      }
+    }
+    group.stagingWarm = 0;
+    for (const slot of group.slots) {
+      if (slot.seed !== signal) continue;
+      slot.seed = undefined;
+      if (!slot.ready && !this.callsOn(slot)) {
+        this.retire(slot);
+        slot.stop.abort();
+      }
+    }
+    this.forgetEmptyGroup(group);
   }
 
   private readyLanes(group: ServingGroup): number {
@@ -1405,8 +1433,7 @@ export class IsolatedLanes {
       );
     } catch (error) {
       // before the finally's cleanup: the broker still holds the call's sensitive values
-      if (call.signal.reason instanceof IsolatedRpcError && call.signal.reason.code === "draining")
-        throw call.signal.reason;
+      if (call.signal.reason instanceof IsolatedRpcError) throw call.signal.reason;
       this.handlerFailed(callback, bound, error);
       if (requestedDeadline !== undefined && !(error instanceof IsolatedLaneColdStart)) {
         try {
@@ -1517,6 +1544,7 @@ export class IsolatedLanes {
     const end = () => {
       if (released) return;
       released = true;
+      this.releaseCall(life);
       life.abort(new IsolatedRpcError("closed"));
       this.endReservation(held);
     };
@@ -1528,6 +1556,7 @@ export class IsolatedLanes {
       release: end,
     });
     this.pinned.set(lease, lane);
+    this.dispatched.add(life);
     if (life.signal.aborted) end();
     return lease;
   }
@@ -1604,11 +1633,11 @@ export class IsolatedLanes {
         () => this.options.observer?.invoked(scope.orgId),
       );
     } catch (error) {
-      if (call.signal.reason instanceof IsolatedRpcError && call.signal.reason.code === "draining")
-        throw call.signal.reason;
+      if (call.signal.reason instanceof IsolatedRpcError) throw call.signal.reason;
       this.handlerFailed(callback, bound, error);
       // the session's lane is gone (stopped, dead, revoked) or its lease was released: `closed`;
       // a lease that ran out is the parent operation's deadline
+      if (lane.ended.reason instanceof IsolatedRpcError) throw lane.ended.reason;
       if (lane.ended.aborted) throw new IsolatedRpcError("closed");
       if (lease.signal.aborted)
         throw new IsolatedRpcError(performance.now() >= lease.deadline ? "deadline" : "closed");
@@ -2151,6 +2180,7 @@ export class IsolatedLanes {
       },
     );
     const slot: ServingLane = {
+      seed: warmReason && warmReason !== "pressure" ? this.warming.get(group)?.signal : undefined,
       orgId: group.orgId,
       stop,
       opening,
@@ -2167,6 +2197,11 @@ export class IsolatedLanes {
     group.slots.add(slot);
     void opening.then(
       (lane) => {
+        if (end.aborted || (slot.seed?.aborted && !this.callsOn(slot))) {
+          this.retire(slot);
+          void lane.close().catch(() => this.options.cleanupFault());
+          return;
+        }
         slot.lane = lane;
         slot.ready = true;
         if (this.callsOn(slot) === 0) slot.idleSince = performance.now();
@@ -2283,7 +2318,8 @@ export class IsolatedLanes {
           const demand = group.demand.percentile(now);
           group.minWarm = this.warmFloor(demand, !group.demand.idleForWindow(now));
           // Retain the startup estimate until a complete local demand window replaces it.
-          if (group.demand.hasFullWindow(now)) group.startupWarm = 0;
+          if (group.demand.idleForWindow(now) || group.demand.hasFullWindow(now))
+            group.startupWarm = 0;
           if (demand.unary || demand.stream)
             samples.push({ mode: group.mode, orgId: group.orgId, demand });
           this.forgetEmptyGroup(group);
@@ -2764,7 +2800,7 @@ export class IsolatedLanes {
       close = (reason?: LaneExitReason) => {
         if (closing) return closing;
         exitReason = reason;
-        ended.abort();
+        ended.abort(end.reason);
         // every request bus subscription of the lane's calls ends with it
         void requestBus.close();
         retiring();
@@ -2784,7 +2820,11 @@ export class IsolatedLanes {
           removed();
         });
         invocations.clear();
-        rpc.close(new IsolatedRpcError(end.aborted ? "cancelled" : "closed"));
+        rpc.close(
+          end.reason instanceof IsolatedRpcError
+            ? end.reason
+            : new IsolatedRpcError(end.aborted ? "cancelled" : "closed"),
+        );
         return closing;
       };
       end.addEventListener("abort", tearDown, { once: true });
@@ -2925,7 +2965,7 @@ export class IsolatedLanes {
       }
       for (const slot of group.slots) {
         this.retire(slot);
-        slot.stop.abort();
+        slot.stop.abort(new IsolatedRpcError("refused"));
       }
       this.forgetEmptyGroup(group);
     }
@@ -2944,12 +2984,14 @@ export class IsolatedLanes {
     for (const group of this.groups.values()) {
       for (const admission of [...group.waiting]) {
         this.remove(group, admission);
-        admission.reject(new IsolatedRpcError(reason));
+        admission.reject(
+          reason === "draining" ? new LocalLaneDrain() : new IsolatedRpcError(reason),
+        );
       }
     }
     for (const admission of this.waitingControl.splice(0)) {
       admission.cleanup();
-      admission.reject(new IsolatedRpcError(reason));
+      admission.reject(reason === "draining" ? new LocalLaneDrain() : new IsolatedRpcError(reason));
     }
   }
 

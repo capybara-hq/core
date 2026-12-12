@@ -1,6 +1,8 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
 import { DelayedError, type JobsOptions, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
+import { ExtensionDrainingError } from "../extensions/inflight.js";
+import { LocalLaneDrain } from "../extensions/isolated/rpc-frame.js";
 import { currentScope, type OrgScope } from "../infra/database/org-scope.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { assertNamespace } from "./namespace.js";
@@ -73,6 +75,7 @@ export function createQueue(
   const workers = new Map<string, Worker>();
   /** 每个 worker 进行中的任务数与「空了」的等待者（撤销时排空用）。 */
   const active = new Map<string, { n: number; idle: (() => void)[] }>();
+  const handoffs = new Map<string, Promise<void>>();
   const defined = new Set<string>();
   let closed = false;
   const assertOpen = () => {
@@ -142,6 +145,19 @@ export function createQueue(
               st.n += 1;
               try {
                 await handler(job.data);
+              } catch (error) {
+                // Close the owning worker before BullMQ can convert the rejection into a failed attempt.
+                // Only local errors carry these prototypes, never an error decoded from a child.
+                if (error instanceof LocalLaneDrain || error instanceof ExtensionDrainingError) {
+                  let handoff = handoffs.get(name);
+                  if (!handoff) {
+                    workers.delete(name);
+                    handoff = worker.close(true);
+                    handoffs.set(name, handoff);
+                  }
+                  await handoff;
+                }
+                throw error;
               } finally {
                 st.n -= 1;
                 if (st.n === 0) for (const w of st.idle.splice(0)) w();
@@ -196,7 +212,7 @@ export function createQueue(
     },
     async stopWorker(name, deadline) {
       const w = workers.get(name);
-      if (!w) return;
+      if (!w) return handoffs.get(name);
       workers.delete(name);
       const st = active.get(name);
       active.delete(name);
@@ -215,11 +231,12 @@ export function createQueue(
         ]);
         clearTimeout(timer);
       }
-      await w.close(st !== undefined && st.n > 0);
+      await (handoffs.get(name) ?? w.close(st !== undefined && st.n > 0));
     },
     async close() {
       closed = true;
       await Promise.all([...workers.values()].map((w) => w.close()));
+      await Promise.all(handoffs.values());
       await Promise.all([...queues.values()].map((q) => q.close()));
       workers.clear();
       queues.clear();

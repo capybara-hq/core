@@ -61,6 +61,7 @@ export class ServingDemand {
 
   percentile(now: number): Demand {
     this.book(now);
+    if (this.idleForWindow(now)) return { unary: 0, stream: 0 };
     const unary = new Map<number, number>();
     const stream = new Map<number, number>();
     const closedBefore = Math.floor(now / MINUTE_MS) * MINUTE_MS;
@@ -196,13 +197,12 @@ export class LaneDemandStore {
   }
 
   /** Policy calls cannot spend their whole deadline starting a child on a new replica. */
-  async policyOrgs(plugin: string, limit: number): Promise<string[]> {
+  async policyOrgs(plugin: string, limit: number, after?: string): Promise<string[]> {
     // org-filter: deployment-wide policy warm hints, checked against the exact grant before launch
     return asPlatform("read enabled policy groups", async () => {
-      const rows = await enabledExtensionsByOrg(this.kdb.db, [plugin])
-        .orderBy("enabled_org.id")
-        .limit(limit)
-        .execute();
+      let query = enabledExtensionsByOrg(this.kdb.db, [plugin]);
+      if (after) query = query.where("enabled_org.id", ">", after);
+      const rows = await query.orderBy("enabled_org.id").limit(limit).execute();
       return rows.map((row) => row.org_id);
     });
   }

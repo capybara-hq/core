@@ -177,7 +177,7 @@ import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
-import { LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
+import { type LaneDemandSample, LaneDemandStore, MINUTE_MS } from "./isolated/demand.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
@@ -285,6 +285,34 @@ const CLOSED_DURING_LOAD = "plugin host closed during load";
 
 /** 停机时等进行中的 unload / reload 的上限（之后直接关闭 setup 中的 ctx、撤销其余实例）。 */
 const CLOSE_LIFECYCLE_WAIT_MS = 2_000;
+async function warmBatch<T>(
+  items: readonly T[],
+  signal: AbortSignal,
+  run: (item: T) => Promise<void>,
+) {
+  const pending = items.values();
+  await Promise.all(
+    Array.from({ length: Math.min(4, items.length) }, async () => {
+      while (!signal.aborted) {
+        const item = pending.next();
+        if (item.done) return;
+        await run(item.value);
+      }
+    }),
+  );
+}
+
+interface WarmPlan {
+  inst: ExtensionInstance;
+  lanes: IsolatedLanes;
+  policy: boolean;
+  requested: number;
+  skipped: number;
+  failed: boolean;
+  candidates: WarmLaneTarget[];
+  allocated: WarmLaneTarget[];
+}
+
 const STARTUP_LANE_WARMUP_MS = 3_000;
 // Two normal setup windows give busy lanes time to drain without pinning the old generation.
 const CUTOVER_LANE_WARMUP_MS = 120_000;
@@ -3585,110 +3613,201 @@ export class ExtensionHost {
     await Promise.all(pending);
   }
 
+  private startupReports?: Map<ExtensionInstance, { ready: () => number; report: () => void }>;
   private readonly startupPending = new Set<ExtensionInstance>();
   private startupWarmMs = CUTOVER_LANE_WARMUP_MS;
 
   private warmActivated(inst: ExtensionInstance): void {
     if (!this.isolatedLanes.has(inst)) return;
     if (!this.workersOpen) this.startupPending.add(inst);
-    else void this.prewarmAtStartup(inst, AbortSignal.timeout(STARTUP_LANE_WARMUP_MS));
+    else void this.prewarmAtStartup([inst], AbortSignal.timeout(STARTUP_LANE_WARMUP_MS));
   }
 
   /** Both bootstrap passes share one budget. No lifecycle lock is held while waiting for lanes. */
   async warmBeforeServing(stop: AbortSignal): Promise<void> {
     const started = performance.now();
     // abort-any(rare): once per bootstrap pass
-    const signal = AbortSignal.any([stop, AbortSignal.timeout(Math.ceil(this.startupWarmMs))]);
-    while (this.startupPending.size && !stop.aborted) {
+    const signal = AbortSignal.any([
+      stop,
+      this.startupWarmMs > 0
+        ? AbortSignal.timeout(Math.ceil(this.startupWarmMs))
+        : AbortSignal.abort(),
+    ]);
+    while (this.startupPending.size && !signal.aborted) {
       const pending = [...this.startupPending];
-      await Promise.all(
-        pending.map(async (inst) => {
-          if (this.registry.current(inst.name) === inst) await this.prewarmAtStartup(inst, signal);
-          this.startupPending.delete(inst);
-        }),
-      );
+      this.startupPending.clear();
+      await this.prewarmAtStartup(pending, signal);
+    }
+    if (signal.aborted && !stop.aborted && this.startupPending.size) {
+      this.log.warn("Isolated startup collection timed out", { pending: this.startupPending.size });
+      this.startupPending.clear();
     }
     this.startupWarmMs = Math.max(0, this.startupWarmMs - (performance.now() - started));
   }
 
-  private async prewarmAtStartup(inst: ExtensionInstance, budget: AbortSignal): Promise<void> {
-    const lanes = this.isolatedLanes.get(inst);
+  private async prewarmAtStartup(
+    instances: ExtensionInstance[],
+    budget: AbortSignal,
+  ): Promise<void> {
     const store = this.laneDemand;
-    if (!lanes || !store) return;
+    if (!store) return;
     const started = performance.now();
-    // abort-any(rare): once per startup prewarm
-    const signal = AbortSignal.any([inst.signal, this.abort.signal, budget]);
-    // abort-any(rare): bounded advisory reads, independent of lane startup
-    const read = AbortSignal.any([signal, AbortSignal.timeout(STARTUP_LANE_WARMUP_MS)]);
-    const limit = this.capacity().servingLanes;
-    const policy = Boolean(inst.manifest.permissions?.policyHooks?.length);
-    let readFailed = false;
-    const failed = (): never[] => {
-      readFailed = true;
-      return [];
-    };
-    let requested = 0;
-    let skipped = 0;
-    let eligible: WarmLaneTarget[] = [];
-    let complete = false;
-    try {
-      const [samples, orgs] = await Promise.all([
-        untilAborted(store.read(inst.name, inst.sha256 ?? inst.entryUrl, limit), read).catch(
-          failed,
-        ),
-        policy ? untilAborted(store.policyOrgs(inst.name, limit + 1), read).catch(failed) : [],
-        untilAborted(this.refreshDemandReplicaCount(), read).catch(failed),
-        untilAborted(this.grantEpoch.ensureFresh(), read),
-      ]);
-      const collected = [...samples];
-      const known = new Set(samples.map((sample) => sample.orgId));
-      for (const orgId of orgs) {
-        if (!known.has(orgId))
-          collected.push({ mode: "org", orgId, demand: { unary: 0, stream: 0 } });
-      }
-      const targets = lanes
-        .startupWarmTargets(collected, this.demandReplicaCount)
-        .filter((t) => t.count > 0);
-      requested = targets.reduce((sum, t) => sum + t.count, 0);
-      // Give each eligible group a first slot before allocating extra lanes to hot groups.
-      eligible = await this.eligibleWarmTargets(inst, targets, signal);
-      let spare = Math.max(0, limit - eligible.length);
-      eligible = eligible.slice(0, limit).map((target) => {
-        const extra = Math.min(spare, target.count - 1);
-        spare -= extra;
-        return { ...target, count: 1 + extra };
-      });
-      skipped = requested - eligible.reduce((sum, t) => sum + t.count, 0);
-      complete = await lanes.prewarm(eligible, signal, "prewarm");
-    } catch {
-      readFailed = true;
+    // abort-any(rare): one advisory deadline across revisions, including admission checks
+    const read = AbortSignal.any([
+      budget,
+      this.abort.signal,
+      AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+    ]);
+    const plans: WarmPlan[] = [];
+    for (const inst of instances) {
+      const lanes = this.isolatedLanes.get(inst);
+      if (lanes && this.registry.current(inst.name) === inst)
+        plans.push({
+          inst,
+          lanes,
+          policy: inst.hooks?.some((h) => h.mode === "policy") ?? false,
+          requested: 0,
+          skipped: 0,
+          failed: false,
+          candidates: [],
+          allocated: [],
+        });
     }
-    if (
-      this.closed ||
-      this.stopping ||
-      inst.signal.aborted ||
-      this.registry.current(inst.name) !== inst
-    )
-      return;
-    const ready = lanes.warmStatus(eligible);
-    const reason = budget.aborted
-      ? "timeout"
-      : readFailed
-        ? "read_failed"
-        : !complete || ready < requested
-          ? "shortfall"
-          : "ready";
-    new IsolationObserver(inst.name, inst.revisionKey, this.orgLabels.label).startupWarmup(reason);
-    if (reason !== "ready")
-      this.log.warn("Isolated startup prewarm degraded", {
-        plugin: inst.name,
-        reason,
-        requested,
-        ready,
-        skipped,
-        groups: eligible.length,
-        elapsedMs: Math.round(performance.now() - started),
-      });
+    plans.sort(
+      (a, b) => Number(b.policy) - Number(a.policy) || a.inst.name.localeCompare(b.inst.name),
+    );
+    const limit = this.capacity().servingLanes;
+    const current = (p: WarmPlan) =>
+      !this.closed &&
+      !this.stopping &&
+      !p.inst.signal.aborted &&
+      this.registry.current(p.inst.name) === p.inst;
+    const refresh = Promise.all([this.refreshDemandReplicaCount(), this.grantEpoch.ensureFresh()]);
+    await untilAborted(refresh, read).catch(() => {
+      for (const p of plans) p.failed = true;
+    });
+    await warmBatch(plans, read, async (p) => {
+      const { inst, lanes } = p;
+      const check = this.isolatedWarmChecks.get(inst);
+      if (!check || !current(p)) return;
+      const seen = new Set<string | undefined>();
+      const collect = async (samples: LaneDemandSample[]) => {
+        const targets = lanes
+          .startupWarmTargets(samples, this.demandReplicaCount)
+          .filter((t) => t.count > 0 && !seen.has(t.orgId));
+        const eligible = new Set<WarmLaneTarget>();
+        await warmBatch(targets, read, async (t) => {
+          if (!current(p)) return;
+          seen.add(t.orgId);
+          try {
+            if (p.policy && t.orgId) {
+              const org = t.orgId;
+              const config = await untilAborted(
+                withOrgScope(org, () => this.effective.get(org, inst.name)),
+                read,
+              );
+              if (!config.ok) {
+                p.skipped++;
+                return;
+              }
+            }
+            if (read.aborted || !current(p)) return;
+            if (await untilAborted(check(t.orgId), read)) eligible.add(t);
+            else p.skipped++;
+          } catch {
+            p.failed = true;
+          }
+        });
+        for (const t of targets)
+          if (eligible.has(t)) {
+            p.candidates.push(t);
+            p.requested += t.count;
+          }
+      };
+      try {
+        const samples = await untilAborted(
+          store.read(inst.name, inst.sha256 ?? inst.entryUrl, limit),
+          read,
+        ).catch(() => {
+          p.failed = true;
+          return [];
+        });
+        await collect(samples);
+        let after: string | undefined;
+        while (p.policy && current(p) && !read.aborted && p.candidates.length <= limit) {
+          const page = await untilAborted(store.policyOrgs(inst.name, limit + 1, after), read);
+          await collect(
+            page.map((orgId) => ({ mode: "org", orgId, demand: { unary: 0, stream: 0 } })),
+          );
+          if (page.length <= limit || page.at(-1) === after) break;
+          after = page.at(-1);
+        }
+      } catch {
+        p.failed = true;
+      }
+    });
+    const readExpired = read.aborted;
+    // Freeze the pass before the first launch. One lane per group per round, policy first.
+    let spare = limit;
+    for (const [inst, prior] of this.startupReports ?? []) {
+      if (this.registry.current(inst.name) === inst) spare -= prior.ready();
+    }
+    const ordered = plans.flatMap((p) =>
+      p.candidates.map((t) => ({ p, t, slot: { ...t, count: 0 } })),
+    );
+    for (let round = 0; spare > 0 && round < limit; round++) {
+      for (const { p, t, slot } of ordered) {
+        if (!spare || budget.aborted) break;
+        if (!current(p) || round >= t.count) continue;
+        if (!slot.count) p.allocated.push(slot);
+        slot.count++;
+        spare--;
+      }
+    }
+    await warmBatch(ordered, budget, async ({ p, slot }) => {
+      if (!slot.count || !current(p)) return;
+      // abort-any(rare): one lifetime per allocated startup group
+      const signal = AbortSignal.any([budget, p.inst.signal, this.abort.signal]);
+      await p.lanes.prewarm([slot], signal, "prewarm").catch(() => false);
+    });
+    for (const p of plans) {
+      if (!current(p)) continue;
+      const { inst, lanes, requested, skipped, allocated } = p;
+      const timeout = budget.aborted;
+      const failed = p.failed || readExpired;
+      const count = () => lanes.warmStatus(allocated);
+      const report = () => {
+        if (!current(p)) return;
+        const ready = count();
+        const reason = timeout
+          ? "timeout"
+          : failed
+            ? "read_failed"
+            : ready < requested
+              ? "shortfall"
+              : "ready";
+        new IsolationObserver(inst.name, inst.revisionKey, this.orgLabels.label).startupWarmup(
+          reason,
+        );
+        if (reason !== "ready" || skipped)
+          this.log.warn(
+            reason === "ready"
+              ? "Isolated startup groups skipped"
+              : "Isolated startup prewarm degraded",
+            {
+              plugin: inst.name,
+              reason,
+              requested,
+              ready,
+              skipped,
+              groups: allocated.length,
+              elapsedMs: Math.round(performance.now() - started),
+            },
+          );
+      };
+      if (this.startupReports) this.startupReports.set(inst, { ready: count, report });
+      else report();
+    }
   }
 
   private withdrawCutoverInstance(previous: ExtensionInstance): void {
@@ -4424,8 +4543,7 @@ export class ExtensionHost {
         const authorize = (orgId?: string) => {
           if (this.stopping || (active && this.drainingInstances.has(active)))
             return Promise.reject(new ExtensionDrainingError(name));
-          if (!current() || (active && this.startupPending.has(active)))
-            return Promise.resolve(undefined);
+          if (!current() || !this.workersOpen) return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
           return this.isolatedGrants.issue(
             scope,
@@ -4487,7 +4605,12 @@ export class ExtensionHost {
           demand: {
             configuredFloor: () => configuredFloor,
             authorize: async ({ orgId }, staging) =>
-              (staging || current()) && (await checkWarmGrant(orgId)) && (staging || current()),
+              (staging || current()) &&
+              (await untilAborted(
+                checkWarmGrant(orgId),
+                AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+              )) &&
+              (staging || current()),
             report: (samples) => {
               if (!current()) return;
               this.laneDemand?.report({
@@ -5389,6 +5512,7 @@ export class ExtensionHost {
 
   /** The kernel start, before the load: extension queue workers wait for {@link openWorkers}. */
   holdWorkers(): void {
+    this.startupReports = new Map();
     this.workersOpen = false;
   }
 
@@ -5397,6 +5521,9 @@ export class ExtensionHost {
    * the role parts): the extension queue workers defined so far start, and later ones at once.
    */
   openWorkers(): void {
+    if (this.closed || this.stopping) return;
+    for (const { report } of this.startupReports?.values() ?? []) report();
+    delete this.startupReports;
     this.workersOpen = true;
     for (const run of this.pendingWorkers.splice(0)) run();
   }

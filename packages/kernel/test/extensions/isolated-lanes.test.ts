@@ -25,7 +25,7 @@ import {
   IsolatedLaneColdStart,
   LANE_COLD_START_BUDGET_MS,
 } from "../../src/extensions/isolated/cold-start.js";
-import { DEMAND_WINDOW_MS } from "../../src/extensions/isolated/demand.js";
+import { DEMAND_WINDOW_MS, ServingDemand } from "../../src/extensions/isolated/demand.js";
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
@@ -255,6 +255,115 @@ function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): In
   return { orgId, role, mode: "org", signal };
 }
 
+it.each(["slow", "blocked", "withdrawn"])(
+  "abandons %s warm-only capacity without restarting",
+  async (kind) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    manifest.permissions = { hooks: ["model.request"], policyHooks: ["model.request"] };
+    let allow = kind !== "blocked";
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      nodeBudget: { admits: () => allow, refresh: async () => {} },
+      demand: { configuredFloor: () => 0, report() {}, forget() {}, authorize: async () => true },
+    });
+    await lanes.register();
+    const init = gate();
+    beforeInitialize = () => init.promise;
+    const stop = new AbortController();
+    const targets = [{ mode: "org" as const, orgId: "a", count: 1 }];
+    const pass = lanes.prewarm(targets, stop.signal, "prewarm");
+    await vi.advanceTimersByTimeAsync(1);
+    const starts = created.length;
+    if (kind === "withdrawn") await lanes.beginDrain(performance.now() + 100);
+    else stop.abort();
+    expect(await pass).toBe(false);
+    allow = true;
+    init.resolve();
+    await vi.advanceTimersByTimeAsync(NODE_BUDGET_RECHECK_MS + 61000);
+    expect(created.length).toBe(starts);
+    expect(lanes.warmStatus(targets)).toBe(0);
+  },
+);
+it("clears an off-minute seed at the first fully idle tick", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  await vi.advanceTimersByTimeAsync(59000);
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+    demand: { configuredFloor: () => 0, report() {}, forget() {}, authorize: async () => true },
+  });
+  await lanes.register();
+  const targets = [{ mode: "org" as const, orgId: "a", count: 1 }];
+  const pass = lanes.prewarm(targets, new AbortController().signal, "prewarm");
+  await vi.advanceTimersByTimeAsync(DEMAND_WINDOW_MS + 1);
+  expect(await pass).toBe(true);
+  expect(lanes.warmStatus(targets)).toBe(0);
+});
+it("counts queued demand and discards a long stream's last partial minute on idleness", () => {
+  const d = new ServingDemand(0);
+  d.change("stream", 1, 0);
+  const end = DEMAND_WINDOW_MS + 59000;
+  d.change("stream", -1, end);
+  expect(d.percentile(end + DEMAND_WINDOW_MS).stream).toBe(0);
+  d.change("unary", 1, end + DEMAND_WINDOW_MS);
+  expect(d.idleForWindow(end + 2 * DEMAND_WINDOW_MS)).toBe(false);
+});
+it("fences a fair queue and delivers the shorter drain deadline to the peer", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, servingLanes: 1 }));
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const peer = vi.fn();
+  handleInvocation = async (_m, _p, signal) =>
+    new Promise((resolve) =>
+      signal.addEventListener("abort", () => {
+        peer(signal.reason);
+        resolve(null);
+      }),
+    );
+  const active = expect(lanes.invoke("run", [], org("a"))).rejects.toMatchObject({
+    code: "draining",
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  const pending = expect(lanes.invoke("run", [], org("b"))).rejects.toMatchObject({
+    code: "draining",
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(quota.admission.size).toBe(1);
+  const drain = lanes.beginDrain(performance.now() + 500);
+  await pending;
+  expect(quota.admission.size).toBe(0);
+  expect(lanes.beginDrain(performance.now() + 5)).toBe(drain);
+  await vi.advanceTimersByTimeAsync(5);
+  expect(peer).toHaveBeenCalledWith(expect.objectContaining({ code: "draining" }));
+  await Promise.all([active, drain]);
+});
+
+it.each(["deadline", "cancelled", "refused"])(
+  "keeps earlier %s at both ends during drain",
+  async (code) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const lanes = supervisor();
+    await lanes.register();
+    const peer = vi.fn();
+    const caller = new AbortController();
+    handleInvocation = async (_m, _p, signal) =>
+      new Promise((resolve) =>
+        signal.addEventListener("abort", () => {
+          peer(signal.reason);
+          resolve(null);
+        }),
+      );
+    const result = lanes
+      .invoke("run", [], { ...org("a", "api", caller.signal), deadline: performance.now() + 50 })
+      .catch((e) => e);
+    await vi.advanceTimersByTimeAsync(1);
+    const drain = lanes.beginDrain(performance.now() + 100);
+    if (code === "cancelled") caller.abort();
+    if (code === "refused") lanes.revokeOrg("a");
+    await vi.advanceTimersByTimeAsync(100);
+    await drain;
+    expect(await result).toMatchObject({ code });
+    expect(peer).toHaveBeenCalledWith(expect.objectContaining({ code }));
+  },
+);
 it("fences staged and retiring generations and cancels only leftover calls with draining", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, { staged: true });
@@ -1465,7 +1574,7 @@ it("closes a database socket while its serving lane is initializing", async () =
   try {
     lanes.revokeOrg();
     expect(dbLanes[0]?.closed).toBe(true);
-    await expect(invocation).rejects.toMatchObject({ code: "cancelled" });
+    await expect(invocation).rejects.toMatchObject({ code: "refused" });
     expect(created.find((lane) => lane.org === "a")?.peer.closed).toBe(true);
   } finally {
     initialize.resolve();
