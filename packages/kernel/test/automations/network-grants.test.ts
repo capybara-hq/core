@@ -31,6 +31,7 @@ import {
 } from "../../src/tools/network-asks.js";
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -60,6 +61,7 @@ import { webCaller } from "../helpers/step-context.js";
 
 const OPEN = { network: { kind: "allowlist" as const, hosts: ["*.example.com"] } };
 /** A private address the fake machine refuses until a rule carries it. */
+const origin = "https://cap.example";
 const DB = "db.corp:5432";
 
 describe("networkGrantRefusal", () => {
@@ -154,6 +156,7 @@ interface Setup {
   conversationId: string;
   dev: Device;
   machine: FakeMachine;
+  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
 }
 
 function answer(dev: Device) {
@@ -193,6 +196,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
+        http: { publicUrl: origin },
         sandbox: { limits: { allowHosts: ["*.example.com"] } },
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
@@ -284,7 +288,22 @@ async function setup(): Promise<Setup> {
   const conversationId = await createConv(req, orgId, agentId);
   await sql`UPDATE capybara.conversations SET device_id = ${device.deviceId}
     WHERE id = ${conversationId}`.execute(raw);
-  return { accountId, req, deviceId: device.deviceId, agentId, conversationId, dev, machine };
+  const signing = await pinTestDeviceKey(db, {
+    orgId,
+    accountId,
+    deviceId: device.deviceId,
+    origin,
+  });
+  return {
+    accountId,
+    req,
+    deviceId: device.deviceId,
+    agentId,
+    conversationId,
+    dev,
+    machine,
+    signing,
+  };
 }
 
 const base = () => `/api/v1/orgs/${orgId}/automations`;
@@ -403,10 +422,21 @@ const results = async (conversationId: string) =>
 const networkAsks = (conversationId: string) =>
   db
     .selectFrom("approvals")
-    .select(["id", "status"])
+    .select(["id", "status", "detail"])
     .where("conversation_id", "=", conversationId)
     .where("kind", "=", "network")
     .execute();
+
+async function signAsk(s: Setup, ask: { detail: unknown }, host: string) {
+  const request = approvalSigningRequests(ask.detail).find((r) => r.statement.subject === host);
+  if (!request) throw new Error("Missing private host signing request");
+  const res = await s.req({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+    payload: await s.signing.sign(request.statement),
+  });
+  expect(res.statusCode, res.body).toBe(204);
+}
 
 const grantKeys = async (s: Setup, taskId: string) => {
   const res = await s.req({ method: "GET", url: `${base()}/${taskId}/grants` });
@@ -546,6 +576,7 @@ async function rememberOn(s: Setup, host: string): Promise<void> {
         host,
         approvalId: null,
         grantedBy: s.accountId,
+        signature: await s.signing.privateHost(DB),
       });
     }),
   );
@@ -651,6 +682,7 @@ describe("trial runs", () => {
       15_000,
       "a pending network ask",
     );
+    await signAsk(s, ask, DB);
     const res = await s.req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
@@ -679,6 +711,7 @@ describe("who approved decides what is remembered, in automations too", () => {
       15_000,
       "a pending network ask",
     );
+    await signAsk(s, ask, DB);
     const res = await s.req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,

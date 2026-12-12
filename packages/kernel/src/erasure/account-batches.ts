@@ -109,11 +109,13 @@ const rules: Rule[] = [
   ),
   ...(
     [
+      "account_signing_keys",
       "automation_acceptance",
       "automation_offers",
       "connector_tool_account_policies",
       "directory_exclusions",
       "device_defaults",
+      "device_delegations",
       "inbox_items",
       "model_budget_member_usage",
       "tool_grants",
@@ -487,14 +489,15 @@ async function erasePrivateAutomation(
     const relation = sql.id("capybara", table);
     const rule = rowRules.find((entry) => entry.table === table);
     if (!rule) return blocked("private-automation-inventory");
+    const foreignKey = sql.id(table === "device_delegations" ? "task_id" : "automation_id");
     const scope = table === "automation_grants" ? sql`` : sql`AND org_id = ${orgId}`;
     const page = await sql`DELETE FROM ${relation} WHERE ctid IN (
-      SELECT ctid FROM ${relation} WHERE automation_id = ${task.id} ${scope}
+      SELECT ctid FROM ${relation} WHERE ${foreignKey} = ${task.id} ${scope}
       ORDER BY ${sql.raw(rule.order)} LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE)`.execute(db);
     if (page.numAffectedRows) return { removed: Number(page.numAffectedRows) };
     // org-filter: deployment-wide check for a legacy foreign child of this locked automation.
     const foreign = await asPlatform("verify incoming private automation references", () =>
-      sql`SELECT FROM ${relation} WHERE automation_id = ${task.id} LIMIT 1`.execute(db),
+      sql`SELECT FROM ${relation} WHERE ${foreignKey} = ${task.id} LIMIT 1`.execute(db),
     );
     if (foreign.rows.length) return blocked(`private-automation-${table}`);
   }

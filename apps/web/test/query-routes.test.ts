@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // The route table (web query cache spec §3.1) and the page states of `usePageQuery` (§3.3).
+
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { hydrate, QueryClientProvider } from "@tanstack/react-query";
@@ -21,6 +22,7 @@ import { pluginInstallsQuery } from "../src/lib/query/settings";
 import { prefetchRoute } from "../src/lib/server/query";
 import { json, stubApi } from "./support/api";
 import { ME } from "./support/render";
+import { signingRoutes } from "./support/signing";
 
 vi.mock("server-only", () => ({}));
 // `entry` replaces the matched route entry while set (a test's own `then`).
@@ -337,6 +339,7 @@ describe("the route table", () => {
       const calls = stubApi({
         [`GET ${D}`]: () => json(200, { device: { id: "d1", dialIn: owner } }),
         [`GET ${D}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
+        ...signingRoutes(D),
         [`GET ${D}/private-hosts`]: () => json(200, { items: [] }),
       });
       const qc = makeQueryClient();

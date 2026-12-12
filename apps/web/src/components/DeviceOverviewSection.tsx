@@ -30,7 +30,7 @@ import { labelLocale } from "../lib/extension-label";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
-import { DeviceApprovalsSection } from "./DeviceApprovalsSection";
+import { DeviceApprovalsSection, DeviceSigningSections } from "./DeviceApprovalsSection";
 import { DeviceNetworkSection } from "./DeviceNetworkSection";
 import { FormError } from "./form-error";
 import { Person } from "./Person";
@@ -52,6 +52,7 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
   const awaitingFirstUse = !e.dialIn && e.instance === null && !e.filesLost;
   return (
     <>
+      {owner && <DeviceSigningSections orgId={orgId} device={e} />}
       {(report !== null || e.available || owner) && (
         <FormSection id="about" title={t("overview.about")}>
           <Stack gap={8}>

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxExecutionRef } from "@capybara-hq/plugin-sdk";
+import { machineConsentSubject } from "@capybara-hq/plugin-sdk";
 import type { DeviceHello, DeviceResponse } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -10,6 +11,7 @@ import { createStagedSessionState, drainStagedSession, serveStagedSession } from
 import type { InstanceBinder } from "../src/exec/instance-binding.js";
 import { createMacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
+import type { StagedOwner } from "../src/server-ops.js";
 import {
   PROGRAM_RUN_ID,
   type StagedMachineControl,
@@ -22,6 +24,11 @@ import {
   requestFrame,
   stagedHello,
 } from "./dial-in-wire.js";
+import { testOwner } from "./helpers/no-widening.js";
+import { machine, statement, T0 } from "./helpers/signing.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = { outside: true };
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -39,6 +46,8 @@ async function fixture(
     generation?: string;
     /** The machine lifecycle (`create` / `stop`); absent: unsupported. */
     machine?: StagedMachineControl;
+    /** The owner's records (the signature checks); absent: none. */
+    owner?: StagedOwner;
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-output-session-")));
@@ -167,6 +176,7 @@ async function fixture(
       background: false,
     },
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
+    keysRevision: { epoch: "none", revision: 0 },
     instanceGeneration: opts.generation ?? "g",
     ...(opts.generation !== undefined && { features: ["projects"] }),
     ...(!bound && {
@@ -193,7 +203,7 @@ async function fixture(
     handle,
     state,
     binder,
-    undefined,
+    opts.owner ?? testOwner(SIGNED),
     opts.machine,
   );
   if (negotiate) await expect.poll(() => session.ready()).toBeDefined();
@@ -238,6 +248,7 @@ async function fixture(
         handle,
         state,
         binder,
+        testOwner(SIGNED),
       );
       await expect.poll(() => session.ready()).toBeDefined();
     },
@@ -690,6 +701,8 @@ it("the reconnect grace is required: no silent default of 0 (B-4)", async () => 
       backend,
       { id: "d" },
       undefined as never,
+      undefined,
+      testOwner(SIGNED),
     ),
   ).toThrow(/session state/);
 });
@@ -730,6 +743,8 @@ it("session states are kept per credential; a change discards held answers (rere
       f.backend,
       f.handle,
       first,
+      undefined,
+      testOwner(SIGNED),
     ),
   ).toThrow(/session state/);
   await f.reconnect(second);
@@ -832,6 +847,7 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
       unavailableReason: "Instance binding pending",
     },
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
+    keysRevision: { epoch: "none", revision: 0 },
     instanceGeneration: null,
   } satisfies DeviceHello;
   serveStagedSession(
@@ -844,16 +860,41 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
     {} as Parameters<typeof serveStagedSession>[3],
     { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
+    undefined,
+    testOwner(SIGNED),
   );
   const [raw] = (await first) as [Buffer];
   expect(JSON.parse(raw.toString())).toEqual({
     type: "hello",
-    protocol: "capybara-device/7",
+    protocol: "capybara-device/8",
     programRunId: PROGRAM_RUN_ID,
     program: { version: "1.0.0", os: "linux", arch: "x64", bootId: "boot-1" },
     transport: { maxFrameBytes: 69632, binaryStreamData: true },
     body,
   });
+});
+
+it("a signed operation is served unbound: the machine verifies and applies it", async () => {
+  const m = await machine();
+  cleanups.push(async () => m.cleanup());
+  const f = await fixture(true, false, { owner: { log: m.log, signatures: m.signatures } });
+  const approval = await m.passkey.sign(
+    statement(
+      "machine-consent",
+      machineConsentSubject({ switch: "outside-sandbox" }),
+      "device",
+      T0,
+    ),
+  );
+  const ok = await f.request("signed", { type: "record", approval }).response;
+  expect(ok).toMatchObject({ ok: true, result: { applied: true } });
+  expect(m.consent.readFile().outsideSandbox).toBe("on");
+  // a statement naming a key the machine never pinned changes nothing
+  const forged = await f.request("signed", {
+    type: "record",
+    approval: { ...approval, keyId: "nobody" },
+  }).response;
+  expect(forged).toMatchObject({ ok: true, result: { applied: false, reason: "unknown_key" } });
 });
 
 it("machine applies settings frame", async () => {

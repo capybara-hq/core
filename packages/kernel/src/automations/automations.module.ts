@@ -1,6 +1,7 @@
 import { Inject, Module, type OnModuleInit } from "@nestjs/common";
 import { AgentLookupModule } from "../agents/agent-lookup.js";
 import { ConversationAccessModule } from "../conversations/access.js";
+import { DevicesModule } from "../devices/devices.module.js";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PlatformCapabilityPolicyModule } from "../extensions/platform-capability-policy.js";
@@ -24,6 +25,7 @@ import { AutomationStoreModule } from "./store.module.js";
  */
 @Module({
   imports: [
+    DevicesModule,
     AutomationStoreModule,
     OrgLockModule,
     AgentLookupModule,

@@ -301,6 +301,7 @@ export function commandAskRowOf(c: CommandAsk): CommandAskRow {
 }
 
 export interface ApprovalItem {
+  signatureRequired?: boolean;
   approvalId: string;
   callId: string;
   toolKey: string;
@@ -606,6 +607,14 @@ export type TimelineEntry =
       status?: DeliveryStatus;
       /** The report, the note, or a finish's final reply or error ("" when it handed back). */
       text: string;
+    }
+  | {
+      kind: "signing";
+      key: string;
+      request: import("./signing").SigningRequest;
+      completed: boolean;
+      projectName?: string;
+      projectReason?: "missing" | "failed";
     }
   | { kind: "approval"; key: string; item: ApprovalItem }
   | { kind: "question"; key: string; item: QuestionItem }
@@ -1417,6 +1426,7 @@ export function buildEventTimeline(
     runId === null ? null : (models.get(stepKey(runId, step)) ?? models.get(runId) ?? null);
   const stepStarted = new Map<string, number>();
   const calls = new Map<string, CallState>();
+  const signing = new Map<string, number>();
   const approvals = new Map<string, number>();
   const questions = new Map<string, number>();
   /** Question id → the key of the call that asked it (the question row). */
@@ -2379,6 +2389,29 @@ export function buildEventTimeline(
         if (p.kind === "report") reportEntries.set(p.childRunId, entry);
         break;
       }
+      case "machine_consent_requested":
+      case "project_signature_requested": {
+        const request = e.payload.signingRequest;
+        signing.set(request.id, out.length);
+        out.push({
+          kind: "signing",
+          key,
+          request,
+          completed: false,
+          ...(e.type === "project_signature_requested" && {
+            projectReason: e.payload.reason,
+            projectName: e.payload.projectName,
+          }),
+        });
+        break;
+      }
+      case "machine_consent_signed": {
+        const index = signing.get(e.payload.signingRequestId);
+        const entry = index === undefined ? null : out[index];
+        if (index !== undefined && entry?.kind === "signing")
+          out[index] = { ...entry, completed: true };
+        break;
+      }
       case "approval_requested":
         waitOn(e.runId, e.payload.callId, "approval", e.payload.approvalId, approverOf(e.payload));
         approvals.set(e.payload.approvalId, out.length);
@@ -2395,6 +2428,7 @@ export function buildEventTimeline(
           kind: "approval",
           key,
           item: {
+            ...(e.payload.signatureRequired && { signatureRequired: true }),
             approvalId: e.payload.approvalId,
             callId: e.payload.callId,
             toolKey: e.payload.toolKey,

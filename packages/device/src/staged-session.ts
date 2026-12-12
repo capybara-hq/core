@@ -10,9 +10,11 @@ import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceConsentChanged,
   type DeviceHello,
+  type DeviceKeysChanged,
   type DeviceResponse,
   type DeviceResponseBody,
   type DeviceSettings,
+  type DeviceSignatureRefused,
   type KernelRequest,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -177,8 +179,51 @@ const CONNECTION_FENCED = new Set(["backgroundReadOutput"]);
  */
 const REFUSED_WHILE_DRAINING = new Set(["create", "bindInstance"]);
 
-/** Controls served while no generation is bound: binding, the machine lifecycle, settings. */
-const CONTROLS = new Set(["bindInstance", "create", "stop", "settings"]);
+/**
+ * Controls served while no generation is bound: binding, the machine lifecycle, settings, and the
+ * signed statements the kernel owes (revocations and recorded statements are the machine's, not
+ * an instance's).
+ */
+const CONTROLS = new Set(["bindInstance", "create", "stop", "settings", "signed"]);
+
+/** The events a session sends: consent, pinned keys, refused signatures, host service events. */
+export type StagedEvent =
+  | DeviceConsentChanged
+  | DeviceKeysChanged
+  | DeviceSignatureRefused
+  | ServiceEventMessage;
+
+/**
+ * The `signed` operation (§5.4): a revocation or a recorded statement, verified and applied by the
+ * machine's signature checks in this process. Its result is the SDK's `DeviceSignedResult`.
+ */
+async function serveSigned(
+  owner: StagedOwner,
+  req: { id: string; args: Readonly<Record<string, unknown>> },
+): Promise<DeviceResponse> {
+  const sdk = await import("@capybara-hq/plugin-sdk");
+  const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
+  try {
+    const op = sdk.parseDeviceSignedOp(req.args);
+    const result = await owner.signatures.applySigned(op);
+    return {
+      type: "res",
+      id: req.id,
+      ok: true,
+      result: proto.parseOperationResult("signed", result),
+    };
+  } catch (error) {
+    return {
+      type: "res",
+      id: req.id,
+      ok: false,
+      error: {
+        kind: sdk.isSandboxPermissionUnsupportedError(error) ? "unsupported" : "error",
+        message: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
+}
 
 /**
  * The machine lifecycle of a staged program (`start` supplies it): `create` reports the roots of
@@ -204,7 +249,7 @@ export interface StagedSession {
    * Sends an event body on this connection once it is ready. False when it is not ready or the
    * frame does not fit the connection's capacity (nothing is sent).
    */
-  event(body: DeviceConsentChanged | ServiceEventMessage): boolean;
+  event(body: StagedEvent): boolean;
 }
 
 /** The program facts a hello's envelope carries (`DialInMachineFrame`'s `program`). */
@@ -348,9 +393,12 @@ export function serveStagedSession(
    * The post-commit binder (B4). With one, operations go to the generation it bound (none while
    * unbound) and `bindInstance` is served; without one, the fixed backend serves a bound hello.
    */
-  binder?: InstanceBinder,
-  /** The owner's local records: the command log and the running operations it lists. */
-  owner?: StagedOwner,
+  binder: InstanceBinder | undefined,
+  /**
+   * The owner's local records (the command log, the running operations it lists) and the
+   * machine's signature checks: required, so no session serves an operation unchecked.
+   */
+  owner: StagedOwner,
   /** Serves the machine lifecycle `create` and `stop`; without it they are unsupported. */
   machine?: StagedMachineControl,
   /**
@@ -380,7 +428,7 @@ export function serveStagedSession(
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
-  const sendEvent = (body: DeviceConsentChanged | ServiceEventMessage): boolean => {
+  const sendEvent = (body: StagedEvent): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;
@@ -632,9 +680,19 @@ export function serveStagedSession(
       }, frame.deadlineMs);
       const lifecycle = frame.op === "create" || frame.op === "stop" || frame.op === "settings";
       const done = (
-        lifecycle
-          ? serveMachineControl(machine, frame, ctl.signal)
-          : serveOperationV3(target.backend, target.handle, frame, ctl.signal, binder, owner)
+        frame.op === "signed"
+          ? serveSigned(owner, frame)
+          : lifecycle
+            ? serveMachineControl(machine, frame, ctl.signal)
+            : serveOperationV3(
+                target.backend,
+                target.handle,
+                frame,
+                ctl.signal,
+                binder,
+                owner,
+                (e) => sendEvent(e),
+              )
       )
         .then((res) => {
           // a machine stop is answered even when its deadline passed: the program ends anyway

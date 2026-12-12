@@ -1,5 +1,5 @@
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
-import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
+import { DEVICE_SERVICE_ID_RE, KEY_FINGERPRINT_RE } from "@capybara-hq/plugin-sdk";
 import { PROMPT_ID_RE } from "./consent/prompts-queue.js";
 
 /** A parsed command line. */
@@ -60,6 +60,10 @@ export type Command =
       yes?: true;
       connection?: string;
     }
+  /** The signing keys pinned for one connection (§5.4). */
+  | { command: "keys"; action: "list"; connection?: string }
+  | { command: "keys"; action: "add"; browser: boolean; connection?: string }
+  | { command: "keys"; action: "remove"; fingerprint: string; connection?: string }
   | { command: "help" };
 
 export const USAGE = `Usage:
@@ -111,7 +115,14 @@ export const USAGE = `Usage:
                                   Allow a waiting question: shows what it grants and asks to
                                   confirm (--yes without a terminal); records exactly what it names
   capybara-device prompts deny <id> [-c <connection>]
-                                  Drop a waiting question; nothing changes`;
+                                  Drop a waiting question; nothing changes
+  capybara-device keys list [-c <connection>]
+                                  Show the signing keys pinned here: client names, fingerprints
+  capybara-device keys add [--no-browser] [-c <connection>]
+                                  Connect signing keys again in the browser (no other question);
+                                  replaces the pinned keys, also when every key was lost
+  capybara-device keys remove <fingerprint> [-c <connection>]
+                                  Unpin a key; the delegations it signed stop working`;
 
 /** Thrown for a bad command line; the message is shown with the usage. */
 export class UsageError extends Error {}
@@ -290,6 +301,35 @@ export function parseCommandLine(argv: string[]): Command {
           ...(values.yes === true && { yes: true as const }),
           ...connection,
         };
+      }
+      throw new UsageError(usage);
+    }
+    case "keys": {
+      const { values, positionals } = parse(rest, {
+        "no-browser": { type: "boolean" },
+        ...CONNECTION_OPTION,
+      });
+      const connection = connectionOf(values.connection);
+      const usage = "usage: keys list | keys add [--no-browser] | keys remove <fingerprint>";
+      const [action, arg, ...extra] = positionals;
+      if (extra.length > 0) throw new UsageError(usage);
+      if (values["no-browser"] === true && action !== "add")
+        throw new UsageError("--no-browser is only for keys add");
+      if (action === "list" && arg === undefined)
+        return { command: "keys", action: "list", ...connection };
+      if (action === "add" && arg === undefined)
+        return {
+          command: "keys",
+          action: "add",
+          browser: values["no-browser"] !== true,
+          ...connection,
+        };
+      if (action === "remove" && arg !== undefined) {
+        if (!KEY_FINGERPRINT_RE.test(arg))
+          throw new UsageError(
+            `${JSON.stringify(arg)} is not a key fingerprint (see keys list). ${usage}`,
+          );
+        return { command: "keys", action: "remove", fingerprint: arg, ...connection };
       }
       throw new UsageError(usage);
     }

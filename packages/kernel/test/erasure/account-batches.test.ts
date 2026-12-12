@@ -185,6 +185,54 @@ it("erases nested audit attribution and exact connector credentials in a former 
     actor_account_id: "other",
   });
 });
+it("erases an account's signing keys and delegations while preserving other accounts' rows", async () => {
+  const db = kernelDb(pool);
+  const orgId = "signing-org";
+  const accountId = "signing-erasure";
+  await sql`
+    INSERT INTO capybara.orgs (id, slug, name) VALUES ('signing-org', 'signing-org', 'Signing');
+    INSERT INTO capybara.accounts (id, display_name, status, erasure_requested)
+    VALUES ('signing-erasure', 'Erased', 'disabled', true), ('signing-other', 'Preserved', 'active', false);
+    INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id)
+    VALUES ('signing-device', 'signing-org', 'personal', 'signing-other');
+    INSERT INTO capybara.conversations (id, org_id, account_id, kind, external)
+    VALUES ('signing-conv', 'signing-org', 'signing-other', 'external', '{}');
+    INSERT INTO capybara.account_signing_keys
+      (key_id, org_id, account_id, kind, alg, public_key_spki, client_name, revoked_at)
+    VALUES ('signing-key-erased', 'signing-org', 'signing-erasure', 'app', -7, 'spki', 'Client', now()),
+      ('signing-key-kept', 'signing-org', 'signing-other', 'app', -7, 'spki', 'Client', null);
+    INSERT INTO capybara.device_delegations
+      (id, org_id, device_id, account_id, conversation_id, statement, signature, expires_at)
+    VALUES ('signing-grant-erased', 'signing-org', 'signing-device', 'signing-erasure', 'signing-conv', '{}', '{}', now() + interval '1 day'),
+      ('signing-grant-kept', 'signing-org', 'signing-device', 'signing-other', 'signing-conv', '{}', '{}', now() + interval '1 day');
+  `.execute(db);
+
+  const residual = () =>
+    asPlatform("Verify signing data cleanup", () => accountResidual(db, accountId));
+  const batch = () =>
+    withOrgScope(orgId, () =>
+      db.transaction().execute((tx) => accountErasureBatch(tx, accountId, orgId)),
+    );
+
+  expect(await residual()).toBe("account-reference-account_signing_keys");
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await residual()).toBe("account-reference-device_delegations");
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 0 });
+  expect(await residual()).toBeUndefined();
+  expect(
+    (
+      await sql`SELECT key_id FROM capybara.account_signing_keys WHERE org_id = ${orgId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ key_id: "signing-key-kept" }]);
+  expect(
+    (await sql`SELECT id FROM capybara.device_delegations WHERE org_id = ${orgId}`.execute(db))
+      .rows,
+  ).toEqual([{ id: "signing-grant-kept" }]);
+});
+
 it("clears an erased account's decision on a directory of another person's conversation", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('dirs','dirs','Dirs');
@@ -435,6 +483,14 @@ it("stops a personal automation and deletes its history only after the active ru
   );
   await sql`INSERT INTO capybara.automation_runs(id,org_id,automation_id,trigger_key,status)
     VALUES ('erasure-automation-run','tasks','erase-task','fixture','running')`.execute(db);
+  await sql`
+    INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id)
+    VALUES ('task-device', 'tasks', 'personal', 'task-owner');
+    INSERT INTO capybara.device_delegations
+      (id, org_id, device_id, account_id, task_id, statement, signature, expires_at)
+    VALUES ('task-delegation', 'tasks', 'task-device', 'task-owner', 'erase-task',
+      '{}', '{}', now() + interval '1 day');
+  `.execute(db);
   const batch = () =>
     withOrgScope("tasks", () =>
       db.transaction().execute((tx) => accountErasureBatch(tx, "task-owner", "tasks")),
@@ -447,6 +503,17 @@ it("stops a personal automation and deletes its history only after the active ru
     .where("id", "=", "erasure-automation-run")
     .execute();
   expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(
+    await db
+      .selectFrom("device_delegations")
+      .select("id")
+      .where("id", "=", "task-delegation")
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await db.selectFrom("automations").select("id").where("id", "=", "erase-task").execute(),
+  ).toEqual([{ id: "erase-task" }]);
   expect(await batch()).toEqual({ removed: 1 });
   expect(
     await db.selectFrom("automations").select("id").where("org_id", "=", "tasks").execute(),

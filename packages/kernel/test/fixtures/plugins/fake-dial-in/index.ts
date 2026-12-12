@@ -505,6 +505,11 @@ export default defineExtension(
             suggestedName: string;
           }[];
         },
+        async deliverSigned(device, op, signal) {
+          return (await relay(device.deviceId, "signed", op, signal)) as Awaited<
+            ReturnType<NonNullable<DeviceProvider["deliverSigned"]>>
+          >;
+        },
         async ensureService(h, spec, signal, opts) {
           if (opts?.ifRunning === true)
             return (await serviceCall(
@@ -527,6 +532,7 @@ export default defineExtension(
               },
               filesDigest: deviceServiceFilesDigest(spec.files),
               ...(spec.host === true && { host: true }),
+              ...(opts?.approvals?.length && { approvals: opts.approvals }),
             },
             signal,
             spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
@@ -545,7 +551,13 @@ export default defineExtension(
         async serviceRequest(h, name, body, opts) {
           const result = (await serviceCall(
             h.id,
-            { op: "service.request", name, body: b64(body), timeoutMs: opts.timeoutMs },
+            {
+              op: "service.request",
+              name,
+              body: b64(body),
+              timeoutMs: opts.timeoutMs,
+              ...(opts.approvals && { approvals: opts.approvals }),
+            },
             opts.signal,
             opts.timeoutMs,
           )) as { body?: unknown } | null;

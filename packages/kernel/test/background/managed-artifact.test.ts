@@ -154,3 +154,64 @@ describe("launch failures are actionable kernel text", () => {
     expect(text).toMatch(/device/);
   });
 });
+
+describe("signed foreground dispatch", () => {
+  function fixture(acquisitionMs: number) {
+    const exec = vi.fn(async () => ({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      truncated: false,
+      timedOut: false,
+    }));
+    const signal = new AbortController().signal;
+    const start = Date.now();
+    const tool = sandboxBashTool({
+      devices: { forTool: async () => "device" },
+      config: { get: () => ({ sandbox: { limits: { maxCommandSeconds: 60 } } }) },
+      sandbox: {
+        withOperations: async (
+          _use: unknown,
+          _options: unknown,
+          invoke: (...args: unknown[]) => Promise<unknown>,
+        ) => {
+          const clock = vi.spyOn(Date, "now").mockReturnValue(start + acquisitionMs);
+          try {
+            return await invoke(
+              {},
+              { exec },
+              { roots: { workspace: "/workspace" }, contextEvidence: { workingRoot: "/other" } },
+              signal,
+            );
+          } finally {
+            clock.mockRestore();
+          }
+        },
+      },
+    } as never);
+    const run = () =>
+      tool.run({ command: "pwd" }, {
+        signal,
+        runId: "run",
+        executionClaim: { runId: "run" },
+        runDeadline: start + 42_000,
+        outsideExec: { command: "pwd", cwd: "/approved", timeoutMs: 10_000 },
+      } as never);
+    return { exec, run };
+  }
+
+  it("dispatches the signed cwd even when the provider reports a different working root", async () => {
+    const { exec, run } = fixture(500);
+    await run();
+    expect(exec).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ cwd: "/approved", timeoutMs: 10_000 }),
+    );
+  });
+
+  it("refuses dispatch when acquisition consumed the remaining signed budget", async () => {
+    const { exec, run } = fixture(4000);
+    await expect(run()).rejects.toThrow(/shorter timeout/);
+    expect(exec).not.toHaveBeenCalled();
+  });
+});

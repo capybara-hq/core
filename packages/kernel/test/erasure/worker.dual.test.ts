@@ -13,6 +13,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { erasureJobId } from "../../src/erasure/jobs.js";
 import { ErasureRequests } from "../../src/erasure/requests.js";
 import { ErasureWorker } from "../../src/erasure/worker.js";
@@ -655,4 +656,86 @@ it("requires separate operator evidence for the external and copied-tool blocker
     .execute();
   await run(first, f.id, (await work(f.id)).generation);
   expect(await work(f.id)).toMatchObject({ stage: "roots", blocked_reason: null });
+});
+
+it("clears signing dependents in bounded personal-device cleanup before deleting the device", async () => {
+  const orgId = randomUUID();
+  const accountId = randomUUID();
+  const deviceId = randomUUID();
+  const conversationId = randomUUID();
+  await db.insertInto("orgs").values({ id: orgId, slug: orgId, name: "Fixture" }).execute();
+  await db
+    .insertInto("accounts")
+    .values({
+      id: accountId,
+      display_name: "Erased",
+      status: "disabled",
+      erasure_requested: true,
+    })
+    .execute();
+  await db
+    .insertInto("devices")
+    .values({
+      id: deviceId,
+      org_id: orgId,
+      owner_kind: "personal",
+      owner_account_id: accountId,
+      deleted_at: old(),
+      files_destroyed_at: old(),
+    })
+    .execute();
+  await sql`INSERT INTO capybara.conversations (id, org_id, account_id, kind, external)
+    VALUES (${conversationId}, ${orgId}, ${accountId}, 'external', '{}')`.execute(db);
+  await db
+    .insertInto("device_delegations")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      conversation_id: conversationId,
+      statement: "{}",
+      signature: "{}",
+      expires_at: sql`now() + interval '1 day'`,
+    })
+    .execute();
+  await db
+    .insertInto("device_signed_ops")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      seq: 1,
+      kind: "record",
+      payload: "{}",
+    })
+    .execute();
+
+  const batch = () =>
+    withOrgScope(orgId, () =>
+      first.app
+        .get(TransactionHost)
+        .run(() => first.app.get(AccountDeviceCleanup).batch(orgId, accountId)),
+    );
+  const device = () => db.selectFrom("devices").select("id").where("id", "=", deviceId).execute();
+  expect(await batch()).toEqual({ done: false });
+  expect(
+    await db
+      .selectFrom("device_delegations")
+      .select("id")
+      .where("device_id", "=", deviceId)
+      .execute(),
+  ).toEqual([]);
+  expect(await device()).toEqual([{ id: deviceId }]);
+  expect(await batch()).toEqual({ done: false });
+  expect(
+    await db
+      .selectFrom("device_signed_ops")
+      .select("seq")
+      .where("device_id", "=", deviceId)
+      .execute(),
+  ).toEqual([]);
+  expect(await device()).toEqual([{ id: deviceId }]);
+  expect(await batch()).toEqual({ done: false });
+  expect(await device()).toEqual([]);
+  expect(await batch()).toEqual({ done: true });
 });

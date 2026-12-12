@@ -10,6 +10,7 @@ import { appendEvents } from "../lib/query/conversation";
 import { useAppMutation } from "../lib/query/mutation";
 import type { ExternalRequestItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
+import { useSigningRetry } from "./SigningCard";
 
 /**
  * A local agent's request to the person (an `external_request` event of an external conversation):
@@ -38,9 +39,18 @@ export function ExternalRequestCard({
   const [lateAnswer, setLateAnswer] = useState(false);
   const [lateClose, setLateClose] = useState(false);
   const [pending, setPending] = useState(false);
+  const signing = useSigningRetry(orgId, undefined, conversationId);
   const { mutateAsync: post } = useAppMutation({
     fn: (optionId: string) =>
-      answerExternalRequest(orgId, conversationId, item.requestId, optionId),
+      signing.retry((proof) =>
+        answerExternalRequest(
+          orgId,
+          conversationId,
+          item.requestId,
+          optionId,
+          proof?.signingRequestId,
+        ),
+      ),
     invalidates: () => [],
     // the log has it now; the stream delivers the same event again and is deduplicated by seq
     onSuccess: ({ event }) => appendEvents(qc, orgId, conversationId, [event]),
@@ -80,6 +90,7 @@ export function ExternalRequestCard({
 
   return (
     <div data-role="external-request" data-request-id={item.requestId}>
+      {signing.dialog}
       <QuestionBlock
         title={item.title}
         {...(item.detail !== undefined && item.detail !== "" ? { body: item.detail } : {})}

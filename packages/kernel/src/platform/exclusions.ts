@@ -12,6 +12,74 @@ export const PLATFORM_EXCLUSIONS: readonly {
   reason: string;
 }[] = [
   {
+    route: "POST /api/v1/orgs/:orgId/signing-keys/registration-options",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/signing-keys",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/signing-keys",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "DELETE /api/v1/orgs/:orgId/signing-keys/:keyId",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/signing-requests/:id/review",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can review a changed delegation",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/signing-requests/:id/assertion",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/delegations",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can manage signed delegations",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/devices/:id/delegations",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can manage signed delegations",
+  },
+  {
+    route: "DELETE /api/v1/orgs/:orgId/devices/:id/delegations/:delegationId",
+    category: "human-only",
+    reason: "Human security consent: only the device owner can manage signed delegations",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/devices/:id/signing-requests",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/devices/:id/machine-consents",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
+    route: "DELETE /api/v1/orgs/:orgId/devices/:id/machine-consents",
+    category: "human-only",
+    reason:
+      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/connectors",
     category: "human-only",
     reason:

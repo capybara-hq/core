@@ -5,10 +5,12 @@ import {
   resolveConnection,
   scanConnections,
 } from "../connections.js";
-import { ConsentStore } from "../consent/consent-store.js";
+import { ConsentStore, type SignedBy } from "../consent/consent-store.js";
 import { queryControl } from "../control/client.js";
 import { controlSocketPath, type LiveStatus } from "../control/protocol.js";
 import { controlUnavailableReason } from "../control/server.js";
+import { KeyStore, type PinnedKeyView } from "../keys/key-store.js";
+import { type RecordedDirectory, SignedStore } from "../keys/signed-store.js";
 import { type ProcessChecks, readRunningPid } from "../pid.js";
 import { hasLoginService } from "../service/installed.js";
 import { deviceWorkspace } from "../state.js";
@@ -77,15 +79,44 @@ export type ConnectionStatusJson = {
   controlSocket: string;
   /** The owner's consent on this machine for this connection, read only. */
   consent: ConsentStatus;
+  /** The signing keys pinned for this connection and the project directories they recorded. */
+  keys: KeysStatus;
 } & Control;
+
+/** The pinned keys as `status` shows them (read only). */
+export type KeysStatus =
+  | {
+      /** Epoch milliseconds of the enrollment (`login`, `keys add`); null without keys. */
+      enrolledAt: number | null;
+      keys: PinnedKeyView[];
+      /**
+       * Keys removed within this enrollment: each still verifies the remembered approvals it
+       * signed before `removedAt` (epoch milliseconds), nothing else.
+       */
+      retired: (PinnedKeyView & { removedAt: number })[];
+      /** Project directories recorded from signed statements. */
+      directories: Pick<RecordedDirectory, "root" | "keyId" | "issuedAt">[];
+    }
+  | { unreadable: string };
 
 /** The consent as `status` shows it (never changed by `status`). */
 export type ConsentStatus =
   | {
       outsideSandbox: "on" | "off" | "never";
       hostServices: "on" | "off" | "never";
-      /** The host services approved, each with the digest of the files and the entry approved. */
-      services: { id: string; digest: string; entry: string; allowedAt: string }[];
+      /**
+       * The host services approved, each with the digest of the files and the entry approved, and
+       * the key that signed the approval when it came from a signed statement.
+       */
+      services: {
+        id: string;
+        digest: string;
+        entry: string;
+        allowedAt: string;
+        signedBy?: SignedBy;
+      }[];
+      /** The switches a signed statement turned on, with the key that signed it. */
+      signedBy?: { outsideSandbox?: SignedBy; hostServices?: SignedBy };
     }
   | { unreadable: string };
 
@@ -102,23 +133,69 @@ function consentStatus(c: ConnectionInfo): ConsentStatus {
       outsideSandbox: f.outsideSandbox,
       hostServices: f.hostServices,
       services: f.services.map((x) => ({ ...x })),
+      ...(f.signedBy && { signedBy: { ...f.signedBy } }),
     };
   } catch (e) {
     return { unreadable: (e as Error).message };
   }
 }
 
+/** The pinned keys of a connection, read without changing anything. */
+async function keysStatus(c: ConnectionInfo): Promise<KeysStatus> {
+  try {
+    const store = new KeyStore(c.stateDir);
+    const file = store.read();
+    return {
+      enrolledAt: file?.enrolledAt ?? null,
+      keys: await store.views(),
+      retired: await store.retiredViews(),
+      directories: new SignedStore(c.stateDir)
+        .read()
+        .directories.map((d) => ({ root: d.root, keyId: d.keyId, issuedAt: d.issuedAt })),
+    };
+  } catch (e) {
+    return { unreadable: (e as Error).message };
+  }
+}
+
+const signer = (s: SignedBy | undefined) =>
+  s === undefined ? "" : ` (signed by ${s.clientName} ${s.fingerprint})`;
+
+/** The key lines of `status -c <connection>`. */
+export function keysLines(s: KeysStatus): string[] {
+  if ("unreadable" in s) return [`  signing keys:        unreadable (${s.unreadable})`];
+  return [
+    ...(s.keys.length === 0
+      ? ["  signing keys:        none (widening approvals are refused; capybara-device keys add)"]
+      : s.keys.map(
+          (k, i) =>
+            `${i === 0 ? "  signing keys:        " : "                       "}${k.clientName} ${k.fingerprint} (${k.keyId})`,
+        )),
+    ...s.retired.map(
+      (k, i) =>
+        `${i === 0 ? "  retired keys:        " : "                       "}${k.clientName} ${k.fingerprint} (${k.keyId}, removed ${new Date(k.removedAt).toISOString()}; keeps only what it approved before)`,
+    ),
+    ...(s.enrolledAt === null
+      ? []
+      : [`  enrolled:            ${new Date(s.enrolledAt).toISOString()}`]),
+    ...s.directories.map(
+      (d, i) =>
+        `${i === 0 ? "  signed projects:     " : "                       "}${d.root} (key ${d.keyId}, ${new Date(d.issuedAt).toISOString()})`,
+    ),
+  ];
+}
+
 /** The consent lines of `status -c <connection>`. */
 export function consentLines(s: ConsentStatus): string[] {
   if ("unreadable" in s) return [`  consent:      unreadable (${s.unreadable})`];
   return [
-    `  outside the sandbox: ${s.outsideSandbox}`,
-    `  host services:       ${s.hostServices}`,
+    `  outside the sandbox: ${s.outsideSandbox}${signer(s.signedBy?.outsideSandbox)}`,
+    `  host services:       ${s.hostServices}${signer(s.signedBy?.hostServices)}`,
     ...(s.services.length === 0
       ? ["  approved services:   none"]
       : s.services.map(
           (x, i) =>
-            `${i === 0 ? "  approved services:   " : "                       "}${x.id} (${x.entry}, ${x.digest}, ${x.allowedAt})`,
+            `${i === 0 ? "  approved services:   " : "                       "}${x.id} (${x.entry}, ${x.digest}, ${x.allowedAt})${signer(x.signedBy)}`,
         )),
   ];
 }
@@ -137,6 +214,7 @@ async function connectionStatus(
     dir: c.workDir,
     workspace: workspaceOf(c),
     consent: consentStatus(c),
+    keys: await keysStatus(c),
   };
   try {
     const control = await controlState(c.stateDir, opts);
@@ -201,6 +279,7 @@ export async function status(
           `  service:      ${s.serviceInstalled ? "installed" : "not installed"}`,
           `  running:      ${runningLine(s)}`,
           ...consentLines(s.consent),
+          ...keysLines(s.keys),
         ].join("\n"),
       );
     }

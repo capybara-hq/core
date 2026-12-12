@@ -651,16 +651,31 @@ export class DevicesOperations implements OnModuleInit {
             en: `Add project ${named(where)} to device "${n}"${i.name === undefined ? "" : ` (named "${named(i.name)}")`}`,
           };
         },
-        run: async (input, ctx) => ({
-          project: await this.projects.add(
-            ctx.orgId,
-            ctx.actorAccountId,
-            input.deviceId,
-            { path: input.path, ...(input.name !== undefined && { name: input.name }) },
-            undefined,
-            viaAgent("devices.add-project", ctx),
-          ),
-        }),
+        run: async (input, ctx) => {
+          if (await this.devices.needsSigning(ctx.orgId, input.deviceId))
+            return { signatureRequired: true };
+          return {
+            project: await this.projects.add(
+              ctx.orgId,
+              ctx.actorAccountId,
+              input.deviceId,
+              { path: input.path, ...(input.name !== undefined && { name: input.name }) },
+              undefined,
+              viaAgent("devices.add-project", ctx),
+            ),
+          };
+        },
+        handoff: (input, result) =>
+          (result as { signatureRequired?: boolean } | null)?.signatureRequired
+            ? {
+                kind: "handoff",
+                title: {
+                  zh: "在设备页面签名添加项目",
+                  en: "Sign to add the project on the device page",
+                },
+                target: { type: "link", url: `/devices/${encodeURIComponent(input.deviceId)}` },
+              }
+            : null,
       }),
       defineOperation({
         id: "devices.list-private-hosts",

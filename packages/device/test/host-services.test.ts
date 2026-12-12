@@ -49,6 +49,7 @@ import {
   serviceRoot,
 } from "../src/services/supervisor.js";
 import { writeCredential } from "../src/state.js";
+import { signedHostStarts } from "./helpers/no-widening.js";
 import { bytes, echoLauncher, text } from "./service-fixture.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -119,6 +120,8 @@ async function fixture(
       queue,
       ...(o.now && { now: o.now }),
     }),
+    // every start treated as signed: the signature gate has its own tests (host-verify.test.ts)
+    hostSignatures: signedHostStarts(),
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
@@ -1226,7 +1229,7 @@ async function machineWithConnections(ids: string[]) {
       orgId: "org-1",
       deviceId: id,
       dir: join(home, "work", id),
-      protocol: 7,
+      protocol: 8,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
     });

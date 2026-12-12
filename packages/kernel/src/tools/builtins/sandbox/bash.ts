@@ -9,25 +9,34 @@ import {
   isSandboxWorkUnsettledError,
   type NetworkBlockedHost,
   outsideSandboxConsentOf,
+  signedApprovalRefusalOf,
   ToolError,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
+import type { OutsideSandboxExec } from "../../../background/launch.js";
 import {
   backgroundMaxSeconds,
   LAUNCH_EXEC_TIMEOUT_MS,
   managedStartedText,
   managedTaskArtifactPath,
   newTaskId,
+  OUTSIDE_EXEC_MISMATCH_TEXT,
+  OutsideExecSubjectMismatch,
 } from "../../../background/launch.js";
 import { taskReasonText } from "../../../background/render.js";
 import type { BackgroundTaskRow } from "../../../background/store.js";
+import type { KernelConfig } from "../../../config/schema.js";
+import { ApiError } from "../../../errors.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
 import { launchRefusedText, operationIdFor } from "../../../sandbox/operation-intents.js";
+import { outsideConsentOffered } from "../../../sandbox/outside-consent-text.js";
 import {
   ESCALATION_JUSTIFICATION_MAX_CHARS,
   ESCALATION_RETRY_HINT,
   SANDBOX_ESCALATED,
 } from "../../../sandbox/review/permission-candidate.js";
+import { SIGNATURE_REFUSAL_TEXT } from "../../../sandbox/signature-refusal-text.js";
+import { SIGNATURE_UNAVAILABLE_TEXT } from "../../../signing/signing-requests.service.js";
 import type { DenialHint } from "../../network-asks.js";
 import { privateAskHosts, type ReportedHost } from "../../private-asks.js";
 import type { BuiltinCallContext, BuiltinResult, BuiltinTool } from "../../registry.js";
@@ -163,7 +172,7 @@ const SPEC: ToolSpec = {
   },
 };
 
-interface BashInput {
+export interface BashInput {
   command: string;
   /** Required since UI refresh B; calls recorded before it have none. */
   description?: string;
@@ -178,6 +187,46 @@ interface BashInput {
 /** This command's timeout in milliseconds: the given value or the default, at most the maximum. */
 const msFor = (input: BashInput, maxSeconds: number): number =>
   Math.min(input.timeout ?? BASH_DEFAULT_TIMEOUT_SECONDS * 1000, maxSeconds * 1000);
+
+/** Resolve the effect fields before asking for a signed outside-sandbox approval.
+ * Bash has no environment input. Owner-device Bash sends no env override in either launch mode.
+ */
+export function planOutsideExec(
+  input: BashInput,
+  cwd: string,
+  config: KernelConfig,
+  runDeadline?: number,
+): OutsideSandboxExec {
+  if (!input.run_in_background)
+    return {
+      command: input.command,
+      cwd,
+      timeoutMs: Math.max(
+        1000,
+        Math.min(
+          msFor(input, config.sandbox.limits.maxCommandSeconds),
+          Math.floor(runTimeLeftMs(runDeadline) / 1000) * 1000,
+        ),
+      ),
+    };
+  const taskId = newTaskId();
+  const timeoutMs = backgroundTimeoutMs(input, config);
+  return {
+    command: input.command,
+    cwd,
+    timeoutMs,
+    background: {
+      taskId,
+      outputPath: managedTaskArtifactPath(cwd, taskId),
+      retainUntilMs: Date.now() + timeoutMs + config.tools.outputRetentionDays * 86_400_000,
+    },
+  };
+}
+
+function backgroundTimeoutMs(input: BashInput, config: KernelConfig): number {
+  const maxMs = backgroundMaxSeconds(config) * 1000;
+  return Math.max(1, Math.ceil(Math.min(input.timeout ?? maxMs, maxMs) / 1000)) * 1000;
+}
 
 /**
  * 命令结果 → 给模型的文本。`budgetClamped`：运行的时限把超时收紧到了 `seconds`（Ruling M20），超时说明改为
@@ -259,7 +308,8 @@ export async function runInBackgroundManaged(
   const cfg = deps.config.get();
   const maxMs = backgroundMaxSeconds(cfg) * 1000;
   const requested = input.timeout;
-  const seconds = Math.max(1, Math.ceil(Math.min(requested ?? maxMs, maxMs) / 1000));
+  const signed = ctx.outsideExec;
+  const seconds = (signed?.timeoutMs ?? backgroundTimeoutMs(input, cfg)) / 1000;
   const root = sandboxConversationOf(ctx);
   const maxTasks = cfg.sandbox.background.maxTasks;
   const description = input.description ?? clip(input.command, 120);
@@ -278,7 +328,7 @@ export async function runInBackgroundManaged(
         "Background tasks are not available on this device; call Bash without run_in_background.",
       );
     }
-    const id = newTaskId();
+    const id = signed?.background?.taskId ?? newTaskId();
     const startedAt = new Date();
     const deadlineAt = new Date(startedAt.getTime() + seconds * 1000);
     const reserved = await reserveManaged(
@@ -295,10 +345,13 @@ export async function runInBackgroundManaged(
         command: input.command,
         operationId,
         workingRoot: s.workingRoot,
-        outputPath: managedTaskArtifactPath(s.workingRoot, id),
+        outputPath: signed?.background?.outputPath ?? managedTaskArtifactPath(s.workingRoot, id),
         startedAt,
         deadlineAt,
-        retainUntil: new Date(deadlineAt.getTime() + cfg.tools.outputRetentionDays * 86_400_000),
+        retainUntil: new Date(
+          signed?.background?.retainUntilMs ??
+            deadlineAt.getTime() + cfg.tools.outputRetentionDays * 86_400_000,
+        ),
       },
       maxTasks,
     );
@@ -314,8 +367,9 @@ export async function runInBackgroundManaged(
       return { kind: "launched", task } satisfies ManagedLaunch;
     try {
       await start(s.h, {
-        command: input.command,
-        cwd: task.workingRoot,
+        command: signed?.command ?? input.command,
+        cwd: signed?.cwd ?? task.workingRoot,
+        ...(signed?.env !== undefined && { env: signed.env }),
         timeoutMs: task.deadlineAt.getTime() - task.startedAt.getTime(),
         maxOutputBytes: LAUNCH_MAX_OUTPUT_BYTES,
         taskId: task.id,
@@ -467,6 +521,10 @@ function launchUnconfirmed(taskId: string, text: string): BuiltinResult {
  * earlier work).
  */
 function launchRefusedWhy(e: unknown): { why: string; text?: string } {
+  if (e instanceof OutsideExecSubjectMismatch)
+    return { why: OUTSIDE_EXEC_MISMATCH_TEXT, text: OUTSIDE_EXEC_MISMATCH_TEXT };
+  if (e instanceof ApiError && e.code === "signature_unavailable")
+    return { why: SIGNATURE_UNAVAILABLE_TEXT, text: SIGNATURE_UNAVAILABLE_TEXT };
   if (isEscalationGrantMissing(e)) return { why: ESCALATION_GRANT_MISSING_LAUNCH_WHY };
   if (e instanceof PermissionAdmissionUnavailable) {
     const text = admissionUnavailableText(e.cause);
@@ -475,9 +533,14 @@ function launchRefusedWhy(e: unknown): { why: string; text?: string } {
   if (isSandboxWorkUnsettledError(e))
     return { why: WORK_UNSETTLED_TOOL_TEXT, text: WORK_UNSETTLED_TOOL_TEXT };
   // the machine's owner has not allowed running it outside the sandbox (yet)
+  const signature = signedApprovalRefusalOf(e);
+  if (signature) {
+    const text = SIGNATURE_REFUSAL_TEXT[signature.reason];
+    return { why: text, text };
+  }
   const consent = outsideSandboxConsentOf(e);
   if (consent) {
-    const text = outsideSandboxConsentText(consent);
+    const text = outsideSandboxConsentText(consent, outsideConsentOffered(e));
     return { why: text, text };
   }
   return {
@@ -662,13 +725,19 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       const { value: r, notices } = await withEscalationHint(ctx, () =>
         inToolSandbox(deps, ctx, (s) => {
           const left = Math.floor(runTimeLeftMs(ctx.runDeadline) / 1000) * 1000;
-          ms = Math.max(1000, Math.min(askedMs, left));
+          // Acquisition can consume the run budget. Changing timeoutMs would invalidate the signature.
+          if (ctx.outsideExec && ctx.outsideExec.timeoutMs > left)
+            throw new ToolError(
+              "The approved command no longer fits in this run. Retry with a shorter timeout or start a new run.",
+            );
+          ms = ctx.outsideExec?.timeoutMs ?? Math.max(1000, Math.min(askedMs, left));
           workspace = s.roots.workspace;
           deviceId = s.deviceId;
           return s.p.exec(s.h, {
-            command,
+            command: ctx.outsideExec?.command ?? command,
+            ...(ctx.outsideExec?.env !== undefined && { env: ctx.outsideExec.env }),
             // the working root: a bound project's root, else the workspace
-            cwd: s.workingRoot,
+            cwd: ctx.outsideExec?.cwd ?? s.workingRoot,
             timeoutMs: ms,
             maxOutputBytes: MAX_OUTPUT_BYTES,
             signal: s.signal,
@@ -697,15 +766,18 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       // with them (`denialHintFor`): none after an address note that says how to run outside the
       // sandbox, so the result carries one instruction about it
       const reported = blocked.length > 0 && deviceId !== "";
+      const projectRefusal = r.dropped?.length
+        ? await ctx.projectWriteRefusal?.(r.dropped)
+        : undefined;
       const denialHint: DenialHint = {
-        full: sandboxDenialHint(r, facts),
+        full: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
         afterAddressFact: sandboxDenialHint(r, facts, true),
       };
       const text =
         formatExec(r, seconds, clamped, workspace) + lowered + (reported ? "" : denialHint.full);
       return {
         content: [{ type: "text", text: withNotices(notices, text) }],
-        isError: r.timedOut || r.exitCode === null,
+        isError: r.timedOut || r.exitCode === null || projectRefusal !== undefined,
         // display only: a non-zero exit is information on the row (not a failure), like `isError`
         view: {
           kind: "command",

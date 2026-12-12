@@ -23,6 +23,7 @@ const ownsCatalogVersion = (table: OrgTable, column: string) =>
   `${column} IN (SELECT id FROM capybara.${table} WHERE ${ownedRetired})`;
 
 export const rowRules: OrgRule[] = [
+  rule("account_signing_keys", "key_id"),
   rule(
     "agent_members",
     "agent_id, account_id",
@@ -78,7 +79,9 @@ export const rowRules: OrgRule[] = [
   ),
   // Leaves of devices, conversations and approvals: removed before any of their parents.
   rule("conversation_device_directories", "id"),
+  rule("device_delegations", "id"),
   rule("device_private_hosts", "id"),
+  rule("device_signed_ops", "device_id, seq"),
   rule("directory_exclusions", "org_id, account_id, plugin"),
   rule("directory_sync_state", "org_id, plugin"),
   rule("eval_results", "id"),
@@ -324,6 +327,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["automations", "child.device_id = parent.id"],
     ["device_conversation_notices", "child.device_id = parent.id"],
     ["device_defaults", "child.device_id = parent.id"],
+    ["device_delegations", "child.device_id = parent.id"],
     ["device_host_services", "child.device_id = parent.id"],
     ["device_loopback_grants", "child.device_id = parent.id"],
     ["device_machines", "child.device_id = parent.id"],
@@ -333,6 +337,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["device_service_event_cursors", "child.device_id = parent.id"],
     ["device_service_events", "child.device_id = parent.id"],
     ["device_site_grants", "child.device_id = parent.id"],
+    ["device_signed_ops", "child.device_id = parent.id"],
   ],
   agent_templates: [["agent_template_versions", "child.template_id = parent.id"]],
   agents: [
@@ -360,6 +365,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["automation_event_deliveries", "child.automation_id = parent.id"],
     ["automation_grants", "child.automation_id = parent.id"],
     ["automation_runs", "child.automation_id = parent.id"],
+    ["device_delegations", "child.org_id = parent.org_id AND child.task_id = parent.id"],
   ],
   channel_connections: [
     ["channel_card_messages", "child.connection_id = parent.id"],

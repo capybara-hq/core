@@ -10,6 +10,7 @@ import type { OrgTable } from "./org-rules.js";
 const direct: readonly [OrgTable, string][] = [
   ["account_avatar_uploads", "account_id"],
   ["account_initial_passwords", "account_id recipient_account_id"],
+  ["account_signing_keys", "account_id"],
   ["agent_members", "account_id"],
   ["agent_versions", "created_by"],
   ["agents", "owner_account_id"],
@@ -38,6 +39,7 @@ const direct: readonly [OrgTable, string][] = [
   ["conversations", "account_id"],
   ["deployment_settings", "updated_by"],
   ["device_defaults", "account_id"],
+  ["device_delegations", "account_id"],
   ["device_machines", "account_id"],
   ["device_private_hosts", "granted_by"],
   ["device_projects", "created_by"],

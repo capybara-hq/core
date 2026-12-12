@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import {
   CARD_BADGE_MAX,
   CARD_TEXT_MAX,
@@ -7,6 +8,7 @@ import {
   type FormAnswer,
   type InputForm,
   type InputRequired,
+  isSandboxWriteDenied,
   type Logger,
   type NetworkBlockedHost,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
@@ -26,6 +28,7 @@ import type { AgentDefinition } from "../agents/definition.js";
 import {
   appendMissingGrant,
   connectionGrantKey,
+  networkGrantKey,
   reviewHoldKey,
   UNATTENDED_CONNECTION_ERROR,
   UNATTENDED_ELICITATION_NOTE,
@@ -35,7 +38,11 @@ import {
   unattendedRules,
   unattendedRunOf,
 } from "../automations/unattended.js";
-import { backgroundMaxSeconds } from "../background/launch.js";
+import {
+  backgroundMaxSeconds,
+  type OutsideSandboxExec,
+  outsideExecSubject,
+} from "../background/launch.js";
 import { ConversationApprovalProfile } from "../conversations/approval-profile.js";
 import { AttachmentsService } from "../conversations/attachments.service.js";
 import { type AppendEvent, EventLog } from "../conversations/event-log.js";
@@ -132,12 +139,24 @@ import {
   ESCALATION_UNATTENDED_WHY,
   escalationRefusedText,
   isEscalatedCall,
+  permissionCandidateHash,
+  withinDirectory,
 } from "../sandbox/review/permission-candidate.js";
 import {
   CommandReviewService,
   LOOPBACK_FULL_ACCESS_REASON,
 } from "../sandbox/review/review.service.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
+import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
+import {
+  PROJECT_SIGNATURE_PENDING_TEXT,
+  PROJECT_SIGNATURE_TEXT,
+  type ProjectWriteAuthority,
+} from "../signing/project-signature-state.js";
+import {
+  SIGNATURE_UNAVAILABLE_TEXT,
+  SigningRequests,
+} from "../signing/signing-requests.service.js";
 import { skillLoadOfferedIn } from "../skills/catalog.js";
 import {
   type ApprovalRecord,
@@ -153,6 +172,7 @@ import { BUILTIN, SEND_MESSAGE, SUBAGENT_HANDBACK, TOOL_SEARCH } from "./builtin
 import { AGENT_TOOL, AgentToolInput } from "./builtins/agent.js";
 import { HandbackInput } from "./builtins/handback.js";
 import { generateImagePaths } from "./builtins/image/paths.js";
+import { type BashInput, planOutsideExec } from "./builtins/sandbox/bash.js";
 import { admissionUnavailableText } from "./builtins/sandbox/common.js";
 import {
   DEVICE_CODE_PATTERN,
@@ -212,6 +232,7 @@ import {
   serviceAskTerms,
   settledNetworkNotes,
   tooManyNote,
+  unattendedNetworkNote,
   withNetworkNotes,
 } from "./network-asks.js";
 import {
@@ -605,6 +626,10 @@ function reviewParentOf(parent: ToolStepContext["parent"]) {
       };
 }
 
+function resolvedPermissionInputHash(input: unknown, outsideSubject?: string): string {
+  return permissionScopeHash(outsideSubject === undefined ? input : { input, outsideSubject });
+}
+
 /** What the pipeline calls through (the sub-agent dispatch is read at call time). */
 interface PipelineDeps {
   readonly permissionOperations?: ReadonlySet<string>;
@@ -915,6 +940,8 @@ type ReviewOutcome =
       kind: "continue";
       review?: ReviewRecord | undefined;
       commandAsk?: ApprovalRecord;
+      outsideSubject?: string;
+      outsideExec?: OutsideSandboxExec;
       /** The working root the review judged the call against: the tool runs there. */
       workingRoot?: string | undefined;
       /**
@@ -926,6 +953,7 @@ type ReviewOutcome =
       sandboxEscalation?: "available" | "escalated" | undefined;
       /** Why a restricted `Bash` call could not run outside the sandbox here, for those hints. */
       sandboxEscalationRefusal?: string | undefined;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     }
   /** The run waits on the call's `command` approval. */
   | { kind: "wait"; wait: WaitingFor }
@@ -1634,6 +1662,9 @@ export class ToolPipeline {
     @Optional()
     @Inject(ConnectorReferences)
     connectorReferences?: Pick<ConnectorReferences, "issue" | "revoke">,
+    @Optional()
+    @Inject(SigningRequests)
+    private readonly signingRequests?: SigningRequests,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -1816,6 +1847,17 @@ export class ToolPipeline {
     // grant or ask) took one attempt more: input rounds asked after a re-run come after it, so
     // every re-run point the count has passed adds one, in order
     const reruns = rerunPoints(ask, grant, readyRerun, site);
+    // A signature is asked inside a handler. Each persisted ask authorizes one return
+    // to that handler, including a denial the caller needs to observe as approval_denied.
+    const signatures = await this.deps.db
+      .selectFrom("approvals")
+      .select(["id", "status", "expires_at", "detail"])
+      .where("org_id", "=", ctx.orgId)
+      .where("run_id", "=", ctx.runId)
+      .where("call_id", "=", call.id)
+      .where("kind", "=", "signature")
+      .execute();
+    for (const s of signatures) reruns.add((s.detail as { callAttempt: number }).callAttempt);
     if (rounds.length > 0) {
       for (const p of [...reruns].sort((a, b) => a - b)) if (attempt > p) attempt += 1;
     }
@@ -1843,6 +1885,18 @@ export class ToolPipeline {
       started = next;
     }
     if (started?.type === "tool_call_started") {
+      const signature = signatures.find(
+        (s) => (s.detail as { callAttempt: number }).callAttempt === attempt,
+      );
+      if (signature) {
+        if (signature.status === "pending")
+          return {
+            kind: "approval",
+            id: signature.id,
+            expiresAt: new Date(signature.expires_at).toISOString(),
+          };
+        return this.runCall(ctx, call, await resolve(), attempt + 1, resume, carriedOf(rounds));
+      }
       // a command that ran and was refused a network host waits for the device owner (network
       // ask-to-allow spec §6.2, P-D2): pending → wait on; settled → its kept result and the
       // outcome's note (the command is never run again; its tool.called was audited when it ran).
@@ -2267,6 +2321,11 @@ export class ToolPipeline {
       workingRoot: reviewed.workingRoot,
       against: reviewed.reviewedAgainst,
       ...(reviewed.sandboxEscalation !== undefined && { escalation: reviewed.sandboxEscalation }),
+      ...(reviewed.projectWriteRefusal && { projectWriteRefusal: reviewed.projectWriteRefusal }),
+      ...(reviewed.outsideExec && { outsideExec: reviewed.outsideExec }),
+      ...(reviewed.commandAsk?.command?.outsideExec && {
+        outsideExec: reviewed.commandAsk.command.outsideExec,
+      }),
       ...(reviewed.sandboxEscalationRefusal !== undefined && {
         escalationRefusal: reviewed.sandboxEscalationRefusal,
       }),
@@ -2467,6 +2526,8 @@ export class ToolPipeline {
     }
 
     try {
+      const outsideSubject =
+        reviewed.commandAsk?.command?.outsideSubject ?? reviewed.outsideSubject;
       await admit(() =>
         this.deps.eventLog.append(ctx.conversationId, [
           {
@@ -2482,7 +2543,8 @@ export class ToolPipeline {
                 ? {
                     permissionInput: {
                       callInputHash: permissionScopeHash(call.input),
-                      resolvedInputHash: permissionScopeHash(input),
+                      resolvedInputHash: resolvedPermissionInputHash(input, outsideSubject),
+                      ...(outsideSubject && { outsideSubject }),
                       ...(isEscalatedCall(tool.key, input)
                         ? { sandbox: "escalated" as const }
                         : {}),
@@ -2497,6 +2559,7 @@ export class ToolPipeline {
       return changedPolicy(error);
     }
     const t0 = Date.now();
+    const signing: { wait?: WaitingFor } = {};
     let outcome = await this.execute(
       tool,
       input,
@@ -2520,7 +2583,10 @@ export class ToolPipeline {
       policyTool.defaultPolicy === "allow" && decision === "allow" && !approvedHere
         ? silentDefault?.generation
         : undefined,
+      attempt,
+      signing,
     );
+    if (signing.wait) return signing.wait;
     const durationMs = Date.now() - t0;
     await this.deps.hooks?.afterExecute?.(ctx.runId, call.id);
     // what earlier input rounds collected: a launch reviewed in a round that asked, the hosts a
@@ -3369,13 +3435,18 @@ export class ToolPipeline {
     tool: ResolvedTool,
     input: unknown,
   ): Promise<ReviewOutcome | null> {
-    const note: { escalation?: "available" | "escalated"; refusal?: string } = {};
+    const note: {
+      escalation?: "available" | "escalated";
+      refusal?: string;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
+    } = {};
     const outcome = await this.reviewPermissionCallWith(ctx, call, tool, input, note);
     if (outcome?.kind !== "continue") return outcome;
     return {
       ...outcome,
       ...(note.escalation !== undefined && { sandboxEscalation: note.escalation }),
       ...(note.refusal !== undefined && { sandboxEscalationRefusal: note.refusal }),
+      ...(note.projectWriteRefusal && { projectWriteRefusal: note.projectWriteRefusal }),
     };
   }
   private async reviewPermissionCallWith(
@@ -3383,7 +3454,11 @@ export class ToolPipeline {
     call: ToolCall,
     tool: ResolvedTool,
     input: unknown,
-    note: { escalation?: "available" | "escalated"; refusal?: string },
+    note: {
+      escalation?: "available" | "escalated";
+      refusal?: string;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
+    },
   ): Promise<ReviewOutcome | null> {
     if (
       !this.permissionAuthority ||
@@ -3418,6 +3493,7 @@ export class ToolPipeline {
         use,
         { runId: ctx.runId, callId: call.id },
         ctx.signal,
+        "widening",
       );
     let facts = await preview();
     // the facts first: a device not yet started (or not yet probed) whose review depends on them
@@ -3425,7 +3501,7 @@ export class ToolPipeline {
     // evidence or a local one's installed binding, and read again
     if (
       facts.availability.state === "unprobed" &&
-      !facts.unattended &&
+      (!facts.unattended || facts.taskApproval) &&
       this.sandboxes &&
       REVIEWED_ON_FACTS.has(tool.key)
     ) {
@@ -3443,7 +3519,7 @@ export class ToolPipeline {
         });
       }
     }
-    if (facts.unattended) {
+    if (facts.unattended && !facts.taskApproval) {
       // an unattended run never runs a call outside the sandbox: no one could approve it
       if (isEscalatedCall(tool.key, input)) {
         const content = escalationRefusedText(ESCALATION_UNATTENDED_WHY, facts.workingRoot);
@@ -3480,6 +3556,20 @@ export class ToolPipeline {
         review: denyRecord("rule", null, "The command exceeds the review limit"),
       };
     const escalated = isEscalatedCall(tool.key, input);
+    const project = facts.projectWriteAuthority;
+    if (tool.key === "Bash" && !escalated && project)
+      note.projectWriteRefusal = async (dropped) => {
+        const denied = dropped.some(
+          (path) =>
+            posix.isAbsolute(path) &&
+            posix.normalize(path) === path &&
+            withinDirectory(path, project.path) &&
+            !isSandboxWriteDenied(path) &&
+            !facts.baseWriteDirectories.some((root) => withinDirectory(path, root)),
+        );
+        if (denied) return this.projectWriteRefusal(ctx, facts.deviceId, project);
+        return undefined;
+      };
     // the escalation state the tool's hints read: a Bash call (every profile runs it in the
     // sandbox) on a device and org whose ceiling allows running outside the sandbox
     if (tool.key === "Bash" && !facts.escalationRefusal)
@@ -3497,7 +3587,9 @@ export class ToolPipeline {
           rawInput: call.input,
           validatedInput: input,
         },
-        facts,
+        tool.key === "Bash" && !escalated && project
+          ? { ...facts, baseWriteDirectories: [...facts.baseWriteDirectories, project.path] }
+          : facts,
         [device.home, device.deviceHome],
         {
           backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()),
@@ -3530,12 +3622,53 @@ export class ToolPipeline {
           : built.message;
       return { kind: "result", content, review: denyRecord("rule", null, content) };
     }
-    const candidate = built.kind === "proposal" ? built.candidate : undefined;
+    let candidate = built.kind === "proposal" ? built.candidate : undefined;
+    // In-scope scheduled work keeps the ordinary unattended review. Only a concrete
+    // widening request can use task authority or wait for its owner's signature.
+    if (facts.taskApproval && !candidate && !previous) return null;
+    const delegated =
+      !!candidate &&
+      coversExpansion(
+        facts.delegation,
+        candidate.scopeKind === "sandbox-escalation",
+        candidate.permissionScope,
+      );
+    let outsideExec: OutsideSandboxExec | undefined;
+    let outsideSubject: string | undefined;
+    if (facts.owner && candidate?.scopeKind === "sandbox-escalation") {
+      const fresh = planOutsideExec(
+        input as BashInput,
+        facts.workingRoot,
+        this.config.get(),
+        ctx.deadline,
+      );
+      const frozen = previous?.command?.outsideExec;
+      outsideExec =
+        frozen &&
+        frozen.cwd === fresh.cwd &&
+        frozen.command === fresh.command &&
+        Boolean(frozen.background) === Boolean(fresh.background) &&
+        frozen.timeoutMs <= fresh.timeoutMs
+          ? frozen
+          : fresh;
+      outsideSubject = await outsideExecSubject(outsideExec);
+      const { candidateHash: _oldHash, ...presentation } = candidate;
+      const exact = {
+        ...presentation,
+        binding: {
+          ...presentation.binding,
+          resolvedInputHash: resolvedPermissionInputHash(input, outsideSubject),
+        },
+      };
+      candidate = { ...exact, candidateHash: permissionCandidateHash(exact) };
+    }
     // who approves this call's crossing: the person, the review model, or nobody (Full access
     // grants it within the device's ceilings); a sub-agent's escalation never goes to nobody
     const approver = approverForCrossing({
       profile: facts.profile,
       crossing: candidate ? crossingOfCandidate(candidate) : "sensitive",
+      delegated,
+      owner: facts.owner ?? false,
       subAgent: ctx.parent !== undefined,
     });
     // a device with an owner: the person's approval of a directory wrote the conversation's
@@ -3618,6 +3751,7 @@ export class ToolPipeline {
           kind: "continue",
           workingRoot: carriedRoot(device),
           reviewedAgainst: facts.workingRoot,
+          ...(outsideExec && outsideSubject && { outsideExec, outsideSubject }),
           // the evidence's real source: the person's approval, the review model's allow or the
           // Full access auto-grant
           review: {
@@ -3651,10 +3785,16 @@ export class ToolPipeline {
       workspace: facts.workingRoot,
       // a device with an owner writes its rules' roots: a command writing in one (the home in
       // free mode, an approved directory) is no outside write
-      ...(facts.owner === true && { writeRoots: facts.baseWriteDirectories }),
+      // Resolve cd against the task's exact approved roots so review also sees the command after it.
+      ...(facts.owner === true && {
+        writeRoots:
+          facts.taskApproval && delegated && candidate
+            ? [...facts.baseWriteDirectories, ...candidate.permissionScope.writeDirectories]
+            : facts.baseWriteDirectories,
+      }),
       home: device.home,
       deviceHome: device.deviceHome,
-      attended: true,
+      attended: !facts.taskApproval,
       step: ctx.step,
       callId: call.id,
       signal: ctx.signal,
@@ -3663,13 +3803,23 @@ export class ToolPipeline {
       agentVersion: ctx.agentVersion,
       ...(ctx.conversationKind ? { conversationKind: ctx.conversationKind } : {}),
       permissionProfile: facts.profile,
+      ...(facts.taskApproval && { taskApproval: true }),
+      delegated,
+      ownerDevice: facts.owner ?? false,
       ...(candidate ? { permissionCandidate: candidate } : {}),
       ...(note.escalation === "available" ? { escalationAvailable: true } : {}),
     });
     // who decided: the review knows the call's consents (a credential consent sends a Full access
     // escalation to the review model); without its answer, the profile's approver
-    const decidedBy = verdict.approver ?? approver;
-    if (candidate && decidedBy === "review-model") {
+    const decidedBy = verdict.approver ?? (facts.taskApproval && delegated ? "task" : approver);
+    if (decidedBy === "task" && verdict.decision === "ask") {
+      return {
+        kind: "result",
+        content: commandUnattendedText(verdict.reason, reviewKindOf(tool.key)),
+        review: denyRecord(verdict.by, verdict.rule, verdict.reason),
+      };
+    }
+    if (candidate && (decidedBy === "review-model" || decidedBy === "task")) {
       await withTransactionFencePrelude(
         () =>
           permissionLocks.acquire(
@@ -3680,7 +3830,7 @@ export class ToolPipeline {
             },
             { kind: "admit" },
           ),
-        () => this.recordPermissionReview(candidate, verdict),
+        () => this.recordPermissionReview(candidate, verdict, decidedBy === "task"),
       );
     }
     // Full access: the crossing is granted for this call, recorded exactly once (its event, the
@@ -3705,23 +3855,26 @@ export class ToolPipeline {
         kind: "continue",
         workingRoot: carriedRoot(device),
         reviewedAgainst: facts.workingRoot,
+        ...(outsideExec && outsideSubject && { outsideExec, outsideSubject }),
         review: {
           ...allowRecord(verdict),
           ...provenance,
           decisionSource:
-            verdict.by === "classifier"
-              ? "review-model"
-              : facts.profile === "full-access"
-                ? "full-access"
-                : "scope",
+            decidedBy === "task"
+              ? "task-grant"
+              : verdict.by === "classifier"
+                ? "review-model"
+                : facts.profile === "full-access"
+                  ? "full-access"
+                  : "scope",
           ...(candidate
             ? { crossing: crossingOfCandidate(candidate) }
             : verdict.crossing
               ? { crossing: verdict.crossing }
               : {}),
-          // the review model's allow or Full access issued this call's escalation grant: it runs
-          // outside the sandbox
-          ...(candidate?.escalation && (verdict.by === "classifier" || decidedBy === "none")
+          // Only a granted escalation runs outside the sandbox.
+          ...(candidate?.escalation &&
+          (verdict.by === "classifier" || decidedBy === "none" || decidedBy === "task")
             ? { sandbox: "escalated" as const }
             : {}),
         },
@@ -3731,51 +3884,102 @@ export class ToolPipeline {
     const kind = reviewKindOf(tool.key);
     // every path the call writes (a GenerateImage call's suffixed paths, comma-separated)
     const filePaths = kind === "write" ? writePathsOf(tool.key, input).filter(Boolean) : [];
-    const ask = await this.deps.approvals.requestCommand({
-      orgId: ctx.orgId,
-      conversationId: ctx.conversationId,
-      runId: ctx.runId,
-      step: ctx.step,
-      callId: call.id,
-      requestedFor: ctx.accountId,
-      // `session` only for a consent rule class with no expansion (a grant is per call)
-      scopes: !candidate && isSessionGrantableRule(verdict.rule) ? ["once", "session"] : ["once"],
-      detail: {
-        deviceId: device.deviceId,
-        deviceName: device.deviceName,
-        mode: device.mode,
-        kind,
-        command: tool.key === "Bash" ? textField(input, "command") : tool.key,
-        rule: verdict.rule,
-        reason: clipText(verdict.reason, COMMAND_ASK_TEXT_MAX_CHARS),
-        workingRoot: facts.workingRoot,
-        ...(candidate
-          ? {
-              permissionCandidate: candidate,
-              permissionScope: candidate.permissionScope,
-              candidateHash: candidate.candidateHash,
-              // a directory: the conversation's on a device with an owner, else this call's
-              ...(crossingOfCandidate(candidate) === "directory" && {
-                directoryScope:
-                  facts.owner === true ? ("conversation" as const) : ("call" as const),
-              }),
-              ...(candidate.targetPath
-                ? { targetPath: candidate.targetPath, path: candidate.targetPath }
-                : {}),
-              ...(candidate.escalation ? { escalation: candidate.escalation } : {}),
-            }
-          : filePaths.length > 0
+    if (
+      project &&
+      candidate?.scopeKind === "directories-and-hosts" &&
+      filePaths.some((target) =>
+        withinDirectory(pathAgainstWorkingRoot(target, facts.workingRoot), project.path),
+      )
+    ) {
+      const content = await this.projectWriteRefusal(ctx, facts.deviceId, project);
+      return { kind: "result", content, review: denyRecord("rule", null, content) };
+    }
+    let ask: ApprovalRecord;
+    try {
+      ask = await this.deps.approvals.requestCommand({
+        orgId: ctx.orgId,
+        conversationId: ctx.conversationId,
+        runId: ctx.runId,
+        step: ctx.step,
+        callId: call.id,
+        requestedFor: ctx.accountId,
+        // `session` only for a consent rule class with no expansion (a grant is per call)
+        scopes: !candidate && isSessionGrantableRule(verdict.rule) ? ["once", "session"] : ["once"],
+        detail: {
+          deviceId: device.deviceId,
+          deviceName: device.deviceName,
+          mode: device.mode,
+          kind,
+          command: tool.key === "Bash" ? textField(input, "command") : tool.key,
+          rule: verdict.rule,
+          reason: clipText(verdict.reason, COMMAND_ASK_TEXT_MAX_CHARS),
+          workingRoot: facts.workingRoot,
+          ...(outsideExec && { outsideExec }),
+          ...(outsideSubject && { outsideSubject }),
+          ...(verdict.approvalReason && { approvalReason: verdict.approvalReason }),
+          ...(candidate
             ? {
-                path: clipText(
-                  filePaths.map((p) => pathAgainstWorkingRoot(p, facts.workingRoot)).join(", "),
-                  4096,
-                ),
+                permissionCandidate: candidate,
+                permissionScope: candidate.permissionScope,
+                candidateHash: candidate.candidateHash,
+                // a directory: the conversation's on a device with an owner, else this call's
+                ...(crossingOfCandidate(candidate) === "directory" && {
+                  directoryScope:
+                    facts.owner === true ? ("conversation" as const) : ("call" as const),
+                }),
+                ...(candidate.targetPath
+                  ? { targetPath: candidate.targetPath, path: candidate.targetPath }
+                  : {}),
+                ...(candidate.escalation ? { escalation: candidate.escalation } : {}),
               }
-            : {}),
-      },
-    });
+            : filePaths.length > 0
+              ? {
+                  path: clipText(
+                    filePaths.map((p) => pathAgainstWorkingRoot(p, facts.workingRoot)).join(", "),
+                    4096,
+                  ),
+                }
+              : {}),
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      if (error.code === "approval_signature_invalid")
+        return {
+          kind: "result",
+          content: error.message,
+          review: denyRecord("rule", null, error.message),
+        };
+      if (error.code !== "signature_unavailable") throw error;
+      return {
+        kind: "result",
+        content: SIGNATURE_UNAVAILABLE_TEXT,
+        review: denyRecord("rule", null, SIGNATURE_UNAVAILABLE_TEXT),
+      };
+    }
     return { kind: "wait", wait: approvalWait(ask) };
   }
+  private async projectWriteRefusal(
+    ctx: Pick<ToolStepContext, "orgId" | "accountId" | "conversationId">,
+    deviceId: string,
+    project: ProjectWriteAuthority,
+  ): Promise<string> {
+    try {
+      await this.signingRequests?.offerProjectWrite(
+        ctx.orgId,
+        ctx.accountId,
+        deviceId,
+        project,
+        ctx.conversationId,
+      );
+      return project.state === "pending" ? PROJECT_SIGNATURE_PENDING_TEXT : PROJECT_SIGNATURE_TEXT;
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "signature_unavailable")
+        return SIGNATURE_UNAVAILABLE_TEXT;
+      throw error;
+    }
+  }
+
   /**
    * Whether an execution of this call was admitted outside the sandbox (a per-call escalation's
    * full reach, under any profile): an intent past admission, or one revoked after dispatch, whose
@@ -3843,6 +4047,7 @@ export class ToolPipeline {
   private async recordPermissionReview(
     candidate: PermissionCandidate,
     verdict: { decision: "allow" | "ask" | "deny"; by: "rule" | "classifier"; reason: string },
+    task = false,
   ): Promise<void> {
     if (!this.permissionGrants) throw new Error("Permission grants are unavailable");
     await this.permissionGrants.assertCurrent(candidate.binding);
@@ -3854,17 +4059,20 @@ export class ToolPipeline {
           ...candidate,
           outcome: verdict.decision,
           reason: verdict.reason,
-          // the review model only for its own verdict: a fixed rule's deny, a rule ask (the review
-          // model unmapped or not consulted) and the fail-closed ask are the rules'
-          decisionSource: verdict.by === "classifier" ? "review-model" : "rule",
+          // A task grant supplies the crossing. Sensitive consents still require review.
+          decisionSource: task
+            ? "task-grant"
+            : verdict.by === "classifier"
+              ? "review-model"
+              : "rule",
         },
       },
     ]);
     const event = events[0];
     if (!event) throw new Error("The review event was not recorded");
-    if (verdict.decision === "allow" && verdict.by === "classifier")
+    if (verdict.decision === "allow" && (task || verdict.by === "classifier"))
       await this.permissionGrants.issueLocked(candidate, {
-        source: "review-model",
+        source: task ? "task-grant" : "review-model",
         reviewEventSeq: event.seq,
         decidedBy: null,
       });
@@ -3993,10 +4201,23 @@ export class ToolPipeline {
       orgId: ctx.orgId,
       deviceId: report.deviceId,
     });
+    const privateCommand = service === undefined && hosts.some((h) => h.layer === "private");
+    const failPrivate = privateCommand && unattendedFails(ctx.unattended);
+    const taskDelegation =
+      failPrivate && ctx.unattended
+        ? await liveDelegation(this.deps.db, {
+            orgId: ctx.orgId,
+            accountId: ctx.accountId,
+            deviceId: report.deviceId,
+            taskId: ctx.unattended.taskId,
+          })
+        : undefined;
     const plan = planNetworkAsk(hosts, run, {
       unattended: ctx.unattended,
-      ...(hosts.some((h) => h.layer === "private") && {
-        privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId, run),
+      taskCoversPrivateHost: (host) =>
+        coversExpansion(taskDelegation, false, { writeDirectories: [], hosts: [host] }),
+      ...(privateCommand && {
+        privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId),
       }),
       outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
       ...(sandbox !== undefined &&
@@ -4091,65 +4312,88 @@ export class ToolPipeline {
     );
     await this.deps.eventLog.notify(ctx.conversationId, Math.max(...written.map((e) => e.seq)));
     const given = (input ?? {}) as { command?: unknown; description?: unknown };
-    const ask = await this.deps.approvals.requestNetwork({
-      orgId: ctx.orgId,
-      conversationId: ctx.conversationId,
-      runId: ctx.runId,
-      step: ctx.step,
-      callId,
-      requestedFor: owner.owner_account_id,
-      toolKey,
-      detail:
-        service === undefined
-          ? {
-              kind: "command",
-              ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
-              deviceId: report.deviceId,
-              hosts: plan.ask,
-              command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
-              description: typeof given.description === "string" ? given.description : null,
-              appliesAt: offer.appliesAt,
-              result: kept,
-            }
-          : {
-              kind: "service",
-              deviceId: report.deviceId,
-              service: service.name,
-              url: service.url,
-              hosts: plan.ask.map((h) => h.host),
-              attempt: service.attempt,
-              appliesAt: offer.appliesAt,
-              result: kept,
-            },
-      scopes: offer.scopes,
-    });
-    // a private address under Approve for me or Full access: decided automatically, a run grant
-    // only (never remembered on the device); the run's wait sees the settled ask
-    if (offer === PRIVATE_ASK_OFFER && ctx.unattended == null)
+    let ask: ApprovalRecord;
+    try {
+      ask = await this.deps.approvals.requestNetwork({
+        orgId: ctx.orgId,
+        conversationId: ctx.conversationId,
+        runId: ctx.runId,
+        step: ctx.step,
+        callId,
+        requestedFor: owner.owner_account_id,
+        toolKey,
+        detail:
+          service === undefined
+            ? {
+                kind: "command",
+                ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
+                deviceId: report.deviceId,
+                hosts: plan.ask,
+                command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
+                description: typeof given.description === "string" ? given.description : null,
+                appliesAt: offer.appliesAt,
+                result: kept,
+              }
+            : {
+                kind: "service",
+                deviceId: report.deviceId,
+                service: service.name,
+                url: service.url,
+                hosts: plan.ask.map((h) => h.host),
+                attempt: service.attempt,
+                appliesAt: offer.appliesAt,
+                result: kept,
+              },
+        scopes: offer.scopes,
+        ...(failPrivate && offer === PRIVATE_ASK_OFFER && { requireTaskGrant: true }),
+      });
+    } catch (error) {
+      // The signature may expire or be revoked between planning and the transaction.
+      if (
+        failPrivate &&
+        ctx.unattended &&
+        error instanceof ApiError &&
+        error.code === "delegation_required"
+      ) {
+        const refused = plan.ask.map((h) => h.host);
+        for (const host of refused)
+          await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, networkGrantKey(host));
+        return {
+          kind: "write",
+          event,
+          notes: [...plan.notes, unattendedNetworkNote(refused)],
+          addressNote,
+        };
+      }
+      if (!(error instanceof ApiError) || error.code !== "signature_unavailable") throw error;
+      return {
+        kind: "write",
+        event,
+        notes: [...plan.notes, SIGNATURE_UNAVAILABLE_TEXT],
+        addressNote,
+      };
+    }
+    if (offer === PRIVATE_ASK_OFFER && !ctx.unattended && ask.status === "pending")
       await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
   }
 
   /**
-   * Whether the device's remembered private addresses and the run's private grants already fill
-   * what one command carries (`ownerPrivateHosts` keeps at most `OPERATION_RULES_MAX_PRIVATE_HOSTS`):
-   * another approval would be cut from the command's rules, so the command would be stopped and
-   * asked about again without end.
+   * Only signed addresses take space in an owner device's rules. A row cleared at re-enrollment
+   * can be signed again even if the remembered list was full before re-enrollment.
    */
-  private async privateHostsFull(
-    orgId: string,
-    deviceId: string,
-    run: NetworkRunState | null,
-  ): Promise<boolean> {
+  private async privateHostsFull(orgId: string, deviceId: string): Promise<boolean> {
     const remembered = await this.deps.db
       .selectFrom("device_private_hosts")
       .select("host")
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
+      .where("signature", "is not", null)
       .execute();
     const all = new Set(
-      [...remembered.map((r) => r.host), ...(run?.granted ?? [])]
+      remembered
+        .map((r) => r.host)
         .map((h) => h.toLowerCase())
         .filter((h) => validatePrivateHost(h).length === 0),
     );
@@ -4173,6 +4417,17 @@ export class ToolPipeline {
     const profiles = this.approvalProfile;
     if (!profiles || ask.requestedFor === null || ask.detail === null) return;
     const rootConversationId = ctx.parent?.rootConversationId ?? ctx.conversationId;
+    const hosts = networkAskHosts(ask.detail);
+    if (ask.signingRequests?.length) {
+      const delegation = await liveDelegation(this.deps.db, {
+        orgId: ctx.orgId,
+        deviceId: ask.detail.deviceId,
+        accountId: ask.requestedFor,
+        rootConversationId,
+        runId: ctx.runId,
+      });
+      if (!coversExpansion(delegation, false, { writeDirectories: [], hosts })) return;
+    }
     let profile: string | undefined;
     try {
       profile = (
@@ -4190,7 +4445,6 @@ export class ToolPipeline {
       });
       return;
     }
-    const hosts = networkAskHosts(ask.detail);
     let decision: { approve: boolean; source: "review-model" | "full-access"; reason: string };
     if (profile === "full-access")
       decision = { approve: true, source: "full-access", reason: TOOL_AUTO_REASON };
@@ -4673,7 +4927,12 @@ export class ToolPipeline {
     );
     if (event?.type !== "permission_reviewed") return null;
     const { site, outcome, decisionSource, binding } = event.payload;
-    if (outcome !== "allow" || site === undefined || decisionSource === "rule") return null;
+    if (
+      outcome !== "allow" ||
+      site === undefined ||
+      (decisionSource !== "review-model" && decisionSource !== "full-access")
+    )
+      return null;
     return {
       attempt: site.attempt,
       toolSpecHash: binding.specHash,
@@ -5250,6 +5509,8 @@ export class ToolPipeline {
       against?: string | undefined;
       escalation?: "available" | "escalated" | undefined;
       escalationRefusal?: string | undefined;
+      outsideExec?: OutsideSandboxExec;
+      projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     },
     /** The approved approval of this call, matching its definition and input (builtins only). */
     approvalId?: string,
@@ -5260,6 +5521,8 @@ export class ToolPipeline {
     siteAccess?: SiteAccessApproval,
     /** Generation authorized by a silent default for this call. */
     silentGeneration?: number,
+    callAttempt = 1,
+    signing?: { wait?: WaitingFor },
   ): Promise<ExecOutcome> {
     const reviewedWorkingRoot = reviewed?.workingRoot;
     const reviewedAgainstRoot = reviewed?.against;
@@ -5304,6 +5567,12 @@ export class ToolPipeline {
       ...(tool.source.kind === "builtin" &&
         ctx.deadline !== undefined && { runDeadline: ctx.deadline }),
       ...(tool.source.kind === "builtin" && approvalId !== undefined && { approvalId }),
+      ...(tool.source.kind === "builtin" &&
+        reviewed?.projectWriteRefusal && {
+          projectWriteRefusal: reviewed.projectWriteRefusal,
+        }),
+      ...(tool.source.kind === "builtin" &&
+        reviewed?.outsideExec && { outsideExec: reviewed.outsideExec }),
       ...(tool.source.kind === "builtin" && decision !== undefined && { decision }),
       ...(tool.source.kind === "builtin" && secureInputId !== undefined && { secureInputId }),
       // a reviewed call runs in the working root its review judged (project root spec §4.3)
@@ -5379,6 +5648,8 @@ export class ToolPipeline {
           // the call scope lives on this call's own context object (never a module map)
           const call = { ...base, ...config, signal };
           scope = attachCallScope(call, {
+            toolKey: tool.key,
+            callAttempt,
             runId: ctx.runId,
             step: ctx.step,
             rootConversationId,
@@ -5431,7 +5702,12 @@ export class ToolPipeline {
               kind: "unavailable",
             });
           }
-          return handler(input, call);
+          try {
+            return await handler(input, call);
+          } finally {
+            if (scope.signatureWait && signing)
+              signing.wait = { kind: "approval", ...scope.signatureWait };
+          }
         },
         undefined,
         timeoutMs,

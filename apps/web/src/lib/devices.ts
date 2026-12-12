@@ -481,7 +481,7 @@ export const listDeviceProjectFiles = (
 export const addDeviceProject = (
   orgId: string,
   id: string,
-  input: { path: string; name?: string },
+  input: { path: string; name?: string; signingRequestId?: string },
 ) =>
   apiFetch<{ project: DeviceProject }>(`${org(orgId)}/${enc(id)}/projects`, {
     method: "POST",

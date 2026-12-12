@@ -46,7 +46,7 @@ const credOf = (deviceId: string, host: string, extra: Partial<Credential> = {})
   orgId: `org-${deviceId}`,
   deviceId,
   dir: `/w/${deviceId}`,
-  protocol: 7,
+  protocol: 8,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 1_000_000,
   ...extra,

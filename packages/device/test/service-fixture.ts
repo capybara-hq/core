@@ -21,6 +21,8 @@ export function echoLauncher() {
   const running: { exit: (code: number | null) => void }[] = [];
   /** Messages the service received on its stream connections, in order. */
   const received: string[] = [];
+  /** The first message of each connection (its envelope), as text, in order. */
+  const envelopes: string[] = [];
   /** Stream connections the service saw end, and who waits for a count of them. */
   let streamEnds = 0;
   /** Launched services stopped through their `stop` (not exited on their own). */
@@ -39,6 +41,7 @@ export function echoLauncher() {
       calls.push(req);
       const svc = await listenEcho(req.env[DEVICE_SERVICE_SOCKET_ENV] as string, {
         received,
+        envelopes,
         onStreamEnd: ended,
       });
       running.push(svc);
@@ -56,6 +59,7 @@ export function echoLauncher() {
     launcher,
     calls,
     received,
+    envelopes,
     streamEnds: () => streamEnds,
     get stopped() {
       return stopped;
@@ -82,7 +86,7 @@ export function echoLauncher() {
  */
 export async function listenEcho(
   socketPath: string,
-  hooks: { received?: string[]; onStreamEnd?: () => void } = {},
+  hooks: { received?: string[]; envelopes?: string[]; onStreamEnd?: () => void } = {},
 ) {
   const conns = new Set<Socket>();
   const server = createServer((conn) => {
@@ -97,6 +101,7 @@ export async function listenEcho(
     conn.on("data", (chunk: Buffer) => {
       for (const m of decoder.push(chunk)) {
         if (kind === undefined) {
+          hooks.envelopes?.push(text(m));
           kind = (JSON.parse(text(m)) as { kind: string }).kind;
           continue;
         }

@@ -1,5 +1,5 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
-import { Inject, Injectable, Module } from "@nestjs/common";
+import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
@@ -97,6 +97,20 @@ import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import {
+  DEVICE_SIGNED_OPS_JOB,
+  HOST_CONSENT_RETRY_JOB,
+  PROJECT_SIGNATURE_REOFFER_JOB,
+  SignedOps,
+  type SignedOpsJobData,
+  SignedOpsModule,
+} from "../signing/signed-ops.js";
+import { SigningModule } from "../signing/signing.module.js";
+import {
+  PROJECT_EPOCH_RENEWAL_JOB,
+  type ProjectEpochRenewal,
+  SigningRequests,
+} from "../signing/signing-requests.service.js";
+import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
   PlatformIconObjects,
@@ -192,13 +206,15 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(HostServiceAccess)
     private readonly hostServices: Pick<
       HostServiceAccess,
-      "deliverOwedStops" | "announceProviderOff"
+      "deliverOwedStops" | "announceProviderOff" | "retryConsentedStart"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
+    @Inject(SignedOps) private readonly signedOps: Pick<SignedOps, "deliver">,
+    @Optional() @Inject(SigningRequests) private readonly signingRequests?: SigningRequests,
   ) {
     super();
   }
@@ -421,6 +437,18 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           AbortSignal.timeout(LOOPBACK_REFRESH_TIMEOUT_MS),
         );
         return;
+      case HOST_CONSENT_RETRY_JOB:
+        await this.hostServices.retryConsentedStart(job.data as SignedOpsJobData);
+        return;
+      case DEVICE_SIGNED_OPS_JOB:
+        await this.signedOps.deliver(job.data as SignedOpsJobData);
+        return;
+      case PROJECT_EPOCH_RENEWAL_JOB:
+        await this.signingRequests?.offerUnsignedProjects(job.data as ProjectEpochRenewal);
+        return;
+      case PROJECT_SIGNATURE_REOFFER_JOB:
+        await this.signingRequests?.reofferFailedProject(job.data as SignedOpsJobData);
+        return;
       // a revoked private host: the device's commands that may hold it are killed by their exec
       // tags. A failure throws (the job is retried); once its retries are spent the row stays
       // owed and the sweep owes it again (`PrivateHostKills`)
@@ -520,6 +548,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     ClientModule,
     // a revoked private host's owed kill
     PrivateHostKillsModule,
+    SignedOpsModule,
+    SigningModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [

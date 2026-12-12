@@ -22,8 +22,10 @@ import {
   PAGE_ROUTES,
   REFERENCE_ROUTES,
   referenceComponentOf,
+  SIGNING_ROUTES,
   type SuperAdminPage,
 } from "./routes";
+import { SigningCatalog } from "./signing-prompt";
 import { StressCatalog } from "./stress";
 import { SuperAdminPageCatalog } from "./super-admin-pages";
 import { TableCatalog } from "./table";
@@ -66,6 +68,8 @@ function CatalogContent({ route }: { route: string }) {
     return (
       <CollabPrototypeCatalog view={route.slice("pages/collab-".length) as CollabPrototypeView} />
     );
+  const signing = SIGNING_ROUTES.find((path) => path === route);
+  if (signing) return <SigningCatalog route={signing} />;
   if (route === "pages/device-owner") return <DevicePageCatalog />;
   if (route.startsWith("pages/member-") && isPageRoute(route))
     return <MemberPageCatalog page={route.slice("pages/member-".length) as MemberPage} />;

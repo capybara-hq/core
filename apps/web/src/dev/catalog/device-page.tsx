@@ -8,6 +8,12 @@ import { pathLevel } from "../../components/shell/levels";
 import { SessionContext } from "../../components/shell/session";
 import type { Device, DevicePrivateHost } from "../../lib/devices";
 import { devicePrivateHostsQuery, deviceProjectsQuery, deviceQuery } from "../../lib/query/devices";
+import {
+  delegationsQuery,
+  machineKeysQuery,
+  requestsQuery,
+  signingKeysQuery,
+} from "../../lib/query/signing";
 import { COMMANDS } from "./fixtures";
 import { ORG, SESSION, seeded, T } from "./member-pages";
 import { sidebarProps } from "./shell-fixture";
@@ -84,6 +90,14 @@ export function DevicePageCatalog() {
   const [client] = useState(() => {
     const qc = seeded();
     qc.setQueryData(deviceQuery(ORG, ID).queryKey, { device: DEVICE });
+    qc.setQueryData(requestsQuery(ORG, ID).queryKey, { signingRequests: [] });
+    qc.setQueryData(machineKeysQuery(ORG, ID).queryKey, {
+      keys: [],
+      signedSubjects: [],
+      keysEpoch: null,
+    });
+    qc.setQueryData(signingKeysQuery(ORG).queryKey, { keys: [] });
+    qc.setQueryData(delegationsQuery(ORG, ID).queryKey, { delegations: [] });
     qc.setQueryData(devicePrivateHostsQuery(ORG, ID).queryKey, { items: HOSTS });
     qc.setQueryData(deviceProjectsQuery(ORG, ID).queryKey, {
       projects: [],

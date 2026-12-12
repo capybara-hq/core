@@ -55,8 +55,13 @@ export class HostConsentNeededError extends Error {
     readonly digest: string,
     readonly reason: HostConsentReason,
     readonly prompt?: string,
+    /** Appended unless only the machine can change it, on a machine with pinned keys. */
+    hint?: string,
   ) {
-    super(hostConsentMessage(key, digest, reason, prompt));
+    super(
+      hostConsentMessage(key, digest, reason, prompt) +
+        (hint !== undefined && reason !== "never" && reason !== "full" ? ` ${hint}` : ""),
+    );
     this.name = "HostConsentNeededError";
   }
 }
@@ -122,6 +127,8 @@ export class HostConsent {
       now?: () => number;
       /** The machine's dialog budget, shared with the outside-sandbox dialog. */
       budget?: DialogBudget;
+      /** `KEY_ALLOW_HINT` on a machine with pinned keys (the question can be answered remotely). */
+      keysHint?: () => string | undefined;
     } = {},
   ) {
     this.now = o.now ?? Date.now;
@@ -163,15 +170,14 @@ export class HostConsent {
   /** True when admitted without a question; throws when refused without one. */
   private decided(service: DialogService): boolean {
     const c = this.readConsent();
-    if (c.hostServices === "never")
-      throw new HostConsentNeededError(service.id, service.digest, "never");
+    if (c.hostServices === "never") throw this.needed(service.id, service.digest, "never");
     if (c.hostServices === "on" && c.services.some((s) => sameApproval(s, service))) return true;
     const key = hostConsentQuestionKey(service);
     const refused = this.declined.get(key);
     // a refusal with a queued prompt stands only while it waits (an answered one asks afresh)
     if (refused?.prompt !== undefined && this.promptGone(refused.prompt)) this.declined.delete(key);
     else if (refused && refused.until > this.now())
-      throw new HostConsentNeededError(service.id, service.digest, "declined", refused.prompt);
+      throw this.needed(service.id, service.digest, "declined", refused.prompt);
     if (refused) this.declined.delete(key);
     return false;
   }
@@ -189,10 +195,10 @@ export class HostConsent {
             updated: c.services.some((s) => s.id === service.id),
           };
     const dialog = this.o.dialog?.();
-    if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "timeout");
+    if (!dialog) throw this.needed(service.id, service.digest, "timeout");
     // a few dialogs at a time per plugin, and per machine whatever the plugins are called
     if (!this.budget.take(service.plugin))
-      throw new HostConsentNeededError(service.id, service.digest, "rate_limited");
+      throw this.needed(service.id, service.digest, "rate_limited");
     this.dialogOpen = true;
     let result: Awaited<ReturnType<Dialog["ask"]>>;
     try {
@@ -207,7 +213,7 @@ export class HostConsent {
         this.store.allowService(service.id, service.digest, service.entry);
       } catch (error) {
         if (error instanceof ConsentFullError)
-          throw new HostConsentNeededError(service.id, service.digest, "full");
+          throw this.needed(service.id, service.digest, "full");
         throw error;
       }
       if (q.kind === "host-services") this.store.set("hostServices", "on");
@@ -222,14 +228,14 @@ export class HostConsent {
       } catch {
         // a queue it cannot read keeps them; prompts allow refuses while the switch is never
       }
-      throw new HostConsentNeededError(service.id, service.digest, "never");
+      throw this.needed(service.id, service.digest, "never");
     }
     this.declined.set(hostConsentQuestionKey(service), {
       until: this.now() + HOST_CONSENT_DECLINED_MS,
       ...(prompt !== undefined && { prompt }),
     });
     this.pruneDeclined();
-    throw new HostConsentNeededError(
+    throw this.needed(
       service.id,
       service.digest,
       answer === "timeout" ? "timeout" : "not-now",
@@ -284,6 +290,22 @@ export class HostConsent {
       allowed: c.hostServices === "on" && c.services.some((s) => s.id === id),
       ...(pending !== undefined && { pendingDigest: pending }),
     };
+  }
+
+  /** A refusal, with the key hint on a machine with pinned keys. */
+  private needed(
+    key: string,
+    digest: string,
+    reason: HostConsentReason,
+    prompt?: string,
+  ): HostConsentNeededError {
+    let hint: string | undefined;
+    try {
+      hint = this.o.keysHint?.();
+    } catch {
+      hint = undefined;
+    }
+    return new HostConsentNeededError(key, digest, reason, prompt, hint);
   }
 
   private readConsent() {

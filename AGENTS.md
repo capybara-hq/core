@@ -116,9 +116,9 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   (no in-process fallback). Isolated and in-process revisions can register policy hooks. Both fail closed.
   Only in-process revisions with server full access register model providers. Failed isolation refuses
   activation. No restarts. Migrations expand, then contract. Hooks observe or deny. Org calls carry effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
-- **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
-  device; approvals and grants are bound and short-lived, never for unattended runs; host services
-  only for platform plugins, after on-machine consent, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
+- **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own device; on a device with an owner every widening approval is signed by the person's key
+  and checked on the machine, and automatic approvals act only inside a signed delegation; host services only for platform plugins, after the machine's switch
+  and a per-service dialog on it, or a consent the person signed, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
 - **Plugins and the catalog:** downloads verified against recorded integrity and attestations; the
   review binds the revision grant (full access acknowledged per realm); URLs through `net` / `ctx.net`;
   org uploads declarative only; installs ask nothing (`needs_config`); platform components never copied. [writing-plugins](.agents/skills/writing-plugins/SKILL.md#rules-from-agentsmd)
