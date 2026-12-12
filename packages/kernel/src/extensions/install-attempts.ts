@@ -248,6 +248,8 @@ export class InstallAttempts {
     return row?.phase ?? "aborted";
   }
 
+  /** Only deployment config fences publication. Org overrides can change which targets
+   * need warming. Each admission still resolves its own effective config and grant. */
   async configHash(plugin: string) {
     const row = await this.kdb.db
       .selectFrom("extension_deployment_configs")
@@ -363,6 +365,18 @@ export class InstallAttempts {
     finish: () => Promise<void>,
   ) {
     const db = this.kdb.db;
+    // Bound lock acquisition and each statement while heartbeats wait. Respect tighter
+    // session limits. The final CAS still checks the absolute deadline across statements.
+    const budget = await sql`
+      with remaining as (
+        select least(5000, floor(extract(epoch from (expires_at-clock_timestamp()))*1000))::int as ms
+        from capybara.extension_install_attempts where id=${permit.attemptId} and phase='freezing'
+      )
+      select set_config(name, least(ms, nullif(setting::int,0))::text, true)
+      from remaining, pg_settings
+      where ms > 0 and name in ('lock_timeout','statement_timeout')
+    `.execute(db);
+    if (budget.rows.length !== 2) throw new Error("The cutover barrier expired.");
     // Exclude a new participant registration between the last membership read and commit.
     await sql`LOCK TABLE capybara.extension_replica_isolation, capybara.extension_replica_status IN SHARE MODE`.execute(
       db,

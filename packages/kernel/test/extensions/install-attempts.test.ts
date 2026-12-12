@@ -169,19 +169,49 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     .rejects.toThrow(/check constraint/);
   const dir = await mkdtemp(join(tmpdir(), "overlap-"));
   try {
+    for (const statement of [
+      "DROP INDEX IF EXISTS ix",
+      "DROP VIEW IF EXISTS v",
+      "DROP FUNCTION IF EXISTS f()",
+      "ALTER TABLE t ALTER COLUMN value SET NOT NULL",
+      "ALTER TABLE t ADD CONSTRAINT positive CHECK (value>0)",
+      "CREATE OR REPLACE VIEW v AS SELECT 1",
+      "UPDATE t SET value=0",
+      "ALTER TABLE t ADD COLUMN x text NOT NULL",
+      "ALTER TABLE t ADD COLUMN x text, DROP COLUMN y",
+      "CREATE UNIQUE INDEX IF NOT EXISTS ix ON t (value)",
+      "CREATE TABLE IF NOT EXISTS t AS SELECT 1",
+      "ALTER TABLE t ADD COLUMN IF NOT EXISTS x text DEFAULT dangerous()",
+      "DO $$ BEGIN NULL; END $$",
+      "DROP TABLE IF EXISTS obsolete",
+    ]) {
+      await writeFile(
+        join(dir, "0001_contract.sql"),
+        "-- capybara:allow-destructive fixture\n" + statement + ";",
+      );
+      await expect
+        .soft(
+          ensureMigrated(
+            { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
+            plugin,
+            b,
+            dir,
+            permit,
+          ),
+          statement,
+        )
+        .rejects.toThrow(/expand-only/);
+    }
     await writeFile(
       join(dir, "0001_contract.sql"),
-      "-- capybara:allow-destructive obsolete table\nDROP TABLE IF EXISTS obsolete;",
+      `
+      CREATE TABLE IF NOT EXISTS example (id bigint PRIMARY KEY, val text);
+      CREATE INDEX IF NOT EXISTS ix ON example (val);
+      ALTER TABLE example ADD COLUMN IF NOT EXISTS note text;
+      ALTER TABLE example ADD COLUMN active boolean NOT NULL DEFAULT true;
+    `,
     );
-    await expect(
-      ensureMigrated(
-        { db, dbUrl: postgres.url, bus: { publish: async () => {} } },
-        plugin,
-        b,
-        dir,
-        permit,
-      ),
-    ).rejects.toThrow(/expand-only/);
+    await migrate(postgres.url, { schema: "plugin_cutover_expand", dir }, { expandOnly: true });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -431,7 +461,18 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     ).rejects.toThrow(/lost its freeze/);
     expect(await current()).toMatchObject({ sha256: a, migrated_sha: a, approved_version: "1" });
   }
-  await publish(async () => {});
+  await publish(async () => {
+    const { rows } = await sql<{
+      name: string;
+      setting: string;
+    }>`select name,setting from pg_settings
+      where name in ('lock_timeout','statement_timeout')`.execute(handles.db.db);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Number(row.setting), row.name).toBeGreaterThan(0);
+      expect(Number(row.setting), row.name).toBeLessThanOrEqual(5000);
+    }
+  });
   expect(await current()).toMatchObject({ sha256: b, migrated_sha: b, approved_version: "2" });
   await expect(publish(async () => {})).rejects.toThrow(/barrier/);
   await store.abort(plugin, next.attemptId);

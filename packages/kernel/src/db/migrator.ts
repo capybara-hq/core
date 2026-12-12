@@ -6,7 +6,7 @@ import pg from "pg";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "./extension-db.js";
 import { EXTENSION_RLS_PREDICATE } from "./extension-rls-predicate.js";
 import { pgConnectOptions } from "./pool.js";
-import { isDestructiveSql, splitSqlStatements } from "./sql-statements.js";
+import { isStagedExpansion } from "./sql-statements.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
 export const MIGRATION_FILE_RE = /^\d{4}_[a-z0-9_]+\.sql$/;
@@ -272,12 +272,7 @@ export async function migrate(
     // authorize contracting a shared schema or executing an opaque block during overlap.
     if (opts.expandOnly) {
       for (const f of files) {
-        if (
-          !done.has(f.name) &&
-          splitSqlStatements(f.content).some(
-            ({ text }) => isDestructiveSql(text) || /^DO\b/i.test(text),
-          )
-        )
+        if (!done.has(f.name) && !isStagedExpansion(f.content))
           throw new Error(`Staged migration ${schema}/${f.name} must be expand-only`);
       }
     }
