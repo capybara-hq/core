@@ -295,6 +295,10 @@ export async function writeModelStream(
   const running = pump();
   try {
     await Promise.race([running, cancelled]);
+  } catch (error) {
+    // A rejected read leaves the signal live. Stop the flush timer before return() can block.
+    writer.dispose();
+    throw error;
   } finally {
     signal.removeEventListener("abort", abort);
     // Hold the incoming slot through both next() and return(). A stuck provider

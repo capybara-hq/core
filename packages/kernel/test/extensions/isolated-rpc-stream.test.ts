@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream";
 import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeModelStream } from "../../src/extensions/isolated/child-streams.js";
-import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import {
   decodeFrame,
   encodeFrame,
@@ -608,4 +608,115 @@ it("discards staged usage on abort after reply and suppresses later callbacks", 
   expect(consume.mock.calls).toEqual([[delta("one")]]);
   expect(usage).not.toHaveBeenCalled();
   expect(sent.map((f) => f.t)).toEqual(["request"]);
+});
+
+it("discards buffered data immediately when next rejects during blocked cleanup", async () => {
+  vi.useFakeTimers();
+  const entered = gate(),
+    release = gate();
+  let reads = 0;
+  const { caller, frames } = modelPair(() => ({
+    [Symbol.asyncIterator]() {
+      return {
+        async next(): Promise<IteratorResult<ModelStreamEvent>> {
+          if (++reads === 3) throw Error("producer failed");
+          return { done: false, value: delta(String(reads)) };
+        },
+        async return(): Promise<IteratorResult<ModelStreamEvent>> {
+          entered.resolve();
+          await release.promise;
+          throw new IsolatedRpcError("invalid");
+        },
+      };
+    },
+  }));
+  const consume = vi.fn();
+  const call = caller.call("test.stream", null, { stream: { ...modelConsumer, consume } });
+  await entered.promise;
+  const dataFrames = () => frames.filter((f) => f.t === "data").length;
+  expect(dataFrames()).toBe(1);
+  const armedAtFailure = vi.getTimerCount();
+  await vi.advanceTimersByTimeAsync(16);
+  const afterFailure = dataFrames();
+  release.resolve();
+  await expect(call).rejects.toMatchObject({ code: "failed" });
+  expect(afterFailure).toBe(1);
+  expect(armedAtFailure).toBe(2); // Only the two RPC deadlines remain.
+  expect(consume.mock.calls).toEqual([[delta("1")]]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  ["read", true],
+  ["cleanup", true],
+  ["read", false],
+  ["cleanup", false],
+] as const)(
+  "retains admission when only %s has settled (cooperative %s)",
+  async (first, cooperative) => {
+    vi.useFakeTimers();
+    const read = gate(),
+      cleanup = gate();
+    const next = vi.fn(async (): Promise<IteratorResult<ModelStreamEvent>> => {
+      await read.promise;
+      return { done: false, value: delta("late") };
+    });
+    const close = vi.fn(async (): Promise<IteratorResult<ModelStreamEvent>> => {
+      await cleanup.promise;
+      return { done: true, value: undefined };
+    });
+    const source = { [Symbol.asyncIterator]: () => ({ next, return: close }) };
+    const { caller } = pair(
+      (_, signal, writer) => writeModelStream(source, writer, signal, limits),
+      1,
+    );
+    const ctrl = new AbortController(),
+      consume = vi.fn();
+    const call = caller.call("test.stream", null, {
+      stream: { ...modelConsumer, consume },
+      signal: ctrl.signal,
+      cancelGraceMs: 100,
+    });
+    const rejected = expect(call).rejects.toMatchObject({ code: "cancelled" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next).toHaveBeenCalledTimes(1);
+    ctrl.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledTimes(1);
+    const [early, late] =
+      first === "read" ? ([read, cleanup] as const) : ([cleanup, read] as const);
+    early.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(caller.call("other", null)).rejects.toMatchObject({ code: "overloaded" });
+    if (cooperative) late.resolve();
+    else await vi.advanceTimersByTimeAsync(100);
+    await rejected;
+    if (cooperative) await expect(caller.call("other", null)).resolves.toBe(42);
+    else expect(caller.closed).toBe(true);
+    expect(consume).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it.each([11, 12])("uses the renewed hard-capped deadline for a drain at %i ms", async (at) => {
+  vi.useFakeTimers();
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { peer, write, sent } = wire();
+  const blocked = gate();
+  const call = peer.call("test.stream", null, {
+    timeoutMs: 10,
+    lease: { hardMs: 12 },
+    stream: { ...modelConsumer, consume: () => blocked.promise },
+  });
+  now = 5;
+  vi.advanceTimersByTime(5);
+  expect(sent.at(-1)).toMatchObject({ t: "renew", timeoutMs: 7 });
+  now = 8;
+  write(...transcript([delta("first"), terminal]));
+  now = at;
+  blocked.resolve();
+  if (at === 11) await expect(call).resolves.toEqual(terminal);
+  else await expect(call).rejects.toMatchObject({ code: "deadline" });
+  expect(vi.getTimerCount()).toBe(0);
 });
