@@ -728,9 +728,14 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       return scope.requestBus.next(scope, signal);
     },
 
-    "queue.add": ([name, data, opts], org) => {
+    "queue.add": async ([name, data, opts], org) => {
       const queue = string(name);
-      if (!ctx.hasEffectQueue(queue)) return refuse();
+      if (!ctx.hasEffectQueue(queue)) {
+        // the permission first, as in process: an extension without permissions.queue (which
+        // can define no queue) is refused by it, actionable and audited; else an unknown queue
+        await ctx.checkQueuePermission();
+        return refuse();
+      }
       const { jobId, delayMs } = queueAddOptions.parse(opts ?? {});
       const idempotencyKey =
         jobId === undefined

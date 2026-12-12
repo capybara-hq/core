@@ -642,6 +642,12 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
+  /**
+   * Refuses (`ExtensionPermissionError`, audited) unless `permissions.queue` is declared and
+   * served: the isolated tier's `ctx.queue.add` checks it before refusing an unknown queue, as the
+   * in-process add does.
+   */
+  checkQueuePermission(): Promise<void>;
   dispatchEffectQueue(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
   /**
    * Owes a job on one of this extension's own queues through the outbox (the isolated tier's
@@ -1608,12 +1614,16 @@ export function createExtensionContext(
   // The isolated tier's ctx.queue.add: a job on the extension's own queue, owed through the
   // outbox only because that is how the broker implements it, so it is governed by
   // permissions.queue like the in-process add, never by permissions.outbox.
+  /** Refuses (audited, actionable) unless `permissions.queue` is declared and served. */
+  const checkQueuePermission = async (): Promise<void> => {
+    if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
+    await revoked("permissions.queue");
+  };
   const oweQueueJob = async (
     effect: Extract<ExtensionOutboxEffect, { kind: "queue" }>,
     options: DurableEffectOptions,
   ): Promise<void> => {
-    if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
-    await revoked("permissions.queue");
+    await checkQueuePermission();
     const snapshot = structuredClone(effect);
     if (snapshot?.kind !== "queue" || !queue.hasDefined(snapshot.queue)) {
       throw new Error("The job's queue is not one this extension defined");
@@ -2247,6 +2257,7 @@ export function createExtensionContext(
       effectTransactions,
     ),
     hasEffectQueue: queue.hasDefined,
+    checkQueuePermission,
     dispatchEffectQueue: queue.dispatchEffect,
     outbox: { add: addOutbox },
     oweQueueJob,
