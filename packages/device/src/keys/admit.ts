@@ -17,10 +17,12 @@ import {
   delegationAdmits,
   hostServiceArgsDigest,
   hostServiceStartSubject,
+  isDeferredStatement,
   isRecordedStatement,
   keyFingerprint,
   type Lifetime,
   machineConsentSubject,
+  OPERATION_RULES_MAX_APPROVALS,
   type OperationRules,
   outsideSandboxSubject,
   type PinnedKey,
@@ -148,6 +150,18 @@ interface Verified {
   retired: boolean;
 }
 
+function verificationEntry(v: Verified, now: number): VerifiedStatement {
+  const s = v.approval.statement;
+  return {
+    digest: v.digest,
+    keyId: v.keyId,
+    signCount: v.newSignCount,
+    expiresAt: s.lifetime === "device" && s.kind !== "delegation" ? null : s.expiresAt,
+    verifiedAt: now,
+    ...(isDeferredStatement(s) && { deferred: true as const }),
+  };
+}
+
 type VerifyOutcome =
   | { ok: true; v: Verified }
   | { ok: false; reason: VerifyReason; digest?: string };
@@ -227,6 +241,36 @@ export class MachineSignatures {
     return this.keys.keys().length > 0;
   }
 
+  /** Sort hints are untrusted. Each signed assertion is verified before its count is stored. */
+  async rememberPending(approvals: readonly SignedApproval[], now = this.now()) {
+    const own = approvals.filter((a) => !a.rememberOnly);
+    const keys = new Set(own.map((a) => a.keyId));
+    const pending = approvals.filter((a) => a.rememberOnly);
+    if (
+      approvals.length > OPERATION_RULES_MAX_APPROVALS ||
+      pending.some((a) => !keys.has(a.keyId))
+    ) {
+      return this.refusal("malformed", pending[0]?.statement.kind ?? "delegation");
+    }
+    const count = (a: SignedApproval) => {
+      if (a.signature.type !== "webauthn") return 0;
+      const bytes = Buffer.from(a.signature.authenticatorData, "base64url");
+      return bytes.length >= 37 ? bytes.readUInt32BE(33) : 0;
+    };
+    pending.sort((a, b) =>
+      a.keyId === b.keyId ? count(a) - count(b) : a.keyId < b.keyId ? -1 : 1,
+    );
+    for (const { rememberOnly: _marker, ...approval } of pending) {
+      const answer = await this.applySigned({ type: "remember", approval }, now);
+      if (!answer.applied)
+        return this.refusal(
+          answer.reason === "never" ? "malformed" : answer.reason,
+          approval.statement.kind,
+        );
+    }
+    return { ok: true as const, approvals: own };
+  }
+
   /**
    * Admits the widening parts of `rules` for `op` at `now` (§5.4): each write root beyond the base
    * needs a `directory` approval (lifetime `conversation`), a recorded project directory or a
@@ -261,6 +305,11 @@ export class MachineSignatures {
     | Exclude<AdmitResult, { ok: true }>
     | { ok: true; commit: () => AdmitResult; verified?: Verified[] }
   > {
+    if (rules?.approvals?.some((a) => a.rememberOnly)) {
+      const prepared = await this.rememberPending(rules.approvals, now);
+      if (!prepared.ok) return prepared;
+      rules = { ...rules, approvals: prepared.approvals };
+    }
     const found = await this.partsOf(op, rules);
     if ("link" in found)
       return this.refusal(
@@ -401,14 +450,7 @@ export class MachineSignatures {
           ...(op.operationId !== undefined && { operationId: op.operationId }),
         });
       // a recorded statement (a machine consent answering a start) is the consent's to keep
-      else if (v.fresh && !isRecordedStatement(s))
-        remember.push({
-          digest: v.digest,
-          keyId: v.keyId,
-          signCount: v.newSignCount,
-          expiresAt: s.lifetime === "device" && s.kind !== "delegation" ? null : s.expiresAt,
-          verifiedAt: now,
-        });
+      else if (v.fresh && !isRecordedStatement(s)) remember.push(verificationEntry(v, now));
     }
     const commit = () =>
       withStateLock(this.o.dir, (): AdmitResult => {
@@ -507,13 +549,7 @@ export class MachineSignatures {
     // with the same statement (after the person signed the consent, a newer count) passes; only
     // when it fits, so a count is never raised without the remembered one to go with it
     const fresh = verified.filter((v) => v.fresh && v.approval.statement.lifetime === "call");
-    const remember = fresh.map((v) => ({
-      digest: v.digest,
-      keyId: v.keyId,
-      signCount: v.newSignCount,
-      expiresAt: v.approval.statement.expiresAt,
-      verifiedAt: now,
-    }));
+    const remember = fresh.map((v) => verificationEntry(v, now));
     if (remember.length > 0)
       try {
         withStateLock(this.o.dir, () => {
@@ -631,17 +667,7 @@ export class MachineSignatures {
         this.commitCounts([v], [], now);
         return null;
       }
-      const remember: VerifiedStatement[] = v.fresh
-        ? [
-            {
-              digest: v.digest,
-              keyId: v.keyId,
-              signCount: v.newSignCount,
-              expiresAt: s.expiresAt,
-              verifiedAt: now,
-            },
-          ]
-        : [];
+      const remember = v.fresh ? [verificationEntry(v, now)] : [];
       // a delegation not remembered (the store is full) verifies now and against the key's
       // latest count later
       this.commitCounts([v], this.signed.fits(remember, now) ? remember : [], now);
@@ -774,7 +800,7 @@ export class MachineSignatures {
   }
 
   /**
-   * The `signed` operation (§5.4): revocations of statement digests, or one recorded statement
+   * The `signed` operation (§5.4): revocations, a deferred verification, or one recorded statement
    * verified with its delivery window and applied once (`machine-consent` never over `never`,
    * `machine-consent-remove`, `key-add`, `key-remove`, a project's `directory`).
    */
@@ -808,6 +834,33 @@ export class MachineSignatures {
       now,
       enrolledAt: file?.enrolledAt,
     };
+    if (op.type === "remember") {
+      const s = a.statement;
+      if (!isDeferredStatement(s)) return { applied: false, reason: "malformed" };
+      // Verify the assertion now, but leave the operation binding and nonce spend to actual use.
+      const expect =
+        s.kind === "delegation"
+          ? { kind: s.kind }
+          : { kind: s.kind, subject: s.subject, lifetime: s.lifetime };
+      const checked = await this.verify(a, { expect }, ctx, undefined, false, true);
+      if (!checked.ok) {
+        this.noteRefused(s.kind, checked.reason, checked.digest);
+        return { applied: false, reason: checked.reason };
+      }
+      const v = checked.v;
+      await this.o.beforeApply?.();
+      return withStateLock(this.o.dir, (): DeviceSignedResult => {
+        const why = this.stillValid(v);
+        if (why) return { applied: false, reason: why };
+        if (this.signed.verified(v.digest, v.keyId)) return { applied: true };
+        if (this.replay.seen(s.nonce)) return { applied: false, reason: "replayed" };
+        const entry = verificationEntry(v, now);
+        if (!this.signed.fits([entry], now)) return { applied: false, reason: "full" };
+        this.keys.setSignCount(v.keyId, v.newSignCount);
+        if (!this.signed.remember([entry], now)) return { applied: false, reason: "full" };
+        return { applied: true };
+      });
+    }
     let digest: string | undefined;
     try {
       digest = await statementDigestId(a.statement);
@@ -973,6 +1026,7 @@ export class MachineSignatures {
     useIdOf: string | undefined | ((digest: string) => string),
     /** Whether a key retired after the statement was issued may verify it (remembered only). */
     allowRetired = false,
+    rememberDelivery = false,
   ): Promise<VerifyOutcome> {
     let digest: string;
     try {
@@ -1016,7 +1070,8 @@ export class MachineSignatures {
         now: ctx.now,
         // the enrollment is bound by the keys epoch the statement names, exactly
         keysEpoch: ctx.epoch,
-        seen: (nonce) => this.replay.seen(nonce, useId),
+        // Late delivery can acknowledge a verified call even after use. Never reset its spend.
+        seen: (nonce) => !(rememberDelivery && remembered) && this.replay.seen(nonce, useId),
         revokedBefore: (s) => this.revocations.revokedBefore(s, retired ? undefined : a.keyId),
       } as Parameters<typeof verifySignedApproval>[1]);
     } catch {

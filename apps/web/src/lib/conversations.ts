@@ -457,6 +457,7 @@ type EventBody =
         signingRequest: ConversationSigningRequest;
       };
     }
+  | { type: "project_signature_completed"; payload: { signingRequestId: string } }
   | { type: "machine_consent_signed"; payload: { signingRequestId: string } }
   | {
       type: "project_signature_requested";

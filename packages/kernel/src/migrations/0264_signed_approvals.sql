@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS device_signed_ops (
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   device_id text NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
   seq bigint NOT NULL,
-  kind text NOT NULL CHECK (kind IN ('revocations', 'record')),
+  kind text NOT NULL CHECK (kind IN ('revocations', 'record', 'remember')),
   payload jsonb NOT NULL CHECK (octet_length(payload::text) <= 16384),
   created_at timestamptz NOT NULL DEFAULT now(),
   acked_at timestamptz,

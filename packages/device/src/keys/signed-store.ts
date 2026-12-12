@@ -39,6 +39,8 @@ export interface VerifiedStatement {
    * was verified before its removal, never a statement first seen afterwards.
    */
   verifiedAt: number;
+  /** Delegations and host calls require a live key, unlike remembered paths and hosts. */
+  deferred?: true;
 }
 
 interface SignedFile {
@@ -91,6 +93,7 @@ function parseSigned(raw: unknown): SignedFile {
       typeof v.keyId !== "string" ||
       !isCount(v.signCount) ||
       !(v.expiresAt === null || isCount(v.expiresAt)) ||
+      (v.deferred !== undefined && v.deferred !== true) ||
       !isCount(v.verifiedAt)
     )
       throw bad("a verified statement is malformed");
@@ -100,6 +103,7 @@ function parseSigned(raw: unknown): SignedFile {
       signCount: v.signCount,
       expiresAt: v.expiresAt,
       verifiedAt: v.verifiedAt,
+      ...(v.deferred && { deferred: true as const }),
     };
   });
   const stale = raw.staleRoots ?? [];
@@ -181,6 +185,13 @@ export class SignedStore {
         -SIGNED_DIRECTORIES_MAX,
       );
       return { ...f, verified: [], directories: [], staleRoots };
+    });
+  }
+
+  forgetDeferred(keyId: string): void {
+    this.update((f) => {
+      const verified = f.verified.filter((v) => !v.deferred || v.keyId !== keyId);
+      return verified.length === f.verified.length ? undefined : { ...f, verified };
     });
   }
 
