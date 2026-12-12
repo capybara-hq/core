@@ -459,8 +459,10 @@ export class EvalWorker {
     } catch (err) {
       if (ac.signal.aborted) {
         // shutdown: the job goes straight back to the queue; the worker that takes it redoes the
-        // `running` result
-        return requeueNow(job, token);
+        // `running` result. Awaited, not returned: the `finally` below runs before a returned
+        // promise is adopted, so its WaitingError would reject with no handler yet (an
+        // unhandled rejection) whenever the move finishes before the slot is released
+        await requeueNow(job, token);
       }
       throw err;
     } finally {
