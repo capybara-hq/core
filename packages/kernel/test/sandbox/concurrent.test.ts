@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,13 +27,19 @@ import type { BuiltinCallContext, BuiltinTool } from "../../src/tools/registry.j
 import {
   createFakeSandbox,
   fakeSandboxRunningTags,
+  fakeWorkspaceDir,
   readFakeSandboxOps,
   removeFakeSandbox,
   setFakeSandboxDelays,
 } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { managedCall, managedRoute, withStubEvidence } from "../helpers/managed-tool-stubs.js";
-import { managedUse, type SandboxServiceDeps, sandboxServiceFor } from "../helpers/sandbox.js";
+import {
+  managedUse,
+  type SandboxServiceDeps,
+  sandboxLeasesFor,
+  sandboxServiceFor,
+} from "../helpers/sandbox.js";
 
 /**
  * Concurrent commands in one sandbox under shared leases (sub-agents spec §10, Task 4), on the
@@ -248,39 +254,65 @@ describe("concurrent commands (fake sandbox)", () => {
 
   it("rebuild after removeFakeSandbox waits for shared leases and is not starved (intent)", async () => {
     withCap(3);
-    const s = service();
+    const leases = sandboxLeasesFor({ redis, log, pollMs: 20 });
+    const tryShared = leases.tryShared.bind(leases);
+    let sharedBlocked = 0;
+    leases.tryShared = async (...args) => {
+      const got = await tryShared(...args);
+      if (got === null) sharedBlocked++;
+      return got;
+    };
+    const s = service(undefined, { leases });
     const first = await run(s, "true");
     expect(first.info.fresh).toBe(true);
     const id = (await ops("create"))[0]?.[1] as string;
-    // A holds a shared lease with a command running
-    const a = run(s, "sleep 0.8").then(() => Date.now());
-    await until("A's command", async () => (await fakeSandboxRunningTags(root, id)).length > 0);
-    await removeFakeSandbox(root, id);
-    // B's dispatched command finds the instance gone: its outcome stays unknown and it is not
-    // retried (final review m4), but B rebuilds the instance before it answers, and the rebuild
-    // needs the exclusive lease: it waits with its intent
-    const b = run(s, "echo b").catch((e: unknown) => e);
-    await until("B's intent", async () => (await redis.exists(`capk:sandbox-intent:${envId}`)) > 0);
-    // C arrives while B waits: the intent keeps it out until B has rebuilt
-    let cEntered = 0;
-    const c = managedUse(
+    const releaseFile = join(fakeWorkspaceDir(root, id), ".release-a");
+    // A holds a shared lease with a command running until released through the kept file system
+    const a = run(
       s,
-      ctx(),
-      async (h, _p, info) => {
-        cEntered = Date.now();
-        return { h, info };
-      },
-      signal(),
-    );
-    const [aEnded, rb, ci] = await Promise.all([a, b, c]);
-    expect(isSandboxOperationOutcomeUnknownError(rb)).toBe(true);
-    expect(isSandboxGoneError((rb as { cause?: unknown }).cause)).toBe(true);
-    expect(cEntered).toBeGreaterThanOrEqual(aEnded - 50);
-    // C runs on the instance B rebuilt, and is told of the restart (the holder's seen record still
-    // names the gone instance: B's rebuild marked nothing seen)
-    expect(ci.h.id).not.toBe(id);
-    expect(ci.info).toEqual({ fresh: false, restarted: true, roots: DEFAULT_SANDBOX_ROOTS });
-    expect(await ops("create")).toHaveLength(2);
+      "i=0; until [ -f .release-a ]; do i=$((i+1)); [ $i -gt 2000 ] && exit 9; sleep 0.01; done",
+    ).then((out) => {
+      expect(out.r.exitCode).toBe(0);
+      return Date.now();
+    });
+    try {
+      await until("A's command", async () => (await fakeSandboxRunningTags(root, id)).length > 0);
+      await removeFakeSandbox(root, id);
+      // B's dispatched command finds the instance gone: its outcome stays unknown and it is not
+      // retried (final review m4), but B rebuilds the instance before it answers, and the rebuild
+      // needs the exclusive lease: it waits with its intent
+      const b = run(s, "echo b").catch((e: unknown) => e);
+      await until(
+        "B's intent",
+        async () => (await redis.exists(`capk:sandbox-intent:${envId}`)) > 0,
+      );
+      // C arrives while B waits: the intent keeps it out until B has rebuilt
+      let cEntered = 0;
+      const blockedBeforeC = sharedBlocked;
+      const c = managedUse(
+        s,
+        ctx(),
+        async (h, _p, info) => {
+          cEntered = Date.now();
+          return { h, info };
+        },
+        signal(),
+      );
+      await until("C held back by B's intent", async () => sharedBlocked > blockedBeforeC);
+      await writeFile(releaseFile, "");
+      const [aEnded, rb, ci] = await Promise.all([a, b, c]);
+      expect(isSandboxOperationOutcomeUnknownError(rb)).toBe(true);
+      expect(isSandboxGoneError((rb as { cause?: unknown }).cause)).toBe(true);
+      expect(cEntered).toBeGreaterThanOrEqual(aEnded - 50);
+      // C runs on the instance B rebuilt, and is told of the restart (the holder's seen record still
+      // names the gone instance: B's rebuild marked nothing seen)
+      expect(ci.h.id).not.toBe(id);
+      expect(ci.info).toEqual({ fresh: false, restarted: true, roots: DEFAULT_SANDBOX_ROOTS });
+      expect(await ops("create")).toHaveLength(2);
+    } finally {
+      await writeFile(releaseFile, "").catch(() => {});
+      await a.catch(() => {});
+    }
   });
 
   it.each([
