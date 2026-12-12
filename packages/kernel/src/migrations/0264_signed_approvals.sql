@@ -119,3 +119,7 @@ ALTER TABLE device_private_hosts ADD CONSTRAINT device_private_hosts_signature_s
 -- The pinned keys reported by the machine and the revision of that report.
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS pinned_keys jsonb;
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS keys_revision jsonb;
+
+ALTER TABLE approvals DROP CONSTRAINT IF EXISTS approvals_kind_check;
+ALTER TABLE approvals ADD CONSTRAINT approvals_kind_check
+  CHECK (kind IN ('tool', 'network', 'git', 'command', 'secure_input', 'signature'));

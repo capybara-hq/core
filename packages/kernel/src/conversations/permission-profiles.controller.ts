@@ -41,6 +41,8 @@ export const FirstMessageBody = CreateBody.required({ message: true })
     model: TargetOptionId.optional(),
     effort: TargetOptionId.optional(),
     mode: TargetOptionId.optional(),
+    signingRequestId: z.string().uuid().optional(),
+    conversationId: z.string().uuid().optional(),
   })
   .strict()
   .superRefine((b, ctx) => {
@@ -147,6 +149,8 @@ export class PermissionProfilesController {
         );
       const out = await this.external.createWithMessage(org.orgId, accountId, {
         extension: target.extension,
+        ...(body.signingRequestId && { signingRequestId: body.signingRequestId }),
+        ...(body.conversationId && { conversationId: body.conversationId }),
         targetKey: target.targetKey,
         text: message.text,
         clientMessageId: message.clientMessageId,
@@ -160,7 +164,9 @@ export class PermissionProfilesController {
       reply.status(out.created ? 201 : 200);
       return { conversation: out.conversation, event: out.event, events: out.events };
     }
-    const mixed = (["model", "effort", "mode"] as const).filter((k) => body[k] !== undefined);
+    const mixed = (
+      ["model", "effort", "mode", "conversationId", "signingRequestId"] as const
+    ).filter((k) => body[k] !== undefined);
     if (mixed.length > 0)
       throw new ApiError(
         "conversation.target_fields",

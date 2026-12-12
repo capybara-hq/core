@@ -62,7 +62,7 @@ export function fullAccessPurpose(realm: ExecutionRealm): PurposeRow {
 
 /**
  * The purpose rows a grant for this revision records: the declared purposes, the kernel's rows of
- * migration warnings ({@link purposeRowsOf}) and one full-access row per realm of the decision.
+ * migration warnings and signing templates ({@link purposeRowsOf}) and one full-access row per realm of the decision.
  * `missing` lists declared keys without a purpose (the revision must be republished with them).
  */
 export function grantPurposeRows(

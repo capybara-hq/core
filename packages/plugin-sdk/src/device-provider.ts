@@ -1081,7 +1081,12 @@ export interface DeviceProvider {
     h: SandboxHandle,
     name: string,
     body: Uint8Array,
-    opts: { timeoutMs: number; signal: AbortSignal },
+    opts: {
+      timeoutMs: number;
+      signal: AbortSignal;
+      /** Host calls carry these unchanged to the service for verification on its machine. */
+      approvals?: readonly SignedApproval[];
+    },
   ): Promise<Uint8Array>;
   /**
    * Opens a `stream` connection to the named service's socket (optional; the browser's live view

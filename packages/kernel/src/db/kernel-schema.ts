@@ -556,6 +556,7 @@ export interface ConversationsTable {
 
 /** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
 export interface ExternalRef {
+  startApproval?: import("@capybara-hq/plugin-sdk").SignedApproval;
   /** The extension that provides the target. */
   extension: string;
   targetKey: string;
@@ -944,7 +945,7 @@ export interface ApprovalsTable {
    * request for a call's secret fields ('secure_input'; profiles govern every approval, R4; the
    * migration widening the CHECK comes with the approvals service change).
    */
-  kind: Generated<"tool" | "network" | "git" | "command" | "secure_input">;
+  kind: Generated<"tool" | "network" | "git" | "command" | "secure_input" | "signature">;
   /** 0114: a network or git ask's facts, kept result and outcome; 0130: a command ask's facts. */
   detail: ColumnType<unknown | null, string | null | undefined, string | null>;
   signature: ColumnType<unknown | null, string | null | undefined, string | null>;

@@ -56,6 +56,7 @@ export interface SigningRequest {
 }
 
 interface RequestInput {
+  external?: { binding: string; reserve: boolean };
   orgId: string;
   accountId: string;
   deviceId: string;
@@ -84,6 +85,7 @@ interface HostRetrySnapshot extends HostConsentStart {
 }
 
 interface PendingRequest extends SigningRequest {
+  external?: { binding: string; reserve: boolean };
   renewProject?: true;
   approvalId?: string;
   hostRetry?: true;
@@ -206,6 +208,36 @@ export class SigningRequests {
       throw unavailable();
   }
 
+  /** The next page action on this exact start consumes the signed answer once. */
+  async pageStart(
+    input: RequestInput,
+    binding: string,
+  ): Promise<{ approval: SignedApproval } | { id: string }> {
+    const { orgId, accountId, deviceId } = input;
+    const key = `${deviceIndex(orgId, accountId, deviceId)}:start:${binding}`;
+    const id = await this.redis.get(key);
+    if (id) {
+      const pending = await this.read(requestKey(orgId, accountId, id));
+      if (pending && !pending.approval) {
+        const machine = await this.machine(orgId, deviceId);
+        if (machine?.id === pending.machineId && machine.epoch === pending.epoch) return { id };
+      }
+      const approval = await this.result(orgId, accountId, id);
+      if (
+        approval &&
+        (await this.redis.eval(
+          "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end",
+          1,
+          key,
+          id,
+        ))
+      )
+        return { approval };
+    }
+    const request = await this.create(input);
+    await this.redis.set(key, request.id, "PXAT", input.answerBy ?? input.statement.expiresAt);
+    return { id: request.id };
+  }
   async create(input: RequestInput): Promise<SigningRequest> {
     const { orgId, accountId, deviceId, conversationId } = input;
     const device = await this.device(orgId, accountId, deviceId);
@@ -238,7 +270,7 @@ export class SigningRequests {
       );
     const keys = await this.keys(orgId, accountId, machine.pinned_keys);
     if (keys.length === 0) throw unavailable();
-    if (conversationId !== undefined) {
+    if (conversationId !== undefined && !input.external?.reserve) {
       const conversation = await this.kdb.db
         .selectFrom("conversations")
         .select("id")
@@ -265,6 +297,7 @@ export class SigningRequests {
       )
       .digest("hex");
     const request: PendingRequest = {
+      ...(input.external && { external: input.external }),
       id: randomUUID(),
       ...(answerBy !== undefined && { answerBy }),
       ...(input.hostRetry !== undefined && { hostRetry: true }),
@@ -556,6 +589,11 @@ export class SigningRequests {
   }
 
   /** The verified response of a short-lived request, for the operation that originally created it. */
+  async externalResult(orgId: string, accountId: string, id: string, binding: string) {
+    const request = await this.read(requestKey(orgId, accountId, id));
+    if (request?.external?.binding !== binding) return null;
+    return this.result(orgId, accountId, id);
+  }
   async result(orgId: string, accountId: string, id: string): Promise<SignedApproval | null> {
     const request = await this.read(requestKey(orgId, accountId, id));
     if (!request?.approval || !(await this.approvalRequestExists(orgId, accountId, request)))
@@ -616,6 +654,19 @@ export class SigningRequests {
     if (expected.kind === "delegation")
       await this.delegations.accept(accountId, request.id, approval);
     if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
+    if ((expected.kind === "host-call" || expected.kind === "host-service") && !request.approvalId)
+      await audit(this.kdb.db, {
+        orgId,
+        actorAccountId: accountId,
+        action: "device.approval_signed",
+        target: deviceId,
+        detail: {
+          kind: expected.kind,
+          service: expected.service,
+          keyId: approval.keyId,
+          signingRequestId: request.id,
+        },
+      });
     if (expected.kind === "machine-consent") {
       if (!(await this.recordExists(orgId, deviceId, approval))) {
         await this.ops.owe(

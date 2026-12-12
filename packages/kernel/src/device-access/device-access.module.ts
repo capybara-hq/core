@@ -9,6 +9,7 @@ import { ToolsModule } from "../tools/tools.module.js";
 import { DeviceAccessService } from "./device-access.service.js";
 import { HostServiceGate } from "./host-gate.js";
 import { HostServiceAccess } from "./host-services.js";
+import { SignatureAsks } from "./signature-asks.js";
 import { DeviceSiteGrantsModule } from "./site-grants.module.js";
 import { DEVICE_ACCESS_BACKEND } from "./token.js";
 
@@ -34,6 +35,7 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     PermissionAuthorityModule,
   ],
   providers: [
+    SignatureAsks,
     HostServiceGate,
     HostServiceAccess,
     DeviceAccessService,
