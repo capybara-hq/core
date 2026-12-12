@@ -445,7 +445,7 @@ export function decidePlacement(input: {
     ...(section.client !== undefined && { client: {} }),
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
-    unbrokeredSecrets: unbrokeredSecretFields(section.manifest),
+    unbrokeredSecrets: unbrokeredSecretFields(section),
     ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
   const uncovered = uncoveredForcing(decision, grant);

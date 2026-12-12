@@ -280,7 +280,7 @@ export function revisionDecision(
     client: facts.section.client !== undefined ? {} : undefined,
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(facts.section as PluginExtensionSection),
-    unbrokeredSecrets: unbrokeredSecretFields((facts.section as PluginExtensionSection).manifest),
+    unbrokeredSecrets: unbrokeredSecretFields(facts.section as PluginExtensionSection),
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   });
   // awaiting_acknowledgement only where a person's catalog review grants it: a required

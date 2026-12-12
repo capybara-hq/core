@@ -113,11 +113,34 @@ const section: PluginExtensionSection = {
     name: "isolated",
     sdk: "*",
     version: "1.0.0",
-    provides: [],
+    // a search provider whose key the kernel places (3.3a): its secret `token` is brokered, so
+    // the revision fits the isolated tier, and no config version carries the token
+    provides: ["web-search@1"],
     requires: [],
     optional: [],
-    permissions: { tools: ["check"], setupChecks: ["check"] },
-    config: { deployment: [] },
+    permissions: {
+      tools: ["check"],
+      setupChecks: ["check"],
+      credentialPlacements: [
+        {
+          id: "search",
+          operation: "web-search.search",
+          scheme: "bearer",
+          field: "token",
+          destination: { kind: "origin", origin: "https://vendor.example" },
+          pathPrefix: "/",
+          method: "GET",
+          placement: { kind: "bearer" },
+          purpose: { en: "Place the key", zh: "放置密钥" },
+        },
+      ],
+    },
+    config: {
+      deployment: [
+        { path: "token", secret: true, hot: false },
+        { path: "region", secret: false, hot: false },
+      ],
+    },
   },
   configSchemas: {
     deployment: {
@@ -167,6 +190,8 @@ async function fixture(
   const effective = vi.fn(async () => ({
     ok: true as const,
     config: { token: "config-sek", region: "eu" },
+    // where the config came from: a revision with credential placements requires it
+    source: "platform" as const,
   }));
   const draining = new AbortController();
   const ctx = {
@@ -195,6 +220,8 @@ async function fixture(
       if (point === "identity-source@1") identitySource = impl as IdentitySource;
       else source = impl as TriggerSourceWithDeadline;
     },
+    // the credential broker of the fixture's placement holds it; no test sends a request
+    net: { fetch: vi.fn() },
     ...identity?.context,
   } as unknown as KernelExtensionContext;
   const adapter = await isolatedRevision({

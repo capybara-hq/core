@@ -198,7 +198,7 @@ describe("packing", () => {
       const ext = plugin.manifest.extension;
       if (!ext) throw new Error(`${name} did not pack an extension`);
       expect(ext.manifest.config.deployment.some((field) => field.secret)).toBe(true);
-      expect(unbrokeredSecretFields(ext.manifest)).toEqual([]);
+      expect(unbrokeredSecretFields(ext)).toEqual([]);
     },
   );
 

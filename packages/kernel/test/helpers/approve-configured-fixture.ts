@@ -43,7 +43,7 @@ export async function grantDeclaredRevision(
     client: facts.section.client !== undefined ? {} : undefined,
     host: opts.host ?? "not_configured",
     configSchemaIsolatable: deploymentConfigIsolatable(facts.section as never),
-    unbrokeredSecrets: unbrokeredSecretFields((facts.section as PluginExtensionSection).manifest),
+    unbrokeredSecrets: unbrokeredSecretFields(facts.section as PluginExtensionSection),
   });
   const { rows, missing } = grantPurposeRows(facts.set, decision);
   if (missing.length > 0) {

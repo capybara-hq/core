@@ -7,7 +7,7 @@ import {
   type StaticExtensionManifest,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
-import { unreachableSecrets } from "../../config/fields.js";
+import { configFields, unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
@@ -291,17 +291,59 @@ export function deploymentConfigIsolatable(section: PluginExtensionSection): boo
 }
 
 /**
+ * The secret fields of a revision's deployment config schema, as the kernel compiles it: the marks
+ * `withoutSecrets`, the config store and log redaction act on. Undefined without a schema, or one
+ * outside the isolated subset (which forces full access by itself).
+ */
+function schemaSecretPaths(section: SecretSection): Set<string> | undefined {
+  const schema = section.configSchemas?.deployment;
+  if (schema === undefined) return undefined;
+  try {
+    return new Set(
+      configFields(isolatedDeploymentSchema(schema))
+        .filter((field) => field.meta?.secret === true)
+        .map((field) => field.path),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+type SecretSection = Pick<PluginExtensionSection, "configSchemas"> & {
+  manifest: Pick<StaticExtensionManifest, "config" | "permissions">;
+};
+
+/**
+ * The deployment fields whose secret mark differs between the static manifest and the compiled
+ * config schema (#1880 review L1). Both come from the package: `capybara-plugin pack` writes them
+ * from one zod schema, so a difference means the package was altered. The kernel acts on the
+ * schema's marks (stripping, storage, redaction) while the review reads the manifest's, so a
+ * revision with any difference is refused isolation, with these fields named.
+ */
+export function secretMarkMismatches(section: SecretSection): string[] {
+  const schema = schemaSecretPaths(section);
+  if (schema === undefined) return [];
+  const manifest = new Set(
+    section.manifest.config.deployment.filter((f) => f.secret).map((f) => f.path),
+  );
+  return [...new Set([...schema, ...manifest])]
+    .filter((path) => schema.has(path) !== manifest.has(path))
+    .sort();
+}
+
+/**
  * The secret deployment config fields of a revision that no reviewed credential broker names
  * (3.3a prerequisite (b)): a credential placement (its `field`, or an exchange's `configField`s),
  * a push delivery endpoint (`pushCredentialFields`) or an identity policy (`clientSecretField`).
  * The isolated tier hands an extension no secret value, so each one forces the server into full
  * access (`unbrokeredSecrets` of the execution decision) and {@link assertIsolatedSection}
- * refuses it: the one predicate both read. Sorted paths; empty when every secret is brokered.
+ * refuses it: the one predicate both read. A field is secret when either the compiled schema or
+ * the manifest marks it, and one whose marks differ ({@link secretMarkMismatches}) counts as
+ * unbrokered even when a broker names it, so a review never shows a broker for a value the kernel
+ * would hand the child. Sorted paths; empty when every secret is brokered.
  */
-export function unbrokeredSecretFields(
-  manifest: Pick<StaticExtensionManifest, "config" | "permissions">,
-): string[] {
-  const permissions = manifest.permissions ?? {};
+export function unbrokeredSecretFields(section: SecretSection): string[] {
+  const permissions = section.manifest.permissions ?? {};
   const named = new Set<string>();
   for (const placement of permissions.credentialPlacements ?? []) {
     if (placement.scheme === "bearer") named.add(placement.field);
@@ -311,10 +353,12 @@ export function unbrokeredSecretFields(
     for (const { path } of pushCredentialFields(endpoint.credential)) named.add(path);
   }
   if (permissions.identityPolicy) named.add(permissions.identityPolicy.clientSecretField);
-  return manifest.config.deployment
-    .filter((field) => field.secret && !named.has(field.path))
-    .map((field) => field.path)
-    .sort();
+  const mismatched = new Set(secretMarkMismatches(section));
+  const secrets = new Set([
+    ...section.manifest.config.deployment.filter((f) => f.secret).map((f) => f.path),
+    ...(schemaSecretPaths(section) ?? []),
+  ]);
+  return [...secrets].filter((path) => !named.has(path) || mismatched.has(path)).sort();
 }
 
 /** The permission declarations an isolated identity source may carry beside its policy. */
@@ -359,6 +403,12 @@ export function assertIsolatedSection(
   grant: IsolatedSectionGrant = {},
 ): void {
   const { manifest, client } = section;
+  const mismatched = secretMarkMismatches(section);
+  if (mismatched.length > 0) {
+    throw new Error(
+      `The secret mark of config field ${mismatched.join(", ")} differs between the manifest and its config schema; repack the plugin with capybara-plugin pack`,
+    );
+  }
   const permissions = manifest.permissions;
   const identitySource = extensionPointRefs(manifest.provides).includes("identity-source@1");
   const isolatedPoint = (point: string) =>
@@ -399,7 +449,7 @@ export function assertIsolatedSection(
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
-    unbrokeredSecretFields(manifest).length > 0
+    unbrokeredSecretFields(section).length > 0
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }

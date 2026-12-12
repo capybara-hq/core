@@ -6,6 +6,7 @@ import {
   type PermissionSet,
   permissionKeys,
   permissionSetOfPackage,
+  secretMarkMismatches,
   unbrokeredSecretFields,
 } from "@capybara-hq/kernel";
 import { lintPermissionPurposes, permissionCatalogMatches } from "@capybara-hq/plugin-sdk";
@@ -31,6 +32,8 @@ const FIXTURE_PURPOSE_ZH = /^\s*测试夹具：/;
  *   package that is not private: it would reach a real review;
  * - `perm-execution` (warning, informational, always): where the revision would run on a host with
  *   isolation: isolated, or full access per realm with the declarations that force it.
+ * - `perm-secret-mark` (error): a deployment field marked secret in only one of the manifest and
+ *   its compiled config schema (a package altered after packing); the kernel refuses to isolate it.
  * Mismatched runtime registration is the `perm-*` rules of `plugin-permissions.ts`.
  */
 export function permissionReviewFindings(
@@ -53,12 +56,23 @@ export function permissionReviewFindings(
       },
     ];
   }
-  return reviewSetFindings(file, set, {
-    client: pkg.section.client !== undefined,
-    configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
-    unbrokeredSecrets: unbrokeredSecretFields(pkg.section.manifest),
-    published: opts.published ?? true,
-  });
+  // the kernel acts on the config schema's secret marks, the review on the manifest's: they must
+  // agree (#1880 review L1), or the kernel refuses to isolate the revision
+  const marks: Finding[] = secretMarkMismatches(pkg.section).map((path) => ({
+    file,
+    line: 1,
+    rule: "perm-secret-mark",
+    message: `Config field ${path} is marked secret in only one of the manifest and its config schema; repack the plugin with capybara-plugin pack`,
+  }));
+  return [
+    ...marks,
+    ...reviewSetFindings(file, set, {
+      client: pkg.section.client !== undefined,
+      configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
+      unbrokeredSecrets: unbrokeredSecretFields(pkg.section),
+      published: opts.published ?? true,
+    }),
+  ];
 }
 
 /** The lint of a permission set (exported for tests that need sets no manifest can produce). */

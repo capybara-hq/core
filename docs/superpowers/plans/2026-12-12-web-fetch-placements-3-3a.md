@@ -260,3 +260,21 @@ the push providers isolated.
     the key or its base64.
   - `isolation-points.container.test.ts`: the `isolation-web-fetch` fixture with a secret key.
     Every page request carried the kernel-placed bearer, and the kernel log holds no key.
+
+## Review fixes (core#1880 review, coordinator ruling)
+
+- **L1:** `unbrokeredSecretFields` takes the section. A field is secret when the compiled schema
+  (the marks `withoutSecrets` acts on) or the manifest marks it.
+  - `secretMarkMismatches(section)` lists fields marked secret in only one of them. Such a field
+    counts as unbrokered even when a broker names it.
+  - `assertIsolatedSection` refuses the revision with the field named.
+  - `capybara-plugin check` reports it as `perm-secret-mark`.
+  - Test: the manifest marks a field secret, the schema does not, and a placement names it. The
+    revision is refused and the decision does not isolate it; the reverse case is refused too.
+- **L2:** a `full-access-realms` test. A web-fetch provider with an unbrokered key runs in process
+  under its provider key today. Once the point is isolatable, the secret key surfaces, the
+  revision is `pending_review`, and it is never isolated. The test is red without the rule. The
+  changeset states this behaviour.
+- **N2:** the web-fetch request budget is `WEB_FETCH_MAX_MS` itself.
+- **N3:** the changeset says that third-party isolated plugins with an unbrokered secret need a
+  review after the upgrade.

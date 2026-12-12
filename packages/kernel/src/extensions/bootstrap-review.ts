@@ -320,7 +320,7 @@ export function bootstrapRevisionDisplay(
     server: true,
     client: section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
-    unbrokeredSecrets: unbrokeredSecretFields(section.manifest),
+    unbrokeredSecrets: unbrokeredSecretFields(section),
     ...(o.testIsolatedPoints !== undefined && { testIsolatedPoints: o.testIsolatedPoints }),
     approvalScope: o.approvalScope ?? scopeOf(input),
     authority: o.authority,

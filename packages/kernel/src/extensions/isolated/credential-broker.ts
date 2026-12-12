@@ -12,6 +12,7 @@ import { linkSignals } from "../../linked-signal.js";
 import { isolatedConfigFingerprint } from "../effective-config.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import { WEB_FETCH_MAX_MS } from "./codecs/web-fetch.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 const MAX_EXCHANGE_BYTES = 32 * 1024;
@@ -29,7 +30,7 @@ export const CONFIG_REFERENCE_TTL_MS = 30_000;
 export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<Record<CredentialOperationName, number>> = {
   "directory.listMembers": 30_000,
   "web-search.search": 30_000,
-  "web-fetch.fetch": 600_000,
+  "web-fetch.fetch": WEB_FETCH_MAX_MS,
 };
 
 const refuse = (): never => {

@@ -393,7 +393,10 @@ credential placement's `field` or exchange `configField`, a push delivery endpoi
 fields, an identity policy's `clientSecretField`); otherwise the execution decision forces server
 full access with `execution.config.secret-unbrokered:<field>` (when nothing else forces it) and
 `assertIsolatedSection` refuses the revision, through the one predicate
-`unbrokeredSecretFields`.
+`unbrokeredSecretFields`. A field's secret mark must be the same in the manifest and the
+compiled config schema (the kernel strips, stores and redacts by the schema's): one that differs
+counts as unbrokered and is refused isolation with the field named (`secretMarkMismatches`;
+`capybara-plugin check` rule `perm-secret-mark`).
 
 Use `ctx.secrets.get(orgId, name)` only when the protocol needs plaintext. It requires a separate
 named raw-read permission in the verified org. Neither capability can list stored names. Secret

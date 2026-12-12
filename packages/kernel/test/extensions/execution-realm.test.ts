@@ -24,6 +24,7 @@ import {
 import {
   assertIsolatedSection,
   deploymentConfigIsolatable,
+  secretMarkMismatches,
   unbrokeredSecretFields,
 } from "../../src/extensions/isolated/admission.js";
 import {
@@ -340,7 +341,7 @@ describe("parity with today's isolated admission", () => {
       server: true,
       host: "available",
       configSchemaIsolatable: deploymentConfigIsolatable(section),
-      unbrokeredSecrets: unbrokeredSecretFields(section.manifest),
+      unbrokeredSecrets: unbrokeredSecretFields(section),
     }).server.mode === "isolated";
 
   it.each<[string, Record<string, unknown>]>([
@@ -448,6 +449,46 @@ describe("parity with today's isolated admission", () => {
   ])("secrets: %s: the decision agrees with admission", (_name, section, isolated) => {
     expect(decided(section)).toBe(isolated);
     expect(admitted(section)).toBe(isolated);
+  });
+
+  it("refuses a revision whose manifest and config schema disagree on a secret, even a brokered one (#1880 L1)", () => {
+    const section = withSecrets(["apiKey"], { credentialPlacements: [placement("apiKey")] });
+    // the compiled schema no longer marks apiKey secret: the kernel would hand it to the child
+    // while the review shows a broker for it
+    const altered = {
+      ...section,
+      configSchemas: {
+        deployment: {
+          type: "object",
+          properties: { apiKey: { type: "string" }, region: { type: "string" } },
+        },
+      },
+    } as PluginExtensionSection;
+    expect(secretMarkMismatches(altered)).toEqual(["apiKey"]);
+    expect(unbrokeredSecretFields(altered)).toEqual(["apiKey"]);
+    expect(() => assertIsolatedSection(altered)).toThrow(
+      /secret mark of config field apiKey differs between the manifest and its config schema/,
+    );
+    expect(decided(altered)).toBe(false);
+    // the other way round: the schema marks a field the manifest does not
+    const hidden = {
+      ...section,
+      configSchemas: {
+        deployment: {
+          type: "object",
+          properties: {
+            apiKey: { type: "string", "x-secret": true },
+            region: { type: "string", "x-secret": true },
+          },
+        },
+      },
+    } as PluginExtensionSection;
+    expect(secretMarkMismatches(hidden)).toEqual(["region"]);
+    expect(() => assertIsolatedSection(hidden)).toThrow(/config field region/);
+    expect(decided(hidden)).toBe(false);
+    // agreeing marks: isolated
+    expect(secretMarkMismatches(section)).toEqual([]);
+    expect(decided(section)).toBe(true);
   });
 
   it.each<[string, Record<string, unknown>]>([
