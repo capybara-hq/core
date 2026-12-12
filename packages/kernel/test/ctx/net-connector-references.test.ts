@@ -524,7 +524,8 @@ describe("the isolated broker with a connector reference", () => {
     expect(reply.status).toBe(200);
     expect(received).toHaveLength(1);
     expect(received[0]?.["x-custom"]).toBe("kept");
-    for (const name of Object.keys(PROXY_HEADERS)) expect(received[0]?.[name], name).toBeUndefined();
+    for (const name of Object.keys(PROXY_HEADERS))
+      expect(received[0]?.[name], name).toBeUndefined();
   });
 
   it("claims it for the revision's extension and the invocation's org, and ctx.net sends it", async () => {

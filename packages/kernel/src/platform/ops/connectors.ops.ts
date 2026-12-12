@@ -11,6 +11,7 @@ import {
 import { PluginInstaller } from "../../catalog/plugin-install.js";
 import { ApiError } from "../../errors.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { BUILTIN } from "../../tools/builtin-names.js";
 import {
   ConnectorGuideAckSchema,
   ConnectorPathParams,
@@ -28,6 +29,7 @@ import {
 import type { ConnectorAuth } from "../../tools/credentials.js";
 import { templateEndpointMoves } from "../../tools/editable-endpoint.js";
 import { publicEndpoint } from "../../tools/endpoint.js";
+import { readOrgToolPolicy } from "../../tools/org-tool-policies.js";
 import {
   clientProblem,
   connectorCredential,
@@ -201,6 +203,23 @@ export class ConnectorsOperations implements OnModuleInit {
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
     @Inject(KernelDb) private readonly kdb: KernelDb,
   ) {}
+
+  /**
+   * An agent's preview sends a request to the address the agent names, as its own WebFetch does,
+   * so it follows the org's WebFetch policy for agents (#1519): refused, before the connector
+   * sends anything, unless the org lets agents fetch without asking (a read cannot ask). A
+   * person's preview on the web is not an agent's and stays as it is.
+   */
+  private async agentWebFetch(ctx: OperationContext): Promise<void> {
+    const { policy } = await readOrgToolPolicy(this.kdb.db, ctx.orgId, BUILTIN.WebFetch);
+    if (policy === "allow") return;
+    throw new ApiError(
+      "connector.preview_web_fetch_off",
+      policy === "deny"
+        ? "Web fetching (WebFetch) is turned off for agents in this organization, so connectors.preview does not call the endpoint's server."
+        : "Web fetching (WebFetch) needs a person's approval for agents in this organization, which connectors.preview cannot ask for, so it does not call the endpoint's server.",
+    );
+  }
 
   /** The actor's org role (the guide routes take it), `forbidden` when not a member. */
   private async org(ctx: OperationContext) {
@@ -475,7 +494,7 @@ export class ConnectorsOperations implements OnModuleInit {
       defineOperation({
         id: "connectors.preview",
         description:
-          "Preview a custom connector (org admins): reads the endpoint's description (auth hints, operations) and, when it needs no credential (auth none or omitted), lists its tools with their default policy and issues. Writes nothing. No credential is passed here, so tools behind a credential come back as null (unknown until the connector is created). Calls the endpoint's server. A custom connector's endpoint decides where it sends requests, so only a person creates one, on the web: the result's card opens the install wizard with this endpoint for them to review.",
+          "Preview a custom connector (org admins): reads the endpoint's description (auth hints, operations) and, when it needs no credential (auth none or omitted), lists its tools with their default policy and issues. Writes nothing. No credential is passed here, so tools behind a credential come back as null (unknown until the connector is created). Calls the endpoint's server. A custom connector's endpoint decides where it sends requests, so only a person creates one, on the web: the result's card opens the install wizard with this endpoint for them to review. Calling the server is web access like WebFetch: refused when the org turns WebFetch off for agents or has it ask.",
         input: ConnectorPreviewSchema.omit({ credential: true }).strict(),
         example: { connector: "mcp", endpoint: { url: "https://mcp.example.com/mcp" } },
         authz: { orgAction: "connectors.manage" },
@@ -498,12 +517,23 @@ export class ConnectorsOperations implements OnModuleInit {
             next: "The connector's server could not be reached or refused the credential or OAuth client (the error says which); check the endpoint with connectors.preview, then call again so the person enters the credential anew.",
           },
           {
+            code: "connector.preview_web_fetch_off",
+            next: {
+              orgAdmin:
+                "Do not retry: preview and create the connector yourself in the install wizard on the Connectors page on the web, or allow WebFetch for agents in the org's tool settings.",
+              member:
+                "Do not retry: ask an org admin to preview and create the connector on the Connectors page on the web.",
+            },
+          },
+          {
             code: "validation_failed",
             next: "The error's details name the fields; correct the params (or have the person enter the credential again) and call again.",
           },
         ],
-        run: async (input, ctx) =>
-          previewOf(await this.connectors.preview(ctx.orgId, input, ctx.actorAccountId)),
+        run: async (input, ctx) => {
+          await this.agentWebFetch(ctx);
+          return previewOf(await this.connectors.preview(ctx.orgId, input, ctx.actorAccountId));
+        },
         // creating it widens where the org's connectors send requests: a person's, in the wizard
         handoff: (input) => ({
           kind: "handoff",
