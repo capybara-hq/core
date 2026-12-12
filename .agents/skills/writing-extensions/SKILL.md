@@ -228,7 +228,13 @@ export default defineExtension({
 
 **Permission manifest (`permissions`)**: the kernel builds `ctx` from the manifest; access to a platform API that is not declared throws `ExtensionPermissionError` (the message says which manifest item to declare it in) and records the audit event `extension.permission_denied`.
 
-- Granted automatically, no declaration needed: `kv`, `lock`, `bus`, `queue`, `log`, `db`, `config`, `provide`.
+- No capability is granted implicitly (#1519). `kv`, `lock`, `bus`, `queue` and `outbox` are each declared as a flag (`kv: true`, or `kv: { purpose: { zh, en } }`). Each becomes the grant key `permissions.<name>`, which a revocation can withdraw. On both tiers an undeclared or revoked use is refused through the instance's permission lease (`ctx.queue.define` and the isolated `ctx.queue.add` also check the flag itself), with `ExtensionPermissionError` ("declare "kv" in the permissions of the extension manifest …") and an audit. An isolated extension sees only the failed broker call; the kernel throws and audits the error. `check:extension-permissions` reports the undeclared use statically.
+- What needs no flag, and what governs it instead:
+  - `provide` needs no flag: the manifest's `provides` governs it. Providing an undeclared point throws, and every way in passes the lease-gated registration key `provides:<ref>`.
+  - `ctx.db` is confined to the extension's own `plugin_<name>` schema. Its tables come only from its reviewed migrations: the `CREATE TABLE` names are in the grant.
+  - `ctx.config` is the validated deployment config, whose fields are recorded in the approval.
+  - `ctx.log` is always present.
+  - `ctx.net` is always present. `permissions.network` is display only, and a private endpoint alias needs its declaration (`net.privateEndpoints`) and a grant.
 The items (all governance information, which the deployer sees when approving):
 
 | Item | Form | Description |

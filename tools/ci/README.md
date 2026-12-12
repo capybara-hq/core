@@ -101,7 +101,7 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
   `packages/testing/src/dual-replica.ts`, the fixtures `isolation-trigger-source`, `isolation-push`,
   `isolation-context`, `isolation-directory`, `isolation-web-search`, `isolation-file-preview`,
   `isolation-counter`, `isolation-identity`, `isolation-http`, `isolation-web-fetch`,
-  `isolation-embed` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
+  `isolation-embed`, `isolation-undeclared` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
   `packages/testing/test/isolation-replicas.container.test.ts`,
   `packages/testing/test/isolation-points.container.test.ts`,
   `packages/testing/test/isolation-storage.container.test.ts`, the fixture `fake-object-store`

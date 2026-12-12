@@ -46,6 +46,7 @@ import { fileURLToPath } from "node:url";
  * | `isolation-web-fetch` | a `web-fetch@1` provider (plan task 3.2e; isolated only under the test seam's `webFetchFixture`): fetches the URL through `ctx.net`, following up to 20 redirects by hand (`redirect: "manual"`), and answers the final body as markdown titled `page from process <pid>`; a refused hop or a non-2xx status is `unavailable`; network permission `fetch.isolation.test` only; optional secret deployment field `apiKey`, sent as a bearer to that origin's `/keyed/` pages only (isolated: one `web-fetch.fetch` credential placement reference, `page`, per request; the child never sees the key; redirecting pages get no key, since a credentialed request is never answered with a redirect); for `@capybara-hq/testing/isolation` |
  * | `isolation-identity` | an `identity-source@1` provider (isolatable since catalog 11): an OpenID Connect policy at `https://identity.isolation.test` (authorize `/authorize`, PKCE); `authorizeUrl` builds that redirect from the platform-only deployment config's `clientId` (secret `clientSecret` stays with the kernel); `callback` returns the kernel's exchange evidence; for `@capybara-hq/testing/isolation` |
  * | `isolation-push` | a brokered `push-provider@1` (isolatable since catalog 10): one reviewed bearer endpoint `deliver` (`https://push.isolation.test/send/<token>`); for a message whose title or body contains `undeclared` the template names the undeclared origin `https://undeclared.isolation.test`, which the broker refuses, credential from the secret deployment field `credential`, `apps` default `["com.example.app"]`; 200 is delivered, else transient |
+ * | `isolation-undeclared` | declares no `kv`, `lock`, `bus` or `queue` and calls each from an org member route `GET /probe/<capability>` (in `probe.ts`, outside the file of `setup`, so only the kernel's runtime check sees it), answering `{ ok: true }` or the refusal's `{ ok: false, name, message }` (#1519); loaded in process by the kernel's tests and isolated (under the test seam's `httpRoutesFixture`) for `@capybara-hq/testing/isolation` |
  */
 export const FAKE_EXTENSIONS = [
   "fake-connector",
@@ -88,6 +89,7 @@ export const FAKE_EXTENSIONS = [
   "isolation-identity",
   "isolation-web-fetch",
   "isolation-embed",
+  "isolation-undeclared",
 ] as const;
 
 /**

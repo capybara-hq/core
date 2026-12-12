@@ -726,8 +726,15 @@ type GatedKey =
  * registered routes, provided extension points and a close function.
  * `deploymentConfig` may be a {@link LiveConfig} (shared by the instance, replaceable in place);
  * otherwise a fixed value is wrapped.
- * - Granted automatically: `kv`, `lock`, `bus`, `queue`, `log`, `db`, `config`, `provide`, `net`
- *   (through `deps.net`, see `ctx/net.ts`);
+ * - Nothing is granted implicitly (#1519). `kv`, `lock`, `bus`, `queue` (and `outbox`) serve only
+ *   while the lease serves `permissions.<name>`, a key the grant holds only when the manifest
+ *   declares it, and one a revocation can withdraw. `queue.define` and `oweQueueJob` also check
+ *   the flag itself. An undeclared use throws the actionable `ExtensionPermissionError`.
+ *   `provide` only for a point in `provides`, every way in gated on `provides:<ref>`. `db` is
+ *   the extension's own `plugin_<name>` schema, its tables only from reviewed migrations.
+ *   `config` is the validated deployment config, its fields recorded in the approval. `log` is
+ *   always present, and so is `net` (through `deps.net`, see `ctx/net.ts`), whose private
+ *   endpoint aliases need their declaration and grant;
  * - `secrets` with a declared write, reference or raw-read capability, `storage` with `permissions.storage`, `models`
  *   only with `permissions.models` (`embed` only its `embedding` purposes, `generateImage` only its
  *   `image_generation` ones, through `deps.models`); `dialIn` only with `permissions.dialIn`, each
