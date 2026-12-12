@@ -465,7 +465,7 @@ export class DialInMachines {
   private async revokeDelegations(
     orgId: string,
     deviceId: string,
-    reason: "logout" | "re-enrolled",
+    reason: "logout" | "re-enrolled" | "deleted",
   ) {
     const revoked = await this.db
       .updateTable("device_delegations")
@@ -515,12 +515,18 @@ export class DialInMachines {
       .selectFrom("devices")
       .select("org_id")
       .where("id", "=", deviceId)
+      .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
     await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
+    if (reason === "deleted") {
+      await this.signedOps.cancelPending(device.org_id, deviceId);
+      await this.revokeDelegations(device.org_id, deviceId, "deleted");
+    }
+    if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
     const row = await this.db
       .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()` })
+      .set({ revoked_at: sql<Date>`now()`, pinned_keys: null, keys_revision: null })
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
       .returning("id")
@@ -620,6 +626,7 @@ export class DialInMachines {
       .where("org_id", "=", orgId)
       .execute();
     await this.revokeDelegations(orgId, deviceId, "logout");
+    await this.signedOps.cancelPending(orgId, deviceId);
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
       actorAccountId: machine.accountId,

@@ -12,6 +12,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -230,6 +231,15 @@ it("leaves an expired recorded approval settled without dispatching it", async (
     .where("seq", "=", seq)
     .executeTakeFirstOrThrow();
   expect(row).toEqual({ acked_at: null, failed_reason: "expired" });
+  const audits = await kernelDb(raw)
+    .selectFrom("audit_events")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("target", "=", deviceId)
+    .where("action", "=", "device.signature_refused")
+    .where(sql<boolean>`detail->>'seq' = ${seq}`)
+    .execute();
+  expect(audits).toEqual([]);
 });
 
 it("rejects an invalid op without allocating a sequence", async () => {
@@ -305,4 +315,52 @@ it("lets only one job deliver while another job is holding the device lock", asy
   }
   await deliver();
   expect(calls).toBe(1);
+});
+
+it("re-delivers an identical record after losing its applied acknowledgment", async () => {
+  const signer = await createFakeAppKey();
+  const issuedAt = Date.now();
+  const approval = await signer.sign({
+    v: 1,
+    orgId,
+    deviceId,
+    origin: "https://cap.example",
+    kind: "machine-consent",
+    lifetime: "device",
+    subject: machineConsentSubject({ switch: "outside-sandbox" }),
+    nonce: randomBytes(16).toString("base64url"),
+    issuedAt,
+    expiresAt: issuedAt + 60_000,
+  });
+  const applied: unknown[] = [];
+  const attempts: unknown[] = [];
+  machine.onRequest((body) => {
+    const op = (body as { args: DeviceSignedOp }).args;
+    attempts.push(op);
+    if (applied.length === 0) {
+      applied.push(op);
+      throw new Error("The device applied the consent but its acknowledgment was lost");
+    }
+    expect(op).toEqual(applied[0]);
+    return { applied: true };
+  });
+  const ops = kernel.app.get(SignedOps);
+  const tx = kernel.app.get(TransactionHost);
+  const record = { type: "record", approval } as const;
+  const seq = await withOrgScope(orgId, () => tx.run(() => ops.owe(orgId, deviceId, record)));
+  const deliver = () => withOrgScope(orgId, () => ops.deliver({ orgId, deviceId, seq }));
+  const row = () =>
+    kernelDb(raw)
+      .selectFrom("device_signed_ops")
+      .select(["acked_at", "failed_reason"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("seq", "=", seq)
+      .executeTakeFirstOrThrow();
+  await expect(deliver()).rejects.toThrow();
+  expect(await row()).toEqual({ acked_at: null, failed_reason: null });
+  await deliver();
+  expect(await row()).toEqual({ acked_at: expect.any(Date), failed_reason: null });
+  expect(applied).toEqual([record]);
+  expect(attempts).toEqual([record, record]);
 });

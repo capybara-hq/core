@@ -83,8 +83,14 @@ CREATE TABLE IF NOT EXISTS device_signed_ops (
   created_at timestamptz NOT NULL DEFAULT now(),
   acked_at timestamptz,
   failed_reason text,
+  host_retry_request_id text,
+  host_retry_claimed_at timestamptz,
   PRIMARY KEY (device_id, seq)
 );
+
+CREATE INDEX IF NOT EXISTS device_signed_ops_stalled_idx
+  ON device_signed_ops (org_id, device_id, seq, created_at)
+  WHERE acked_at IS NULL AND failed_reason IS NULL;
 
 CREATE INDEX IF NOT EXISTS device_signed_ops_org_idx ON device_signed_ops (org_id);
 

@@ -65,6 +65,8 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
+import { MachineConsentSigning } from "../../src/signing/machine-consent-signing.js";
+import { SignedOpsSweep } from "../../src/signing/signed-ops-sweep.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
 import {
   echoHostServiceSpec,
@@ -297,6 +299,19 @@ async function machineOf(
 async function enrollForConsent(me: Member, deviceId: string) {
   const signer = await createFakePasskey({ origin: "https://cap.example", rpId: "cap.example" });
   const { key } = signer;
+  const probe = await signer.sign({
+    v: 1,
+    origin: "https://cap.example",
+    orgId,
+    deviceId,
+    kind: "machine-consent",
+    subject: '{"switch":"outside-sandbox"}',
+    lifetime: "device",
+    issuedAt: 0,
+    expiresAt: 1,
+    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+  });
+  if (probe.signature.type !== "webauthn") throw new Error("Expected passkey");
   await db
     .insertInto("account_signing_keys")
     .values({
@@ -307,7 +322,7 @@ async function enrollForConsent(me: Member, deviceId: string) {
       alg: key.alg,
       public_key_spki: key.publicKeySpki,
       client_name: key.clientName,
-      credential_id: key.keyId,
+      credential_id: probe.signature.credentialId,
     })
     .execute();
   const machine = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
@@ -318,6 +333,7 @@ async function enrollForConsent(me: Member, deviceId: string) {
       keysRevision: { epoch: "signing-epoch", revision: 0 },
     }),
   );
+  return signer;
 }
 
 /** A conversation of `member`'s with an agent, bound to `deviceId`. */
@@ -670,6 +686,179 @@ describe("host device services", () => {
     } finally {
       setFakeHostRefusal(deviceId, KEY, null);
     }
+  });
+
+  it.each(["on", "never"] as const)(
+    "retries an acknowledged consent once through the host gate (%s)",
+    async (gate) => {
+      const me = await newMember();
+      let starts = 0;
+      let records = 0;
+      const { deviceId } = await machineOf(me, {
+        hello: { consent: consentOf({ services: [] }) },
+        wrap: (handle) => async (body) => {
+          const req = body as { op: string; host?: boolean };
+          if (req.op === "signed") {
+            records++;
+            if (gate === "never") {
+              const active = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
+              if (!active) throw new Error("Fixture machine disconnected");
+              await inOrg(() =>
+                k.app
+                  .get(MachineConsents)
+                  .record(active.id, consentOf({ hostServices: "never", revision: 2 })),
+              );
+            }
+            setFakeHostRefusal(deviceId, KEY, null);
+            setFakeHostConsent(deviceId, KEY, true);
+            return { applied: true };
+          }
+          if (req.op === "service.ensure" && req.host) starts++;
+          return handle(body);
+        },
+      });
+      const signer = await enrollForConsent(me, deviceId);
+      setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
+      try {
+        const at = person(me, deviceId);
+        await expect(
+          access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+        ).rejects.toMatchObject({ details: { signingRequestId: expect.any(String) } });
+        const list = await me.req({
+          method: "GET",
+          url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
+        });
+        const [request] = list.json().signingRequests;
+        const approval = await signer.sign(request.statement);
+        const url = `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`;
+        for (const _ of [0, 1]) {
+          const reply = await me.req({ method: "POST", url, payload: approval });
+          expect(reply.statusCode, reply.body).toBe(204);
+        }
+        const retryAudit = await waitFor(
+          async () =>
+            await db
+              .selectFrom("audit_events")
+              .select("detail")
+              .where("org_id", "=", orgId)
+              .where("action", "=", "device.machine_consent_retry")
+              .where("target", "=", deviceId)
+              .executeTakeFirst(),
+          5000,
+          "retry audit",
+        );
+        expect(retryAudit?.detail).toMatchObject({
+          outcome: gate === "on" ? "running" : "host_consent_missing",
+        });
+        expect({ records, starts }).toEqual({ records: 1, starts: gate === "on" ? 2 : 1 });
+        expect(await startAudits(deviceId)).toHaveLength(gate === "on" ? 1 : 0);
+      } finally {
+        setFakeHostRefusal(deviceId, KEY, null);
+      }
+    },
+  );
+
+  it("keeps the machine refusal when the signing offer fails", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const offer = vi
+      .spyOn(k.app.get(MachineConsentSigning), "offer")
+      .mockRejectedValue(new Error("Redis unavailable"));
+    setFakeHostRefusal(deviceId, KEY, { reason: "timeout", prompt: "0a1b2c3d" });
+    try {
+      await expect(
+        access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      ).rejects.toMatchObject({
+        code: "host_consent_missing",
+        details: { reason: "timeout", prompt: "0a1b2c3d" },
+      });
+      expect(offer).toHaveBeenCalledOnce();
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          msg: "Could not offer signed host service consent",
+          deviceId,
+          service: KEY,
+        }),
+      );
+    } finally {
+      setFakeHostRefusal(deviceId, KEY, null);
+    }
+  });
+
+  it("deduplicates by origin and always indexes the page request", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { hello: { consent: consentOf({ services: [] }) } });
+    await enrollForConsent(me, deviceId);
+    const [first, second] = await Promise.all([
+      conversationOn(me, deviceId),
+      conversationOn(me, deviceId),
+    ]);
+    setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
+    const start = async (at: DeviceToolScope | DevicePersonScope) => {
+      try {
+        await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+      } catch (err) {
+        if (err instanceof DeviceAccessError && err.details?.signingRequestId)
+          return err.details.signingRequestId;
+        throw err;
+      }
+      throw new Error("Expected a consent refusal");
+    };
+    try {
+      const firstId = await start({ call: callIn(first, me.accountId), deviceId });
+      const pageId = await start(person(me, deviceId));
+      const secondId = await start({ call: callIn(second, me.accountId), deviceId });
+      expect(new Set([firstId, pageId, secondId]).size).toBe(3);
+      expect(await start({ call: callIn(first, me.accountId), deviceId })).toBe(firstId);
+      expect(await start(person(me, deviceId))).toBe(pageId);
+      const list = await me.req({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
+      });
+      expect(list.json().signingRequests).toEqual([expect.objectContaining({ id: pageId })]);
+    } finally {
+      setFakeHostRefusal(deviceId, KEY, null);
+    }
+  });
+
+  it("requeues stalled signed ops for connected machines only", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, {
+      wrap: (handle) => (body) =>
+        (body as { op: string }).op === "signed" ? { applied: true } : handle(body),
+    });
+    const offline = await machineOf(me, { connect: false });
+    for (const id of [deviceId, offline.deviceId]) {
+      await db
+        .insertInto("device_signed_ops")
+        .values({
+          org_id: orgId,
+          device_id: id,
+          seq: "1",
+          kind: "revocations",
+          created_at: new Date(Date.now() - 180_000),
+          payload: JSON.stringify({
+            type: "revocations",
+            digests: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+          }),
+        })
+        .execute();
+    }
+    expect(await k.app.get(SignedOpsSweep).runOnce()).toBe(1);
+    const row = (id: string) =>
+      db
+        .selectFrom("device_signed_ops")
+        .select("acked_at")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", id)
+        .where("seq", "=", "1")
+        .executeTakeFirstOrThrow();
+    await waitFor(
+      async () => (await row(deviceId)).acked_at !== null,
+      5000,
+      "sweep redelivered the operation",
+    );
+    expect((await row(offline.deviceId)).acked_at).toBeNull();
   });
 
   it("refuses a person scope a tool handler builds or keeps past its page action", async () => {

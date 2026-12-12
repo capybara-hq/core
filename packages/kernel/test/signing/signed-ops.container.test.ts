@@ -134,16 +134,19 @@ it("an op owed on replica A is delivered by replica B's job", async () => {
     return { applied: true };
   });
 
-  const response = await harness.requestTo(
-    0,
-    `/api/v1/orgs/${orgId}/devices/${deviceId}/machine-consents`,
-    {
-      method: "DELETE",
-      headers: { "x-capybara-csrf": "1", "content-type": "application/json", cookie },
-      body: JSON.stringify(approval),
-    },
-  );
-  expect(response.status, await response.text()).toBe(204);
+  const remove = async (signed: typeof approval) => {
+    const response = await harness.requestTo(
+      0,
+      `/api/v1/orgs/${orgId}/devices/${deviceId}/machine-consents`,
+      {
+        method: "DELETE",
+        headers: { "x-capybara-csrf": "1", "content-type": "application/json", cookie },
+        body: JSON.stringify(signed),
+      },
+    );
+    expect(response.status, await response.text()).toBe(204);
+  };
+  await remove(approval);
   await waitFor(
     async () =>
       (
@@ -159,4 +162,58 @@ it("an op owed on replica A is delivered by replica B's job", async () => {
     "the worker acknowledged the signed op",
   );
   expect(delivered).toEqual([{ type: "record", approval }]);
+
+  // Both worker replicas can now claim jobs for the same device. Hold the lower sequence
+  // at the machine while a second API request commits a higher sequence.
+  await harness.startExtraReplica(["worker"]);
+  let reached = () => {};
+  let release = () => {};
+  const inFlight = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const second = await signer.sign({
+    ...approval.statement,
+    nonce: randomBytes(16).toString("base64url"),
+  });
+  const third = await signer.sign({
+    ...approval.statement,
+    nonce: randomBytes(16).toString("base64url"),
+  });
+  machine.onRequest(async (body) => {
+    const op = body as { op: string; args: { approval: typeof approval } };
+    if (op.op !== "signed") return null;
+    delivered.push(op.args);
+    if (op.args.approval.statement.nonce === second.statement.nonce) {
+      reached();
+      await released;
+    }
+    return { applied: true };
+  });
+  try {
+    await remove(second);
+    await inFlight;
+    await remove(third);
+  } finally {
+    release();
+  }
+  await waitFor(
+    async () =>
+      (
+        await db
+          .selectFrom("device_signed_ops")
+          .select("seq")
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .where("acked_at", "is not", null)
+          .execute()
+      ).length === 3,
+    30_000,
+    "both jobs settled",
+  );
+  expect(delivered).toEqual(
+    [approval, second, third].map((signed) => ({ type: "record", approval: signed })),
+  );
 });

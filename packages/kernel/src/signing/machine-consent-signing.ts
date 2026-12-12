@@ -8,7 +8,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { signingOrigin } from "./signing-keys.service.js";
-import { SigningRequests } from "./signing-requests.service.js";
+import { type HostConsentStart, SigningRequests } from "./signing-requests.service.js";
 
 const OFFERABLE_REASONS = new Set([
   "not-now",
@@ -64,6 +64,7 @@ export class MachineConsentSigning {
     subject: MachineConsentSubject;
     reason: string;
     prompt?: string;
+    hostRetry?: HostConsentStart;
   }) {
     if (!OFFERABLE_REASONS.has(input.reason)) return null;
     const { orgId, deviceId, conversationId, subject } = input;
@@ -73,6 +74,7 @@ export class MachineConsentSigning {
     try {
       return await this.requests.create({
         orgId,
+        ...(input.hostRetry !== undefined && { hostRetry: input.hostRetry }),
         accountId,
         deviceId,
         ...(conversationId !== undefined && { conversationId }),

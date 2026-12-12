@@ -23,6 +23,8 @@ import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { jsonbBytes, SIGNED_OP_BYTES } from "./dto.js";
 
 export const DEVICE_SIGNED_OPS_JOB = "device-signed-ops";
+export const HOST_CONSENT_RETRY_JOB = "device-host-consent-retry";
+
 export interface SignedOpsJobData {
   orgId: string;
   deviceId: string;
@@ -40,7 +42,12 @@ export class SignedOps {
   ) {}
 
   @Transactional({ propagation: "mandatory" })
-  async owe(orgId: string, deviceId: string, input: DeviceSignedOp): Promise<string> {
+  async owe(
+    orgId: string,
+    deviceId: string,
+    input: DeviceSignedOp,
+    hostRetryRequestId?: string,
+  ): Promise<string> {
     const op = parseDeviceSignedOp(input);
     if (jsonbBytes(op) > SIGNED_OP_BYTES)
       throw new Error("Signed operation exceeds its storage limit");
@@ -60,6 +67,7 @@ export class SignedOps {
         seq,
         kind: op.type,
         payload: JSON.stringify(op),
+        ...(hostRetryRequestId !== undefined && { host_retry_request_id: hostRetryRequestId }),
       })
       .execute();
     await this.enqueue({ orgId, deviceId, seq });
@@ -67,19 +75,19 @@ export class SignedOps {
   }
 
   @Transactional({ propagation: "mandatory" })
-  private async enqueue(data: SignedOpsJobData): Promise<void> {
+  private async enqueue(data: SignedOpsJobData, window?: number): Promise<void> {
     await this.outbox.add({
       queue: MAINTENANCE_QUEUE_NAME,
       name: DEVICE_SIGNED_OPS_JOB,
-      jobId: `${DEVICE_SIGNED_OPS_JOB}-${data.deviceId}-${data.seq}`,
+      jobId: `${DEVICE_SIGNED_OPS_JOB}-${data.deviceId}-${data.seq}${window === undefined ? "" : `-w${window}`}`,
       data,
       orgId: data.orgId,
     });
   }
 
   /** A reconnect gives the last pending delivery a fresh attempt if the queue lost its job. */
-  @Transactional({ propagation: "mandatory" })
-  async requeuePending(orgId: string, deviceId: string): Promise<void> {
+  @Transactional()
+  async requeuePending(orgId: string, deviceId: string, window?: number): Promise<void> {
     const row = await this.kdb.db
       .selectFrom("device_signed_ops")
       .select("seq")
@@ -89,7 +97,47 @@ export class SignedOps {
       .where("failed_reason", "is", null)
       .orderBy("seq", "desc")
       .executeTakeFirst();
-    if (row) await this.enqueue({ orgId, deviceId, seq: row.seq });
+    if (row) await this.enqueue({ orgId, deviceId, seq: row.seq }, window);
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  async cancelPending(orgId: string, deviceId: string): Promise<void> {
+    await this.kdb.db
+      .updateTable("device_signed_ops")
+      .set({ failed_reason: "cancelled" })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("acked_at", "is", null)
+      .where("failed_reason", "is", null)
+      .execute();
+  }
+
+  /** Own the one attempt before dispatching the host start outside the transaction. */
+  @Transactional()
+  async claimHostRetry({ orgId, deviceId, seq }: SignedOpsJobData) {
+    const device = await this.kdb.db
+      .selectFrom("devices")
+      .select("owner_account_id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .where("logged_out_at", "is", null)
+      .executeTakeFirst();
+    if (!device?.owner_account_id) return null;
+    const row = await this.kdb.db
+      .updateTable("device_signed_ops")
+      .set({ host_retry_claimed_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("seq", "=", seq)
+      .where("host_retry_request_id", "is not", null)
+      .where("host_retry_claimed_at", "is", null)
+      .where("acked_at", "is not", null)
+      .returning("host_retry_request_id")
+      .executeTakeFirst();
+    return row?.host_retry_request_id == null
+      ? null
+      : { accountId: device.owner_account_id, requestId: row.host_retry_request_id };
   }
 
   /** A key removal revokes the delegations that relied on it and owes their digests in order. */
@@ -136,7 +184,7 @@ export class SignedOps {
     const { orgId, deviceId, seq } = data;
     await this.locks.run(
       `device-signed-ops:${orgId}:${deviceId}`,
-      { ttlMs: 60_000 },
+      { ttlMs: 60_000, waitMs: 1_000 },
       async (lock) => {
         for (;;) {
           lock.lost.throwIfAborted();
@@ -163,7 +211,12 @@ export class SignedOps {
           const op = parseDeviceSignedOp(row.payload);
           let result: DeviceSignedResult;
           if (op.type === "record" && op.approval.statement.expiresAt <= Date.now()) {
-            result = { applied: false, reason: "expired" };
+            await this.settle(
+              { ...data, seq: row.seq },
+              { applied: false, reason: "expired" },
+              false,
+            );
+            continue;
           } else {
             const provider = this.providers.forDevice(device.provider)?.impl;
             if (
@@ -195,7 +248,11 @@ export class SignedOps {
   }
 
   @Transactional()
-  private async settle({ orgId, deviceId, seq }: SignedOpsJobData, result: DeviceSignedResult) {
+  private async settle(
+    { orgId, deviceId, seq }: SignedOpsJobData,
+    result: DeviceSignedResult,
+    fromDevice = true,
+  ) {
     const db = this.kdb.db;
     const row = await db
       .updateTable("device_signed_ops")
@@ -205,15 +262,24 @@ export class SignedOps {
       .where("seq", "=", seq)
       .where("acked_at", "is", null)
       .where("failed_reason", "is", null)
-      .returning("seq")
+      .returning("host_retry_request_id")
       .executeTakeFirst();
-    if (row && !result.applied)
+    if (row && !result.applied && fromDevice)
       await audit(db, {
         orgId,
         action: "device.signature_refused",
         target: deviceId,
         detail: { deviceId, seq, reason: result.reason },
       });
+    if (row?.host_retry_request_id && result.applied) {
+      await this.outbox.add({
+        queue: MAINTENANCE_QUEUE_NAME,
+        name: HOST_CONSENT_RETRY_JOB,
+        jobId: `${HOST_CONSENT_RETRY_JOB}-${deviceId}-${seq}`,
+        data: { orgId, deviceId, seq },
+        orgId,
+      });
+    }
   }
 }
 

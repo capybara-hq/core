@@ -1567,6 +1567,8 @@ export interface DeviceSignedOpsTable {
   created_at: Ts;
   acked_at: TsNullable;
   failed_reason: string | null;
+  host_retry_request_id: NullableCol<string>;
+  host_retry_claimed_at: TsNullable;
 }
 
 /**

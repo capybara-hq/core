@@ -12,11 +12,13 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
+import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { REDIS } from "../../src/infra/tokens.js";
 import { SigningRequests } from "../../src/signing/signing-requests.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -227,7 +229,7 @@ it("registration stores the verified key and audits its fingerprint", async () =
 });
 
 async function pinnedSigner() {
-  const s = await createFakePasskey({ origin, rpId: "cap.example.test" });
+  const s = await createFakePasskey({ origin, rpId: "cap.example.test", keyId: randomUUID() });
   const signature = (await s.sign(statement("machine-consent"), { signCount: 0 })).signature;
   if (signature.type !== "webauthn") throw new Error("Expected a passkey");
   const fingerprint = await keyFingerprint(s.key.publicKeySpki);
@@ -389,12 +391,15 @@ it("key removal revokes and owes every delegation signed by that key", async () 
     kind: "key-remove",
     subject: removed.key.keyId,
   });
-  const response = await owner({
-    method: "DELETE",
-    url: `/api/v1/orgs/${orgId}/signing-keys/${removed.key.keyId}`,
-    payload: { approvals: [approval] },
-  });
+  const remove = () =>
+    owner({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/signing-keys/${removed.key.keyId}`,
+      payload: { approvals: [approval] },
+    });
+  const [response, retry] = await Promise.all([remove(), remove()]);
   expect(response.statusCode, response.body).toBe(204);
+  expect(retry.statusCode, retry.body).toBe(204);
   const delegation = (id: string) =>
     db
       .selectFrom("device_delegations")
@@ -439,5 +444,100 @@ it("indexes the signer of every live delegation within its org", async () => {
         /org_id, \(\(signature ->> 'keyId'::text\)\).*WHERE \(revoked_at IS NULL\)/,
       ),
     },
+  ]);
+});
+
+it("counts a device pin only when the fingerprint matches the key", async () => {
+  const s = await pinnedSigner();
+  await db
+    .updateTable("device_machines")
+    .set({
+      pinned_keys: JSON.stringify([
+        { keyId: s.key.keyId, clientName: null, fingerprint: "0000-0000-0000-0000" },
+      ]),
+    })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .execute();
+  const listing = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/signing-keys` });
+  expect(listing.json().keys).toContainEqual(
+    expect.objectContaining({ keyId: s.key.keyId, pinnedDeviceIds: [] }),
+  );
+  const removed = await owner({
+    method: "DELETE",
+    url: `/api/v1/orgs/${orgId}/signing-keys/${s.key.keyId}`,
+    payload: { approvals: [] },
+  });
+  expect(removed.statusCode, removed.body).toBe(204);
+});
+
+it("validates UUID params and limits removal to 32 approvals", async () => {
+  const key = await pinnedSigner();
+  const url = `/api/v1/orgs/${orgId}/signing-keys`;
+  const invalid = await owner({
+    method: "DELETE",
+    url: `${url}/not-a-uuid`,
+    payload: { approvals: [] },
+  });
+  expect(invalid.json()).toMatchObject({ error: { code: "validation_failed" } });
+  const approval = await key.sign(statement("machine-consent"));
+  const oversized = await owner({
+    method: "DELETE",
+    url: `${url}/${key.key.keyId}`,
+    payload: { approvals: Array(33).fill(approval) },
+  });
+  expect(oversized.json()).toMatchObject({ error: { code: "validation_failed" } });
+});
+
+it("keeps the 15 minute delivery window but refuses a new answer after 10 minutes", async () => {
+  const key = await pinnedSigner();
+  const issuedAt = Date.now() - 590_000;
+  const request = await requestFor({
+    ...statement("machine-consent"),
+    issuedAt,
+    expiresAt: issuedAt + 900_000,
+  });
+  expect(request.answerBy).toBe(issuedAt + 600_000);
+  expect(request.statement.expiresAt).toBe(issuedAt + 900_000);
+  // Store an elapsed answer deadline without delaying or changing the signed statement.
+  const redis = kernel.app.get<Redis>(REDIS);
+  const requestKey = `signing:request:${orgId}:${accountId}:${request.id}`;
+  const raw = await redis.get(requestKey);
+  if (raw === null) throw new Error("Missing pending signing request");
+  await redis.set(
+    requestKey,
+    JSON.stringify({ ...JSON.parse(raw), answerBy: Date.now() - 1 }),
+    "KEEPTTL",
+  );
+  const reply = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+    payload: await key.sign(request.statement),
+  });
+  expect(reply.json()).toMatchObject({
+    error: { code: "approval_signature_invalid", details: [{ reason: "expired" }] },
+  });
+});
+
+it("audits signed machine consent removal once", async () => {
+  const signer = await pinnedSigner();
+  const approval = await signer.sign(statement("machine-consent-remove"));
+  for (const _ of [0, 1]) {
+    const reply = await owner({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/devices/${deviceId}/machine-consents`,
+      payload: approval,
+    });
+    expect(reply.statusCode, reply.body).toBe(204);
+  }
+  const entries = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("org_id", "=", orgId)
+    .where("target", "=", deviceId)
+    .where("action", "=", "device.machine_consent_removed")
+    .execute();
+  expect(entries).toEqual([
+    { detail: { deviceId, subject: approval.statement.subject, keyId: approval.keyId } },
   ]);
 });

@@ -98,6 +98,7 @@ import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import {
   DEVICE_SIGNED_OPS_JOB,
+  HOST_CONSENT_RETRY_JOB,
   SignedOps,
   type SignedOpsJobData,
   SignedOpsModule,
@@ -198,7 +199,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(HostServiceAccess)
     private readonly hostServices: Pick<
       HostServiceAccess,
-      "deliverOwedStops" | "announceProviderOff"
+      "deliverOwedStops" | "announceProviderOff" | "retryConsentedStart"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
@@ -427,6 +428,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           job.data as LoopbackRefreshJobData,
           AbortSignal.timeout(LOOPBACK_REFRESH_TIMEOUT_MS),
         );
+        return;
+      case HOST_CONSENT_RETRY_JOB:
+        await this.hostServices.retryConsentedStart(job.data as SignedOpsJobData);
         return;
       case DEVICE_SIGNED_OPS_JOB:
         await this.signedOps.deliver(job.data as SignedOpsJobData);

@@ -236,12 +236,19 @@ export class SigningKeys {
       .orderBy("device_id")
       .execute();
     return Promise.all(
-      keys.map(async (key) => ({
-        ...(await keyView(key)),
-        pinnedDeviceIds: machines
-          .filter((m) => m.pinned_keys?.some((p) => p.keyId === key.key_id))
-          .map((m) => m.device_id),
-      })),
+      keys.map(async (key) => {
+        const view = await keyView(key);
+        return {
+          ...view,
+          pinnedDeviceIds: machines
+            .filter((m) =>
+              m.pinned_keys?.some(
+                (p) => p.keyId === key.key_id && p.fingerprint === view.fingerprint,
+              ),
+            )
+            .map((m) => m.device_id),
+        };
+      }),
     );
   }
 }

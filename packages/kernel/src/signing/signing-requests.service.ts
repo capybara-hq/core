@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { DeviceServiceSpec } from "@capybara-hq/plugin-sdk";
 import {
   type ExpectedSubject,
   keyFingerprint,
@@ -14,6 +15,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { EventLog } from "../conversations/event-log.js";
+import type { DeviceAccessCaller } from "../device-access/device-access.service.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -34,6 +36,7 @@ export interface SigningRequest {
   id: string;
   statement: SignedStatement;
   challenge: string;
+  answerBy?: number;
   allowCredentials: { type: "public-key"; id: string; keyId: string }[];
 }
 
@@ -43,9 +46,24 @@ interface RequestInput {
   deviceId: string;
   conversationId?: string;
   statement: SignedStatement;
+  hostRetry?: HostConsentStart;
+}
+
+export interface HostConsentStart {
+  caller: Omit<DeviceAccessCaller, "superseded">;
+  spec: Omit<DeviceServiceSpec, "files"> & { files: Record<string, string> };
+}
+
+interface HostRetrySnapshot extends HostConsentStart {
+  machineId: string;
+  epoch: string;
+  deviceId: string;
+  conversationId?: string;
+  subject: string;
 }
 
 interface PendingRequest extends SigningRequest {
+  hostRetry?: true;
   machineId: string;
   epoch: string;
   dedupeKey: string;
@@ -64,6 +82,9 @@ export function mirroredSigningKeys(value: unknown): MirroredSigningKey[] {
 
 const requestKey = (orgId: string, accountId: string, id: string) =>
   `signing:request:${orgId}:${accountId}:${id}`;
+// Let a retry job outlive an acknowledgment received at the end of the delivery window.
+const HOST_RETRY_GRACE_MS = 120_000;
+const hostRetryKey = (key: string) => `${key}:host-start`;
 const deviceIndex = (orgId: string, accountId: string, deviceId: string) =>
   `signing:device:${orgId}:${accountId}:${deviceId}`;
 
@@ -72,10 +93,13 @@ const CREATE_REQUEST = `
 local existing = redis.call('GET', KEYS[3])
 if existing then return existing end
 redis.call('SET', KEYS[1], ARGV[1], 'PXAT', ARGV[2])
-redis.call('SET', KEYS[3], KEYS[1], 'PXAT', ARGV[2])
+redis.call('SET', KEYS[3], KEYS[1], 'PXAT', ARGV[5])
+if ARGV[6] ~= '' then
+  redis.call('SET', KEYS[4], ARGV[6], 'PXAT', ARGV[7])
+end
 if ARGV[3] == '1' then
   redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[4])
-  redis.call('ZADD', KEYS[2], ARGV[2], KEYS[1])
+  redis.call('ZADD', KEYS[2], ARGV[5], KEYS[1])
   local ttl = redis.call('PTTL', KEYS[2])
   if ttl < tonumber(ARGV[2]) - tonumber(ARGV[4]) then
     redis.call('PEXPIREAT', KEYS[2], ARGV[2])
@@ -101,8 +125,20 @@ function refused(reason: string) {
   );
 }
 
-function view({ id, statement, challenge, allowCredentials }: PendingRequest): SigningRequest {
-  return { id, statement, challenge, allowCredentials };
+function view({
+  id,
+  statement,
+  challenge,
+  allowCredentials,
+  answerBy,
+}: PendingRequest): SigningRequest {
+  return {
+    id,
+    statement,
+    challenge,
+    allowCredentials,
+    ...(answerBy !== undefined && { answerBy }),
+  };
 }
 
 @Injectable()
@@ -132,12 +168,16 @@ export class SigningRequests {
   async create(input: RequestInput): Promise<SigningRequest> {
     const { statement, orgId, accountId, deviceId, conversationId } = input;
     const now = Date.now();
+    const answerBy =
+      statement.kind === "machine-consent"
+        ? Math.min(statement.expiresAt, statement.issuedAt + 600_000)
+        : undefined;
     if (
       statement.orgId !== orgId ||
       statement.deviceId !== deviceId ||
       statement.conversationId !== conversationId ||
       statement.origin !== signingOrigin(this.config).origin ||
-      statement.expiresAt <= now ||
+      (answerBy ?? statement.expiresAt) <= now ||
       statementIssue(statement) !== null ||
       jsonbBytes(statement) > STATEMENT_BYTES
     )
@@ -167,6 +207,7 @@ export class SigningRequests {
         JSON.stringify({
           kind: statement.kind,
           subject: statement.subject,
+          origin: conversationId ?? "device",
           machine: machine.id,
           epoch: machine.epoch,
           ...(statement.kind !== "machine-consent" && { nonce: statement.nonce }),
@@ -175,6 +216,8 @@ export class SigningRequests {
       .digest("hex");
     const request: PendingRequest = {
       id: randomUUID(),
+      ...(answerBy !== undefined && { answerBy }),
+      ...(input.hostRetry !== undefined && { hostRetry: true }),
       statement,
       challenge: await statementDigestId(statement),
       allowCredentials: keys.flatMap(({ key, credentialId }) =>
@@ -185,16 +228,31 @@ export class SigningRequests {
       dedupeKey: `${index}:${dedupe}`,
     };
     const key = requestKey(orgId, accountId, request.id);
+    const retry: HostRetrySnapshot | undefined =
+      input.hostRetry === undefined
+        ? undefined
+        : {
+            ...input.hostRetry,
+            deviceId,
+            machineId: machine.id,
+            epoch: machine.epoch,
+            ...(conversationId !== undefined && { conversationId }),
+            subject: statement.subject,
+          };
     const selected = await this.redis.eval(
       CREATE_REQUEST,
-      3,
+      4,
       key,
       index,
       request.dedupeKey,
+      hostRetryKey(key),
       JSON.stringify(request),
       String(statement.expiresAt),
       conversationId === undefined ? "1" : "0",
       String(now),
+      String(answerBy ?? statement.expiresAt),
+      retry === undefined ? "" : JSON.stringify(retry),
+      String(statement.expiresAt + HOST_RETRY_GRACE_MS),
     );
     const stored = selected === key ? request : await this.read(String(selected));
     if (!stored)
@@ -245,7 +303,7 @@ export class SigningRequests {
     const key = requestKey(orgId, accountId, id);
     await this.locks.run(
       `signing-request:${orgId}:${accountId}:${id}`,
-      { ttlMs: 20_000 },
+      { ttlMs: 20_000, waitMs: 5_000 },
       async (lock) => {
         const request = await this.read(key);
         if (!request)
@@ -305,6 +363,7 @@ export class SigningRequests {
       if (isDeepStrictEqual(request.approval, approval)) return null;
       return this.auditRefusal(orgId, accountId, deviceId, expected.kind, "replayed");
     }
+    if ((request.answerBy ?? expected.expiresAt) <= Date.now()) return "expired";
     if ((await statementDigestId(expected)) !== (await statementDigestId(approval.statement)))
       return this.auditRefusal(orgId, accountId, deviceId, expected.kind, "bad_signature");
     const binding: ExpectedSubject =
@@ -323,7 +382,12 @@ export class SigningRequests {
     if (reason !== null) return reason;
     if (expected.kind === "machine-consent") {
       if (!(await this.recordExists(orgId, deviceId, approval))) {
-        await this.ops.owe(orgId, deviceId, { type: "record", approval });
+        await this.ops.owe(
+          orgId,
+          deviceId,
+          { type: "record", approval },
+          request.hostRetry === undefined ? undefined : request.id,
+        );
         await audit(this.kdb.db, {
           orgId,
           actorAccountId: accountId,
@@ -368,6 +432,13 @@ export class SigningRequests {
     );
     if (reason === null && !(await this.recordExists(orgId, deviceId, approval))) {
       await this.ops.owe(orgId, deviceId, { type: "record", approval });
+      await audit(this.kdb.db, {
+        orgId,
+        actorAccountId: accountId,
+        action: "device.machine_consent_removed",
+        target: deviceId,
+        detail: { deviceId, subject: approval.statement.subject, keyId: approval.keyId },
+      });
     }
     return reason;
   }
@@ -381,23 +452,55 @@ export class SigningRequests {
     };
   }
 
-  @Transactional()
   async removeKey(orgId: string, accountId: string, keyId: string, approvals: SignedApproval[]) {
+    return this.locks.run(
+      `signing-key-remove:${orgId}:${accountId}`,
+      { ttlMs: 20_000, waitMs: 5_000 },
+      () => this.removeKeyIn(orgId, accountId, keyId, approvals),
+    );
+  }
+
+  @Transactional()
+  private async removeKeyIn(
+    orgId: string,
+    accountId: string,
+    keyId: string,
+    approvals: SignedApproval[],
+  ) {
     const db = this.kdb.db;
     const devices = await db
       .selectFrom("devices")
       .select("id")
       .where("org_id", "=", orgId)
-      .where("owner_account_id", "=", accountId)
-      .where("deleted_at", "is", null)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb("owner_account_id", "=", accountId), eb("deleted_at", "is", null)]),
+          eb.exists(
+            eb
+              .selectFrom("device_delegations as g")
+              .select("g.id")
+              .whereRef("g.device_id", "=", "devices.id")
+              .where("g.org_id", "=", orgId)
+              .where("g.account_id", "=", accountId)
+              .where("g.revoked_at", "is", null)
+              .where(sql<boolean>`g.signature->>'keyId' = ${keyId}`),
+          ),
+        ]),
+      )
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-    const key = await liveSigningKeys(db, orgId, accountId)
+    const key = await db
+      .selectFrom("account_signing_keys")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
       .where("key_id", "=", keyId)
       .forUpdate()
       .executeTakeFirst();
     if (!key) throw new ApiError("not_found", "Signing key not found.");
+    if (key.revoked_at !== null) return null;
+    const fingerprint = await keyFingerprint(key.public_key_spki);
     const machines = await db
       .selectFrom("device_machines")
       .select(["device_id", "pinned_keys", "keys_revision"])
@@ -407,7 +510,9 @@ export class SigningRequests {
       .where("device_id", "in", devices.length ? devices.map((device) => device.id) : [""])
       .execute();
     const affected = machines.filter((m) =>
-      mirroredSigningKeys(m.pinned_keys).some((pin) => pin.keyId === keyId),
+      mirroredSigningKeys(m.pinned_keys).some(
+        (pin) => pin.keyId === keyId && pin.fingerprint === fingerprint,
+      ),
     );
     const byDevice = new Map(affected.map((machine) => [machine.device_id, machine]));
     const supplied = new Set(approvals.map((approval) => approval.statement.deviceId));
@@ -455,10 +560,27 @@ export class SigningRequests {
       detail: {
         keyId,
         clientName: key.client_name,
-        fingerprint: await keyFingerprint(key.public_key_spki),
+        fingerprint,
       },
     });
     return null;
+  }
+
+  /** Resolves the spec reference of an acknowledged host consent against its enrollment. */
+  async hostRetry(orgId: string, deviceId: string, accountId: string, id: string) {
+    const raw = await this.redis.get(hostRetryKey(requestKey(orgId, accountId, id)));
+    if (raw === null) return null;
+    const snapshot = JSON.parse(raw) as HostRetrySnapshot;
+    if (snapshot.deviceId !== deviceId) return null;
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    if (
+      device.logged_out_at ||
+      machine?.id !== snapshot.machineId ||
+      machine.epoch !== snapshot.epoch
+    )
+      return null;
+    return snapshot;
   }
 
   private async read(key: string): Promise<PendingRequest | null> {

@@ -1,5 +1,5 @@
 import type { SignedApproval } from "@capybara-hq/plugin-sdk";
-import { Controller, Delete, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
+import { Controller, Delete, Get, HttpCode, Inject, Post } from "@nestjs/common";
 import type { z } from "zod";
 import {
   CurrentPrincipal,
@@ -7,7 +7,7 @@ import {
   requireUser,
   SessionOnly,
 } from "../identity/principal.js";
-import { ZBody } from "../infra/validation/zod-params.js";
+import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import {
   type RegistrationBody,
@@ -15,6 +15,8 @@ import {
   type RemoveKeyBody,
   RemoveKeyBodyDto,
   SignedApprovalBodyDto,
+  SigningIdParamsDto,
+  SigningKeyParamsDto,
 } from "./dto.js";
 import { SigningKeys } from "./signing-keys.service.js";
 import { SigningRequests, signingRefusal } from "./signing-requests.service.js";
@@ -59,7 +61,7 @@ export class SigningController {
   async removeKey(
     @CurrentOrg() org: OrgContext,
     @CurrentPrincipal() p: Principal,
-    @Param("keyId") keyId: string,
+    @ZParam(SigningKeyParamsDto) { keyId }: SigningKeyParamsDto,
     @ZBody(RemoveKeyBodyDto) body: z.infer<typeof RemoveKeyBody>,
   ): Promise<void> {
     const reason = await this.requests.removeKey(
@@ -78,7 +80,7 @@ export class SigningController {
   assertion(
     @CurrentOrg() org: OrgContext,
     @CurrentPrincipal() p: Principal,
-    @Param("id") id: string,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
     @ZBody(SignedApprovalBodyDto) body: SignedApproval,
   ): Promise<void> {
     return this.requests.assert(org.orgId, requireUser(p).account.id, id, body);
@@ -90,7 +92,7 @@ export class SigningController {
   async listDevice(
     @CurrentOrg() org: OrgContext,
     @CurrentPrincipal() p: Principal,
-    @Param("id") id: string,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
   ) {
     return {
       signingRequests: await this.requests.listDevice(org.orgId, requireUser(p).account.id, id),
@@ -103,7 +105,7 @@ export class SigningController {
   machineConsents(
     @CurrentOrg() org: OrgContext,
     @CurrentPrincipal() p: Principal,
-    @Param("id") id: string,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
   ) {
     return this.requests.machineConsents(org.orgId, requireUser(p).account.id, id);
   }
@@ -115,7 +117,7 @@ export class SigningController {
   async removeConsent(
     @CurrentOrg() org: OrgContext,
     @CurrentPrincipal() p: Principal,
-    @Param("id") id: string,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
     @ZBody(SignedApprovalBodyDto) body: SignedApproval,
   ): Promise<void> {
     const reason = await this.requests.removeMachineConsent(

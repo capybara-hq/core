@@ -273,6 +273,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       {
         deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]),
         announceProviderOff: async (d) => void calls.push(["device-provider-off", d]),
+        retryConsentedStart: async (d) =>
+          void calls.push(["device-host-consent-retry", d, currentScope()]),
       },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
       { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
@@ -338,6 +340,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job(PRIVATE_HOST_REVOKE_JOB, hostRevoke));
     const signedOps = { orgId: seed.orgId, deviceId: "d1", seq: "1" };
     await processor.process(job("device-signed-ops", signedOps));
+    await processor.process(job("device-host-consent-retry", signedOps));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
@@ -382,6 +385,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       // in the row's org scope
       ["private-host-revoke", hostRevoke, { kind: "org", orgId: seed.orgId }],
       ["device-signed-ops", signedOps, { kind: "org", orgId: seed.orgId }],
+      ["device-host-consent-retry", signedOps, { kind: "org", orgId: seed.orgId }],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);

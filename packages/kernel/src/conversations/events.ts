@@ -977,6 +977,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         id: z.uuid(),
         statement: z.record(z.string(), z.unknown()),
         challenge: z.string(),
+        answerBy: z.number().int().optional(),
         allowCredentials: z.array(
           z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
         ),

@@ -456,6 +456,7 @@ type EventBody =
           id: string;
           statement: Record<string, unknown>;
           challenge: string;
+          answerBy?: number;
           allowCredentials: { type: "public-key"; id: string; keyId: string }[];
         };
       };

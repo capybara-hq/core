@@ -13,6 +13,7 @@ import { createDb } from "../../src/db/pool.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { SignedOps } from "../../src/signing/signed-ops.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -240,7 +241,7 @@ describe("DialInMachines", () => {
   });
 });
 
-it("a new hello keys revision bumps authority and preserves unknown machine keys", async () => {
+it("a hello adding a key within the same enrollment bumps authority and preserves unknown keys", async () => {
   const m = await connected(ownerId);
   const { key } = await createFakePasskey({ origin: "https://cap.example", rpId: "cap.example" });
   const fingerprint = await keyFingerprint(key.publicKeySpki);
@@ -255,6 +256,12 @@ it("a new hello keys revision bumps authority and preserves unknown machine keys
       .where("kind", "=", "device")
       .where("id", "=", m.deviceId)
       .executeTakeFirst();
+  await withOrgScope(orgId, () =>
+    machines.recordKeys(m.machineId, {
+      keys: [],
+      keysRevision: { ...report.keysRevision, revision: 0 },
+    }),
+  );
   const before = await epoch();
   const program = { version: "0.1.0", os: "linux", arch: "x64" };
   await withOrgScope(orgId, () => machines.recordConnect(m.machineId, program, undefined, report));
@@ -437,4 +444,84 @@ it("a keys revision audits a local removal and revokes the device's delegations 
     type: "revocations",
     digests: [await statementDigestId(delegated.statement)],
   });
+});
+
+it.each(["logout", "deleted"] as const)(
+  "settles pending signed operations as cancelled on %s",
+  async (reason) => {
+    const { deviceId, machineId } = await connected(ownerId);
+    const seq = await withOrgScope(orgId, () =>
+      txHost.run(() =>
+        k.app.get(SignedOps).owe(orgId, deviceId, {
+          type: "revocations",
+          digests: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+        }),
+      ),
+    );
+    await withOrgScope(orgId, () =>
+      reason === "deleted"
+        ? machines.revokeActive(deviceId, "deleted")
+        : machines.logOut({ orgId, deviceId, machineId, accountId: ownerId }),
+    );
+    const row = await db
+      .selectFrom("device_signed_ops")
+      .select(["acked_at", "failed_reason"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("seq", "=", seq)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ acked_at: null, failed_reason: "cancelled" });
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("target", "=", deviceId)
+        .where("action", "=", "device.signature_refused")
+        .execute(),
+    ).toEqual([]);
+  },
+);
+
+it("revokes delegations and clears the previous machine's pins as soon as the link is replaced", async () => {
+  const { deviceId, machineId } = await connected(ownerId);
+  await withOrgScope(orgId, () =>
+    machines.recordKeys(machineId, {
+      keys: [{ keyId: "prior-key", fingerprint: "0000-0000-0000-0000" }],
+      keysRevision: { epoch: randomUUID(), revision: 0 },
+    }),
+  );
+  const { id } = await seedSigningDelegation(db, {
+    orgId,
+    accountId: ownerId,
+    deviceId,
+    keyId: "prior-key",
+  });
+  await withOrgScope(orgId, () =>
+    machines.issue({
+      orgId,
+      deviceId,
+      accountId: ownerId,
+      name: "box",
+      os: "linux",
+      arch: "x64",
+      programVersion: "0.1.0",
+    }),
+  );
+  expect(
+    await db
+      .selectFrom("device_machines")
+      .select(["pinned_keys", "keys_revision", "revoked_at"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", machineId)
+      .executeTakeFirst(),
+  ).toEqual({ pinned_keys: null, keys_revision: null, revoked_at: expect.any(Date) });
+  expect(
+    await db
+      .selectFrom("device_delegations")
+      .select("revoked_reason")
+      .where("org_id", "=", orgId)
+      .where("id", "=", id)
+      .executeTakeFirst(),
+  ).toEqual({ revoked_reason: "re-enrolled" });
 });

@@ -78,7 +78,7 @@ export const SignedApprovalBody = z.unknown().transform((value, ctx): SignedAppr
   return z.NEVER;
 });
 
-export const RemoveKeyBody = z.object({ approvals: z.array(SignedApprovalBody) }).strict();
+export const RemoveKeyBody = z.object({ approvals: z.array(SignedApprovalBody).max(32) }).strict();
 
 export class RegistrationBodyDto extends createZodDto(
   RegistrationBody,
@@ -86,3 +86,12 @@ export class RegistrationBodyDto extends createZodDto(
 ) {}
 export class SignedApprovalBodyDto extends createZodDto(SignedApprovalBody, "SignedApprovalBody") {}
 export class RemoveKeyBodyDto extends createZodDto(RemoveKeyBody, "RemoveSigningKeyBody") {}
+
+export class SigningIdParamsDto extends createZodDto(
+  z.object({ id: z.uuid() }),
+  "SigningIdParams",
+) {}
+export class SigningKeyParamsDto extends createZodDto(
+  z.object({ keyId: z.uuid() }),
+  "SigningKeyParams",
+) {}
