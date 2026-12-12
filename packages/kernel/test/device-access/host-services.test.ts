@@ -6,10 +6,13 @@ import {
   type DeviceServiceSpec,
   type DeviceToolScope,
   deviceServiceFilesDigest,
+  keyFingerprint,
   type MachineConsent,
+  parseMachineConsentSubject,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import {
+  createFakePasskey,
   FakeDialInMachine,
   type FakeHostRefusal,
   fakeHostServiceHandler,
@@ -147,6 +150,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
+        http: { publicUrl: "https://cap.example" },
         extensions: [MODEL_FAKE, FAKE_DEVICE_ACCESS],
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
@@ -288,6 +292,32 @@ async function machineOf(
   if (opts.connect !== false)
     await connect(device, opts.outsideSandbox ?? true, opts.wrap, opts.hello);
   return device;
+}
+
+async function enrollForConsent(me: Member, deviceId: string) {
+  const signer = await createFakePasskey({ origin: "https://cap.example", rpId: "cap.example" });
+  const { key } = signer;
+  await db
+    .insertInto("account_signing_keys")
+    .values({
+      org_id: orgId,
+      account_id: me.accountId,
+      key_id: key.keyId,
+      kind: key.kind,
+      alg: key.alg,
+      public_key_spki: key.publicKeySpki,
+      client_name: key.clientName,
+      credential_id: key.keyId,
+    })
+    .execute();
+  const machine = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
+  if (!machine) throw new Error("Expected a signed-in fixture machine");
+  await inOrg(async () =>
+    k.app.get(DialInMachines).recordKeys(machine.id, {
+      keys: [{ keyId: key.keyId, fingerprint: await keyFingerprint(key.publicKeySpki) }],
+      keysRevision: { epoch: "signing-epoch", revision: 0 },
+    }),
+  );
 }
 
 /** A conversation of `member`'s with an agent, bound to `deviceId`. */
@@ -562,6 +592,84 @@ describe("host device services", () => {
       code: "host_consent_missing",
       details: { reason: "never" },
     });
+  });
+
+  it.each(["on", "off"] as const)(
+    "page-started consent with host services %s signs the start's files and entry in one request",
+    async (hostServices) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me, {
+        hello: { consent: consentOf({ hostServices, services: [] }) },
+      });
+      await enrollForConsent(me, deviceId);
+      setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
+      try {
+        const spec = echoHostServiceSpec();
+        const getId = async () => {
+          try {
+            await access.ensureHostService(CALLER, person(me, deviceId), spec);
+          } catch (err) {
+            expect(err).toMatchObject({
+              code: "host_consent_missing",
+              details: { reason: "not-now", signingRequestId: expect.any(String) },
+            });
+            return (err as DeviceAccessError).details?.signingRequestId;
+          }
+          throw new Error("The start should have asked for consent");
+        };
+        const requestId = await getId();
+        expect(await getId()).toBe(requestId);
+        const response = await me.req({
+          method: "GET",
+          url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        const { signingRequests } = response.json();
+        expect(signingRequests).toEqual([
+          expect.objectContaining({
+            id: requestId,
+            statement: expect.objectContaining({ kind: "machine-consent", lifetime: "device" }),
+          }),
+        ]);
+        const [request] = signingRequests;
+        expect(parseMachineConsentSubject(request.statement.subject)).toEqual({
+          ...(hostServices === "off" && { switch: "host-services" }),
+          service: KEY,
+          digest: deviceServiceFilesDigest(spec.files),
+          entry: spec.entry,
+        });
+      } finally {
+        setFakeHostRefusal(deviceId, KEY, null);
+      }
+    },
+  );
+
+  it("raises a conversation card for a refused start and offers nothing for never", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { hello: { consent: consentOf({ services: [] }) } });
+    await enrollForConsent(me, deviceId);
+    const conversation = await conversationOn(me, deviceId);
+    const at = { call: callIn(conversation, me.accountId), deviceId };
+    setFakeHostRefusal(deviceId, KEY, { reason: "never" });
+    try {
+      await expect(
+        access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+      ).rejects.toMatchObject({ code: "host_consent_missing", details: { reason: "never" } });
+      expect(
+        ofType(await eventsOf(db, conversation.conversationId), "machine_consent_requested"),
+      ).toHaveLength(0);
+      setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
+      await expect(
+        access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+      ).rejects.toMatchObject({ code: "host_consent_missing", details: { reason: "not-now" } });
+      expect(
+        ofType(await eventsOf(db, conversation.conversationId), "machine_consent_requested"),
+      ).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ kind: "machine-consent" }) }),
+      ]);
+    } finally {
+      setFakeHostRefusal(deviceId, KEY, null);
+    }
   });
 
   it("refuses a person scope a tool handler builds or keeps past its page action", async () => {

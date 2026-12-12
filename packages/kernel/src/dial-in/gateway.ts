@@ -15,7 +15,12 @@ import {
   parseDialInMachineFrame,
   parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
-import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
+import {
+  DEVICE_DIAL_IN_PROTOCOL,
+  type DeviceBodies,
+  type DeviceKeysChanged,
+  parseDeviceFrame,
+} from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
@@ -202,9 +207,11 @@ const closeReason = (text: string): string => {
 const isServiceEvent = (body: unknown): boolean =>
   typeof body === "object" && body !== null && (body as { op?: unknown }).op === "service.event";
 
-/** A machine's consent report (`{ type: "consent", consent }`, device protocol's event body). */
-const isConsentEvent = (body: unknown): boolean =>
-  typeof body === "object" && body !== null && (body as { type?: unknown }).type === "consent";
+/** Reports the kernel mirrors or audits before forwarding the device event. */
+const isMachineSecurityEvent = (body: unknown): boolean =>
+  typeof body === "object" &&
+  body !== null &&
+  ["consent", "keys", "signature.refused"].includes(String((body as { type?: unknown }).type));
 
 /**
  * The machine's consent in a hello body: required by the device protocol
@@ -489,8 +496,13 @@ class DeviceConnection {
         return;
       }
       let consent: MachineConsent | undefined;
+      let keys: Pick<DeviceKeysChanged, "keys" | "keysRevision"> | undefined;
       try {
         consent = helloConsent(this.protocol, frame.body);
+        if (this.protocol === DEVICE_DIAL_IN_PROTOCOL) {
+          const hello = parseDeviceFrame(frame.body, "hello");
+          keys = { keys: hello.keys ?? [], keysRevision: hello.keysRevision };
+        }
       } catch (e) {
         this.gw.log.warn("device sent an invalid consent in its hello", {
           deviceId: this.deviceId,
@@ -504,7 +516,7 @@ class DeviceConnection {
       this.state = "claiming";
       // set before the first await: an event that follows is handled after the hello
       const hello = frame;
-      this.handled = this.welcome(hello, consent);
+      this.handled = this.welcome(hello, consent, keys);
       await this.handled;
       return;
     }
@@ -530,19 +542,17 @@ class DeviceConnection {
         this.close(DEVICE_CLOSE.protocol, "too many events in flight; slow down and reconnect");
         return;
       }
-      // the machine's consent report, parsed here: an invalid one ends the connection like a bad
-      // hello, before anything of it is recorded or reaches the provider
-      let consent: MachineConsent | undefined;
-      if (isConsentEvent(frame.body)) {
+      // Validate security reports before recording or forwarding them.
+      let event: DeviceBodies["event"] | undefined;
+      if (isMachineSecurityEvent(frame.body)) {
         try {
-          const event = parseDeviceFrame(frame.body, "event");
-          consent = event.type === "consent" ? event.consent : undefined;
+          event = parseDeviceFrame(frame.body, "event");
         } catch (e) {
-          this.gw.log.warn("device sent an invalid consent event", {
+          this.gw.log.warn("device sent an invalid security event", {
             deviceId: this.deviceId,
             error: errMsg(e),
           });
-          this.close(DEVICE_CLOSE.protocol, "invalid consent");
+          this.close(DEVICE_CLOSE.protocol, "invalid security event");
           return;
         }
       }
@@ -550,7 +560,7 @@ class DeviceConnection {
       // after the hello and the earlier events, in the order they came
       const body = frame.body;
       this.handled = this.handled
-        .then(() => this.dispatchEvent(body, consent))
+        .then(() => this.dispatchEvent(body, event))
         .finally(() => {
           this.eventsInFlight--;
         });
@@ -581,6 +591,7 @@ class DeviceConnection {
   private async welcome(
     hello: Extract<DialInMachineFrame, { type: "hello" }>,
     consent: MachineConsent | undefined,
+    keys: Pick<DeviceKeysChanged, "keys" | "keysRevision"> | undefined,
   ): Promise<void> {
     if (!(await this.claim())) return;
     try {
@@ -589,6 +600,7 @@ class DeviceConnection {
           this.identity.machineId,
           { ...hello.program, runId: hello.programRunId },
           consent,
+          keys,
         ),
       );
     } catch (e) {
@@ -596,7 +608,7 @@ class DeviceConnection {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
-      if (consent !== undefined) {
+      if (consent !== undefined || keys !== undefined) {
         await this.close(DEVICE_CLOSE.internal, "internal error");
         return;
       }
@@ -710,12 +722,22 @@ class DeviceConnection {
    * report is recorded first ({@link MachineConsents.record}), then forwarded; one the kernel
    * could not record closes the connection (1011) and is not forwarded.
    */
-  private async dispatchEvent(body: unknown, consent: MachineConsent | undefined): Promise<void> {
-    if (consent !== undefined && this.state === "holding") {
+  private async dispatchEvent(
+    body: unknown,
+    event: DeviceBodies["event"] | undefined,
+  ): Promise<void> {
+    if (event !== undefined && this.state === "holding") {
       try {
-        await this.whileHolding(() => this.gw.consents.record(this.identity.machineId, consent));
+        await this.whileHolding(async () => {
+          if (event.type === "consent")
+            await this.gw.consents.record(this.identity.machineId, event.consent);
+          else if (event.type === "keys")
+            await this.gw.machines.recordKeys(this.identity.machineId, event);
+          else if (event.type === "signature.refused")
+            await this.gw.machines.recordSignatureRefusal(this.identity, event);
+        });
       } catch (e) {
-        this.gw.log.warn("could not record a device's consent report", {
+        this.gw.log.warn("could not record a device's security event", {
           deviceId: this.deviceId,
           error: errMsg(e),
         });
@@ -1214,7 +1236,13 @@ export class DialInGateway {
     @Inject(DialInMachines)
     readonly machines: Pick<
       DialInMachines,
-      "authenticate" | "isDeviceDeleted" | "recordConnect" | "touch" | "oweProviderOffStops"
+      | "authenticate"
+      | "isDeviceDeleted"
+      | "recordConnect"
+      | "recordKeys"
+      | "recordSignatureRefusal"
+      | "touch"
+      | "oweProviderOffStops"
     >,
     @Inject(DialInHandlers) readonly handlers: Pick<DialInHandlers, "forDevice" | "switchedOff">,
     @Inject(LockService) readonly locks: Pick<LockService, "hold">,

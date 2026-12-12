@@ -1,4 +1,5 @@
-import { DIAL_IN_PROTOCOL_RE } from "@capybara-hq/plugin-sdk";
+import { DIAL_IN_PROTOCOL_RE, SIGNING_KEY_ID_RE } from "@capybara-hq/plugin-sdk";
+import { DEVICE_PINNED_KEYS_MAX } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
 import { DeviceName } from "../devices/dto.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -45,6 +46,11 @@ export const DeviceConfirmBody = z
     orgId: z.string().min(1).max(100),
     provider: ProviderName,
     deviceId: z.uuid().optional(),
+    keyIds: z
+      .array(z.string().regex(SIGNING_KEY_ID_RE))
+      .max(DEVICE_PINNED_KEYS_MAX)
+      .refine((ids) => new Set(ids).size === ids.length, "Signing keys must be distinct")
+      .optional(),
     name: DeviceName.optional(),
   })
   .strict()

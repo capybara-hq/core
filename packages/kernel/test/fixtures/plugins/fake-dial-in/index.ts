@@ -505,6 +505,11 @@ export default defineExtension(
             suggestedName: string;
           }[];
         },
+        async deliverSigned(device, op, signal) {
+          return (await relay(device.deviceId, "signed", op, signal)) as Awaited<
+            ReturnType<NonNullable<DeviceProvider["deliverSigned"]>>
+          >;
+        },
         async ensureService(h, spec, signal, opts) {
           if (opts?.ifRunning === true)
             return (await serviceCall(

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { keyFingerprint, statementDigestId } from "@capybara-hq/plugin-sdk";
+import {
+  createFakePasskey,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -18,6 +24,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { seedSigningDelegation } from "../signing/fixtures.js";
 
 /**
  * Machine rows and credentials (environments spec §13.2): one active machine per device
@@ -230,5 +237,204 @@ describe("DialInMachines", () => {
       .where("id", "=", m.machineId)
       .executeTakeFirstOrThrow();
     expect(later.last_seen_at?.getTime()).toBeGreaterThan(Date.now() - 10_000);
+  });
+});
+
+it("a new hello keys revision bumps authority and preserves unknown machine keys", async () => {
+  const m = await connected(ownerId);
+  const { key } = await createFakePasskey({ origin: "https://cap.example", rpId: "cap.example" });
+  const fingerprint = await keyFingerprint(key.publicKeySpki);
+  const report = {
+    keys: [{ keyId: key.keyId, fingerprint }],
+    keysRevision: { epoch: randomUUID(), revision: 1 },
+  };
+  const epoch = () =>
+    db
+      .selectFrom("permission_authority_epochs")
+      .select("revision")
+      .where("kind", "=", "device")
+      .where("id", "=", m.deviceId)
+      .executeTakeFirst();
+  const before = await epoch();
+  const program = { version: "0.1.0", os: "linux", arch: "x64" };
+  await withOrgScope(orgId, () => machines.recordConnect(m.machineId, program, undefined, report));
+  const after = await epoch();
+  expect(after).not.toEqual(before);
+  await withOrgScope(orgId, () => machines.recordConnect(m.machineId, program, undefined, report));
+  expect(await epoch()).toEqual(after);
+  const row = await db
+    .selectFrom("device_machines")
+    .select(["pinned_keys", "keys_revision"])
+    .where("org_id", "=", orgId)
+    .where("id", "=", m.machineId)
+    .executeTakeFirstOrThrow();
+  expect(row).toEqual({
+    pinned_keys: [{ keyId: key.keyId, fingerprint, clientName: null }],
+    keys_revision: { ...report.keysRevision, enrolledAt: expect.any(Number) },
+  });
+  await withOrgScope(orgId, () =>
+    machines.logOut({
+      orgId,
+      deviceId: m.deviceId,
+      machineId: m.machineId,
+      accountId: ownerId,
+    }),
+  );
+  expect(
+    await db
+      .selectFrom("device_machines")
+      .select(["pinned_keys", "keys_revision"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", m.machineId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ pinned_keys: null, keys_revision: null });
+});
+
+it("re-enrollment revokes every live delegation and clears remembered signatures", async () => {
+  const { deviceId, machineId } = await connected(ownerId);
+  const report = { keys: [], keysRevision: { epoch: randomUUID(), revision: 0 } };
+  await withOrgScope(orgId, () => machines.recordKeys(machineId, report));
+  const a = await seedSigningDelegation(db, {
+    orgId,
+    accountId: ownerId,
+    deviceId,
+    keyId: "first",
+  });
+  const b = await seedSigningDelegation(db, {
+    orgId,
+    accountId: ownerId,
+    deviceId,
+    keyId: "second",
+  });
+  await db
+    .insertInto("device_private_hosts")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: deviceId,
+      host: "db.corp",
+      granted_by: ownerId,
+      signature: "{}",
+    })
+    .execute();
+  await db
+    .insertInto("device_projects")
+    .values({
+      device_id: deviceId,
+      name: "project",
+      path: "/home/owner/project",
+      created_by: ownerId,
+      signature: "{}",
+    })
+    .execute();
+
+  await withOrgScope(orgId, () =>
+    machines.recordKeys(machineId, {
+      keys: [],
+      keysRevision: { epoch: randomUUID(), revision: 0 },
+    }),
+  );
+  const rows = await db
+    .selectFrom("device_delegations")
+    .select(["revoked_at", "revoked_reason"])
+    .where("org_id", "=", orgId)
+    .where("id", "in", [a.id, b.id])
+    .execute();
+  expect(rows).toEqual(
+    Array(2).fill({ revoked_at: expect.any(Date), revoked_reason: "re-enrolled" }),
+  );
+  expect(
+    await db
+      .selectFrom("device_private_hosts")
+      .select("signature")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirst(),
+  ).toEqual({ signature: null });
+  expect(
+    await db
+      .selectFrom("device_projects")
+      .select("signature")
+      .where("device_id", "=", deviceId)
+      .executeTakeFirst(),
+  ).toEqual({ signature: null });
+});
+
+it("logout revokes the device's delegations", async () => {
+  const { deviceId, machineId } = await connected(ownerId);
+  const { id } = await seedSigningDelegation(db, {
+    orgId,
+    accountId: ownerId,
+    deviceId,
+    keyId: "signer",
+  });
+  await withOrgScope(orgId, () =>
+    machines.logOut({ orgId, deviceId, machineId, accountId: ownerId }),
+  );
+  expect(
+    await db
+      .selectFrom("device_delegations")
+      .select(["revoked_at", "revoked_reason"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", id)
+      .executeTakeFirst(),
+  ).toEqual({
+    revoked_at: expect.any(Date),
+    revoked_reason: "logout",
+  });
+});
+
+it("a keys revision audits a local removal and revokes the device's delegations from that key", async () => {
+  const { deviceId, machineId } = await connected(ownerId);
+  const { key } = await createFakePasskey({ origin: "https://cap.example", rpId: "cap.example" });
+  const fingerprint = await keyFingerprint(key.publicKeySpki);
+  const epoch = randomUUID();
+  await withOrgScope(orgId, () =>
+    machines.recordKeys(machineId, {
+      keys: [{ keyId: key.keyId, fingerprint }],
+      keysRevision: { epoch, revision: 0 },
+    }),
+  );
+  const delegated = await seedSigningDelegation(db, {
+    orgId,
+    accountId: ownerId,
+    deviceId,
+    keyId: key.keyId,
+  });
+  await withOrgScope(orgId, () =>
+    machines.recordKeys(machineId, {
+      keys: [],
+      keysRevision: { epoch, revision: 1 },
+    }),
+  );
+  const removed = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("org_id", "=", orgId)
+    .where("action", "=", "device.key_removed")
+    .where("target", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  expect(removed.detail).toMatchObject({
+    deviceId,
+    keyId: key.keyId,
+    fingerprint,
+    clientName: null,
+  });
+  const delegation = await db
+    .selectFrom("device_delegations")
+    .select(["revoked_at", "revoked_reason"])
+    .where("org_id", "=", orgId)
+    .where("id", "=", delegated.id)
+    .executeTakeFirstOrThrow();
+  expect(delegation).toEqual({ revoked_at: expect.any(Date), revoked_reason: "key_removed" });
+  const operation = await db
+    .selectFrom("device_signed_ops")
+    .select("payload")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  expect(operation.payload).toEqual({
+    type: "revocations",
+    digests: [await statementDigestId(delegated.statement)],
   });
 });

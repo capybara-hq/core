@@ -83,6 +83,7 @@
   "sandbox/sandbox.dual.test.ts",
   "setup/setup-checks.dual.test.ts",
   "shares/shares.dual.test.ts",
+  "signing/signed-ops.container.test.ts",
   "skills/agent-skill-sharing.dual.test.ts",
   "skills/m5-segment3.dual.test.ts",
   "subagents/forked-skill.dual.test.ts",

@@ -97,6 +97,12 @@ import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import {
+  DEVICE_SIGNED_OPS_JOB,
+  SignedOps,
+  type SignedOpsJobData,
+  SignedOpsModule,
+} from "../signing/signed-ops.js";
+import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
   PlatformIconObjects,
@@ -199,6 +205,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
+    @Inject(SignedOps) private readonly signedOps: Pick<SignedOps, "deliver">,
   ) {
     super();
   }
@@ -421,6 +428,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           AbortSignal.timeout(LOOPBACK_REFRESH_TIMEOUT_MS),
         );
         return;
+      case DEVICE_SIGNED_OPS_JOB:
+        await this.signedOps.deliver(job.data as SignedOpsJobData);
+        return;
       // a revoked private host: the device's commands that may hold it are killed by their exec
       // tags. A failure throws (the job is retried); once its retries are spent the row stays
       // owed and the sweep owes it again (`PrivateHostKills`)
@@ -520,6 +530,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     ClientModule,
     // a revoked private host's owed kill
     PrivateHostKillsModule,
+    SignedOpsModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [

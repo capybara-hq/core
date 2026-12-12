@@ -1,0 +1,596 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type ExpectedSubject,
+  keyFingerprint,
+  type PinnedKey,
+  type SignedApproval,
+  type SignedStatement,
+  statementDigestId,
+  statementIssue,
+  verifySignedApproval,
+} from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable } from "@nestjs/common";
+import type { Redis } from "ioredis";
+import { sql } from "kysely";
+import { EventLog } from "../conversations/event-log.js";
+import { ApiError } from "../errors.js";
+import { audit } from "../identity/audit.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { LockService } from "../infra/lock/lock.service.js";
+import { REDIS } from "../infra/tokens.js";
+import { jsonbBytes, STATEMENT_BYTES } from "./dto.js";
+import { SignedOps } from "./signed-ops.js";
+import { liveSigningKeys, pinnedSigningKey, signingOrigin } from "./signing-keys.service.js";
+
+export const SIGNATURE_UNAVAILABLE_TEXT =
+  "Connect a signing key: run capybara-device keys add on the computer.";
+
+export interface SigningRequest {
+  id: string;
+  statement: SignedStatement;
+  challenge: string;
+  allowCredentials: { type: "public-key"; id: string; keyId: string }[];
+}
+
+interface RequestInput {
+  orgId: string;
+  accountId: string;
+  deviceId: string;
+  conversationId?: string;
+  statement: SignedStatement;
+}
+
+interface PendingRequest extends SigningRequest {
+  machineId: string;
+  epoch: string;
+  dedupeKey: string;
+  approval?: SignedApproval;
+}
+
+export interface MirroredSigningKey {
+  keyId: string;
+  fingerprint: string;
+  clientName: string | null;
+}
+
+export function mirroredSigningKeys(value: unknown): MirroredSigningKey[] {
+  return Array.isArray(value) ? (value as MirroredSigningKey[]) : [];
+}
+
+const requestKey = (orgId: string, accountId: string, id: string) =>
+  `signing:request:${orgId}:${accountId}:${id}`;
+const deviceIndex = (orgId: string, accountId: string, deviceId: string) =>
+  `signing:device:${orgId}:${accountId}:${deviceId}`;
+
+// The request and index become visible together. A subject points to at most one live request.
+const CREATE_REQUEST = `
+local existing = redis.call('GET', KEYS[3])
+if existing then return existing end
+redis.call('SET', KEYS[1], ARGV[1], 'PXAT', ARGV[2])
+redis.call('SET', KEYS[3], KEYS[1], 'PXAT', ARGV[2])
+if ARGV[3] == '1' then
+  redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[4])
+  redis.call('ZADD', KEYS[2], ARGV[2], KEYS[1])
+  local ttl = redis.call('PTTL', KEYS[2])
+  if ttl < tonumber(ARGV[2]) - tonumber(ARGV[4]) then
+    redis.call('PEXPIREAT', KEYS[2], ARGV[2])
+  end
+end
+return KEYS[1]`;
+
+const COMPLETE_REQUEST = `
+if redis.call('SET', KEYS[1], ARGV[1], 'XX', 'KEEPTTL') then
+  if redis.call('GET', KEYS[2]) == KEYS[1] then redis.call('DEL', KEYS[2]) end
+  redis.call('ZREM', KEYS[3], KEYS[1])
+end`;
+
+function unavailable() {
+  return new ApiError("signature_unavailable", SIGNATURE_UNAVAILABLE_TEXT);
+}
+
+function refused(reason: string) {
+  return new ApiError(
+    "approval_signature_invalid",
+    "The signature does not authorize this request.",
+    [{ reason }],
+  );
+}
+
+function view({ id, statement, challenge, allowCredentials }: PendingRequest): SigningRequest {
+  return { id, statement, challenge, allowCredentials };
+}
+
+@Injectable()
+export class SigningRequests {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(LockService) private readonly locks: LockService,
+    @Inject(SignedOps) private readonly ops: SignedOps,
+    @Inject(EventLog) private readonly events: EventLog,
+  ) {}
+
+  async ownerOf(orgId: string, deviceId: string): Promise<string | null> {
+    const row = await this.kdb.db
+      .selectFrom("devices")
+      .select("owner_account_id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("owner_kind", "=", "personal")
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return row?.owner_account_id ?? null;
+  }
+
+  async create(input: RequestInput): Promise<SigningRequest> {
+    const { statement, orgId, accountId, deviceId, conversationId } = input;
+    const now = Date.now();
+    if (
+      statement.orgId !== orgId ||
+      statement.deviceId !== deviceId ||
+      statement.conversationId !== conversationId ||
+      statement.origin !== signingOrigin(this.config).origin ||
+      statement.expiresAt <= now ||
+      statementIssue(statement) !== null ||
+      jsonbBytes(statement) > STATEMENT_BYTES
+    )
+      throw new ApiError(
+        "validation_failed",
+        "Give a valid signing statement bound to this device.",
+      );
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    if (device.logged_out_at || !machine?.epoch) throw unavailable();
+    const keys = await this.keys(orgId, accountId, machine.pinned_keys);
+    if (keys.length === 0) throw unavailable();
+    if (conversationId !== undefined) {
+      const conversation = await this.kdb.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", conversationId)
+        .where("account_id", "=", accountId)
+        .where("deleted_at", "is", null)
+        .executeTakeFirst();
+      if (!conversation) throw new ApiError("not_found", "The conversation is unavailable.");
+    }
+    const index = deviceIndex(orgId, accountId, deviceId);
+    const dedupe = createHash("sha256")
+      .update(
+        JSON.stringify({
+          kind: statement.kind,
+          subject: statement.subject,
+          machine: machine.id,
+          epoch: machine.epoch,
+          ...(statement.kind !== "machine-consent" && { nonce: statement.nonce }),
+        }),
+      )
+      .digest("hex");
+    const request: PendingRequest = {
+      id: randomUUID(),
+      statement,
+      challenge: await statementDigestId(statement),
+      allowCredentials: keys.flatMap(({ key, credentialId }) =>
+        credentialId === null ? [] : [{ type: "public-key", id: credentialId, keyId: key.keyId }],
+      ),
+      machineId: machine.id,
+      epoch: machine.epoch,
+      dedupeKey: `${index}:${dedupe}`,
+    };
+    const key = requestKey(orgId, accountId, request.id);
+    const selected = await this.redis.eval(
+      CREATE_REQUEST,
+      3,
+      key,
+      index,
+      request.dedupeKey,
+      JSON.stringify(request),
+      String(statement.expiresAt),
+      conversationId === undefined ? "1" : "0",
+      String(now),
+    );
+    const stored = selected === key ? request : await this.read(String(selected));
+    if (!stored)
+      throw new ApiError("not_found", "The signing request expired. Try the operation again.");
+    if (
+      stored.statement.kind === "machine-consent" &&
+      stored.statement.conversationId &&
+      !stored.approval
+    ) {
+      await this.events.append(stored.statement.conversationId, [
+        {
+          type: "machine_consent_requested",
+          payload: { kind: "machine-consent", signingRequest: view(stored) },
+          idemKey: `machine-consent-request:${stored.id}`,
+        },
+      ]);
+    }
+    return view(stored);
+  }
+
+  async listDevice(orgId: string, accountId: string, deviceId: string): Promise<SigningRequest[]> {
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    if (device.logged_out_at || !machine?.epoch) return [];
+    const ids = await this.redis.zrevrangebyscore(
+      deviceIndex(orgId, accountId, deviceId),
+      "+inf",
+      Date.now(),
+      "LIMIT",
+      0,
+      100,
+    );
+    if (ids.length === 0) return [];
+    return (await this.redis.mget(...ids)).flatMap((value) => {
+      const r = value === null ? null : (JSON.parse(value) as PendingRequest);
+      return r && !r.approval && r.machineId === machine.id && r.epoch === machine.epoch
+        ? [view(r)]
+        : [];
+    });
+  }
+
+  async assert(
+    orgId: string,
+    accountId: string,
+    id: string,
+    approval: SignedApproval,
+  ): Promise<void> {
+    const key = requestKey(orgId, accountId, id);
+    await this.locks.run(
+      `signing-request:${orgId}:${accountId}:${id}`,
+      { ttlMs: 20_000 },
+      async (lock) => {
+        const request = await this.read(key);
+        if (!request)
+          throw new ApiError("not_found", "The signing request expired. Try the operation again.");
+        const reason = await this.accept(orgId, accountId, request, approval);
+        if (reason !== null) throw refused(reason);
+        lock.lost.throwIfAborted();
+        await this.redis.eval(
+          COMPLETE_REQUEST,
+          3,
+          key,
+          request.dedupeKey,
+          deviceIndex(orgId, accountId, request.statement.deviceId),
+          JSON.stringify({ ...request, approval }),
+        );
+      },
+    );
+  }
+
+  /** The verified response of a short-lived request, for the operation that originally created it. */
+  async result(orgId: string, accountId: string, id: string): Promise<SignedApproval | null> {
+    const request = await this.read(requestKey(orgId, accountId, id));
+    if (!request?.approval) return null;
+    const { deviceId } = request.statement;
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    if (
+      device.logged_out_at ||
+      machine?.id !== request.machineId ||
+      machine.epoch !== request.epoch
+    )
+      return null;
+    const keys = await this.keys(orgId, accountId, machine.pinned_keys);
+    return keys.some(({ key }) => key.keyId === request.approval?.keyId) ? request.approval : null;
+  }
+
+  @Transactional()
+  private async accept(
+    orgId: string,
+    accountId: string,
+    request: PendingRequest,
+    approval: SignedApproval,
+  ) {
+    const expected = request.statement;
+    const { deviceId } = expected;
+    const device = await this.device(orgId, accountId, deviceId, true);
+    const machine = await this.machine(orgId, deviceId);
+    if (
+      device.logged_out_at ||
+      !machine?.epoch ||
+      !machine.pinned_keys?.length ||
+      machine.id !== request.machineId ||
+      machine.epoch !== request.epoch
+    )
+      throw unavailable();
+    if (request.approval) {
+      if (isDeepStrictEqual(request.approval, approval)) return null;
+      return this.auditRefusal(orgId, accountId, deviceId, expected.kind, "replayed");
+    }
+    if ((await statementDigestId(expected)) !== (await statementDigestId(approval.statement)))
+      return this.auditRefusal(orgId, accountId, deviceId, expected.kind, "bad_signature");
+    const binding: ExpectedSubject =
+      expected.kind === "delegation"
+        ? { kind: "delegation" }
+        : { kind: expected.kind, subject: expected.subject, lifetime: expected.lifetime };
+    const reason = await this.verify(
+      orgId,
+      accountId,
+      deviceId,
+      machine.pinned_keys,
+      binding,
+      approval,
+      machine.keys_revision?.enrolledAt,
+    );
+    if (reason !== null) return reason;
+    if (expected.kind === "machine-consent") {
+      if (!(await this.recordExists(orgId, deviceId, approval))) {
+        await this.ops.owe(orgId, deviceId, { type: "record", approval });
+        await audit(this.kdb.db, {
+          orgId,
+          actorAccountId: accountId,
+          action: "device.machine_consent_signed",
+          target: deviceId,
+          detail: { deviceId, subject: expected.subject, keyId: approval.keyId },
+        });
+      }
+      if (expected.conversationId) {
+        const conversationId = expected.conversationId;
+        const [event] = await this.events.appendIn(conversationId, [
+          {
+            type: "machine_consent_signed",
+            payload: { signingRequestId: request.id },
+            idemKey: `machine-consent-signed:${request.id}`,
+          },
+        ]);
+        if (event) afterCommit(() => this.events.notify(conversationId, event.seq));
+      }
+    }
+    return null;
+  }
+
+  @Transactional()
+  async removeMachineConsent(
+    orgId: string,
+    accountId: string,
+    deviceId: string,
+    approval: SignedApproval,
+  ) {
+    const device = await this.device(orgId, accountId, deviceId, true);
+    const machine = await this.machine(orgId, deviceId);
+    if (device.logged_out_at || !machine?.epoch) throw unavailable();
+    const reason = await this.verify(
+      orgId,
+      accountId,
+      deviceId,
+      machine.pinned_keys,
+      { kind: "machine-consent-remove", subject: approval.statement.subject, lifetime: "device" },
+      approval,
+      machine.keys_revision?.enrolledAt,
+    );
+    if (reason === null && !(await this.recordExists(orgId, deviceId, approval))) {
+      await this.ops.owe(orgId, deviceId, { type: "record", approval });
+    }
+    return reason;
+  }
+
+  async machineConsents(orgId: string, accountId: string, deviceId: string) {
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    return {
+      consent: device.logged_out_at ? null : (machine?.consent ?? null),
+      keys: device.logged_out_at ? [] : mirroredSigningKeys(machine?.pinned_keys),
+    };
+  }
+
+  @Transactional()
+  async removeKey(orgId: string, accountId: string, keyId: string, approvals: SignedApproval[]) {
+    const db = this.kdb.db;
+    const devices = await db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("owner_account_id", "=", accountId)
+      .where("deleted_at", "is", null)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    const key = await liveSigningKeys(db, orgId, accountId)
+      .where("key_id", "=", keyId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!key) throw new ApiError("not_found", "Signing key not found.");
+    const machines = await db
+      .selectFrom("device_machines")
+      .select(["device_id", "pinned_keys", "keys_revision"])
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("revoked_at", "is", null)
+      .where("device_id", "in", devices.length ? devices.map((device) => device.id) : [""])
+      .execute();
+    const affected = machines.filter((m) =>
+      mirroredSigningKeys(m.pinned_keys).some((pin) => pin.keyId === keyId),
+    );
+    const byDevice = new Map(affected.map((machine) => [machine.device_id, machine]));
+    const supplied = new Set(approvals.map((approval) => approval.statement.deviceId));
+    const missing = () =>
+      new ApiError(
+        "signature_required",
+        "Sign one key removal on each device that pinned this key.",
+        [{ deviceIds: [...byDevice.keys()] }],
+      );
+    if (affected.length !== approvals.length || supplied.size !== approvals.length) throw missing();
+    const counters = new Map<string, number>();
+    for (const approval of approvals) {
+      const m = byDevice.get(approval.statement.deviceId);
+      if (!m) throw missing();
+      if (approval.keyId === keyId)
+        return this.auditRefusal(orgId, accountId, m.device_id, "key-remove", "unknown_key");
+      const reason = await this.verify(
+        orgId,
+        accountId,
+        m.device_id,
+        m.pinned_keys,
+        { kind: "key-remove", subject: keyId, lifetime: "device" },
+        approval,
+        m.keys_revision?.enrolledAt,
+        counters,
+      );
+      if (reason !== null) return reason;
+    }
+    for (const [key, count] of counters) await this.storeCounter(orgId, accountId, key, count);
+    await this.ops.revokeKeyDelegations(orgId, accountId, keyId);
+    for (const approval of approvals)
+      await this.ops.owe(orgId, approval.statement.deviceId, { type: "record", approval });
+    await db
+      .updateTable("account_signing_keys")
+      .set({ revoked_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("key_id", "=", keyId)
+      .execute();
+    await audit(db, {
+      orgId,
+      actorAccountId: accountId,
+      action: "device.key_removed",
+      target: keyId,
+      detail: {
+        keyId,
+        clientName: key.client_name,
+        fingerprint: await keyFingerprint(key.public_key_spki),
+      },
+    });
+    return null;
+  }
+
+  private async read(key: string): Promise<PendingRequest | null> {
+    const raw = await this.redis.get(key);
+    return raw === null ? null : (JSON.parse(raw) as PendingRequest);
+  }
+
+  private async device(orgId: string, accountId: string, deviceId: string, lock = false) {
+    const query = this.kdb.db
+      .selectFrom("devices")
+      .select("logged_out_at")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("owner_account_id", "=", accountId)
+      .where("owner_kind", "=", "personal")
+      .where("deleted_at", "is", null);
+    const row = await (lock ? query.forNoKeyUpdate() : query).executeTakeFirst();
+    if (!row) throw new ApiError("device.not_found", "The device is unavailable.");
+    return row;
+  }
+
+  private machine(orgId: string, deviceId: string) {
+    return this.kdb.db
+      .selectFrom("device_machines")
+      .select([
+        "id",
+        "pinned_keys",
+        "consent",
+        "keys_revision",
+        sql<string | null>`keys_revision->>'epoch'`.as("epoch"),
+      ])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirst();
+  }
+
+  private async keys(orgId: string, accountId: string, pinned: unknown, lock = false) {
+    const pins = new Map(mirroredSigningKeys(pinned).map((pin) => [pin.keyId, pin.fingerprint]));
+    if (pins.size === 0) return [];
+    const query = liveSigningKeys(this.kdb.db, orgId, accountId)
+      .where("key_id", "in", [...pins.keys()])
+      .orderBy("key_id");
+    const keys = await (lock ? query.forUpdate() : query).execute();
+    const candidates: { key: PinnedKey; credentialId: string | null }[] = [];
+    for (const row of keys)
+      if (pins.get(row.key_id) === (await keyFingerprint(row.public_key_spki)))
+        candidates.push({ key: pinnedSigningKey(row), credentialId: row.credential_id });
+    return candidates;
+  }
+
+  private async verify(
+    orgId: string,
+    accountId: string,
+    deviceId: string,
+    pinned: unknown,
+    expect: ExpectedSubject,
+    approval: SignedApproval,
+    enrolledAt?: number,
+    counters?: Map<string, number>,
+  ): Promise<string | null> {
+    const keys = await this.keys(orgId, accountId, pinned, true);
+    if (keys.length === 0) throw unavailable();
+    const signing = keys.find(({ key }) => key.keyId === approval.keyId);
+    const url = signingOrigin(this.config);
+    const result = await verifySignedApproval(approval, {
+      keys:
+        signing &&
+        (approval.signature.type !== "webauthn" ||
+          signing.credentialId === approval.signature.credentialId)
+          ? [
+              {
+                ...signing.key,
+                signCount: counters?.get(signing.key.keyId) ?? signing.key.signCount,
+              },
+            ]
+          : [],
+      origin: url.origin,
+      rpId: url.hostname,
+      orgId,
+      deviceId,
+      expect,
+      now: Date.now(),
+      ...(enrolledAt !== undefined && { enrolledAt }),
+    });
+    if (!result.valid)
+      return this.auditRefusal(orgId, accountId, deviceId, approval.statement.kind, result.reason);
+    if (counters) counters.set(result.keyId, result.newSignCount);
+    else await this.storeCounter(orgId, accountId, result.keyId, result.newSignCount);
+    return null;
+  }
+
+  private storeCounter(orgId: string, accountId: string, keyId: string, signCount: number) {
+    return this.kdb.db
+      .updateTable("account_signing_keys")
+      .set({ sign_count: signCount })
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("key_id", "=", keyId)
+      .execute();
+  }
+
+  private async recordExists(orgId: string, deviceId: string, approval: SignedApproval) {
+    const row = await this.kdb.db
+      .selectFrom("device_signed_ops")
+      .select("seq")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("kind", "=", "record")
+      .where(
+        sql<boolean>`payload @> ${JSON.stringify({ approval: { statement: approval.statement } })}::jsonb`,
+      )
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  private async auditRefusal(
+    orgId: string,
+    accountId: string,
+    deviceId: string,
+    kind: string,
+    reason: string,
+  ) {
+    await audit(this.kdb.db, {
+      orgId,
+      actorAccountId: accountId,
+      action: "device.signature_refused",
+      target: deviceId,
+      detail: { deviceId, kind, reason },
+    });
+    return reason;
+  }
+}
+
+export { refused as signingRefusal };

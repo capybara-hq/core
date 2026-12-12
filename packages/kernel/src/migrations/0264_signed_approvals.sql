@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS device_delegations (
   FOREIGN KEY (org_id, task_id) REFERENCES automations(org_id, id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS device_delegations_live_key_idx
+  ON device_delegations (org_id, (signature->>'keyId')) WHERE revoked_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS device_delegations_org_account_idx
   ON device_delegations (org_id, account_id);
 CREATE INDEX IF NOT EXISTS device_delegations_device_idx ON device_delegations (device_id);

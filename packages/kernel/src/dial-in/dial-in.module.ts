@@ -3,6 +3,7 @@ import { DeviceProviderSelectionModule } from "../devices/device-provider-select
 import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
+import { SignedOpsModule } from "../signing/signed-ops.js";
 import { DialInHandlers } from "./handlers.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines } from "./machines.js";
@@ -18,6 +19,7 @@ import { DialInRelayModule } from "./relay.module.js";
  */
 @Module({
   imports: [
+    SignedOpsModule,
     DialInRelayModule,
     DeviceProviderSelectionModule,
     ExtensionRegistryModule,

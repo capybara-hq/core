@@ -40,6 +40,7 @@ import { DeviceProviders } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
+import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
 import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scope.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
@@ -294,6 +295,7 @@ export class HostServiceAccess {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The notice of a device provider switched off ({@link announceProviderOff}). */
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
+    @Inject(MachineConsentSigning) private readonly consentSigning: MachineConsentSigning,
   ) {}
 
   private get db() {
@@ -377,6 +379,23 @@ export class HostServiceAccess {
           // refused before anything started (consent, gate): nothing runs where nothing ran
           if (found.state !== "running" && e instanceof DeviceAccessError)
             await this.unplace(a, caller.extension, name);
+          if (e instanceof DeviceAccessError && e.code === "host_consent_missing" && e.details) {
+            const consent = await this.gate.consent(a.orgId, a.deviceId);
+            const service = { service: id, digest, entry: spec.entry };
+            const request = await this.consentSigning.offer({
+              orgId: a.orgId,
+              deviceId: a.deviceId,
+              ...(a.call && { conversationId: a.call.conversationId }),
+              subject: consent === "on" ? service : { switch: "host-services", ...service },
+              reason: e.details.reason,
+              ...(e.details.prompt !== undefined && { prompt: e.details.prompt }),
+            });
+            if (request)
+              throw new DeviceAccessError(e.code, e.message, {
+                cause: e,
+                details: { ...e.details, signingRequestId: request.id },
+              });
+          }
           throw e;
         }
         if (started.state === "running") {

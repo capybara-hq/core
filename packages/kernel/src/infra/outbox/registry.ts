@@ -596,6 +596,18 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  "device-signed-ops": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "The device lock orders deliveries by seq; acknowledged and definitively refused rows are skipped, and the machine deduplicates a retried statement",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 15,
+      backoff: { type: "exponential", delay: 2_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `sandbox/private-hosts.ts` PRIVATE_HOST_REVOKE_JOB: owed by the transaction that revokes a
   // remembered private host (`DevicePrivateHosts.revoke`), under `privateHostRevokeJobId`, and
   // owed again by `PrivateHostKills.sweep` under `<that id>-w<window>` while the kill stays owed.

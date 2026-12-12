@@ -449,6 +449,19 @@ type EventBody =
       payload: { step: number; callId: string; appId: string; appName: string; reconnect?: true };
     }
   | {
+      type: "machine_consent_requested";
+      payload: {
+        kind: "machine-consent";
+        signingRequest: {
+          id: string;
+          statement: Record<string, unknown>;
+          challenge: string;
+          allowCredentials: { type: "public-key"; id: string; keyId: string }[];
+        };
+      };
+    }
+  | { type: "machine_consent_signed"; payload: { signingRequestId: string } }
+  | {
       type: "approval_requested";
       payload: {
         step: number;
