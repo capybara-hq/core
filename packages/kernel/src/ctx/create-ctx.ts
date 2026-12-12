@@ -1506,6 +1506,15 @@ export function createExtensionContext(
             await host(serviceOf(req));
             return backend().hostRequest(caller, at, req);
           },
+          // Task 8b replaces this
+          requestSignature: async () => {
+            throw new DeviceAccessError(
+              "signature_unavailable",
+              "signed approvals are not wired yet",
+            );
+          },
+          // Task 8b replaces this
+          delegations: async () => [],
           // stopping stays possible after the permission is revoked
           stopHostService: async (at, service) => backend().stopHostService(caller, at, service),
           personalDevices: async (args) => {

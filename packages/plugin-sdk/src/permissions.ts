@@ -3,6 +3,7 @@ import {
   credentialPlacementsSchema,
 } from "./credential-placement.js";
 import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./device-provider.js";
+import type { SigningTextTemplate } from "./device-signing-text.js";
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
 import { HTTP_ACCESS, type HttpPermission, httpRouteProblems } from "./http-access.js";
@@ -159,6 +160,8 @@ export interface ExtensionPermissions {
      * outside the device sandbox (`DeviceServiceSpec.host`).
      */
     hostServices?: string[];
+    /** Reviewed signing text templates, keyed by id. At most 16, with 300 characters per language. */
+    signingTexts?: Record<string, SigningTextTemplate>;
   };
   /**
    * `ctx.triggers`: the event types this extension may emit (at most {@link TRIGGER_MAX_TYPES},
@@ -667,14 +670,18 @@ function validateNormalizedPermissions(
       !isObj(p.deviceAccess) ||
       Object.keys(p.deviceAccess).some(
         (k) =>
-          k !== "services" && k !== "loopbackPorts" && k !== "siteAccess" && k !== "hostServices",
+          k !== "services" &&
+          k !== "loopbackPorts" &&
+          k !== "siteAccess" &&
+          k !== "hostServices" &&
+          k !== "signingTexts",
       ) ||
       (p.deviceAccess.loopbackPorts !== undefined &&
         typeof p.deviceAccess.loopbackPorts !== "boolean") ||
       (p.deviceAccess.siteAccess !== undefined && typeof p.deviceAccess.siteAccess !== "boolean")
     ) {
       errs.push(
-        "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean, hostServices?: string[] }",
+        "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean, hostServices?: string[], signingTexts?: Record<string, { zh: string, en: string }> }",
       );
     } else {
       const names = strList("permissions.deviceAccess.services", p.deviceAccess.services, errs);
@@ -702,6 +709,24 @@ function validateNormalizedPermissions(
             errs.push(
               `permissions.deviceAccess.hostServices "${h}" is not in deviceAccess.services`,
             );
+        }
+      }
+      const signingTexts = p.deviceAccess.signingTexts;
+      if (signingTexts !== undefined) {
+        const label = "permissions.deviceAccess.signingTexts";
+        if (!isObj(signingTexts) || Object.keys(signingTexts).length > 16) {
+          errs.push(`${label} must be a record of at most 16 templates`);
+        } else {
+          for (const [id, template] of Object.entries(signingTexts)) {
+            if (
+              !validPermissionPurpose(template) ||
+              [...template.zh].length > 300 ||
+              [...template.en].length > 300
+            )
+              errs.push(
+                `${label} "${id}" needs nonempty zh and en text of at most 300 characters each`,
+              );
+          }
         }
       }
     }

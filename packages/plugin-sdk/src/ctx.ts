@@ -6,6 +6,7 @@ import type {
   ServiceBlockedHost,
 } from "./device-provider.js";
 import type { ConsentState } from "./device-rules.js";
+import type { SignedApproval } from "./device-signed-approval.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
@@ -273,12 +274,40 @@ export interface DeviceAccessCtx {
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
+    options?: { approvals?: SignedApproval[] },
   ): Promise<DeviceServiceStatus>;
-  /** One request to a running host service; `ifRunning` as in {@link request}. */
+  /** One request to a running host service; `ifRunning` as in {@link request}. The service verifies the supplied approvals. */
   hostRequest(
     at: DeviceToolScope | DevicePersonScope,
-    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+    req: {
+      service: string;
+      body: Uint8Array;
+      timeoutMs: number;
+      ifRunning?: boolean;
+      approvals?: SignedApproval[];
+    },
   ): Promise<Uint8Array>;
+  /**
+   * Asks the person to sign a statement for this host service in the tool call's conversation.
+   * `text` names a template in `permissions.deviceAccess.signingTexts`. Throws
+   * `approval_denied` when the person declines or `signature_unavailable` when the device has
+   * no owner or enrolled key.
+   */
+  requestSignature(
+    at: DeviceToolScope,
+    req: {
+      service: string;
+      kind: "host-call" | "delegation";
+      scope: JsonValue;
+      text: string;
+      expiresInMs?: number;
+    },
+  ): Promise<SignedApproval>;
+  /** The person's live delegations for the device and this host service. */
+  delegations(
+    at: DeviceToolScope | DevicePersonScope,
+    req: { service: string },
+  ): Promise<SignedApproval[]>;
   /**
    * Registers the handler of the events a host service of this extension emits (the service
    * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers
