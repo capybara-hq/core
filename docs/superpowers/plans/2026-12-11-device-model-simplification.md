@@ -22,7 +22,7 @@ app's key, phase 2, optional).
 | Phase | Plan | Ships | Deletes |
 |---|---|---|---|
 | 1 | [p1-owner-devices](2026-12-11-device-model-simplification-p1-owner-devices.md) | The owner machine on sandbox-runtime only, with shared loopback on Linux. The fixed rules plus the operation rules (protocol 7). Project and free-mode write roots, and the conversation-scoped directory. Localhost open. The private-host ask, remembered and audited. The consent file and the on-machine dialogs. `services list\|enable\|revoke` and `prompts`. The new host gate and owed stops (machine consent and grant revocation). The Approvals section. Keep awake on the device page. | Docker mode, reach tiers, `policy.json`, the `ceiling` / `policy` / `keep-awake` commands, the Landlock launcher and native helpers, owner reports and owner layers, `reach_capped` / `outside_sandbox_off`, `host_gate_closed`. |
-| 2 | [p2-signed-approvals](2026-12-11-device-model-simplification-p2-signed-approvals.md) | Signed statements and `verifySignedApproval`. Passkey enrollment at connect, and `keys` commands. Signing on widening cards. Delegations (Full access, Approve for me, automations). Machine and kernel verification. Signed remembered hosts. IM links to sign. §6.10: verification for host services, plugin scopes, `host-call`. local-agents enforcing signed modes and answers. The mobile app key (optional). | Server-trusted widening on owner devices. |
+| 2 | [p2-signed-approvals](2026-12-11-device-model-simplification-p2-signed-approvals.md) | Signed statements and `verifySignedApproval`. Passkey enrollment at connect, and `keys` commands. Signing on widening cards. Delegations (Full access, Approve for me, automations). Machine and kernel verification. Signed remembered hosts. IM links to sign. §6.10: verification for host services, plugin scopes, `host-call`. Machine consent answered remotely by a signed statement (§5.4 amendment 2026-12-12). Device protocol 8. local-agents enforcing signed modes and answers. The mobile app key (optional). | Server-trusted widening on owner devices. |
 | 3 | [p3-device-provider-v2](2026-12-11-device-model-simplification-p3-device-provider-v2.md) | The `device-provider@2` contract, declarations and conformance suite. `device-local`, `device-docker` and `device-e2b` on `@2`. Slimmer kernel durability keyed by the exec tag. | `@1`, `permissionSupport`, the operation-scoped surface, the SDK runtime sources, the providers' staged runtimes. |
 | 4 | [p4-cleanup](2026-12-11-device-model-simplification-p4-cleanup.md) | One public-network setting for devices without an owner. AGENTS.md and the device skills. Superseded spec notes. | Loopback port grants, the remaining ceiling layers, their config keys, org settings, columns and tables, the old settings sections. |
 
@@ -57,6 +57,10 @@ milestones):
    end of the phase only. A protocol major bump means every machine runs `capybara-device login`
    again.
 
+A device protocol bump (phase 2: 7 → 8) is parsed strictly by the SDK and by `device-local`'s
+relay, so `device-local` is released before the `@capybara-hq/device` release that speaks it; the
+device's changeset waits until the core pin bump (phase 2 plan, Task 13).
+
 ## Review and execution policy
 
 - Every task with **Review: independent** gets a fresh reviewer on the most capable model, with
@@ -82,8 +86,9 @@ milestones):
     columns, stored keys, approval rows, owed outbox rows), or on the machine at login (stale
     `policy.json`, `host-services.json`, docker-mode credentials).
   - Machines log in again and devices are recreated.
-  - Applied migrations are immutable, so changes go into new migrations (next number at plan
-    time: `0257`).
+  - Applied migrations are immutable, so changes go into new migrations. Phase 1 and other lines
+    took `0257`–`0263`; phase 2 uses `0264` (refreshed 2026-12-12). Each later phase takes the
+    next free number on `main` when its migration task starts, not the number in its plan.
 - Never classify devices as "local" or "cloud" in UI, docs or code concepts. A device shows its
   name and its provider's display name.
 - Metadata (169.254.0.0/16, fe80::/10, 100.100.100.200, fd00:ec2::254, 168.63.129.16, metadata

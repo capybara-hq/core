@@ -235,8 +235,9 @@ and the machine verifies it before pinning K. The person can also re-enroll on t
 
 ```
 { v: 1, origin, orgId, deviceId, kind: "outside-sandbox" | "private-host" | "directory" |
-  "host-service" | "host-call" | "machine-consent" | "delegation" | "key-add" | "key-remove",
-  subject,                 // the command and cwd digest | host | absolute path |
+  "host-service" | "host-call" | "machine-consent" | "machine-consent-remove" | "delegation" |
+  "key-add" | "key-remove",
+  subject,                 // the command, cwd and env digest | host | absolute path |
                            // files digest | scope digest | delegation body | key
   lifetime: "call" | "conversation" | "device",
   service?,                // "<extension>.<service>": host-service and host-call (§6.10)
@@ -322,6 +323,39 @@ them. The maintainer decided that an enrolled key may answer them remotely:
   behavior.
 - **Revoking.** A signed `machine-consent` can be revoked by a signed removal or on the machine
   (`services revoke`, and the outside-sandbox command). Revoking owes the same stops as in §6.2.
+
+**Amendment 2026-12-12 (phase 2 plan refresh; maintainer rulings 1–3).** These replace the
+corresponding points above where they differ:
+
+- **Subjects.** A service subject names the entry too: `{ service, digest, entry }`. When host
+  services are off and a service starts for the first time, one statement answers both, mirroring
+  the machine's combined dialog: `{ switch: "host-services", service, digest, entry }` (ruling 2).
+  `{ switch: "outside-sandbox" }` is unchanged. The digest is the kernel's
+  `deviceServiceFilesDigest` of the start's files, never a value read from the refusal.
+- **Where it is offered (ruling 3).** For every refusal reason except `never` (only the machine
+  changes it), `full` (remove an approval first) and `unreadable`: `not-now`, `timeout`, a queued
+  prompt, `pending`, `changed` ("updated"), `declined`, `rate_limited` and `revoked`. A host start
+  begun from a plugin page has no conversation; its card appears on the device page as a signing
+  request for the device, and the plugin's refusal details name that request.
+- **Signed removal.** A removal is its own kind, `machine-consent-remove`, with the same subjects,
+  sent from the device page.
+- **Replay after revoke.** `machine-consent`, `machine-consent-remove`, `key-add`, `key-remove` and
+  a project's `directory` (`lifetime: device`) are recorded statements: the kernel delivers each
+  once as an owed operation, its `expiresAt` is a delivery window of at most 15 minutes, the machine
+  records the result, and its nonce stays spent until `logout`. Every revocation on the machine
+  (`outside-sandbox off|never`, `services revoke`, `keys remove`) and every applied signed removal
+  records a time; a statement for that subject or key issued before it is refused as `revoked`.
+- **The outside-sandbox subject** is the SHA-256 of the canonical `{ command, cwd, env }` of the
+  exec as sent (plus `background` for a background start), so a changed environment needs a new
+  signature.
+- **Re-login is a clean slate (ruling 1).** A new `login` or `keys add` replaces the pinned keys
+  with the newly enrolled ones; the kernel revokes all of the device's delegations, and statements
+  issued before the enrollment are refused. `logout` clears `keys.json`, the signed consents and the
+  replay and revoked lists on the machine; the kernel revokes the device's delegations, clears its
+  mirrored keys and refuses signing for the logged-out device.
+- **Refusals reach the kernel as scope denials** with a machine-readable head
+  (`approval_signature_invalid[<reason> kind=<kind>]: `), like the outside-sandbox consent head,
+  so every provider relays them unchanged.
 
 This keeps the baseline of §5.5. The person's own key answers, and the deployment cannot forge it.
 Losing all keys still needs the machine.
@@ -525,6 +559,27 @@ pinned keys, read only. Remembered private hosts are revoked on the device page 
 `ceiling`, `policy` and `keep-awake` are deleted. Keep awake moves to the device page, because it
 carries no security meaning **(designer's call)**.
 
+**Phase 2 on the machine (amendment 2026-12-12, plan refresh).**
+
+- Signatures are verified in the program process before any consent dialog, never in an operation
+  worker: a forged approval never shows a dialog.
+- `keys.json`, `replay.json`, `revoked.json` and `signed.json` (recorded project directories) live
+  beside `consent.json`, are written to a temp file, fsynced and renamed, and CLI edits reach the
+  running program through the same poll as the consent file.
+- A consent answered by a signed statement records `signedBy { keyId, clientName, fingerprint }`
+  in the consent file; a queued prompt for the same subject is dropped.
+- `keys add` runs the link flow without the probe and the consent question, and replaces the pinned
+  keys. `login` again does the same; `logout` clears the keys, the signed consents and the replay
+  and revoked lists (§5.4 amendment 2026-12-12).
+- `status` shows the pinned keys and the signed consents.
+- `commands.log` records the signatures that admitted each operation, every refused signature, and
+  every key and consent change with its signer (§6.9).
+- The connect consent text (§5.5) says that from phase 2 every widening approval needs the
+  person's signature and that the machine's own questions can be answered from an enrolled key, so
+  the consent text digest changes.
+- The hello reports the pinned keys and a keys revision; a change sends a `keys` event. The device
+  protocol moves to 8.
+
 ### 6.2 Kernel (`packages/kernel`)
 
 **One rule function.** `effectiveDeviceSandbox(platform, org, device, provider)` and its layers are
@@ -612,6 +667,25 @@ The pinned set on the machine is authoritative. The kernel mirrors it from the m
 that the UI and the fail-fast check have it. Approvals, automation enabling and the Full access or
 Approve for me switch request a signature through the web's WebAuthn call or the app's key API. The
 route gives the web a `signingRequest` (statement plus challenge) and accepts the assertion.
+
+**Amendment 2026-12-12 (phase 2 plan refresh).**
+
+- The kernel stores the machine's reported keys (`device_machines.pinned_keys`) and keys revision
+  when it records a connect, in the same transaction as the consent, and bumps the device authority
+  epoch when the revision moves, as for a consent revision. A new enrollment revokes all of the
+  device's delegations and clears the stored signatures of its remembered private hosts and project
+  directories, so their next use asks for a new signature (§5.4 amendment, ruling 1). A logout
+  revokes the delegations and clears the mirrored keys; signing for a logged-out device is refused
+  with `signature_unavailable`.
+- Revocations, key add and remove, machine consents and project directories are owed to the device
+  as ordered signed operations: one table of owed rows per device, delivered in order by one outbox
+  job kind, acknowledged by the machine. A row the machine refuses is audited
+  (`device.signature_refused`) and not retried.
+- A machine-consent card is built from the refused operation: for a host start from the start's
+  files digest and entry; for outside-sandbox from the consent head of the scope denial. A host
+  start without a conversation raises a signing request on the device instead of a card.
+- Audit adds `device.machine_consent_signed`; `device.key_removed` is written by the removal route
+  and when the machine reports a removed key.
 
 **Kernel durability stays (designer's call).** These guarantees stay, in a slimmer form keyed by the
 `@2` exec tag instead of `SandboxExecutionRef`:
