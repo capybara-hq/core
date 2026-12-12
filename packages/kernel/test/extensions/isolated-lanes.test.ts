@@ -25,6 +25,7 @@ import {
   IsolatedLaneColdStart,
   LANE_COLD_START_BUDGET_MS,
 } from "../../src/extensions/isolated/cold-start.js";
+import { DEMAND_WINDOW_MS } from "../../src/extensions/isolated/demand.js";
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
@@ -94,7 +95,7 @@ vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
 }));
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 
-const manifest = { name: "isolated-fixture" } as StaticExtensionManifest;
+let manifest: StaticExtensionManifest;
 const live = new Set<IsolatedRpcPeer>();
 /** Each org lane's database socket (the mocked multiplexer's lanes), in start order. */
 const dbLanes: { closed: boolean; leases: PgLease[] }[] = [];
@@ -171,6 +172,7 @@ type FixtureLane = {
 const created: FixtureLane[] = [];
 
 beforeEach(() => {
+  manifest = { name: "isolated-fixture" } as StaticExtensionManifest;
   created.length = 0;
   dbLanes.length = 0;
   muxOptions.length = 0;
@@ -252,6 +254,29 @@ function preflight(quota: IsolatedExtensionQuota, orgId: string, principal: stri
 function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): Invocation {
   return { orgId, role, mode: "org", signal };
 }
+
+it("keeps a policy lane beyond the idle timeout and demand window until revocation", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  manifest.permissions = { hooks: ["model.request"], policyHooks: ["model.request"] };
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+    demand: { configuredFloor: () => 0, report() {}, forget() {}, authorize: async () => true },
+  });
+  await lanes.register();
+  const sample = { mode: "org" as const, orgId: "a", demand: { unary: 0, stream: 0 } };
+  const targets = lanes.startupWarmTargets([sample], 2);
+  expect(targets).toEqual([{ mode: "org", orgId: "a", count: 1 }]);
+  const warming = lanes.prewarm(targets, new AbortController().signal, "prewarm");
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(warming).resolves.toBe(true);
+  const original = created.at(-1);
+  await vi.advanceTimersByTimeAsync(DEMAND_WINDOW_MS + STANDARD_CAPACITY.idleReapMs + 1);
+  expect(original && live.has(original.peer)).toBe(true);
+  await expect(lanes.invoke("run", ["first"], org("a"))).resolves.toBe("first");
+  expect(created.at(-1)).toBe(original);
+  lanes.revokeOrg("a");
+  await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs + 1);
+  expect(lanes.warmTargets()).toEqual([]);
+});
 
 it("prewarms an org group without dispatching work and stops sampling on revocation", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });

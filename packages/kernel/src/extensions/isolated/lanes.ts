@@ -1092,7 +1092,13 @@ export class IsolatedLanes {
   }
 
   private configuredWarmFloor(): number {
-    return this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
+    const configured =
+      this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
+    // A cold start can consume the entire policy deadline. Keep one lane for known
+    // groups under the same authorization and capacity limits as other demand floors.
+    return this.options.manifest.permissions?.policyHooks?.length
+      ? Math.max(1, configured)
+      : configured;
   }
 
   private warmFloor(demand: LaneDemandSample["demand"]): number {
