@@ -1,5 +1,5 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
-import { Inject, Injectable, Module } from "@nestjs/common";
+import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
@@ -99,10 +99,13 @@ import { SandboxService } from "../sandbox/sandbox.service.js";
 import {
   DEVICE_SIGNED_OPS_JOB,
   HOST_CONSENT_RETRY_JOB,
+  PROJECT_SIGNATURE_REOFFER_JOB,
   SignedOps,
   type SignedOpsJobData,
   SignedOpsModule,
 } from "../signing/signed-ops.js";
+import { SigningModule } from "../signing/signing.module.js";
+import { SigningRequests } from "../signing/signing-requests.service.js";
 import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
@@ -207,6 +210,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
     @Inject(SignedOps) private readonly signedOps: Pick<SignedOps, "deliver">,
+    @Optional() @Inject(SigningRequests) private readonly signingRequests?: SigningRequests,
   ) {
     super();
   }
@@ -435,6 +439,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case DEVICE_SIGNED_OPS_JOB:
         await this.signedOps.deliver(job.data as SignedOpsJobData);
         return;
+      case PROJECT_SIGNATURE_REOFFER_JOB:
+        await this.signingRequests?.reofferFailedProject(job.data as SignedOpsJobData);
+        return;
       // a revoked private host: the device's commands that may hold it are killed by their exec
       // tags. A failure throws (the job is retried); once its retries are spent the row stays
       // owed and the sweep owes it again (`PrivateHostKills`)
@@ -535,6 +542,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     // a revoked private host's owed kill
     PrivateHostKillsModule,
     SignedOpsModule,
+    SigningModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [

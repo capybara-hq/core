@@ -20,6 +20,8 @@ import {
   managedStartedText,
   managedTaskArtifactPath,
   newTaskId,
+  OUTSIDE_EXEC_MISMATCH_TEXT,
+  OutsideExecSubjectMismatch,
 } from "../../../background/launch.js";
 import { taskReasonText } from "../../../background/render.js";
 import type { BackgroundTaskRow } from "../../../background/store.js";
@@ -186,7 +188,9 @@ export interface BashInput {
 const msFor = (input: BashInput, maxSeconds: number): number =>
   Math.min(input.timeout ?? BASH_DEFAULT_TIMEOUT_SECONDS * 1000, maxSeconds * 1000);
 
-/** Resolve the effect fields once, before asking for a signed outside-sandbox approval. */
+/** Resolve the effect fields before asking for a signed outside-sandbox approval.
+ * Bash has no environment input. Owner-device Bash sends no env override in either launch mode.
+ */
 export function planOutsideExec(
   input: BashInput,
   cwd: string,
@@ -364,7 +368,7 @@ export async function runInBackgroundManaged(
     try {
       await start(s.h, {
         command: signed?.command ?? input.command,
-        cwd: task.workingRoot,
+        cwd: signed?.cwd ?? task.workingRoot,
         ...(signed?.env !== undefined && { env: signed.env }),
         timeoutMs: task.deadlineAt.getTime() - task.startedAt.getTime(),
         maxOutputBytes: LAUNCH_MAX_OUTPUT_BYTES,
@@ -517,6 +521,8 @@ function launchUnconfirmed(taskId: string, text: string): BuiltinResult {
  * earlier work).
  */
 function launchRefusedWhy(e: unknown): { why: string; text?: string } {
+  if (e instanceof OutsideExecSubjectMismatch)
+    return { why: OUTSIDE_EXEC_MISMATCH_TEXT, text: OUTSIDE_EXEC_MISMATCH_TEXT };
   if (e instanceof ApiError && e.code === "signature_unavailable")
     return { why: SIGNATURE_UNAVAILABLE_TEXT, text: SIGNATURE_UNAVAILABLE_TEXT };
   if (isEscalationGrantMissing(e)) return { why: ESCALATION_GRANT_MISSING_LAUNCH_WHY };
@@ -726,7 +732,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
             command: ctx.outsideExec?.command ?? command,
             ...(ctx.outsideExec?.env !== undefined && { env: ctx.outsideExec.env }),
             // the working root: a bound project's root, else the workspace
-            cwd: s.workingRoot,
+            cwd: ctx.outsideExec?.cwd ?? s.workingRoot,
             timeoutMs: ms,
             maxOutputBytes: MAX_OUTPUT_BYTES,
             signal: s.signal,
@@ -755,15 +761,17 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       // with them (`denialHintFor`): none after an address note that says how to run outside the
       // sandbox, so the result carries one instruction about it
       const reported = blocked.length > 0 && deviceId !== "";
+      const projectRefusal =
+        sandboxDenial(r) === "other" ? await ctx.projectWriteRefusal?.() : undefined;
       const denialHint: DenialHint = {
-        full: sandboxDenialHint(r, facts),
+        full: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
         afterAddressFact: sandboxDenialHint(r, facts, true),
       };
       const text =
         formatExec(r, seconds, clamped, workspace) + lowered + (reported ? "" : denialHint.full);
       return {
         content: [{ type: "text", text: withNotices(notices, text) }],
-        isError: r.timedOut || r.exitCode === null,
+        isError: r.timedOut || r.exitCode === null || projectRefusal !== undefined,
         // display only: a non-zero exit is information on the row (not a failure), like `isError`
         view: {
           kind: "command",

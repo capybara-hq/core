@@ -312,7 +312,8 @@ export const PermissionContextV2Schema = z
     }
     if (s.filesystem.kind === "scoped") {
       const { writeDirectories } = s.filesystem;
-      if (!writeDirectories.includes(s.workingRoot))
+      // An owner device can use an unsigned project as its working directory with workspace-only writes.
+      if (p.sandbox?.owner !== true && !writeDirectories.includes(s.workingRoot))
         reject("Writable roots must include the working root");
       if (new Set(writeDirectories).size > 64) reject("At most 64 roots are allowed");
     }
@@ -985,6 +986,22 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
     }),
   ),
   ev("machine_consent_signed", z.object({ signingRequestId: z.uuid() })),
+  ev(
+    "project_signature_requested",
+    z.object({
+      projectName: z.string(),
+      reason: z.enum(["missing", "failed"]),
+      signingRequest: z.object({
+        id: z.uuid(),
+        statement: z.record(z.string(), z.unknown()),
+        challenge: z.string(),
+        answerBy: z.number().int().optional(),
+        allowCredentials: z.array(
+          z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
+        ),
+      }),
+    }),
+  ),
   ev("permission_context", PermissionContextV2Schema),
   /**
    * An ask addressed to the conversation's person that the profile decided without asking (Auto,

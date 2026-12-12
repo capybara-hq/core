@@ -19,9 +19,12 @@ import {
   signedApprovalRefusalOf,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
+import { OutsideExecSubjectMismatch } from "../background/launch.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
 import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
+import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
+import { SigningRequests } from "../signing/signing-requests.service.js";
 import {
   createHeldOperations,
   type HeldProvider,
@@ -768,6 +771,9 @@ export class SandboxService {
     @Optional()
     @Inject(MachineConsentSigning)
     private readonly machineConsentSigning?: MachineConsentSigning,
+    @Optional()
+    @Inject(SigningRequests)
+    private readonly signingRequests?: SigningRequests,
   ) {}
 
   /** Poll interval while waiting for a lease (the leases' own). */
@@ -2058,6 +2064,23 @@ export class SandboxService {
             ),
           );
         const recordRefusal = async (error: unknown) => {
+          if (error instanceof ProjectWriteRefusal && this.signingRequests) {
+            const signing = this.signingRequests;
+            await runOutsideTransaction(() =>
+              signing.offerProjectWrite(
+                ctx.orgId,
+                ctx.actor.accountId,
+                ctx.deviceId,
+                error.project,
+                ctx.holderConversationId,
+              ),
+            );
+          }
+          if (error instanceof OutsideExecSubjectMismatch)
+            this.log.warn("Kernel bug: outside-sandbox dispatch differed from its signed plan", {
+              deviceId: ctx.deviceId,
+              callId: identity.callId,
+            });
           if (signedApprovalRefusalOf(error))
             await runOutsideTransaction(() =>
               this.operationIntents.auditSignatureRefusal(ctx, identity, error),

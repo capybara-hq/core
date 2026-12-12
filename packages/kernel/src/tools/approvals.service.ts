@@ -25,7 +25,7 @@ import {
 } from "../automations/grant-rules.js";
 import { AutomationStore } from "../automations/store.js";
 import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.js";
-import type { OutsideSandboxExec } from "../background/launch.js";
+import { type OutsideSandboxExec, outsideExecSigningText } from "../background/launch.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
@@ -463,11 +463,7 @@ interface CommandDecision {
  * The record without an ask's kept command result (what routes and cards may show). A secure
  * input request shows its fields and target, never the call's input it binds.
  */
-function publicCommand({
-  outsideExec: _exec,
-  outsideSubject: _subject,
-  ...command
-}: CommandAskDetail) {
+function publicCommand({ outsideSubject: _subject, ...command }: CommandAskDetail) {
   return command;
 }
 
@@ -919,8 +915,8 @@ export class ApprovalsService {
   ) {}
 
   /**
-   * 新建 pending 审批（`expires_at` = 现在 + `tools.approvalTimeoutHours`）并写 `approval_requested`，同一事务。
-   * 按 (run_id, call_id, attempt) 幂等：已存在则返回已有记录（不覆盖），事件按 `approval_requested:<approvalId>` 幂等。
+   * Create a pending approval and its `approval_requested` event in one transaction.
+   * The run, call, and attempt identify the approval. The event deduplicates by approval ID.
    */
   async request(input: ApprovalRequestInput): Promise<ApprovalRecord> {
     if (input.requestedFor === null && input.approverRole === null) {
@@ -1205,9 +1201,10 @@ export class ApprovalsService {
     const existing = await this.networkForCall(input.runId, input.callId);
     if (existing !== null) return { record: existing, toSeq: null };
     const detail = input.detail;
+    const approvalId = randomUUID();
     const signingRequests =
       "class" in detail && detail.class === "private"
-        ? await this.requestCrossingSignatures(input, "private-host", [
+        ? await this.requestCrossingSignatures(input, approvalId, "private-host", [
             ...new Set(detail.hosts.map(({ host }) => host.toLowerCase())),
           ])
         : undefined;
@@ -1221,7 +1218,7 @@ export class ApprovalsService {
     const row = await t
       .insertInto("approvals")
       .values({
-        id: randomUUID(),
+        id: approvalId,
         org_id: input.orgId,
         conversation_id: input.conversationId,
         run_id: input.runId,
@@ -1486,6 +1483,41 @@ export class ApprovalsService {
           input.detail.permissionCandidate.candidateHash)
     )
       return { record: existing, toSeq: null };
+    const shorterTimeout =
+      existing?.command?.outsideExec &&
+      input.detail.outsideExec &&
+      input.detail.outsideExec.timeoutMs < existing.command.outsideExec.timeoutMs;
+    if (existing?.status === "pending" && shorterTimeout) {
+      const reason = "The command needs a shorter timeout to fit the run's deadline.";
+      const revision = input.detail.permissionCandidate?.binding.profileRevision ?? 0;
+      await t
+        .updateTable("approvals")
+        .set({
+          status: "superseded",
+          superseded_reason: reason,
+          superseded_revision: revision,
+        })
+        .where("org_id", "=", input.orgId)
+        .where("id", "=", existing.id)
+        .where("status", "=", "pending")
+        .execute();
+      await this.eventLog.appendIn(existing.conversationId, [
+        {
+          type: "approval_decided",
+          runId: existing.runId,
+          idemKey: `approval_decided:${existing.id}`,
+          payload: {
+            approvalId: existing.id,
+            callId: existing.callId,
+            decision: "superseded",
+            byAccountId: null,
+            reason,
+            revision,
+          },
+        },
+      ]);
+      this.hintApproval(existing);
+    }
     const last = await t
       .selectFrom("approvals")
       .select(sql<number | null>`max(attempt)`.as("attempt"))
@@ -1493,17 +1525,20 @@ export class ApprovalsService {
       .where("run_id", "=", input.runId)
       .where("call_id", "=", input.callId)
       .executeTakeFirst();
+    const approvalId = randomUUID();
     const candidate = input.detail.permissionCandidate;
     const signingRequests =
       candidate?.scopeKind === "sandbox-escalation"
         ? await this.requestCrossingSignatures(
             input,
+            approvalId,
             "outside-sandbox",
             input.detail.outsideSubject === undefined ? [] : [input.detail.outsideSubject],
           )
         : candidate && candidate.permissionScope.writeDirectories.length > 0
           ? await this.requestCrossingSignatures(
               input,
+              approvalId,
               "directory",
               candidate.permissionScope.writeDirectories,
             )
@@ -1525,7 +1560,7 @@ export class ApprovalsService {
     const row = await t
       .insertInto("approvals")
       .values({
-        id: randomUUID(),
+        id: approvalId,
         org_id: input.orgId,
         conversation_id: input.conversationId,
         run_id: input.runId,
@@ -2412,8 +2447,9 @@ export class ApprovalsService {
       conversationId: string;
       requestedFor: string;
       callId: string;
-      detail: { deviceId: string };
+      detail: { deviceId: string; outsideExec?: OutsideSandboxExec };
     },
+    approvalId: string,
     kind: "outside-sandbox" | "private-host" | "directory",
     subjects: readonly string[],
   ): Promise<SigningRequest[] | undefined> {
@@ -2447,6 +2483,23 @@ export class ApprovalsService {
     );
     const requests: SigningRequest[] = [];
     for (const subject of subjects) {
+      const text =
+        kind === "outside-sandbox" && input.detail.outsideExec
+          ? outsideExecSigningText(input.detail.outsideExec)
+          : kind === "directory"
+            ? {
+                en: `Allow writing in ${subject} for this conversation.`,
+                zh: `允许在本次会话中写入 ${subject}。`,
+              }
+            : {
+                en: `Allow reaching private host ${subject} on this computer.`,
+                zh: `允许在这台电脑上访问内网地址 ${subject}。`,
+              };
+      if (text.en.length > 4000 || text.zh.length > 4000)
+        throw new ApiError(
+          "approval_signature_invalid",
+          "The signing text is too long. Shorten the command or use a shorter path.",
+        );
       requests.push(
         await this.signing.create({
           orgId,
@@ -2454,6 +2507,7 @@ export class ApprovalsService {
           deviceId,
           conversationId,
           answerBy,
+          approvalId,
           statement: {
             v: 1,
             origin,
@@ -2461,6 +2515,7 @@ export class ApprovalsService {
             deviceId,
             kind,
             subject,
+            text,
             lifetime,
             conversationId,
             toolCallId: callId,

@@ -439,12 +439,13 @@ export async function personFieldsCard(
   approvalId: string,
   base: string,
   locale: ChannelLocale,
+  product = "Capybara",
 ): Promise<Extract<ChannelCard, { kind: "bind" }> | undefined> {
   const v = await d.approvals.describe(approvalId);
   if (v?.status === "pending" && v.signingRequests?.length) {
     return {
       kind: "bind",
-      text: phrase("signApprovalOnWeb", locale),
+      text: phrase("signApprovalOnWeb", locale, product),
       url: `${base}${v.conversationPath}${v.conversationPath.includes("?") ? "&" : "?"}approval=${encodeURIComponent(v.id)}`,
     };
   }

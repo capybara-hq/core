@@ -26,7 +26,10 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { SIGNATURE_UNAVAILABLE_TEXT } from "../signing/signing-requests.service.js";
+import {
+  type ProjectWriteAuthority,
+  projectSignatureState,
+} from "../signing/project-signature-state.js";
 import { liveConversationDirectories } from "./conversation-directories.js";
 import { ownerRefusalOpts } from "./machine-write-roots.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
@@ -41,6 +44,7 @@ import { PermissionFacts } from "./permission-facts.js";
 export interface WorkingPlace {
   workingRoot: string;
   projectRoot: string | null;
+  projectName?: string;
   workspace: string;
   /** The owner's home: the provider's reported one, else the workspace's home prefix; null: unknown. */
   home: string | null;
@@ -210,13 +214,13 @@ export class OperationRulesService {
     runId?: string | undefined;
     place: WorkingPlace;
     enforceFrame?: boolean;
+    project?: ProjectWriteAuthority;
   }): Promise<OperationRules> {
     const { orgId, rootConversationId, deviceId } = input;
     assertAuthorityHeld("device", deviceId);
     assertAuthorityHeld("root", rootConversationId);
     const now = new Date();
-    const projectPath = input.place.projectRoot;
-    const [directories, remembered, machine, project] = await Promise.all([
+    const [directories, remembered, epoch] = await Promise.all([
       liveConversationDirectories(this.db.db, { orgId, rootConversationId, deviceId, now }),
       this.db
         .selectFrom("device_private_hosts")
@@ -225,34 +229,11 @@ export class OperationRulesService {
         .where("device_id", "=", deviceId)
         .where("revoked_at", "is", null)
         .execute(),
-      this.machineSigningState(orgId, deviceId),
-      input.enforceFrame !== false && projectPath && projectPath !== input.place.workspace
-        ? this.db
-            .selectFrom("device_projects")
-            .select("signature")
-            .where("device_id", "=", deviceId)
-            .where("path", "=", projectPath)
-            .where("signature", "is not", null)
-            .execute()
-        : undefined,
+      this.keysEpoch(orgId, deviceId),
     ]);
-    const epoch = machine?.keys_revision?.epoch;
-    if (
-      project &&
-      projectPath &&
-      !project.some(({ signature }) =>
-        currentCrossingApproval(signature, epoch, "directory", projectPath, now, "device"),
-      )
-    ) {
-      if (!machine?.pinned_keys?.length)
-        throw new ApiError("signature_unavailable", SIGNATURE_UNAVAILABLE_TEXT);
-      throw new SandboxScopeDeniedError(
-        signedApprovalRefusalMessage(
-          { reason: "revoked", kind: "directory" },
-          "The project needs a signature for this enrollment.",
-        ),
-      );
-    }
+    const project =
+      input.project ?? (await this.projectWriteAuthority(orgId, deviceId, input.place));
+    const blocked = project && project.state !== "applied" ? project.path : undefined;
     const signedDirectories = directories.flatMap((row) => {
       const approval = currentCrossingApproval(row.signature, epoch, "directory", row.path, now);
       return approval ? [{ ...row, approval }] : [];
@@ -262,8 +243,8 @@ export class OperationRulesService {
       return approval ? [{ ...row, approval }] : [];
     });
     const rules = ownerOperationRules({
-      place: input.place,
-      directories: signedDirectories,
+      place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
+      directories: signedDirectories.filter(({ path }) => path !== blocked),
       now,
       remembered: signedHosts.map((r) => r.host),
       runGrants: [],
@@ -278,6 +259,34 @@ export class OperationRulesService {
     ];
     if (input.enforceFrame === false) return { ...rules, ...(approvals.length && { approvals }) };
     return this.withApprovals(deviceId, rules, approvals);
+  }
+
+  async projectWriteAuthority(
+    orgId: string,
+    deviceId: string,
+    place: WorkingPlace,
+  ): Promise<ProjectWriteAuthority | undefined> {
+    const { projectRoot: path, projectName: name } = place;
+    if (!path || path === place.workspace) return undefined;
+    const [row, epoch] = await Promise.all([
+      this.db
+        .selectFrom("device_projects")
+        .select(["name", "signature"])
+        .where("device_id", "=", deviceId)
+        .where("path", "=", path)
+        .$if(name !== undefined, (q) => q.where("name", "=", name as string))
+        .orderBy("name")
+        .executeTakeFirst(),
+      this.keysEpoch(orgId, deviceId),
+    ]);
+    const state = await projectSignatureState(this.db.db, {
+      orgId,
+      deviceId,
+      path,
+      signature: row?.signature,
+      epoch,
+    });
+    return { name: name ?? row?.name ?? path, path, state };
   }
 
   async keysEpoch(orgId: string, deviceId: string): Promise<string | undefined> {
@@ -367,7 +376,12 @@ export class OperationRulesService {
     const workingRoot = reviewWorkingRootOf(usable, known);
     const projectRoot =
       usable !== null && canonicalRoot(workingRoot) === canonicalRoot(bound) ? bound : null;
-    return { workingRoot, projectRoot, ...known };
+    return {
+      workingRoot,
+      projectRoot,
+      ...known,
+      ...(root.project_name && { projectName: root.project_name }),
+    };
   }
 }
 
@@ -377,7 +391,6 @@ export function currentCrossingApproval(
   kind: "directory" | "private-host" | "outside-sandbox",
   subject?: string,
   now = new Date(),
-  lifetime = kind === "directory" ? "conversation" : kind === "outside-sandbox" ? "call" : "device",
 ): SignedApproval | undefined {
   if (!stored || !epoch) return undefined;
   try {
@@ -386,9 +399,10 @@ export function currentCrossingApproval(
     if (
       s.keysEpoch === epoch &&
       s.kind === kind &&
-      s.lifetime === lifetime &&
+      s.lifetime ===
+        (kind === "directory" ? "conversation" : kind === "outside-sandbox" ? "call" : "device") &&
       (subject === undefined || s.subject === subject) &&
-      ((kind === "directory" && lifetime === "device") || s.expiresAt > now.getTime())
+      s.expiresAt > now.getTime()
     )
       return approval;
   } catch {

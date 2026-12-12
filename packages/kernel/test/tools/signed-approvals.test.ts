@@ -4,6 +4,7 @@ import {
   outsideSandboxConsentMessage,
   outsideSandboxSubject,
   SandboxScopeDeniedError,
+  SIGNED_ADMISSION_REASONS,
   signedApprovalRefusalMessage,
   statementDigestId,
 } from "@capybara-hq/plugin-sdk";
@@ -13,18 +14,29 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { outsideExecSubject } from "../../src/background/launch.js";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import {
+  OutsideExecSubjectMismatch,
+  outsideExecSigningText,
+  outsideExecSubject,
+} from "../../src/background/launch.js";
+import { approvalCard, personFieldsCard } from "../../src/channels/cards.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { launchRefusedText } from "../../src/sandbox/operation-intents.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { SIGNATURE_REFUSAL_TEXT } from "../../src/sandbox/signature-refusal-text.js";
+import { projectSignatureState } from "../../src/signing/project-signature-state.js";
 import type { SigningRequest } from "../../src/signing/signing-requests.service.js";
+import { SigningRequests } from "../../src/signing/signing-requests.service.js";
+import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { mapSandboxError } from "../../src/tools/builtins/sandbox/common.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -64,6 +76,7 @@ let machineId: string;
 let conversationId: string;
 let machine: EnvelopeMachine;
 let signer: Awaited<ReturnType<typeof createFakePasskey>>;
+let projectRecord: { applied: true } | { applied: false; reason: "revoked" } | undefined;
 let consent: "timeout" | "never" | undefined;
 
 beforeAll(async () => {
@@ -76,11 +89,14 @@ beforeAll(async () => {
       { pg: pg.url, redis: redis.url },
       {
         roles: ["api", "worker", "gateway"],
-        devices: { maxPersonal: 20 },
+        devices: { maxPersonal: 40 },
         http: { port: 0, publicUrl: origin },
       },
     ),
-    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+    {
+      bootstrap: { dir: bootstrap.dir },
+      bootstrapManifest: bootstrap.manifest,
+    },
   );
   accountId = (
     await accountsFor(db).createLocal({
@@ -101,7 +117,11 @@ beforeAll(async () => {
         name: "Coder",
         instructions: "Use the device.",
         model: { provider: "model-fake", model: "fake-1" },
-        disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
+        disabledTools: onlyBuiltins([
+          { kind: "builtin", name: "Bash" },
+          { kind: "builtin", name: "Write" },
+          { kind: "builtin", name: "Read" },
+        ]),
       },
       visibility: "org",
     },
@@ -112,6 +132,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   consent = undefined;
+  projectRecord = { applied: true };
   const issued = await withOrgScope(orgId, () =>
     kernel.app.get(TransactionHost).run(async () => {
       const device = await kernel.app
@@ -140,7 +161,17 @@ beforeEach(async () => {
         case "browseList":
           return { entries: [], truncated: false };
         case "signed":
-          return { applied: true };
+          return (r.args as { type: string }).type === "record" ? projectRecord : { applied: true };
+        case "readFile":
+          return { data: Buffer.from("project file").toString("base64"), truncated: false };
+        case "stat": {
+          const { path } = r.args as { path: string };
+          if (path === projectRoot) return { size: 0, isDir: true };
+          return path === `${projectRoot}/README.md` ? { size: 12, isDir: false } : null;
+        }
+        case "writeFile":
+        case "prepareWriteFile":
+          return { ok: true };
         case "backgroundStart":
           return {
             error: {
@@ -306,6 +337,19 @@ it("approve without assertion is refused on an owner device", async () => {
   await run({ command: "curl db", description: "Reach database" });
   const ask = await nextAsk();
   expect(requestsOf(ask)[0]?.statement.kind).toBe("private-host");
+  await withOrgScope(orgId, async () => {
+    const approvals = kernel.app.get(ApprovalsService);
+    const view = await approvals.describe(ask.id);
+    expect(view?.signingRequests).toEqual(requestsOf(ask));
+    expect(requestsOf(ask)[0]?.statement.text?.en).toContain(host);
+    const deps = { approvals, db, registry: kernel.app.get(ToolRegistry) };
+    expect(await approvalCard(deps, ask.id, origin, "en")).toBeUndefined();
+    expect(await personFieldsCard(deps, ask.id, origin, "en")).toMatchObject({
+      kind: "bind",
+      text: "Sign in Capybara",
+      url: expect.stringContaining(`approval=${ask.id}`),
+    });
+  });
   expect((await decide(ask.id, "always")).json().error.code).toBe("signature_required");
 });
 
@@ -338,6 +382,11 @@ it("approved private host stores the signature and the next operation carries it
 it("outside-sandbox subject includes env", async () => {
   const args = { command: "printf hello", cwd: home, timeoutMs: 1000, env: { TEST: "one" } };
   expect(await outsideExecSubject(args)).toBe(await outsideSandboxSubject(args));
+  const text = outsideExecSigningText({ ...args, env: { TEST: "one", LARGE: "v".repeat(81) } });
+  expect(text.en).toContain('TEST="one"');
+  expect(text.en).toContain("LARGE=[masked]");
+  for (const part of [args.command, args.cwd, String(args.timeoutMs)])
+    expect(text.en).toContain(part);
   expect(await outsideExecSubject(args)).not.toBe(
     await outsideExecSubject({
       ...args,
@@ -361,17 +410,22 @@ it("device without keys refuses widening with signature_unavailable", async () =
   );
 });
 
-it("machine refusal head becomes the fixed text", () => {
-  const message = signedApprovalRefusalMessage(
-    { reason: "full", kind: "private-host" },
-    "untrusted",
-  );
-  const text =
-    "This computer has no space for another remembered approval. Ask the user to remove an existing approval and retry.";
-  expect(mapSandboxError(new SandboxScopeDeniedError(message), undefined)).toMatchObject({
-    message: text,
+it("every machine refusal head becomes fixed runtime and launch text", () => {
+  for (const reason of SIGNED_ADMISSION_REASONS) {
+    const message = signedApprovalRefusalMessage(
+      { reason, kind: "private-host" },
+      "untrusted provider detail",
+    );
+    const fixed = SIGNATURE_REFUSAL_TEXT[reason];
+    expect(mapSandboxError(new SandboxScopeDeniedError(message), undefined)).toMatchObject({
+      message: fixed,
+    });
+    expect(launchRefusedText("denied", message)).toBe(fixed);
+    expect(fixed).not.toContain("untrusted");
+  }
+  expect(mapSandboxError(new OutsideExecSubjectMismatch(), undefined)).toMatchObject({
+    message: expect.stringContaining("Ask a super admin to check the deployment logs"),
   });
-  expect(launchRefusedText("denied", message)).toBe(text);
 });
 
 it.each(["timeout", "never"] as const)(
@@ -394,6 +448,7 @@ it.each(["timeout", "never"] as const)(
     expect(approved.statusCode, approved.body).toBe(200);
     await waitForTerminal(db, conversationId, 1, 20_000);
     const exec = machine.frames.find((f) => f.type === "req" && f.op === "exec");
+    expect(exec?.type === "req" && exec.args).not.toHaveProperty("env");
     expect(exec).toMatchObject({
       args: {
         timeoutMs: 1000,
@@ -414,6 +469,58 @@ it.each(["timeout", "never"] as const)(
     ).toBe(reason === "timeout");
   },
 );
+
+it("a shorter remaining run budget requires a fresh outside-sandbox statement", async () => {
+  await enroll();
+  await run({
+    command: "printf hello",
+    description: "Print",
+    sandbox: "escalated",
+    justification: "Test approval",
+    timeout: 180_000,
+  });
+  const first = await nextAsk();
+  const old = firstSigningRequest(first);
+  await assertRequest(old);
+
+  const config = kernel.app.get(KernelConfigService);
+  const before = config.get();
+  const spy = vi.spyOn(config, "get").mockReturnValue({
+    ...before,
+    runtime: { ...before.runtime, maxRunSeconds: 120 },
+  });
+  try {
+    const approved = await decide(first.id, "once");
+    expect(approved.statusCode, approved.body).toBe(200);
+    const second = await nextAsk();
+    expect(second.id).not.toBe(first.id);
+    const replacement = firstSigningRequest(second);
+    expect(replacement.statement.subject).not.toBe(old.statement.subject);
+    const view = await withOrgScope(orgId, () =>
+      kernel.app.get(ApprovalsService).describe(second.id),
+    );
+    const exec = view?.command?.outsideExec;
+    expect(exec?.timeoutMs).toBeLessThanOrEqual(120_000);
+    if (!exec) throw new Error("Expected the replacement's effect fields");
+    expect(await outsideExecSubject(exec)).toBe(replacement.statement.subject);
+    expect(machine.frames.some((f) => f.type === "req" && f.op === "exec")).toBe(false);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("a public host is reachable without a signing or approval ask", async () => {
+  await run({ command: "curl https://example.com", description: "Reach a public host" });
+  await waitForTerminal(db, conversationId, 1, 20_000);
+  expect(machine.frames.some((f) => f.type === "req" && f.op === "exec")).toBe(true);
+  expect(
+    await db
+      .selectFrom("approvals")
+      .select("id")
+      .where("conversation_id", "=", conversationId)
+      .execute(),
+  ).toEqual([]);
+});
 
 it("project add owes a record op; removal owes its revocation", async () => {
   await enroll();
@@ -472,6 +579,9 @@ it("a background start sends the signed output path, retention, and command time
     outputPath: string;
     retainUntilMs: number;
   };
+  expect(sent).not.toHaveProperty("env");
+  expect(signed.statement.text?.en).toContain(sent.outputPath);
+  expect(signed.statement.text?.en).toContain(new Date(sent.retainUntilMs).toISOString());
   expect(signed.statement.subject).toBe(
     await outsideSandboxSubject({
       command: sent.command,
@@ -528,6 +638,13 @@ it("re-enrollment offers a fresh signature for a recorded project", async () => 
       .where("device_id", "=", deviceId)
       .executeTakeFirst(),
   ).toEqual({ signature: signed });
+  const records = await db
+    .selectFrom("device_signed_ops")
+    .select("payload")
+    .where("device_id", "=", deviceId)
+    .where("kind", "=", "record")
+    .execute();
+  expect(records).toContainEqual({ payload: { type: "record", approval: signed } });
 });
 
 it("a signed directory is carried for the conversation", async () => {
@@ -553,4 +670,181 @@ it("a signed directory is carried for the conversation", async () => {
   expect(machine.frames.find((f) => f.type === "req" && f.op === "exec")).toMatchObject({
     args: { scope: { rules: { approvals: [signed] } } },
   });
+});
+
+const noKeyText = "Connect a signing key: run capybara-device keys add on the computer.";
+const projectRoot = `${home}/repo`;
+
+function writeProject() {
+  return postMessage(
+    req,
+    orgId,
+    conversationId,
+    `tool:Write:${JSON.stringify({
+      file_path: `${projectRoot}/new.txt`,
+      content: "contents",
+    })}`,
+  );
+}
+
+async function bindLegacyProject() {
+  await db
+    .insertInto("device_projects")
+    .values({ device_id: deviceId, name: "repo", path: projectRoot, created_by: accountId })
+    .execute();
+  await db
+    .updateTable("conversations")
+    .set({ project_name: "repo" as never, project_path: projectRoot as never })
+    .where("id", "=", conversationId)
+    .execute();
+}
+
+async function toolContent() {
+  return (await eventsOf(db, conversationId)).filter((e) => e.type === "tool_result").at(-1)
+    ?.payload.content;
+}
+
+it("outside-sandbox and directory widening require a key", async () => {
+  await run({
+    command: "printf hello",
+    description: "Print",
+    sandbox: "escalated",
+    justification: "Test approval",
+  });
+  await waitForTerminal(db, conversationId, 1, 20_000);
+  expect(await toolContent()).toBe(noKeyText);
+  await writeProject();
+  await waitForTerminal(db, conversationId, 2, 20_000);
+  expect(await toolContent()).toBe(noKeyText);
+  const add = await req({
+    method: "POST",
+    url: devicePath("/projects"),
+    payload: { path: "repo" },
+  });
+  expect(add.json().error).toMatchObject({ code: "signature_unavailable", message: noKeyText });
+});
+
+it("a project without keys only loses write reach", async () => {
+  await bindLegacyProject();
+  await run({ command: "pwd", description: "Show current directory" });
+  await waitForTerminal(db, conversationId, 1, 20_000);
+  const exec = machine.frames.find((f) => f.type === "req" && f.op === "exec");
+  if (exec?.type !== "req") throw new Error("Expected an in-sandbox command");
+  expect((exec.args as ExecFrame).scope.rules?.writeRoots).not.toContain(projectRoot);
+  await postMessage(
+    req,
+    orgId,
+    conversationId,
+    `tool:Read:${JSON.stringify({ file_path: `${projectRoot}/README.md` })}`,
+  );
+  await waitForTerminal(db, conversationId, 2, 20_000);
+  expect(await toolContent()).toContain("project file");
+  await writeProject();
+  await waitForTerminal(db, conversationId, 3, 20_000);
+  expect(await toolContent()).toBe(noKeyText);
+  expect(machine.frames.some((f) => f.type === "req" && f.op === "writeFile")).toBe(false);
+});
+
+it("the first project write offers signing and a record must be applied before admitting the root", async () => {
+  await enroll();
+  await bindLegacyProject();
+  const initial = await req({ method: "GET", url: devicePath("/signing-requests") });
+  expect(initial.json()).toEqual({ signingRequests: [] });
+
+  await writeProject();
+  await waitForTerminal(db, conversationId, 1, 20_000);
+  expect(await toolContent()).toBe("This project needs your signature; allow it from Capybara");
+  const card = (await eventsOf(db, conversationId)).find(
+    (e) => e.type === "project_signature_requested",
+  );
+  if (!card) throw new Error("Expected a conversation project signing card");
+  expect(card.payload.reason).toBe("missing");
+  projectRecord = undefined;
+  const signed = await assertRequest(card.payload.signingRequest as unknown as SigningRequest);
+  const delivery = await machine.next((f) => f.type === "req" && f.op === "signed");
+  if (delivery.type !== "req") throw new Error("Expected a delivery");
+  const status = (now?: number) =>
+    projectSignatureState(
+      db,
+      { orgId, deviceId, path: projectRoot, signature: signed, epoch: signed.statement.keysEpoch },
+      now,
+    );
+  expect(await status()).toBe("pending");
+  expect(await status(signed.statement.expiresAt)).toBe("failed");
+  await writeProject();
+  await waitForTerminal(db, conversationId, 2, 20_000);
+  expect(await toolContent()).toContain("waiting for the computer");
+  expect(machine.frames.some((f) => f.type === "req" && f.op === "writeFile")).toBe(false);
+  machine.respond(delivery.id, { applied: true });
+  await waitFor(async () => (await status()) === "applied", 20_000, "project record applied");
+  expect(await status(signed.statement.expiresAt)).toBe("applied");
+
+  await writeProject();
+  await waitForTerminal(db, conversationId, 3, 20_000);
+  expect(machine.frames.some((f) => f.type === "req" && f.op === "writeFile")).toBe(true);
+});
+
+it("a terminal project record refusal is failed and re-offers a signature", async () => {
+  await enroll();
+  await bindLegacyProject();
+  await writeProject();
+  await waitForTerminal(db, conversationId, 1, 20_000);
+  const card = (await eventsOf(db, conversationId)).find(
+    (e) => e.type === "project_signature_requested",
+  );
+  if (!card) throw new Error("Expected a conversation project signing card");
+  projectRecord = { applied: false, reason: "revoked" };
+  const signed = await assertRequest(card.payload.signingRequest as unknown as SigningRequest);
+  const replacement = await waitFor(
+    async () =>
+      (await eventsOf(db, conversationId)).find(
+        (e) => e.type === "project_signature_requested" && e.payload.reason === "failed",
+      ),
+    20_000,
+    "project record signing re-offered",
+  );
+  if (replacement.type !== "project_signature_requested")
+    throw new Error("Expected a replacement signing card");
+  expect(replacement.payload.signingRequest.id).not.toBe(card.payload.signingRequest.id);
+  expect(
+    await projectSignatureState(db, {
+      orgId,
+      deviceId,
+      path: projectRoot,
+      signature: signed,
+      epoch: signed.statement.keysEpoch,
+    }),
+  ).toBe("failed");
+});
+
+it("a signing request without its committed approval cannot be asserted", async () => {
+  await enroll();
+  const request = await withOrgScope(orgId, () =>
+    kernel.app.get(SigningRequests).create({
+      orgId,
+      deviceId,
+      accountId,
+      conversationId,
+      approvalId: randomUUID(),
+      statement: {
+        v: 1,
+        orgId,
+        deviceId,
+        origin,
+        kind: "private-host",
+        subject: host,
+        lifetime: "device",
+        conversationId,
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 600_000,
+        nonce: randomBytes(16).toString("base64url"),
+      },
+    }),
+  );
+  const result = await req({
+    method: "POST",
+    url: orgPath(`/signing-requests/${request.id}/assertion`),
+    payload: await signer.sign(request.statement),
+  });
+  expect(result.statusCode, result.body).toBe(404);
 });

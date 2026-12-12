@@ -234,7 +234,8 @@ export class DeviceProjectsService {
     deviceId: string,
     name: string | undefined,
   ): Promise<void> {
-    await this.precheck(orgId, accountId, deviceId, name);
+    const scope = await this.precheck(orgId, accountId, deviceId, name);
+    if (scope.owner) await this.signing.assertAvailable(orgId, accountId, deviceId);
   }
 
   /** {@link checkAdd}, answering the scope it read. */
@@ -278,6 +279,7 @@ export class DeviceProjectsService {
     signal: AbortSignal = new AbortController().signal,
   ): Promise<DeviceProjectView> {
     const scope = await this.precheck(orgId, accountId, deviceId, input.name);
+    if (scope.owner) await this.signing.assertAvailable(orgId, accountId, deviceId);
     // a path too broad for any project is refused before the device is leased (a cloud device
     // started): against the last known base; the held instance's base is checked again inside
     const early = baseOf(scope);

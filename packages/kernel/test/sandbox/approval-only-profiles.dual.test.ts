@@ -700,7 +700,7 @@ describe("a profile change while a card waits", () => {
     expect(replacement.id).not.toBe(ask.id);
     const r = await approveThrough(s, conv, replacement.id, 1, d);
     expect(r.payload.isError, r.payload.content).toBe(false);
-    expect(r.payload.review).toMatchObject({ by: "person", crossing: "directory" });
+    expect(r.payload.review).toMatchObject({ by: "person" });
     const card = await db
       .selectFrom("approvals")
       .select("status")

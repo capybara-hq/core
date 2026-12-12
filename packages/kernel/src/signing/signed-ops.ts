@@ -24,6 +24,7 @@ import { jsonbBytes, SIGNED_OP_BYTES } from "./dto.js";
 
 export const DEVICE_SIGNED_OPS_JOB = "device-signed-ops";
 export const HOST_CONSENT_RETRY_JOB = "device-host-consent-retry";
+export const PROJECT_SIGNATURE_REOFFER_JOB = "device-project-signature-reoffer";
 
 export interface SignedOpsJobData {
   orgId: string;
@@ -218,6 +219,7 @@ export class SignedOps {
           if (op.type === "record" && op.approval.statement.expiresAt <= Date.now()) {
             await this.settle(
               { ...data, seq: row.seq },
+              op,
               { applied: false, reason: "expired" },
               false,
             );
@@ -246,7 +248,7 @@ export class SignedOps {
             }
           }
           lock.lost.throwIfAborted();
-          await this.settle({ ...data, seq: row.seq }, result);
+          await this.settle({ ...data, seq: row.seq }, op, result);
         }
       },
     );
@@ -255,6 +257,7 @@ export class SignedOps {
   @Transactional()
   private async settle(
     { orgId, deviceId, seq }: SignedOpsJobData,
+    op: DeviceSignedOp,
     result: DeviceSignedResult,
     fromDevice = true,
   ) {
@@ -281,6 +284,21 @@ export class SignedOps {
         queue: MAINTENANCE_QUEUE_NAME,
         name: HOST_CONSENT_RETRY_JOB,
         jobId: `${HOST_CONSENT_RETRY_JOB}-${deviceId}-${seq}`,
+        data: { orgId, deviceId, seq },
+        orgId,
+      });
+    }
+    if (
+      row &&
+      !result.applied &&
+      op.type === "record" &&
+      op.approval.statement.kind === "directory" &&
+      op.approval.statement.lifetime === "device"
+    ) {
+      await this.outbox.add({
+        queue: MAINTENANCE_QUEUE_NAME,
+        name: PROJECT_SIGNATURE_REOFFER_JOB,
+        jobId: `${PROJECT_SIGNATURE_REOFFER_JOB}-${deviceId}-${seq}`,
         data: { orgId, deviceId, seq },
         orgId,
       });

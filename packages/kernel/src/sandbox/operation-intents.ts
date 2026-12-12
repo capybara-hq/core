@@ -8,7 +8,6 @@ import {
   SandboxOperationOutcomeUnknownError,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
-  signedApprovalRefusalMessage,
   signedApprovalRefusalOf,
   ToolError,
   type ToolErrorKind,
@@ -16,7 +15,11 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { Expression, ExpressionBuilder, Selectable, SqlBool } from "kysely";
 import { sql } from "kysely";
-import { type OutsideSandboxExec, outsideExecSubject } from "../background/launch.js";
+import {
+  OutsideExecSubjectMismatch,
+  type OutsideSandboxExec,
+  outsideExecSubject,
+} from "../background/launch.js";
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
 import { EventLog } from "../conversations/event-log.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
@@ -27,6 +30,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
+import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
 import type { ManagedStartArgs } from "./held-operations.js";
 import type { KernelReadInvocation, KernelReadMethod } from "./kernel-read.js";
 import type { SandboxAuthorityOperation } from "./operation-authority.js";
@@ -49,6 +53,7 @@ import {
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
 import { DeviceRequestNotSentError } from "./request-not-sent.js";
+import { withinDirectory } from "./review/permission-candidate.js";
 import { SIGNATURE_REFUSAL_TEXT } from "./signature-refusal-text.js";
 import type { SandboxUseContext } from "./use-context.js";
 
@@ -312,12 +317,26 @@ export class SandboxOperationIntents {
       permissionGrantId,
       grantedHosts,
       executionGrants,
+      projectWriteAuthority,
     } = await this.authority.resolveInvocation(
       ctx,
       method,
       { runId: invocation.claim.runId, callId: invocation.callId },
       signal,
     );
+    if (
+      projectWriteAuthority &&
+      method === "writeFile" &&
+      typeof input === "object" &&
+      input !== null &&
+      "path" in input &&
+      typeof input.path === "string" &&
+      withinDirectory(input.path, projectWriteAuthority.path) &&
+      resolved.rules?.writeRoots !== "instance" &&
+      !resolved.rules?.writeRoots.some((root) => withinDirectory(input.path as string, root))
+    ) {
+      throw new ProjectWriteRefusal(projectWriteAuthority);
+    }
     if (resolved.rules?.outsideSandbox) {
       const args = input as OutsideSandboxExec &
         Pick<ManagedStartArgs, "taskId" | "outputPath" | "retainUntilMs">;
@@ -336,12 +355,7 @@ export class SandboxOperationIntents {
           ({ statement }) => statement.kind === "outside-sandbox" && statement.subject === subject,
         )
       )
-        denied(
-          signedApprovalRefusalMessage(
-            { reason: "bad_signature", kind: "outside-sandbox" },
-            "The exec differs from the signed operation.",
-          ),
-        );
+        throw new OutsideExecSubjectMismatch();
     }
     await this.assertClaim(ctx, invocation);
     if (resolved.rootConversationId !== invocation.claim.rootId)

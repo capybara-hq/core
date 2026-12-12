@@ -639,6 +639,19 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       payload: { path: "code/app", signingRequestId: request.id },
     });
     expect(added.statusCode, added.body).toBe(201);
+    await waitFor(
+      async () =>
+        (
+          await db
+            .selectFrom("device_signed_ops")
+            .select("acked_at")
+            .where("device_id", "=", deviceId)
+            .where("kind", "=", "record")
+            .executeTakeFirst()
+        )?.acked_at,
+      15_000,
+      "the machine applied the project record",
+    );
     const conv = await conversation(deviceId, "app");
     await setProfile(conv, "request-approval");
     return { deviceId, machine, conv, signer };

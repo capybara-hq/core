@@ -638,7 +638,13 @@ export class SandboxOperationAuthority {
     // an escalation grant is provenance of its command only, never of a native method's base scope
     const permissionGrantId =
       grant && (grant.scopeKind !== "sandbox-escalation" || escalated) ? grant.id : null;
-    return { scope, permissionGrantId, grantedHosts: hosts, executionGrants };
+    return {
+      scope,
+      permissionGrantId,
+      grantedHosts: hosts,
+      executionGrants,
+      ...(f.projectWriteAuthority && { projectWriteAuthority: f.projectWriteAuthority }),
+    };
   }
 
   /**
@@ -918,7 +924,7 @@ export class SandboxOperationAuthority {
         applied,
       }) ??
       // the recorded context's verdict for an owner working root its machine refuses
-      (base.rules && !writableOf(base.rules).includes(workingRoot)
+      (base.rules && !base.projectWriteAuthority && !writableOf(base.rules).includes(workingRoot)
         ? { state: "unsupported", reason: OWNER_ROOT_REFUSED, cause: RUNTIME_CAUSE }
         : null);
     // whether this call could run outside the sandbox (per-call escalation): the device's
@@ -959,6 +965,7 @@ export class SandboxOperationAuthority {
       baseHosts: allowedHosts,
       ...(base.rules && { owner: true, privateHosts: base.rules.privateHosts }),
       ...(base.rules?.approvals && { signedApprovals: base.rules.approvals }),
+      ...(base.projectWriteAuthority && { projectWriteAuthority: base.projectWriteAuthority }),
       network: sandboxNetworkOf(sandbox, applied?.outerNetwork),
       boundary: sandbox.boundary,
       outsideSandboxCeiling: view.outsideSandboxCeiling,
@@ -1032,6 +1039,9 @@ export class SandboxOperationAuthority {
       await this.facts.readDevice(orgId, deviceId);
     const place = await this.rules.workingPlace(input);
     const { workingRoot, projectRoot } = place;
+    const projectWriteAuthority = owner
+      ? await this.rules.projectWriteAuthority(orgId, deviceId, place)
+      : undefined;
     // a device with an owner: its one rule function, under the locks this transaction holds
     const rules = owner
       ? await this.rules.rulesLocked({
@@ -1041,6 +1051,7 @@ export class SandboxOperationAuthority {
           runId: input.runId,
           place,
           enforceFrame: input.enforceSignatureFrame === true,
+          ...(projectWriteAuthority && { project: projectWriteAuthority }),
         })
       : null;
     const grant = input.runId
@@ -1058,6 +1069,8 @@ export class SandboxOperationAuthority {
       changeHint,
       workingRoot,
       projectRoot,
+      projectWriteAuthority:
+        projectWriteAuthority?.state === "applied" ? undefined : projectWriteAuthority,
       rules,
       grant,
       grantHosts,
@@ -1281,7 +1294,11 @@ export class SandboxOperationAuthority {
     if (applied === null) throw new Error("A supported context needs its applied environment");
     // a device with an owner never writes a working root its machine refuses (a project stored
     // at a system directory, say): no scope is recorded, admission refuses the same way
-    if (base.rules && !writableOf(base.rules).includes(base.workingRoot))
+    if (
+      base.rules &&
+      !base.projectWriteAuthority &&
+      !writableOf(base.rules).includes(base.workingRoot)
+    )
       return without("unsupported", OWNER_ROOT_REFUSED);
     if (effectiveProfile === "full-access" && view.consentScope?.deviceId !== deviceId)
       throw new Error("Full access lost its consent inside one authority read");

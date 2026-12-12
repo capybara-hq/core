@@ -243,12 +243,13 @@ export function approverForCrossing(input: {
   credentialConsent?: boolean;
   owner?: boolean;
   delegated?: boolean;
+  privateHost?: boolean;
 }): PermissionApprover {
   if (
     input.owner &&
     !input.delegated &&
     (input.crossing === "directory" ||
-      input.crossing === "host" ||
+      (input.crossing === "host" && input.privateHost) ||
       input.crossing === "outside-sandbox")
   )
     return "person";

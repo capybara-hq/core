@@ -10,6 +10,14 @@ import type { PermissionProfile, PermissionSelection } from "./permissions";
  * 与内核 `packages/kernel/src/conversations/events.ts` 的事件形状对应。Web 层不 import 内核代码。
  */
 
+interface ConversationSigningRequest {
+  id: string;
+  statement: Record<string, unknown>;
+  challenge: string;
+  answerBy?: number;
+  allowCredentials: { type: "public-key"; id: string; keyId: string }[];
+}
+
 export type ContentBlock =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
@@ -452,16 +460,18 @@ type EventBody =
       type: "machine_consent_requested";
       payload: {
         kind: "machine-consent";
-        signingRequest: {
-          id: string;
-          statement: Record<string, unknown>;
-          challenge: string;
-          answerBy?: number;
-          allowCredentials: { type: "public-key"; id: string; keyId: string }[];
-        };
+        signingRequest: ConversationSigningRequest;
       };
     }
   | { type: "machine_consent_signed"; payload: { signingRequestId: string } }
+  | {
+      type: "project_signature_requested";
+      payload: {
+        projectName: string;
+        reason: "missing" | "failed";
+        signingRequest: ConversationSigningRequest;
+      };
+    }
   | {
       type: "approval_requested";
       payload: {

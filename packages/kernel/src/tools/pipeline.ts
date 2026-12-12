@@ -136,13 +136,23 @@ import {
   ESCALATION_UNATTENDED_WHY,
   escalationRefusedText,
   isEscalatedCall,
+  permissionCandidateHash,
+  withinDirectory,
 } from "../sandbox/review/permission-candidate.js";
 import {
   CommandReviewService,
   LOOPBACK_FULL_ACCESS_REASON,
 } from "../sandbox/review/review.service.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import { SIGNATURE_UNAVAILABLE_TEXT } from "../signing/signing-requests.service.js";
+import {
+  PROJECT_SIGNATURE_PENDING_TEXT,
+  PROJECT_SIGNATURE_TEXT,
+  type ProjectWriteAuthority,
+} from "../signing/project-signature-state.js";
+import {
+  SIGNATURE_UNAVAILABLE_TEXT,
+  SigningRequests,
+} from "../signing/signing-requests.service.js";
 import { skillLoadOfferedIn } from "../skills/catalog.js";
 import {
   type ApprovalRecord,
@@ -611,6 +621,10 @@ function reviewParentOf(parent: ToolStepContext["parent"]) {
       };
 }
 
+function resolvedPermissionInputHash(input: unknown, outsideSubject?: string): string {
+  return permissionScopeHash(outsideSubject === undefined ? input : { input, outsideSubject });
+}
+
 /** What the pipeline calls through (the sub-agent dispatch is read at call time). */
 interface PipelineDeps {
   readonly permissionOperations?: ReadonlySet<string>;
@@ -932,6 +946,7 @@ type ReviewOutcome =
       sandboxEscalation?: "available" | "escalated" | undefined;
       /** Why a restricted `Bash` call could not run outside the sandbox here, for those hints. */
       sandboxEscalationRefusal?: string | undefined;
+      projectWriteRefusal?: () => Promise<string>;
     }
   /** The run waits on the call's `command` approval. */
   | { kind: "wait"; wait: WaitingFor }
@@ -1640,6 +1655,9 @@ export class ToolPipeline {
     @Optional()
     @Inject(ConnectorReferences)
     connectorReferences?: Pick<ConnectorReferences, "issue" | "revoke">,
+    @Optional()
+    @Inject(SigningRequests)
+    private readonly signingRequests?: SigningRequests,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -2273,6 +2291,7 @@ export class ToolPipeline {
       workingRoot: reviewed.workingRoot,
       against: reviewed.reviewedAgainst,
       ...(reviewed.sandboxEscalation !== undefined && { escalation: reviewed.sandboxEscalation }),
+      ...(reviewed.projectWriteRefusal && { projectWriteRefusal: reviewed.projectWriteRefusal }),
       ...(reviewed.commandAsk?.command?.outsideExec && {
         outsideExec: reviewed.commandAsk.command.outsideExec,
       }),
@@ -2491,7 +2510,10 @@ export class ToolPipeline {
                 ? {
                     permissionInput: {
                       callInputHash: permissionScopeHash(call.input),
-                      resolvedInputHash: permissionScopeHash(input),
+                      resolvedInputHash: resolvedPermissionInputHash(
+                        input,
+                        reviewed.commandAsk?.command?.outsideSubject,
+                      ),
                       ...(isEscalatedCall(tool.key, input)
                         ? { sandbox: "escalated" as const }
                         : {}),
@@ -3378,13 +3400,18 @@ export class ToolPipeline {
     tool: ResolvedTool,
     input: unknown,
   ): Promise<ReviewOutcome | null> {
-    const note: { escalation?: "available" | "escalated"; refusal?: string } = {};
+    const note: {
+      escalation?: "available" | "escalated";
+      refusal?: string;
+      projectWriteRefusal?: () => Promise<string>;
+    } = {};
     const outcome = await this.reviewPermissionCallWith(ctx, call, tool, input, note);
     if (outcome?.kind !== "continue") return outcome;
     return {
       ...outcome,
       ...(note.escalation !== undefined && { sandboxEscalation: note.escalation }),
       ...(note.refusal !== undefined && { sandboxEscalationRefusal: note.refusal }),
+      ...(note.projectWriteRefusal && { projectWriteRefusal: note.projectWriteRefusal }),
     };
   }
   private async reviewPermissionCallWith(
@@ -3392,7 +3419,11 @@ export class ToolPipeline {
     call: ToolCall,
     tool: ResolvedTool,
     input: unknown,
-    note: { escalation?: "available" | "escalated"; refusal?: string },
+    note: {
+      escalation?: "available" | "escalated";
+      refusal?: string;
+      projectWriteRefusal?: () => Promise<string>;
+    },
   ): Promise<ReviewOutcome | null> {
     if (
       !this.permissionAuthority ||
@@ -3489,6 +3520,9 @@ export class ToolPipeline {
         review: denyRecord("rule", null, "The command exceeds the review limit"),
       };
     const escalated = isEscalatedCall(tool.key, input);
+    const project = facts.projectWriteAuthority;
+    if (tool.key === "Bash" && !escalated && project)
+      note.projectWriteRefusal = () => this.projectWriteRefusal(ctx, facts.deviceId, project);
     // the escalation state the tool's hints read: a Bash call (every profile runs it in the
     // sandbox) on a device and org whose ceiling allows running outside the sandbox
     if (tool.key === "Bash" && !facts.escalationRefusal)
@@ -3506,7 +3540,9 @@ export class ToolPipeline {
           rawInput: call.input,
           validatedInput: input,
         },
-        facts,
+        tool.key === "Bash" && !escalated && project
+          ? { ...facts, baseWriteDirectories: [...facts.baseWriteDirectories, project.path] }
+          : facts,
         [device.home, device.deviceHome],
         {
           backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()),
@@ -3539,7 +3575,36 @@ export class ToolPipeline {
           : built.message;
       return { kind: "result", content, review: denyRecord("rule", null, content) };
     }
-    const candidate = built.kind === "proposal" ? built.candidate : undefined;
+    let candidate = built.kind === "proposal" ? built.candidate : undefined;
+    let outsideExec: OutsideSandboxExec | undefined;
+    let outsideSubject: string | undefined;
+    if (facts.owner && candidate?.scopeKind === "sandbox-escalation") {
+      const fresh = planOutsideExec(
+        input as BashInput,
+        facts.workingRoot,
+        this.config.get(),
+        ctx.deadline,
+      );
+      const frozen = previous?.command?.outsideExec;
+      outsideExec =
+        frozen &&
+        frozen.cwd === fresh.cwd &&
+        frozen.command === fresh.command &&
+        Boolean(frozen.background) === Boolean(fresh.background) &&
+        frozen.timeoutMs <= fresh.timeoutMs
+          ? frozen
+          : fresh;
+      outsideSubject = await outsideExecSubject(outsideExec);
+      const { candidateHash: _oldHash, ...presentation } = candidate;
+      const exact = {
+        ...presentation,
+        binding: {
+          ...presentation.binding,
+          resolvedInputHash: resolvedPermissionInputHash(input, outsideSubject),
+        },
+      };
+      candidate = { ...exact, candidateHash: permissionCandidateHash(exact) };
+    }
     // who approves this call's crossing: the person, the review model, or nobody (Full access
     // grants it within the device's ceilings); a sub-agent's escalation never goes to nobody
     const approver = approverForCrossing({
@@ -3742,11 +3807,16 @@ export class ToolPipeline {
     const kind = reviewKindOf(tool.key);
     // every path the call writes (a GenerateImage call's suffixed paths, comma-separated)
     const filePaths = kind === "write" ? writePathsOf(tool.key, input).filter(Boolean) : [];
-    const outsideExec =
-      facts.owner && candidate?.scopeKind === "sandbox-escalation"
-        ? planOutsideExec(input as BashInput, facts.workingRoot, this.config.get(), ctx.deadline)
-        : undefined;
-    const outsideSubject = outsideExec ? await outsideExecSubject(outsideExec) : undefined;
+    if (
+      project &&
+      candidate?.scopeKind === "directories-and-hosts" &&
+      filePaths.some((target) =>
+        withinDirectory(pathAgainstWorkingRoot(target, facts.workingRoot), project.path),
+      )
+    ) {
+      const content = await this.projectWriteRefusal(ctx, facts.deviceId, project);
+      return { kind: "result", content, review: denyRecord("rule", null, content) };
+    }
     let ask: ApprovalRecord;
     try {
       ask = await this.deps.approvals.requestCommand({
@@ -3796,7 +3866,14 @@ export class ToolPipeline {
         },
       });
     } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== "signature_unavailable") throw error;
+      if (!(error instanceof ApiError)) throw error;
+      if (error.code === "approval_signature_invalid")
+        return {
+          kind: "result",
+          content: error.message,
+          review: denyRecord("rule", null, error.message),
+        };
+      if (error.code !== "signature_unavailable") throw error;
       return {
         kind: "result",
         content: SIGNATURE_UNAVAILABLE_TEXT,
@@ -3805,6 +3882,27 @@ export class ToolPipeline {
     }
     return { kind: "wait", wait: approvalWait(ask) };
   }
+  private async projectWriteRefusal(
+    ctx: Pick<ToolStepContext, "orgId" | "accountId" | "conversationId">,
+    deviceId: string,
+    project: ProjectWriteAuthority,
+  ): Promise<string> {
+    try {
+      await this.signingRequests?.offerProjectWrite(
+        ctx.orgId,
+        ctx.accountId,
+        deviceId,
+        project,
+        ctx.conversationId,
+      );
+      return project.state === "pending" ? PROJECT_SIGNATURE_PENDING_TEXT : PROJECT_SIGNATURE_TEXT;
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "signature_unavailable")
+        return SIGNATURE_UNAVAILABLE_TEXT;
+      throw error;
+    }
+  }
+
   /**
    * Whether an execution of this call was admitted outside the sandbox (a per-call escalation's
    * full reach, under any profile): an intent past admission, or one revoked after dispatch, whose
@@ -5285,6 +5383,7 @@ export class ToolPipeline {
       escalation?: "available" | "escalated" | undefined;
       escalationRefusal?: string | undefined;
       outsideExec?: OutsideSandboxExec;
+      projectWriteRefusal?: () => Promise<string>;
     },
     /** The approved approval of this call, matching its definition and input (builtins only). */
     approvalId?: string,
@@ -5339,6 +5438,10 @@ export class ToolPipeline {
       ...(tool.source.kind === "builtin" &&
         ctx.deadline !== undefined && { runDeadline: ctx.deadline }),
       ...(tool.source.kind === "builtin" && approvalId !== undefined && { approvalId }),
+      ...(tool.source.kind === "builtin" &&
+        reviewed?.projectWriteRefusal && {
+          projectWriteRefusal: reviewed.projectWriteRefusal,
+        }),
       ...(tool.source.kind === "builtin" &&
         reviewed?.outsideExec && { outsideExec: reviewed.outsideExec }),
       ...(tool.source.kind === "builtin" && decision !== undefined && { decision }),

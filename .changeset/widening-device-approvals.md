@@ -3,4 +3,4 @@
 "@capybara-hq/plugin-sdk": minor
 ---
 
-Require signed approvals for owner-device widening and relay signed authority for host starts.
+Require signatures for owner-device sandbox widening and add the provider option for passing a signed host-start approval. Host-start enforcement follows in Tasks 8b and 9.
