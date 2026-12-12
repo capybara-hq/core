@@ -75,6 +75,10 @@ afterAll(async () => {
 });
 
 it("binds migration, warm-only authority and the freeze to one reviewed attempt and both incarnations", async () => {
+  const baseline = await sql<{
+    value: string;
+  }>`select current_setting('transaction_timeout') as value`.execute(handles.db.db);
+  expect(baseline.rows[0]?.value).toBe("0");
   const db = kernelDb(raw);
   const grants = new ExtensionRevisionGrants(handles.db, handles.txHost, NO_OUTBOX);
   const target = { plugin, version: "2", sha512: b + b };
@@ -601,6 +605,18 @@ it("allows staged indexes only on tables created earlier in the pending batch", 
       name: string;
     }>`select to_regclass('plugin_batch.good')::text as name`.execute(raw);
     expect(result.rows[0]?.name).toBeTruthy();
+    // A qualified create makes the name appear after preflight and before the
+    // unqualified IF NOT EXISTS. It cannot qualify that relation for indexing.
+    await file(4, "CREATE TABLE IF NOT EXISTS plugin_batch.raced (id int)");
+    await file(
+      5,
+      "CREATE TABLE IF NOT EXISTS raced (id int); CREATE INDEX IF NOT EXISTS raced_ix ON raced (id)",
+    );
+    await expect(expand()).rejects.toThrow(/Staged index target/);
+    const raced = await sql<{
+      name: string | null;
+    }>`select to_regclass('plugin_batch.raced_ix')::text as name`.execute(raw);
+    expect(raced.rows[0]?.name).toBeNull();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

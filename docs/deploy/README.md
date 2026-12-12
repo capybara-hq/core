@@ -201,6 +201,14 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   failing isolation or unconfigured replicas. Resolve the blocker and retry after a timeout.
   The old version stays installed on abort. After publication, use a new upgrade attempt to
   return to an earlier version.
+  While both revisions overlap, index builds are allowed only on tables created in the
+  same pending batch. Defer indexes on existing tables until after the switch.
+  Publication limits lock waits and individual statements to the remaining freeze budget.
+  On PostgreSQL 17 and later the writer also sets a local `transaction_timeout`. The kernel
+  and Compose leave the session default at zero. A nonzero role, session or server setting
+  starts the timer at transaction start. Changing the setting mid-transaction cannot shorten
+  a running timer. Expiry terminates the session and the pool discards the connection.
+  PostgreSQL 15 and 16 have only the lock and statement limits plus the final expiry check.
 - **Extension packages:** each kernel container unpacks installed extensions into its own anonymous volume
   (`/var/lib/capybara/plugins`, declared by the image). It's a cache rebuilt from PostgreSQL and
   object storage, so it isn't shared between containers (the same rule as on Kubernetes below), and

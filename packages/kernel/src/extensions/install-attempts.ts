@@ -435,6 +435,9 @@ export class InstallAttempts {
     // session limits. PG 17+ also bounds the whole transaction. On PG 15 (single) and
     // 16 (including split), pg_settings omits transaction_timeout. The final CAS checks
     // the absolute deadline across statements on every supported version.
+    // Our connections leave transaction_timeout at zero. SET LOCAL starts a new
+    // timer but cannot shorten an already active session or role timer. Expiry
+    // terminates the backend and the pool must discard that connection.
     const budget = await sql`
       with remaining as (
         select least(5000, floor(extract(epoch from (expires_at-clock_timestamp()))*1000))::int as ms
