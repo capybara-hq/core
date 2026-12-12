@@ -118,6 +118,8 @@ describe("device projects (owner browse)", () => {
       { projectScope: async () => scope } as never,
       {} as never,
       log,
+      {} as never,
+      {} as never,
     );
 
   it("a device that cannot be asked answers generically and logs the cause", async () => {

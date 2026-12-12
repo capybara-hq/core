@@ -241,7 +241,17 @@ export function approverForCrossing(input: {
   subAgent: boolean;
   /** The call carries a credential consent (its rule hits; absent: none). */
   credentialConsent?: boolean;
+  owner?: boolean;
+  delegated?: boolean;
 }): PermissionApprover {
+  if (
+    input.owner &&
+    !input.delegated &&
+    (input.crossing === "directory" ||
+      input.crossing === "host" ||
+      input.crossing === "outside-sandbox")
+  )
+    return "person";
   const approver = approverForProfile(input.profile);
   // only the person or the review model approves these escalations, never the agent tree itself
   if (approver !== "none") return approver;

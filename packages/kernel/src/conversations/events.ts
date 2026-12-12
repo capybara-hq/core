@@ -1724,6 +1724,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       approvalId: z.string(),
       toolKey: z.string(),
       expiresAt: z.string(),
+      /** Signing is available through the approval detail in the owner's signed-in session. */
+      signatureRequired: z.literal(true).optional(),
       /** Which rule asked a tool approval (UI refresh B; display only; absent on the other asks). */
       policy: z
         .enum(["agent", "connector", "member", "default", "role", "org", "fixed"])

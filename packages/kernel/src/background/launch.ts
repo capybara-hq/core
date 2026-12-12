@@ -1,5 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { type SandboxOperationScope, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import {
+  outsideSandboxSubject,
+  type SandboxOperationScope,
+  SandboxScopeDeniedError,
+} from "@capybara-hq/plugin-sdk";
+import type { DeviceExecArgs } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { KernelConfig } from "../config/schema.js";
 
 /**
@@ -24,6 +29,15 @@ export const TASKS_DIR = ".capybara/tasks";
 
 /** A task's output file, relative to the workspace root (`output_path` while reserved). */
 export const taskOutputPath = (id: string): string => `${TASKS_DIR}/${id}.out`;
+
+export type OutsideSandboxExec = Pick<DeviceExecArgs, "command" | "cwd" | "env" | "timeoutMs"> & {
+  background?: { taskId: string; outputPath: string; retainUntilMs: number };
+};
+
+/** The same subject is built from the frozen approval plan and the actual dispatch arguments. */
+export function outsideExecSubject(exec: OutsideSandboxExec): Promise<string> {
+  return outsideSandboxSubject(exec);
+}
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 

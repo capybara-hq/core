@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { SignedApproval } from "@capybara-hq/plugin-sdk";
 import {
   SandboxOperationOutcomeUnknownError,
   type SandboxOperationScope,
@@ -287,7 +288,7 @@ export class PermissionCallGrants {
   @Transactional({ propagation: "mandatory" })
   async grantDirectoriesLocked(
     candidate: PermissionCandidate,
-    decision: { approvalId: string; decidedBy: string },
+    decision: { approvalId: string; decidedBy: string; signatures?: SignedApproval[] },
   ): Promise<boolean> {
     const b = candidate.binding;
     if (
@@ -328,7 +329,8 @@ export class PermissionCallGrants {
       )
         throw new ApiError("forbidden", `The device never lets sandboxed work write ${dir}`);
     await this.verifyEvidence(candidate, { source: "human", ...decision });
-    for (const path of normalized.writeDirectories)
+    for (const path of normalized.writeDirectories) {
+      const signature = decision.signatures?.find(({ statement }) => statement.subject === path);
       await this.directories.grantLocked({
         orgId: b.orgId,
         rootConversationId: b.rootConversationId,
@@ -336,7 +338,9 @@ export class PermissionCallGrants {
         path,
         approvalId: decision.approvalId,
         grantedBy: decision.decidedBy,
+        ...(signature && { signature }),
       });
+    }
     return true;
   }
   /** One immutable row per binding; an exact retry returns it, anything else conflicts. */
@@ -470,6 +474,7 @@ export class PermissionCallGrants {
     expansion: PermissionCandidate["permissionScope"];
     scopeKind: PermissionCandidate["scopeKind"];
     source: PermissionGrantSource;
+    approvalId?: string;
   } | null> {
     const hash = permissionScopeHash(binding);
     const row = await this.db
@@ -497,7 +502,13 @@ export class PermissionCallGrants {
         ? { source: "human", approvalId: row.approval_id ?? "", decidedBy: row.decided_by ?? "" }
         : { source: row.source, reviewEventSeq: row.review_event_seq ?? -1, decidedBy: null },
     );
-    return { id: row.id, expansion: row.expansion, scopeKind: row.scope_kind, source: row.source };
+    return {
+      id: row.id,
+      expansion: row.expansion,
+      scopeKind: row.scope_kind,
+      source: row.source,
+      ...(row.approval_id !== null && { approvalId: row.approval_id }),
+    };
   }
   /** Starting authority belongs to this admitted exec, never to another call or native method. */
   async forExecution(

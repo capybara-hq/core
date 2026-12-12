@@ -26,6 +26,7 @@
   "catalog/versions.test.ts",
   "channels/approval-person-fields.unit.test.ts",
   "channels/cards.test.ts",
+  "channels/im-sign-link.test.ts",
   "channels/features.test.ts",
   "channels/file-delivery.test.ts",
   "channels/progress.unit.test.ts",

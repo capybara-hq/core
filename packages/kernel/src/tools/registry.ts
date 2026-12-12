@@ -23,6 +23,7 @@ import {
   extensionToolDisabled,
   type SubagentTools,
 } from "../agents/definition.js";
+import type { OutsideSandboxExec } from "../background/launch.js";
 import type { EventPayload, ToolView } from "../conversations/events.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -89,6 +90,7 @@ export interface ToolRefIssue {
  * （`ToolSearch` 据此搜索）。插件处理函数收到的仍是 `ToolCallContext`。
  */
 export interface BuiltinCallContext extends ToolCallContext {
+  outsideExec?: OutsideSandboxExec;
   /** Server execution identity only; operation admission revalidates current PG ownership. */
   executionClaim?: Readonly<ExecutionClaim> | undefined;
   tools?: readonly ResolvedTool[];

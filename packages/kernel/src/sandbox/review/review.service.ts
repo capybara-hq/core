@@ -91,6 +91,7 @@ export interface ReviewVerdict {
    * or nobody (Full access). Absent outside the permission review.
    */
   approver?: PermissionApprover;
+  approvalReason?: "delegation_required";
   /** The sensitive-command consents (rule ids) a Full access allow skipped. */
   sensitive?: string[];
 }
@@ -99,6 +100,8 @@ export interface ReviewVerdict {
 export interface ReviewInput {
   permissionProfile?: PermissionProfile;
   permissionCandidate?: PermissionCandidate;
+  ownerDevice?: boolean;
+  delegated?: boolean;
   /**
    * A restricted `Bash` call on a device and org whose ceiling allows running outside the sandbox:
    * a refusal of its outside reach tells the model it may retry with `sandbox: "escalated"`.
@@ -403,6 +406,8 @@ export class CommandReviewService implements CommandReview {
       crossing: candidate ? crossingOfCandidate(candidate) : "sensitive",
       subAgent,
       credentialConsent,
+      owner: input.ownerDevice ?? false,
+      delegated: input.delegated ?? false,
     });
     // why the review model sees a Full access call at all (its input says so, neutrally)
     const fullAccessReview =
@@ -471,7 +476,19 @@ export class CommandReviewService implements CommandReview {
       ? escalationAskReason(escalation, consent?.reason)
       : (consent?.reason ??
         (scopeHit?.reason ? `${scopeHit.reason} ${EXPANSION_ASK_REASON}` : EXPANSION_ASK_REASON));
-    const ask: ReviewVerdict = { decision: "ask", by: "rule", rule, reason, approver };
+    const needsDelegation =
+      candidate &&
+      input.ownerDevice &&
+      !input.delegated &&
+      input.permissionProfile !== "request-approval";
+    const ask: ReviewVerdict = {
+      decision: "ask",
+      by: "rule",
+      rule,
+      reason: needsDelegation ? `${reason} A signature is required without a delegation.` : reason,
+      approver,
+      ...(needsDelegation && { approvalReason: "delegation_required" }),
+    };
     if (approver === "person") return ask;
     if (!(await this.classifierMapped(input.orgId))) return ask;
     const answer = await runClassifier(

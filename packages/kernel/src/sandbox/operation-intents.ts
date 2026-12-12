@@ -8,21 +8,26 @@ import {
   SandboxOperationOutcomeUnknownError,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
+  signedApprovalRefusalMessage,
+  signedApprovalRefusalOf,
   ToolError,
   type ToolErrorKind,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Expression, ExpressionBuilder, Selectable, SqlBool } from "kysely";
 import { sql } from "kysely";
+import { type OutsideSandboxExec, outsideExecSubject } from "../background/launch.js";
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
 import { EventLog } from "../conversations/event-log.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
+import type { ManagedStartArgs } from "./held-operations.js";
 import type { KernelReadInvocation, KernelReadMethod } from "./kernel-read.js";
 import type { SandboxAuthorityOperation } from "./operation-authority.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
@@ -44,6 +49,7 @@ import {
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
 import { DeviceRequestNotSentError } from "./request-not-sent.js";
+import { SIGNATURE_REFUSAL_TEXT } from "./signature-refusal-text.js";
 import type { SandboxUseContext } from "./use-context.js";
 
 export class PermissionAdmissionStale extends Error {}
@@ -121,6 +127,7 @@ export function operationIdFor(
  */
 export type OperationFailureKind = "denied" | "unsupported" | "not_sent" | "failed";
 export interface OperationFailure {
+  consentOffered?: boolean;
   kind: OperationFailureKind;
   message: string;
   /** The answered `ToolError`'s kind (`failed` only). */
@@ -135,13 +142,15 @@ export interface OperationFailure {
 export function launchRefusedText(
   kind: OperationFailureKind | undefined,
   message?: string,
+  consentOffered = false,
 ): string {
   // the machine owner's consent refusal: its reason's text, read from the head only (#1556 e2)
-  const consent =
-    kind === "denied" && message !== undefined
-      ? outsideSandboxConsentOf(new SandboxScopeDeniedError(message))
-      : undefined;
-  if (consent) return outsideSandboxConsentText(consent);
+  const denial =
+    kind === "denied" && message !== undefined ? new SandboxScopeDeniedError(message) : undefined;
+  const signature = signedApprovalRefusalOf(denial);
+  if (signature) return SIGNATURE_REFUSAL_TEXT[signature.reason];
+  const consent = outsideSandboxConsentOf(denial);
+  if (consent) return outsideSandboxConsentText(consent, consentOffered);
   switch (kind) {
     case "not_sent":
       return "the device's machine reconnected before the start was sent; retry the call";
@@ -162,7 +171,10 @@ export function operationResult(value: unknown): unknown {
     );
   if (value && typeof value === "object" && "$failure" in value) {
     const f = (value as { $failure: OperationFailure }).$failure;
-    if (f.kind === "denied") throw new SandboxScopeDeniedError(f.message);
+    if (f.kind === "denied") {
+      const refused = new SandboxScopeDeniedError(f.message);
+      throw f.consentOffered ? Object.assign(refused, { outsideConsentOffered: true }) : refused;
+    }
     if (f.kind === "not_sent") throw new DeviceRequestNotSentError(f.message);
     if (f.kind === "unsupported") throw new SandboxPermissionUnsupportedError(f.message);
     if (f.kind === "failed") throw new ToolError(f.message, { kind: f.toolKind ?? "error" });
@@ -203,6 +215,23 @@ export class SandboxOperationIntents {
     @Inject(OperationPayloads) private readonly payloads: OperationPayloads,
     @Inject(EventLog) private readonly events: Pick<EventLog, "publishChanged">,
   ) {}
+  @Transactional({ propagation: "requires_new" })
+  async auditSignatureRefusal(
+    ctx: SandboxUseContext,
+    invocation: OperationInvocation,
+    error: unknown,
+  ) {
+    const refusal = signedApprovalRefusalOf(error);
+    if (!refusal) return;
+    await audit(this.db.db, {
+      orgId: ctx.orgId,
+      target: ctx.deviceId,
+      actorAccountId: ctx.actor.accountId,
+      action: "device.signature_refused",
+      detail: { ...refusal, operationId: operationIdFor(invocation), source: "admission" },
+    });
+  }
+
   /** Current run claim plus its actual tool_call_started row authorize an internal invocation identity. */
   private async assertClaim(
     ctx: SandboxUseContext,
@@ -289,6 +318,31 @@ export class SandboxOperationIntents {
       { runId: invocation.claim.runId, callId: invocation.callId },
       signal,
     );
+    if (resolved.rules?.outsideSandbox) {
+      const args = input as OutsideSandboxExec &
+        Pick<ManagedStartArgs, "taskId" | "outputPath" | "retainUntilMs">;
+      const subject = await outsideExecSubject({
+        ...args,
+        ...(method === "backgroundStart" && {
+          background: {
+            taskId: args.taskId,
+            outputPath: args.outputPath,
+            retainUntilMs: args.retainUntilMs,
+          },
+        }),
+      });
+      if (
+        !resolved.rules.approvals?.some(
+          ({ statement }) => statement.kind === "outside-sandbox" && statement.subject === subject,
+        )
+      )
+        denied(
+          signedApprovalRefusalMessage(
+            { reason: "bad_signature", kind: "outside-sandbox" },
+            "The exec differs from the signed operation.",
+          ),
+        );
+    }
     await this.assertClaim(ctx, invocation);
     if (resolved.rootConversationId !== invocation.claim.rootId)
       denied("The operation root no longer matches the execution claim");
@@ -1179,7 +1233,7 @@ export class SandboxOperationIntents {
         status: "failed",
         launch_state: "terminal",
         finished_at: new Date(),
-        lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message)}`,
+        lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message, failure.consentOffered)}`,
         stopping_at: null,
       })
       .where("operation_id", "=", r.operation_id)
@@ -1362,8 +1416,21 @@ export class SandboxOperationIntents {
     if (!row) return;
     const failure =
       result && typeof result === "object" && "$failure" in result
-        ? (result as { $failure: { kind?: OperationFailureKind; message: string } }).$failure
+        ? (result as { $failure: OperationFailure }).$failure
         : null;
+    const refusal =
+      failure?.kind === "denied"
+        ? signedApprovalRefusalOf(new SandboxScopeDeniedError(failure.message))
+        : undefined;
+    if (refusal) {
+      await audit(this.db.db, {
+        orgId: row.org_id,
+        target: row.device_id,
+        actorAccountId: row.account_id,
+        action: "device.signature_refused",
+        detail: { ...refusal, operationId: row.operation_id, source: "provider" },
+      });
+    }
     if (row.method === "backgroundStart") {
       // A start's success is acknowledged as live authority, never completed like foreground.
       if (!failure) throw new Error("A background start result must be acknowledged");
@@ -1373,7 +1440,7 @@ export class SandboxOperationIntents {
           status: "failed",
           launch_state: "terminal",
           finished_at: new Date(),
-          lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message)}`,
+          lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message, failure.consentOffered)}`,
           stopping_at: null,
         })
         .where("operation_id", "=", id)

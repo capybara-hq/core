@@ -30,6 +30,7 @@ import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { SignedOps } from "../signing/signed-ops.js";
 import { liveSigningKeys } from "../signing/signing-keys.service.js";
+import { SigningRequests } from "../signing/signing-requests.service.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
@@ -99,6 +100,7 @@ export class DialInMachines {
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
     @Inject(SignedOps) private readonly signedOps: SignedOps,
+    @Inject(SigningRequests) private readonly signingRequests: SigningRequests,
   ) {}
 
   /**
@@ -427,6 +429,16 @@ export class DialInMachines {
         .where("device_id", "=", deviceId)
         .where("signature", "is not", null)
         .execute();
+      afterCommit(async () => {
+        try {
+          await this.signingRequests.offerUnsignedProjects(orgId, accountId, deviceId);
+        } catch (error) {
+          this.log.warn("Project signing requests could not be re-offered", {
+            err: error,
+            deviceId,
+          });
+        }
+      });
     }
     const current = new Map(pinned.map((key) => [key.keyId, key.fingerprint]));
     const removed = (row.pinned_keys ?? []).filter(

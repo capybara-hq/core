@@ -81,6 +81,7 @@
   "sandbox/private-host-revoke.container.test.ts",
   "sandbox/sandbox-artifacts.dual.test.ts",
   "sandbox/sandbox.dual.test.ts",
+  "sandbox/signed-revocations.container.test.ts",
   "setup/setup-checks.dual.test.ts",
   "shares/shares.dual.test.ts",
   "signing/signed-ops.container.test.ts",

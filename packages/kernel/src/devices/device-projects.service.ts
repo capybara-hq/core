@@ -8,7 +8,9 @@ import {
   isSandboxGoneError,
   isSandboxScopeDeniedError,
   MAX_DEVICE_SCAN_RESULTS,
+  parseSignedApproval,
   type SandboxBrowse,
+  statementDigestId,
   ToolError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
@@ -28,6 +30,8 @@ import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
+import { SignedOps } from "../signing/signed-ops.js";
+import { SigningRequests } from "../signing/signing-requests.service.js";
 import { DeviceAccess } from "./access.js";
 import { deviceNotFound, projectsUnsupported } from "./errors.js";
 import {
@@ -138,6 +142,8 @@ export class DeviceProjectsService {
     >,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
+    @Inject(SigningRequests) private readonly signing: SigningRequests,
+    @Inject(SignedOps) private readonly signedOps: SignedOps,
   ) {}
 
   /** Every stored project; see {@link DeviceProjectList}. */
@@ -266,7 +272,7 @@ export class DeviceProjectsService {
     orgId: string,
     accountId: string,
     deviceId: string,
-    input: { path: string; name?: string },
+    input: { path: string; name?: string; signingRequestId?: string },
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
     signal: AbortSignal = new AbortController().signal,
@@ -280,6 +286,28 @@ export class DeviceProjectsService {
     );
     if (aboveHome(path, scope.home)) throw tooBroad(input.name);
     refuseMachineRoot(scope, path);
+    if (scope.owner && input.signingRequestId) {
+      if (actorTokenId !== undefined || auditDetail !== undefined)
+        throw new ApiError(
+          "signature_required",
+          "Add this project in Capybara and sign its directory.",
+        );
+      const name = input.name ?? posix.basename(path);
+      if (!isDeviceProjectName(name)) throw nameInvalid(name);
+      return withOrderedLocks(
+        () => this.lockSubject(orgId, accountId, deviceId),
+        () =>
+          this.insert(
+            orgId,
+            accountId,
+            deviceId,
+            { name, path },
+            actorTokenId,
+            auditDetail,
+            input.signingRequestId,
+          ),
+      );
+    }
     const resolved = await this.onDevice(
       orgId,
       accountId,
@@ -308,6 +336,22 @@ export class DeviceProjectsService {
         return { path, name };
       },
     );
+    if (scope.owner) {
+      if (actorTokenId !== undefined || auditDetail !== undefined)
+        throw new ApiError(
+          "signature_required",
+          "Add this project in Capybara and sign its directory.",
+        );
+      const request = await this.signing.offerProjectDirectory(
+        orgId,
+        accountId,
+        deviceId,
+        resolved,
+      );
+      throw new ApiError("signature_required", "Sign the project directory in Capybara.", [
+        { signingRequestId: request.id, signingRequest: request },
+      ]);
+    }
     return withOrderedLocks(
       () => this.lockSubject(orgId, accountId, deviceId),
       () => this.insert(orgId, accountId, deviceId, resolved, actorTokenId, auditDetail),
@@ -335,6 +379,7 @@ export class DeviceProjectsService {
     p: { path: string; name: string },
     actorTokenId: string | undefined,
     auditDetail: Record<string, unknown> | undefined,
+    signingRequestId?: string,
   ): Promise<DeviceProjectView> {
     await this.lockOwn(orgId, accountId, deviceId);
     await this.ceilings.lock({ orgId, deviceId }, "device");
@@ -344,13 +389,48 @@ export class DeviceProjectsService {
       .where("device_id", "=", deviceId)
       .executeTakeFirstOrThrow();
     if (count.n >= MAX_DEVICE_PROJECTS) throw limitReached();
+    const approval = signingRequestId
+      ? await this.signing.projectDirectoryResult(orgId, accountId, signingRequestId, {
+          deviceId,
+          ...p,
+        })
+      : null;
+    if (signingRequestId && !approval)
+      throw new ApiError(
+        "signature_required",
+        "Sign this exact project directory before adding it.",
+      );
     const row = await this.db
       .insertInto("device_projects")
-      .values({ device_id: deviceId, name: p.name, path: p.path, created_by: accountId })
+      .values({
+        device_id: deviceId,
+        name: p.name,
+        path: p.path,
+        created_by: accountId,
+        ...(approval && { signature: JSON.stringify(approval) }),
+      })
       .onConflict((c) => c.columns(["device_id", "name"]).doNothing())
       .returning(["name", "path", "created_at"])
       .executeTakeFirst();
     if (row === undefined) throw nameTaken(p.name);
+    if (approval) {
+      // The machine records one approval per directory even when several project names use it.
+      await this.db
+        .updateTable("device_projects")
+        .set({ signature: JSON.stringify(approval) })
+        .where("device_id", "=", deviceId)
+        .where("path", "=", p.path)
+        .where("name", "!=", p.name)
+        .execute();
+      await this.signedOps.owe(orgId, deviceId, { type: "record", approval });
+      await audit(this.db.db, {
+        actorAccountId: accountId,
+        orgId,
+        action: "device.approval_signed",
+        target: deviceId,
+        detail: { kind: "directory", project: p.name, keyId: approval.keyId },
+      });
+    }
     await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await audit(this.db.db, {
       actorAccountId: accountId,
@@ -393,9 +473,19 @@ export class DeviceProjectsService {
       .deleteFrom("device_projects")
       .where("device_id", "=", deviceId)
       .where("name", "=", name)
-      .returning("path")
+      .returning(["path", "signature"])
       .executeTakeFirst();
     if (gone === undefined) return;
+    const alias = await this.db
+      .selectFrom("device_projects")
+      .select("name")
+      .where("device_id", "=", deviceId)
+      .where("path", "=", gone.path)
+      .executeTakeFirst();
+    if (gone.signature !== null && !alias) {
+      const digest = await statementDigestId(parseSignedApproval(gone.signature).statement);
+      await this.signedOps.owe(orgId, deviceId, { type: "revocations", digests: [digest] });
+    }
     const roots = await this.db
       .selectFrom("conversations")
       .select("id")

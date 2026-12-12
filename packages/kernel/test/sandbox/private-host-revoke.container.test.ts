@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -54,6 +55,7 @@ interface Scene {
     status: number;
     json: Json;
   }>;
+  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
   /** The exec bodies the machine got, with the private hosts their rules carried. */
   execs: { command: string; scope?: { tag?: string; rules?: { privateHosts?: string[] } } }[];
   machine: FakeDialInMachine;
@@ -103,7 +105,11 @@ async function scene(): Promise<Scene> {
     }
     return { status: res.status, json: (text === "" ? {} : JSON.parse(text)) as Json };
   };
-  await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" });
+  const account = await accountsFor(db).createLocal({
+    login: "owner",
+    password: PW,
+    displayName: "O",
+  });
   expect(
     (await call(0, "POST", "/api/v1/auth/login", { login: "owner", password: PW })).status,
   ).toBe(200);
@@ -135,6 +141,13 @@ async function scene(): Promise<Scene> {
     hello: { revision: "r1", outsideSandbox: false, openPublic: true },
   });
   cleanups.push(() => machine.close());
+  const signing = await pinTestDeviceKey(db, {
+    orgId,
+    deviceId,
+    accountId: account.id,
+    origin: "https://cap.example",
+  });
+
   const execs: Scene["execs"] = [];
   machine.onRequest((body) => {
     const { op, args } = body as { op: string; args: Scene["execs"][number] & { tags?: string[] } };
@@ -191,7 +204,7 @@ async function scene(): Promise<Scene> {
     .set({ device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", conversationId)
     .execute();
-  return { db, orgId, deviceId, conversationId, call, execs, machine };
+  return { db, orgId, deviceId, conversationId, call, execs, machine, signing };
 }
 
 const post = (s: Scene, conv: string, input: Record<string, unknown>, replica = 0) =>
@@ -231,6 +244,20 @@ describe("private host revoke (dual replica)", () => {
     // the owner allows DB on the device from a conversation
     expect((await post(s, conv, { command: `curl ${DB}`, description: "Fetch" })).status).toBe(202);
     const ask = await pendingAsk(s, conv);
+    const detail = await s.db
+      .selectFrom("approvals")
+      .select("detail")
+      .where("id", "=", ask.id)
+      .executeTakeFirstOrThrow();
+    for (const request of approvalSigningRequests(detail.detail)) {
+      const asserted = await s.call(
+        0,
+        "POST",
+        `/api/v1/orgs/${s.orgId}/signing-requests/${request.id}/assertion`,
+        await s.signing.sign(request.statement),
+      );
+      expect(asserted.status, JSON.stringify(asserted.json)).toBe(204);
+    }
     const decided = await s.call(
       1,
       "POST",

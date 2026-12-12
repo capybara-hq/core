@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { DeviceServiceSpec } from "@capybara-hq/plugin-sdk";
 import {
   type ExpectedSubject,
   keyFingerprint,
   type PinnedKey,
+  RECORDED_DELIVERY_MS,
   type SignedApproval,
   type SignedStatement,
   statementDigestId,
@@ -26,6 +27,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { REDIS } from "../infra/tokens.js";
+import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { jsonbBytes, STATEMENT_BYTES } from "./dto.js";
 import { SignedOps } from "./signed-ops.js";
 import { liveSigningKeys, pinnedSigningKey, signingOrigin } from "./signing-keys.service.js";
@@ -39,6 +41,7 @@ export interface SigningRequest {
   challenge: string;
   answerBy?: number;
   allowCredentials: { type: "public-key"; id: string; keyId: string }[];
+  projectName?: string;
 }
 
 interface RequestInput {
@@ -52,6 +55,8 @@ interface RequestInput {
    */
   statement: Omit<SignedStatement, "keysEpoch"> & { keysEpoch?: string };
   hostRetry?: HostConsentStart;
+  answerBy?: number;
+  project?: { name: string; renew: boolean };
 }
 
 export interface HostConsentStart {
@@ -67,6 +72,7 @@ interface HostRetrySnapshot extends HostConsentStart {
 }
 
 interface PendingRequest extends SigningRequest {
+  renewProject?: true;
   hostRetry?: true;
   machineId: string;
   epoch: string;
@@ -137,6 +143,7 @@ function view({
   challenge,
   allowCredentials,
   answerBy,
+  projectName,
 }: PendingRequest): SigningRequest {
   return {
     id,
@@ -144,6 +151,7 @@ function view({
     challenge,
     allowCredentials,
     ...(answerBy !== undefined && { answerBy }),
+    ...(projectName !== undefined && { projectName }),
   };
 }
 
@@ -158,6 +166,7 @@ export class SigningRequests {
     @Inject(LockService) private readonly locks: LockService,
     @Inject(SignedOps) private readonly ops: SignedOps,
     @Inject(EventLog) private readonly events: EventLog,
+    @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
   ) {}
 
   async ownerOf(orgId: string, deviceId: string): Promise<string | null> {
@@ -170,6 +179,17 @@ export class SigningRequests {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     return row?.owner_account_id ?? null;
+  }
+
+  async assertAvailable(orgId: string, accountId: string, deviceId: string): Promise<void> {
+    const device = await this.device(orgId, accountId, deviceId);
+    const machine = await this.machine(orgId, deviceId);
+    if (
+      device.logged_out_at ||
+      !machine?.epoch ||
+      (await this.keys(orgId, accountId, machine.pinned_keys)).length === 0
+    )
+      throw unavailable();
   }
 
   async create(input: RequestInput): Promise<SigningRequest> {
@@ -188,7 +208,7 @@ export class SigningRequests {
     const answerBy =
       statement.kind === "machine-consent"
         ? Math.min(statement.expiresAt, statement.issuedAt + 600_000)
-        : undefined;
+        : input.answerBy;
     if (
       statement.orgId !== orgId ||
       statement.deviceId !== deviceId ||
@@ -224,7 +244,9 @@ export class SigningRequests {
           origin: conversationId ?? "device",
           machine: machine.id,
           epoch: machine.epoch,
-          ...(statement.kind !== "machine-consent" && { nonce: statement.nonce }),
+          ...(input.project
+            ? { project: input.project }
+            : statement.kind !== "machine-consent" && { nonce: statement.nonce }),
         }),
       )
       .digest("hex");
@@ -232,6 +254,8 @@ export class SigningRequests {
       id: randomUUID(),
       ...(answerBy !== undefined && { answerBy }),
       ...(input.hostRetry !== undefined && { hostRetry: true }),
+      ...(input.project && { projectName: input.project.name }),
+      ...(input.project?.renew && { renewProject: true }),
       statement,
       challenge: await statementDigestId(statement),
       allowCredentials: keys.flatMap(({ key, credentialId }) =>
@@ -260,7 +284,7 @@ export class SigningRequests {
       request.dedupeKey,
       hostRetryKey(key),
       JSON.stringify(request),
-      String(statement.expiresAt),
+      String(answerBy && statement.kind !== "machine-consent" ? answerBy : statement.expiresAt),
       conversationId === undefined ? "1" : "0",
       String(now),
       String(answerBy ?? statement.expiresAt),
@@ -286,10 +310,85 @@ export class SigningRequests {
     return view(stored);
   }
 
+  async offerProjectDirectory(
+    orgId: string,
+    accountId: string,
+    deviceId: string,
+    project: { name: string; path: string },
+    renew = false,
+  ): Promise<SigningRequest> {
+    await this.assertAvailable(orgId, accountId, deviceId);
+    const issuedAt = Date.now();
+    return this.create({
+      orgId,
+      accountId,
+      deviceId,
+      project: { name: project.name, renew },
+      statement: {
+        v: 1,
+        orgId,
+        deviceId,
+        origin: signingOrigin(this.config).origin,
+        kind: "directory",
+        subject: project.path,
+        lifetime: "device",
+        issuedAt,
+        expiresAt: issuedAt + RECORDED_DELIVERY_MS,
+        nonce: randomBytes(16).toString("base64url"),
+        text: {
+          en: `Allow writing in project ${project.name} at ${project.path} on this computer?`,
+          zh: `允许在这台电脑上写入项目 ${project.name} 的目录 ${project.path}？`,
+        },
+      },
+    });
+  }
+
+  async projectDirectoryResult(
+    orgId: string,
+    accountId: string,
+    id: string,
+    project: { deviceId: string; name: string; path: string },
+  ): Promise<SignedApproval | null> {
+    const request = await this.read(requestKey(orgId, accountId, id));
+    if (
+      !request ||
+      request.renewProject ||
+      request.projectName !== project.name ||
+      request.statement.deviceId !== project.deviceId ||
+      request.statement.subject !== project.path
+    )
+      return null;
+    return this.result(orgId, accountId, id);
+  }
+
+  async offerUnsignedProjects(orgId: string, accountId: string, deviceId: string): Promise<void> {
+    const machine = await this.machine(orgId, deviceId);
+    if (!machine?.epoch || !machine.pinned_keys?.length) return;
+    const rows = await this.kdb.db
+      .selectFrom("device_projects")
+      .select(["name", "path"])
+      .where("device_id", "=", deviceId)
+      .where("signature", "is", null)
+      .orderBy("name")
+      .execute();
+    const offered = new Set<string>();
+    for (const project of rows) {
+      if (offered.has(project.path)) continue;
+      offered.add(project.path);
+      try {
+        await this.offerProjectDirectory(orgId, accountId, deviceId, project, true);
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "signature_unavailable") return;
+        throw error;
+      }
+    }
+  }
+
   async listDevice(orgId: string, accountId: string, deviceId: string): Promise<SigningRequest[]> {
     const device = await this.device(orgId, accountId, deviceId);
     const machine = await this.machine(orgId, deviceId);
     if (device.logged_out_at || !machine?.epoch) return [];
+    await this.offerUnsignedProjects(orgId, accountId, deviceId);
     const ids = await this.redis.zrevrangebyscore(
       deviceIndex(orgId, accountId, deviceId),
       "+inf",
@@ -393,6 +492,7 @@ export class SigningRequests {
       machine.epoch,
     );
     if (reason !== null) return reason;
+    if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
     if (expected.kind === "machine-consent") {
       if (!(await this.recordExists(orgId, deviceId, approval))) {
         await this.ops.owe(
@@ -422,6 +522,46 @@ export class SigningRequests {
       }
     }
     return null;
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  private async renewProject(
+    orgId: string,
+    accountId: string,
+    request: PendingRequest,
+    approval: SignedApproval,
+  ): Promise<void> {
+    const { deviceId, subject: path } = request.statement;
+    const { projectName } = request;
+    if (!projectName) throw new Error("Project renewal needs a project name");
+    const subject = { orgId, deviceId };
+    await this.ceilings.lock(subject, "device");
+    const project = await this.kdb.db
+      .updateTable("device_projects")
+      .set({ signature: JSON.stringify(approval) })
+      .where("device_id", "=", deviceId)
+      .where("name", "=", projectName)
+      .where("path", "=", path)
+      .where("signature", "is", null)
+      .returning("name")
+      .executeTakeFirst();
+    if (!project) return;
+    await this.kdb.db
+      .updateTable("device_projects")
+      .set({ signature: JSON.stringify(approval) })
+      .where("device_id", "=", deviceId)
+      .where("path", "=", path)
+      .where("signature", "is", null)
+      .execute();
+    await this.ops.owe(orgId, deviceId, { type: "record", approval });
+    await this.ceilings.publishLocked(subject, "device", false);
+    await audit(this.kdb.db, {
+      actorAccountId: accountId,
+      orgId,
+      action: "device.approval_signed",
+      target: deviceId,
+      detail: { kind: "directory", project: project.name, keyId: approval.keyId },
+    });
   }
 
   @Transactional()

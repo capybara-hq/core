@@ -1565,6 +1565,7 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
         ifRunning?: boolean;
         loopbackPorts?: readonly number[];
+        approvals?: readonly SignedApproval[];
     }): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, args: {
         command: string;

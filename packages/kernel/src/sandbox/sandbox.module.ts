@@ -8,6 +8,7 @@ import { QueueModule } from "../infra/queue/queue.module.js";
 import { ModelsModule } from "../models/models.module.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { StepLogModule } from "../runtime/step-log.js";
+import { SigningModule } from "../signing/signing.module.js";
 import { DeviceReportsModule } from "./device-reports.module.js";
 import { DeviceServices } from "./device-services.js";
 import { SandboxJobs } from "./jobs.js";
@@ -32,6 +33,7 @@ import { SandboxService } from "./sandbox.service.js";
  */
 @Module({
   imports: [
+    SigningModule,
     // which providers serve an org: a use needs the device's provider on in its org
     DeviceProviderSelectionModule,
     SandboxProviderRegistryModule,
