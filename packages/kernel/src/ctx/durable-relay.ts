@@ -178,12 +178,15 @@ export class ExtensionEffectRelay {
         if (active.aborted) continue;
         const failure = classifyEffectFailure(error);
         if (failure.code === "handoff_missing" || failure.code === "handoff_foreign") {
-          // split mode: a login not ready yet (a new extension before its first reconcile, a
-          // disabled or failed one) has no provisioned handoff to fault on; its reconcile records it
-          if (this.identity.login(plugin).separate && !(await this.loginReady(plugin))) {
-            // a fault raised while it was ready does not linger once the login left ready
-            await this.handoffHealth(schema, plugin, null);
-            continue;
+          const split = this.identity.login(plugin).separate;
+          if (split) {
+            const status = await this.handoffStatus(plugin, schema, oid, owner);
+            if (status === "changed") continue;
+            if (status === "unready") {
+              // Clear a previous fault when the login is disabled or no longer ready.
+              await this.handoffHealth(schema, plugin, null);
+              continue;
+            }
           }
           if (await this.handoffHealth(schema, plugin, failure.code)) {
             this.log.error("Extension handoff health fault", {
@@ -193,10 +196,7 @@ export class ExtensionEffectRelay {
             });
           }
           // split mode: the reconcile restores the provisioned table (once per generation)
-          if (
-            this.identity.login(plugin).separate &&
-            (await this.dbLogins.oweHandoffRepair(plugin))
-          ) {
+          if (split && (await this.dbLogins.oweHandoffRepair(plugin))) {
             this.log.warn("Extension handoff repair owed", { plugin, code: failure.code });
           }
         } else {
@@ -209,14 +209,22 @@ export class ExtensionEffectRelay {
     }
   }
 
-  /** Whether the extension's split-mode login row is desired active and ready. */
-  private async loginReady(plugin: string): Promise<boolean> {
+  // The first reconcile can register the table and mark the login ready after discovery.
+  // Read both in one snapshot. A fault against an older identity is for the next scan to check.
+  private async handoffStatus(
+    plugin: string,
+    schema: string,
+    oid: string | null,
+    owner: string | null,
+  ): Promise<"changed" | "unready" | "ready"> {
     const row = await this.db.db
-      .selectFrom("extension_db_logins")
-      .select(["desired", "state"])
-      .where("name", "=", plugin)
+      .selectFrom("extension_handoff_tables as h")
+      .leftJoin("extension_db_logins as l", (join) => join.on("l.name", "=", plugin))
+      .select(["h.handoff_oid", "h.handoff_owner", "l.desired", "l.state"])
+      .where("h.schema_name", "=", schema)
       .executeTakeFirst();
-    return row?.desired === "active" && row.state === "ready";
+    if (!row || row.handoff_oid !== oid || row.handoff_owner !== owner) return "changed";
+    return row.desired === "active" && row.state === "ready" ? "ready" : "unready";
   }
 
   /**

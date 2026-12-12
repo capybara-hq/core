@@ -6,9 +6,10 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
-import { databaseOf } from "../../src/db/extension-db.js";
+import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
+import { databaseOf, pluginSchemaName } from "../../src/db/extension-db.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -161,6 +162,43 @@ it("provisions the login once: a late reconcile on the other replica changes not
     outcome: "ready",
   });
   expect(await provisionedAudits(name)).toHaveLength(1);
+});
+
+it("does not request a repair when another worker registers the handoff after the relay scan", async () => {
+  const name = "dbr-relay";
+  const schema = pluginSchemaName(name);
+  await desire(a, name);
+  // Discovery can see the new table before the first reconcile records its identity.
+  await db.insertInto("extension_handoff_tables").values({ schema_name: schema }).execute();
+  const relay = b.app.get(ExtensionEffectRelay);
+  const acquire = relay.lockService.acquire.bind(relay.lockService);
+  // Only intercept this pass, even if a scheduled relay runs on the same replica.
+  const { signal } = new AbortController();
+  const lock = vi.spyOn(relay.lockService, "acquire").mockImplementation(async (key, opts) => {
+    if (key === `extension-effect-relay-${name}` && opts.signal === signal) {
+      await a.app.get(ExtensionDbLoginReconciler).reconcile(name);
+    }
+    return acquire(key, opts);
+  });
+  try {
+    await relay.relayOnce(signal);
+  } finally {
+    lock.mockRestore();
+  }
+  expect(
+    await db
+      .selectFrom("extension_db_logins")
+      .select(["state", "generation", "reconciled_generation"])
+      .where("name", "=", name)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ state: "ready", generation: 1, reconciled_generation: 1 });
+  expect(
+    await db
+      .selectFrom("extension_handoff_tables")
+      .select("missing")
+      .where("schema_name", "=", schema)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ missing: false });
 });
 
 it("keeps an extension off on the api and gateway replica while its login is not ready", async () => {
