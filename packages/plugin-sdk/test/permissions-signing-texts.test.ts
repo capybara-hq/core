@@ -79,6 +79,24 @@ it("strips controls, bidi marks and separators before cutting", () => {
   );
 });
 
+it.each(["\n", "\u202e", "\u2028", "\u2029"])(
+  "rejects an unsafe character %j in either language of a template",
+  (character) => {
+    for (const locale of ["zh", "en"] as const) {
+      const unsafe = { ...template, [locale]: `${template[locale]}${character}!` };
+      expect(validatePermissions("example", permissions({ allow: unsafe })).join()).toMatch(
+        /signingTexts.*control or format/,
+      );
+    }
+  },
+);
+
+it("strips unsafe characters from a template supplied directly to the renderer", () => {
+  const unsafe = { zh: "批\u202e准\u2028 {roots}", en: "Ap\nprove\u2029 {roots}" };
+  expect(renderSigningText(unsafe, { roots: "/" }, "zh")).toBe("批准 /");
+  expect(renderSigningText(unsafe, { roots: "/" }, "en")).toBe("Approve /");
+});
+
 it("does not interpolate placeholders in scope values and appends unnamed claims", () => {
   expect(
     renderSigningText(template, { roots: ["{ignored}"], writable: "/", recursive: true }, "en"),

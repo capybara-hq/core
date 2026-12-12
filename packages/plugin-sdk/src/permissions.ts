@@ -7,6 +7,7 @@ import {
   hasValidSigningPlaceholders,
   SIGNING_TEXT_ID_RE,
   type SigningTextTemplate,
+  stripUnsafeSigningCharacters,
 } from "./device-signing-text.js";
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
@@ -733,6 +734,13 @@ function validateNormalizedPermissions(
             )
               errs.push(
                 `${label} "${id}" needs nonempty zh and en text of at most 300 characters each`,
+              );
+            else if (
+              stripUnsafeSigningCharacters(template.zh) !== template.zh ||
+              stripUnsafeSigningCharacters(template.en) !== template.en
+            )
+              errs.push(
+                `${label} "${id}" must not contain control or format characters or line or paragraph separators`,
               );
             else if (
               !hasValidSigningPlaceholders(template.zh) ||

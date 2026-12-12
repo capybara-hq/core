@@ -20,14 +20,18 @@ export function hasValidSigningPlaceholders(text: string): boolean {
   return !/[{}]/.test(text.replace(PLACEHOLDER, ""));
 }
 
+export function stripUnsafeSigningCharacters(text: string): string {
+  return text.replace(UNSAFE_TEXT, "");
+}
+
 function safeField(field: string): string {
-  if (field !== field.replace(UNSAFE_TEXT, ""))
+  if (field !== stripUnsafeSigningCharacters(field))
     throw new TypeError("Signing scope field names cannot contain control or format characters");
   return field;
 }
 
 function sanitizedJson(value: JsonValue): JsonValue {
-  if (typeof value === "string") return value.replace(UNSAFE_TEXT, "");
+  if (typeof value === "string") return stripUnsafeSigningCharacters(value);
   if (Array.isArray(value)) return value.map(sanitizedJson);
   if (value !== null && typeof value === "object")
     return Object.fromEntries(
@@ -38,7 +42,7 @@ function sanitizedJson(value: JsonValue): JsonValue {
 
 function displayItem(value: JsonValue): string {
   if (typeof value !== "string") return sortedJson(sanitizedJson(value));
-  const text = [...value.replace(UNSAFE_TEXT, "")];
+  const text = [...stripUnsafeSigningCharacters(value)];
   if (text.length === 0) return '""';
   if (text.length <= MAX_VALUE_CODE_POINTS) return text.join("");
   return `${text.slice(0, MAX_VALUE_CODE_POINTS).join("")}…`;
@@ -51,8 +55,8 @@ function display(value: JsonValue, separator: string): string {
 }
 
 /**
- * Renders the exact plain text to show and sign. Display it as text at the sink. Values are
- * sanitized and each string item is cut at 120 Unicode code points with an ellipsis. Nested JSON
+ * Renders the exact plain text to show and sign. Display it as text at the sink. The template and
+ * its values are sanitized, and each string item is cut at 120 Unicode code points with an ellipsis. Nested JSON
  * is shown in full, and fields omitted by the template are appended. Invalid placeholders and
  * unknown fields throw. Text too long for the statement is refused so no claims are dropped.
  */
@@ -61,7 +65,7 @@ export function renderSigningText(
   scope: JsonValue,
   locale: keyof SigningTextTemplate,
 ): string {
-  const pattern = template[locale];
+  const pattern = stripUnsafeSigningCharacters(template[locale]);
   if (!hasValidSigningPlaceholders(pattern)) throw new TypeError("Invalid signing placeholder");
   const fields =
     scope !== null && typeof scope === "object" && !Array.isArray(scope) ? scope : { scope };
