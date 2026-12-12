@@ -102,7 +102,7 @@ afterEach(async () => {
 async function laneOf(source: IsolatedDbCredential = credential): Promise<PgLaneSocket> {
   const mux = await startPgMultiplexer({
     directory,
-    upstreamSocket,
+    upstream: { kind: "socket", path: upstreamSocket, port: 5432 },
     login: LOGIN,
     database: DB,
     schema: "plugin_alpha",

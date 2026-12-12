@@ -28,6 +28,7 @@ export {
   TEST_S3_IMAGE,
   TEST_VALKEY_IMAGE,
   type TestContainer,
+  type TestPostgresTls,
   type TestS3,
 } from "./containers.js";
 export {

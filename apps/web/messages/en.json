@@ -4969,7 +4969,7 @@
           "guard_reachability": "The isolation guard is unreachable",
           "engine_runtime": "The dedicated engine runtime check failed",
           "image": "The runtime image check failed",
-          "postgres_socket": "The PostgreSQL socket check failed",
+          "postgres_socket": "The PostgreSQL connection check failed",
           "unknown": "The supervisor check failed"
         },
         "replicaNotConfigured": "Replica {replica} has no isolation supervisor",

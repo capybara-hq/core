@@ -1,13 +1,39 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type Server, type Socket } from "node:net";
+import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
+import { createSecureContext, TLSSocket } from "node:tls";
+import { selfSigned } from "../net/self-signed.js";
 
 /**
  * A PostgreSQL server just large enough for the isolated tier's upstream half: SCRAM-SHA-256 for
  * the `accepted` passwords (or a scripted misbehaviour), then simple queries answered by `answer`
  * (each SQL string is logged in `queries`). For the failure paths a real PostgreSQL cannot be made
  * to take: a failing borrow preparation, a server that forges its signature.
+ *
+ * On loopback TCP (`{ tcp: true }`) it answers an SSLRequest as `ssl` says and runs the same
+ * protocol over TLS with a certificate for `localhost` and `127.0.0.1` (trusted through `ca`), or
+ * plain TCP when the first packet is a StartupMessage or CancelRequest.
  */
+
+/**
+ * The answer to an SSLRequest: `S` and the trusted certificate (`tls`), `N` (`refuse`), `S` with a
+ * byte after it in the same write (`injected`), `S` alone and plaintext bytes once the client's
+ * next bytes (its TLS ClientHello) arrived (`injected-later`), `S` and a certificate from an
+ * untrusted issuer (`other-ca`) or for another host name, trusted otherwise (`other-host`), `S` and
+ * TLS 1.1 at most (`tls1.1`), or `S` and a certificate from another CA whose PEM is `rotatedCa`
+ * (`rotated`: the server after a CA rotation).
+ */
+export type FakeSsl =
+  | "tls"
+  | "refuse"
+  | "injected"
+  | "injected-later"
+  | "other-ca"
+  | "other-host"
+  | "tls1.1"
+  | "rotated";
+/** How a session or cancel request reached the fake. */
+export type FakeTransport = "socket" | "plain" | "tls";
 
 export type FakeMode =
   | "scram"
@@ -30,6 +56,19 @@ export interface FakePgUpstream {
   startups: string[];
   /** The backend keys of cancel requests received. */
   cancelled: Buffer[];
+  /** How each cancel request arrived, in order. */
+  cancelTransports: FakeTransport[];
+  /** How each startup packet arrived, in order. */
+  startupTransports: FakeTransport[];
+  /** TCP only: the port on 127.0.0.1. */
+  port: number;
+  /** TCP only: the PEM bundle a client trusts (the `tls` and `other-host` certificates). */
+  ca: string;
+  /** TCP only: the CA of the `rotated` certificate, in no other bundle. */
+  rotatedCa: string;
+  ssl: FakeSsl;
+  /** TCP only: SSLRequests received. */
+  sslRequests: number;
   logins: { ok: number; refused: number };
   /** The most sessions logged in at once (a session counts until its socket closed). */
   peakSessions: number;
@@ -83,8 +122,22 @@ const ready = () =>
     frame("Z", "I"),
   ]);
 
-export async function startFakePgUpstream(path: string, login: string): Promise<FakePgUpstream> {
+export async function startFakePgUpstream(
+  listen: string | { tcp: true },
+  login: string,
+): Promise<FakePgUpstream> {
   const heldCancels: Socket[] = [];
+  const tcp = typeof listen !== "string";
+  const certificates = tcp
+    ? {
+        trusted: selfSigned(["localhost"], ["127.0.0.1"]),
+        otherHost: selfSigned(["other-host.test"], ["192.0.2.1"]),
+        otherCa: selfSigned(["localhost"], ["127.0.0.1"]),
+        // a subject of its own (the first name), as a real successor CA has: OpenSSL looks the
+        // issuer up by subject in a bundle
+        rotated: selfSigned(["rotated-ca.test", "localhost"], ["127.0.0.1"]),
+      }
+    : undefined;
   let live = 0;
   const loggedIn = (socket: Socket) => {
     live++;
@@ -100,6 +153,13 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
     queries: [],
     startups: [],
     cancelled: [],
+    cancelTransports: [],
+    startupTransports: [],
+    port: 0,
+    ca: certificates ? certificates.trusted.cert + certificates.otherHost.cert : "",
+    rotatedCa: certificates ? certificates.rotated.cert : "",
+    ssl: "tls",
+    sslRequests: 0,
     logins: { ok: 0, refused: 0 },
     peakSessions: 0,
     holdTerminated: false,
@@ -119,7 +179,7 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
       await new Promise<void>((resolve) => fake.server.close(() => resolve()));
     },
   };
-  const serve = (socket: Socket) => {
+  const serve = (socket: Socket, transport: FakeTransport) => {
     fake.sockets.add(socket);
     socket.once("close", () => fake.sockets.delete(socket));
     socket.on("error", () => {});
@@ -152,11 +212,13 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
           buffer = buffer.subarray(packet.length);
           if (packet.readUInt32BE(4) === 80877102) {
             fake.cancelled.push(Buffer.from(packet.subarray(8)));
+            fake.cancelTransports.push(transport);
             if (fake.holdCancels) heldCancels.push(socket);
             else socket.end();
             return;
           }
           fake.startups.push(packet.subarray(8).toString());
+          fake.startupTransports.push(transport);
           if (fake.mode === "hangup") {
             socket.destroy();
             return;
@@ -247,9 +309,74 @@ export async function startFakePgUpstream(path: string, login: string): Promise<
       }
     });
   };
+  /** TCP: an SSLRequest first (answered as `fake.ssl` says), or the protocol in clear. */
+  const negotiate = (socket: Socket) => {
+    fake.sockets.add(socket);
+    socket.once("close", () => fake.sockets.delete(socket));
+    socket.on("error", () => {});
+    socket.once("data", (first: Buffer) => {
+      socket.pause();
+      if (first.length < 8 || first.readUInt32BE(4) !== 80877103 || !certificates) {
+        socket.unshift(first);
+        serve(socket, "plain");
+        socket.resume();
+        return;
+      }
+      fake.sslRequests++;
+      if (fake.ssl === "refuse") {
+        // as PostgreSQL without TLS: `N`, then the protocol in clear on the same connection
+        socket.write("N");
+        if (first.length > 8) socket.unshift(first.subarray(8));
+        serve(socket, "plain");
+        socket.resume();
+        return;
+      }
+      if (fake.ssl === "injected") {
+        socket.write("SX");
+        return;
+      }
+      if (fake.ssl === "injected-later") {
+        socket.write("S");
+        // the client read the `S` alone (it answered with its ClientHello): now plaintext, as a
+        // man in the middle would inject it ahead of the server's TLS
+        socket.once("data", () => {
+          socket.write(Buffer.concat([frame("R", Buffer.alloc(4)), frame("Z", "I")]));
+        });
+        socket.resume();
+        return;
+      }
+      const pair =
+        fake.ssl === "other-ca"
+          ? certificates.otherCa
+          : fake.ssl === "other-host"
+            ? certificates.otherHost
+            : fake.ssl === "rotated"
+              ? certificates.rotated
+              : certificates.trusted;
+      socket.write("S");
+      const secure = new TLSSocket(socket, {
+        isServer: true,
+        secureContext: createSecureContext({
+          cert: pair.cert,
+          key: pair.key,
+          ...(fake.ssl === "tls1.1" && {
+            minVersion: "TLSv1",
+            maxVersion: "TLSv1.1",
+            // OpenSSL 3 refuses TLS 1.1 at its default security level: offer it anyway
+            ciphers: "DEFAULT:@SECLEVEL=0",
+          }),
+        }),
+      });
+      serve(secure, "tls");
+    });
+  };
   // half-open allowed: a held cancel connection stays open after the kernel's end, unconfirmed
-  fake.server = createServer({ allowHalfOpen: true }, serve);
-  fake.server.listen(path);
+  fake.server = createServer({ allowHalfOpen: true }, (socket) =>
+    tcp ? negotiate(socket) : serve(socket, "socket"),
+  );
+  if (typeof listen === "string") fake.server.listen(listen);
+  else fake.server.listen(0, "127.0.0.1");
   await once(fake.server, "listening");
+  if (tcp) fake.port = (fake.server.address() as AddressInfo).port;
   return fake;
 }

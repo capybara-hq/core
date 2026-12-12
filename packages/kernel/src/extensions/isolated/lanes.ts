@@ -87,7 +87,11 @@ import {
   type PgMultiplexer,
   startPgMultiplexer,
 } from "./pg-multiplexer.js";
-import type { PgUpstreamCredentialSource, PgUpstreamRefusal } from "./pg-upstream.js";
+import type {
+  PgUpstreamCredentialSource,
+  PgUpstreamRefusal,
+  UpstreamTarget,
+} from "./pg-upstream.js";
 import { PreflightSlots } from "./preflight-slots.js";
 import { AdaptivePrincipalCap } from "./principal-cap.js";
 import {
@@ -194,8 +198,13 @@ export type BrokerCall = (
 export interface IsolatedLaneOptions {
   sandbox: Omit<
     ExtensionSandboxOptions,
-    "signal" | "stagingDir" | "sandboxId" | "laneClass" | "priority"
+    "signal" | "stagingDir" | "sandboxId" | "laneClass" | "priority" | "postgresSocket"
   >;
+  /**
+   * Where the revision's PostgreSQL multiplexer reaches the server (a Unix socket, or TCP with
+   * verified TLS). Absent: org lanes are refused, as they have no database.
+   */
+  postgres?: UpstreamTarget | undefined;
   entry: string;
   manifest: StaticExtensionManifest;
   configSchemas?: unknown;
@@ -905,12 +914,12 @@ export class IsolatedLanes {
   }
 
   /** The multiplexer of this revision's login on this replica, started on first use. */
-  private pgMultiplexer(upstreamSocket: string): Promise<PgMultiplexer> {
+  private pgMultiplexer(upstream: UpstreamTarget): Promise<PgMultiplexer> {
     if (this.multiplexer) return this.multiplexer;
     const { credential, databaseTimeouts } = this.options;
     const started = startPgMultiplexer({
       directory: this.options.socketDir,
-      upstreamSocket,
+      upstream,
       login: credential.login,
       database: credential.database,
       schema: credential.schema,
@@ -923,6 +932,7 @@ export class IsolatedLanes {
         idleInTransactionMs: databaseTimeouts.idleInTransactionMs,
       }),
       ...(this.options.onPgUpstreamRefusal && { onRefusal: this.options.onPgUpstreamRefusal }),
+      onCancelUnconfirmed: (transport) => this.options.observer?.pgCancelUnconfirmed(transport),
       signal: this.lifetime,
     });
     this.multiplexer = started;
@@ -2370,10 +2380,11 @@ export class IsolatedLanes {
         ? "crash"
         : (exitReason ?? (end.aborted && !this.lifetime.aborted ? "killed" : "normal"));
     try {
-      const { postgresSocket, ...sandboxOptions } = this.options.sandbox;
+      const sandboxOptions = this.options.sandbox;
       if (mode === "org") {
-        if (!postgresSocket) throw new IsolatedRpcError("refused");
-        pgLane = await (await this.pgMultiplexer(postgresSocket)).openLane(nonce);
+        const upstream = this.options.postgres;
+        if (!upstream) throw new IsolatedRpcError("refused");
+        pgLane = await (await this.pgMultiplexer(upstream)).openLane(nonce);
         end.addEventListener("abort", () => void pgLane?.close().catch(() => {}), {
           once: true,
         });

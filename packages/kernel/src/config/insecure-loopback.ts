@@ -2,12 +2,14 @@
  * Where the plain-http loopback switches may be used: local development and tests only, refused
  * where `extensionPermissions.autoApprove` is (`auto-approve.ts`): in the official images and with
  * `NODE_ENV=production`. Wherever `net.allowInsecureLoopback` loads, it never applies to an
- * isolated extension's `ctx.net` (`ctx/net.ts`).
+ * isolated extension's `ctx.net` (`ctx/net.ts`); it does let the kernel's isolated PostgreSQL
+ * multiplexer use plain TCP to a loopback host (`extensions/isolated/pg-upstream-target.ts`).
  */
 
 /** The switches and what each lets through over plain http. */
 export const INSECURE_LOOPBACK_SETTINGS = {
-  "net.allowInsecureLoopback": "it lets extensions reach loopback addresses over plain http",
+  "net.allowInsecureLoopback":
+    "it lets extensions reach loopback addresses over plain http, and the isolated PostgreSQL multiplexer reach a loopback PostgreSQL without TLS",
   "marketplaces.allowInsecureLoopback":
     "it lets the kernel fetch marketplaces, packages, git sources and icons from loopback addresses over plain http",
   "tools.oauthAllowInsecureLoopback":

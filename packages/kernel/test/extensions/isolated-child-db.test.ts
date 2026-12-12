@@ -80,7 +80,7 @@ async function startRelay(socketPath: string, url: string): Promise<Server> {
 async function laneOf(): Promise<{ mux: PgMultiplexer; lane: PgLaneSocket; dir: string }> {
   const mux = await startPgMultiplexer({
     directory: root,
-    upstreamSocket,
+    upstream: { kind: "socket", path: upstreamSocket, port: 5432 },
     login: credential.login,
     database,
     schema: pluginSchemaName(NAME),

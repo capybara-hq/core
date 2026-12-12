@@ -1245,7 +1245,28 @@ Set these fields on the serving roles through the deployment override.
   short-lived package archive and the private per-lane PostgreSQL socket in this directory.
 - `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
   database as the dedicated logins. The kernel verifies that database and mounts only its
-  per-lane socket of the PostgreSQL multiplexer into each workload.
+  per-lane socket of the PostgreSQL multiplexer into each workload. It is optional: leave it unset
+  when PostgreSQL has no socket the kernel can reach (managed PostgreSQL such as RDS or Cloud SQL).
+  The multiplexer then connects over TCP to the host and port of `db.url`, always with TLS and full
+  verification: set `sslmode=verify-full&sslrootcert=/path/ca.pem` on `db.url`. Any other
+  `sslmode` refuses isolated starts, and the isolation status names the setting to change; an
+  unreadable `sslrootcert` does too. Cancel requests go over TLS as well, and a cancel PostgreSQL
+  has not confirmed within 3 seconds (1 second over a socket) destroys its backend
+  (`capybara.isolation.pg_cancel_unconfirmed`). Workloads still get only their per-lane socket.
+  - **The CA bundle.** Without `sslrootcert`, or with `sslrootcert=system`, the kernel verifies
+    against Node's built-in Mozilla CA bundle: not libpq's `~/.postgresql/root.crt`, and not the
+    operating system's store. Managed databases whose certificates come from a private CA (RDS,
+    Cloud SQL, Azure) are not in that bundle and are refused: name the provider's CA file in
+    `sslrootcert` explicitly.
+  - **CA rotation.** The kernel reads `sslrootcert` when a revision starts. When a server
+    certificate later fails verification, it reads the file again once if the file changed since
+    (time, size or inode), and tries that connection once more with the new bundle, which then
+    serves every later connection; if the file did not change, cannot be read, or the new bundle
+    does not verify either, the login is refused as before (`upstream_tls_refused`). During a
+    rotation, put the old and the new CA in the file together, as one PEM bundle, before the
+    server switches certificates, and remove the old CA only after it switched: connections the
+    server still opens with the old certificate keep verifying, and new ones verify once it
+    presents the new one.
 - `extensionHost.dir` is a per-replica cache private to the kernel. The guard only
   sees the staged transport files. The runtime sees the guarded package snapshot read-only.
 
@@ -1257,8 +1278,8 @@ never holds that login's password. Each replica runs one PostgreSQL multiplexer 
 extension login, in the kernel process: each lane gets its own socket from it, and each child
 connection authenticates with a single-use lease token the kernel issues for one invocation (the
 connection serves only that invocation and closes when it ends). The multiplexer logs in to
-PostgreSQL by SCRAM-SHA-256 with the sealed password, following rotations. The upstream socket must
-ask for SCRAM-SHA-256; the multiplexer refuses trust, password, MD5 and other methods, and verifiers
+PostgreSQL by SCRAM-SHA-256 with the sealed password, following rotations (without channel binding: a server
+that offers only `SCRAM-SHA-256-PLUS` is refused). The upstream must ask for SCRAM-SHA-256; the multiplexer refuses trust, password, MD5 and other methods, and verifiers
 above 16384 iterations (each refusal is a warning naming the plugin and the reason).
 
 The multiplexer pools transactions: each client transaction borrows one of the login's backends
@@ -1979,6 +2000,7 @@ written in an active span include `traceId` and `spanId`. Resources include `ser
 | `capybara.isolation.credential_response_rewrites` | Reflected credentials removed from brokered responses |
 | `capybara.isolation.streams`, `capybara.isolation.stream_frames` | Open broker byte streams and their frames, by `kind` (`net`, `storage`, `models`, `upload`) |
 | `capybara.isolation.grant_epoch_lag_seconds` | Seconds since the replica's last successful grant epoch read |
+| `capybara.isolation.pg_cancel_unconfirmed` | PostgreSQL backends the isolated multiplexer destroyed because PostgreSQL did not confirm their cancel request in time (3 s over TCP, 1 s over a socket), by `transport` (`socket`, `tcp`), `plugin` and `revision`. A rising count over TCP points at a loaded or distant database: each one costs a new login |
 
 Sum process counters across replicas. A worker samples the shared gauges under the replica lock
 every 30 seconds. For each source, keep replica series whose freshness gauge is 1 and whose most
@@ -2051,6 +2073,13 @@ this:
   until they finish, and a liveness probe must not kill it halfway. A swallowed fatal event (an
   unhandled rejection) makes `/readyz` answer 503, then the process stops gracefully and exits 1, and
   the pod's restart policy starts it again; `/healthz` stays 200.
+- **Isolated extensions with database access:** the kernel's PostgreSQL multiplexer reaches the
+  database over TCP with TLS, so no socket forwarder runs on the nodes. Leave
+  `extensionHost.isolation.postgresSocket` unset, set `sslmode=verify-full&sslrootcert=<path>` on
+  `db.url`, and mount the provider's CA file from a Secret or ConfigMap at that path in the kernel
+  pods. The connection budget is unchanged: each extension login's `db.extensionConnectionLimit`
+  is at least `replicas × backendsPerLogin + db.extensionPoolMax + 3` (see
+  [Supervised third-party extensions](#supervised-third-party-extensions)).
 - **Secrets:** pass `CAPYBARA_MASTER_KEY`, the database URL and extension credentials from Kubernetes
   Secrets as environment variables
   (`CAPYBARA_EXTENSION_CONFIG__<PLUGIN_UPPER_SNAKE>__<FIELD>` for extension deployment config).

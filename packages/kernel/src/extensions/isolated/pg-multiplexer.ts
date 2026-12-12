@@ -11,6 +11,7 @@ import {
   authentication,
   CANCEL_MS,
   cancelBackend,
+  cancelTimeoutMs,
   INVALID_PASSWORD,
   isStartup,
   loginUpstream,
@@ -22,6 +23,8 @@ import {
   type PgUpstreamSecret,
   SOCKET_NAME,
   type UpstreamLogin,
+  type UpstreamTarget,
+  upstreamIdentity,
 } from "./pg-upstream.js";
 
 /**
@@ -29,9 +32,12 @@ import {
  * "PostgreSQL"). One per replica and extension login, in the kernel process, in place of the
  * per-lane gates that each held their own backend sessions.
  *
+ * - **Upstream.** A Unix socket, or TCP with TLS and full verification for a server without one
+ *   (plan task 3.1d; `pg-upstream-target.ts`). Logins, cancel requests and the credential's
+ *   recovery probes all connect through `connectUpstream`.
  * - **Lane sockets.** Each org lane gets its own Unix socket (`.pg-<sandbox>.<port>` in the stage
- *   directory, bound into its container as before), so the multiplexer knows the lane of every
- *   client connection.
+ *   directory, `<port>` the upstream's, bound into its container as before), so the multiplexer
+ *   knows the lane of every client connection. Children always connect there, whatever the upstream.
  * - **Leases.** A client connection authenticates with a single-use lease token, issued by the
  *   kernel for one live invocation on that lane and bound to its org and signal. The connection is
  *   bound to that invocation and closed when it ends; a token from another lane, a spent one, an
@@ -47,7 +53,8 @@ import {
  *   state `pg-sql-guard.ts` names are refused with an SQLSTATE and an actionable message.
  * - **Watchdogs.** A transaction held beyond the login's statement timeout, or idle in a
  *   transaction beyond its idle timeout, is cancelled from the kernel (the child's own signal plays
- *   no part); a backend that does not come back idle within a second is destroyed.
+ *   no part); a backend that does not come back idle within the cancel time (1 s over a socket,
+ *   3 s over TCP: {@link cancelTimeoutMs}) is destroyed.
  * - **Cancel.** The child gets a fake backend key; a cancel request on its lane socket cancels only
  *   the backend its connection holds. The real key never leaves the kernel. A cancelled backend
  *   goes to no one else until PostgreSQL took the cancel; an unconfirmed cancel destroys it.
@@ -77,7 +84,8 @@ export interface PgMultiplexerLimits {
 export interface PgMultiplexerOptions {
   /** A kernel-owned local directory at the same absolute path on the daemon host. */
   directory: string;
-  upstreamSocket: string;
+  /** The server: a Unix socket, or TCP with verified TLS (`pg-upstream-target.ts`). */
+  upstream: UpstreamTarget;
   login: string;
   database: string;
   /** The extension's own schema: first on every borrow's search path. */
@@ -89,6 +97,8 @@ export interface PgMultiplexerOptions {
   limits: () => PgMultiplexerLimits;
   /** A refused upstream login, for the host's warning log (the reason only, never the secret). */
   onRefusal?: (reason: PgUpstreamRefusal) => void;
+  /** A backend destroyed because PostgreSQL did not confirm its cancel in time (a metric). */
+  onCancelUnconfirmed?: (transport: UpstreamTarget["kind"]) => void;
   /**
    * The logins' shared backend budgets: every multiplexer of one login in this process (a
    * revision's and the one of the revision it replaces) opens at most `backendsPerLogin` backends
@@ -585,7 +595,11 @@ class BackendPool {
 
   constructor(private readonly options: PgMultiplexerOptions) {
     this.budgets = options.budgets ?? PROCESS_BUDGETS;
-    this.key = JSON.stringify([options.upstreamSocket, options.database, options.login]);
+    this.key = JSON.stringify([
+      upstreamIdentity(options.upstream),
+      options.database,
+      options.login,
+    ]);
     this.budget = this.budgets.join(this.key, this);
   }
 
@@ -746,7 +760,7 @@ class BackendPool {
     const attempt = async (secret: PgUpstreamSecret, probe?: AbortSignal) => {
       try {
         return await loginUpstream(
-          options.upstreamSocket,
+          options.upstream,
           options.login,
           options.database,
           secret,
@@ -879,7 +893,7 @@ class BackendPool {
 
   /**
    * A backend whose borrower left mid-transaction or mid-query: cancel what runs, roll back, and
-   * return it once it is idle; destroyed if that takes longer than {@link CANCEL_MS}, if its
+   * return it once it is idle; destroyed if that takes longer than {@link cancelTimeoutMs}, if its
    * cancel is not confirmed, or if it holds an extended-protocol pipeline no Sync closed.
    */
   abandon(backend: Backend): void {
@@ -890,7 +904,10 @@ class BackendPool {
       this.destroy(backend);
       return;
     }
-    const deadline = setTimeout(() => this.destroy(backend), CANCEL_MS);
+    const deadline = setTimeout(() => {
+      if (backend.cancelling) this.destroyUnconfirmed(backend);
+      else this.destroy(backend);
+    }, cancelTimeoutMs(this.options.upstream));
     deadline.unref();
     let rolledBack = false;
     let awaitingCancel = false;
@@ -937,13 +954,20 @@ class BackendPool {
     if (!backend.key || backend.outstanding === 0 || backend.mode === "closed") {
       return Promise.resolve();
     }
-    const cancelling = cancelBackend(this.options.upstreamSocket, backend.key).then((confirmed) => {
+    const cancelling = cancelBackend(this.options.upstream, backend.key).then((confirmed) => {
       backend.cancelling = undefined;
       // a cancel still in flight could land on a later borrower's statement
-      if (!confirmed) this.destroy(backend);
+      if (!confirmed) this.destroyUnconfirmed(backend);
     });
     backend.cancelling = cancelling;
     return cancelling;
+  }
+
+  /** Destroys a backend whose cancel PostgreSQL did not confirm in time, and counts it. */
+  private destroyUnconfirmed(backend: Backend): void {
+    if (backend.mode === "closed") return;
+    this.options.onCancelUnconfirmed?.(this.options.upstream.kind);
+    this.destroy(backend);
   }
 
   destroy(backend: Backend, graceful = false): void {
@@ -1615,21 +1639,25 @@ class Lane {
 
 /** Starts the multiplexer of one login on this replica. */
 export async function startPgMultiplexer(options: PgMultiplexerOptions): Promise<PgMultiplexer> {
-  const name = basename(options.upstreamSocket);
-  const port = Number(SOCKET_NAME.exec(name)?.[1]);
+  const { upstream } = options;
+  const port = upstream.port;
   if (
     options.signal?.aborted ||
     !isAbsolute(options.directory) ||
-    !isAbsolute(options.upstreamSocket) ||
     !Number.isInteger(port) ||
+    port < 1 ||
     port > 65535 ||
+    (upstream.kind === "socket"
+      ? !isAbsolute(upstream.path) ||
+        Number(SOCKET_NAME.exec(basename(upstream.path))?.[1]) !== port
+      : !upstream.host) ||
     !options.login ||
     !options.database ||
     !options.schema ||
     /\0/.test(options.login + options.database + options.schema) ||
     Buffer.byteLength(options.login) > 63 ||
     Buffer.byteLength(options.database) > 63 ||
-    !(await lstat(options.upstreamSocket)).isSocket()
+    (upstream.kind === "socket" && !(await lstat(upstream.path)).isSocket())
   ) {
     throw new Error("invalid PostgreSQL multiplexer configuration");
   }

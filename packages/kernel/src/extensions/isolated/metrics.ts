@@ -106,6 +106,7 @@ interface Instruments {
   queue: Histogram;
   callbackQueue: Histogram;
   pgAcquire: Histogram;
+  pgCancelUnconfirmed: Counter;
   principalDeferrals: Counter;
   capacityOverrideReadFailures: Counter;
   cutoverColdFallbacks: Counter;
@@ -144,6 +145,11 @@ function create(meter: Meter): Instruments {
       ...seconds,
       description:
         "Child-reported PostgreSQL pool acquisition time for the isolated lane (untrusted)",
+    }),
+    pgCancelUnconfirmed: meter.createCounter("capybara.isolation.pg_cancel_unconfirmed", {
+      unit: "{backend}",
+      description:
+        "PostgreSQL backends the isolated multiplexer destroyed because their cancel request was not confirmed in time, by transport (socket, tcp)",
     }),
     principalDeferrals: meter.createCounter("capybara.isolation.principal_deferrals", {
       unit: "{call}",
@@ -487,6 +493,18 @@ export class IsolationObserver {
     const labels = this.labels(call);
     const histogram = instruments().pgAcquire;
     for (const seconds of samples) histogram.record(seconds, labels);
+  }
+
+  /**
+   * The PostgreSQL multiplexer destroyed a backend whose cancel was not confirmed in time. Labelled
+   * by the upstream's transport only: never its host or the login.
+   */
+  pgCancelUnconfirmed(transport: "socket" | "tcp"): void {
+    instruments().pgCancelUnconfirmed.add(1, {
+      plugin: this.plugin,
+      revision: this.revisionLabel,
+      transport,
+    });
   }
 
   /** `adaptive`: the principal's cap was lowered because the replica was saturated (2.2i). */

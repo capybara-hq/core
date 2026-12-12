@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { basename, dirname } from "node:path";
 import {
   type AvailableHook,
   type ContextProvider,
@@ -162,7 +161,13 @@ import {
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
-import type { PgUpstreamRefusal } from "./pg-upstream.js";
+import {
+  PgUpstreamAuthError,
+  type PgUpstreamRefusal,
+  type UpstreamTarget,
+  upstreamStream,
+} from "./pg-upstream.js";
+import { resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
@@ -451,11 +456,8 @@ export function registeredCallbacks(
   return checked.data as unknown as ChildCallback[];
 }
 
-/** Remap the transport to a PostgreSQL socket directory, keeping the login and database only. */
-function socketUrl(url: string, socket: string, directory: string): URL {
-  const port = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/.exec(basename(socket))?.[1];
-  if (!port || Number(port) > 65_535)
-    throw new Error("Invalid isolated extension PostgreSQL socket");
+/** The dedicated login's URL, which must carry a login and its password. */
+function dedicatedUrl(url: string): URL {
   const parsed = new URL(url);
   if (
     !["postgres:", "postgresql:"].includes(parsed.protocol) ||
@@ -464,16 +466,19 @@ function socketUrl(url: string, socket: string, directory: string): URL {
   ) {
     throw new Error("Isolated extensions require a password-authenticated dedicated login");
   }
-  parsed.hostname = "localhost";
-  parsed.port = port;
-  parsed.search = "";
-  parsed.searchParams.set("host", directory);
   return parsed;
 }
 
-/** The child's endpoint: its lane's gate socket in the sandbox, without a password. */
-function childSocketUrl(url: string, socket: string): string {
-  const parsed = socketUrl(url, socket, SANDBOX_POSTGRES_DIR);
+/**
+ * The child's endpoint: its lane's socket in the sandbox (`.s.PGSQL.<port>`, the upstream's port),
+ * with the login and database only, never the password or the upstream's TLS settings.
+ */
+function childSocketUrl(url: string, port: number): string {
+  const parsed = dedicatedUrl(url);
+  parsed.hostname = "localhost";
+  parsed.port = String(port);
+  parsed.search = "";
+  parsed.searchParams.set("host", SANDBOX_POSTGRES_DIR);
   parsed.password = "";
   return parsed.href;
 }
@@ -484,7 +489,13 @@ interface RevisionOptions {
   section: PluginExtensionSection;
   /** What the revision's grant admits beside the isolated server (its browser full access). */
   grant?: IsolatedSectionGrant | undefined;
-  sandbox: IsolatedLaneOptions["sandbox"];
+  /** `postgresSocket`: `extensionHost.isolation.postgresSocket`, absent for a TCP upstream. */
+  sandbox: IsolatedLaneOptions["sandbox"] & { postgresSocket?: string | undefined };
+  /**
+   * `net.allowInsecureLoopback` as loaded: a loopback PostgreSQL without TLS (dev and tests only;
+   * `pg-upstream-target.ts`).
+   */
+  allowInsecureLoopback?: boolean | undefined;
   identity: ExtensionDbConnection;
   /**
    * Split mode: where the login's credentials are re-read. The revision's gate credential follows
@@ -525,16 +536,30 @@ interface RevisionOptions {
   codecSinkBudget?: CodecSinkBudget | undefined;
 }
 
-async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
+/** The start's database check: each connect and each query. */
+const VERIFY_DATABASE_MS = 5_000;
+
+/**
+ * Connects to `upstream` as the dedicated login, through the same transport as the multiplexer
+ * (over TCP: TLS with full verification), and checks it reaches the runtime's database.
+ */
+async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget): Promise<void> {
+  const url = dedicatedUrl(options.identity.url);
   const connection = new pg.Client({
-    connectionString: socketUrl(options.identity.url, socket, dirname(socket)).href,
-    connectionTimeoutMillis: 2_000,
-    query_timeout: 2_000,
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: decodeURIComponent(url.pathname.slice(1)),
+    // the stream is already TLS where the upstream is TCP: `pg` negotiates nothing itself
+    stream: () => upstreamStream(upstream),
+    ssl: false,
+    // over TCP the connect includes a TLS handshake, possibly across zones
+    connectionTimeoutMillis: VERIFY_DATABASE_MS,
+    query_timeout: VERIFY_DATABASE_MS,
   });
   const runtime = new pg.Client({
     connectionString: options.runtimeUrl,
-    connectionTimeoutMillis: 2_000,
-    query_timeout: 2_000,
+    connectionTimeoutMillis: VERIFY_DATABASE_MS,
+    query_timeout: VERIFY_DATABASE_MS,
   });
   try {
     await runtime.connect();
@@ -544,7 +569,12 @@ async function verifyDatabase(options: RevisionOptions, socket: string): Promise
     await assertExtensionSession(connection, options.identity.login, schema);
     await assertExtensionSchemaOwner(connection, schema, options.identity.login, true);
     await assertSameMigrationDatabase(runtime, connection);
-  } catch {
+  } catch (error) {
+    if (error instanceof PgUpstreamAuthError && error.reason === "upstream_tls_refused") {
+      throw new Error(
+        "The isolated extension database endpoint could not be verified: PostgreSQL refused TLS, or its certificate or host name did not verify against sslrootcert on db.url",
+      );
+    }
     throw new Error("The isolated extension database endpoint could not be verified");
   } finally {
     await Promise.allSettled([connection.end(), runtime.end()]);
@@ -554,15 +584,21 @@ async function verifyDatabase(options: RevisionOptions, socket: string): Promise
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
   assertIsolatedSection(options.section, options.grant);
-  const { identity, sandbox, section, manifest } = options;
-  const socket = sandbox.postgresSocket;
-  if (!identity.dedicated || !socket) {
-    throw new Error("Isolated extensions require a dedicated identity and PostgreSQL socket");
+  const { identity, section, manifest } = options;
+  const { postgresSocket, ...sandbox } = options.sandbox;
+  if (!identity.dedicated) {
+    throw new Error("Isolated extensions require a dedicated PostgreSQL identity");
   }
-  await verifyDatabase(options, socket);
+  // a configuration that would reach PostgreSQL without verified TLS refuses the start here
+  const upstream = await resolveUpstreamTarget({
+    url: identity.url,
+    socket: postgresSocket,
+    allowInsecureLoopback: options.allowInsecureLoopback ?? false,
+  });
+  await verifyDatabase(options, upstream);
   const database = new URL(identity.url);
   // The password stays in the host: the gate logs in upstream with it, the child gets tokens.
-  const childUrl = childSocketUrl(identity.url, socket);
+  const childUrl = childSocketUrl(identity.url, upstream.port);
   const databaseSecrets = [identity.url, database.password, decodeURIComponent(database.password)];
   const deployment = section.configSchemas?.deployment;
   const config =
@@ -622,6 +658,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         sandbox,
+        postgres: upstream,
         revision: options.revision,
         socketDir: options.socketDir,
         manifest: section.manifest,
