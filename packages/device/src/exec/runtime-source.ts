@@ -48,17 +48,25 @@ export async function stagePrivateSource(
   const { dir, uid } = await privateRuntimeDir(stateDir);
   const hash = createHash("sha256").update(source).digest("hex");
   const path = join(dir, `${hash}-${name}`);
+  // Written to a private temporary name and renamed into place, so a concurrent stager (two
+  // commands starting at once) never reads a half-written copy; the rename also replaces a copy
+  // left damaged by an earlier crash.
+  const tmp = `${path}.${randomUUID()}.tmp`;
   let file: FileHandle | undefined;
   try {
     file = await open(
-      path,
+      tmp,
       constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
       0o600,
     );
     await file.writeFile(source);
     await file.sync();
+    await file.close();
+    file = undefined;
+    await rename(tmp, path);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    await rm(tmp, { force: true });
+    throw e;
   } finally {
     await file?.close();
   }
