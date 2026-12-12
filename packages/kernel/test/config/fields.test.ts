@@ -1,3 +1,9 @@
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { secret } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -315,5 +321,51 @@ describe("bootstrap.extraManifest and marketplaces.tokens", () => {
       marketplaces: { tokens: { acme: "tok-1" } },
     });
     expect(secretValues(KernelConfigSchema, config)).toContain("tok-1");
+  });
+});
+
+describe("an extension's schema from another zod instance", () => {
+  // A trusted extension's deployment schema is the extension's zod object: its marks live in the
+  // registry of the zod that built it, which may not be the kernel's. A second copy of zod with a
+  // registry of its own stands in for it: a secret it marks must still be encrypted and redacted.
+  it("configFields, secretValues and unreachableSecrets read its secret mark", async () => {
+    const pkg = dirname(createRequire(import.meta.url).resolve("zod/package.json"));
+    const copy = mkdtempSync(join(tmpdir(), "kernel-second-zod-"));
+    const g = globalThis as { __zod_globalRegistry?: unknown };
+    const shared = g.__zod_globalRegistry;
+    try {
+      cpSync(pkg, copy, {
+        recursive: true,
+        dereference: true,
+        filter: (source) => !/\.(d\.[cm]?ts|cjs|map)$/.test(source),
+      });
+      // zod 4 shares its registry through this global: hidden while the copy loads
+      delete g.__zod_globalRegistry;
+      let other: typeof z;
+      try {
+        other = ((await import(pathToFileURL(join(copy, "index.js")).href)) as { z: typeof z }).z;
+      } finally {
+        g.__zod_globalRegistry = shared;
+      }
+      const schema = other.object({
+        apiKey: secret(other.string()),
+        nested: other.object({ token: secret(other.string()).optional() }),
+        plain: other.string().meta({ hot: true }),
+      });
+      expect(z.globalRegistry.get(schema.shape.apiKey)).toBeUndefined();
+      expect(
+        configFields(schema).map((f) => [f.path, f.meta?.secret === true, f.meta?.hot === true]),
+      ).toEqual([
+        ["apiKey", true, false],
+        ["nested.token", true, false],
+        ["plain", false, true],
+      ]);
+      expect(
+        secretValues(schema, { apiKey: "k-canary", nested: { token: "t-canary" }, plain: "p" }),
+      ).toEqual(["k-canary", "t-canary"]);
+      expect(unreachableSecrets(schema)).toEqual([]);
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
   });
 });

@@ -1,11 +1,15 @@
 import {
   type Connector,
   type ConnectorCredential,
+  connectorEndpointJsonSchema,
   credentialOrigin,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { InflightTracker, trackCalls } from "../../src/extensions/inflight.js";
+import { isolatedEndpointSchema } from "../../src/extensions/isolated/admission.js";
+import { isolatedConnector } from "../../src/extensions/isolated/connector-adapter.js";
 import {
   CONNECTOR_REFERENCE_MAX_TTL_MS,
   CONNECTOR_REFERENCES_PER_OPERATION,
@@ -336,5 +340,38 @@ describe("released connector endpoint shapes", () => {
       [],
     );
     expect(connectorCredentialOrigins(mcp, { url: "ftp://mcp.example/x" }).origins).toEqual([]);
+  });
+});
+
+describe("an isolated connector's credential origins through the kernel's wrappers", () => {
+  // The registry hands callers the provides gate's shell (an Object.create of the provided object)
+  // behind the in-flight tracker's Proxy, never the object the adapter registered: the registered
+  // endpoint JSON Schema (with the credential-origin mark the compiled zod schema lacks) must still
+  // be found through them.
+  const registered = connectorEndpointJsonSchema(
+    z.object({
+      url: credentialOrigin(z.url()),
+      headers: z.record(z.string(), z.string()).optional(),
+    }),
+  );
+  const connector = isolatedConnector({
+    kind: "mcp",
+    endpointSchema: isolatedEndpointSchema(registered) as never,
+    endpointJsonSchema: registered,
+    inspect: false,
+    send: async () => {
+      throw new Error("not sent in this test");
+    },
+  });
+  const served = trackCalls(Object.create(connector) as Connector, new InflightTracker("mcp"), {
+    keys: ["provides:connector@1"],
+  });
+
+  it("reads the marked field through the gate shell and the in-flight Proxy", () => {
+    expect(served).not.toBe(connector);
+    expect(connectorCredentialOrigins(served, { url: "https://mcp.vendor.example/mcp" })).toEqual({
+      origins: ["https://mcp.vendor.example"],
+      fields: ["url"],
+    });
   });
 });

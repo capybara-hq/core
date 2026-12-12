@@ -206,8 +206,13 @@ export class ConnectorReferencesModule {}
 
 type JsonSchema = Record<string, unknown>;
 
-/** Each connector's endpoint schema as JSON Schema, built once per connector object. */
-const endpointSchemas = new WeakMap<Connector, JsonSchema>();
+/**
+ * Each connector's endpoint schema as JSON Schema, keyed by its zod `endpointSchema` object, built
+ * once per schema. Keyed by the schema, not the connector: callers get the kernel's wrappers of a
+ * provided connector (the provides gate's `Object.create` shell, the in-flight tracker's Proxy),
+ * other objects than the one registered, which all hand out the same `endpointSchema`.
+ */
+const endpointSchemas = new WeakMap<object, JsonSchema>();
 
 /**
  * Records the endpoint JSON Schema an isolated connector registered (plan task 3.2d): its kernel
@@ -218,19 +223,21 @@ export function registerConnectorEndpointJsonSchema(
   connector: Connector,
   schema: JsonSchema,
 ): void {
-  endpointSchemas.set(connector, schema);
+  endpointSchemas.set(connector.endpointSchema, schema);
 }
 
 function endpointJsonSchema(connector: Connector): JsonSchema {
-  let schema = endpointSchemas.get(connector);
+  const key = connector.endpointSchema;
+  if (typeof key !== "object" || key === null) return {};
+  let schema = endpointSchemas.get(key);
   if (schema === undefined) {
     try {
-      schema = connectorEndpointJsonSchema(connector.endpointSchema);
+      schema = connectorEndpointJsonSchema(key);
     } catch {
       // a schema that cannot be read declares no credential origin: credentials stay home
       schema = {};
     }
-    endpointSchemas.set(connector, schema);
+    endpointSchemas.set(key, schema);
   }
   return schema;
 }

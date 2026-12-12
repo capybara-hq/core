@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withMeta } from "./field-meta.js";
+import { ownMetaInto, withMeta } from "./field-meta.js";
 
 /**
  * The JSON Schema keyword that marks an endpoint field as a credential origin (what
@@ -35,6 +35,8 @@ export function connectorEndpointJsonSchema(schema: z.ZodTypeAny): JsonSchema {
     unrepresentable: "any",
     override: (ctx) => {
       const js = ctx.jsonSchema as JsonSchema;
+      // the mark as the schema's own zod recorded it: the converting zod may be another instance
+      ownMetaInto(js, ctx.zodSchema as unknown as z.ZodTypeAny);
       if (js.credentialOrigin === true) js[CREDENTIAL_ORIGIN_KEYWORD] = true;
       delete js.credentialOrigin;
     },

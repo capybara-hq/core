@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withMeta } from "./field-meta.js";
+import { ownMetaInto, withMeta } from "./field-meta.js";
 import { isPlatformOnly } from "./platform-only.js";
 import type { LocalizedName } from "./plugin-package.js";
 import { isSecret } from "./secret.js";
@@ -187,6 +187,9 @@ export function configJsonSchema(schema: z.ZodTypeAny): JsonSchema {
     override: (ctx) => {
       const js = ctx.jsonSchema as JsonSchema;
       const node = ctx.zodSchema as unknown as z.ZodTypeAny;
+      // `hot`, `ui` and `description` as the schema's own zod recorded them (another instance
+      // than this one, possibly); `secret` and `platformOnly` are read through the instance below
+      ownMetaInto(js, node);
       const def = node._zod.def as { type: string };
       // A mark on a node under a wrapper (`secret(x).nullable()`) counts for the wrapper too:
       // otherwise the wrapper's `default` would be published beside an `anyOf` branch.
