@@ -70,6 +70,7 @@ on:
       - 'packages/testing/fixtures/extensions/isolation-http/**'
       - 'packages/testing/fixtures/extensions/isolation-web-fetch/**'
       - 'packages/testing/fixtures/extensions/isolation-embed/**'
+      - 'packages/testing/fixtures/extensions/isolation-undeclared/**'
       - 'packages/testing/test/isolation-points.container.test.ts'
       - 'packages/testing/test/isolation-storage.container.test.ts'
       - 'packages/testing/fixtures/extensions/fake-object-store/**'

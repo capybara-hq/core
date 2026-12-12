@@ -166,7 +166,7 @@ export default defineExtension({
 | `ctx.hooks` | Attach to middleware chains |
 | `ctx.log` / `ctx.trace` | Logs and OpenTelemetry |
 
-**`ctx` is built from the permission manifest** (adjusted 2026-10-19): `kv`, `lock`, `bus`, `queue`, `log` and the plugin's own `db` are granted automatically; everything else not declared does not exist, and accessing it throws.
+**`ctx` is built from the permission manifest** (adjusted 2026-10-19; corrected 2026-12-12, #1519): no capability is granted implicitly. `kv`, `lock`, `bus`, `queue` and `outbox` must be declared in `permissions` and can be revoked. `provide` is governed by `provides`. The plugin's own `db` is confined to its `plugin_<name>` schema, with tables only from reviewed migrations. `config` is the validated deployment config, whose fields are recorded in the approval. `log` and `net` are always present, and a private endpoint alias of `net` needs a declaration and a grant. Using anything undeclared throws.
 
 **The call context follows the extension point** (adjusted 2026-10-19): `setup(ctx)` has only the deployment-level context and cannot see any org, account or conversation;
 when the kernel calls a plugin implementation (tool execution, hook, channel inbound, login), it passes this call's context in the arguments, with contents decided by the extension point.

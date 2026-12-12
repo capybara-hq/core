@@ -62,6 +62,7 @@ const put = vi.fn(async () => {});
 const increment = vi.fn(async () => 1);
 const owe = vi.fn(async () => {});
 const oweQueueJob = vi.fn(async () => {});
+const checkQueuePermission = vi.fn(async () => {});
 const admitStagedEffect = vi.fn(async (_effect: unknown) => {});
 const emit = vi.fn(async () => {});
 const post = vi.fn(async () => {});
@@ -90,6 +91,7 @@ const ctx = {
   log,
   models: { embed: async () => modelData },
   hasEffectQueue: (name: string) => name === "registered",
+  checkQueuePermission,
   outbox: { add: owe },
   oweQueueJob,
   admitStagedEffect,
@@ -504,6 +506,24 @@ it("owes only a registered queue job and derives the ID from the extension effec
   // ctx.queue.add is governed by permissions.queue: it never goes through ctx.outbox.add
   expect(owe).not.toHaveBeenCalled();
   expect(admitStagedEffect).not.toHaveBeenCalled();
+});
+
+it("checks permissions.queue before refusing an unknown queue, as the in-process add does", async () => {
+  // an extension without permissions.queue can define no queue: its add must reach the
+  // permission check (actionable, audited), not the unknown-queue refusal (#1519)
+  const denied = new Error(
+    "extension isolation-undeclared: not allowed; declare permissions.queue",
+  );
+  checkQueuePermission.mockRejectedValueOnce(denied);
+  await expect(broker("broker.queue.add", ["invented", {}, {}], org, current.signal)).rejects.toBe(
+    denied,
+  );
+  // declared and served: the unknown queue is still refused, nothing owed
+  await expect(
+    broker("broker.queue.add", ["invented", {}, {}], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(checkQueuePermission).toHaveBeenCalledTimes(2);
+  expect(oweQueueJob).not.toHaveBeenCalled();
 });
 
 it.each([

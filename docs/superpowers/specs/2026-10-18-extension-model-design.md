@@ -198,7 +198,7 @@ Things derivable from existing fields are not declared again; the new `permissio
 | Used capabilities | `requires` / `optional` | Normal | "This plugin uses: directory, ..." |
 | Config items | `config` schema | Normal | Deployment-level and org-level config fields, with secret fields marked |
 | Data tables | `migrations` (the migration SQL is parsed) | Normal | Schema name, table names, SQL expandable |
-| Basic platform capabilities | Granted automatically | Basic | `kv`, `lock`, `bus`, `queue`, `log`, its own `db`: listed but need no separate declaration |
+| Namespaced platform capabilities | `permissions.kv` / `lock` / `bus` / `queue` / `outbox` | Normal | Each must be declared and can be revoked (corrected 2026-12-12, #1519: none is granted implicitly). Its own `db` is governed by the data tables row, `ctx.log` and `ctx.net` are always present, and a `net` private endpoint alias needs a declaration and a grant |
 | Models | `permissions.models` (purpose list, 4.2) | Normal | "Will call models: session summary (chat)" |
 | Object storage | `permissions.storage` | Normal | "Will read and write object storage" |
 | Secrets | `permissions.secrets` | **Sensitive** | "Will save secrets" |

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-undeclared",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fixture: an extension that calls kv, lock, bus and queue without declaring them, on either tier"
+}

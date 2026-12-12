@@ -642,6 +642,12 @@ export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
   hasEffectQueue(name: string): boolean;
+  /**
+   * Refuses (`ExtensionPermissionError`, audited) unless `permissions.queue` is declared and
+   * served: the isolated tier's `ctx.queue.add` checks it before refusing an unknown queue, as the
+   * in-process add does.
+   */
+  checkQueuePermission(): Promise<void>;
   dispatchEffectQueue(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
   /**
    * Owes a job on one of this extension's own queues through the outbox (the isolated tier's
@@ -726,8 +732,15 @@ type GatedKey =
  * registered routes, provided extension points and a close function.
  * `deploymentConfig` may be a {@link LiveConfig} (shared by the instance, replaceable in place);
  * otherwise a fixed value is wrapped.
- * - Granted automatically: `kv`, `lock`, `bus`, `queue`, `log`, `db`, `config`, `provide`, `net`
- *   (through `deps.net`, see `ctx/net.ts`);
+ * - Nothing is granted implicitly (#1519). `kv`, `lock`, `bus`, `queue` (and `outbox`) serve only
+ *   while the lease serves `permissions.<name>`, a key the grant holds only when the manifest
+ *   declares it, and one a revocation can withdraw. `queue.define` and `oweQueueJob` also check
+ *   the flag itself. An undeclared use throws the actionable `ExtensionPermissionError`.
+ *   `provide` only for a point in `provides`, every way in gated on `provides:<ref>`. `db` is
+ *   the extension's own `plugin_<name>` schema, its tables only from reviewed migrations.
+ *   `config` is the validated deployment config, its fields recorded in the approval. `log` is
+ *   always present, and so is `net` (through `deps.net`, see `ctx/net.ts`), whose private
+ *   endpoint aliases need their declaration and grant;
  * - `secrets` with a declared write, reference or raw-read capability, `storage` with `permissions.storage`, `models`
  *   only with `permissions.models` (`embed` only its `embedding` purposes, `generateImage` only its
  *   `image_generation` ones, through `deps.models`); `dialIn` only with `permissions.dialIn`, each
@@ -1601,12 +1614,16 @@ export function createExtensionContext(
   // The isolated tier's ctx.queue.add: a job on the extension's own queue, owed through the
   // outbox only because that is how the broker implements it, so it is governed by
   // permissions.queue like the in-process add, never by permissions.outbox.
+  /** Refuses (audited, actionable) unless `permissions.queue` is declared and served. */
+  const checkQueuePermission = async (): Promise<void> => {
+    if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
+    await revoked("permissions.queue");
+  };
   const oweQueueJob = async (
     effect: Extract<ExtensionOutboxEffect, { kind: "queue" }>,
     options: DurableEffectOptions,
   ): Promise<void> => {
-    if (!perms.queue) refuse("permissions.queue", "permissions.queue", "undeclared");
-    await revoked("permissions.queue");
+    await checkQueuePermission();
     const snapshot = structuredClone(effect);
     if (snapshot?.kind !== "queue" || !queue.hasDefined(snapshot.queue)) {
       throw new Error("The job's queue is not one this extension defined");
@@ -2240,6 +2257,7 @@ export function createExtensionContext(
       effectTransactions,
     ),
     hasEffectQueue: queue.hasDefined,
+    checkQueuePermission,
     dispatchEffectQueue: queue.dispatchEffect,
     outbox: { add: addOutbox },
     oweQueueJob,

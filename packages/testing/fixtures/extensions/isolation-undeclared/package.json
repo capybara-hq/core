@@ -1,0 +1,11 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-undeclared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fixture: an extension that calls kv, lock, bus and queue without declaring them, on either tier",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0"
+  }
+}

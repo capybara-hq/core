@@ -333,6 +333,54 @@ function descriptorLabel(value: unknown, index: number): string {
   return `#${index} ${typeof kind === "string" && KINDS.has(kind) ? kind : "unknown"}`;
 }
 
+/**
+ * Every object key the descriptor schema itself defines (walked once from its definition): a
+ * path segment outside this set is a key the child chose (a record key, a loose object's extra
+ * property).
+ */
+function schemaKeys(schema: z.ZodType, keys = new Set<string>(), seen = new Set<unknown>()) {
+  if (seen.has(schema)) return keys;
+  seen.add(schema);
+  const def = schema._zod.def as unknown as Record<string, unknown>;
+  const walk = (inner: unknown) => {
+    if (inner instanceof z.ZodType) schemaKeys(inner, keys, seen);
+  };
+  if (def.shape && typeof def.shape === "object") {
+    for (const [name, inner] of Object.entries(def.shape)) {
+      keys.add(name);
+      walk(inner);
+    }
+  }
+  if (Array.isArray(def.options)) def.options.forEach(walk);
+  for (const field of ["element", "innerType", "valueType", "in", "out", "left", "right"]) {
+    walk(def[field]);
+  }
+  return keys;
+}
+
+/** The longest a schema path segment is logged. */
+const SCHEMA_SEGMENT_MAX = 64;
+
+/**
+ * A schema issue's path as a refusal log may hold it: indexes as they are, keys the schema
+ * defines without control or format characters and at most {@link SCHEMA_SEGMENT_MAX}
+ * characters, any other key (one the child chose) as `<key>`.
+ */
+export function schemaPathLabel(path: readonly PropertyKey[], known: ReadonlySet<string>): string {
+  return path
+    .map((segment) =>
+      typeof segment === "number"
+        ? String(segment)
+        : typeof segment === "string" && known.has(segment)
+          ? segment.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").slice(0, SCHEMA_SEGMENT_MAX)
+          : "<key>",
+    )
+    .join(".");
+}
+
+/** The keys the callback descriptor schema defines. */
+const DESCRIPTOR_KEYS: ReadonlySet<string> = schemaKeys(endpoints);
+
 /** The SDK's bound on a route's `limits.streamSeconds`: a stream invocation's longest lease. */
 const ROUTE_STREAM_SECONDS_MAX = 86_400;
 /** How long a socket's invocation may run on after its socket closed. */
@@ -364,7 +412,7 @@ export function registeredCallbacks(
         : "list";
     throw refuse(
       descriptor,
-      `schema ${path.join(".") || "descriptor"}: ${issue?.code ?? "invalid"}`,
+      `schema ${schemaPathLabel(path, DESCRIPTOR_KEYS) || "descriptor"}: ${issue?.code ?? "invalid"}`,
     );
   }
   const queues = checked.data.filter((endpoint) => endpoint.kind === "queue");
@@ -735,8 +783,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           }),
         // the child's own error message, sanitized: in this warn log only, never in the caller's
         // answer, an event or an audit record (an identity source's callbacks are never reported)
-        // as an extension's own log line: the bound invocation's sensitive values redacted, the
-        // org's log window shared (broker.childLogText)
+        // as an extension's own log line: the bound invocation's sensitive values redacted, in
+        // the org's handler-failure window, apart from the extension's own lines
+        // (broker.childLogText)
         onHandlerFailed: ({ callback, invocation, message }) => {
           const childMessage = broker.childLogText(invocation, message);
           if (childMessage === undefined) return;

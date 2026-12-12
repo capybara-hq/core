@@ -687,6 +687,58 @@ describe.skipIf(skip !== null)(
       );
     });
 
+    it("undeclared capabilities (#1519, catalog 12): kv, lock, bus and queue are refused and audited", async () => {
+      await withIsolatedPoint("isolation-undeclared", async (kernel, orgId) => {
+        const port = kernel.port;
+        if (port === undefined) throw new Error("the kernel listens on no port");
+        const base = `http://127.0.0.1:${port}/plugins/isolation-undeclared/orgs/${orgId}`;
+        // member routes take a person's personal API token, never a session cookie
+        const issued = await (await login(kernel, "points-admin"))({
+          method: "POST",
+          url: "/api/v1/me/tokens",
+          payload: { name: "undeclared capabilities" },
+        });
+        // the body holds the token: never in an assertion message
+        expect(issued.statusCode).toBe(201);
+        const auth = `Bearer ${(issued.json() as { token: string }).token}`;
+        const raw = createDb(kernel.db.adminUrl, 1);
+        try {
+          for (const name of ["kv", "lock", "bus", "queue"]) {
+            const res = await fetch(`${base}/probe/${name}`, {
+              headers: { authorization: auth },
+            });
+            if (res.status !== 200)
+              throw new Error(`probe ${name} answered HTTP ${res.status}: ${await errorCode(res)}`);
+            // the kernel's refusal reaches the sandboxed child as a failed broker call
+            expect(await res.json()).toEqual({
+              ok: false,
+              name: "IsolatedRpcError",
+              message: "Isolated RPC handler failed",
+            });
+            // and the kernel side refused it as undeclared, audited like any denial
+            await waitFor(
+              async () =>
+                (
+                  await kernelDb(raw)
+                    .selectFrom("audit_events")
+                    .select(["detail"])
+                    .where("action", "=", "extension.permission_denied")
+                    .where("target", "=", "isolation-undeclared")
+                    .execute()
+                ).some(
+                  (row) =>
+                    (row.detail as { item?: unknown } | null)?.item === `permissions.${name}`,
+                ),
+              15_000,
+              `the audited denial of permissions.${name}`,
+            );
+          }
+        } finally {
+          await raw.destroy();
+        }
+      });
+    });
+
     it("UI embeds (catalog 12): the ticket resolved by the kernel, the routes by the child", async () => {
       await withIsolatedPoint("isolation-embed", async (kernel, orgId) => {
         const req = await login(kernel, "points-admin");

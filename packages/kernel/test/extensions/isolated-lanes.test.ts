@@ -3708,22 +3708,15 @@ describe("a failed call's child error message (warn log only)", () => {
     expect(reported).toEqual(["[REDACTED]"]);
   });
 
-  it("shares the child log's per-org window: one line per org a window (L2)", async () => {
+  it("keeps one handler-failure line per org a window (L2)", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     const logs: string[] = [];
     const broker = secretBroker("unused", logs);
     const scope = (orgId: string): Invocation => ({ mode: "org", orgId });
     const a = scope("org-a");
     expect(broker.childLogText(a, "first failure")).toBe("first failure");
-    // a second failure, and the org's own log line, wait for the window
+    // a second failure waits for the window
     expect(broker.childLogText(scope("org-a"), "second failure")).toBeUndefined();
-    await broker(
-      "broker.log.warn",
-      ["extension line"],
-      scope("org-a"),
-      new AbortController().signal,
-    );
-    expect(logs).toEqual([]);
     // another org has its own window
     expect(broker.childLogText(scope("org-b"), "other org")).toBe("other org");
     vi.advanceTimersByTime(1_000);
@@ -3731,5 +3724,24 @@ describe("a failed call's child error message (warn log only)", () => {
     // control characters never reach the line
     vi.advanceTimersByTime(1_000);
     expect(broker.childLogText(scope("org-a"), "tab\there")).toBe("tab here");
+  });
+
+  it("writes a handler-failure warn while the extension's own log window is spent (L2)", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const logs: string[] = [];
+    const broker = secretBroker("unused", logs);
+    const a: Invocation = { mode: "org", orgId: "org-a" };
+    const signal = new AbortController().signal;
+    // the extension fills its own window: the first line is written, the rest wait
+    for (let i = 0; i < 5; i++) await broker("broker.log.warn", [`flood ${i}`], a, signal);
+    const written = () => logs.map((line) => JSON.parse(line).extensionMessage);
+    expect(written()).toEqual(["flood 0"]);
+    // the kernel's failure report keeps its own window in the same second
+    expect(broker.childLogText(a, "handler failure")).toBe("handler failure");
+    // and a failure does not spend the extension's window either
+    vi.advanceTimersByTime(1_000);
+    expect(broker.childLogText(a, "another failure")).toBe("another failure");
+    await broker("broker.log.warn", ["after the window"], a, signal);
+    expect(written()).toEqual(["flood 0", "after the window"]);
   });
 });

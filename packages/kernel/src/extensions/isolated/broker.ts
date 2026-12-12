@@ -307,7 +307,8 @@ export interface BrokerOptions {
 export type IsolatedBroker = BrokerCall & {
   /**
    * Child text (a failed call's error message) for a kernel warn log: `undefined` when the
-   * revision's log window refuses it; else redacted as an extension's own log line is.
+   * revision's handler-failure window refuses it (its own per-org window, apart from the
+   * extension's own log lines); else redacted as an extension's own log line is.
    */
   childLogText(scope: Invocation, message: string): string | undefined;
 };
@@ -352,7 +353,15 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     }
     return message;
   };
-  const loggedAt = new Map<string | undefined, number>();
+  /**
+   * The per-org log windows (epoch of each org's last line): one for the extension's own `log.*`
+   * lines, one for the kernel's handler-failure warns, so an extension flooding its own log
+   * cannot suppress the kernel's report of its failed calls.
+   */
+  const logWindows = {
+    extension: new Map<string | undefined, number>(),
+    failure: new Map<string | undefined, number>(),
+  };
   let modelRequests = 0;
   const { observer } = options;
   const readers = new Handles(observer);
@@ -719,9 +728,14 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       return scope.requestBus.next(scope, signal);
     },
 
-    "queue.add": ([name, data, opts], org) => {
+    "queue.add": async ([name, data, opts], org) => {
       const queue = string(name);
-      if (!ctx.hasEffectQueue(queue)) return refuse();
+      if (!ctx.hasEffectQueue(queue)) {
+        // the permission first, as in process: an extension without permissions.queue (which
+        // can define no queue) is refused by it, actionable and audited; else an unknown queue
+        await ctx.checkQueuePermission();
+        return refuse();
+      }
       const { jobId, delayMs } = queueAddOptions.parse(opts ?? {});
       const idempotencyKey =
         jobId === undefined
@@ -937,16 +951,20 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
 
   /**
    * Child text as a kernel log line may hold it, or `undefined` when it must not be logged now:
-   * the org's log window is spent (one line per org a second, at most
-   * {@link LOG_ORGS_PER_WINDOW} orgs a window, shared by every child text this revision logs),
-   * or the invocation is a private search. Then the invocation's own sensitive values are
-   * redacted (what `protect` recorded: raw secrets read or written, injected credentials,
-   * reference ids; past its bound the whole line), then the revision's database and config
-   * secrets (`redactLog`), and control characters are removed. `scope` is the BOUND invocation
-   * (`IsolatedLanes` binds it): the sensitive values are kept per bound invocation, until its
-   * cleanup.
+   * the org's window of that kind is spent (one line per org a second, at most
+   * {@link LOG_ORGS_PER_WINDOW} orgs a window; the extension's own lines and the handler-failure
+   * warns each have their own windows), or the invocation is a private search. Then the
+   * invocation's own sensitive values are redacted (what `protect` recorded: raw secrets read or
+   * written, injected credentials, reference ids; past its bound the whole line), then the
+   * revision's database and config secrets (`redactLog`), and control characters are removed.
+   * `scope` is the BOUND invocation (`IsolatedLanes` binds it): the sensitive values are kept per
+   * bound invocation, until its cleanup.
    */
-  const childLogText = (scope: Invocation, message: string): string | undefined => {
+  const logText = (
+    loggedAt: Map<string | undefined, number>,
+    scope: Invocation,
+    message: string,
+  ): string | undefined => {
     if (scope.privateSearch) {
       observer?.searchLogSuppressed(callLabels(scope));
       return undefined;
@@ -965,6 +983,9 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     const redacted = options.redactLog?.(scopedText, scope.config) ?? scopedText;
     return redacted.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").slice(0, LOG_MESSAGE_MAX);
   };
+  /** A failed call's child message, in the handler-failure window. */
+  const childLogText = (scope: Invocation, message: string): string | undefined =>
+    logText(logWindows.failure, scope, message);
 
   const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
     if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
@@ -1065,7 +1086,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         const [message] = args;
         if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
           return refuse();
-        const extensionMessage = childLogText(scope, message);
+        const extensionMessage = logText(logWindows.extension, scope, message);
         if (extensionMessage === undefined) return;
         const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
         // The logger redacts organization secrets in structured values. Keep child text under a
