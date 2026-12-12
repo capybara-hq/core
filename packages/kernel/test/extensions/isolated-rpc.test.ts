@@ -8,7 +8,9 @@ import {
 } from "../../src/extensions/isolated/child-ingress.js";
 import {
   createRpcBudget,
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
   IsolatedRpcPeer,
+  MAX_ISOLATED_RPC_WAITS,
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
@@ -187,10 +189,12 @@ describe("isolated extension RPC", () => {
       "broker.http.wait",
       "broker.http.ws.receive",
     ]);
+    // the ceiling: two waits per stream of the largest lane, plus one per request subscription
+    expect(MAX_ISOLATED_RPC_WAITS).toBe(2_048 + ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE);
     expect(
       () =>
         new IsolatedRpcPeer(new PassThrough(), new PassThrough(), {
-          waits: { methods: new Set(), inFlight: 2_049 },
+          waits: { methods: new Set(), inFlight: MAX_ISOLATED_RPC_WAITS + 1 },
         }),
     ).toThrow();
   });

@@ -11,12 +11,30 @@ import {
 import { z } from "zod";
 import { childIngressSchema } from "./child-ingress.js";
 import type { previewMetadata } from "./codecs/file-preview.js";
-import type { RpcByteChunk } from "./rpc.js";
+import {
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL,
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+  type RpcByteChunk,
+} from "./rpc.js";
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
 export const ISOLATED_STREAM_CHUNK = 64 * 1024;
 export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
+
+export { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL, ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE };
+
+const REQUEST_SUBSCRIPTION_ADVICE =
+  "Call the returned unsubscribe as soon as a call no longer needs its subscription (each one also ends with its call), avoid subscribing to one topic twice in a call, or subscribe once in setup for events every call shares.";
+
+/** What an extension sees when a request subscription is over the lane's limit. */
+export const REQUEST_SUBSCRIPTION_LIMIT_MESSAGE = `ctx.bus.subscribe refused: this isolated lane already holds ${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE} live subscriptions made inside calls (its limit). ${REQUEST_SUBSCRIPTION_ADVICE}`;
+
+/** What an extension sees when a request subscription is over its call's limit. */
+export const REQUEST_SUBSCRIPTION_CALL_LIMIT_MESSAGE = `ctx.bus.subscribe refused: this call already holds ${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL} live subscriptions (the limit for one call). ${REQUEST_SUBSCRIPTION_ADVICE}`;
+
+/** The kernel refused a request subscription as over a limit (the call's or the lane's). */
+export const REQUEST_SUBSCRIPTION_REFUSED_MESSAGE = `ctx.bus.subscribe refused: over the limit of live subscriptions made inside calls (${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL} per call, ${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE} per isolated lane). ${REQUEST_SUBSCRIPTION_ADVICE}`;
 
 /** Config preparation leaves room for the version, retired entries and RPC envelope. */
 export const ISOLATED_CONFIG_BYTES = 240 * 1024;

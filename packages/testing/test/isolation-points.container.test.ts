@@ -14,8 +14,10 @@ import type {
   WebFetchProvider,
   WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
+import { Redis } from "ioredis";
 import { afterAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL } from "../../kernel/src/extensions/isolated/child-protocol.js";
 // the kernel's render entry point attaches the file's read source to the args it passes; the
 // harness's kernel runs from source, so this is the module instance its isolated adapter reads
 import { previewSources } from "../../kernel/src/extensions/isolated/codecs/file-preview.js";
@@ -37,7 +39,13 @@ import {
   startIsolationStack,
 } from "../src/isolation/index.js";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
-import { createLocalAccount, createOrg, enableOrgExtension, login } from "../src/kernel-helpers.js";
+import {
+  createLocalAccount,
+  createOrg,
+  enableOrgExtension,
+  login,
+  waitFor,
+} from "../src/kernel-helpers.js";
 import { seedLoginSources } from "../src/login-sources.js";
 
 // Runtime evidence for the extension points plan task 2.5b marks isolatable (catalog 10): for each
@@ -150,6 +158,88 @@ function expectLaneStartBudget(kernel: IsolatedTestKernel, point: string, plugin
     .find((entry) => entry.plugin === plugin)?.impl;
   expect(listed).toBeDefined();
   expect(isolatedCallBudget(listed, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
+}
+
+/**
+ * The error code of a kernel answer, and nothing else of its body: a body may hold a token or
+ * a secret, so a failure message names only this.
+ */
+async function errorCode(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: { code?: unknown } };
+    return typeof body.error?.code === "string" ? body.error.code : "no error code";
+  } catch {
+    return "not JSON";
+  }
+}
+
+/** A signed-in account's session cookies on the kernel's port (password login, as a browser). */
+async function sessionCookies(port: number, account: string, password: string): Promise<string> {
+  const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-capybara-csrf": "1" },
+    body: JSON.stringify({ login: account, password }),
+  });
+  if (res.status !== 200)
+    throw new Error(`login answered HTTP ${res.status}: ${await errorCode(res)}`);
+  await res.body?.cancel();
+  return res.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+}
+
+/**
+ * An open server-sent event stream: `next()` reads its next event block (the text between blank
+ * lines), `ended` settles when the server ends the response or it fails, `close()` disconnects.
+ */
+async function openEvents(url: string, authorization: string) {
+  const client = new AbortController();
+  const res = await fetch(url, { headers: { authorization }, signal: client.signal });
+  if (res.status !== 200 || !res.body)
+    throw new Error(`the stream answered HTTP ${res.status}: ${await errorCode(res)}`);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffered = "";
+  let done = false;
+  const blocks: string[] = [];
+  const waiters: (() => void)[] = [];
+  const wake = () => {
+    for (const waiter of waiters.splice(0)) waiter();
+  };
+  const ended = (async () => {
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        buffered += chunk.value;
+        let end = buffered.indexOf("\n\n");
+        while (end >= 0) {
+          blocks.push(buffered.slice(0, end));
+          buffered = buffered.slice(end + 2);
+          end = buffered.indexOf("\n\n");
+        }
+        wake();
+      }
+    } catch {
+      // disconnected
+    } finally {
+      done = true;
+      wake();
+    }
+  })();
+  return {
+    ended,
+    async next(): Promise<string> {
+      while (blocks.length === 0) {
+        if (done) throw new Error("the event stream ended");
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+      return blocks.shift() as string;
+    },
+    close() {
+      client.abort();
+    },
+  };
 }
 
 /** The process id an answer names (`from process <pid>`). */
@@ -436,6 +526,157 @@ describe.skipIf(skip !== null)(
       );
     });
 
+    it("request bus subscriptions (P3.2, test seam): an SSE route streams events until its client, the cap or a revocation ends it", async () => {
+      const kernelLog: string[] = [];
+      /**
+       * The messages of the kernel's warnings and errors, for a failure message: only their fixed
+       * `msg`, never their fields (which may carry child text or values).
+       */
+      const problems = () =>
+        kernelLog
+          .flatMap((line) => {
+            try {
+              const entry = JSON.parse(line) as { level?: unknown; msg?: unknown };
+              return entry.level === "warn" || entry.level === "error" ? [String(entry.msg)] : [];
+            } catch {
+              return [];
+            }
+          })
+          .join("\n");
+      await withIsolatedPoint(
+        "isolation-http",
+        async (kernel, orgId) => {
+          const port = kernel.port;
+          if (port === undefined) throw new Error("the kernel listens on no port");
+          const base = `http://127.0.0.1:${port}/plugins/isolation-http/orgs/${orgId}`;
+          // member routes take a person's personal API token, never a session cookie
+          const issued = await (await login(kernel, "points-admin"))({
+            method: "POST",
+            url: "/api/v1/me/tokens",
+            payload: { name: "request bus" },
+          });
+          // the body holds the token: never in an assertion message
+          expect(issued.statusCode).toBe(201);
+          const auth = `Bearer ${(issued.json() as { token: string }).token}`;
+          // the kernel bus's Redis: its subscriber holds one channel per topic with a listener
+          const redis = new Redis(kernel.redisUrl, { lazyConnect: true });
+          await redis.connect();
+          const listening = async (topic: string) => {
+            const [, count] = (await redis.pubsub("NUMSUB", `cap:isolation-http:${topic}`)) as [
+              string,
+              number,
+            ];
+            return Number(count);
+          };
+          const publish = async (body: unknown) => {
+            const res = await fetch(`${base}/bus/publish`, {
+              method: "POST",
+              headers: { authorization: auth, "content-type": "application/json" },
+              body: JSON.stringify(body),
+            });
+            if (res.status !== 200)
+              throw new Error(`publish answered HTTP ${res.status}: ${await errorCode(res)}`);
+          };
+          try {
+            // two requests subscribe; a publish reaches both streams through their own calls
+            const one = await openEvents(`${base}/bus/events`, auth);
+            const two = await openEvents(`${base}/bus/events`, auth);
+            expect(await one.next()).toBe(": subscribed");
+            expect(await two.next()).toBe(": subscribed");
+            expect(await listening("board")).toBe(1);
+            await publish({ card: 1 });
+            expect(await one.next()).toBe('data: {"card":1}');
+            expect(await two.next()).toBe('data: {"card":1}');
+            // a client that goes away ends its request's subscription, not the other's
+            one.close();
+            await one.ended;
+            await publish({ card: 2 });
+            expect(await two.next()).toBe('data: {"card":2}');
+            two.close();
+            await two.ended;
+            await waitFor(async () => (await listening("board")) === 0, 15_000, "no listener");
+
+            // a call's limit: refused with an actionable error, and all end with the call
+            const many = await fetch(
+              `${base}/bus/many?n=${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL + 1}`,
+              { headers: { authorization: auth } },
+            );
+            if (many.status !== 200)
+              throw new Error(
+                `many answered HTTP ${many.status}: ${await errorCode(many)}\n${problems()}`,
+              );
+            const answer = (await many.json()) as { subscribed: number; error?: string };
+            expect(answer.subscribed).toBe(ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL);
+            expect(answer.error).toContain(
+              `${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL} live subscriptions`,
+            );
+            await waitFor(
+              async () =>
+                (await listening("many-0")) === 0 &&
+                (await listening(`many-${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_CALL - 1}`)) === 0,
+              15_000,
+              "the call's subscriptions to end",
+            );
+            const again = await fetch(`${base}/bus/many?n=2`, { headers: { authorization: auth } });
+            expect(await again.json()).toEqual({ subscribed: 2 });
+
+            // revoking the revision's grant drops its live subscriptions and ends the stream
+            const held = await openEvents(`${base}/bus/events`, auth);
+            expect(await held.next()).toBe(": subscribed");
+            expect(await listening("board")).toBe(1);
+            // a super admin for this revocation only, with a password nobody else learns
+            const superPassword = randomUUID();
+            const raw = createDb(kernel.db.adminUrl, 1);
+            let revision: { version: string; sha512: string };
+            try {
+              revision = await kernelDb(raw)
+                .selectFrom("extension_revision_grants")
+                .select(["version", "sha512"])
+                .where("plugin", "=", "isolation-http")
+                .where("state", "in", ["approved", "partially_revoked"])
+                .executeTakeFirstOrThrow();
+              await createLocalAccount(kernelDb(raw), "points-super", "Points super", {
+                superAdmin: true,
+                password: superPassword,
+              });
+            } finally {
+              await raw.destroy();
+            }
+            const admin = await sessionCookies(port, "points-super", superPassword);
+            const revoked = await fetch(
+              `http://127.0.0.1:${port}/api/v1/admin/extension-permissions/isolation-http/revoke`,
+              {
+                method: "POST",
+                headers: {
+                  cookie: admin,
+                  "content-type": "application/json",
+                  "x-capybara-csrf": "1",
+                },
+                body: JSON.stringify({ revision, reason: "request bus revocation" }),
+              },
+            );
+            if (revoked.status !== 200)
+              throw new Error(
+                `revoke answered HTTP ${revoked.status}: ${await errorCode(revoked)}`,
+              );
+            await waitFor(
+              async () => (await listening("board")) === 0,
+              15_000,
+              "the revoked revision's subscription to end",
+            );
+            held.close();
+            await held.ended;
+          } finally {
+            redis.disconnect();
+          }
+        },
+        { httpRoutesFixture: true },
+        undefined,
+        undefined,
+        (line) => kernelLog.push(line),
+      );
+    });
+
     it("UI embeds (P3.2, test seam): refused without embedsFixture, even with httpRoutesFixture", async () => {
       const work = await mkdtemp(join(tmpdir(), "isolation-points-embed-refused-"));
       dirs.push(work);
@@ -475,7 +716,11 @@ describe.skipIf(skip !== null)(
             url: `/api/v1/orgs/${orgId}/ui/embeds/isolation-embed/board/token`,
             payload: {},
           });
-          expect(issued.statusCode, issued.body).toBe(200);
+          // the body carries the embed token: a failure names only the error code
+          expect(
+            issued.statusCode,
+            String((issued.json() as { error?: { code?: string } }).error?.code),
+          ).toBe(200);
           const { token, src } = issued.json() as { token: string; src: string };
           expect(src).toBe("/plugin-ui/isolation-embed/board");
           // the page an iframe loads, answered by the sandboxed child

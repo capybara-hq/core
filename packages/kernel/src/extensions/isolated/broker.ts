@@ -77,6 +77,7 @@ const UPGRADE_METHODS = new Set(["net.websocket", "net.upgrade"]);
 
 const ACKNOWLEDGED_WRITES = new Set([
   "bus.publish",
+  "bus.unsubscribe",
   "inbox.post",
   "inbox.resolve",
   "kv.set",
@@ -231,6 +232,11 @@ const requestInit = z.strictObject({
     .optional(),
 });
 
+/** A topic, as a setup subscription's descriptor carries it (`revision.ts`). */
+const busTopic = z.string().min(1).max(256);
+/** What an isolated publish puts on the kernel bus (`bus.publish`): its org and payload. */
+const busMessage = z.object({ orgId: z.string().min(1).max(256), payload: z.unknown() });
+
 const leaseInput = z.strictObject({ ttlMs: z.number().int().min(100).max(60_000) });
 // Built once: a zod schema costs far more to build than to apply, and these run per callback
 // (2.7c(a): building them per call was about a third of the broker's CPU).
@@ -297,7 +303,16 @@ export interface BrokerOptions {
 }
 
 /** The only route from an isolated process to kernel services. Authority comes from the live call. */
-export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
+/** The broker, and the one path child text takes into a kernel log line. */
+export type IsolatedBroker = BrokerCall & {
+  /**
+   * Child text (a failed call's error message) for a kernel warn log: `undefined` when the
+   * revision's log window refuses it; else redacted as an extension's own log line is.
+   */
+  childLogText(scope: Invocation, message: string): string | undefined;
+};
+
+export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const { ctx } = options;
   const now = options.secretClock ?? (() => performance.now());
   const references = new WeakMap<Invocation, Map<string, IssuedSecret>>();
@@ -673,6 +688,36 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     "kv.incr": (args, org) => incrementIsolatedKv(ctx, args, org),
     "bus.publish": ([topic, payload], org) =>
       ctx.bus.publish(string(topic), { orgId: org, payload }),
+    // A request subscription (#1519 P3.2): ctx.bus.subscribe inside a call. The same kernel bus
+    // subscription as a setup one (the revision's namespace, the permissions.bus gate and its
+    // revocation), filtered to the call's org; its events go only to this call on its lane
+    // (bus.next), and it ends with the call, the lane, or the child's unsubscribe.
+    "bus.subscribe": async (args, org, scope, signal) => {
+      const bus = scope.requestBus;
+      if (args.length !== 1 || !bus) return refuse();
+      const topic = busTopic.parse(args[0]);
+      const id = await bus.subscribe(scope, (deliver) =>
+        ctx.bus.subscribe(topic, (data) => {
+          const message = busMessage.safeParse(data);
+          if (message.success && message.data.orgId === org) deliver(message.data.payload);
+        }),
+      );
+      if (!isCurrent(signal)) {
+        // refused below: the child never learns the id, so the subscription ends here
+        await bus.unsubscribe(scope, id);
+        return refuse();
+      }
+      return id;
+    },
+    "bus.unsubscribe": async (args, _org, scope) => {
+      if (args.length !== 1 || !scope.requestBus) return refuse();
+      await scope.requestBus.unsubscribe(scope, string(args[0]));
+      return null;
+    },
+    "bus.next": (args, _org, scope, signal) => {
+      if (args.length !== 0 || !scope.requestBus) return refuse();
+      return scope.requestBus.next(scope, signal);
+    },
 
     "queue.add": ([name, data, opts], org) => {
       const queue = string(name);
@@ -890,7 +935,38 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
 
-  return async (method, args, scope, signal, requester) => {
+  /**
+   * Child text as a kernel log line may hold it, or `undefined` when it must not be logged now:
+   * the org's log window is spent (one line per org a second, at most
+   * {@link LOG_ORGS_PER_WINDOW} orgs a window, shared by every child text this revision logs),
+   * or the invocation is a private search. Then the invocation's own sensitive values are
+   * redacted (what `protect` recorded: raw secrets read or written, injected credentials,
+   * reference ids; past its bound the whole line), then the revision's database and config
+   * secrets (`redactLog`), and control characters are removed. `scope` is the BOUND invocation
+   * (`IsolatedLanes` binds it): the sensitive values are kept per bound invocation, until its
+   * cleanup.
+   */
+  const childLogText = (scope: Invocation, message: string): string | undefined => {
+    if (scope.privateSearch) {
+      observer?.searchLogSuppressed(callLabels(scope));
+      return undefined;
+    }
+    const org = scope.orgId;
+    const now = performance.now();
+    if (now - (loggedAt.get(org) ?? -Infinity) < LOG_WINDOW_MS) return undefined;
+    for (const [loggedOrg, at] of loggedAt) {
+      if (now - at < LOG_WINDOW_MS) break;
+      loggedAt.delete(loggedOrg);
+    }
+    loggedAt.delete(org);
+    if (loggedAt.size >= LOG_ORGS_PER_WINDOW) return undefined;
+    loggedAt.set(org, now);
+    const scopedText = redact(scope, message);
+    const redacted = options.redactLog?.(scopedText, scope.config) ?? scopedText;
+    return redacted.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").slice(0, LOG_MESSAGE_MAX);
+  };
+
+  const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
     if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
     const org = scope.orgId;
     const name = method.slice("broker.".length);
@@ -989,25 +1065,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         const [message] = args;
         if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
           return refuse();
-        const now = performance.now();
-        if (now - (loggedAt.get(org) ?? -Infinity) < LOG_WINDOW_MS) return;
-        for (const [loggedOrg, at] of loggedAt) {
-          if (now - at < LOG_WINDOW_MS) break;
-          loggedAt.delete(loggedOrg);
-        }
-        loggedAt.delete(org);
-        if (loggedAt.size >= LOG_ORGS_PER_WINDOW) return;
-        loggedAt.set(org, now);
+        const extensionMessage = childLogText(scope, message);
+        if (extensionMessage === undefined) return;
         const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
-        const scopedText = redact(scope, message);
-        const redacted = options.redactLog?.(scopedText, scope.config) ?? scopedText;
         // The logger redacts organization secrets in structured values. Keep child text under a
         // fixed field and discard arbitrary fields that could spoof kernel metadata.
-        ctx.log[level]("Isolated extension log event", {
-          extensionMessage: redacted
-            .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
-            .slice(0, LOG_MESSAGE_MAX),
-        });
+        ctx.log[level]("Isolated extension log event", { extensionMessage });
         return;
       }
       if (name === "net.exchangeIdentity") {
@@ -1066,4 +1129,5 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     if (!ACKNOWLEDGED_WRITES.has(name) && !isCurrent(signal)) return refuse();
     return result;
   };
+  return Object.assign(brokerCall, { childLogText });
 }

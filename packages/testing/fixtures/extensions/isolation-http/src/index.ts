@@ -17,7 +17,12 @@ const purpose = {
  *   its length and a checksum;
  * - `GET /large`: a 4 MiB unary response the child writes in chunks;
  * - `GET /events`: a streamed response (three server-sent events);
- * - `GET /live`: a WebSocket echoing each message.
+ * - `GET /live`: a WebSocket echoing each message;
+ * - request bus subscriptions (#1519 P3.2), org member routes: `GET /bus/events` subscribes to
+ *   topic `board` for its request and streams each event as `data: <json>` after a first
+ *   `: subscribed` comment, until the client goes away; `POST /bus/publish` publishes its JSON
+ *   body on `board`; `GET /bus/many?n=N` subscribes to `many-0` … `many-<N-1>` in one call and
+ *   answers how many it got and the error that stopped it.
  */
 export default defineExtension({
   name: "isolation-http",
@@ -25,6 +30,12 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
+    bus: {
+      purpose: {
+        en: "Publish fixture events and stream them to the request that subscribed, across replicas.",
+        zh: "发布测试事件，并跨副本推送给订阅它的请求。",
+      },
+    },
     http: [
       { method: "GET", path: "/pid", access: "public", purpose },
       {
@@ -58,6 +69,15 @@ export default defineExtension({
       { method: "GET", path: "/large", access: "public", purpose },
       { method: "GET", path: "/events", access: "public", response: "stream", purpose },
       { method: "GET", path: "/live", access: "public", response: "websocket", purpose },
+      { method: "GET", path: "/bus/events", access: "member", response: "stream", purpose },
+      {
+        method: "POST",
+        path: "/bus/publish",
+        access: "member",
+        schema: { body: { type: "object" } },
+        purpose,
+      },
+      { method: "GET", path: "/bus/many", access: "member", purpose },
     ],
   },
   setup(ctx) {
@@ -97,6 +117,38 @@ export default defineExtension({
         websocket: (socket) => {
           socket.onMessage((m) => socket.send(typeof m === "string" ? `echo ${m}` : m));
         },
+      },
+      "GET /bus/events": async () => {
+        const encoder = new TextEncoder();
+        let stream!: ReadableStreamDefaultController<Uint8Array>;
+        let off: (() => Promise<void>) | undefined;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+          },
+          // the client went away: unsubscribe (the kernel also ends it with the request)
+          cancel: () => off?.(),
+        });
+        off = await ctx.bus.subscribe("board", (data) => {
+          stream.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        });
+        stream.enqueue(encoder.encode(": subscribed\n\n"));
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      },
+      "POST /bus/publish": async (_req, _caller, input) => {
+        await ctx.bus.publish("board", input.body);
+        return Response.json({ published: true });
+      },
+      "GET /bus/many": async (req) => {
+        const n = Number(new URL(req.url).searchParams.get("n") ?? "0");
+        let subscribed = 0;
+        try {
+          for (; subscribed < n; subscribed++)
+            await ctx.bus.subscribe(`many-${subscribed}`, () => {});
+          return Response.json({ subscribed });
+        } catch (error) {
+          return Response.json({ subscribed, error: (error as Error).message });
+        }
       },
     });
   },

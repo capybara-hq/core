@@ -9,6 +9,7 @@ import {
   type ExtensionManifest,
   type ExtensionOutbox,
   type InboxCtx,
+  isIdentitySourceRefused,
   type StagedExtensionEffect,
   staticManifestOf,
   type TriggerEvent,
@@ -49,6 +50,7 @@ import {
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
 import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-registration.js";
+import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
 import {
@@ -56,7 +58,7 @@ import {
   PG_ACQUIRE_METRIC,
   PG_ACQUIRE_SAMPLE_LIMIT,
 } from "./pg-acquire-metrics.js";
-import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
+import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
 
 type Invocation = {
   id: string;
@@ -115,6 +117,22 @@ function dbFor(
     lease,
     acquired,
   });
+}
+
+/**
+ * What the child tells the kernel about a call that failed in the extension's own code: its
+ * error's message, sanitized (first line, no control characters, about 300 characters), for the
+ * kernel's warn log only. Never an identity source's refusal, whose text stays in the child
+ * (#1815, #1821), and nothing for a value that is not an Error.
+ */
+export function childFailureDetail(error: unknown): string | undefined {
+  try {
+    if (!(error instanceof Error) || isIdentitySourceRefused(error)) return undefined;
+    return sanitizeChildErrorDetail(error.message);
+  } catch {
+    // a hostile getter: no detail
+    return undefined;
+  }
 }
 
 /** Dispatches only parent-issued calls and retains no live broker authority once a call settles. */
@@ -214,6 +232,12 @@ export function createChildSession(
       link?.dispose();
     }
   };
+
+  // ctx.bus.subscribe inside a call (#1519 P3.2): bus.* broker calls made as that call, whatever
+  // async context the extension later unsubscribes from (a stream's cancel, for one)
+  const requestBus = createChildRequestBus((state, method, args) =>
+    scope.run(state as Invocation, () => broker("bus", method, args)),
+  );
 
   /** A lease token for one new connection of `state`, a live invocation of this org lane. */
   async function databaseLease(state: DbInvocation): Promise<string> {
@@ -382,6 +406,17 @@ export function createChildSession(
       bus: {
         publish: (topic, data) => broker("bus", "publish", [topic, data]),
         async subscribe(topic, handler) {
+          const state = scope.getStore();
+          // Inside a call: a request subscription, bound to that call (it ends with it) and
+          // delivered to this lane only. In setup: a setup subscription the kernel binds.
+          if (state?.active) {
+            state.signal.throwIfAborted();
+            if (mode !== "org")
+              throw new Error(
+                "ctx.bus.subscribe inside a call needs an organization: isolated bus events are per organization, and this call has none",
+              );
+            return requestBus.subscribe(state, topic, handler as (data: unknown) => unknown);
+          }
           const id = ledger.bus(topic, handler);
           return async () => ledger.unsubscribe(id);
         },
@@ -614,6 +649,8 @@ export function createChildSession(
     } finally {
       reportPgAcquires(state);
       state.active = false;
+      // its request bus subscriptions end with it (the kernel ends its side as the call ends)
+      requestBus.end(state);
       link.dispose();
     }
   }

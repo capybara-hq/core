@@ -108,6 +108,7 @@
   "extensions/isolated-official-setup.test.ts",
   "extensions/isolated-preflight-slots.test.ts",
   "extensions/isolated-principal-cap.test.ts",
+  "extensions/isolated-request-bus.test.ts",
   "extensions/isolated-revision.test.ts",
   "extensions/isolated-rpc.test.ts",
   "extensions/isolated-sandbox.test.ts",

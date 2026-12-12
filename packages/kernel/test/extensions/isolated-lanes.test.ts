@@ -1,12 +1,15 @@
 import { channel } from "node:diagnostics_channel";
 import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
-import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { SECRET_RAW_READ_KEY_PREFIX, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { metrics } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CHILD_INGRESS_UPDATE } from "../../src/extensions/isolated/child-ingress.js";
 import {
   type ChildConfigPrepare,
@@ -185,6 +188,8 @@ beforeEach(() => {
     });
     const peer = new IsolatedRpcPeer(input, output, {
       limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
+      // as the real child sends it (childFailureDetail)
+      errorDetail: (error) => (error instanceof Error ? error.message : undefined),
       onClose: () => {
         live.delete(peer);
         finish();
@@ -3456,5 +3461,275 @@ describe("the node budget and launch priority (plan task 3.1b)", () => {
     expect(refresh).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(calls);
+  });
+});
+
+describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
+  /** A kernel bus whose listeners the test counts; the broker binds them as the real one does. */
+  function busBroker() {
+    const listeners = new Set<(data: unknown) => void>();
+    const broker: BrokerCall = async (method, args, invocation, signal) => {
+      const requestBus = invocation.requestBus;
+      if (!requestBus) throw new IsolatedRpcError("refused");
+      if (method === "broker.bus.subscribe")
+        return requestBus.subscribe(invocation, async (deliver) => {
+          listeners.add(deliver);
+          return async () => {
+            listeners.delete(deliver);
+          };
+        });
+      if (method === "broker.bus.next") return requestBus.next(invocation, signal);
+      if (method === "broker.bus.unsubscribe")
+        return requestBus.unsubscribe(invocation, String(args[0])).then(() => null);
+      return null;
+    };
+    return { broker, listeners };
+  }
+
+  /** The child subscribes in its call, then holds the call open until the kernel ends it. */
+  function holdSubscribed(subscribed: () => void) {
+    handleInvocation = async (_method, payload, signal) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      await lane.peer.call("broker.bus.subscribe", { invocation, args: ["board"] });
+      subscribed();
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      return "ended";
+    };
+  }
+
+  it("binds each call to its lane's subscriptions and ends them with the call", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      await lane.peer.call("broker.bus.subscribe", { invocation, args: ["board"] });
+      return listeners.size;
+    };
+    await expect(lanes.invoke("run", [], org("a"))).resolves.toBe(1);
+    // the call settled: its cleanup ended the subscription
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+  });
+
+  it("ends a held call's subscriptions when its org is revoked and the lane stops", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    const subscribed = gate();
+    holdSubscribed(subscribed.resolve);
+    const held = lanes.invoke("run", [], org("a")).catch((error: unknown) => error);
+    await subscribed.promise;
+    expect(listeners.size).toBe(1);
+    lanes.revokeOrg("a");
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    expect(await held).toBeInstanceOf(Error);
+  });
+
+  it("ends a held call's subscriptions when its caller goes away", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    const subscribed = gate();
+    holdSubscribed(subscribed.resolve);
+    const client = new AbortController();
+    const held = lanes.invoke("run", [], org("a", "api", client.signal)).catch((e: unknown) => e);
+    await subscribed.promise;
+    client.abort();
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    expect(await held).toMatchObject({ code: "cancelled" });
+  });
+
+  it("ends every subscription when the lane's sandbox exits", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    const subscribed = gate();
+    holdSubscribed(subscribed.resolve);
+    const held = lanes.invoke("run", [], org("a")).catch((error: unknown) => error);
+    await subscribed.promise;
+    created.find((lane) => lane.org === "a")?.peer.close();
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    expect(await held).toBeInstanceOf(Error);
+  });
+
+  it("lets a call wait for its next event beside 32 busy callbacks", async () => {
+    const entered = gate();
+    const release = gate();
+    let busy = 0;
+    const { broker: busCalls } = busBroker();
+    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, callsPerLane: 32 }));
+    const lanes = supervisor(quota, "revision-a", vi.fn(), async (method, ...rest) => {
+      if (method.startsWith("broker.bus.")) return busCalls(method, ...rest);
+      if (++busy === 32) entered.resolve();
+      await release.promise;
+      return "accepted";
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const call = (method: string, args: unknown[] = []) =>
+        lane.peer.call(method, { invocation, args });
+      const id = await call("broker.bus.subscribe", ["board"]);
+      const pending = Array.from({ length: 32 }, () => call("broker.scope"));
+      let next: Promise<unknown>;
+      try {
+        await entered.promise;
+        // the serving callback allowance is spent; the wait is counted apart and admitted
+        next = call("broker.bus.next");
+        await expect(call("broker.scope")).rejects.toMatchObject({ code: "overloaded" });
+      } finally {
+        release.resolve();
+        await Promise.allSettled(pending);
+      }
+      // the wait was still pending: its subscription's end answers it
+      await call("broker.bus.unsubscribe", [id]);
+      return next;
+    };
+    await expect(lanes.invoke("run", [], org("a"))).resolves.toBeNull();
+  });
+});
+
+describe("a failed call's child error message (warn log only)", () => {
+  it("reports it sanitized beside the closed error the caller gets, never for an identity source", async () => {
+    const onHandlerFailed = vi.fn();
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      onHandlerFailed,
+    });
+    await lanes.register();
+    handleInvocation = () => {
+      throw new Error("lookup failed for key sk-live-1\n    at handler (index.js:1:1)");
+    };
+    const error = await lanes.invoke("tool:lookup", [], org("a")).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "failed", message: "Isolated RPC handler failed" });
+    expect(JSON.stringify(error)).not.toContain("lookup failed");
+    expect(onHandlerFailed).toHaveBeenCalledExactlyOnceWith({
+      callback: "tool",
+      invocation: expect.objectContaining({ mode: "org", orgId: "a", id: expect.any(String) }),
+      message: "lookup failed for key sk-live-1",
+    });
+    // an identity source's callbacks are never reported (#1815, #1821)
+    onHandlerFailed.mockClear();
+    await expect(lanes.invoke("identity-source.callback", [], org("a"))).rejects.toMatchObject({
+      code: "failed",
+    });
+    // a typed refusal carries no child text
+    handleInvocation = () => {
+      throw new IsolatedRpcError("refused");
+    };
+    await expect(lanes.invoke("tool:lookup", [], org("a"))).rejects.toMatchObject({
+      code: "refused",
+    });
+    expect(onHandlerFailed).not.toHaveBeenCalled();
+  });
+
+  /** A real broker whose `secrets.get` answers `value` for `api-key` (raw reads granted). */
+  function secretBroker(value: string, logs: string[]) {
+    return createIsolatedBroker({
+      ctx: {
+        log: createLogger("info", { write: (line) => logs.push(line) }),
+        scopedSecrets: createScopedSecrets({
+          namespace: "isolated-fixture",
+          store: { get: async () => value, set: async () => {} },
+          keys: new Set([`${SECRET_RAW_READ_KEY_PREFIX}api-key`]),
+          authorize: async () => new AbortController().signal,
+          refuse: () => {
+            throw new Error("Not authorized");
+          },
+        }),
+      } as unknown as KernelExtensionContext,
+      revision: "fixture-sha256",
+      plugin: "isolated-fixture",
+      current: () => true,
+      network: async () => false,
+      effects: () => {
+        throw new Error("Unexpected effect");
+      },
+      keys: () => {
+        throw new Error("Unexpected effect keys");
+      },
+    });
+  }
+
+  it("redacts a raw secret the call read before its error carried it (M1)", async () => {
+    const secret = "raw-secret-fixture-value";
+    const logs: string[] = [];
+    const broker = secretBroker(secret, logs);
+    const reported: (string | undefined)[] = [];
+    const lanes = supervisor(undefined, undefined, undefined, broker, undefined, {
+      // as the revision wires it: the bound invocation through the broker's child log path
+      onHandlerFailed: ({ invocation, message }) =>
+        reported.push(broker.childLogText(invocation, message)),
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const read = (await lane.peer.call("broker.secrets.get", {
+        invocation,
+        args: ["a", "api-key"],
+      })) as string;
+      // what an extension that declares secretsRawRead might throw by accident
+      throw new Error(`auth failed for ${read}`);
+    };
+    await expect(lanes.invoke("tool:lookup", [], org("a"))).rejects.toMatchObject({
+      code: "failed",
+    });
+    expect(reported).toEqual(["[REDACTED]"]);
+    expect(JSON.stringify([reported, logs])).not.toContain(secret);
+  });
+
+  it("drops the whole line once a call recorded too many sensitive values (M1)", async () => {
+    const logs: string[] = [];
+    const broker = secretBroker("x".repeat(5_000), logs);
+    const reported: (string | undefined)[] = [];
+    const lanes = supervisor(undefined, undefined, undefined, broker, undefined, {
+      onHandlerFailed: ({ invocation, message }) =>
+        reported.push(broker.childLogText(invocation, message)),
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      // a value past the bound marks the whole call sensitive
+      await lane.peer.call("broker.secrets.get", { invocation, args: ["a", "api-key"] });
+      throw new Error("nothing secret in this text");
+    };
+    await expect(lanes.invoke("tool:lookup", [], org("a"))).rejects.toMatchObject({
+      code: "failed",
+    });
+    expect(reported).toEqual(["[REDACTED]"]);
+  });
+
+  it("shares the child log's per-org window: one line per org a window (L2)", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const logs: string[] = [];
+    const broker = secretBroker("unused", logs);
+    const scope = (orgId: string): Invocation => ({ mode: "org", orgId });
+    const a = scope("org-a");
+    expect(broker.childLogText(a, "first failure")).toBe("first failure");
+    // a second failure, and the org's own log line, wait for the window
+    expect(broker.childLogText(scope("org-a"), "second failure")).toBeUndefined();
+    await broker(
+      "broker.log.warn",
+      ["extension line"],
+      scope("org-a"),
+      new AbortController().signal,
+    );
+    expect(logs).toEqual([]);
+    // another org has its own window
+    expect(broker.childLogText(scope("org-b"), "other org")).toBe("other org");
+    vi.advanceTimersByTime(1_000);
+    expect(broker.childLogText(scope("org-a"), "later failure")).toBe("later failure");
+    // control characters never reach the line
+    vi.advanceTimersByTime(1_000);
+    expect(broker.childLogText(scope("org-a"), "tab\there")).toBe("tab here");
   });
 });

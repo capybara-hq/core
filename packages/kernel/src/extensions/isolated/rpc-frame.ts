@@ -32,6 +32,52 @@ export class IsolatedRpcError extends Error {
   }
 }
 
+/** The longest sanitized child error message the kernel logs. */
+export const CHILD_ERROR_DETAIL_MAX = 300;
+/** The longest `detail` an error frame may carry (the receiver sanitizes it again). */
+const FRAME_DETAIL_MAX = 1_024;
+
+/**
+ * The child's own error message of a `failed` call, kept beside the error and never in it: the
+ * error's message and enumerable fields stay the closed code's, so nothing that returns, records
+ * or serializes the error (a caller's answer, an event, an audit record, the logger's error
+ * fields) carries child text. Only the kernel's warn log reads it ({@link childErrorDetail}).
+ */
+const childDetails = new WeakMap<IsolatedRpcError, string>();
+
+/** The child's sanitized message of a `failed` call, for the kernel's warn log only. */
+export function childErrorDetail(error: unknown): string | undefined {
+  return error instanceof IsolatedRpcError ? childDetails.get(error) : undefined;
+}
+
+/**
+ * Child error text as the kernel's warn log may hold it: the first line only, control and format
+ * characters removed, at most {@link CHILD_ERROR_DETAIL_MAX} characters. Undefined when nothing
+ * is left.
+ */
+export function sanitizeChildErrorDetail(text: unknown): string | undefined {
+  if (typeof text !== "string") return undefined;
+  const [first = ""] = text.split(/\r\n|[\r\n\u2028\u2029\u0085]/u, 1);
+  const clean = first.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim();
+  if (clean === "") return undefined;
+  const chars = [...clean];
+  return chars.length > CHILD_ERROR_DETAIL_MAX
+    ? `${chars.slice(0, CHILD_ERROR_DETAIL_MAX - 1).join("")}…`
+    : clean;
+}
+
+function failedWithDetail(code: IsolatedRpcErrorCode, detail: unknown): IsolatedRpcError {
+  const error = new IsolatedRpcError(code);
+  const clean = code === "failed" ? sanitizeChildErrorDetail(detail) : undefined;
+  if (clean !== undefined) childDetails.set(error, clean);
+  return error;
+}
+
+/** The error an `error` frame rejects its call with: its code, and a sanitized detail if any. */
+export function frameError(frame: { code: IsolatedRpcErrorCode; detail?: string }) {
+  return failedWithDetail(frame.code, frame.detail);
+}
+
 /** One pull response or granted write. Stream owners account for credit per handle. */
 export class RpcByteChunk {
   constructor(
@@ -50,7 +96,11 @@ export type RpcRequest = Message & {
 export type RpcFrame =
   | RpcRequest
   | (Message & { t: "reply"; payload: unknown })
-  | (Message & { t: "error"; code: IsolatedRpcErrorCode })
+  /**
+   * `detail`: only from a peer configured to send it (the child), only on `failed`: the sanitized
+   * message of its handler's own error, for the receiver's warn log (see `childErrorDetail`).
+   */
+  | (Message & { t: "error"; code: IsolatedRpcErrorCode; detail?: string })
   | (Message & { t: "cancel" })
   /**
    * A lease renewal (see `IsolatedRpcPeer`): the granting peer extends its leased outgoing
@@ -120,11 +170,20 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
     case "error":
       if (
         !binary &&
-        count === 4 &&
         typeof value.code === "string" &&
-        Object.hasOwn(messages, value.code)
+        Object.hasOwn(messages, value.code) &&
+        (count === 4 ||
+          (count === 5 &&
+            value.code === "failed" &&
+            typeof value.detail === "string" &&
+            value.detail.length <= FRAME_DETAIL_MAX))
       ) {
-        return { ...common, t: "error", code: value.code as IsolatedRpcErrorCode };
+        return {
+          ...common,
+          t: "error",
+          code: value.code as IsolatedRpcErrorCode,
+          ...(count === 5 && { detail: value.detail as string }),
+        };
       }
       break;
     case "cancel":

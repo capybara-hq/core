@@ -176,6 +176,12 @@ export async function encodeHttpResponse(
   mode: "unary" | "stream",
   writer: HttpResponseWriter,
   chunkBytes: number,
+  /**
+   * The invocation's signal. When it aborts (the client went away, the request ended) the body is
+   * cancelled at once, so a stream that waits for its next event (an SSE route) settles instead
+   * of holding the invocation past the kernel's cancel grace, which would end the whole lane.
+   */
+  signal?: AbortSignal,
 ): Promise<HttpResponseFrame | { written: true }> {
   const status = res.status;
   const headers = [...res.headers].slice(0, MAX_HEADERS);
@@ -183,6 +189,10 @@ export async function encodeHttpResponse(
   const reader = res.body.getReader();
   const held: Uint8Array[] = [];
   let size = 0;
+  // a pending read resolves `done` once the reader is cancelled; the body's own cancel runs
+  const cancel = () => void reader.cancel(signal?.reason).catch(() => {});
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
   try {
     let next = await reader.read();
     if (mode === "unary") {
@@ -191,10 +201,12 @@ export async function encodeHttpResponse(
         size += next.value.byteLength;
         next = await reader.read();
       }
+      signal?.throwIfAborted();
       if (next.done) {
         return { status, headers, body: Buffer.concat(held, size).toString("base64") };
       }
     }
+    signal?.throwIfAborted();
     await writer.respond(status, headers);
     const send = async (chunk: Uint8Array) => {
       for (let at = 0; at < chunk.byteLength; at += chunkBytes) {
@@ -206,9 +218,11 @@ export async function encodeHttpResponse(
       if (next.value.byteLength > 0) await send(next.value);
       next = await reader.read();
     }
+    signal?.throwIfAborted();
     await writer.end();
     return { written: true };
   } finally {
+    signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
   }
 }
