@@ -20,6 +20,8 @@ export const SIGNATURE_REFUSAL_TEXT = {
   malformed:
     "This computer could not read the signed approval. Ask the user to refresh Capybara and sign again.",
   full: "This computer has no space for another remembered approval. Ask the user to remove an existing approval and retry.",
+  rate_limited:
+    "This computer is receiving too many signature checks right now. Wait a moment, then retry once.",
 } satisfies Record<SignedAdmissionReason, string>;
 
 export function signatureRefusalToolError(reason: SignedAdmissionReason): ToolError {

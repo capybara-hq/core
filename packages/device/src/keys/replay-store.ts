@@ -17,6 +17,8 @@ export interface SpentNonce {
   nonce: string;
   expiresAt: number | null;
   operationId?: string;
+  /** Set only after the machine successfully applied this recorded consent. */
+  applied?: true;
 }
 
 const NONCE_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -31,12 +33,14 @@ function parseReplay(raw: unknown): SpentNonce[] {
       typeof n.nonce !== "string" ||
       !NONCE_RE.test(n.nonce) ||
       !(n.expiresAt === null || isCount(n.expiresAt)) ||
+      !(n.applied === undefined || n.applied === true) ||
       !(n.operationId === undefined || typeof n.operationId === "string")
     )
       throw bad("a nonce is malformed");
     return {
       nonce: n.nonce,
       expiresAt: n.expiresAt,
+      ...(n.applied === true && { applied: true }),
       ...(n.operationId !== undefined && { operationId: n.operationId }),
     };
   });
@@ -102,6 +106,21 @@ export class ReplayStore {
       );
       writePrivate(this.file, `${JSON.stringify({ version: 1, nonces: next })}\n`);
       return true;
+    });
+  }
+
+  /** A reserved nonce alone cannot prove that the consent write succeeded. */
+  markConsentApplied(nonce: string, digest: string): void {
+    withStateLock(this.dir, () => {
+      const nonces = [...this.list()];
+      const index = nonces.findIndex(
+        (n) => n.nonce === nonce && n.operationId === `record:${digest}`,
+      );
+      const entry = nonces[index];
+      if (!entry) throw new Error("Missing recorded consent nonce");
+      if (entry.applied) return;
+      nonces[index] = { ...entry, applied: true };
+      writePrivate(this.file, `${JSON.stringify({ version: 1, nonces })}\n`);
     });
   }
 

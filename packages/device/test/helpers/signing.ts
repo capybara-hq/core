@@ -13,6 +13,8 @@ import type {
 import {
   CLOCK_SKEW_MS,
   delegationSubject,
+  hostServiceArgsDigest,
+  hostServiceStartSubject,
   type PinnedKey,
   statementDigest,
 } from "@capybara-hq/plugin-sdk";
@@ -185,6 +187,14 @@ export function statement(
     nonce: randomBytes(16).toString("base64url"),
     ...extra,
   };
+}
+
+/** The subject of a `host-service` start statement for files `digest` and `args`. */
+export async function startSubject(digest: string, args: readonly string[] = []): Promise<string> {
+  return hostServiceStartSubject({
+    filesDigest: digest,
+    argsDigest: await hostServiceArgsDigest(args),
+  });
 }
 
 /** A conversation delegation statement for `body` (deviceId and times filled in). */

@@ -13,6 +13,7 @@ import {
   ORIGIN,
   RP_ID,
   rules,
+  startSubject,
   statement,
   T0,
   WORKSPACE,
@@ -167,36 +168,44 @@ describe("the machine admits widening parts only by signatures", () => {
     expect((await m.signatures.admitWidening({}, r)).ok).toBe(true);
   });
 
-  it("a host start needs a host-service approval of exactly this service and files", async () => {
+  it("a host start needs a host-service approval of exactly this service, files and args", async () => {
     m = await machine();
     const digest = `sha256:${"a".repeat(64)}`;
     const a = await m.passkey.sign(
-      statement("host-service", digest, "call", T0, { service: "agents.claude" }),
+      statement("host-service", await startSubject(digest, ["--serve"]), "call", T0, {
+        service: "agents.claude",
+      }),
     );
     const r = rules({ approvals: [a] });
-    expect(
-      await m.signatures.admitWidening(
+    const start = (o: Partial<{ service: string; digest: string; args: string[] }>) =>
+      m?.signatures.admitWidening(
         {
           operationId: "h",
-          hostStart: { service: "agents.claude", digest: `sha256:${"b".repeat(64)}` },
+          hostStart: {
+            service: "agents.claude",
+            digest,
+            entry: "main.js",
+            args: ["--serve"],
+            ...o,
+          },
         },
         r,
-      ),
-    ).toMatchObject({ ok: false, reason: "missing", kind: "host-service" });
-    expect(
-      await m.signatures.admitWidening(
-        { operationId: "h", hostStart: { service: "agents.codex", digest } },
-        r,
-      ),
-    ).toMatchObject({ ok: false, reason: "missing" });
-    expect(
-      (
-        await m.signatures.admitWidening(
-          { operationId: "h", hostStart: { service: "agents.claude", digest } },
-          r,
-        )
-      ).ok,
-    ).toBe(true);
+      );
+    expect(await start({ digest: `sha256:${"b".repeat(64)}` })).toMatchObject({
+      ok: false,
+      reason: "missing",
+      kind: "host-service",
+    });
+    expect(await start({ service: "agents.codex" })).toMatchObject({
+      ok: false,
+      reason: "missing",
+    });
+    // other arguments are another start
+    expect(await start({ args: ["--serve", "--yolo"] })).toMatchObject({
+      ok: false,
+      reason: "missing",
+    });
+    expect((await start({}))?.ok).toBe(true);
   });
 
   it("replay store full refuses rather than forgets", async () => {

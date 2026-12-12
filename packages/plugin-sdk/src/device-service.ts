@@ -399,7 +399,7 @@ export const HOST_SERVICE_VERIFY_LIMITS = Object.freeze({
   approvalBytes: 20_480,
   /** UTF-8 bytes of the statement as compact JSON. */
   statementBytes: 16_384,
-  /** Attempts per second per service. The machine replies `malformed` above this rate. */
+  /** Attempts per second per service. The machine replies `rate_limited` above this rate. */
   verifiesPerSecond: 20,
 });
 
@@ -428,7 +428,7 @@ export interface ServiceVerifyFrame {
  * scope is its entry for the calling service, when present.
  */
 export type ServiceVerifyResult =
-  | { valid: false; reason: VerifyReason; digest?: string }
+  | { valid: false; reason: ServiceVerifyRefusal; digest?: string }
   | ({
       valid: true;
       digest: string;
@@ -443,6 +443,12 @@ export type ServiceVerifyResult =
       | { kind: "host-call"; scope: JsonValue; lifetime: "call" }
       | { kind: "delegation"; scope?: JsonValue; lifetime: "conversation" | "device" }
     ));
+
+/**
+ * Why the machine refused a service's verification: a {@link VerifyReason}, or `rate_limited`
+ * (more than {@link HOST_SERVICE_VERIFY_LIMITS} `verifiesPerSecond` attempts: not checked).
+ */
+export type ServiceVerifyRefusal = VerifyReason | "rate_limited";
 
 /** The machine's answer to a {@link ServiceVerifyFrame}, echoing its id. */
 export interface ServiceVerifiedFrame {
@@ -546,7 +552,9 @@ function parseVerifyResult(value: unknown): ServiceVerifyResult | null {
   if (!record(value)) return null;
   const { digest } = value;
   if (value.valid === false) {
-    const reason = VERIFY_REASONS.find((reason) => reason === value.reason);
+    const reason = ([...VERIFY_REASONS, "rate_limited"] as const).find(
+      (reason) => reason === value.reason,
+    );
     if (!reason || !onlyFields(value, ["valid", "reason", "digest"])) return null;
     if (digest !== undefined && !isStatementDigest(digest)) return null;
     return { valid: false, reason, ...(digest !== undefined && { digest }) };
