@@ -74,6 +74,7 @@ import type { StorageService } from "../../../storage/storage.service.js";
 import type { BuiltinCallContext, ToolListingScope } from "../../registry.js";
 import { assertDeviceOfRunAccount } from "./device-owner.js";
 import type { ReadFileDeps } from "./read.js";
+import { clip } from "./text.js";
 
 /** 沙箱工具的依赖（都按调用时取，多副本下无进程内状态）。 */
 export interface SandboxToolDeps {
@@ -316,12 +317,7 @@ export function display(zh: string, en: string): { summary: { zh: string; en: st
   return { summary: { zh: clip(zh, 200), en: clip(en, 200) } };
 }
 
-/** 折叠空白并按码点截断（显示摘要与错误里引用用户 / 模型给的文本）。 */
-export function clip(s: string, max: number): string {
-  const flat = s.replace(/\s+/g, " ").trim();
-  const cps = [...flat];
-  return cps.length <= max ? flat : `${cps.slice(0, max - 1).join("")}…`;
-}
+export { clip };
 
 /** 结果正文前加上沙箱状态说明。 */
 export function withNotices(notices: readonly string[], text: string): string {

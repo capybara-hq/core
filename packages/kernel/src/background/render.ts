@@ -1,4 +1,5 @@
 import type { EventPayload } from "../conversations/events.js";
+import { mergeNotes } from "../tools/builtins/sandbox/merge-notes.js";
 
 /** `42s`, `2m05s`, `1h02m05s`. */
 export function formatElapsed(ms: number): string {
@@ -49,7 +50,9 @@ const statusWord = (status: Finished["status"]): string =>
  * ```
  *
  * Without an exit code the first line has no "with exit code"; without output the last lines are
- * `Last lines: (none)`. A finish a tool call already reported (`reported`) is one short line.
+ * `Last lines: (none)`. What the command's writes became on the machine, when its device reported
+ * it (`merge`), follows as the same notes a `Bash` result ends with (`mergeNotes`). A finish a tool
+ * call already reported (`reported`) is one short line.
  * Read only from the payload, so a replay renders it identically.
  */
 export function renderBackgroundFinished(p: Finished): string {
@@ -62,5 +65,6 @@ export function renderBackgroundFinished(p: Finished): string {
     `${head}${lost}${exit} after ${formatElapsed(p.elapsedMs)}.`,
     lines === "" ? "Last lines: (none)" : `Last lines:\n${lines}`,
     `Full output: ${p.outputPath}`,
+    ...(p.merge === undefined ? [] : mergeNotes(p.merge)),
   ].join("\n");
 }

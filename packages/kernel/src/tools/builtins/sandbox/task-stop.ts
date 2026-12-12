@@ -15,7 +15,14 @@ import {
   unavailableWhenNoSandbox,
 } from "./common.js";
 import { assertDeviceOfRunAccount } from "./device-owner.js";
-import { ownedTask, recheckDevice, statusLine, type TaskEnv, taskEnv } from "./task-output.js";
+import {
+  finishedMergeNotes,
+  ownedTask,
+  recheckDevice,
+  statusLine,
+  type TaskEnv,
+  taskEnv,
+} from "./task-output.js";
 
 const SPEC: ToolSpec = {
   name: "TaskStop",
@@ -71,8 +78,12 @@ async function lastLinesOf(
   }
 }
 
-/** The result text: what happened, the status line and the last lines. */
+/**
+ * The result text: what happened, the status line, the last lines and what the command's writes
+ * became on the machine (`finishedMergeNotes`).
+ */
 async function ended(
+  deps: SandboxToolDeps,
   env: TaskEnv,
   task: BackgroundTaskRow,
   what: string,
@@ -95,7 +106,12 @@ async function ended(
             : `Last lines:\n${lines.replace(/\n$/, "")}`;
   return text(
     task,
-    `Background task ${task.id} ("${task.description}") ${what}.\n${statusLine(task)}\n${tail}`,
+    [
+      `Background task ${task.id} ("${task.description}") ${what}.`,
+      statusLine(task),
+      tail,
+      ...(await finishedMergeNotes(deps, task)),
+    ].join("\n"),
   );
 }
 
@@ -149,7 +165,7 @@ export function taskStopTool(deps: SandboxToolDeps): BuiltinTool {
       const task = await ownedTask(env, ctx, task_id);
       await recheckDevice(env, ctx);
       if (task.status !== "running") {
-        return ended(env, task, "had already finished", ctx.signal);
+        return ended(deps, env, task, "had already finished", ctx.signal);
       }
       let after: BackgroundTaskRow;
       try {
@@ -177,7 +193,7 @@ export function taskStopTool(deps: SandboxToolDeps): BuiltinTool {
           : after.status === "lost"
             ? "is lost"
             : "had already finished";
-      return ended(env, after, what, ctx.signal);
+      return ended(deps, env, after, what, ctx.signal);
     },
   };
 }

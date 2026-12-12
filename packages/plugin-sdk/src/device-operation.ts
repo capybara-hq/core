@@ -1,6 +1,7 @@
 import {
   type DeviceProvider,
   type ExecResult,
+  type ExecWriteMerge,
   SANDBOX_TAG_RE,
   type SandboxActor,
   type SandboxHandle,
@@ -391,16 +392,24 @@ export interface SandboxExecutionRef {
   readonly instanceGeneration: string;
 }
 
-/** A lost supervisor never binds this reference to a reused PID. */
+/**
+ * A lost supervisor never binds this reference to a reused PID. An exited command reports what its
+ * writes became on the machine ({@link ExecWriteMerge}) as an exec result does; absent when the
+ * device merges nothing or the merge kept everything.
+ */
 export type SandboxExecutionStatus =
   | { state: "running" }
-  | { state: "exited"; exitCode: number | null; timedOut: boolean }
+  | ({ state: "exited"; exitCode: number | null; timedOut: boolean } & ExecWriteMerge)
   | { state: "lost" };
 
-/** Atomically claimed terminal outcome; retries preserve it, including a prior natural exit. */
+/**
+ * Atomically claimed terminal outcome; retries preserve it, including a prior natural exit. A
+ * natural exit and a stopped command carry their merge report ({@link ExecWriteMerge}): a device
+ * that merges a command's writes from an overlay merges a killed command's writes too.
+ */
 export type SandboxStopResult =
-  | { outcome: "already-exited"; exitCode: number | null; timedOut: boolean }
-  | { outcome: "stopped" }
+  | ({ outcome: "already-exited"; exitCode: number | null; timedOut: boolean } & ExecWriteMerge)
+  | ({ outcome: "stopped" } & ExecWriteMerge)
   | { outcome: "cancel-pending" }
   | { outcome: "lost" };
 

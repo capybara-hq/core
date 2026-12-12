@@ -6,6 +6,7 @@ import {
   parseDeviceFrame,
   parseOperationResult,
 } from "../src/device-protocol.js";
+import { EXEC_MERGE_COUNT_MAX } from "../src/device-provider.js";
 import { DIAL_IN_PROTOCOL_RE } from "../src/dial-in.js";
 
 const scope = {
@@ -501,5 +502,78 @@ describe("settings and dropped paths", () => {
     // an empty merge error is none; a long one is clipped
     expect(parse({ mergeError: "" })).toEqual(base);
     expect(parse({ mergeError: "x".repeat(5000) })).toMatchObject({ mergeError: "x".repeat(4096) });
+  });
+
+  it("a background command's exited status and already-exited stop carry its merge report", () => {
+    const merge = {
+      dropped: ["/w/a\\b/.git", "/w/c/.git", 7],
+      droppedCount: 4,
+      conflicts: ["rel", "/w/x.txt"],
+      conflictCount: "x",
+      mergeError: "m".repeat(5000),
+    };
+    const kept = {
+      dropped: ["/w/c/.git"],
+      droppedCount: 4,
+      conflicts: ["/w/x.txt"],
+      conflictCount: 1,
+      mergeError: "m".repeat(4096),
+    };
+    expect(
+      parseOperationResult("backgroundStatus", {
+        state: "exited",
+        exitCode: 0,
+        timedOut: false,
+        ...merge,
+      }),
+    ).toEqual({ state: "exited", exitCode: 0, timedOut: false, ...kept });
+    // without a report the status is as before
+    expect(
+      parseOperationResult("backgroundStatus", { state: "exited", exitCode: 1, timedOut: false }),
+    ).toEqual({ state: "exited", exitCode: 1, timedOut: false });
+    // a running or lost status reports no merge
+    expect(
+      parseOperationResult("backgroundStatus", { state: "running", dropped: ["/w/.git"] }),
+    ).toEqual({ state: "running" });
+    expect(
+      parseOperationResult("backgroundStop", {
+        outcome: "already-exited",
+        exitCode: null,
+        timedOut: true,
+        ...merge,
+      }),
+    ).toEqual({ outcome: "already-exited", exitCode: null, timedOut: true, ...kept });
+    // a killed command's writes are merged too: its stop carries the report
+    expect(parseOperationResult("backgroundStop", { outcome: "stopped", ...merge })).toEqual({
+      outcome: "stopped",
+      ...kept,
+    });
+    // no other outcome reports a merge
+    expect(
+      parseOperationResult("backgroundStop", { outcome: "cancel-pending", mergeError: "x" }),
+    ).toEqual({ outcome: "cancel-pending" });
+    // a count past the bound is clipped to it (never a provider's 2^53)
+    expect(
+      parseOperationResult("backgroundStatus", {
+        state: "exited",
+        exitCode: 0,
+        timedOut: false,
+        droppedCount: 2 ** 53 - 1,
+      }),
+    ).toEqual({
+      state: "exited",
+      exitCode: 0,
+      timedOut: false,
+      droppedCount: EXEC_MERGE_COUNT_MAX,
+    });
+    // any other field is still refused
+    expect(() =>
+      parseOperationResult("backgroundStatus", {
+        state: "exited",
+        exitCode: 0,
+        timedOut: false,
+        merged: [],
+      }),
+    ).toThrow(DeviceProtocolError);
   });
 });

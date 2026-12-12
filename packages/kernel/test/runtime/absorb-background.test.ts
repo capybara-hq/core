@@ -88,6 +88,30 @@ describe("renderBackgroundFinished", () => {
     );
   });
 
+  it("ends with the merge notes of the logged report, clipped as a Bash result's (#1556)", () => {
+    const merge = {
+      dropped: Array.from({ length: 12 }, (_, i) => `/work/p${i}/.git`),
+      droppedCount: 30,
+      mergeError: `over the limit\n${"x".repeat(600)}`,
+    };
+    const text = renderBackgroundFinished({ ...FINISHED, merge });
+    expect(text.startsWith(`${SPEC_TEXT}\n`)).toBe(true);
+    const notes = text.slice(SPEC_TEXT.length + 1).split("\n");
+    expect(notes).toHaveLength(2);
+    // a control character never reaches the model; the long text is clipped
+    expect(notes[0]).toMatch(
+      /^\[None of this command's file changes were kept on the computer: "over the limit\?x+…"\. What/,
+    );
+    expect(notes[1]).toContain('"/work/p9/.git" … and 20 more.');
+    expect(notes[1]).not.toContain("/work/p10/.git");
+    // a finish a tool call already reported told the model there
+    expect(renderBackgroundFinished({ ...FINISHED, merge, reported: true })).not.toContain(
+      "computer",
+    );
+    // an old log's finish without the field renders as before
+    expect(renderBackgroundFinished({ ...FINISHED })).toBe(SPEC_TEXT);
+  });
+
   it("quotes a description holding quotes", () => {
     expect(renderBackgroundFinished({ ...FINISHED, description: 'Say "hi"', reported: true })).toBe(
       'Background task bt_k3f9a2 ("Say \\"hi\\"") completed; already reported.',

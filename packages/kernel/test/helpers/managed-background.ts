@@ -59,6 +59,8 @@ export interface OwnedExecution {
   retained: "ok" | "lost" | "expired";
   /** The device applied a cancellation: the process exited, the claimed outcome is `stopped`. */
   cancelled?: boolean;
+  /** The merge report a stopped (killed) command's stop carries (any shape). */
+  stopMerge?: Record<string, unknown>;
 }
 
 /**
@@ -178,18 +180,17 @@ export function managedOutputProvider() {
       const e = owned(ref);
       await state.beforeStop?.(opts.signal, ref);
       // the atomically claimed outcome of an applied cancellation is kept on every retry
-      if (e.cancelled) return { outcome: "stopped" };
-      if (e.status.state === "exited")
-        return {
-          outcome: "already-exited",
-          exitCode: e.status.exitCode,
-          timedOut: e.status.timedOut,
-        };
+      if (e.cancelled) return { outcome: "stopped", ...e.stopMerge };
+      if (e.status.state === "exited") {
+        // the natural exit with its merge report, as the status carries it
+        const { state: _state, ...exit } = e.status;
+        return { outcome: "already-exited", ...exit };
+      }
       if (e.status.state === "lost") return { outcome: "lost" };
       if (e.stopAs === "stopped") {
         e.status = { state: "exited", exitCode: 143, timedOut: false };
         e.cancelled = true;
-        return { outcome: "stopped" };
+        return { outcome: "stopped", ...e.stopMerge };
       }
       if (e.stopAs === "lost") {
         e.status = { state: "lost" };
@@ -262,8 +263,9 @@ export function managedOutputProvider() {
       out.set(more, e.output.length);
       e.output = out;
     },
-    exit(exitCode: number | null, timedOut = false) {
-      only().status = { state: "exited", exitCode, timedOut };
+    /** The command exits, with the merge report its device sends (`merge`, any shape). */
+    exit(exitCode: number | null, timedOut = false, merge: Record<string, unknown> = {}) {
+      only().status = { state: "exited", exitCode, timedOut, ...merge };
     },
     /** The device applies the pending cancellation on its own (status then shows exit 143). */
     applyPendingCancel(e: OwnedExecution = only()) {

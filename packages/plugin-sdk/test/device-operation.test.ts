@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
+  type ExecWriteMerge,
   FileSystemGoneError,
   instanceSupported,
   isPermissionProfile,
@@ -648,8 +649,8 @@ it("keeps browse methods read-only and background controls precisely reference-b
     signal: AbortSignal;
   }>();
   expectTypeOf<Awaited<ReturnType<SandboxBackground["stop"]>>>().toEqualTypeOf<
-    | { outcome: "already-exited"; exitCode: number | null; timedOut: boolean }
-    | { outcome: "stopped" }
+    | ({ outcome: "already-exited"; exitCode: number | null; timedOut: boolean } & ExecWriteMerge)
+    | ({ outcome: "stopped" } & ExecWriteMerge)
     | { outcome: "cancel-pending" }
     | { outcome: "lost" }
   >();

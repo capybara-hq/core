@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   type ExecResult,
+  type ExecWriteMerge,
   parseSandboxExecutionRef,
   parseSandboxOperationRef,
   type SandboxExecutionRef,
@@ -66,6 +67,29 @@ interface Entry {
     expired?: boolean;
     cleaned?: boolean;
   };
+}
+/**
+ * What a completed command's writes became on the machine (Linux: the overlay merge's dropped and
+ * conflicting paths and a failed merge; a command killed by a stop is merged too), so the
+ * deployment can tell the model, as it does for an exec's result. Fields the result lacks stay
+ * absent; a result that is no command's reports nothing.
+ */
+function mergeOf(r: Entry["result"]): ExecWriteMerge {
+  if (!r || !("exitCode" in r)) return {};
+  return {
+    ...(r.dropped !== undefined && { dropped: r.dropped }),
+    ...(r.droppedCount !== undefined && { droppedCount: r.droppedCount }),
+    ...(r.conflicts !== undefined && { conflicts: r.conflicts }),
+    ...(r.conflictCount !== undefined && { conflictCount: r.conflictCount }),
+    ...(r.mergeError !== undefined && { mergeError: r.mergeError }),
+  };
+}
+/** A completed command's exit as its background status and already-exited stop report it. */
+function exitOf(r: ExecResult): {
+  exitCode: number | null;
+  timedOut: boolean;
+} & ExecWriteMerge {
+  return { exitCode: r.exitCode, timedOut: r.timedOut, ...mergeOf(r) };
 }
 /** A completed read's bytes, kept for an in-process retry (journals written by earlier runs). */
 interface RetainedRead {
@@ -836,11 +860,7 @@ export class MacOperationSupervisor {
                   value &&
                   "exitCode" in value
                 )
-                  entry.stop = {
-                    outcome: "already-exited",
-                    exitCode: value.exitCode,
-                    timedOut: value.timedOut,
-                  };
+                  entry.stop = { outcome: "already-exited", ...exitOf(value) };
                 try {
                   this.persist();
                 } catch (error) {
@@ -1400,7 +1420,7 @@ export class MacOperationSupervisor {
     )
       return { state: "lost" };
     if (e.state === "completed" && e.result && "exitCode" in e.result)
-      return { state: "exited", exitCode: e.result.exitCode, timedOut: e.result.timedOut };
+      return { state: "exited", ...exitOf(e.result) };
     return { state: this.live.has(ref.operationId) ? "running" : "lost" };
   }
   async tail(
@@ -1506,11 +1526,7 @@ export class MacOperationSupervisor {
         return;
       }
       if (e.state === "completed" && e.result && "exitCode" in e.result) {
-        e.stop = {
-          outcome: "already-exited",
-          exitCode: e.result.exitCode,
-          timedOut: e.result.timedOut,
-        };
+        e.stop = { outcome: "already-exited", ...exitOf(e.result) };
         outcome = e.stop;
         if (!this.journalBlocked) this.persist();
         return;
@@ -1557,7 +1573,8 @@ export class MacOperationSupervisor {
           await live.finished;
           await this.serial(() => {
             if (e.stop?.outcome === "cancel-pending") {
-              e.stop = { outcome: "stopped" };
+              // the killed command's writes were merged as it ended: its report goes with the stop
+              e.stop = { outcome: "stopped", ...mergeOf(e.result) };
               if (e.output) e.output.interruptedCancellation = false;
               this.faultOwners.delete(ref.operationId);
               this.notifyOwned();
@@ -1583,11 +1600,7 @@ export class MacOperationSupervisor {
               e.result &&
               "exitCode" in e.result
             ) {
-              e.stop = {
-                outcome: "already-exited",
-                exitCode: e.result.exitCode,
-                timedOut: e.result.timedOut,
-              };
+              e.stop = { outcome: "already-exited", ...exitOf(e.result) };
               this.persist();
             }
           });

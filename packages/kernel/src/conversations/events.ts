@@ -6,6 +6,9 @@ import {
   type ContentBlock,
   DOCUMENT_MEDIA_TYPES,
   type Effort,
+  EXEC_DROPPED_MAX,
+  EXEC_MERGE_COUNT_MAX,
+  EXEC_MERGE_ERROR_MAX,
   EXTERNAL_EVENT_ID_RE,
   EXTERNAL_EVENT_LIMITS,
   EXTERNAL_OPTION_ID_RE,
@@ -2201,6 +2204,21 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
        * ended (a fork's run, or a stopped background sub-agent; agent map spec §5.3).
        */
       stoppedBy: z.enum(["person", "deletion", "subagent_end"]).optional(),
+      /**
+       * What the command's writes became on the machine, as its device reported it with the exit
+       * (#1556: the overlay merge's protected paths not kept, the paths not merged and a failed
+       * merge; `ExecWriteMerge`, validated by `parseExecWriteMerge`). Rendered after the summary
+       * (`mergeNotes`) and shown by `TaskOutput`; absent when there is nothing to say.
+       */
+      merge: z
+        .object({
+          dropped: z.array(z.string()).max(EXEC_DROPPED_MAX).optional(),
+          droppedCount: count.max(EXEC_MERGE_COUNT_MAX).optional(),
+          conflicts: z.array(z.string()).max(EXEC_DROPPED_MAX).optional(),
+          conflictCount: count.max(EXEC_MERGE_COUNT_MAX).optional(),
+          mergeError: z.string().max(EXEC_MERGE_ERROR_MAX).optional(),
+        })
+        .optional(),
     }),
   ),
   ev(
