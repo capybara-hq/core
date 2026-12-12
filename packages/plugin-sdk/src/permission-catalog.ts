@@ -590,7 +590,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.tools.silent": "isolated",
     "permissions.hooks.observe": "isolated",
     "permissions.hooks.sensitive": "isolated",
-    "permissions.hooks.policy": "isolated",
+    "permissions.hooks.policy": "surface",
     "permissions.models": "isolated",
     "permissions.network": "isolated",
     // A declaration never forces full access. Isolated calls are refused until an RPC exists.

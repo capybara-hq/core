@@ -21,9 +21,11 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   checks before admission. Each extension revision (plugin, version and archive SHA-512) needs its
   own grant. Installed revisions run isolated or with full access in a realm (server, browser,
   device) whose forcing keys the grant covers. Grants come from a person's review, operator
-  approval or development auto-approval. Isolated revisions register policy hooks
-  through a fail-closed codec. Only revisions running in process under server full access can
-  register model providers. Failed isolation refuses activation.
+  approval or development auto-approval. Isolated and in-process revisions can register
+  policy hooks. Both fail closed. From catalog 14, even in process, only a successful
+  `undefined` allows the action. A strict `{ deny: string }` denies it with a reason.
+  Any other result or a verdict over 16 KiB fails closed. Only revisions running in process
+  under server full access can register model providers. Failed isolation refuses activation.
   Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
@@ -646,11 +648,14 @@ conversations, including model requests in eval replays. Payloads are deep-froze
 - **`context@1` providers** (`ContextProvider`, `plugin-context.service.ts`, `runtime/context/plugin-context.ts`; memory spec §6) add text to the model's context at run start. They are called only in `chat` conversations (not eval replays or sub-agents), once per run, for orgs where the extension is enabled with valid config, with the effective org `config`. A call fails open: it is limited to `CONTEXT_LIMITS` (2 s, 32 KB), and a timeout, error or oversize result adds nothing. The text goes into the log as a `plugin_context` event (no `DriftReason`) only when its hash differs from the last one recorded for that plugin; a provider loaded on a replica that no longer serves the org yields an empty event (not when its status could not be read, and not when the plugin is not loaded on this replica), so the text is dropped rather than stale.
 - Hooks live on the extension instance: an upgrade or disable drains in-flight hook calls like tool
   calls. Revoking a policy hook mid-call denies the protected action without retrying.
-- **Isolated policy decisions (catalog 14).** Only a successful void return becomes an explicit
-  allow reply. A missing handler or decision, a malformed or late reply, failed admission, lost
-  authority or child exit denies the action. The hook timeout includes admission and final
-  confirmation. Inputs over 16 KiB use a read-only handle scoped to one invocation (8 MiB limit).
-  A decision must fit in 16 KiB. The host never falls back to executing the revision in process.
+- **Policy decisions (catalog 14).** Both execution modes enforce the same return contract.
+  In isolation the child sends an explicit allow reply only for a successful void return.
+  A missing handler or decision, a malformed or late reply, failed admission, lost authority
+  or child exit denies the action. The hook timeout includes admission and final confirmation.
+  Known policy lane groups keep a warm floor of at least one within capacity and
+  authorization limits. Isolated inputs over 16 KiB use a read-only handle scoped to one
+  invocation (8 MiB each, 256 MiB per replica). A decision must fit in 16 KiB. The host never
+  falls back to executing the revision in process.
 
 
 ### Durable counters and idempotency (the pattern of the official `example-counter`)

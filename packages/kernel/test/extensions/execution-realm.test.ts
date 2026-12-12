@@ -294,6 +294,7 @@ describe("PERMISSION_REALM_FIT", () => {
 
   it("isolates policy mounts from catalog 14 while keeping model providers privileged", () => {
     const keys = ["permissions.hooks:tool.preExecute", "permissions.hooks.policy:tool.preExecute"];
+    expect(PERMISSION_REALM_FIT["permissions.hooks.policy"]).toBe("surface");
     expect(ISOLATED_SURFACE_SINCE["permissions.hooks.policy"]).toBe(14);
     expect(executionDecision({ keys, server: true, host: "available" }).server).toEqual({
       mode: "isolated",

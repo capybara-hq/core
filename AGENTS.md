@@ -113,7 +113,7 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** each revision runs under its own grant, isolated or full access per reviewed realm
-  (no in-process fallback). Isolated revisions register policy hooks through a fail-closed codec.
+  (no in-process fallback). Isolated and in-process revisions can register policy hooks. Both fail closed.
   Only in-process revisions with server full access register model providers. Failed isolation refuses
   activation. No restarts. Migrations expand, then contract. Hooks observe or deny. Org calls carry effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
 - **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
