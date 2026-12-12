@@ -19,7 +19,7 @@ import {
   readFakeSandboxOps,
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
-import { pinTestDeviceKey } from "../helpers/device-signing.js";
+import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -575,7 +575,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     label: string,
     outsideSandbox: boolean,
     answer: (req: KernelReq) => Answer,
-  ): Promise<{ deviceId: string; machine: EnvelopeMachine; conv: string }> {
+  ) {
     const { deviceId, credential } = await withOrgScope(orgId, () =>
       kA.app.get(TransactionHost).run(async () => {
         const { id } = await kA.app
@@ -641,7 +641,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     expect(added.statusCode, added.body).toBe(201);
     const conv = await conversation(deviceId, "app");
     await setProfile(conv, "request-approval");
-    return { deviceId, machine, conv };
+    return { deviceId, machine, conv, signer };
   }
 
   /**
@@ -713,8 +713,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
    * The file tools while the provider keeps every call in the sandbox (outside-sandbox off):
    * bounded by the operation's admitted scope, as `Bash` is, never by that switch. Every file
    * tool works in the project outside the workspace with no ask; a directory crossing outside it
-   * follows the profile and, once approved or auto-granted, runs with the granted directory; a
-   * protected path stays denied.
+   * requires a signature under every profile. A protected path stays denied.
    */
   async function fileToolsOutsideOff(profile: Profile): Promise<void> {
     const NOTES = "/home/me/notes";
@@ -723,7 +722,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       [`${PROJECT}/README.md`, "hello app\n"],
       [`${NOTES}/todo.txt`, "buy milk\n"],
     ]);
-    const { machine, conv } = await homeProject(
+    const { machine, conv, signer } = await homeProject(
       `Laptop off ${profile}`,
       false,
       machineAnswer(files, new Set([PROJECT, NOTES])),
@@ -763,15 +762,20 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     expect(grepped.payload.content).toContain(`${PROJECT}/README.md`);
     expect(await approvalsOf(conv)).toEqual([]);
 
-    // a directory crossing: Request approval and Approve for me (no review model here) ask the
-    // person, Full access grants it; then the call runs with the granted directory
+    // Each profile asks the owner to sign the directory crossing.
     const crossing = async (key: string, input: unknown, kind: "write") => {
       await postMessage(ownerA, orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
-      if (profile !== "full-access") {
-        const ask = await pendingAsk(conv);
-        expect(ask.detail as Record<string, unknown>).toMatchObject({ kind });
-        await approveThrough(ask.id);
+      const ask = await pendingAsk(conv);
+      expect(ask.detail).toMatchObject({ kind });
+      for (const request of approvalSigningRequests(ask.detail)) {
+        const asserted = await ownerB({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+          payload: await signer.sign(request.statement),
+        });
+        expect(asserted.statusCode, asserted.body).toBe(204);
       }
+      await approveThrough(ask.id);
       await waitForTerminal(db, conv, ++n, 60_000);
       const r = (await results(conv)).at(-1) as ToolResult;
       expect(r.payload.toolKey).toBe(key);
@@ -795,21 +799,11 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       "write",
     );
     expect(files.get(`${NOTES}/todo.txt`)).toBe("buy tea\n");
-    // the person's approval made the directory the conversation's (24 h): the next write there
-    // asks no one; Full access grants each call on its own
-    if (profile === "full-access")
-      await crossing("Write", { file_path: `${NOTES}/new.txt`, content: "x" }, "write");
-    else {
-      const asked = (await approvalsOf(conv)).length;
-      const covered = await call(
-        conv,
-        "Write",
-        { file_path: `${NOTES}/new.txt`, content: "x" },
-        ++n,
-      );
-      expect(covered.payload.isError, covered.payload.content).toBe(false);
-      expect(await approvalsOf(conv)).toHaveLength(asked);
-    }
+    // The signed directory is available to the rest of this conversation.
+    const asked = (await approvalsOf(conv)).length;
+    const covered = await call(conv, "Write", { file_path: `${NOTES}/new.txt`, content: "x" }, ++n);
+    expect(covered.payload.isError, covered.payload.content).toBe(false);
+    expect(await approvalsOf(conv)).toHaveLength(asked);
     expect(files.get(`${NOTES}/new.txt`)).toBe("x");
     const writeReq = native("writeFile", `${NOTES}/new.txt`).at(-1);
     expect(((writeReq as KernelReq).args as { scope: Scope }).scope.rules).toMatchObject({
