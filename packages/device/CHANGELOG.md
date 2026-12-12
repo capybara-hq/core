@@ -1,5 +1,51 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.66
+
+### Minor Changes
+
+- 332ccd8: Host services and signatures (device model simplification phase 2, spec §6.10).
+  
+  - A running host service has signed statements verified by the machine: a `verify` frame on its
+    event socket is answered with a `verified` frame. A `host-call` of that service is spent at its
+    first verify; a delegation listing the service answers its scope for it; revocations refuse; the
+    result echoes the statement digest. At most 20 verifies per second per service (more answer
+    `rate_limited`, reported once a second; a connection over the rate five seconds in a row is
+    closed); a malformed request is answered `malformed` and the socket stays open. Refusals are
+    logged and reported for the kernel's audit.
+  - A host service start needs a signature, checked before any consent dialog and spent only when
+    the start is admitted: a `host-service` call for exactly this service, files and arguments, the
+    machine consent answering exactly this start (applied here; one start each), or a delegation
+    listing the service. Without an enrolled key no host service starts. A revival relaunches only
+    the last signed start under the same enrollment.
+  - `service.ensure` and `service.request` carry `approvals`; a request passes them to the service
+    unread in its request envelope.
+  - `@capybara-hq/testing`: `fakeHostVerifySocket`, the machine's side of the event socket for plugin
+    tests.
+- 332ccd8: Signed approvals on the machine (device model simplification, phase 2), device protocol 8.
+  
+  - `login` pins the signing keys chosen on the link page (`keys.json`) and prints their client
+    names and fingerprints; a new login or `keys add` replaces them; `logout` clears the keys, the
+    signed consents and the replay, revocation and recorded-project lists.
+  - Every widening part of an operation (a directory beyond the workspace, a private host, running
+    outside the sandbox, a host service start) is admitted only by a verified signature, a recorded
+    project directory or a delegation, checked in the program before any dialog or worker; a
+    refusal is a scope denial with the `approval_signature_invalid[...]` head, a
+    `signature.refused` event and a `commands.log` line.
+  - The `signed` operation: revocations and recorded statements (machine consent, its removal, key
+    add and remove, project directories), with replay and revocation-time checks.
+  - `keys list | add | remove`; `status` shows the pinned keys and signed consents; the consent text
+    says every widening approval needs the person's signature (its digest changes).
+  - Protocol 8: the hello reports the pinned keys and their revision, and a change sends a `keys`
+    event. Credentials of protocol 7 ask to log in again.
+
+### Patch Changes
+
+- 332ccd8: Require successful machine consent application before using it to start a host service.
+  Check for a live pinned key before launch and revival. Pause verification replies under
+  backpressure and mirror connection closure for sustained overuse in the test socket.
+- 332ccd8: Verify deferred delegations and host approvals on delivery, preserving the passkey counter at verification without spending a call. Bundle pending verifications with direct operations so newer signatures cannot overtake them. Review subagent delegations against the root conversation and keep signed project prompts complete after reload.
+
 ## 0.1.0-rc.65
 
 ### Patch Changes

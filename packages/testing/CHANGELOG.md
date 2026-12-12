@@ -1,5 +1,14 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.84
+
+### Patch Changes
+
+- a14b5bb: Reserve the shared port on IPv4 loopback first when fake servers listen on both loopback and a bridge address. This avoids choosing a port already used by a loopback-only server.
+- Updated dependencies [0f358b8]
+  - @capybara-hq/kernel@0.1.0-rc.178
+  - @capybara-hq/plugin-tools@0.1.0-rc.46
+
 ## 0.1.0-rc.83
 
 ### Minor Changes
