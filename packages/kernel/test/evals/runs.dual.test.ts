@@ -238,7 +238,7 @@ async function startRun(
   return (start.json() as { run: EvalRunView }).run;
 }
 
-/** 建评测集，在 B 副本上启动运行，等全部结果结束。 */
+/** Seeds the set, starts a run on replica B and waits until every result has settled. */
 async function capScenario(
   cases: number,
 ): Promise<{ run: EvalRunView; results: EvalResultView[] }> {

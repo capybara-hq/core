@@ -275,8 +275,10 @@ describe("channel file delivery (dual replica)", () => {
     const filesTo = (chatId: string) =>
       platform.sentFiles.filter((f) => f.target.chatId === chatId);
     const textsTo = (chatId: string) => platform.sent.filter((s) => s.target.chatId === chatId);
-    const jobsOf = async (conv: string, states: ("active" | "waiting" | "delayed")[]) =>
-      (await queue.getJobs(states)).filter((j) => j.data.conversationId === conv);
+    const jobsOf = async (
+      conv: string,
+      states: ("active" | "waiting" | "prioritized" | "delayed")[],
+    ) => (await queue.getJobs(states)).filter((j) => j.data.conversationId === conv);
 
     // Chat A's upload holds replica 0's only slot (its response never comes back in time)
     platform.delayNext("/send-file", 30_000);
@@ -306,9 +308,12 @@ describe("channel file delivery (dual replica)", () => {
     // Stop replica 0: chat B's delivery is handed back (not turned into a link line). Replica 1
     // runs no worker, so no stalled check moves a job left active: only the hand-back empties
     // `active`. (A later event, such as the title's usage, may have queued a second job behind it.)
+    // A delivery job has a priority, so the hand-back puts it in `prioritized`: runnable at once,
+    // like `waiting`, never `delayed` (which runs only once a worker promotes it).
     await harness.stopReplica(0);
     expect(await jobsOf(convB, ["active"])).toHaveLength(0);
-    const handedBack = new Set((await jobsOf(convB, ["waiting", "delayed"])).map((j) => j.id));
+    expect(await jobsOf(convB, ["delayed"])).toHaveLength(0);
+    const handedBack = new Set((await jobsOf(convB, ["waiting", "prioritized"])).map((j) => j.id));
     expect(waiting.some((id) => handedBack.has(id))).toBe(true);
     expect(textsTo("grp-b")).toHaveLength(0);
     expect(filesTo("grp-b")).toHaveLength(0);
