@@ -43,6 +43,10 @@ import { SignedStore, type VerifiedStatement } from "./signed-store.js";
 /** What a machine without pinned keys says for a widening part (Global Constraints). */
 export const NO_KEY_TEXT = "Connect a signing key: run capybara-device keys add on the computer.";
 
+/** Said for a project directory recorded before this computer's keys were enrolled again. */
+export const EARLIER_ENROLLMENT_DIRECTORY_TEXT =
+  "This directory was signed before this computer was logged in again; sign it again.";
+
 /** The deployment and device a statement must name: `origin` is `http.publicUrl`, `rpId` its host. */
 export interface SignatureContext {
   origin: string;
@@ -177,8 +181,9 @@ export class MachineSignatures {
       log?: CommandLog;
       now?: () => number;
       /**
-       * Test seam: runs between a recorded statement's verification and its application, to force
-       * an interleaving (a revocation on the machine meanwhile). Never set in production.
+       * Test seam: runs between the verifications and their use under the lock (a recorded
+       * statement's application, an operation's admission), to force an interleaving (a
+       * revocation on the machine meanwhile). Never set in production.
        */
       beforeApply?: () => void | Promise<void>;
     },
@@ -255,10 +260,13 @@ export class MachineSignatures {
       });
     }
     const used = new Map<string, Verified>();
+    /** The recorded project directories admitting a part, checked again under the lock. */
+    const recorded: { root: string; digest: string }[] = [];
     const admitted: Admission[] = [];
     for (const part of parts) {
       let firstFailure: { reason: VerifyReason; digest?: string } | undefined;
       let ok: Admission | undefined;
+      let earlier = false;
       for (const a of approvals) {
         const lifetime = expectedLifetime(part, a);
         if (lifetime === undefined) continue;
@@ -280,7 +288,14 @@ export class MachineSignatures {
         }
         firstFailure ??= out;
       }
-      if (!ok && part.kind === "directory") ok = this.recordedDirectory(part.path, file.epoch);
+      if (!ok && part.kind === "directory") {
+        const r = this.recordedDirectory(part.path, file.epoch);
+        if (r === "earlier") earlier = true;
+        else if (r) {
+          ok = r;
+          recorded.push({ root: part.path, digest: r.digest });
+        }
+      }
       if (!ok)
         for (const d of delegations) {
           const out = await d.out;
@@ -294,6 +309,15 @@ export class MachineSignatures {
           ok = { keyId: out.v.keyId, kind: part.kind, digest: out.v.digest, via: "delegation" };
           break;
         }
+      // a project directory signed for an earlier enrollment: say so, so it is signed again
+      if (!ok && earlier && firstFailure === undefined)
+        return this.refusal(
+          "revoked",
+          "directory",
+          undefined,
+          false,
+          EARLIER_ENROLLMENT_DIRECTORY_TEXT,
+        );
       if (!ok)
         return this.refusal(firstFailure?.reason ?? "missing", part.kind, firstFailure?.digest);
       admitted.push(ok);
@@ -333,10 +357,17 @@ export class MachineSignatures {
           verifiedAt: now,
         });
     }
+    await this.o.beforeApply?.();
     return withStateLock(this.o.dir, (): AdmitResult => {
       for (const v of used.values()) {
         const why = this.stillValid(v);
         if (why) return this.refusal(why, v.approval.statement.kind, v.digest);
+      }
+      // a recorded directory revoked or re-enrolled since it was found
+      for (const r of recorded) {
+        const current = this.recordedDirectory(r.root, this.keys.readSafe()?.epoch ?? "");
+        if (typeof current !== "object" || current.digest !== r.digest)
+          return this.refusal("revoked", "directory", r.digest);
       }
       if (!this.signed.fits(remember, now)) {
         const first = remember[0] as VerifiedStatement;
@@ -442,6 +473,12 @@ export class MachineSignatures {
       // never saw is kept apart and capped, so the revocations cannot crowd out the known ones
       const entries = op.digests.map((digest) => this.revokedEntry(digest));
       this.revocations.revokeDigests(entries, now);
+      // a revoked statement is no longer remembered: its room is free again
+      try {
+        this.signed.forget(op.digests);
+      } catch {
+        // an unwritable file: the revocation alone already refuses them
+      }
       this.note({
         op: "signed.revocations",
         detail: `revoked ${op.digests.length} signed statement(s)`,
@@ -685,12 +722,14 @@ export class MachineSignatures {
   }
 
   /**
-   * A recorded project directory for exactly `root`, recorded under the current enrollment and
-   * not revoked since.
+   * A recorded project directory for exactly `root`, recorded under the current enrollment `epoch`
+   * and not revoked since; `earlier` when one was recorded under an earlier enrollment (it must be
+   * signed again).
    */
-  private recordedDirectory(root: string, epoch: string): Admission | undefined {
+  private recordedDirectory(root: string, epoch: string): Admission | "earlier" | undefined {
     const d = this.signed.directories().find((x) => x.root === root);
-    if (!d || d.keysEpoch !== epoch) return undefined;
+    if (!d) return this.signed.isStale(root) ? "earlier" : undefined;
+    if (d.keysEpoch !== epoch) return "earlier";
     if (this.revocations.isRevoked(d.digest)) return undefined;
     // its key's removal does not refuse it: a remembered approval stays until revoked (§5.4)
     const revokedAt = this.revocations.revokedBefore(

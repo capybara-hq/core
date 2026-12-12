@@ -45,12 +45,18 @@ interface SignedFile {
   version: 1;
   directories: RecordedDirectory[];
   verified: VerifiedStatement[];
+  /**
+   * The project directories recorded under an earlier enrollment (roots only): no longer
+   * admitted, but named, so a refusal says the directory must be signed again.
+   */
+  staleRoots: string[];
 }
 
 const EMPTY: SignedFile = Object.freeze({
   version: 1,
   directories: Object.freeze([]) as unknown as RecordedDirectory[],
   verified: Object.freeze([]) as unknown as VerifiedStatement[],
+  staleRoots: Object.freeze([]) as unknown as string[],
 }) as SignedFile;
 
 function parseSigned(raw: unknown): SignedFile {
@@ -96,7 +102,14 @@ function parseSigned(raw: unknown): SignedFile {
       verifiedAt: v.verifiedAt,
     };
   });
-  return { version: 1, directories, verified };
+  const stale = raw.staleRoots ?? [];
+  if (
+    !Array.isArray(stale) ||
+    stale.length > SIGNED_DIRECTORIES_MAX ||
+    stale.some((r) => typeof r !== "string" || !r.startsWith("/"))
+  )
+    throw bad("staleRoots is malformed");
+  return { version: 1, directories, verified, staleRoots: stale as string[] };
 }
 
 /**
@@ -139,7 +152,50 @@ export class SignedStore {
       const others = f.directories.filter((x) => x.root !== d.root);
       if (others.length >= SIGNED_DIRECTORIES_MAX)
         throw new Error(`At most ${SIGNED_DIRECTORIES_MAX} project directories are recorded`);
-      return { ...f, directories: [...others, d] };
+      return {
+        ...f,
+        directories: [...others, d],
+        staleRoots: f.staleRoots.filter((r) => r !== d.root),
+      };
+    });
+  }
+
+  /** Whether `root` was a project directory of an earlier enrollment, not signed again since. */
+  isStale(root: string): boolean {
+    try {
+      return this.read().staleRoots.includes(root);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A new enrollment (`login`, `keys add`): every remembered verification goes (each named the
+   * earlier epoch), and the recorded project directories become stale roots, named in a refusal
+   * until each is signed again.
+   */
+  startEnrollment(): void {
+    this.update((f) => {
+      if (f.verified.length === 0 && f.directories.length === 0) return undefined;
+      const staleRoots = [...new Set([...f.staleRoots, ...f.directories.map((d) => d.root)])].slice(
+        -SIGNED_DIRECTORIES_MAX,
+      );
+      return { ...f, verified: [], directories: [], staleRoots };
+    });
+  }
+
+  /**
+   * Forgets the statements of `digests` (revoked): their remembered verifications and recorded
+   * directories, so a revocation on the device page frees the room they took.
+   */
+  forget(digests: readonly string[]): void {
+    const gone = new Set(digests);
+    this.update((f) => {
+      const verified = f.verified.filter((v) => !gone.has(v.digest));
+      const directories = f.directories.filter((d) => !gone.has(d.digest));
+      if (verified.length === f.verified.length && directories.length === f.directories.length)
+        return undefined;
+      return { ...f, verified, directories };
     });
   }
 

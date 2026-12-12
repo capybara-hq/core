@@ -219,9 +219,11 @@ is reported at once as a `consent` event.
 Every approval that widens what the device may do (a directory beyond the workspace and the
 temporary directory, a private host, running a command outside the sandbox, a host service start)
 needs the person's signature. `login` pins the signing keys the person chose on the link page (a
-passkey, the mobile app's key) in `keys.json` and prints each client name and fingerprint; the
-login time is the cutoff before which nothing signed is accepted. A new `login` or `keys add` (the
-link flow again, without the sandbox check or the consent question) replaces the pinned keys;
+passkey, the mobile app's key) in `keys.json` and prints each client name and fingerprint. A new
+`login` or `keys add` (the link flow again, without the sandbox check or the consent question) is a
+clean slate: it replaces the pinned keys, takes back every answer a signed statement gave in the
+consent (even one the same key signed; what the person set on the machine stays) and forgets the
+remembered approvals and recorded project directories, which are signed again for the new keys;
 `keys remove <fingerprint>` unpins one and stops what its delegations admitted; `logout` clears
 the keys, the answers signed statements gave in the consent, and the replay, revocation and
 recorded-project lists.

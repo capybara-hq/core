@@ -252,7 +252,9 @@ describe("retired keys", () => {
         { operationId: "f" },
         rules({ privateHosts: ["db.lan:5432"], approvals: [host] }),
       ),
-    ).toMatchObject({ ok: false, reason: "revoked" });
+      // refused: the revocation also forgets the remembered verification, so the retired key no
+      // longer verifies it at all
+    ).toMatchObject({ ok: false, reason: "unknown_key" });
   });
 
   it("keys remove on the machine retires the key; a new enrollment drops retired keys", async () => {

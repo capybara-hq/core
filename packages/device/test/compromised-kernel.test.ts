@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CLOCK_SKEW_MS,
   keyFingerprint,
   machineConsentSubject,
   type SandboxOperationRef,
@@ -10,6 +11,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { keysCommand } from "../src/commands/keys.js";
+import { login } from "../src/commands/login.js";
 import { outsideSandboxCommand } from "../src/commands/outside-sandbox.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { DELEGATED_OPERATIONS_MAX, VERIFICATIONS_PER_OP_MAX } from "../src/keys/admit.js";
@@ -203,8 +205,9 @@ describe("I2: a revocation between the check and the apply", () => {
   it("a re-enrollment after the verification refuses the statement", async () => {
     const outside = machineConsentSubject({ switch: "outside-sandbox" });
     m = await machine({
-      beforeApply: () =>
-        (m as Machine).signatures.keys.enroll([(m as Machine).passkey.key], T0 - 600_000),
+      beforeApply: () => {
+        (m as Machine).signatures.keys.enroll([(m as Machine).passkey.key], T0 - 600_000);
+      },
     });
     const a = await m.passkey.sign(statement("machine-consent", outside, "device", T0));
     expect(await m.signatures.applySigned({ type: "record", approval: a })).toEqual({
@@ -491,7 +494,12 @@ describe("fix round 3: the enrollment bound by the keys epoch", () => {
     const r = rules({ writeRoots: ["/srv/proj"] });
     expect((await m.signatures.admitWidening({}, r)).ok).toBe(true);
     m.signatures.keys.enroll([m.passkey.key], T0 + 1000, "epoch-2");
-    expect(await m.signatures.admitWidening({}, r)).toMatchObject({ ok: false, reason: "missing" });
+    // refused as revoked, saying why, so the person signs it again
+    const refused = await m.signatures.admitWidening({}, r);
+    expect(refused).toMatchObject({ ok: false, reason: "revoked", kind: "directory" });
+    expect((refused as { message: string }).message).toContain(
+      "signed before this computer was logged in again; sign it again",
+    );
   });
 
   it("a revocation of the subject keeps its short margin, and says to try again shortly", async () => {
@@ -509,5 +517,162 @@ describe("fix round 3: the enrollment bound by the keys epoch", () => {
     );
     expect(r).toMatchObject({ ok: false, reason: "revoked" });
     expect((r as { message: string }).message).toContain("try again in a couple of minutes");
+  });
+});
+
+describe("fix round 4", () => {
+  it("a re-login takes back every signed consent, even the same key's; local switches stay", async () => {
+    const home = realpathSync(mkdtempSync(join("/tmp", "dk4-")));
+    dirs.push(home);
+    const passkey = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN, clientName: "Laptop" });
+    const fetch = (async (url: string | URL) => {
+      const u = String(url);
+      const body = u.endsWith("/authorize")
+        ? {
+            deviceCode: "dc",
+            userCode: "ABCD-EFGH",
+            verificationUri: `${ORIGIN}/device`,
+            verificationUriComplete: `${ORIGIN}/devices/link?code=ABCD-EFGH`,
+            interval: 1,
+            expiresIn: 600,
+          }
+        : {
+            credential: "cap_dev_secret",
+            orgId: "org-1",
+            deviceId: DEVICE,
+            connectUrl: "wss://cap.example.com/dial-in",
+            reconnectGraceSeconds: 60,
+            keys: [passkey.key],
+          };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as unknown as typeof globalThis.fetch;
+    const deps = {
+      machineDir: join(home, ".capybara", "device"),
+      home,
+      fetch,
+      sleep: async () => {},
+      out: () => {},
+      err: () => {},
+      platform: "linux" as const,
+      hostname: "box",
+      sandboxAvailable: () => ({ ok: true }) as const,
+      filesystemProblem: () => undefined,
+      sysctl: () => undefined,
+      ask: async () => "n",
+      lang: "en" as const,
+      env: {},
+    };
+    expect(await login({ command: "login", url: ORIGIN, browser: false }, deps)).toBe(0);
+    const dir = join(deps.machineDir, "connections", DEVICE);
+    const signer = {
+      keyId: passkey.key.keyId,
+      clientName: "Laptop",
+      fingerprint: await keyFingerprint(passkey.key.publicKeySpki),
+    };
+    const consent = new ConsentStore(dir);
+    // answered by the pinned key (signed statements) and by the owner on the machine
+    consent.set("outsideSandbox", "on", signer);
+    consent.allowServiceWithSwitch("agents.claude", `sha256:${"a".repeat(64)}`, "main.js", signer);
+    consent.allowService("agents.local", `sha256:${"b".repeat(64)}`, "main.js");
+    // the same passkey is chosen again on the link page: a new enrollment all the same
+    expect(await login({ command: "login", url: ORIGIN, browser: false }, deps)).toBe(0);
+    const f = consent.readFile();
+    expect(f.outsideSandbox).toBe("off");
+    expect(f.hostServices).toBe("off");
+    expect(f.signedBy).toBeUndefined();
+    expect(f.services.map((x) => x.id)).toEqual(["agents.local"]);
+    // a switch the owner set on the machine stays across a re-login
+    consent.set("hostServices", "on");
+    expect(await login({ command: "login", url: ORIGIN, browser: false }, deps)).toBe(0);
+    expect(consent.readFile().hostServices).toBe("on");
+  });
+
+  it("a project directory of an earlier enrollment is refused as revoked after a re-login", async () => {
+    m = await machine();
+    const project = await m.passkey.sign(statement("directory", "/srv/proj", "device", T0));
+    await m.signatures.applySigned({ type: "record", approval: project });
+    // what login does: a new epoch, the remembered state started afresh
+    m.signatures.keys.enroll([m.passkey.key], T0 + 1000, "epoch-2");
+    m.signatures.signed.startEnrollment();
+    expect(m.signatures.signed.read().directories).toEqual([]);
+    const r = await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/proj"] }));
+    expect(r).toMatchObject({ ok: false, reason: "revoked", kind: "directory" });
+    expect((r as { message: string }).message).toContain(
+      "signed before this computer was logged in again; sign it again",
+    );
+  });
+
+  it("a recorded directory revoked between the check and the commit is refused", async () => {
+    let digest = "";
+    m = await machine({
+      beforeApply: () =>
+        (m as Machine).signatures.revocations.revokeDigests([{ digest, until: null }], T0),
+    });
+    const project = await m.passkey.sign(statement("directory", "/srv/proj", "device", T0));
+    digest = await statementDigestId(project.statement);
+    // the record is applied with the hook still harmless (no digest revoked yet by then)
+    const hook = digest;
+    digest = "A".repeat(43);
+    expect(await m.signatures.applySigned({ type: "record", approval: project })).toEqual({
+      applied: true,
+    });
+    digest = hook;
+    expect(
+      await m.signatures.admitWidening({}, rules({ writeRoots: ["/srv/proj"] })),
+    ).toMatchObject({ ok: false, reason: "revoked", kind: "directory" });
+  });
+
+  it("revoking remembered approvals on the device page frees room for new ones", async () => {
+    m = await machine();
+    const host = await m.passkey.sign(statement("private-host", "db.lan:5432", "device", T0));
+    expect(
+      (
+        await m.signatures.admitWidening(
+          {},
+          rules({ privateHosts: ["db.lan:5432"], approvals: [host] }),
+        )
+      ).ok,
+    ).toBe(true);
+    const filler = Array.from({ length: VERIFIED_MAX - 1 }, (_, i) => ({
+      digest: `d${i}`,
+      keyId: m?.passkey.key.keyId as string,
+      signCount: 0,
+      expiresAt: null,
+      verifiedAt: T0,
+    }));
+    expect(m.signatures.signed.remember(filler, T0)).toBe(true);
+    const next = await m.passkey.sign(statement("private-host", "db2.lan:5432", "device", T0));
+    const r = rules({ privateHosts: ["db2.lan:5432"], approvals: [next] });
+    expect(await m.signatures.admitWidening({}, r)).toMatchObject({ ok: false, reason: "full" });
+    // the person revokes the first host on the device page: the kernel owes the revocation
+    await m.signatures.applySigned({
+      type: "revocations",
+      digests: [await statementDigestId(host.statement)],
+    });
+    expect((await m.signatures.admitWidening({}, r)).ok).toBe(true);
+  });
+
+  it("the machine's own check skips an approval revoked within the margin and uses the next", async () => {
+    m = await machine();
+    // the owner removed this host on the machine; a statement dated within the skew after it
+    // (signed before the removal, dated ahead) and a fresh one signed well after it
+    m.signatures.revocations.revokeSubject("private-host:db.lan:5432", T0);
+    const ahead = await m.passkey.sign(
+      statement("private-host", "db.lan:5432", "conversation", T0 + 60_000),
+    );
+    m.clock.now = T0 + CLOCK_SKEW_MS + 2000;
+    const fresh = await m.passkey.sign(
+      statement("private-host", "db.lan:5432", "conversation", m.clock.now),
+    );
+    const r = await m.signatures.admitWidening(
+      { operationId: "o" },
+      rules({ privateHosts: ["db.lan:5432"], approvals: [ahead, fresh] }),
+    );
+    // the verifier refuses the first itself, so the operation is admitted by the second; were
+    // the margin only in the machine's later recheck, the first would be chosen and then refused
+    expect(r).toMatchObject({
+      ok: true,
+      admitted: [{ kind: "private-host", digest: await statementDigestId(fresh.statement) }],
+    });
   });
 });

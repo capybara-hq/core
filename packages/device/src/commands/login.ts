@@ -42,6 +42,7 @@ import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
 import { checkedPinnedKey, KeyStore } from "../keys/key-store.js";
+import { SignedStore } from "../keys/signed-store.js";
 import { readRunningPid } from "../pid.js";
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
@@ -183,13 +184,18 @@ async function pinLinkedKeys(
   }
   const store = new KeyStore(connDir);
   store.enroll(keys, enrolledAt);
-  // the clean slate (ruling 1): what a key no longer pinned answered in the consent goes; what
-  // the owner set on the machine stays
-  const pinned = new Set(keys.map((k) => k.keyId));
+  // the clean slate (ruling 1): a new enrollment takes back every answer a signed statement gave
+  // in the consent, even one the same key signed (it is pinned again, for a new epoch), and
+  // forgets the remembered approvals; what the owner set on the machine stays
   try {
-    new ConsentStore(connDir).clearSigned((keyId) => pinned.has(keyId));
+    new ConsentStore(connDir).clearSigned();
   } catch (e) {
-    err(`Cannot take back the consent answered by the earlier keys: ${(e as Error).message}`);
+    err(`Cannot take back the consent answered by signed statements: ${(e as Error).message}`);
+  }
+  try {
+    new SignedStore(connDir).startEnrollment();
+  } catch (e) {
+    err(`Cannot forget the approvals remembered for the earlier keys: ${(e as Error).message}`);
   }
   const shown = await Promise.all(
     keys.map(async (k) => ({
