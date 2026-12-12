@@ -1,5 +1,67 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.78
+
+### Minor Changes
+
+- 23e24e9: The isolation test seam's `embedsFixture` (P3.2, prerequisite of 3.3a): a test kernel admits UI
+  embeds (`ui` entries of kind `embed`, `ui.embed:*` keys) beside an isolated server, so plugins with
+  embeds get isolated evidence before embeds are marked isolatable. Embed routes still need
+  `httpRoutesFixture`; the kernel resolves the embed ticket before a route reaches the child.
+  Production admission is unchanged: `ui.embed` stays server-only.
+  
+  - `@capybara-hq/testing`: `startIsolatedTestKernel({ admission: { <plugin>: { embedsFixture: true,
+    httpRoutesFixture: true } } })`, and the `isolation-embed` fixture.
+- a03d862: Isolated extensions with database access can run on managed PostgreSQL (RDS, Cloud SQL) without a
+  Unix socket: `extensionHost.isolation.postgresSocket` is optional, and without it the kernel's
+  PostgreSQL multiplexer connects over TCP to the host and port of `db.url` with TLS and full
+  verification (`sslmode=verify-full`, `sslrootcert`). Any other `sslmode` or an unreadable
+  `sslrootcert` refuses isolated starts with an actionable error; plain TCP is only for a loopback
+  host under `net.allowInsecureLoopback`. Cancel requests go over TLS too, with 3 s to be confirmed
+  over TCP; a backend destroyed for an unconfirmed cancel counts in
+  `capybara.isolation.pg_cancel_unconfirmed`. A certificate that fails verification after
+  `sslrootcert` changed re-reads the file once and retries once (a CA rotation). `startTestPostgres` and
+  `startPostgresContainer` take a `tls` option (`ssl=on` with a test certificate).
+
+### Patch Changes
+
+- 28c1564: A rolling upgrade that moves a bootstrap pin no longer unloads the plugin. A kernel now trusts a bootstrap install on its own pin or on a pin of the deployment's latest completed bootstrap run (checked against that pin's integrity), so replicas of the old and the new kernel both serve it on either pin; an earlier pin is not trusted. A bootstrap install on any other version is reported pending (`bootstrap_pin_moved`, shown on the platform plugin page with the CLI and web steps to the pin) instead of failed (`import_failed`). A run of `capybara bootstrap --manifest <path>` makes that manifest's pins trusted until the next run: run only a released manifest.
+  
+  The bootstrap step no longer moves an enabled install to a pinned revision that has no grant while the serving one has one: the install keeps serving, the pinned package is stored for the review, and the run is not recorded done. A start retries it after applying a matching `bootstrap.approvedReviews` preseed (or `autoApprove` outside production); `capybara bootstrap` exits 1 and says to approve the batch first.
+  
+  `@capybara-hq/testing`: `createDualReplicaHarness` takes `fixtureTrust: false` (the replicas run the kernel's own trust admission), and `startExtraReplica(roles, { bootstrap | bootstrapManifest })` starts a replica with another bootstrap manifest.
+- 066eac3: Isolated connector egress is destination-bound (#1519). A connector session's calls (and an
+  `inspect`) may reach the exact origins of the endpoint's URL fields, the credential-origin fields
+  and the other `format: "uri"` fields, computed by the kernel from the endpoint it opened the
+  session with. Before, connector-mcp and connector-openapi declare no network host, so every request
+  of an isolated connector session was refused, silently. Every other destination stays refused: the
+  broker now logs one warning per invocation (plugin, org and host only), and the call fails with an
+  actionable ToolError naming the host and the endpoint field to set (an OpenAPI call to a document's
+  `servers` asks to set `baseUrl`). `ctx.net`'s rules are unchanged: a private or metadata address in
+  an endpoint is still refused, now reported with `ctx.net`'s reason.
+  
+  - `@capybara-hq/plugin-sdk`: `connectorEndpointOrigins(schema, endpoint)`, the origins of every URL
+    field of a connector endpoint.
+  - `@capybara-hq/testing`: the `fake-connector` fixture's `fake_fetch` tool sends one GET to any URL.
+  
+  Because the endpoint now decides where a connector sends requests, writing one widens the org's
+  egress and is a person's (AGENTS.md "Platform tool"): an API token or the Platform tool can no
+  longer create a custom connector (403 `connector.destination_widening_not_allowed`; the
+  `connectors.create` operation is gone, `connectors.preview` hands the person the install wizard
+  prefilled) or move a connector's endpoint, or a template connector's, to another destination
+  (headers still change). The connector form, the endpoint card and the plugin review note that a URL
+  field lets the connector send requests to that address. The warning's host keeps only the
+  registrable domain and one subdomain label. A `format: "uri"` field inside a union branch no longer
+  counts as a destination.
+- Updated dependencies [28c1564]
+- Updated dependencies [066eac3]
+- Updated dependencies [3d1b1d5]
+- Updated dependencies [23e24e9]
+- Updated dependencies [a03d862]
+  - @capybara-hq/kernel@0.1.0-rc.172
+  - @capybara-hq/plugin-sdk@0.1.0-rc.120
+  - @capybara-hq/plugin-tools@0.1.0-rc.44
+
 ## 0.1.0-rc.77
 
 ### Patch Changes
