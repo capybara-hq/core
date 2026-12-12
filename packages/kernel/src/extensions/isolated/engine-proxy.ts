@@ -539,7 +539,9 @@ async function dispatch(
   }
   if (method === "GET" && path === "/info") {
     const result = await docker(options, method, path);
-    if (result.status !== 200) finish(res, result);
+    // Only a projected 200 response may carry Engine metadata, even on redirects.
+    if (result.status !== 200)
+      res.writeHead(result.status, { "Content-Type": "application/json" }).end();
     else {
       const info = JSON.parse(result.data.toString("utf8"));
       const data = Buffer.from(
