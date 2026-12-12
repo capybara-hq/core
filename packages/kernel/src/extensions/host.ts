@@ -3613,7 +3613,10 @@ export class ExtensionHost {
     const budget = AbortSignal.timeout(Math.max(1, Math.ceil(Number(input.remaining))));
     // abort-any(rare): bounded by the active attempt and host lifetime
     const signal = AbortSignal.any([budget, this.abort.signal]);
-    const { stage, eligible, targetsHash } = await this.serial(async () => {
+    // Wait outside host serialization so withdrawal and shutdown can still proceed.
+    const source = freeze ? this.registry.current(input.plugin) : undefined;
+    const resumeGroups = source ? await this.hooks.pausePolicyGroups(source, signal) : undefined;
+    const preparing = this.serial(async () => {
       signal.throwIfAborted();
       const loader = this.installLoader;
       const name = input.plugin;
@@ -3748,7 +3751,10 @@ export class ExtensionHost {
       }
       if (stage.previous !== previous)
         throw new Error("The serving generation changed during preparation");
+      if (freeze && previous !== source)
+        throw new Error("The policy generation changed before freeze");
       if (freeze && previous && !stage.resume) {
+        signal.throwIfAborted();
         const old = this.isolatedLanes.get(previous);
         if (!old) throw new Error("Missing serving lanes");
         const resume = old.freezeDispatch();
@@ -3819,6 +3825,7 @@ export class ExtensionHost {
         .digest("hex");
       return { stage, eligible, targetsHash };
     });
+    const { stage, eligible, targetsHash } = await preparing.finally(resumeGroups);
     // Waiting for spare capacity must not serialize unrelated reconciliation or withdrawal.
     const total = eligible.reduce((sum, t) => sum + t.count, 0);
     if (!freeze && stage.lanes.warmStatus(eligible) < total)

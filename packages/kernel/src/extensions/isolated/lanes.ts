@@ -1046,6 +1046,9 @@ export class IsolatedLanes {
       this.draining = new Promise<void>((resolve) => {
         this.resolveDrain = resolve;
       });
+      // Keep the freeze marker on commit. An org lookup that selected A before
+      // publication can reach admission after drain and must still resolve B.
+      // Only abort removes the marker to resume dispatch on A.
       this.freeze?.release();
       this.clearWake();
       this.rejectQueued("draining");

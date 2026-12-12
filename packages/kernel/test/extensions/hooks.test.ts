@@ -301,6 +301,64 @@ describe("HookRegistry.run: policy hooks", () => {
     expect(Object.isFrozen(original)).toBe(false);
   });
 
+  it("cancelling a freeze reopens policy groups without replaying the group in progress", async () => {
+    const { r, plugin } = setup();
+    const src = plugin("alpha");
+    const freeze = new AbortController();
+    let finish!: () => void;
+    const first = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const log: string[] = [];
+    src.on(
+      "tool.preExecute",
+      async () => {
+        log.push("one");
+        if (log.length === 1) await first;
+      },
+      { mode: "policy" },
+    );
+    src.on(
+      "tool.preExecute",
+      () => {
+        log.push("two");
+      },
+      { mode: "policy" },
+    );
+    const run = () => r.run("tool.preExecute", toolPre(), signal());
+    const running = run();
+    await vi.waitFor(() => expect(log).toEqual(["one"]));
+    const pause = r.pausePolicyGroups(src, freeze.signal);
+    const waiting = run();
+    freeze.abort(new Error("attempt expired"));
+    await expect(pause).rejects.toThrow("attempt expired");
+    expect(await waiting).toEqual({ allowed: true });
+    expect(log).toEqual(["one", "one", "two"]);
+    finish();
+    expect(await running).toEqual({ allowed: true });
+    expect(log).toEqual(["one", "one", "two", "two"]);
+  });
+
+  it("charges a policy group pause to the original hook deadline", async () => {
+    const { r, plugin } = setup({ timeoutMs: 50 });
+    const first = vi.fn();
+    const src = plugin("alpha")
+      .on("tool.preExecute", first, { mode: "policy" })
+      .on("tool.preExecute", () => {}, { mode: "policy" });
+    const resume = await r.pausePolicyGroups(src, signal());
+    try {
+      expect(await r.run("tool.preExecute", toolPre(), signal())).toMatchObject({
+        allowed: false,
+        cause: "timeout",
+      });
+      expect(first).not.toHaveBeenCalled();
+    } finally {
+      resume();
+    }
+    expect(await r.run("tool.preExecute", toolPre(), signal())).toEqual({ allowed: true });
+    expect(first).toHaveBeenCalledOnce();
+  });
+
   it.each([
     "commit",
     "disabled",

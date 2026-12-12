@@ -185,6 +185,18 @@ export function checkHookRegistration(
   }
 }
 
+interface PolicyGroup {
+  mount: AvailableHook;
+  src: HookSource;
+  hooks: RegisteredHook[];
+  payload: unknown;
+  call: { config: unknown };
+  signal: AbortSignal;
+  timeoutMs: number;
+  orgId: string;
+  reboundDeadline?: number;
+}
+
 type CallResult =
   | { kind: "ok"; deny?: string }
   | { kind: "error"; message: string }
@@ -495,16 +507,15 @@ export class HookRegistry {
     }
     for (const g of outcome.allowed ? groups : []) {
       const call = configs.get(g.src.name) as { config: unknown };
-      const denied = await this.runPolicies(
+      const denied = await this.runPolicies({
+        ...g,
         mount,
-        g.src,
-        g.hooks,
-        frozen,
+        payload: frozen,
         call,
         signal,
         timeoutMs,
-        payload.orgId,
-      );
+        orgId: payload.orgId,
+      });
       if (denied) {
         outcome = denied;
         break;
@@ -574,21 +585,85 @@ export class HookRegistry {
       .sort((a, b) => (a.src.name < b.src.name ? -1 : a.src.name > b.src.name ? 1 : 0));
   }
 
+  // Hook ordinals are local to a revision. Finish a started group on A before
+  // freezing its lanes. Restarting at hook one could repeat a side effect, and
+  // continuing at the same ordinal on B could skip a newly inserted policy.
+  private readonly chains = new WeakMap<HookSource, Set<Promise<HookOutcome | undefined>>>();
+  private readonly paused = new WeakMap<HookSource, Promise<void>>();
+
+  async pausePolicyGroups(src: HookSource, signal: AbortSignal) {
+    if (this.paused.has(src)) throw new Error("Policy groups already paused");
+    signal.throwIfAborted();
+    let resume!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    this.paused.set(src, pause);
+    const release = () => {
+      if (this.paused.get(src) !== pause) return;
+      signal.removeEventListener("abort", release);
+      this.paused.delete(src);
+      resume();
+    };
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      const active = this.chains.get(src);
+      if (active?.size) await untilAborted(Promise.allSettled(active), signal);
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   /** One plugin's policy hooks in registration order. */
-  private async runPolicies(
-    mount: AvailableHook,
-    src: HookSource,
-    hooks: RegisteredHook[],
-    payload: unknown,
-    call: { config: unknown },
-    signal: AbortSignal,
-    timeoutMs: number,
-    orgId: string,
-    reboundDeadline?: number,
+  private async runPolicies(group: PolicyGroup): Promise<HookOutcome | undefined> {
+    const { src, hooks, signal, timeoutMs, reboundDeadline } = group;
+    if (hooks.length === 1) return this.runChain(group);
+    let firstDeadline = reboundDeadline;
+    for (let pause = this.paused.get(src); pause; pause = this.paused.get(src)) {
+      firstDeadline ??= performance.now() + timeoutMs;
+      const wait = linkSignals([signal]);
+      wait.deadline(firstDeadline - performance.now());
+      try {
+        await untilAborted(pause, wait.signal);
+      } catch {
+        signal.throwIfAborted();
+        return {
+          allowed: false,
+          plugin: src.name,
+          reason: timeoutReason(src.name),
+          cause: "timeout",
+        };
+      } finally {
+        wait.dispose();
+      }
+    }
+    const run = this.runChain(group, firstDeadline);
+    let active = this.chains.get(src);
+    if (!active) {
+      active = new Set();
+      this.chains.set(src, active);
+    }
+    active.add(run);
+    try {
+      return await run;
+    } finally {
+      active.delete(run);
+    }
+  }
+
+  private async runChain(
+    group: PolicyGroup,
+    firstDeadline?: number,
   ): Promise<HookOutcome | undefined> {
+    const { src, hooks, mount, payload, call, signal, timeoutMs, orgId, reboundDeadline } = group;
     const plugin = src.name;
     for (const [index, hook] of hooks.entries()) {
-      const deadline = reboundDeadline ?? performance.now() + timeoutMs;
+      const deadline =
+        reboundDeadline ??
+        (index === 0 ? firstDeadline : undefined) ??
+        performance.now() + timeoutMs;
       if (signal.aborted) throw signal.reason;
       let r: CallResult;
       try {
@@ -632,17 +707,12 @@ export class HookRegistry {
                 throw err;
               // Observers resolved after the decision must see the new config too.
               call.config = effective.config;
-              return await this.runPolicies(
-                mount,
-                next,
-                policies,
-                payload,
-                call,
-                signal,
-                timeoutMs,
-                orgId,
-                deadline,
-              );
+              return await this.runPolicies({
+                ...group,
+                src: next,
+                hooks: policies,
+                reboundDeadline: deadline,
+              });
             } catch (failure) {
               if (signal.aborted) throw signal.reason;
               failureReason = failure;

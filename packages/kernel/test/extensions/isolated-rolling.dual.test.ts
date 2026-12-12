@@ -166,6 +166,10 @@ it("serves warm policy requests through real child processes across an install b
           name:${JSON.stringify(name)},version:${JSON.stringify(version)},sdk:"^0.1.0-rc.0",
           provides:[],permissions:${JSON.stringify(permissions)},
           setup(ctx) {
+            if(this.version==="1.0.0")ctx.hooks.on("tool.preExecute",async ({input})=>{
+              if(input.id==="load-chain")await new Promise((resolve,reject)=>
+                process.send("first-hook",err=>err?reject(err):resolve()));
+            },{mode:"policy"});
             ctx.hooks.on("tool.preExecute", async ({input}) => {
               if(input.id.startsWith("load-")) await new Promise((resolve,reject)=>
                 process.send(input.id,err=>err?reject(err):resolve()));
@@ -230,6 +234,8 @@ it("serves warm policy requests through real child processes across an install b
   await prepareKernelDatabase(config.db);
   const cli = await openExtensionCli(config, log);
   const store = cli.app.get(InstallAttempts);
+  const finishFirst = gate(),
+    finishLookup = gate();
   const paused = gate(),
     release = gate();
   try {
@@ -314,7 +320,45 @@ it("serves warm policy requests through real child processes across an install b
     expect(await current()).toBe(a);
     expect(await request(first, "serving")).toMatchObject({ pid: source.pid });
     expect(await request(second, "waiting")).toMatchObject({ pid: firstSibling.pid });
+    // Hold a real A policy group between the first reply and the second dispatch.
+    const aFirst = first.get(ExtensionRegistry).current(name)?.hooks[0];
+    if (!aFirst) throw new Error("Missing first policy");
+    const handler = aFirst.handler;
+    const started = gate();
+    vi.spyOn(aFirst, "handler").mockImplementationOnce(async (...args) => {
+      await handler(...args);
+      started.open();
+      await finishFirst.promise;
+    });
+    const pauseGroups = vi.spyOn(first.get(ExtensionHost).hooks, "pausePolicyGroups");
+    const chain = request(first, "load-chain");
+    await Promise.race([started.promise, chain]);
+
+    // Selection sees A, but this org lookup will return only after publication.
+    const other = second.get(ExtensionHost);
+    const enabled = other.enabledPlugins.bind(other);
+    const looking = gate();
+    vi.spyOn(other, "enabledPlugins").mockImplementationOnce(async (org) => {
+      looking.open();
+      await finishLookup.promise;
+      return enabled(org);
+    });
+    const late = request(second, "load-late");
+    await Promise.race([looking.promise, late]);
     release.open();
+    await vi.waitFor(
+      () => {
+        expect(pauseGroups).toHaveBeenCalledOnce();
+        expect(lanes(second).frozen).toBe(true);
+      },
+      { timeout: 4000 },
+    );
+    expect(lanes(first).frozen).toBe(false);
+    expect(dispatches.get("first-hook")).toHaveLength(1);
+    expect(dispatches.has("load-chain")).toBe(false);
+    finishFirst.open();
+    expect(await chain).toMatchObject({ version: "1.0.0", pid: source.pid });
+    expect(dispatches.get("load-chain")).toHaveLength(1);
     await update;
     await vi.waitFor(
       () =>
@@ -326,6 +370,9 @@ it("serves warm policy requests through real child processes across an install b
     );
     expect(await current()).toBe(b);
     const prepared = starts.length;
+    finishLookup.open();
+    expect(await late).toMatchObject({ version: "2.0.0" });
+    expect(dispatches.get("load-late")).toHaveLength(1);
     for (const [i, app] of apps.entries()) {
       expect(lanes(app).warmTargets()).toContainEqual(expect.objectContaining({ orgId, count: 1 }));
       expect(await request(app, `published-${i}`)).toMatchObject({ version: "2.0.0" });
@@ -502,6 +549,8 @@ it("serves warm policy requests through real child processes across an install b
           ?.samples.some((s) => s.group.replica === replica && s.version === "4.0.0"),
       ).toBe(true);
   } finally {
+    finishFirst.open();
+    finishLookup.open();
     release.open();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();

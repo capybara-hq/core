@@ -107,6 +107,8 @@ export class InflightTracker {
     config: (orgId?: string) => Promise<unknown>;
   };
 
+  // Without an absolute caller deadline the successor uses its own timeout.
+  // The caller signal still cancels either generation.
   canRebind(error: unknown, next: InflightTracker | undefined, signal?: AbortSignal): boolean {
     const gate = this.installGate;
     return (
