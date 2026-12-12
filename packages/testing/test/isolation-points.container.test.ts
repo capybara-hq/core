@@ -714,7 +714,11 @@ describe.skipIf(skip !== null)(
             url: `/api/v1/orgs/${orgId}/ui/embeds/isolation-embed/board/token`,
             payload: {},
           });
-          expect(issued.statusCode, issued.body).toBe(200);
+          // the body carries the embed token: a failure names only the error code
+          expect(
+            issued.statusCode,
+            String((issued.json() as { error?: { code?: string } }).error?.code),
+          ).toBe(200);
           const { token, src } = issued.json() as { token: string; src: string };
           expect(src).toBe("/plugin-ui/isolation-embed/board");
           // the page an iframe loads, answered by the sandboxed child
