@@ -277,50 +277,61 @@ vi.mock("node:http", () => ({
     new EventEmitter().on("request", handler),
 }));
 
-it("projects the real guard response without Engine identity or host metadata", async () => {
-  const visible = {
-    OSType: "linux",
-    CgroupDriver: "systemd",
-    CgroupVersion: "2",
-    SecurityOptions: ["seccomp"],
-    CpuCfsQuota: true,
-    CpuCfsPeriod: true,
-    MemoryLimit: true,
-    SwapLimit: true,
-    PidsLimit: true,
-  };
-  const info = {
-    ...visible,
-    ID: "identity-canary",
-    Name: "host-canary",
-    MemTotal: 8 * 1024 ** 3,
-    NCPU: 2,
-  };
-  using recovery = vi.spyOn(EngineVaults.prototype, "recover").mockResolvedValue(undefined);
-  upstream.mockImplementation(({ path }, reply) => {
-    const data = path === "/v1.44/info" ? info : [];
-    return Object.assign(new EventEmitter(), {
-      end: () => reply(Object.assign([Buffer.from(JSON.stringify(data))], { statusCode: 200 })),
+it.each([200, 201, 206, 302, 403, 500])(
+  "filters Engine info for upstream status %i",
+  async (status) => {
+    const visible = {
+      OSType: "linux",
+      CgroupDriver: "systemd",
+      CgroupVersion: "2",
+      SecurityOptions: ["seccomp"],
+      CpuCfsQuota: true,
+      CpuCfsPeriod: true,
+      MemoryLimit: true,
+      SwapLimit: true,
+      PidsLimit: true,
+    };
+    const info = {
+      ...visible,
+      ID: "identity-canary",
+      Name: "host-canary",
+      MemTotal: 8 * 1024 ** 3,
+      NCPU: 2,
+    };
+    using recovery = vi.spyOn(EngineVaults.prototype, "recover").mockResolvedValue(undefined);
+    let infoStatus = 200;
+    upstream.mockImplementation(({ path }, reply) => {
+      const data = path === "/v1.44/info" ? info : [];
+      return Object.assign(new EventEmitter(), {
+        end: () =>
+          reply(
+            Object.assign([Buffer.from(JSON.stringify(data))], {
+              statusCode: path === "/v1.44/info" ? infoStatus : 200,
+            }),
+          ),
+      });
     });
-  });
-  const server = await createEngineProxy({
-    socket: "/fake/engine.sock",
-    stateDirectory: "/fake/state",
-    image: `sha256:${"a".repeat(64)}`,
-  });
-  expect(recovery).toHaveBeenCalledOnce();
-  const { promise, resolve } = Promise.withResolvers<Buffer>();
-  const response = { writeHead: vi.fn().mockReturnThis(), end: resolve };
-  server.emit(
-    "request",
-    {
-      method: "GET",
-      url: "/v1.44/info",
-      headers: { "x-capybara-extension-owner": "b".repeat(64) },
-    },
-    response,
-  );
-  const body = await promise;
-  expect(response.writeHead).toHaveBeenCalledWith(200, { "Content-Type": "application/json" });
-  expect(JSON.parse(body.toString())).toEqual(visible);
-});
+    const server = await createEngineProxy({
+      socket: "/fake/engine.sock",
+      stateDirectory: "/fake/state",
+      image: `sha256:${"a".repeat(64)}`,
+    });
+    expect(recovery).toHaveBeenCalledOnce();
+    infoStatus = status;
+    const { promise, resolve } = Promise.withResolvers<Buffer | undefined>();
+    const response = { writeHead: vi.fn().mockReturnThis(), end: resolve };
+    server.emit(
+      "request",
+      {
+        method: "GET",
+        url: "/v1.44/info",
+        headers: { "x-capybara-extension-owner": "b".repeat(64) },
+      },
+      response,
+    );
+    const body = await promise;
+    expect(response.writeHead).toHaveBeenCalledWith(status, { "Content-Type": "application/json" });
+    if (status === 200) expect(JSON.parse(body?.toString() ?? "")).toEqual(visible);
+    else expect(body).toBeUndefined();
+  },
+);
