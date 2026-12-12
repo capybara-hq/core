@@ -1,5 +1,12 @@
 # @capybara-hq/plugin-model-fake
 
+## 0.1.0-rc.121
+
+### Patch Changes
+
+- Updated dependencies [7aee28a]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.119
+
 ## 0.1.0-rc.120
 
 ### Patch Changes
