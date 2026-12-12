@@ -239,8 +239,10 @@ it("matches origins exactly: no other scheme, port or subdomain, and no value wi
 it("reports a ctx.net refusal of an endpoint origin with its reason, and no destination warning", async () => {
   const session = await open({ baseUrl: BASE });
   during = async (scope) => {
-    await brokerFetch(`${BASE}/items`, scope).catch(() => {});
-    throw new Error("Isolated RPC handler failed");
+    // the child sees a refusal it can tell apart from a kernel failure, and its call fails with it
+    const refusal = await brokerFetch(`${BASE}/items`, scope).catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: "refused" });
+    throw refusal;
   };
   fetcher.mockRejectedValueOnce(
     new NetDeniedError(

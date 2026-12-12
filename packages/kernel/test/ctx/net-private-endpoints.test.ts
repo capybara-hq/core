@@ -465,14 +465,13 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     try {
       await expect(probe()).resolves.toEqual({ status: 200 });
       await expect(probe("test-org")).rejects.toMatchObject({ code: "refused" });
+      // ctx.net refuses these (the alias's methods, then the revoked lease): the child gets a
+      // refusal, the closed code it can tell apart from a kernel failure (ctx.net logs the reason)
       cfg.net.privateEndpoints["llm-gateway"] = alias({ methods: ["GET"] });
-      await expect(probe()).rejects.toMatchObject({ code: "net.private_address" });
+      await expect(probe()).rejects.toMatchObject({ code: "refused" });
       cfg.net.privateEndpoints["llm-gateway"] = alias();
       await revoke();
-      await expect(probe()).rejects.toMatchObject({
-        name: "NetDeniedError",
-        code: "net.private_address",
-      });
+      await expect(probe()).rejects.toMatchObject({ name: "IsolatedRpcError", code: "refused" });
       await expect(
         broker("broker.net.fetch", [target], { mode: "deployment" }, controller.signal),
       ).rejects.toMatchObject({ code: "refused" });

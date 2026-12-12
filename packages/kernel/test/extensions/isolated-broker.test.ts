@@ -27,9 +27,10 @@ import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential
 import { HttpExchange } from "../../src/extensions/isolated/http-exchange.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { NetDeniedError } from "../../src/net/public-address.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
 /**
@@ -222,6 +223,57 @@ describe("codec invocations (3.2e)", () => {
     expect(warned).toContain('"plugin":"isolated-fixture"');
     expect(warned).not.toContain("example.test");
     codec.close();
+  });
+});
+
+describe("a ctx.net refusal reaches the child as a refusal, any other error as a failure", () => {
+  const denied = () =>
+    new NetDeniedError(
+      "net.redirect",
+      "vendor.example",
+      "Redirects are refused for a credentialed request to vendor.example.",
+    );
+  const call = (scope: Invocation) =>
+    broker(
+      "broker.net.fetch",
+      ["https://vendor.example/page", { method: "GET", headers: [] }],
+      scope,
+      current.signal,
+    );
+
+  it.each([
+    ["a tool", () => ({ ...org }) as Invocation],
+    [
+      "a web fetch",
+      () =>
+        ({
+          ...org,
+          codec: new CodecInvocation<unknown, unknown>(
+            {
+              invocation: "fetch",
+              lane: "lane",
+              role: "api",
+              mode: "org",
+              revision: "revision",
+              orgId: "org-a",
+            },
+            {
+              parentDeadline: performance.now() + 60_000,
+              maxTimeoutMs: 60_000,
+              maxReferences: 1,
+              netFetchLimit: 10,
+            },
+          ),
+        }) as Invocation,
+    ],
+  ])("%s: a refused request is `refused`; another error passes unchanged", async (_name, of) => {
+    network.mockResolvedValue(true);
+    fetcher.mockRejectedValueOnce(denied());
+    await expect(call(of())).rejects.toEqual(new IsolatedRpcError("refused"));
+    // not a network refusal: unchanged, so the child sees a failure (`failed`) as before
+    const boom = new Error("socket hang up");
+    fetcher.mockRejectedValueOnce(boom);
+    await expect(call(of())).rejects.toBe(boom);
   });
 });
 
