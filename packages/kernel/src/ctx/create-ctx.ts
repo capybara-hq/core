@@ -1506,14 +1506,17 @@ export function createExtensionContext(
             return backend().ensureHostService(caller, at, spec, options);
           },
           hostRequest: async (at, req) => {
+            req = { ...req };
             await host(serviceOf(req));
             return backend().hostRequest(caller, at, req);
           },
           requestSignature: async (at, req) => {
+            req = structuredClone(req);
             await host(serviceOf(req));
             return backend().requestSignature(caller, at, req);
           },
           delegations: async (at, req) => {
+            req = { service: req.service };
             await host(serviceOf(req));
             return backend().delegations(caller, at, req);
           },

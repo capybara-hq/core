@@ -44,6 +44,8 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { REDIS } from "../../src/infra/tokens.js";
+import { SigningRequests } from "../../src/signing/signing-requests.service.js";
 import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -664,10 +666,9 @@ describe("later calls", () => {
         label: { en: "Ask", zh: "询问" },
         signing: { text: "ask", scope: { mode: "ask", id: "$conversationId" } },
       };
-      setFakeTargetDevices([{ ...onDevice(deviceId), modes: [option] }]);
+      setFakeTargetDevices([{ ...onDevice(deviceId), modes: [option], defaults: { mode: "ask" } }]);
       const start = {
         deviceId,
-        mode: "ask",
         message: { text: "hello", clientMessageId: randomUUID(), locale: "en" },
       };
       const bad = await firstMessage("", start);
@@ -694,10 +695,50 @@ describe("later calls", () => {
       expect((await firstMessage("", { ...retry, conversationId: randomUUID() })).statusCode).toBe(
         422,
       );
+      const cross = await other({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+        payload: { target: { extension: EXT, targetKey: "echo" }, ...retry },
+      });
+      expect(cross.statusCode).toBeGreaterThanOrEqual(400);
+      expect(cross.statusCode).toBeLessThan(500);
+      const redis = k.app.get(REDIS);
+      const reservation = JSON.parse(
+        await redis.get(`signing:request:${orgId}:${ownerId}:${signingRequest.id}`),
+      );
+      expect(
+        await withOrgScope(orgId, () =>
+          k.app
+            .get(SigningRequests)
+            .externalResult(orgId, otherId, signingRequest.id, reservation.external.binding),
+        ),
+      ).toBeNull();
+      const second = { ...start, message: { ...start.message, clientMessageId: randomUUID() } };
+      const expired = (await firstMessage("", second)).json().error.details[0];
+      await sign(expired.signingRequest);
+      const key = `signing:request:${orgId}:${ownerId}:${expired.signingRequest.id}`;
+      const ttl = await redis.pttl(key);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(600_000);
+      expect(await redis.pexpireat(key, Date.now() - 1)).toBe(1);
+      expect(
+        (
+          await firstMessage("", {
+            ...second,
+            conversationId: expired.conversationId,
+            signingRequestId: expired.signingRequest.id,
+          })
+        ).statusCode,
+      ).toBe(422);
       const created = await firstMessage("", retry);
       expect(created.statusCode, created.body).toBe(201);
       await waitFor(async () => callsOf(conversationId, "start")[0]);
-      expect(callsOf(conversationId, "start")[0]?.args.approval).toEqual(approval);
+      expect(callsOf(conversationId, "start")[0]?.args).toMatchObject({ approval, mode: "ask" });
+      const duplicate = await firstMessage("", retry);
+      expect(duplicate.statusCode, duplicate.body).toBe(200);
+      expect(duplicate.json().conversation.id).toBe(conversationId);
+      expect((await firstMessage("", { ...retry, message: second.message })).statusCode).toBe(422);
+      expect(callsOf(conversationId, "start")).toHaveLength(1);
       await withOrgScope(orgId, () =>
         fakeTargetConversations().appendExternal({
           orgId,

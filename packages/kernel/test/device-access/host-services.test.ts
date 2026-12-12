@@ -518,83 +518,126 @@ const v2 = (): DeviceServiceSpec => {
 };
 
 describe("host signatures", () => {
-  it.each(["host-call", "delegation", "decline", "start"])(
-    "waits for a signature decision and resumes the same call (%s)",
-    async (kind) => {
-      const me = await newMember();
-      const { deviceId } = await machineOf(me);
-      const signer = await enrollForConsent(me, deviceId);
-      const conv = await conversationOn(me, deviceId);
-      const { conversationId } = conv;
-      if (kind === "start") setFakeHostConsent(deviceId, KEY, true);
-      const base = `/api/v1/orgs/${orgId}`;
-      await postMessage(
-        me.req,
-        orgId,
-        conversationId,
-        `tool:${HOST_ECHO_TOOL}:${JSON.stringify({ deviceId, text: kind === "start" ? "started" : `sign-${kind}` })}`,
-      );
-      const ask = await waitFor(
-        async () =>
-          (await db
-            .selectFrom("approvals")
-            .selectAll()
-            .where("conversation_id", "=", conversationId)
-            .where("kind", "=", "signature")
-            .executeTakeFirst()) ?? null,
-      );
-      const url = `${base}/approvals/${ask.id}/decision`;
-      const decide = (decision: string) =>
-        me.req({
-          method: "POST",
-          url,
-          payload: { decision, ...(decision === "approve" && { scope: "once" }) },
-        });
-      const [request] = (
-        ask.detail as {
-          signingRequests: import("../../src/signing/signing-requests.service.js").SigningRequest[];
-        }
-      ).signingRequests;
-      if (!request) throw Error("Missing signing request");
-      const statement = request.statement;
-      const view = await me.req({ method: "GET", url: `${base}/approvals/${ask.id}` });
-      expect(view.json().approval).toMatchObject({
-        kind: "signature",
-        summary: statement.text,
-        signingRequests: [request],
+  it.each([
+    "host-call",
+    "delegation",
+    "decline",
+    "start",
+    "mutate",
+    "delegation-denied",
+    "delegation-expired",
+  ])("waits for a signature decision and resumes the same call (%s)", async (kind) => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const signer = await enrollForConsent(me, deviceId);
+    const conv = await conversationOn(me, deviceId);
+    const { conversationId } = conv;
+    if (kind === "start") setFakeHostConsent(deviceId, KEY, true);
+    const base = `/api/v1/orgs/${orgId}`;
+    await postMessage(
+      me.req,
+      orgId,
+      conversationId,
+      `tool:${HOST_ECHO_TOOL}:${JSON.stringify({ deviceId, text: kind === "start" ? "started" : `sign-${kind}` })}`,
+    );
+    const ask = await waitFor(
+      async () =>
+        (await db
+          .selectFrom("approvals")
+          .selectAll()
+          .where("conversation_id", "=", conversationId)
+          .where("kind", "=", "signature")
+          .executeTakeFirst()) ?? null,
+    );
+    const url = `${base}/approvals/${ask.id}/decision`;
+    const decide = (decision: string) =>
+      me.req({
+        method: "POST",
+        url,
+        payload: { decision, ...(decision === "approve" && { scope: "once" }) },
       });
-      if (kind === "start") {
-        expect(statement.kind).toBe("host-service");
-        expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
-      } else {
-        expect(statement.text?.en).toContain("Run tests");
-        expect(statement.text?.en).toContain(`~/.capybara/workspace/${deviceId}`);
-        expect(statement.text?.en).toContain(conversationId);
+    const [request] = (
+      ask.detail as {
+        signingRequests: import("../../src/signing/signing-requests.service.js").SigningRequest[];
       }
-      const approval = await signer.sign(statement);
-      if (kind !== "decline") {
-        expect((await decide("approve")).json().error.code).toBe("signature_required");
-        const res = await me.req({
-          method: "POST",
-          url: `${base}/signing-requests/${request.id}/assertion`,
-          payload: approval,
-        });
-        expect(res.statusCode, res.body).toBe(204);
-      }
-      const decision = await decide(kind === "decline" ? "deny" : "approve");
-      expect(decision.statusCode, decision.body).toBe(200);
-      await waitForTerminal(db, conversationId, 1, 30000);
-      const result =
-        ofType(await eventsOf(db, conversationId), "tool_result")[0]?.payload.content ?? "";
-      if (kind === "start") expect(result).toBe("started");
-      else if (kind === "decline") expect(result).toContain("approval_denied");
-      else
-        expect(JSON.parse(result)).toEqual({
-          approval,
-          live: kind === "delegation" ? [approval] : [],
-        });
-    },
-  );
+    ).signingRequests;
+    if (!request) throw Error("Missing signing request");
+    const statement = request.statement;
+    const view = await me.req({ method: "GET", url: `${base}/approvals/${ask.id}` });
+    expect(view.json().approval).toMatchObject({
+      kind: "signature",
+      summary: statement.text,
+      signingRequests: [request],
+    });
+    if (kind === "start") {
+      expect(statement.kind).toBe("host-service");
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    } else {
+      expect(statement.text?.en).toContain("Run tests");
+      expect(statement.text?.en).toContain(`~/.capybara/workspace/${deviceId}`);
+      expect(statement.text?.en).toContain(conversationId);
+    }
+    if (kind === "mutate")
+      expect(statement).toMatchObject({
+        kind: "host-call",
+        service: KEY,
+        scope: { action: "tests" },
+      });
+    const approval = await signer.sign(statement);
+    if (kind !== "decline") {
+      expect((await decide("approve")).json().error.code).toBe("signature_required");
+      const res = await me.req({
+        method: "POST",
+        url: `${base}/signing-requests/${request.id}/assertion`,
+        payload: approval,
+      });
+      expect(res.statusCode, res.body).toBe(204);
+    }
+    const grant = () =>
+      db
+        .selectFrom("device_delegations")
+        .select("id")
+        .where("id", "=", request.id)
+        .executeTakeFirst();
+    if (kind.startsWith("delegation")) expect(await grant()).toBeUndefined();
+    const stored = () =>
+      inOrg(() => k.app.get(SigningRequests).result(orgId, me.accountId, request.id));
+    if (kind === "delegation") {
+      const rejected = await me.req({
+        method: "POST",
+        url,
+        payload: { decision: "approve", scope: "session" },
+      });
+      expect(rejected.json().error.code).toBe("approval.scope_not_allowed");
+      expect(await grant()).toBeUndefined();
+    }
+    if (kind === "delegation-expired") {
+      await db
+        .updateTable("approvals")
+        .set({ expires_at: new Date(Date.now() - 1000) })
+        .where("id", "=", ask.id)
+        .execute();
+      expect((await decide("approve")).json().error.code).toBe("approval.already_decided");
+      expect(await grant()).toBeUndefined();
+      expect(await stored()).toBeNull();
+      return;
+    }
+    const deny = kind === "decline" || kind === "delegation-denied";
+    const decision = await decide(deny ? "deny" : "approve");
+    expect(decision.statusCode, decision.body).toBe(200);
+    await waitForTerminal(db, conversationId, 1, 30000);
+    const result =
+      ofType(await eventsOf(db, conversationId), "tool_result")[0]?.payload.content ?? "";
+    if (kind === "delegation-denied") expect(await stored()).toBeNull();
+    if (kind.startsWith("delegation")) expect(Boolean(await grant())).toBe(kind === "delegation");
+    if (kind === "start") expect(result).toBe("started");
+    else if (deny) expect(result).toContain("approval_denied");
+    else
+      expect(JSON.parse(result)).toEqual({
+        approval,
+        live: kind === "delegation" ? [approval] : [],
+      });
+  });
   it("refuses a signing ask without keys or with an unknown template field", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
@@ -607,6 +650,172 @@ describe("host signatures", () => {
       "invalid_request",
     );
   });
+  it("resumes a second ask without replaying the spent first signature", async () => {
+    const me = await newMember();
+    const spent: string[] = [];
+    const { deviceId } = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        const b = body as {
+          op: string;
+          body: string;
+          approvals: { statement: { nonce: string } }[];
+        };
+        if (b.op !== "service.request") return h(body);
+        const nonce = b.approvals[0]?.statement.nonce;
+        if (!nonce || spent.includes(nonce))
+          return { ok: false, error: { kind: "error", message: "replayed" } };
+        spent.push(nonce);
+        return { ok: true, result: { body: b.body } };
+      },
+    });
+    const signer = await enrollForConsent(me, deviceId);
+    const { conversationId } = await conversationOn(me, deviceId);
+    await postMessage(
+      me.req,
+      orgId,
+      conversationId,
+      `tool:${HOST_ECHO_TOOL}:${JSON.stringify({ deviceId, text: "sign-twice" })}`,
+    );
+    const base = `/api/v1/orgs/${orgId}`;
+    const nonces: string[] = [];
+    for (const action of ["A", "B"]) {
+      const ask = await waitFor(
+        async () =>
+          (await db
+            .selectFrom("approvals")
+            .selectAll()
+            .where("conversation_id", "=", conversationId)
+            .where("kind", "=", "signature")
+            .where("status", "=", "pending")
+            .executeTakeFirst()) ?? null,
+      );
+      const request = (
+        ask.detail as {
+          signingRequests: import("../../src/signing/signing-requests.service.js").SigningRequest[];
+        }
+      ).signingRequests[0];
+      if (!request) throw Error("Missing request");
+      expect(request.statement.scope).toEqual({ action });
+      expect(spent).toEqual(nonces);
+      nonces.push(request.statement.nonce);
+      const res = await me.req({
+        method: "POST",
+        url: `${base}/signing-requests/${request.id}/assertion`,
+        payload: await signer.sign(request.statement),
+      });
+      expect(res.statusCode, res.body).toBe(204);
+      const decided = await me.req({
+        method: "POST",
+        url: `${base}/approvals/${ask.id}/decision`,
+        payload: { decision: "approve", scope: "once" },
+      });
+      expect(decided.statusCode, decided.body).toBe(200);
+    }
+    await waitForTerminal(db, conversationId, 1, 30000);
+    expect(ofType(await eventsOf(db, conversationId), "tool_result")[0]?.payload.content).toBe(
+      "AB",
+    );
+    expect(spent).toEqual(nonces);
+  });
+  it("rejects extension asks for mixed delegations", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const conv = await conversationOn(me, deviceId);
+    expect((await runTool(me, conv, { deviceId, text: "sign-mixed" }))?.content).toContain(
+      "invalid_request",
+    );
+  });
+  it.each(["on", "off"] as const)(
+    "filters mixed grants and checks supplied grants against the current call (%s)",
+    async (hostServices) => {
+      const me = await newMember();
+      const seen: unknown[] = [];
+      const { deviceId } = await machineOf(me, {
+        hello: { consent: consentOf({ hostServices, services: [] }) },
+        wrap: (h) => async (body) => {
+          const b = body as { host?: boolean; op: string; approvals?: unknown };
+          if (b.host || b.op === "service.request") seen.push(b.approvals);
+          return h(body);
+        },
+      });
+      const signer = await enrollForConsent(me, deviceId);
+      const conv = await conversationOn(me, deviceId);
+      const at = { call: callIn(conv, me.accountId), deviceId };
+      const base = `/api/v1/orgs/${orgId}`;
+      const res = await me.req({
+        method: "POST",
+        url: `${base}/devices/${deviceId}/delegations`,
+        payload: {
+          conversationId: conv.conversationId,
+          kinds: ["host-service"],
+          services: [KEY, "other.daemon"],
+          serviceScopes: { [KEY]: { allowed: true }, "other.daemon": { private: "secret" } },
+        },
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      const request = res.json().signingRequest;
+      const signed = await signer.sign(request.statement);
+      const accepted = await me.req({
+        method: "POST",
+        url: `${base}/signing-requests/${request.id}/assertion`,
+        payload: signed,
+      });
+      expect(accepted.statusCode, accepted.body).toBe(204);
+      const spec = echoHostServiceSpec();
+      const approvals = await access.delegations(CALLER, at, { service: spec.name });
+      expect(approvals).toHaveLength(1);
+      expect(JSON.stringify(approvals)).not.toMatch(/other\.daemon|secret/);
+      expect(JSON.parse(approvals[0]?.statement.subject ?? "{}").serviceScopes).toEqual({
+        [KEY]: { allowed: true },
+      });
+      const req = {
+        service: spec.name,
+        body: new TextEncoder().encode("hello"),
+        timeoutMs: 1000,
+        approvals,
+      };
+      for (const wrong of [
+        person(me, deviceId),
+        { call: callIn(await conversationOn(me, deviceId), me.accountId), deviceId },
+      ]) {
+        await expect(
+          access.ensureHostService(CALLER, wrong, spec, { approvals }),
+        ).rejects.toMatchObject({ code: "approval_signature_invalid" });
+        await expect(access.hostRequest(CALLER, wrong, req)).rejects.toMatchObject({
+          code: "approval_signature_invalid",
+        });
+      }
+      if (hostServices === "off") {
+        await expect(
+          access.ensureHostService(CALLER, at, spec, { approvals }),
+        ).rejects.toMatchObject({
+          code: "signature_required",
+          details: { signingRequestId: expect.any(String) },
+        });
+        expect(seen).toEqual([]);
+        return;
+      }
+      setFakeHostConsent(deviceId, KEY, true);
+      await access.ensureHostService(CALLER, at, spec, { approvals });
+      await access.hostRequest(CALLER, at, req);
+      expect(seen).toEqual([[signed], [signed]]);
+      await db
+        .updateTable("device_delegations")
+        .set({ revoked_at: new Date(), revoked_reason: "key_removed" })
+        .where("id", "=", request.id)
+        .execute();
+      await expect(access.hostRequest(CALLER, at, req)).rejects.toMatchObject({
+        code: "approval_signature_invalid",
+      });
+      await expect(access.ensureHostService(CALLER, at, spec, { approvals })).rejects.toMatchObject(
+        { code: "approval_signature_invalid" },
+      );
+      await access.stopHostService(CALLER, at, spec.name);
+      await expect(
+        access.ensureHostService(CALLER, at, spec, { approvals: [signed] }),
+      ).rejects.toMatchObject({ code: "approval_signature_invalid" });
+    },
+  );
   it("forwards a page action's approvals unchanged through both provider methods", async () => {
     const me = await newMember();
     const seen: unknown[] = [];

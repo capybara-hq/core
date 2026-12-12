@@ -2771,7 +2771,8 @@ export class ApprovalsService {
       if (actorTokenId !== undefined || via === "im")
         throw new ApiError("auth.session_required", "Sign in to answer this signing request.");
       const request = before.signingRequests?.[0];
-      if (approved && request) signed = await this.signing?.result(orgId, accountId, request.id);
+      if (approved && request)
+        signed = await this.signing?.approveTool(orgId, accountId, id, request.id);
       if (approved && !signed)
         throw new ApiError("signature_required", "Sign the statement before approving.");
     }

@@ -325,6 +325,7 @@ export class HostServiceAccess {
     at: DeviceToolScope,
     req: Parameters<DeviceAccessCtx["requestSignature"]>[1],
   ) {
+    req = structuredClone(req);
     await this.assertDeclared(caller, req.service);
     const r = resolveAt(at);
     if (!r.call) throw new DeviceAccessError("invalid_request", "Use an interactive tool call.");
@@ -335,6 +336,7 @@ export class HostServiceAccess {
     );
   }
   async delegations(caller: DeviceAccessCaller, at: HostAt, req: { service: string }) {
+    req = { service: req.service };
     await this.assertDeclared(caller, req.service);
     return this.asks.live(
       await this.admit(caller, resolveAt(at), { gate: true }),
@@ -397,6 +399,8 @@ export class HostServiceAccess {
           found = { ...found, state: "stopped", startedAt: null };
         }
         if (found.state === "running" && found.filesDigest === digest) {
+          // Even a no-op ensure must reject a borrowed or revoked delegation.
+          await this.asks.forMachine(a, id, supplied);
           // running on these files: its placement is recorded (a start whose row was lost too)
           await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
           await this.oweIfOff(caller, a, name);
@@ -609,7 +613,8 @@ export class HostServiceAccess {
     at: HostAt,
     req: Parameters<DeviceAccessCtx["hostRequest"]>[1],
   ): Promise<Uint8Array> {
-    const approvals = checkedApprovals(req.approvals);
+    req = { ...req };
+    const supplied = checkedApprovals(req.approvals);
     await this.assertDeclared(caller, req.service);
     const id = deviceServiceId(caller.extension, req.service);
     const r = resolveAt(at);
@@ -620,6 +625,7 @@ export class HostServiceAccess {
       gate: true,
       timeoutMs: req.timeoutMs + PERSON_REQUEST_SLACK_MS,
     });
+    const approvals = await this.asks.forMachine(a, id, supplied);
     if (ifRunning) {
       const st = await this.onDevice(caller, req.service, a, (h, p, sig) =>
         ensureOf(p)(h, nameOnlySpec(id), sig, { ifRunning: true }),

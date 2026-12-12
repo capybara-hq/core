@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type DeviceAccessCtx,
   DeviceAccessError,
@@ -82,6 +83,26 @@ function signingError(e: unknown): never {
   throw e;
 }
 
+// A mixed grant is an opaque handle to the original assertion. Both the subject and
+// the review text can contain other services' private claims.
+function serviceView(approval: SignedApproval, service: string): SignedApproval {
+  const body = parseDelegationBody(approval.statement.subject);
+  if (body.services?.length === 1 && body.kinds.length === 1) return approval;
+  const { text: _text, ...statement } = approval.statement;
+  const scope = body.serviceScopes?.[service];
+  const subject = delegationSubject({
+    deviceId: body.deviceId,
+    notBefore: body.notBefore,
+    expiresAt: body.expiresAt,
+    ...(body.conversationId && { conversationId: body.conversationId }),
+    ...(body.taskId && { taskId: body.taskId }),
+    kinds: ["host-service"],
+    services: [service],
+    ...(scope !== undefined && { serviceScopes: { [service]: scope } }),
+  });
+  return { ...approval, statement: { ...statement, subject } };
+}
+
 @Injectable()
 export class SignatureAsks {
   constructor(
@@ -91,11 +112,29 @@ export class SignatureAsks {
     @Inject(ApprovalsService) private readonly approvals: ApprovalsService,
   ) {}
   async live(a: At, service: string) {
+    const grant = await this.current(a, service);
+    return grant ? [serviceView(grant, service)] : [];
+  }
+  async forMachine(a: At, service: string, supplied: SignedApproval[] | undefined) {
+    if (!supplied?.some((x) => x.statement.kind === "delegation")) return supplied;
+    const live = await this.current(a, service);
+    const view = live && serviceView(live, service);
+    return supplied.map((x) => {
+      if (x.statement.kind !== "delegation") return x;
+      if (!live || (!isDeepStrictEqual(x, live) && !isDeepStrictEqual(x, view)))
+        throw new DeviceAccessError(
+          "approval_signature_invalid",
+          "This delegation is not active for this call.",
+        );
+      return live;
+    });
+  }
+  private async current(a: At, service: string) {
     const { orgId, deviceId, accountId, call } = a;
     // A page has no run lineage. Never lend it a conversation or automation grant.
-    if (!call) return [];
+    if (!call) return;
     const facts = callScopeOf(call)?.facts;
-    if (!facts) return [];
+    if (!facts) return;
     const approval = await liveDelegation(this.db.db, {
       orgId,
       deviceId,
@@ -109,14 +148,21 @@ export class SignatureAsks {
         { kind: "host-service", service },
         Date.now(),
       )
-      ? [approval]
-      : [];
+      ? approval
+      : undefined;
   }
   async request(
     caller: DeviceAccessCaller,
     a: At,
     req: Parameters<DeviceAccessCtx["requestSignature"]>[1],
   ) {
+    req = structuredClone(req);
+    if (
+      Object.keys(req).some(
+        (key) => !["kind", "service", "scope", "text", "expiresInMs"].includes(key),
+      )
+    )
+      throw invalid("Request a signature for one declared service only.");
     const { call, orgId, deviceId, accountId } = a;
     const facts = call && callScopeOf(call)?.facts;
     if (!facts || !call || !["host-call", "delegation"].includes(req.kind))
@@ -188,23 +234,8 @@ export class SignatureAsks {
       filesDigest: digest,
       argsDigest: await hostServiceArgsDigest(spec.args),
     });
-    if (
-      supplied?.some(
-        ({ statement: s }) =>
-          s.deviceId === deviceId &&
-          s.orgId === orgId &&
-          ((s.kind === "host-service" && s.service === service && s.subject === subject) ||
-            (s.kind === "delegation" &&
-              delegationAdmits(
-                parseDelegationBody(s.subject),
-                { kind: "host-service", service },
-                Date.now(),
-              ))),
-      )
-    )
-      return supplied;
-    const [live] = await this.live(a, service);
-    if (!live && (!a.call || !callScopeOf(a.call)?.facts?.unattended)) {
+    supplied = await this.forMachine(a, service, supplied);
+    if (!a.call || !callScopeOf(a.call)?.facts?.unattended) {
       const combined = await offerCombined();
       if (combined)
         throw new DeviceAccessError(
@@ -213,6 +244,19 @@ export class SignatureAsks {
           { details: { reason: "pending", signingRequestId: combined.id } },
         );
     }
+    if (
+      supplied?.some(
+        ({ statement: s }) =>
+          s.kind === "delegation" ||
+          (s.kind === "host-service" &&
+            s.deviceId === deviceId &&
+            s.orgId === orgId &&
+            s.service === service &&
+            s.subject === subject),
+      )
+    )
+      return supplied;
+    const live = await this.current(a, service);
     const text = {
       en: `Start ${service} on this computer (${spec.entry}).`,
       zh: `在此电脑启动 ${service}（${spec.entry}）。`,

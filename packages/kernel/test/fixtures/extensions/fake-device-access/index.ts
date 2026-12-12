@@ -158,6 +158,7 @@ export default defineExtension(
     sdk: "^0.1.0-rc.0",
     provides: [],
     permissions: {
+      kv: true,
       tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
       silentTools: [
         {
@@ -292,19 +293,52 @@ export default defineExtension(
                       }
                     : { call, deviceId };
           try {
+            if (t === "sign-twice") {
+              const spend = async (action: string) => {
+                const approval = await ctx.deviceAccess.requestSignature(
+                  { call, deviceId },
+                  { service: "echo-host", kind: "host-call", scope: { action }, text: "ask" },
+                );
+                const bytes = await ctx.deviceAccess.hostRequest(
+                  { call, deviceId },
+                  {
+                    service: "echo-host",
+                    body: new TextEncoder().encode(action),
+                    timeoutMs: 1000,
+                    approvals: [approval],
+                  },
+                );
+                return new TextDecoder().decode(bytes);
+              };
+              // Handlers re-enter from the beginning. Persist completed effects across replicas.
+              const key = `spent:${call.conversationId}:${call.callId}`;
+              let first = await ctx.kv.get(key);
+              if (!first) {
+                first = await spend("A");
+                await ctx.kv.set(key, first, { ttlSeconds: 1800 });
+              }
+              return text(first + (await spend("B")));
+            }
             if (t.startsWith("sign-")) {
-              const approval = await ctx.deviceAccess.requestSignature(
-                { call, deviceId },
-                {
-                  kind: t === "sign-delegation" ? "delegation" : "host-call",
-                  service: "echo-host",
-                  scope:
-                    t === "sign-invalid"
-                      ? {}
-                      : { action: "tests", roots: ["$project"], id: "$conversationId" },
-                  text: "ask",
-                },
-              );
+              const req: Parameters<typeof ctx.deviceAccess.requestSignature>[1] = {
+                kind:
+                  t.startsWith("sign-delegation") || t === "sign-mixed"
+                    ? "delegation"
+                    : "host-call",
+                ...(t === "sign-mixed" && { services: ["echo-host", "other.daemon"] }),
+                service: "echo-host",
+                scope:
+                  t === "sign-invalid"
+                    ? {}
+                    : { action: "tests", roots: ["$project"], id: "$conversationId" },
+                text: "ask",
+              };
+              const pending = ctx.deviceAccess.requestSignature({ call, deviceId }, req);
+              if (t === "sign-mutate") {
+                Object.assign(req, { service: "other", text: "other", kind: "delegation" });
+                Object.assign(req.scope as object, { action: "other" });
+              }
+              const approval = await pending;
               const live = await ctx.deviceAccess.delegations(
                 { call, deviceId },
                 { service: "echo-host" },

@@ -594,9 +594,25 @@ export class SigningRequests {
     if (request?.external?.binding !== binding) return null;
     return this.result(orgId, accountId, id);
   }
+  /** A tool assertion proves the signature. Only the locked approval decision grants authority. */
+  @Transactional({ propagation: "mandatory" })
+  async approveTool(orgId: string, accountId: string, approvalId: string, id: string) {
+    const request = await this.read(requestKey(orgId, accountId, id));
+    if (!request?.approval || request.approvalId !== approvalId) return null;
+    if (request.statement.kind === "delegation")
+      await this.device(orgId, accountId, request.statement.deviceId, true);
+    const signed = await this.verifiedResult(orgId, accountId, request);
+    if (signed?.statement.kind === "delegation")
+      await this.delegations.accept(accountId, id, signed);
+    return signed;
+  }
+
   async result(orgId: string, accountId: string, id: string): Promise<SignedApproval | null> {
     const request = await this.read(requestKey(orgId, accountId, id));
-    if (!request?.approval || !(await this.approvalRequestExists(orgId, accountId, request)))
+    return request && this.verifiedResult(orgId, accountId, request);
+  }
+  private async verifiedResult(orgId: string, accountId: string, request: PendingRequest) {
+    if (!request.approval || !(await this.approvalRequestExists(orgId, accountId, request)))
       return null;
     const { deviceId } = request.statement;
     const device = await this.device(orgId, accountId, deviceId);
@@ -651,7 +667,7 @@ export class SigningRequests {
       machine.epoch,
     );
     if (reason !== null) return reason;
-    if (expected.kind === "delegation")
+    if (expected.kind === "delegation" && !request.approvalId)
       await this.delegations.accept(accountId, request.id, approval);
     if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
     if ((expected.kind === "host-call" || expected.kind === "host-service") && !request.approvalId)
@@ -947,7 +963,12 @@ export class SigningRequests {
       .where("id", "=", request.approvalId)
       .where("org_id", "=", orgId)
       .where("requested_for", "=", accountId)
-      .where("status", "in", ["pending", "approved"])
+      .where((eb) =>
+        eb.or([
+          eb("status", "=", "approved"),
+          eb.and([eb("status", "=", "pending"), eb("expires_at", ">", new Date())]),
+        ]),
+      )
       .executeTakeFirst();
     return row !== undefined;
   }

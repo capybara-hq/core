@@ -702,10 +702,11 @@ export class ExternalConversationsService {
     );
     const title = titleOf(req.text);
     // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
+    const mode = startApproval ? option?.id : req.mode;
     const options = {
       ...(req.model !== undefined && { model: req.model }),
       ...(req.effort !== undefined && { effort: req.effort }),
-      ...(req.mode !== undefined && { mode: req.mode }),
+      ...(mode !== undefined && { mode }),
     };
     const row = await this.db
       .insertInto("conversations")
