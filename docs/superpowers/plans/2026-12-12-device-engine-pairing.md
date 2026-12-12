@@ -47,8 +47,15 @@ probe, added plugin grant, provider migration or removal of raw egress in this p
   Measure before committing. Require durable acknowledgements from all required guards.
   Serialize competing initializers. Crash-test every persistence boundary and refuse partial,
   missing, restored or conflicting records. Never infer freshness from empty storage.
-- [ ] Implement interactive super admin confirmation for recovery or reassignment. Bind it
-  to the exact proposed transition and generation. Recheck authority when committing.
+- [ ] For lost anchors require trusted recovery of the highest issued generation before
+  advancing the same domain. Otherwise keep it closed. Permit a new domain only after
+  independently proving complete isolation of the old deployment and obtaining explicit
+  super admin authorization. Issue independent roots and reject all old proofs and keys.
+  Never reconstruct the high-water mark from approval or a restored snapshot.
+- [ ] Measure candidates before interactive super admin confirmation. Bind single-use consent
+  to a private keyed commitment over the measured role identities, guard keys, topology, mode,
+  domain and generation. Under the drain fence, remeasure immediately before conditional
+  commit and recheck authority. Invalidate consent on change and require new confirmation.
   Freeze admission, invalidate outstanding reservations, drain streams and workloads, fence
   every old member and collect completion evidence. Use a higher generation on recovery.
   Fail closed on stale approvals, silent members or an interrupted drain.
@@ -102,6 +109,11 @@ boundaries, connection serials and resource counters. Run both directions where 
 | --- | --- | --- |
 | Trusted first run | Fresh base, then separate fresh paired fixture, concurrent replicas | One committed enrollment each, no manual ID, one or two live measurements respectively, restart preserves assignment |
 | State loss | Delete either guard store, anchor or database record, restore stale snapshot, erase all, interrupt prepare or commit | No automatic replacement, only exact pending transaction can resume, all others blocked pending authorized recovery |
+| Lost anchor | Lose the high-water mark, present matching snapshots and super admin consent, leave one old replica unfenced | Zero activations and business writes. Recovery above a trusted maximum succeeds. With no recoverable maximum only independently proven complete isolation permits a new domain, which rejects every old credential |
+| Old snapshot | Restore matching older guard and platform records below a surviving anchor, restart multiple replicas | No generation reset, no enrollment or ready signature, zero business writes until trusted reconciliation above the recorded maximum |
+| Candidate replacement | Approve A, substitute B at the same socket after drain but before commit, then replay A's approval | Observe a second measurement, invalidated approval, unchanged active generation and zero dispatch. Only a new confirmation bound to B and matching final measurement can commit once |
+| Reconnect | Drop a measured socket before dispatch, reconnect with unchanged daemon and then with changed identity | Old reservation unusable, zero writes on replacement until new nonce and fresh probes on both sides in paired mode. Unchanged pair succeeds once on the new serial. Changed identity stays blocked |
+| Version rollback | Reintroduce old proxy, kernel and guard images after activation, replay old ready proof and try the legacy route | Old listener unreachable or fenced, no successful handshake below protocol floor, no business bytes, no reopened 101 and no reduction of generation. Reopening requires verified compatible participants |
 | Mode | Omit overlay in paired mode, disable isolation locally, idle tier, guard or daemon unavailable, disagreeing replicas | Never skip comparison, pending work fails, unchanged healthy pair can prove itself again |
 | Closed routing | Alternate mounts, TCP fallback, switching relay, second guard, hidden standby, two nodes with crossed roles | Reject unproven graph even if sampled pair differs, allow multiple kernels sharing one proven exit |
 | Policy | Missing or expired grant, unconfirmed epoch, isolated device caller, wrong plugin, name, operation, override or quota | Zero dials, unchanged permission and placement decisions |

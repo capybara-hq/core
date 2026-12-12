@@ -159,9 +159,25 @@ database row, volume or environment switch. If the installer cannot distinguish 
 loss from creation, require supervised initialization. A transient outage can recover with
 fresh proofs under the unchanged record. It never triggers new enrollment.
 
+If the independent anchor is lost and the highest issued generation cannot be recovered,
+super admin consent cannot establish a higher generation. Keep the old domain closed, even
+with matching snapshots and two healthy guards. Resume that domain only after trusted recovery
+of its high-water mark and a verified transition above it. Alternatively, require independent
+evidence that the old deployment is completely isolated, including disconnected members,
+credentials, workloads, routes and rollback images. Only then may a super admin authorize
+creation of a **new trust domain** with a new deployment identity, roots and keys. Reject
+every old credential and proof. Never reset the counter within the old domain. If isolation
+cannot be proven, stay closed.
+
 Machine replacement, role reassignment, adding or removing isolation, key replacement and
 state recovery require interactive **super admin** confirmation bound to the proposed change
-and generation. Show deployment, roles, reason and impact without identifiers. No org admin,
+and generation. Before confirmation, measure the candidate privately. Bind the single-use
+approval to an internal keyed commitment covering the measured candidate identity for each
+role, guard keys, proposed layout, mode, domain and generation. Show deployment, roles, reason
+and impact without IDs or commitments. Immediately before commit, remeasure the actual
+candidates under the drain fence and compare with the approved commitment in the conditional
+transition. Invalidate approval on any change and require fresh confirmation. Missing proof
+blocks commit. Never transfer consent to another daemon at the same address. No org admin,
 plugin or unattended approval. Audit the decision. Freeze new work across all roles, fence
 disconnected replicas and old routes, close long-lived connections, and account for running
 containers and outstanding effects on both daemons. Allow only verified drain operations on
