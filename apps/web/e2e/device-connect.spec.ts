@@ -24,7 +24,7 @@ function pinnedVersion(name: string): string | undefined {
  * they fail with `import_failed` on this kernel). Phase 2 plan Task 10 releases device-local for
  * protocol 8 and bumps the pin to a version outside this set, which un-skips the case below.
  */
-const PRE_PROTOCOL_8_DEVICE_LOCAL = new Set<string | undefined>(["0.1.0-rc.27"]);
+const PRE_PROTOCOL_8_DEVICE_LOCAL = new Set<string | undefined>(["0.1.0-rc.27", "0.1.0-rc.28", "0.1.0-rc.29"]);
 
 /**
  * Connecting a machine (environments spec §13.3): the program's side (`authorize`, then `token`)
