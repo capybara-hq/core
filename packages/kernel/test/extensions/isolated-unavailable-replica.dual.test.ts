@@ -736,8 +736,8 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
 
 it("never starts an upgrade approved between its grant read and its activation in a tier the grant did not decide", async () => {
   const name = "race-upgrade";
-  // v1 declares an HTTP route (server full access under its grant); v2 drops it, so its
-  // decision is isolated. Both modules load in process only if placed there.
+  // Device service access forces v1 into the kernel process. Dropping it leaves v2
+  // isolatable, so reusing v1's tier for v2 would start it outside its reviewed realm.
   const pkg = (version: string, permissions: Record<string, unknown>) =>
     pluginTgz({
       manifest: { name, version },
@@ -749,11 +749,17 @@ it("never starts an upgrade approved between its grant read and its activation i
         ].join("\n"),
       },
     });
-  const v1 = await pkg("1.0.0", { http: [{ method: "GET", path: "/probe", access: "member" }] });
+  const v1 = await pkg("1.0.0", { deviceAccess: { services: ["browser"] } });
   const r = await startIsolatedReplicas({ readiness: [true], bytes: v1, name });
   try {
     const [host] = r.hosts as [ExtensionHost];
     expect(host.current(name)?.version).toBe("1.0.0");
+    expect(host.replicaPlacements().find((p) => p.plugin === name)).toMatchObject({
+      placement: "in_process",
+      decision: {
+        server: { mode: "full-access", forcingKeys: ["permissions.deviceaccess:browser"] },
+      },
+    });
     expect(r.served).toHaveLength(0);
 
     const v2 = await pkg("2.0.0", {});
@@ -785,6 +791,10 @@ it("never starts an upgrade approved between its grant read and its activation i
     // the next convergence (the one the approval triggers) places v2 by its grant: isolated
     await host.converge();
     expect(host.current(name)?.version).toBe("2.0.0");
+    expect(host.replicaPlacements().find((p) => p.plugin === name)).toMatchObject({
+      placement: "isolated",
+      decision: { server: { mode: "isolated" } },
+    });
     expect(r.served).toHaveLength(1);
   } finally {
     await r.close();

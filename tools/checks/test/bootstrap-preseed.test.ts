@@ -10,7 +10,11 @@ import {
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
-import { ISOLATED_SINCE, PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  ISOLATED_SINCE,
+  ISOLATED_SURFACE_SINCE,
+  PERMISSION_CATALOG_VERSION,
+} from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { pluginTgz } from "../../../packages/kernel/test/helpers/plugin-packages.js";
 import { checkBootstrapPreseed, checkBootstrapPreseedHashes } from "../src/bootstrap-preseed.js";
@@ -44,6 +48,7 @@ async function fixture(
       reviewContract: REVIEW_CONTRACT_VERSION,
       catalog: PERMISSION_CATALOG_VERSION,
       isolatedSince: ISOLATED_SINCE,
+      isolatedSurfaceSince: ISOLATED_SURFACE_SINCE,
       reviews: { not_configured: a, available: b },
       ...over.preseed,
     }),
@@ -97,6 +102,9 @@ describe("bootstrap-preseed", () => {
   it("fails when the catalog marks other points isolatable at the same catalog version", async () => {
     // a mark changes the review of a pin that provides the point (it no longer forces full
     // access) without a catalog bump: the offline half must see it
+    expect(await rules(await fixture({ preseed: { isolatedSurfaceSince: {} } }))).toEqual([
+      ["docker/bootstrap-preseed.json", expect.stringMatching(/isolatedSurfaceSince/)],
+    ]);
     const { "trigger-source@1": _, ...fewer } = { ...ISOLATED_SINCE };
     expect(
       await rules(await fixture({ preseed: { isolatedSince: { ...ISOLATED_SINCE, "x@1": 1 } } })),

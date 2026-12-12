@@ -1,6 +1,7 @@
 import {
   type ExtensionContext,
   ISOLATED_SINCE,
+  ISOLATED_SURFACE_SINCE,
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
   permissionCatalogMatches,
@@ -106,6 +107,12 @@ export function retirableForcingKey(
   floor: number,
   marked: Readonly<Record<string, number>> = ISOLATED_SINCE,
 ): boolean {
+  // Surface permissions retain their live grants. Only their server forcing reason expires.
+  const prefix = key.slice(0, key.indexOf(":"));
+  if (Object.hasOwn(ISOLATED_SURFACE_SINCE, prefix)) {
+    const since = ISOLATED_SURFACE_SINCE[prefix];
+    return since !== undefined && since <= floor && permissionCatalogMatches(key).length === 1;
+  }
   const point = forcingKeyPoint(key);
   if (point === undefined) return false;
   const since = marked[point];

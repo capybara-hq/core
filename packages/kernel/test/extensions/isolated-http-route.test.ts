@@ -7,7 +7,6 @@ import {
   responseWriter,
 } from "../../src/extensions/isolated/child-http.js";
 import { ISOLATED_STREAM_CHUNK } from "../../src/extensions/isolated/child-protocol.js";
-import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import type { InvokeBroker } from "../../src/extensions/isolated/child-streams.js";
 import {
   decodeHttpRequest,
@@ -22,10 +21,7 @@ import {
   HttpExchange,
 } from "../../src/extensions/isolated/http-exchange.js";
 import { registeredCallbacks } from "../../src/extensions/isolated/revision.js";
-import {
-  HTTP_ROUTES_TEST_POINT,
-  testIsolatedPointsFor,
-} from "../../src/extensions/isolation-test-seam.js";
+import { testIsolatedPointsFor } from "../../src/extensions/isolation-test-seam.js";
 import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 
@@ -449,20 +445,13 @@ describe("the isolation test seam for routes", () => {
   });
   const keys = permissionKeys(set);
 
-  it("lets permissions.http fit isolation only for a plugin the seam names", () => {
+  it("isolates public routes without a fixture override", () => {
     const seams = {
       [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { p: { httpRoutesFixture: true as const } } },
     };
-    expect(testIsolatedPointsFor(seams, "p")).toEqual([HTTP_ROUTES_TEST_POINT]);
+    expect(testIsolatedPointsFor(seams, "p")).toBeUndefined();
     expect(testIsolatedPointsFor(seams, "q")).toBeUndefined();
     const plain = executionDecision({ keys, server: true, host: "available" });
-    const seamed = executionDecision({
-      keys,
-      server: true,
-      host: "available",
-      testIsolatedPoints: [HTTP_ROUTES_TEST_POINT],
-    });
-    expect(JSON.stringify(plain)).toMatch(/permissions\.http/);
-    expect(JSON.stringify(seamed)).not.toMatch(/permissions\.http/);
+    expect(plain.server).toEqual({ mode: "isolated" });
   });
 });

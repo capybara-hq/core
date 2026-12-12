@@ -3451,6 +3451,9 @@ export const ISOLATED_EXTENSION_POINTS: readonly string[];
 export const ISOLATED_SINCE: Readonly<Record<string, number>>;
 
 // @public
+export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>>;
+
+// @public
 export function isPermissionProfile(value: unknown): value is PermissionProfile;
 
 // @public
@@ -4788,7 +4791,7 @@ export const PERMISSION_CATALOG: {
 };
 
 // @public
-export const PERMISSION_CATALOG_VERSION = 11;
+export const PERMISSION_CATALOG_VERSION = 12;
 
 // @public
 export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
@@ -4868,7 +4871,7 @@ export interface PermissionPurpose {
 }
 
 // @public
-export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | "point" | "kernel";
+export type PermissionRealmFit = "surface" | "isolated" | "server" | "browser" | "device" | "point" | "kernel";
 
 // @public
 export type PermissionRisk = "informational" | "standard" | "sensitive" | "custodian" | "fullAccess";

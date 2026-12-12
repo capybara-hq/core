@@ -71,9 +71,8 @@ For every `listTools` (install / refresh / drift check), every tool call, and ev
 
 ## On the isolated tier (plan task 3.2d)
 
-`connector@1` has a kernel adapter for the isolated tier, but the catalog does **not** mark the point
-isolatable yet (a later phase-3 task with its own evidence): only tests run it, through the
-`connectorFixture` admission of the isolation test seam. How it works:
+Catalog 12 marks `connector@1` isolatable. A connector runs isolated on a ready host when
+no other declaration forces server full access. The legacy `connectorFixture` flag is a no-op.
 
 - **Static shape.** The child registers `kind`, `inspect` and the endpoint schema as JSON Schema
   (`connectorEndpointJsonSchema`, descriptor `connector` in `isolated/child-connector.ts`). The

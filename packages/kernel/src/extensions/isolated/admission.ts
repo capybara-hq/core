@@ -2,9 +2,11 @@ import {
   CREDENTIAL_ORIGIN_KEYWORD,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
+  ISOLATED_SURFACE_SINCE,
   type PluginExtensionSection,
   pushCredentialFields,
   type StaticExtensionManifest,
+  staticPermissionDeclarations,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields, unreachableSecrets } from "../../config/fields.js";
@@ -375,20 +377,13 @@ export interface IsolatedSectionGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
-  /** TESTS ONLY: unary declared routes run isolated before HTTP is marked isolatable (3.2a). */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
-  /**
-   * Exercises the `connector@1` adapter (plan task 3.2d) before the catalog marks the point
-   * isolatable: tests only, through the isolation test seam; production admission is unchanged.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;
-  /** TESTS ONLY: `web-fetch@1` runs isolated before the catalog marks it (3.2e). */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   webFetchFixture?: true;
-  /**
-   * TESTS ONLY: `ui` entries of kind `embed` are admitted beside an isolated server before the
-   * catalog marks embeds isolatable (P3.2, prerequisite of 3.3a). Embed routes still need
-   * `httpRoutesFixture`.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   embedsFixture?: true;
 }
 
@@ -414,9 +409,7 @@ export function assertIsolatedSection(
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
-    (grant.pushProviderFixture === true && point === "push-provider@1") ||
-    (grant.connectorFixture === true && point === "connector@1") ||
-    (grant.webFetchFixture === true && point === "web-fetch@1");
+    (grant.pushProviderFixture === true && point === "push-provider@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
   // setup checks, whose config the revision narrows to the policy projection (revision.ts). The
@@ -439,10 +432,11 @@ export function assertIsolatedSection(
       (entry) =>
         entry.kind !== "view" &&
         !(inPage && entry.kind === "component") &&
-        // tests only: the isolation test seam's `embedsFixture`; production grants never carry it
-        !(grant.embedsFixture === true && entry.kind === "embed"),
+        !(entry.kind === "embed" && Object.hasOwn(ISOLATED_SURFACE_SINCE, "ui.embed")),
     ) ||
-    (permissions?.http && grant.httpRoutesFixture !== true) ||
+    staticPermissionDeclarations(manifest).permissions.http?.some(
+      (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
+    ) ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||
     permissions?.policyHooks?.length ||

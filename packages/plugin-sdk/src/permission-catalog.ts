@@ -198,9 +198,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
  * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
- * {@link ISOLATED_SINCE}). Both targeted version 8 during development.
+ * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
  */
-export const PERMISSION_CATALOG_VERSION = 11;
+export const PERMISSION_CATALOG_VERSION = 12;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -533,13 +533,21 @@ export const PERMISSION_FAMILIES = Object.keys(PERMISSION_CATALOG) as Permission
 /**
  * Where a family's declaration can run (the catalog-driven execution decision):
  * - `isolated`: it has an isolated contract, so it fits the supervised process;
+ * - `surface`: check the exact declaration prefix against ISOLATED_SURFACE_SINCE.
  * - `server`, `browser`, `device`: no isolated contract yet; a declaration forces full access in
  *   that realm, with its own key as the forcing key;
  * - `point`: an extension point reference; it fits isolation when the point is marked in
  *   {@link ISOLATED_EXTENSION_POINTS}, otherwise its provider contract forces server full access;
  * - `kernel`: a key the kernel generates (migration warnings, execution reasons), never declared.
  */
-export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | "point" | "kernel";
+export type PermissionRealmFit =
+  | "surface"
+  | "isolated"
+  | "server"
+  | "browser"
+  | "device"
+  | "point"
+  | "kernel";
 
 /** Exhaustive by family: a new family must say where it runs before it can be declared. */
 export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>> =
@@ -567,7 +575,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.bus": "isolated",
     "permissions.queue": "isolated",
     "permissions.outbox": "isolated",
-    "permissions.http": "server",
+    "permissions.http": "surface",
     "permissions.tools": "isolated",
     "permissions.tools.silent": "isolated",
     "permissions.hooks.observe": "isolated",
@@ -578,7 +586,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.net.privateendpoints": "isolated",
     "permissions.client": "browser",
     "ui.view": "isolated",
-    "ui.embed": "server",
+    "ui.embed": "surface",
     "ui.component": "browser",
     "ui.query": "isolated",
     "ui.action": "isolated",
@@ -605,6 +613,15 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.fullaccess.rawegress": "server",
   });
 
+/** First isolatable catalog per permission prefix. Unqualified legacy HTTP keys stay forced. */
+export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "permissions.http.public": 12,
+  "permissions.http.embed": 12,
+  "permissions.http.member": 12,
+  "permissions.http.admin": 12,
+  "ui.embed": 12,
+});
+
 /**
  * Each isolatable extension point with the {@link PERMISSION_CATALOG_VERSION} that marked it. A
  * point is marked here only by its mark task, on runtime evidence (extension permission model
@@ -614,6 +631,8 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
  * the key it forces gone.
  */
 export const ISOLATED_SINCE: Readonly<Record<string, number>> = Object.freeze({
+  "connector@1": 12,
+  "web-fetch@1": 12,
   "trigger-source@1": 2,
   // 2.5b: the brokered send path (2.3f); push-apns, push-fcm and push-jpush run on the real
   // isolated tier (plugins#491, run 48726139379)

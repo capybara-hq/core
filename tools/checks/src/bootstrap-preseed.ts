@@ -8,7 +8,11 @@ import {
   REVIEW_CONTRACT_VERSION,
   readBootstrapManifest,
 } from "@capybara-hq/kernel";
-import { ISOLATED_SINCE, PERMISSION_CATALOG_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  ISOLATED_SINCE,
+  ISOLATED_SURFACE_SINCE,
+  PERMISSION_CATALOG_VERSION,
+} from "@capybara-hq/plugin-sdk";
 import type { Finding } from "./source.js";
 
 /** The preseed record and the compose file that carries it (tools/release/src/bootstrap-preseed.ts). */
@@ -24,9 +28,8 @@ const FIX =
  * Rule `bootstrap-preseed` (offline, plan task 1.3f): the Compose quickstart's preseed was computed
  * for this tree. `docker/bootstrap-preseed.json` names the sha256 of `packages/kernel/bootstrap.json`
  * and the kernel's batch and review contracts, permission catalog version and isolated extension
- * points (`ISOLATED_SINCE`) it was computed with; any change to one of them needs the hashes
- * recomputed. Marking a point isolatable changes the review of a pin that provides it (it no longer
- * forces full access) without a catalog bump, so the points are compared, not just the version. `docker/compose.yaml` must carry exactly
+ * points and surfaces. Changing a mark can change a pin's review even within the same version.
+ * Recompute the hashes for every such change. `docker/compose.yaml` must carry exactly
  * the recorded hashes as the default of `CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS`. Whether the hashes
  * match the archives is proven by the compose smoke test, which needs the network.
  */
@@ -43,6 +46,7 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
     reviewContract?: unknown;
     catalog?: unknown;
     isolatedSince?: unknown;
+    isolatedSurfaceSince?: unknown;
     reviews?: Record<string, unknown>;
   };
   try {
@@ -78,6 +82,9 @@ export async function checkBootstrapPreseed(root: string): Promise<Finding[]> {
         `computed with isolatedSince ${canonicalPoints(preseed.isolatedSince)}, the kernel marks ${canonicalPoints(ISOLATED_SINCE)}; ${FIX}`,
       ),
     );
+  }
+  if (canonicalPoints(preseed.isolatedSurfaceSince) !== canonicalPoints(ISOLATED_SURFACE_SINCE)) {
+    findings.push(at(PRESEED_FILE, 1, `isolatedSurfaceSince differs from the catalog. ${FIX}`));
   }
   const hashes = HOSTS.map((h) => preseed.reviews?.[h]);
   if (!hashes.every((h) => typeof h === "string" && HASH.test(h))) {

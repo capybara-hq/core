@@ -7,7 +7,7 @@ const purpose = {
 
 /**
  * Fixture of `@capybara-hq/testing/isolation`: declared HTTP routes (plan task 3.2a), served
- * isolated only under the test seam's `httpRoutesFixture` until HTTP is marked isolatable.
+ * isolated since catalog 12.
  * - `GET /pid`: the answering process id (to tell the sandboxed child from the kernel), with a
  *   `set-cookie` the kernel must strip;
  * - `POST /echo/:id`: a schema-checked JSON route echoing the validated input, the path and the

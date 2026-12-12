@@ -29,31 +29,13 @@ export interface IsolationTestAdmission {
    * stop passing it.
    */
   pushProviderFixture?: true;
-  /**
-   * Its declared HTTP routes (`permissions.http`, unary) run isolated through the kernel's
-   * `http.route` path (plan task 3.2a) before the catalog marks HTTP isolatable (3.3a, after the
-   * plugin evidence and 3.2b's declared rate limits). Tests only; nothing in production sets it.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
-  /**
-   * Runs a `connector@1` provider isolated before the catalog marks the point isolatable (plan task
-   * 3.2d): the adapter is exercised in tests only; real deployments keep connectors in process.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   connectorFixture?: true;
-  /**
-   * `web-fetch@1` runs isolated through its codec (plan task 3.2e: a leased fetch, its result
-   * sink and its request bound) before the catalog marks the point isolatable (3.3a, after the
-   * plugin evidence). Tests only; nothing in production sets it.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   webFetchFixture?: true;
-  /**
-   * Its UI embeds (`ui` entries of kind `embed`, `permissions.ui.embeds`) are admitted beside an
-   * isolated server before the catalog marks embeds isolatable (plan task 3.3a, after the plugin
-   * evidence of P3.2). The embed routes stay `permissions.http` routes, so a plugin with embed
-   * routes also needs `httpRoutesFixture`. The kernel resolves an embed ticket before a route
-   * reaches the child; the child gets only the verified caller. Tests only; nothing in production
-   * sets it.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   embedsFixture?: true;
 }
 
