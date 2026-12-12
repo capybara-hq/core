@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.206
+
+### Patch Changes
+
+- 332ccd8: Pin device-local 0.1.0-rc.30 for device protocol 8 and local-agents 0.1.0-rc.8 through the
+  official marketplace. Refresh the Compose bootstrap review preseeds for the new pins.
+- Updated dependencies [0f358b8]
+  - @capybara-hq/kernel@0.1.0-rc.178
+
 ## 0.1.0-rc.205
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.178
+
+### Patch Changes
+
+- 0f358b8: Avoid reporting a missing extension handoff table and scheduling a redundant login repair when another worker finishes registering the table during a relay scan.
+
 ## 0.1.0-rc.177
 
 ### Minor Changes
