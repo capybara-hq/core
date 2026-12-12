@@ -26,12 +26,14 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
 import {
   type ProjectWriteAuthority,
   projectSignatureState,
 } from "../signing/project-signature-state.js";
 import { liveConversationDirectories } from "./conversation-directories.js";
 import { ownerRefusalOpts } from "./machine-write-roots.js";
+import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
 
@@ -172,6 +174,7 @@ export class OperationRulesService {
     private readonly profiles: Pick<PermissionProfileStore, "readRoot">,
     @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "capacity">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Inject(NetworkGrants) private readonly grants: NetworkGrants,
   ) {}
 
   /**
@@ -242,14 +245,33 @@ export class OperationRulesService {
       const approval = currentCrossingApproval(row.signature, epoch, "private-host", row.host, now);
       return approval ? [{ ...row, approval }] : [];
     });
+    const run = input.runId
+      ? await this.grants.runGrants({ orgId, deviceId, runId: input.runId })
+      : undefined;
+    const delegation = run
+      ? await liveDelegation(this.db.db, {
+          orgId,
+          deviceId,
+          rootConversationId,
+          accountId: run.source.accountId,
+          runId: input.runId,
+        })
+      : undefined;
+    const delegatedHosts =
+      run?.hosts.filter((host) =>
+        coversExpansion(delegation, false, { writeDirectories: [], hosts: [host] }),
+      ) ?? [];
     const rules = ownerOperationRules({
       place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
       directories: signedDirectories.filter(({ path }) => path !== blocked),
       now,
       remembered: signedHosts.map((r) => r.host),
-      runGrants: [],
+      runGrants: delegatedHosts,
     });
     const approvals = [
+      ...(delegation && delegatedHosts.some((h) => rules.privateHosts.includes(h))
+        ? [delegation]
+        : []),
       ...signedDirectories
         .filter((row) => rules.writeRoots.includes(row.path))
         .map((row) => row.approval),

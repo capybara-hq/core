@@ -166,6 +166,7 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
       k.app.get(PermissionProfileStore),
       k.app.get(DialInRelay),
       service,
+      k.app.get(NetworkGrants),
     ),
   );
   return { service, facts, publication, authority };

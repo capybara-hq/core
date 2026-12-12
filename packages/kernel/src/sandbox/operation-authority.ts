@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { hasUnattendedTaskRun } from "../automations/unattended.js";
+import { hasUnattendedTaskRun, unattendedTaskRunOf } from "../automations/unattended.js";
 import {
   ACTOR_DEVICE_ACCESS_REASON,
   ACTOR_NOT_DEVICE_OWNER_REASON,
@@ -37,6 +37,7 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
 import type { DeviceSandbox } from "./device-sandbox.js";
 import { hostGrantable } from "./device-sandbox.js";
 import { DEFAULT_ALLOWED_PROFILES } from "./device-sandbox-settings.js";
@@ -370,7 +371,7 @@ export class SandboxOperationAuthority {
     ctx: SandboxUseContext,
     call: PermissionCallRef,
     signal: AbortSignal,
-    crossing?: "site-access",
+    crossing?: "site-access" | "widening",
   ): Promise<PermissionReviewSnapshot> {
     const subject = await this.subjectFor(ctx);
     return withTransactionFencePrelude(
@@ -383,7 +384,7 @@ export class SandboxOperationAuthority {
     ctx: SandboxUseContext,
     call: PermissionCallRef,
     signal: AbortSignal,
-    crossing?: "site-access",
+    crossing?: "site-access" | "widening",
   ): Promise<PermissionReviewSnapshot> {
     const snapshot = await this.snapshot(
       ctx,
@@ -466,6 +467,7 @@ export class SandboxOperationAuthority {
       permissionInput?: {
         callInputHash: string;
         resolvedInputHash: string;
+        outsideSubject?: string;
         sandbox?: "escalated";
       };
     };
@@ -558,7 +560,15 @@ export class SandboxOperationAuthority {
     const privateAdditions = f.owner
       ? (grant?.expansion.hosts ?? []).filter((host) => validatePrivateHost(host).length === 0)
       : [];
-    if (f.owner && !escalated && grant?.scopeKind === "directories-and-hosts") {
+    const delegated =
+      f.owner &&
+      grant &&
+      grant.source !== "human" &&
+      (escalated || grant.scopeKind === "directories-and-hosts") &&
+      coversExpansion(f.delegation, escalated, grant.expansion)
+        ? f.delegation
+        : undefined;
+    if (f.owner && !delegated && !escalated && grant?.scopeKind === "directories-and-hosts") {
       const directory = grant.expansion.writeDirectories.some(
         (root) => !f.baseWriteDirectories.includes(root),
       );
@@ -571,7 +581,20 @@ export class SandboxOperationAuthority {
         );
     }
     let approvals = f.signedApprovals ?? [];
-    if (f.owner && escalated) {
+    if (delegated) {
+      if (!approvals.some((a) => a.statement.nonce === delegated.statement.nonce))
+        approvals = [...approvals, delegated];
+      await this.rules.withApprovals(
+        deviceId,
+        {
+          writeRoots: [...f.baseWriteDirectories, ...(grant?.expansion.writeDirectories ?? [])],
+          privateHosts: [...(f.privateHosts ?? []), ...privateAdditions],
+          publicNetwork: "open",
+          ...(escalated && { outsideSandbox: true }),
+        },
+        approvals,
+      );
+    } else if (f.owner && escalated) {
       const row =
         grant.approvalId === undefined
           ? undefined
@@ -641,6 +664,8 @@ export class SandboxOperationAuthority {
     return {
       scope,
       permissionGrantId,
+      ...(escalated &&
+        delegated && { delegatedOutsideSubject: payload.permissionInput?.outsideSubject }),
       grantedHosts: hosts,
       executionGrants,
       ...(f.projectWriteAuthority && { projectWriteAuthority: f.projectWriteAuthority }),
@@ -831,7 +856,7 @@ export class SandboxOperationAuthority {
     call: PermissionCallRef,
     signal: AbortSignal,
     captureGrant?: (grant: ExecutionGrants | undefined) => void,
-    opts: { projectUsable?: true; crossing?: "site-access"; admission?: true } = {},
+    opts: { projectUsable?: true; crossing?: "site-access" | "widening"; admission?: true } = {},
   ): Promise<PermissionReviewSnapshot> {
     signal.throwIfAborted();
     if (ctx.actor.runId && call.runId !== ctx.actor.runId)
@@ -912,6 +937,21 @@ export class SandboxOperationAuthority {
           }
         : undefined,
     );
+    const taskApproval = Boolean(
+      (opts.crossing === "widening" || opts.admission) &&
+        view.owner &&
+        unattended &&
+        ctx.actor.runId &&
+        (await unattendedTaskRunOf(this.db.db, ctx.actor.runId)),
+    );
+    const delegation =
+      view.owner && (!unattended || taskApproval)
+        ? await liveDelegation(this.db.db, {
+            ...subject,
+            accountId: ctx.actor.accountId,
+            runId: ctx.actor.runId,
+          })
+        : undefined;
     const effectiveProfile: PermissionProfile = unattended ? "request-approval" : view.profile;
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the
@@ -929,18 +969,19 @@ export class SandboxOperationAuthority {
         : null);
     // whether this call could run outside the sandbox (per-call escalation): the device's
     // outside-sandbox ceiling, which already holds the provider's support for it now
-    const escalationRefusal = unattended
-      ? ESCALATION_UNATTENDED_WHY
-      : withheld
-        ? escalationRuntimeWhy(withheld.reason)
-        : !view.outsideSandboxCeiling
-          ? escalationCeilingWhy({
-              layer: sandbox.layer.outsideSandbox,
-              boundary: sandbox.boundary,
-              description: base.description,
-              changeHint: base.changeHint,
-            })
-          : null;
+    const escalationRefusal =
+      unattended && !taskApproval
+        ? ESCALATION_UNATTENDED_WHY
+        : withheld
+          ? escalationRuntimeWhy(withheld.reason)
+          : !view.outsideSandboxCeiling
+            ? escalationCeilingWhy({
+                layer: sandbox.layer.outsideSandbox,
+                boundary: sandbox.boundary,
+                description: base.description,
+                changeHint: base.changeHint,
+              })
+            : null;
     const vector = authorityVectorFor(await this.epochs.readLocked(subject), view.owner);
     signal.throwIfAborted();
     if (!view.scopeRevision)
@@ -972,6 +1013,8 @@ export class SandboxOperationAuthority {
       // the view keeps Full access only while its consent covers the device's ceilings
       fullConsent: view.profile === "full-access",
       unattended,
+      ...(taskApproval && { taskApproval }),
+      ...(delegation && { delegation }),
       // the review and admission see the recorded context's verdict, never a wider one
       availability: withheld ?? view.availability,
       admissionRefusal: withheld?.reason ?? null,

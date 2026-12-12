@@ -69,3 +69,27 @@ export function approvalSigningRequests(detail: unknown): SigningRequest[] {
   if (!requests?.length) throw new Error("The device approval has no signing requests");
   return requests;
 }
+
+/** Switch profiles without delegating the crossings the matrix expects to ask about. */
+export async function signNarrowDelegation(
+  req: import("./runs.js").Req,
+  orgId: string,
+  deviceId: string,
+  conversationId: string,
+  signer: Awaited<ReturnType<typeof pinTestDeviceKey>>,
+) {
+  const base = `/api/v1/orgs/${orgId}`;
+  const res = await req({
+    method: "POST",
+    url: `${base}/devices/${deviceId}/delegations`,
+    payload: { conversationId, kinds: ["directory"], directories: ["/srv/unrelated"] },
+  });
+  if (res.statusCode !== 201) throw new Error(res.body);
+  const request = res.json().signingRequest as SigningRequest;
+  const result = await req({
+    method: "POST",
+    url: `${base}/signing-requests/${request.id}/assertion`,
+    payload: await signer.sign(request.statement),
+  });
+  if (result.statusCode !== 204) throw new Error(result.body);
+}

@@ -95,3 +95,25 @@ export class SigningKeyParamsDto extends createZodDto(
   z.object({ keyId: z.uuid() }),
   "SigningKeyParams",
 ) {}
+
+export const DelegationInput = z
+  .object({
+    conversationId: z.uuid().optional(),
+    taskId: z.uuid().optional(),
+    kinds: z
+      .array(z.enum(["directory", "private-host", "host-service", "outside-sandbox"]))
+      .min(1)
+      .max(4),
+    directories: z.array(z.string()).max(64).optional(),
+    hosts: z.array(z.string()).max(256).optional(),
+    services: z.array(z.string()).max(64).optional(),
+    serviceScopes: z.record(z.string(), z.json()).optional(),
+    expiresAt: z.number().int().positive().optional(),
+  })
+  .strict()
+  .refine((x) => Boolean(x.conversationId) !== Boolean(x.taskId));
+export class DelegationInputDto extends createZodDto(DelegationInput, "DelegationInput") {}
+export class DelegationParamsDto extends createZodDto(
+  z.object({ id: z.uuid(), delegationId: z.uuid() }),
+  "DelegationParams",
+) {}

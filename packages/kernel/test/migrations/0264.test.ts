@@ -65,6 +65,14 @@ it("requires a delegation to name exactly one of conversation and task", async (
   await expect(insert("both-targets", "conv-a", "task-a")).rejects.toMatchObject({ code: "23514" });
   await insert("conversation-target", "conv-a", null);
   await insert("task-target", null, "task-a");
+  await expect(insert("second-conversation", "conv-a", null)).rejects.toMatchObject({
+    code: "23505",
+  });
+  await expect(insert("second-task", null, "task-a")).rejects.toMatchObject({ code: "23505" });
+  await sql`UPDATE capybara.device_delegations SET revoked_at=now() WHERE id='task-target'`.execute(
+    db,
+  );
+  await insert("second-task", null, "task-a");
 });
 
 it("hides each org's signed approval rows from the other org", async () => {

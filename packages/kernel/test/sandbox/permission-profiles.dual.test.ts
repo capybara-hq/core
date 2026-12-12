@@ -19,7 +19,11 @@ import {
   readFakeSandboxOps,
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
-import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
+import {
+  approvalSigningRequests,
+  pinTestDeviceKey,
+  signNarrowDelegation,
+} from "../helpers/device-signing.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -735,12 +739,15 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       [`${PROJECT}/README.md`, "hello app\n"],
       [`${NOTES}/todo.txt`, "buy milk\n"],
     ]);
-    const { machine, conv, signer } = await homeProject(
+    const { machine, conv, signer, deviceId } = await homeProject(
       `Laptop off ${profile}`,
       false,
       machineAnswer(files, new Set([PROJECT, NOTES])),
     );
-    if (profile !== "request-approval") await setProfile(conv, profile);
+    if (profile !== "request-approval") {
+      await signNarrowDelegation(ownerB, orgId, deviceId, conv, signer);
+      await setProfile(conv, profile);
+    }
     const native = (op: string, path: string) =>
       machine.frames.filter(
         (f): f is KernelReq =>

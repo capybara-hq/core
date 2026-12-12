@@ -6,12 +6,14 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
+import { unattendedTaskRunOf } from "../automations/unattended.js";
 import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
 import type { PermissionCallGrantsTable } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
 import { ConversationDirectories } from "./conversation-directories.js";
 import { hostGrantable } from "./device-sandbox.js";
 import {
@@ -106,18 +108,20 @@ export class PermissionCallGrants {
       }),
       view.owner,
     );
+    const scheduled = Boolean(run?.automation_run_id && view.owner);
+    const profile = scheduled ? "request-approval" : view.profile;
     if (
       root.id !== binding.rootConversationId ||
       root.device_id !== binding.deviceId ||
-      root.automation_id ||
+      (root.automation_id && !scheduled) ||
       !run ||
       run.conversation_id !== binding.conversationId ||
       run.trigger_account_id !== binding.accountId ||
-      run.automation_run_id ||
+      (run.automation_run_id && !scheduled) ||
       !["running", "waiting", "queued"].includes(run.status) ||
       device?.owner_account_id !== binding.accountId ||
       view.availability.state !== "supported" ||
-      view.profile !== binding.profile ||
+      profile !== binding.profile ||
       view.revision !== binding.profileRevision ||
       view.scopeRevision !== binding.scopeRevision ||
       permissionScopeHash({ scopeRevision: view.scopeRevision, vector }) !==
@@ -203,13 +207,14 @@ export class PermissionCallGrants {
         "forbidden",
         "Permission proposal evidence does not match its exact directory scope",
       );
-    // the automated sources only where the profile names them as the approver of this crossing
+    // A task grant requires task lineage plus the exact signed scope checked below.
+    // Other automated sources only where the profile names them as the approver of this crossing
     // (approval-only profiles design): the review model under Approve for me and for an
     // escalation under Full access that a sub-agent asks for or that carries a credential consent
     // (the review verdict knows the consents: issuance accepts the stricter review model for any
     // Full access escalation), Full access itself for every other crossing, never a sub-agent's
-    // escalation. The person's own approval is always evidence; assertCurrent refused unattended
-    // and non-owner calls already
+    // escalation. The person's own approval is always evidence; assertCurrent checked the actor
+    // and run lineage. Automatic owner grants also need a covering signature below.
     const crossing = crossingOfCandidate(candidate);
     const approver = approverForCrossing({
       profile: b.profile,
@@ -225,12 +230,22 @@ export class PermissionCallGrants {
       approver === "review-model" ||
       (b.profile === "full-access" && crossing === "outside-sandbox");
     if (
+      (decision.source === "task-grant" && !(await unattendedTaskRunOf(this.db.db, b.runId))) ||
       (decision.source === "review-model" && !reviewModelMay) ||
       (decision.source === "full-access" && approver !== "none")
     )
       throw new ApiError("forbidden", "This profile cannot issue an automated expansion grant");
     const root = await this.profiles.readOwnedRoot(b.orgId, b.conversationId, b.accountId);
     const view = await this.facts.view(b.orgId, b.accountId, root);
+    if (
+      view.owner &&
+      decision.source !== "human" &&
+      !coversExpansion(await liveDelegation(this.db.db, b), escalation, candidate.permissionScope)
+    )
+      throw new ApiError(
+        "delegation_required",
+        "Automatic approval needs a current delegation covering this operation.",
+      );
     if (escalation) {
       // the outside-sandbox ceiling: platform, org and the provider's support for running outside
       if (

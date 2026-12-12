@@ -30,10 +30,10 @@ interface NetworkApprovalDetailBase {
   /** Set once decided: this run only, or the hosts were added to the device's list. */
   outcome?: "once" | "always";
   /**
-   * A private address ask decided automatically (the review model or Full access): a run grant
+   * An automatic private address decision grants access for this run
    * only, never remembered on the device. Absent: the person decided.
    */
-  decisionSource?: "review-model" | "full-access";
+  decisionSource?: "review-model" | "full-access" | "task-grant";
 }
 
 /**

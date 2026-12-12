@@ -204,7 +204,7 @@ export const ESCALATION_RETRY_HINT = ` If this command must reach outside the sa
  * asks the person, Approve for me asks the review model, Full access asks nobody and grants it
  * for that call within the device's ceiling for running outside the sandbox.
  */
-export type PermissionApprover = "person" | "review-model" | "none";
+export type PermissionApprover = "task" | "person" | "review-model" | "none";
 export const approverForProfile = (profile: PermissionProfile): PermissionApprover =>
   profile === "request-approval"
     ? "person"
@@ -483,12 +483,14 @@ export function buildPermissionCandidate(
         code: "escalation-unavailable",
         message: ESCALATION_JUSTIFICATION_TOO_LONG_TEXT,
       };
-    if (facts.unattended || facts.escalationRefusal)
+    if ((facts.unattended && !facts.taskApproval) || facts.escalationRefusal)
       return {
         kind: "unsupported",
         code: "escalation-unavailable",
         message: escalationRefusedText(
-          facts.unattended ? ESCALATION_UNATTENDED_WHY : (facts.escalationRefusal as string),
+          facts.unattended && !facts.taskApproval
+            ? ESCALATION_UNATTENDED_WHY
+            : (facts.escalationRefusal as string),
           facts.workingRoot,
         ),
       };

@@ -30,6 +30,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
+import { coversExpansion } from "../signing/live-delegation.js";
 import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
 import type { ManagedStartArgs } from "./held-operations.js";
 import type { KernelReadInvocation, KernelReadMethod } from "./kernel-read.js";
@@ -315,6 +316,7 @@ export class SandboxOperationIntents {
     const {
       scope: resolved,
       permissionGrantId,
+      delegatedOutsideSubject,
       grantedHosts,
       executionGrants,
       projectWriteAuthority,
@@ -352,7 +354,11 @@ export class SandboxOperationIntents {
       });
       if (
         !resolved.rules.approvals?.some(
-          ({ statement }) => statement.kind === "outside-sandbox" && statement.subject === subject,
+          (approval) =>
+            (approval.statement.kind === "outside-sandbox" &&
+              approval.statement.subject === subject) ||
+            (subject === delegatedOutsideSubject &&
+              coversExpansion(approval, true, { writeDirectories: [], hosts: [] })),
         )
       )
         throw new OutsideExecSubjectMismatch();

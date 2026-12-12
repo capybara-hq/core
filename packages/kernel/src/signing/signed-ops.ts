@@ -183,7 +183,7 @@ export class SignedOps {
     accountId: string,
     keyId: string,
     deviceId?: string,
-  ): Promise<void> {
+  ): Promise<string[]> {
     const db = this.kdb.db;
     let query = db
       .updateTable("device_delegations")
@@ -208,6 +208,7 @@ export class SignedOps {
       });
     }
     for (const [id, digests] of digestsByDevice) await this.oweRevocations(orgId, id, digests);
+    return [...digestsByDevice.keys()];
   }
 
   private async oweRevocations(orgId: string, deviceId: string, digests: string[]) {
