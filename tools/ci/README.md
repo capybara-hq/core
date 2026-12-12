@@ -74,7 +74,9 @@ harness self-test (`packages/testing/test/isolation-load.container.test.ts` with
 sandbox entry's diagnostics test (`isolation-sandbox-entry.container.test.ts`), the guard's
 container test and the checkout-free isolated plugin harness of `@capybara-hq/testing/isolation`
 (`isolation.container.test.ts`: the guard from the runtime image, an isolated test kernel), with
-the runtime evidence of each point the catalog marks isolatable (`isolation-points.container.test.ts`). On the disposable runner, the sandbox entry test verifies that the systemd
+the runtime evidence of each point the catalog marks isolatable (`isolation-points.container.test.ts`)
+and its `storage` option, a real object store beside an isolated plugin
+(`isolation-storage.container.test.ts`). On the disposable runner, the sandbox entry test verifies that the systemd
 scope keeps its explicit swap limit and that the kernel still reports zero swap after
 `systemctl daemon-reload`. The `testing-container` files run serially because the isolation stack holds a
 fixed host guard port until teardown. The job then runs the isolation-load `ci` profile with both
@@ -101,7 +103,9 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
   `isolation-counter`, `isolation-identity`, `isolation-http`, `isolation-web-fetch`,
   `isolation-embed` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
   `packages/testing/test/isolation-replicas.container.test.ts`,
-  `packages/testing/test/isolation-points.container.test.ts`, the permission catalog
+  `packages/testing/test/isolation-points.container.test.ts`,
+  `packages/testing/test/isolation-storage.container.test.ts`, the fixture `fake-object-store`
+  (the harness's `storage` option), the permission catalog
   (`packages/plugin-sdk/src/permission-catalog.ts`, which marks points isolatable),
   `packages/testing/test/isolation-load*.ts`,
   `packages/testing/test/isolation-sandbox-entry.container.test.ts`,

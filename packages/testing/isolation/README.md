@@ -77,6 +77,32 @@ await stack.stop();
   - `net`: `{ hosts: { "api.vendor.example": ["127.0.0.1"] }, ca }` maps reviewed hostnames to
     local fakes (and their TLS CA) for `ctx.net`, the identity broker and push egress; every other
     destination follows the ordinary checks.
+  - `storage`: a real object store for the kernel (file library, attachments, `ctx.storage`),
+    which the isolated tier cannot provide: `object-store@1` is not isolatable, and every
+    config-declared archive must run isolated. `true` starts a SeaweedFS container
+    (`startTestS3`, stopped by `close()`); `{ s3 }` uses one you started. The harness installs the
+    `fake-object-store` fixture (`ISOLATION_STORAGE_PLUGIN`; packing needs the optional peer
+    `@capybara-hq/plugin-tools`) the way production installs its object store: a required
+    bootstrap pin installed by the kernel's bootstrap step from an offline directory, approved
+    before the start as `capybara bootstrap approve` does (with the full access its review asks
+    for), with that S3 as its deployment config. It runs in the kernel process beside the isolated
+    plugins, is not in `kernel.plugins` and is not asserted isolated (the harness asserts it runs
+    `in_process`). `startIsolatedTestKernel` only (`startIsolatedDualReplica` refuses it).
+    `uploadLibraryFile(req, orgId, { name, contentType, bytes })` then uploads a file to the
+    signed-in user's library through the kernel's upload routes (create, the presigned form,
+    finalize) and returns its `fileId`:
+
+    ```ts
+    const kernel = await startIsolatedTestKernel({ stack, extensions: [file], storage: true });
+    const req = await login(kernel, "owner"); // after createLocalAccount
+    const orgId = await createOrg(req);
+    await enableOrgExtension(req, orgId, "my-plugin");
+    const fileId = await uploadLibraryFile(req, orgId, {
+      name: "notes.txt",
+      contentType: "text/plain",
+      bytes: new TextEncoder().encode("hello"),
+    });
+    ```
 - `expectIsolated(kernel, plugin)` fails unless the kernel's supervisor probe passed (the checks
   behind `GET /api/v1/admin/extension-isolation`) and the instance serving `plugin` runs in isolated
   lanes; `executionTierOf(kernel, plugin)` returns `isolated`, `in_process` (full access) or
