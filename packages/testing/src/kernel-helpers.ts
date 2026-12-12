@@ -382,6 +382,70 @@ export async function createOrg(req: KernelRequest, name = "Acme"): Promise<stri
   return (res.json() as { org: { id: string } }).org.id;
 }
 
+/** A file {@link uploadLibraryFile} uploads. */
+export interface LibraryFileUpload {
+  name: string;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+/**
+ * Uploads a file to `req`'s user's file library in `orgId` as the web does (`POST
+ * /api/v1/orgs/:orgId/files` with purpose `library` and the bytes' sha256, the bytes through the
+ * presigned form the kernel answers, then `POST …/files/:id/finalize`) and returns its `fileId`,
+ * ready. Needs a kernel with an object store (`fake-object-store`, or the isolation harness's
+ * `storage` option) whose presigned address this process can reach.
+ */
+export async function uploadLibraryFile(
+  req: KernelRequest,
+  orgId: string,
+  file: LibraryFileUpload,
+): Promise<string> {
+  const base = `/api/v1/orgs/${encodeURIComponent(orgId)}/files`;
+  const created = await req({
+    method: "POST",
+    url: base,
+    payload: {
+      name: file.name,
+      contentType: file.contentType,
+      size: file.bytes.byteLength,
+      sha256: createHash("sha256").update(file.bytes).digest("hex"),
+      purpose: "library",
+    },
+  });
+  expectStatus(created, 201, `create library file ${file.name}`);
+  const { file: view, upload } = created.json() as {
+    file: { id: string; status: string };
+    upload: {
+      method: "PUT" | "POST";
+      url: string;
+      headers: Record<string, string>;
+      fields?: Record<string, string>;
+    } | null;
+  };
+  // the caller already owns these bytes: the kernel made the file on its blob, ready at once
+  if (upload === null) return view.id;
+  const body = Buffer.from(file.bytes);
+  let sent: Response;
+  if (upload.method === "PUT") {
+    sent = await fetch(upload.url, { method: "PUT", headers: upload.headers, body });
+  } else {
+    // a POST policy form: the fields first, the file last
+    const form = new FormData();
+    for (const [key, value] of Object.entries(upload.fields ?? {})) form.append(key, value);
+    form.append("file", new Blob([body], { type: file.contentType }));
+    sent = await fetch(upload.url, { method: "POST", headers: upload.headers, body: form });
+  }
+  if (!sent.ok) {
+    throw new Error(
+      `upload library file ${file.name}: the store answered HTTP ${sent.status}: ${await sent.text()}`,
+    );
+  }
+  const finalized = await req({ method: "POST", url: `${base}/${view.id}/finalize` });
+  expectStatus(finalized, 200, `finalize library file ${file.name}`);
+  return view.id;
+}
+
 /**
  * Enables a loaded extension in one test org through the org admin HTTP switch.
  * Pass an org admin's request function. For a catalog-backed extension, enable its plugin first.

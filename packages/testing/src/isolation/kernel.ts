@@ -27,7 +27,8 @@ import {
   startKernelApp,
 } from "@capybara-hq/kernel";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { createFreshDatabase, startTestRedis } from "../containers.js";
+import { createFreshDatabase, startTestRedis, startTestS3, type TestS3 } from "../containers.js";
+import { packFixture } from "../fixtures.js";
 import {
   assertOfflineOfficialMarketplace,
   type TestKernel,
@@ -280,19 +281,22 @@ export interface UngrantedRevision {
  * config-declared archive whose review, on this isolation-configured host and with the test seam's
  * fixture points, asks for no full access beyond what its admission allows. An archive that needs
  * more gets no grant: like an unapproved revision in production, the kernel's start gate refuses
- * to serve it. Returns those archives.
+ * to serve it. Returns those archives. The `fullAccess` archives (the harness's own test
+ * components, such as the `storage` object store) are granted the full access their review asks
+ * for, as an operator approves a trusted bootstrap plugin.
  */
 export async function grantIsolatedRevisions(
   config: KernelConfig,
   archives: readonly string[],
   admission: Readonly<Record<string, IsolationTestAdmission>>,
   logger: KernelLogger,
+  fullAccess: readonly string[] = [],
 ): Promise<UngrantedRevision[]> {
   const ungranted: UngrantedRevision[] = [];
   const cli = await openExtensionCli(config, logger);
   try {
     const grants = cli.app.get(ExtensionRevisionGrants);
-    for (const file of archives) {
+    for (const file of [...archives, ...fullAccess]) {
       const bytes = new Uint8Array(await readFile(file));
       const pkg = await readExtensionPackage(bytes, {
         maxBytes: config.packages.maxBytes,
@@ -320,7 +324,9 @@ export async function grantIsolatedRevisions(
           ...(points !== undefined && { testIsolatedPoints: points }),
         },
       );
-      const refused = ungrantedRealms(display.execution.realms, flags);
+      const refused = fullAccess.includes(file)
+        ? []
+        : ungrantedRealms(display.execution.realms, flags);
       if (refused.length > 0) {
         ungranted.push({ plugin: name, realms: refused });
         continue;
@@ -381,6 +387,53 @@ export interface IsolatedTestKernelInput extends IsolationSeamsInput {
   config?: Record<string, unknown>;
   /** JSON log lines at `log.level` and above (discarded by default). */
   log?: { level: LogLevel; write: (line: string) => void };
+  /**
+   * A real object store for the kernel (the file library, attachments, `ctx.storage`), which the
+   * isolated tier cannot provide (`object-store@1` is not isolatable). `true` starts a SeaweedFS
+   * container (`startTestS3`, stopped by `close()`); `{ s3 }` uses one of yours. The harness packs
+   * the `fake-object-store` fixture ({@link ISOLATION_STORAGE_PLUGIN}), declares it in the config
+   * with that S3 as its deployment config and grants it the full access its review asks for (as
+   * an operator approves the official object store), so it runs in the kernel process next to
+   * the isolated plugins under test. It is not one of `plugins` and is not asserted isolated.
+   * Needs the optional peer `@capybara-hq/plugin-tools` (packing).
+   */
+  storage?: true | { s3: Omit<TestS3, "stop"> };
+}
+
+/** The plugin name of the object store the `storage` option loads (in process, full access). */
+export const ISOLATION_STORAGE_PLUGIN = "fake-object-store";
+
+/**
+ * The `storage` option's object store: the packed `fake-object-store` archive and its deployment
+ * config on the given or a started S3. Undefined without the option.
+ */
+async function prepareStorage(
+  storage: IsolatedTestKernelInput["storage"],
+  cleanups: (() => Promise<unknown>)[],
+): Promise<{ archive: string; config: Record<string, unknown> } | undefined> {
+  if (storage === undefined) return undefined;
+  let s3: Omit<TestS3, "stop">;
+  if (storage === true) {
+    const started = await startTestS3();
+    cleanups.push(() => started.stop());
+    s3 = started;
+  } else {
+    s3 = storage.s3;
+  }
+  const dir = await mkdtemp(join(tmpdir(), "capybara-isolated-storage-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const { file } = await packFixture(ISOLATION_STORAGE_PLUGIN, dir);
+  return {
+    archive: file,
+    config: {
+      endpoint: s3.endpoint,
+      region: s3.region,
+      bucket: s3.bucket,
+      accessKeyId: s3.accessKey,
+      secretAccessKey: s3.secretKey,
+      forcePathStyle: true,
+    },
+  };
 }
 
 /** The plugin name in a packed archive's manifest. */
@@ -439,6 +492,11 @@ export async function prepareIsolatedKernel(
 ): Promise<PreparedIsolatedKernel> {
   assertArchivePaths(input.extensions);
   const plugins = await Promise.all(input.extensions.map(pluginNameOf));
+  if (input.storage !== undefined && plugins.includes(ISOLATION_STORAGE_PLUGIN)) {
+    throw new Error(
+      `the storage option loads ${ISOLATION_STORAGE_PLUGIN} itself: do not pass it among the isolated archives`,
+    );
+  }
   const seams = isolationTestSeams(input, plugins);
   const cacheDir = await mkdtemp(join(tmpdir(), "capybara-isolated-kernel-"));
   cleanups.push(() => rm(cacheDir, { recursive: true, force: true }));
@@ -449,20 +507,31 @@ export async function prepareIsolatedKernel(
     cleanups.push(() => redis.stop());
     redisUrl = redis.url;
   }
+  const storage = await prepareStorage(input.storage, cleanups);
   const fresh = await createFreshDatabase(postgres.adminUrl);
   cleanups.push(() => fresh.drop());
-  await registerTestExtensionNames(plugins);
+  await registerTestExtensionNames(
+    storage === undefined ? plugins : [...plugins, ISOLATION_STORAGE_PLUGIN],
+  );
   const db = await prepareRlsTestDb({
     ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
     rls: "enforce",
   });
+  let overrides = input.config;
+  if (storage !== undefined) {
+    const extensionConfig = (overrides?.extensionConfig ?? {}) as Record<string, unknown>;
+    overrides = {
+      ...overrides,
+      extensionConfig: { ...extensionConfig, [ISOLATION_STORAGE_PLUGIN]: storage.config },
+    };
+  }
   const options: IsolatedKernelConfigOptions = {
     redisUrl,
     db,
     isolation: { ...input.stack.isolation, postgresSocket: postgres.socket },
-    extensions: input.extensions,
+    extensions: storage === undefined ? input.extensions : [...input.extensions, storage.archive],
     cacheDir,
-    ...(input.config !== undefined && { overrides: input.config }),
+    ...(overrides !== undefined && { overrides }),
   };
   // the replicas' children parse the same input themselves
   const configInput = isolatedKernelConfigInput(options);
@@ -476,6 +545,7 @@ export async function prepareIsolatedKernel(
     input.extensions,
     input.admission ?? {},
     logger,
+    storage === undefined ? [] : [storage.archive],
   );
   return {
     plugins,
@@ -565,6 +635,14 @@ export async function startIsolatedTestKernel(
     }
     try {
       for (const plugin of plugins) await expectIsolated({ app }, plugin);
+      if (input.storage !== undefined) {
+        const tier = executionTierOf({ app }, ISOLATION_STORAGE_PLUGIN);
+        if (tier !== "in_process") {
+          throw new Error(
+            `the storage option's ${ISOLATION_STORAGE_PLUGIN} should run in the kernel process, but it is ${tier}`,
+          );
+        }
+      }
     } catch (error) {
       await closeKernel();
       throw error;

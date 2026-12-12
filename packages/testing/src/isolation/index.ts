@@ -4,6 +4,7 @@
  * host setup (a dedicated user-namespaced Docker Engine and a guard state directory).
  */
 export { packPluginArchive } from "../fixtures.js";
+export { type LibraryFileUpload, uploadLibraryFile } from "../kernel-helpers.js";
 export { ENGINE_API, engineGet, type ResolvedRuntimeImage, resolveRuntimeImage } from "./engine.js";
 export {
   admissionPoints,
@@ -11,6 +12,7 @@ export {
   type ExecutionTier,
   executionTierOf,
   expectIsolated,
+  ISOLATION_STORAGE_PLUGIN,
   type IsolatedKernelConfigOptions,
   type IsolatedTestKernel,
   type IsolatedTestKernelInput,
