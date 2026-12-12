@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecResult } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { discardSpareWorker, startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
@@ -18,6 +18,8 @@ beforeAll(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "cap-mac-toolhome-")));
 });
 afterAll(async () => {
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   await removeTempParent(DEVICE_ID);
   await workspace.cleanup();
   if (root) await rm(root, { recursive: true, force: true });

@@ -11,7 +11,7 @@ import {
 } from "../src/exec/mac-orphans.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import { digest } from "../src/exec/operation-types.js";
-import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
+import { discardSpareWorker, type MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
@@ -21,11 +21,15 @@ beforeAll(async () => {
   Object.assign(workspace, await sealWorkspaceRuntime());
 });
 afterAll(async () => {
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   await workspace.cleanup();
 });
 
 const dirs: string[] = [];
 afterEach(async () => {
+  // a sandboxed command's end may still be staging a spare in a state directory: wait for it
+  await discardSpareWorker();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 const rules = {

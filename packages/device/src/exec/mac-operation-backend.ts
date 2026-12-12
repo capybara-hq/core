@@ -476,7 +476,7 @@ export async function createMacOperationBackend(
         // final: no spare is started or kept for this backend from here on (a start in flight
         // ends at its next step, an idle spare is ended now)
         disposed = true;
-        discardSpareWorker();
+        void discardSpareWorker();
         stopWatch?.();
         stopWatch = undefined;
       },

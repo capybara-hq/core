@@ -11,6 +11,7 @@ import type {
   SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { discardSpareWorker } from "../src/exec/operation-worker.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
 import { createRuntimeBackend } from "./helpers/runtime-backend.js";
@@ -61,6 +62,8 @@ beforeAll(async () => {
   internet = await reachable("1.1.1.1", 443);
 });
 afterAll(async () => {
+  // a command's end may be staging a spare in the state directory: wait for it
+  await discardSpareWorker();
   await removeTempParent(DEVICE_ID);
   server?.closeAllConnections();
   await new Promise<void>((r) => (server ? server.close(() => r()) : r()));

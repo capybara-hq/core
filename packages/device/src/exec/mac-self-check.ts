@@ -105,6 +105,10 @@ export async function macRestrictedSelfCheck(
       runtimeHash,
       beforeLaunch: async () => signal.throwIfAborted(),
       onLaunch: async () => {},
+      // no spare worker: the check answers only once nothing of it still writes in the state
+      // directory (a spare's start stages its source there after the command ended), as the
+      // Linux probe does
+      spareWorker: () => false,
       args: {
         command:
           // exit 3, 4, 5, 6: a refused action went through; 7, 8: a positive control failed (a

@@ -518,15 +518,20 @@ export async function spareWorkerLoaded(): Promise<boolean | undefined> {
 
 /**
  * Ends the spare worker, if any, and any spare still starting (a superseded backend, a test's
- * clean-up).
+ * clean-up). The end is decided at once; the returned promise settles once a start that was in
+ * flight has stopped touching the state directory (it may still be staging the worker's source
+ * there), so a caller that removes the directory awaits it first.
  */
-export function discardSpareWorker(): void {
+export function discardSpareWorker(): Promise<void> {
   spareEpoch++;
   const s = spare;
   spare = undefined;
-  if (!s) return;
-  clearTimeout(s.timer);
-  if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+  if (s) {
+    clearTimeout(s.timer);
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+  }
+  // a start in flight keeps nothing now: it checks the epoch after every step (startSpareWorker)
+  return warming ?? Promise.resolve();
 }
 
 /**
@@ -610,7 +615,7 @@ async function startSpareWorker(
     sealed = undefined;
     child.send({ type: "load", runtime: held.entry }, () => {});
     const timer = setTimeout(() => {
-      if (spare?.child === child) discardSpareWorker();
+      if (spare?.child === child) void discardSpareWorker();
     }, SPARE_WORKER_IDLE_MS);
     timer.unref();
     // an idle spare never keeps this program alive

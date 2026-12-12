@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { ExecResult } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  discardSpareWorker,
   MAC_SERVICE_CHROMIUM_MACH_NAMES,
   macServiceMachRules,
   startMacOperationWorker,
@@ -146,6 +147,8 @@ describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "cap-mac-mach-")));
   });
   afterAll(async () => {
+    // a command's end may be staging a spare in the state directory: wait for it
+    await discardSpareWorker();
     await removeTempParent(DEVICE_ID);
     await workspace.cleanup();
     if (root !== "") await rm(root, { recursive: true, force: true });
