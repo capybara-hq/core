@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.122";
+export const SDK_VERSION = "0.1.0-rc.123";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./avatar-presets.js";

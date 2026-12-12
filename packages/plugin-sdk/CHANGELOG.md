@@ -1,5 +1,25 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.123
+
+### Minor Changes
+
+- 471b38b: Add the optional named device Engine client and a sensitive permission per broker in
+  catalog 13. The declaration alone grants no access. Keep existing device providers on
+  their current transport pending verified backend identity and deployment support.
+
+### Patch Changes
+
+- dd54dad: Permission catalog 12 admits connector@1, web-fetch@1, declared HTTP routes and UI embeds
+  to isolation. Other server full-access reasons still apply. Pause approvals of affected
+  revisions while replicas run different catalogs. After all replicas upgrade, the kernel
+  retires obsolete server full-access reasons. Rolling back may require a new review.
+  
+  Before upgrading the kernel, upgrade and review any independently managed Jina installation
+  at 0.1.0-rc.16 or earlier, including extra pins, to 0.1.0-rc.17 or later. Without its reader
+  credential placement, isolated web fetch fails with an authentication error. The shipped
+  bootstrap already pins rc.17.
+
 ## 0.1.0-rc.122
 
 ### Patch Changes
