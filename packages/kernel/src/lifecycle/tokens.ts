@@ -46,6 +46,15 @@ export interface IsolationTestAdmission {
    * plugin evidence). Tests only; nothing in production sets it.
    */
   webFetchFixture?: true;
+  /**
+   * Its UI embeds (`ui` entries of kind `embed`, `permissions.ui.embeds`) are admitted beside an
+   * isolated server before the catalog marks embeds isolatable (plan task 3.3a, after the plugin
+   * evidence of P3.2). The embed routes stay `permissions.http` routes, so a plugin with embed
+   * routes also needs `httpRoutesFixture`. The kernel resolves an embed ticket before a route
+   * reaches the child; the child gets only the verified caller. Tests only; nothing in production
+   * sets it.
+   */
+  embedsFixture?: true;
 }
 
 /** One entry of the isolation test seam's `net.hosts` (see {@link KernelIsolationTestSeams}). */

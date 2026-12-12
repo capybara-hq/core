@@ -211,6 +211,11 @@ describe("testIsolatedPointsFor", () => {
         "p",
       ),
     ).toEqual(["identity-source@1", "push-provider@1"]);
+    // embedsFixture gives the ui.embed fixture point, only for the plugin it names (P3.2)
+    expect(
+      testIsolatedPointsFor(seams({ p: { embedsFixture: true, httpRoutesFixture: true } }), "p"),
+    ).toEqual(["permissions.http", "ui.embed"]);
+    expect(testIsolatedPointsFor(seams({ p: { embedsFixture: true } }), "q")).toBeUndefined();
   });
 
   it("accepts no free-form point and no inherited name", () => {

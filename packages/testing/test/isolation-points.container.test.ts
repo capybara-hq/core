@@ -428,6 +428,81 @@ describe.skipIf(skip !== null)(
       );
     });
 
+    it("UI embeds (P3.2, test seam): refused without embedsFixture, even with httpRoutesFixture", async () => {
+      const work = await mkdtemp(join(tmpdir(), "isolation-points-embed-refused-"));
+      dirs.push(work);
+      const archive = await packPluginArchive(fakeExtensionDir("isolation-embed"), work);
+      for (const admission of [undefined, { httpRoutesFixture: true as const }]) {
+        // the review places the embed in server full access, so the harness grants nothing and
+        // the kernel's start gate refuses to serve it
+        await expect(
+          startIsolatedTestKernel({
+            stack: await sharedStack(),
+            extensions: [archive.file],
+            config: { roles: ["api", "worker"] },
+            ...(admission && { admission: { "isolation-embed": admission } }),
+          }),
+        ).rejects.toThrow(
+          "isolated test kernel refused: isolation-embed needs full access (server)",
+        );
+      }
+    });
+
+    it("UI embeds (P3.2, test seam): the ticket resolved by the kernel, the routes by the child", async () => {
+      await withIsolatedPoint(
+        "isolation-embed",
+        async (kernel, orgId) => {
+          const req = await login(kernel, "points-admin");
+          // the embed is listed and its ticket minted from the manifest, as in process
+          const listed = await req({
+            method: "GET",
+            url: `/api/v1/orgs/${orgId}/ui/contributions?slot=org.page`,
+          });
+          expect(listed.statusCode, listed.body).toBe(200);
+          expect(listed.json().items).toContainEqual(
+            expect.objectContaining({ plugin: "isolation-embed", id: "board", kind: "embed" }),
+          );
+          const issued = await req({
+            method: "POST",
+            url: `/api/v1/orgs/${orgId}/ui/embeds/isolation-embed/board/token`,
+            payload: {},
+          });
+          expect(issued.statusCode, issued.body).toBe(200);
+          const { token, src } = issued.json() as { token: string; src: string };
+          expect(src).toBe("/plugin-ui/isolation-embed/board");
+          // the page an iframe loads, answered by the sandboxed child
+          const page = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-embed/ui/board",
+          });
+          expect(page.statusCode, page.body).toBe(200);
+          expect(answeringProcess(page.body)).not.toBe(process.pid);
+          // an embed route without a ticket never reaches the child
+          const anonymous = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-embed/ui/claims",
+          });
+          expect(anonymous.statusCode).toBe(401);
+          // with the ticket: the kernel verified it, the child got the resolved caller
+          const claims = await kernel.http.inject({
+            method: "GET",
+            url: "/plugins/isolation-embed/ui/claims",
+            headers: { authorization: `Bearer ${token}` },
+          });
+          expect(claims.statusCode, claims.body).toBe(200);
+          const body = claims.json() as { caller: Record<string, unknown>; pid: number };
+          expect(body.pid).not.toBe(process.pid);
+          expect(body.caller).toMatchObject({
+            access: "embed",
+            scope: "org",
+            orgId,
+            contribution: "board",
+          });
+        },
+        { embedsFixture: true, httpRoutesFixture: true },
+      );
+    });
+
     it("web-fetch@1 (3.2e, test seam): each hop brokered and bounded, the page through the sink", async () => {
       const host = "fetch.isolation.test";
       const { cert, key } = selfSigned([host], ["127.0.0.1"]);

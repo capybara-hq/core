@@ -118,6 +118,8 @@ function forcedRealm(
       // tests only (the isolation test seam, plan task 3.2a): declared routes treated as isolatable
       if (match.family === "permissions.http" && testIsolatedPoints?.includes("permissions.http"))
         return undefined;
+      // tests only (the isolation test seam's `embedsFixture`, P3.2): UI embeds treated as isolatable
+      if (match.family === "ui.embed" && testIsolatedPoints?.includes("ui.embed")) return undefined;
       return { realm: fit, forcingKey: key };
     case "point": {
       const point = match.declaration;

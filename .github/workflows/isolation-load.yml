@@ -69,6 +69,7 @@ on:
       - 'packages/testing/fixtures/extensions/isolation-identity/**'
       - 'packages/testing/fixtures/extensions/isolation-http/**'
       - 'packages/testing/fixtures/extensions/isolation-web-fetch/**'
+      - 'packages/testing/fixtures/extensions/isolation-embed/**'
       - 'packages/testing/test/isolation-points.container.test.ts'
       - 'packages/plugin-sdk/src/permission-catalog.ts'
       - 'packages/testing/src/replica-runner.ts'

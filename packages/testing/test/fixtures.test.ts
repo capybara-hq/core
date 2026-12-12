@@ -139,6 +139,7 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "isolation-file-preview": { provides: ["file-preview@1"] },
   "isolation-counter": { provides: ["counter@1"] },
   "isolation-http": { provides: [] },
+  "isolation-embed": { provides: [] },
   "isolation-identity": { provides: ["identity-source@1"] },
 };
 
