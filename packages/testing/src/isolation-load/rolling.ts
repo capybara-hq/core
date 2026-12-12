@@ -30,6 +30,7 @@ interface Driver {
   dispatches(id: string): readonly number[];
   send(replica: number, id: string): Promise<{ id: string; version: string; pid: number }>;
   replace(): Promise<void>;
+  targetVersion: string;
   upgrade(): Promise<void>;
 }
 
@@ -66,7 +67,11 @@ export async function runRollingLoad(driver: Driver) {
         const response = await driver.send(group.replica, id);
         if (response.id !== id) throw new Error("Mismatched response id");
         const launched = driver.launchedAt(response.pid);
-        if (launched === undefined || response.version !== group.version)
+        if (
+          launched === undefined ||
+          (response.version !== group.version &&
+            !(name === "install" && response.version === driver.targetVersion))
+        )
           throw new Error("Unexpected child or revision");
         samples.push({
           launchedMs: launched - start,
@@ -152,6 +157,10 @@ export async function runRollingLoad(driver: Driver) {
     );
     const overloaded = samples.filter((s) => s.outcome === "overloaded").length;
     const cancellations = samples.filter((s) => s.outcome === "draining").length;
+    const frozen = samples.filter((s) => s.group.frozen);
+    const frozenCompleted = frozen.filter(
+      (s) => s.outcome === "completed" && s.version === driver.targetVersion,
+    ).length;
     const failed = samples.filter((s) => s.outcome === "failed").length;
 
     if (
@@ -162,7 +171,8 @@ export async function runRollingLoad(driver: Driver) {
       duplicates ||
       overloaded ||
       failed ||
-      (name !== "install" && cancellations > 0) ||
+      cancellations > 0 ||
+      frozenCompleted !== frozen.length ||
       !completed.length ||
       samples.length !== offered
     )
@@ -181,7 +191,8 @@ export async function runRollingLoad(driver: Driver) {
       maxAdmissionGapMs,
       maxCompletionGapMs: Math.max(gap, elapsed - previous),
       minReady,
-      frozenOffers: samples.filter((s) => s.group.frozen).length,
+      frozenOffers: frozen.length,
+      frozenCompleted,
       laneStarts: driver.starts() - starts,
       coldFirstCalls,
       coldFallbacks,

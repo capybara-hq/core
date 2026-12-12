@@ -665,8 +665,10 @@ machine. Use the Engine profiles above for containment and capacity measurements
 The JSON includes scheduled and actual send times, child admission notifications over IPC,
 reply markers and latency from both send and scheduled arrival. Check the per-second counts,
 maximum admission and completion gaps alongside p95 for completed calls. The baseline ratios
-include the whole transition in elapsed time. A typed drain before dispatch is a failed-closed
-policy decision and counts against throughput. It must have zero child admissions. Every
-completed request must have exactly one admission and return the sampled revision from a
-child that started before the request. The ready count samples physical warm lanes per offer,
+include the whole transition in elapsed time. Every offer must complete with exactly one child
+admission. The response must come from a prewarmed child on the sampled revision or, during
+publication, its exact successor. Frozen arrivals must all finish on the successor. Any drain
+counts as a violation in this workload. Separate reservation tests cover bound calls that
+must drain. The short CI scenario waits for a frozen offer on each replica before publication.
+The measurement run leaves the freeze duration untouched. The ready count samples physical warm lanes per offer,
 including lanes temporarily frozen for admission. Frozen offers are reported separately.

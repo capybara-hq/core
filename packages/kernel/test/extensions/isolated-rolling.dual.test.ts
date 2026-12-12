@@ -296,6 +296,7 @@ it("serves warm policy requests through real child processes across an install b
       }
       return warm.call(this, targets, signal, reason);
     });
+    const publish = store.publish.bind(store);
     const publisher = vi.spyOn(store, "publish");
     // Lose the first hint completely, then drive the normal reconcile fallback.
     const missed = gate();
@@ -426,7 +427,16 @@ it("serves warm policy requests through real child processes across an install b
         throw error;
       }
     });
+    const frozenArrivals = new Set<number>();
+    // The short CI scenario must exercise both queues even on a fast machine.
+    // The measurement run never extends the freeze.
+    if (!reportPath)
+      publisher.mockImplementationOnce(async (...args) => {
+        await vi.waitFor(() => expect(frozenArrivals.size).toBe(2), { timeout: 2500 });
+        return publish(...args);
+      });
     const report = await runRollingLoad({
+      targetVersion: "4.0.0",
       rate: 40,
       minimumMs: reportPath ? 5000 : 1000,
       snapshot: () =>
@@ -446,6 +456,7 @@ it("serves warm policy requests through real child processes across an install b
         call.run({}, async () => {
           const app = apps.find((a) => ids.get(a) === replica);
           if (!app) throw new Error("Missing replica");
+          if (lanes(app).frozen) frozenArrivals.add(replica);
           try {
             const pending = request(app, id);
             if (app === first) retiring.add(pending);
@@ -479,6 +490,9 @@ it("serves warm policy requests through real child processes across an install b
       },
     });
     if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2));
+    const cutover = report.phases.at(-1);
+    expect.soft(cutover?.completed).toBe(cutover?.offered);
+    expect.soft(cutover?.frozenCompleted).toBe(cutover?.frozenOffers);
     expect(report.violations).toEqual([]);
     expect(report.phases.map((p) => p.laneStarts)).toEqual([0, 1, 2]);
     for (const replica of [1, 2])
