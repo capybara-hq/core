@@ -183,7 +183,8 @@ export type ChildBrokerCall = (
 // membership nonce on every attach. Only a single worker ever sees that org's config.
 export const poolInitSchema = childInitSchema
   .omit({ mode: true, orgId: true })
-  .required({ db: true });
+  .required({ db: true })
+  .extend({ memberLimit: z.number().int().min(1).max(8).default(2) });
 export const poolMemberSchema = z.strictObject({ orgId: boundedId, generation: boundedId });
 export const poolCallSchema = poolMemberSchema.extend({
   method: z.enum(["config.prepare", "config.retire", "invoke"]),

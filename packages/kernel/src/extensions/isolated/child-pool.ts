@@ -15,9 +15,6 @@ import {
 } from "./rpc.js";
 import { workerTransport } from "./worker-transport.js";
 
-// Prototype ceiling under the standard sandbox's existing PID and memory limits.
-const MAX_MEMBERS = 2;
-
 interface Member {
   generation: string;
   worker: Worker;
@@ -34,7 +31,7 @@ export function createChildPool(
 ) {
   const parsed = poolInitSchema.safeParse(init);
   if (!parsed.success) throw new IsolatedRpcError("invalid");
-  const base = parsed.data;
+  const { memberLimit, ...base } = parsed.data;
   if (base.receiveBudget) ingress.raise(base.receiveBudget);
   const members = new Map<string, Member>();
   const live = new Map<string, Member>();
@@ -56,7 +53,7 @@ export function createChildPool(
 
   async function attach(orgId: string, generation: string, signal: AbortSignal) {
     if (members.has(orgId)) throw new IsolatedRpcError("refused");
-    if (members.size >= MAX_MEMBERS) throw new IsolatedRpcError("overloaded");
+    if (members.size >= memberLimit) throw new IsolatedRpcError("overloaded");
     const { port1, port2 } = new MessageChannel();
     const worker = new Worker(new URL("./member-worker.js", import.meta.url), {
       workerData: { port: port2, root },

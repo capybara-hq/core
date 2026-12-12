@@ -63,12 +63,15 @@ trusted to judge them. Every other `.github/` file goes to the script (`GITHUB_N
 ## The isolation-load job (advisory)
 
 The manual `pool_density` input defaults to false. When enabled, it runs only the Worker
-comparison after the same Engine setup. Four rounds alternate arm order. Each arm runs two
-orgs at 20 paired calls/s with one broker callback per call. The `isolation-load` artifact
-includes `pool-density/{samples,summary}.json`. Cold time includes admission through the first
-result. The second pooled org reuses the process. Incremental RSS uses the change in child
-process RSS after each attach. Resident RSS per org includes PID 1 once per sandbox. These
-are relative measurements on one runner, with no preset tuning or release qualification.
+comparison after the same Engine setup. Four rounds alternate arm order. For each target of 1, 2, 4 and 8 orgs,
+each arm starts fresh and issues 64 concurrent batches at 20 calls/s per org with one broker
+callback per call. The `isolation-load` artifact includes `pool-density/{samples,summary}.json`
+and Engine OOM and exit events in `pool-density/events.txt`. Cold time includes admission
+through the first result. Resident memory sums one cgroup v2 `memory.current` reading per
+sandbox after warm calls. Marginal bytes divide the change in mean totals by the number of
+added orgs. A disconnected pool records the last successful count for comparison with Engine
+events. Incomplete runs contribute no resident totals. These measurements are relative to
+one runner and do not tune presets or qualify a release.
 
 The separate `.github/workflows/isolation-load.yml` runs the isolated extension host for real,
 which no other job and none of our hosts (cgroup v1, kernel 4.18) can do: plan task 1.4g of the

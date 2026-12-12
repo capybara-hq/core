@@ -29,7 +29,7 @@ async function run() {
       const { createChildPool } = await import("./child-pool.js");
       signal.throwIfAborted();
       session = createChildPool(ISOLATED_PACKAGE_ROOT, payload, send, ingress);
-      return { rss: process.memoryUsage.rss() };
+      return null;
     }
     if (method !== "initialize") throw new IsolatedRpcError("refused");
     const { createChildSession, childFailureDetail } = await import("./child-session.js");

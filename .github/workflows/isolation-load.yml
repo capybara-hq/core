@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       pool_density:
-        description: Compare two org Workers with two dedicated standard lanes on this runner
+        description: Compare 1/2/4/8 org Workers with dedicated standard lanes on this runner
         type: boolean
         default: false
       stream_base:
@@ -203,6 +203,12 @@ jobs:
       - name: Measure pooled worker density
         if: github.event_name == 'workflow_dispatch' && inputs.pool_density
         run: |
+          mkdir -p "$OUT/pool-density"
+          docker -H "unix://$ENGINE_SOCKET" events --filter type=container --filter event=oom --filter event=die \
+            --format '{{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} {{.Actor.Attributes.exitCode}}' \
+            > "$OUT/pool-density/events.txt" &
+          events=$!
+          trap 'kill "$events" || true' EXIT
           pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
             packages/testing/src/isolation-load/pool-density.ts "$OUT/pool-density"
 

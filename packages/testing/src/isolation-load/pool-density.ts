@@ -1,11 +1,11 @@
-/** Manual same-runner comparison of two resident orgs, through the real guard and runtime. */
+/** Manual same-runner comparison of 1/2/4/8 resident orgs, through the real guard and runtime. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pace } from "node:timers/promises";
-import { IsolatedRpcPeer } from "../../../kernel/src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, IsolatedRpcPeer } from "../../../kernel/src/extensions/isolated/rpc.js";
 import {
   type ExtensionSandbox,
   startExtensionSandbox,
@@ -16,7 +16,7 @@ import { type IsolationStack, startInfra } from "./infra.js";
 import { summarize } from "./stats.js";
 
 // The only data is synthetic. Check module, setup closure and dependency isolation on every call.
-const fixture = String.raw`
+const fixture = `
 import {threadId} from "node:worker_threads";
 import {readFileSync} from "node:fs";
 import {remember} from "./dependency.mjs";
@@ -31,8 +31,7 @@ export default {name:"pool-density",version:"1.0.0",sdk:"*",provides:[],
    setupOrg??=org;
    const broker=await ctx.kv.get("same-key");
    const sample=input.sample?{
-    rss:process.memoryUsage.rss(),
-    supervisor:Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync("/proc/1/status","utf8"))[1])*1024,
+    tasks:Number(readFileSync("/sys/fs/cgroup/pids.current","utf8")),
     current:Number(readFileSync("/sys/fs/cgroup/memory.current","utf8"))
    }:{};
    return {moduleOrg,setupOrg,dependency:remember(org),broker,pid:process.pid,threadId,...sample};
@@ -46,13 +45,13 @@ interface Reply {
   broker: string;
   pid: number;
   threadId: number;
-  rss: number;
-  supervisor: number;
+  tasks: number;
   current: number;
 }
 type Arm = "pooled" | "dedicated";
 const rounds = 4;
-const pairs = 64;
+const batches = 64;
+const targets = [1, 2, 4, 8];
 const periodMs = 50;
 const raw: {
   arm: Arm;
@@ -60,8 +59,8 @@ const raw: {
   org: string;
   phase: string;
   ms: number;
-  rss?: number;
-  supervisor?: number;
+  target: number;
+  tasks?: number;
   current?: number;
   threadId?: number;
   pid?: number;
@@ -69,15 +68,25 @@ const raw: {
 const measured: {
   arm: Arm;
   round: number;
-  workers: number;
-  lanes: number;
-  perOrgRss: number;
-  warmRss: number;
-  warmP95: number;
+  target: number;
+  ids: string[];
   coldMs: number[];
-  incrementBytes: number[];
+  attachedBytes: number[];
+  failure?: { phase: string; attempt: number; code: string };
+  residentBytes?: number;
+  warmP95?: number | null;
 }[] = [];
-async function sample(isolation: IsolationStack, root: string, arm: Arm, round: number) {
+async function sample(
+  isolation: IsolationStack,
+  root: string,
+  arm: Arm,
+  round: number,
+  target: number,
+) {
+  const ids: string[] = [];
+  const coldMs: number[] = [];
+  const attachedBytes: number[] = [];
+  const trial = { arm, round, target, ids, coldMs, attachedBytes };
   const pooled = arm === "pooled";
   const sandboxes: ExtensionSandbox[] = [];
   const invocations = new Map<string, string>();
@@ -90,12 +99,14 @@ async function sample(isolation: IsolationStack, root: string, arm: Arm, round: 
     },
   };
   async function launch() {
+    const sandboxId = randomUUID();
+    ids.push(sandboxId);
     const sandbox = await startExtensionSandbox({
       engineUrl: isolation.engineUrl,
       image: isolation.image,
       packageRoot: root,
       stagingDir: isolation.socketDir,
-      sandboxId: randomUUID(),
+      sandboxId,
       laneClass: "standard",
       priority: "demand",
     });
@@ -137,9 +148,9 @@ async function sample(isolation: IsolationStack, root: string, arm: Arm, round: 
         const ms = performance.now() - started;
         for (const value of [reply.moduleOrg, reply.setupOrg, reply.dependency, reply.broker])
           assert.equal(value, org);
-        const { pid, threadId, rss, supervisor, current } = reply;
-        if (phase !== "warm") assert.ok(rss > 0 && supervisor > 0 && current > 0);
-        raw.push({ arm, round, org, phase, ms, pid, threadId, rss, supervisor, current });
+        const { pid, threadId, tasks, current } = reply;
+        if (phase !== "warm") assert.ok(tasks > 0 && current > 0);
+        raw.push({ arm, round, target, org, phase, ms, pid, threadId, tasks, current });
         return reply;
       } finally {
         invocations.delete(invocation);
@@ -147,67 +158,79 @@ async function sample(isolation: IsolationStack, root: string, arm: Arm, round: 
     }
     return { peer, member, attach, probe };
   }
+  const bindings: ReturnType<typeof bind>[] = [];
+  const threads = new Set<number>();
+  let phase = "attach";
   try {
     const start = performance.now();
     const one = await launch();
-    const baseline = pooled
-      ? ((await one.call("pool.initialize", init)) as { rss: number }).rss
-      : 0;
-    const a = bind(one, "A");
-    await a.attach();
-    const first = await a.probe("first");
-    const coldA = performance.now() - start;
-    raw.push({ arm, round, org: "A", phase: "cold", ms: coldA, rss: baseline });
-    const next = performance.now();
-    const b = bind(pooled ? one : await launch(), "B");
-    await b.attach();
-    const second = await b.probe("second");
-    const coldB = performance.now() - next;
-    raw.push({ arm, round, org: "B", phase: "cold", ms: coldB });
-    if (pooled) {
-      assert.equal(first.pid, second.pid);
-      assert.ok(first.threadId > 0 && second.threadId > 0 && first.threadId !== second.threadId);
-    } else assert.equal(first.threadId + second.threadId, 0);
+    if (pooled) await one.call("pool.initialize", { ...init, memberLimit: target });
+    for (let n = 1; n <= target; n++) {
+      const since = n === 1 ? start : performance.now();
+      const org = String(n);
+      const binding = bind(pooled || n === 1 ? one : await launch(), org);
+      await binding.attach();
+      const result = await binding.probe("attached");
+      const ms = performance.now() - since;
+      coldMs.push(ms);
+      raw.push({ arm, round, target, org, phase: "cold", ms });
+      bindings.push(binding);
+      const previous = attachedBytes.at(-1) ?? 0;
+      attachedBytes.push(pooled ? result.current : previous + result.current);
+      if (pooled) {
+        assert.ok(result.threadId > 0);
+        threads.add(result.threadId);
+        assert.equal(threads.size, n);
+      } else assert.equal(result.threadId, 0);
+    }
+    phase = "warm";
     const before = raw.length;
     const startWarm = performance.now();
-    for (let index = 0; index < pairs; index++) {
+    for (let index = 0; index < batches; index++) {
       const wait = startWarm + index * periodMs - performance.now();
       if (wait > 0) await pace(wait);
-      await Promise.all([a.probe("warm"), b.probe("warm")]);
+      await Promise.all(bindings.map((b) => b.probe("warm")));
     }
     const warm = raw.slice(before).map((row) => row.ms);
-    assert.equal(warm.length, pairs * 2);
-    const left = await a.probe("resident");
-    const right = await b.probe("resident");
-    const resident = (x: Reply) => x.rss + x.supervisor;
-    const warmRss = pooled
-      ? Math.max(resident(left), resident(right))
-      : resident(left) + resident(right);
+    assert.equal(warm.length, batches * target);
+    phase = "resident";
+    const readings: Reply[] = [];
+    for (const b of bindings) readings.push(await b.probe("resident"));
     if (pooled) {
-      await assert.rejects(one.call("pool.attach", { orgId: "C", generation: randomUUID() }), {
+      assert.equal(new Set(readings.map((r) => r.pid)).size, 1);
+      assert.deepEqual(new Set(readings.map((r) => r.threadId)), threads);
+    }
+    const residentBytes = pooled
+      ? readings.at(-1)?.current
+      : readings.reduce((sum, r) => sum + r.current, 0);
+    assert.ok(residentBytes);
+    phase = "lifecycle";
+    const [a, b] = bindings;
+    if (pooled && target === 2 && a && b) {
+      await assert.rejects(one.call("pool.attach", { orgId: "3", generation: randomUUID() }), {
         code: "overloaded",
       });
       await one.call("pool.detach", a.member);
       await assert.rejects(a.probe("retired"), { code: "refused" });
-      const fresh = bind(one, "A");
+      const fresh = bind(one, "1");
       await fresh.attach();
-      const renewed = await fresh.probe("reattached");
-      assert.notEqual(renewed.threadId, first.threadId);
-      assert.equal((await b.probe("survivor")).threadId, second.threadId);
+      assert.ok(!threads.has((await fresh.probe("reattached")).threadId));
+      assert.equal((await b.probe("survivor")).threadId, readings[1]?.threadId);
       await assert.rejects(one.call("pool.detach", a.member), { code: "refused" });
     }
+    measured.push({ ...trial, residentBytes, warmP95: summarize(warm).p95 });
+  } catch (error) {
+    // A disconnect alone does not establish an OOM. Correlate the ID with the Engine events.
+    if (
+      !pooled ||
+      phase === "lifecycle" ||
+      !(error instanceof IsolatedRpcError) ||
+      error.code !== "closed"
+    )
+      throw error;
     measured.push({
-      arm,
-      round,
-      workers: pooled ? 2 : 0,
-      lanes: sandboxes.length,
-      perOrgRss: warmRss / 2,
-      warmRss,
-      warmP95: summarize(warm).p95 ?? 0,
-      coldMs: [coldA, coldB],
-      incrementBytes: pooled
-        ? [first.rss - baseline, second.rss - first.rss]
-        : [resident(first), resident(second)],
+      ...trial,
+      failure: { phase, attempt: Math.min(target, bindings.length + 1), code: error.code },
     });
   } finally {
     await Promise.all(sandboxes.map((s) => s.close()));
@@ -234,42 +257,68 @@ const meta = {
   arch: process.arch,
   node: process.version,
   rounds,
-  pairs,
+  targets,
+  batches,
   periodMs,
 };
 const infra = await startInfra({ workDir, isolation: probe.profile });
 try {
   assert.ok(infra.isolation);
   for (let r = 0; r < rounds; r++) {
-    for (const arm of (r % 2 === 0 ? ["dedicated", "pooled"] : ["pooled", "dedicated"]) as Arm[]) {
-      console.log("Starting", arm, r);
-      await sample(infra.isolation, root, arm, r);
-      console.log(measured.at(-1));
+    for (const target of targets) {
+      for (const arm of (r % 2 === 0
+        ? ["dedicated", "pooled"]
+        : ["pooled", "dedicated"]) as Arm[]) {
+        console.log("Starting", arm, r, target);
+        await sample(infra.isolation, root, arm, r, target);
+        console.log(measured.at(-1));
+      }
     }
   }
   function summary(arm: Arm) {
-    const rows = measured.filter((x) => x.arm === arm);
-    assert.equal(rows.length, rounds);
-    return {
-      rss: summarize(rows.map((x) => x.perOrgRss)),
-      increment: summarize(rows.flatMap((x) => x.incrementBytes)),
-      cold: summarize(rows.flatMap((x) => x.coldMs)),
-      secondCold: summarize(rows.map((x) => x.coldMs[1] as number)),
-      warm: summarize(raw.filter((x) => x.arm === arm && x.phase === "warm").map((x) => x.ms)),
-    };
+    let previous = 0;
+    let count = 0;
+    return targets.map((target) => {
+      const rows = measured.filter(
+        (x) => x.arm === arm && x.target === target && x.residentBytes !== undefined,
+      );
+      const resident = summarize(rows.flatMap((x) => x.residentBytes ?? []));
+      const marginal =
+        resident.mean !== null && rows.length === rounds
+          ? (resident.mean - previous) / (target - count)
+          : null;
+      if (marginal !== null) {
+        previous = Number(resident.mean);
+        count = target;
+      }
+      const completed = new Set(rows.map((x) => x.round));
+      return {
+        target,
+        resident,
+        marginal,
+        first: summarize(rows.flatMap((x) => x.coldMs.slice(0, 1))),
+        later: summarize(rows.flatMap((x) => x.coldMs.slice(1))),
+        warm: summarize(
+          raw
+            .filter(
+              (x) =>
+                x.target === target &&
+                x.arm === arm &&
+                x.phase === "warm" &&
+                completed.has(x.round),
+            )
+            .map((x) => x.ms),
+        ),
+      };
+    });
   }
   const pooled = summary("pooled"),
     dedicated = summary("dedicated");
-  const relative = {
-    residentRss: Number(pooled.rss.mean) / Number(dedicated.rss.mean),
-    cold: Number(pooled.cold.mean) / Number(dedicated.cold.mean),
-    warmP95: Number(pooled.warm.p95) / Number(dedicated.warm.p95),
-  };
   await writeFile(
     join(out, "summary.json"),
-    JSON.stringify({ meta, pooled, dedicated, relative, measured }, null, 2),
+    JSON.stringify({ meta, pooled, dedicated, measured }, null, 2),
   );
-  console.log({ pooled, dedicated, relative });
+  console.log({ pooled, dedicated });
 } finally {
   await writeFile(join(out, "samples.json"), JSON.stringify({ meta, measured, raw }, null, 2));
   await infra.stop();
