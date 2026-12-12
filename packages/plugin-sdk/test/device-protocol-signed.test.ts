@@ -118,7 +118,19 @@ describe("device protocol 8", () => {
     const call = await auth.sign(
       statement({ kind: "outside-sandbox", lifetime: "call", subject: `sha256:${"a".repeat(64)}` }),
     );
+    const deferred = await auth.sign(
+      statement({
+        kind: "host-service",
+        service: "demo.worker",
+        lifetime: "call",
+        subject: `sha256:${"a".repeat(64)}`,
+      }),
+    );
+    const remember = { type: "remember", approval: deferred };
+    expect(parseDeviceFrame({ op: "signed", args: remember }, "req").args).toEqual(remember);
     for (const args of [
+      { type: "remember", approval },
+      { ...remember, extra: 1 },
       { type: "record", approval: call },
       { type: "record", approval, extra: 1 },
       { type: "record", approval: { ...approval, extra: 1 } },
@@ -128,6 +140,10 @@ describe("device protocol 8", () => {
       expect(() => parseDeviceFrame({ op: "signed", args }, "req"), JSON.stringify(args)).toThrow(
         DeviceProtocolError,
       );
+    expect(parseOperationResult("signed", { applied: false, reason: "full" })).toEqual({
+      applied: false,
+      reason: "full",
+    });
     expect(parseOperationResult("signed", { applied: true })).toEqual({ applied: true });
     expect(parseOperationResult("signed", { applied: false, reason: "revoked" })).toEqual({
       applied: false,

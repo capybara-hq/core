@@ -1,4 +1,5 @@
 import {
+  isDeferredStatement,
   isRecordedStatement,
   parseSignedApproval,
   type SignedApproval,
@@ -67,6 +68,8 @@ export const SignedApprovalBody = z.unknown().transform((value, ctx): SignedAppr
       jsonbBytes(approval.statement) <= STATEMENT_BYTES &&
       (approval.statement.kind !== "delegation" ||
         jsonbBytes({ keyId: approval.keyId, signature: approval.signature }) <= 2048) &&
+      (!isDeferredStatement(approval.statement) ||
+        jsonbBytes({ type: "remember", approval }) <= SIGNED_OP_BYTES) &&
       (!isRecordedStatement(approval.statement) ||
         jsonbBytes({ type: "record", approval }) <= SIGNED_OP_BYTES)
     )

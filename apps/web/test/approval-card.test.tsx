@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { ApprovalCard } from "../src/components/ApprovalCard";
+import { SubagentPanel } from "../src/components/conversation/SubagentPanel";
 import { SigningCard, useSigningRetry } from "../src/components/SigningCard";
 import { ApiClientError } from "../src/lib/api";
 import type { Approval, CommandAskDetail } from "../src/lib/approvals";
@@ -18,6 +19,29 @@ import { renderPage, testQueryClient } from "./support/render";
 import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
+
+vi.mock("../src/components/conversation/useConversation", () => ({
+  useConversation: () => ({
+    events: [
+      {
+        seq: 1,
+        runId: "r1",
+        type: "approval_requested",
+        createdAt: EXPIRES,
+        payload: {
+          approvalId: "ap1",
+          callId: "call_1",
+          toolKey: "demo_sign",
+          input: {},
+          expiresAt: EXPIRES,
+          signatureRequired: true,
+        },
+      },
+    ],
+    people: {},
+    state: { drafts: [] },
+  }),
+}));
 
 const EXPIRES = "2026-11-14T12:00:00.000Z";
 
@@ -1432,6 +1456,50 @@ it.each(["failed", "changed"])("blocks cached delegation data after a %s refresh
     await waitFor(() => expect(sign.disabled).toBe(false));
   }
   expect(key.get).not.toHaveBeenCalled();
+});
+it("reviews the root delegation from the subagent panel and decides the child ask", async () => {
+  fakePasskey();
+  const request = await signingRequest("delegation");
+  const approval = {
+    ...APPROVAL_COMMAND({ conversationId: "child", signingRequests: [request] }),
+    kind: "signature",
+    rootConversationId: "c1",
+    parentConversationId: "middle",
+  };
+  const calls = stubApi({
+    "GET /api/v1/orgs/o1/conversations/child": () =>
+      json(200, { conversation: { id: "child", deviceId: "e1", parentConversationId: "middle" } }),
+    "GET /api/v1/orgs/o1/conversations/c1": () =>
+      json(200, { conversation: { id: "c1", deviceId: "e1", title: "Root project" } }),
+    "GET /api/v1/orgs/o1/devices/e1/delegations": () => json(200, { delegations: [] }),
+    "GET /api/v1/orgs/o1/approvals/ap1": () => json(200, { approval }),
+    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
+      new Response(null, { status: 204 }),
+    "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+      json(200, { approval: { ...approval, status: "approved" } }),
+  });
+  renderPage(
+    <SubagentPanel
+      orgId="o1"
+      parentId="middle"
+      subagentId="child"
+      contextWindowOf={() => undefined}
+      reasoningOf={() => undefined}
+      onBack={vi.fn()}
+      onClose={vi.fn()}
+      onFullscreen={vi.fn()}
+    />,
+  );
+  await screen.findByText(/Root project/);
+  const sign = await screen.findByRole("button", { name: "Sign" });
+  await waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
+  await userEvent.setup().click(sign);
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual([
+      "/api/v1/orgs/o1/signing-requests/req/assertion",
+      "/api/v1/orgs/o1/approvals/ap1/decision",
+    ]),
+  );
 });
 async function pendingSignedCard() {
   const req = await signingRequest();

@@ -158,6 +158,18 @@ describe("verify on the host service's event socket", () => {
     expect(await s.verify("v2", start)).toMatchObject({ valid: false, reason: "wrong_service" });
   });
 
+  it("remembers a deferred host call without spending it", async () => {
+    const m = await aMachine();
+    const s = await verifySocket(await eventsFor(m));
+    const first = await hostCall(m, { mode: "ask" });
+    expect(await m.signatures.applySigned({ type: "remember", approval: first })).toEqual({
+      applied: true,
+    });
+    expect((await s.verify("newer", await hostCall(m, { mode: "read" }))).valid).toBe(true);
+    expect((await s.verify("first", first)).valid).toBe(true);
+    expect(await s.verify("spent", first)).toMatchObject({ valid: false, reason: "replayed" });
+  });
+
   it("second verify of a call statement is replayed", async () => {
     const m = await aMachine();
     const s = await verifySocket(await eventsFor(m));

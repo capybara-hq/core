@@ -242,7 +242,18 @@ it("re-offers a stale replacement with a new challenge and the current grant ide
   const input = { conversationId, kinds: ["directory"] };
   const offer = (await request(input)).json().signingRequest;
   const winner = (await request(input)).json().signingRequest;
-  await assertRequest(winner);
+  const signed = await assertRequest(winner);
+  expect(
+    await db
+      .selectFrom("device_signed_ops")
+      .select("payload")
+      .where("device_id", "=", deviceId)
+      .execute(),
+  ).toContainEqual({ payload: { type: "remember", approval: signed } });
+  const frame = await waitFor(async () =>
+    machine.frames.find((f) => f.type === "req" && f.op === "signed"),
+  );
+  expect(frame).toMatchObject({ args: { type: "remember", approval: signed } });
   const path = orgPath(`/signing-requests/${offer.id}`);
   const payload = await signer.sign(offer.statement);
   const submit = () => req({ method: "POST", url: `${path}/assertion`, payload });

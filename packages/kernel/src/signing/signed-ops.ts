@@ -250,7 +250,7 @@ export class SignedOps {
           if (!device) return;
           const op = parseDeviceSignedOp(row.payload);
           let result: DeviceSignedResult;
-          if (op.type === "record" && op.approval.statement.expiresAt <= Date.now()) {
+          if (op.type !== "revocations" && op.approval.statement.expiresAt <= Date.now()) {
             await this.settle(
               { ...data, seq: row.seq },
               op,

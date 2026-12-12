@@ -740,6 +740,19 @@ describe("host signatures", () => {
         payload: await signer.sign(request.statement),
       });
       expect(res.statusCode, res.body).toBe(204);
+      expect(
+        await db
+          .selectFrom("device_signed_ops")
+          .select("payload")
+          .where("device_id", "=", request.statement.deviceId)
+          .where("kind", "=", "remember")
+          .execute(),
+      ).toContainEqual({
+        payload: {
+          type: "remember",
+          approval: expect.objectContaining({ statement: request.statement }),
+        },
+      });
       const decided = await me.req({
         method: "POST",
         url: `${base}/approvals/${ask.id}/decision`,

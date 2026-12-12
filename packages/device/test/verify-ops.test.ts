@@ -2,6 +2,7 @@ import {
   outsideSandboxSubject,
   SandboxScopeDeniedError,
   signedApprovalRefusalOf,
+  statementDigestId,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { REPLAY_MAX } from "../src/keys/replay-store.js";
@@ -25,6 +26,52 @@ afterEach(() => m?.cleanup());
 const exec = { command: "make deploy", cwd: "/srv/me/src/app", timeoutMs: 60_000 };
 
 describe("the machine admits widening parts only by signatures", () => {
+  it("remembers a delegation at count 10 before first use after count 11", async () => {
+    m = await machine();
+    const command = statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0);
+    for (let i = 0; i < 9; i++) await m.passkey.sign(command);
+    const d = await m.passkey.sign(
+      delegation({ kinds: ["directory"], directories: ["/srv/me/src/app"] }, T0),
+    );
+    const digest = await statementDigestId(d.statement);
+    const remember = { type: "remember" as const, approval: d };
+    const forged = { ...d, statement: { ...d.statement, nonce: command.nonce } };
+    expect(await m.signatures.applySigned({ ...remember, approval: forged })).toMatchObject({
+      applied: false,
+      reason: "bad_signature",
+    });
+    expect(await m.signatures.applySigned(remember)).toEqual({ applied: true });
+    expect(m.signatures.signed.verified(digest, d.keyId)?.signCount).toBe(10);
+    const a = await m.passkey.sign(command);
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { operationId: "later", exec },
+          rules({ outsideSandbox: true, approvals: [a] }),
+        )
+      ).ok,
+    ).toBe(true);
+    expect(m.signatures.keys.keys()[0]?.signCount).toBe(11);
+    expect(await m.signatures.applySigned(remember)).toEqual({ applied: true });
+    const use = () =>
+      m.signatures.admitWidening(
+        {},
+        rules({ writeRoots: [WORKSPACE, "/srv/me/src/app"], approvals: [d] }),
+      );
+    expect((await use()).ok).toBe(true);
+    const invalid = { ...d, signature: a.signature };
+    expect(
+      await m.signatures.admitWidening(
+        {},
+        rules({ writeRoots: [WORKSPACE, "/srv/me/src/app"], approvals: [invalid] }),
+      ),
+    ).toMatchObject({ ok: false, reason: "bad_signature" });
+    await m.signatures.applySigned({ type: "revocations", digests: [digest] });
+    expect(m.signatures.signed.verified(digest, d.keyId)).toBeUndefined();
+    expect((await use()).ok).toBe(false);
+    expect((await m.signatures.applySigned(remember)).applied).toBe(false);
+  });
+
   it("call nonce is spent once", async () => {
     m = await machine();
     const subject = await outsideSandboxSubject(exec);
