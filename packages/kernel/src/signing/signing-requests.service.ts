@@ -31,7 +31,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { REDIS } from "../infra/tokens.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
-import { Delegations } from "./delegations.service.js";
+import { type DelegationPredecessor, Delegations } from "./delegations.service.js";
 import { jsonbBytes, STATEMENT_BYTES } from "./dto.js";
 import { projectSignatureState } from "./project-signature-state.js";
 import { SignedOps, type SignedOpsJobData } from "./signed-ops.js";
@@ -62,6 +62,7 @@ export const OFFERABLE_REASONS = new Set([
 export interface SigningRequest {
   reason?: string;
   replacesDelegationId?: string | null;
+  replacesOtherAccount?: true;
   id: string;
   statement: SignedStatement;
   challenge: string;
@@ -100,7 +101,10 @@ interface HostRetrySnapshot extends HostConsentStart {
   conversationId?: string;
 }
 
-interface PendingRequest extends SigningRequest {
+interface PendingRequest
+  extends Omit<SigningRequest, "replacesDelegationId" | "replacesOtherAccount"> {
+  // The predecessor identity stays server-side when another account owns it.
+  prior?: DelegationPredecessor;
   external?: { binding: string; reserve: boolean };
   renewProject?: true;
   approvalId?: string;
@@ -176,7 +180,7 @@ function view({
   answerBy,
   projectName,
   reason,
-  replacesDelegationId,
+  prior,
 }: PendingRequest): SigningRequest {
   return {
     id,
@@ -185,7 +189,9 @@ function view({
     allowCredentials,
     ...(answerBy !== undefined && { answerBy }),
     ...(reason && { reason }),
-    ...(replacesDelegationId !== undefined && { replacesDelegationId }),
+    ...(prior?.otherAccount
+      ? { replacesOtherAccount: true as const }
+      : prior !== undefined && { replacesDelegationId: prior?.id ?? null }),
     ...(projectName !== undefined && { projectName }),
   };
 }
@@ -319,10 +325,7 @@ export class SigningRequests {
     const request: PendingRequest = {
       ...(input.reason && { reason: input.reason }),
       ...(statement.kind === "delegation" && {
-        replacesDelegationId: await this.delegations.prior(
-          { orgId, deviceId, accountId },
-          statement.subject,
-        ),
+        prior: await this.delegations.prior({ orgId, deviceId, accountId }, statement.subject),
       }),
       ...(input.external && { external: input.external }),
       id: randomUUID(),
@@ -609,8 +612,8 @@ export class SigningRequests {
         )
           throw new ApiError("conflict", "The delegation was already decided.");
         const prior = await this.delegations.prior({ orgId, deviceId, accountId }, subject);
-        if (prior === request.replacesDelegationId) return view(request);
-        request.replacesDelegationId = prior;
+        if (isDeepStrictEqual(prior, request.prior)) return view(request);
+        request.prior = prior;
         delete request.approval;
         request.statement.nonce = randomBytes(16).toString("base64url");
         request.challenge = await statementDigestId(request.statement);
@@ -666,7 +669,7 @@ export class SigningRequests {
       await this.device(orgId, accountId, request.statement.deviceId, true);
     const signed = await this.verifiedResult(orgId, accountId, request);
     if (signed?.statement.kind === "delegation")
-      await this.delegations.accept(accountId, id, signed, request.replacesDelegationId);
+      await this.delegations.accept(accountId, id, signed, request.prior);
     return signed;
   }
 
@@ -762,7 +765,7 @@ export class SigningRequests {
     );
     if (reason !== null) return reason;
     if (expected.kind === "delegation" && !request.approvalId)
-      await this.delegations.accept(accountId, request.id, approval, request.replacesDelegationId);
+      await this.delegations.accept(accountId, request.id, approval, request.prior);
     if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
     if ((expected.kind === "host-call" || expected.kind === "host-service") && !request.approvalId)
       await audit(this.kdb.db, {

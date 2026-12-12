@@ -86,6 +86,7 @@ import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createAgent,
   createConv,
+  createOrg,
   createOrgWithProviders,
   enableExtensions,
   eventsOf,
@@ -583,7 +584,42 @@ describe("host signatures", () => {
         service: KEY,
         scope: { action: "tests" },
       });
-    const approval = await signer.sign(statement);
+    let reviewed = statement;
+    if (kind === "delegation") {
+      // Another tab replaces the grant while this tool approval is still pending.
+      const offer = await me.req({
+        method: "POST",
+        url: `${base}/devices/${deviceId}/delegations`,
+        payload: { conversationId, kinds: ["directory"] },
+      });
+      expect(offer.statusCode, offer.body).toBe(201);
+      const other = offer.json().signingRequest;
+      const accepted = await me.req({
+        method: "POST",
+        url: `${base}/signing-requests/${other.id}/assertion`,
+        payload: await signer.sign(other.statement),
+      });
+      expect(accepted.statusCode, accepted.body).toBe(204);
+      const review = (caller: Req, org = orgId) =>
+        caller({
+          method: "POST",
+          url: `/api/v1/orgs/${org}/signing-requests/${request.id}/review`,
+        });
+      expect((await review((await newMember()).req)).statusCode).toBe(404);
+      const otherOrg = await createOrg(me.req, "Separate org");
+      expect((await review(me.req, otherOrg)).statusCode).toBe(404);
+      const refreshed = await review(me.req);
+      expect(refreshed.statusCode, refreshed.body).toBe(201);
+      expect(refreshed.json().signingRequest).toMatchObject({
+        id: request.id,
+        answerBy: request.answerBy,
+        replacesDelegationId: other.id,
+        statement: { subject: statement.subject },
+      });
+      reviewed = refreshed.json().signingRequest.statement;
+      expect(reviewed.nonce).not.toBe(statement.nonce);
+    }
+    const approval = await signer.sign(reviewed);
     if (kind !== "decline") {
       expect((await decide("approve")).json().error.code).toBe("signature_required");
       const res = await me.req({

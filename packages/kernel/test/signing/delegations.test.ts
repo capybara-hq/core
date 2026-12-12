@@ -253,6 +253,7 @@ it("re-offers a stale replacement with a new challenge and the current grant ide
   expect(refreshed).toMatchObject({
     id: offer.id,
     replacesDelegationId: winner.id,
+    answerBy: offer.answerBy,
     statement: { subject: offer.statement.subject, expiresAt: offer.statement.expiresAt },
   });
   expect(refreshed.challenge).not.toBe(offer.challenge);
@@ -607,11 +608,21 @@ it("replacing a delegation retires its digest and a repeated assertion cannot re
     .set({ account_id: other.id })
     .where("id", "=", first.id)
     .execute();
-  const second = await delegate({
-    conversationId,
-    kinds: ["directory"],
-    directories: [`${home}/repo`],
-  });
+  const offer = (
+    await request({
+      conversationId,
+      kinds: ["directory"],
+      directories: [`${home}/repo`],
+    })
+  ).json().signingRequest;
+  expect(offer.replacesOtherAccount).toBe(true);
+  expect(offer).not.toHaveProperty("replacesDelegationId");
+  expect(JSON.stringify(offer)).not.toContain(other.id);
+  expect(JSON.stringify(offer)).not.toContain(first.id);
+  expect(
+    (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
+  ).toEqual([]);
+  const second = await assertRequest(offer);
   const retry = await req({
     method: "POST",
     url: orgPath(`/signing-requests/${first.id}/assertion`),
