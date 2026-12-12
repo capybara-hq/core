@@ -47,7 +47,8 @@ export function machineRefusal(
 
 /**
  * The write roots an operation may use on this machine: each of `rules.writeRoots` resolved
- * ({@link resolveMachinePath}) and kept unless {@link writeRootRefusal} refuses it. `"instance"`
+ * ({@link resolveMachinePath}) and kept unless {@link writeRootRefusal} refuses it or it is
+ * reached through a link (`link`: its resolved path differs from the root as sent). `"instance"`
  * (a device without an owner) is refused as a whole on a machine with an owner.
  */
 export function effectiveWriteRoots(
@@ -68,6 +69,9 @@ export function effectiveWriteRoots(
       refused.push({ root, reason: "unresolvable" });
       continue;
     }
+    // a root reached through a link is refused: the signatures that admit a root name the
+    // directory itself (`MachineSignatures`), so the backend writes only where they were checked
+    if (reason === null && resolved !== root) reason = "link";
     if (reason !== null) refused.push({ root, reason });
     else if (!roots.includes(resolved)) roots.push(resolved);
   }

@@ -470,6 +470,19 @@ describe("planNetworkAsk", () => {
     expect(planNetworkAsk([dev("a.com")], run({ asks: 4 }), attended).ask).toHaveLength(1);
   });
 
+  it("fail mode sends only the signed private hosts to grant issuance", () => {
+    const plan = planNetworkAsk(
+      [
+        { layer: "private", host: "Db.Corp:5432", port: 5432 },
+        { layer: "private", host: "other.corp:5432", port: 5432 },
+      ],
+      run(),
+      { unattended: unattended("fail"), taskCoversPrivateHost: (h) => h === "db.corp:5432" },
+    );
+    expect(plan.ask).toEqual([{ host: "db.corp:5432", port: 5432 }]);
+    expect(plan.missingGrants).toEqual(["network:other.corp:5432"]);
+  });
+
   it("unattended fail: no ask, the §8.3 note and missing grants (org layer too)", () => {
     const p = planNetworkAsk(
       [dev("files.slack.com"), { host: "api.foo.com", port: 443, layer: "org" }],

@@ -9,7 +9,23 @@ const CONSENT_NO_LOOP =
  * consent ({@link outsideSandboxConsentOf}): what happened, what the owner can do on the computer,
  * and what to do next. Kernel words only; the device's message is never shown.
  */
-export function outsideSandboxConsentText(r: OutsideSandboxConsentRefusal): string {
+export function outsideSandboxConsentText(
+  r: OutsideSandboxConsentRefusal,
+  offered = false,
+): string {
+  const text = baseOutsideSandboxConsentText(r);
+  return offered ? `${text} The user can also allow it from Capybara.` : text;
+}
+
+export function outsideConsentOffered(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "outsideConsentOffered" in error &&
+    error.outsideConsentOffered === true
+  );
+}
+
+function baseOutsideSandboxConsentText(r: OutsideSandboxConsentRefusal): string {
   const head = "The owner of this computer has not allowed running commands outside the sandbox";
   switch (r.reason) {
     case "allowed-late":

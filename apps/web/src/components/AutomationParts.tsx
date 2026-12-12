@@ -37,6 +37,7 @@ import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { FormError } from "./form-error";
+import { useSigningRetry } from "./SigningCard";
 
 /** A schedule in words, with its zone when given ("Every day at 09:00 (Asia/Shanghai)"). */
 export function useAutomationWords(): (
@@ -102,6 +103,7 @@ export function AutomationStateMark({
  * since the creator's inbox derives attention from the task, the inbox.
  */
 export function useAutomationActions(orgId: string) {
+  const signing = useSigningRetry(orgId);
   const touched = (id: string) => [
     keys.org(orgId).automationsAll(),
     keys.org(orgId).automation(id),
@@ -112,11 +114,12 @@ export function useAutomationActions(orgId: string) {
     invalidates: (id) => touched(id),
   });
   const resume = useAppMutation({
-    fn: (id: string) => resumeAutomation(orgId, id),
+    fn: (id: string) => signing.retry(() => resumeAutomation(orgId, id), { taskId: id }),
     invalidates: (id) => touched(id),
   });
   const run = useAppMutation({
-    fn: (v: { id: string; trial: boolean }) => runAutomation(orgId, v.id, v.trial),
+    fn: (v: { id: string; trial: boolean }) =>
+      signing.retry(() => runAutomation(orgId, v.id, v.trial), { taskId: v.id }),
     invalidates: (v) => [keys.org(orgId).automationRuns(v.id), keys.org(orgId).automationsAll()],
   });
   const remove = useAppMutation({
@@ -124,7 +127,7 @@ export function useAutomationActions(orgId: string) {
     invalidates: () => [keys.org(orgId).automationsAll(), ...inboxChangeKeys(orgId)],
     forgetsOnLeave: (id) => [keys.org(orgId).automation(id)],
   });
-  return { pause, resume, run, remove };
+  return { pause, resume, run, remove, dialog: signing.dialog };
 }
 
 /**

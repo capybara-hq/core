@@ -111,7 +111,7 @@ export class NetworkGrants {
     if (task === undefined) return run;
     if (run === undefined) return task;
     // one exec frame carries one source: the task's, the standing approval behind an unattended
-    // run (the run grants of an unattended run come from asks only in `wait` mode); the device
+    // run (signed private grants also apply in fail mode); the device
     // logs it with the command, and the kernel's approvals keep the per-host record
     const hosts = [...new Set([...task.hosts, ...run.hosts])].slice(0, MAX_GRANT_HOSTS);
     return { hosts, source: task.source };
@@ -159,7 +159,7 @@ export class NetworkGrants {
   }
 
   /** The run tree's once-approved hosts as exec grants (source: the root run). */
-  private async runGrants(input: {
+  async runGrants(input: {
     orgId: string;
     runId: string;
     deviceId: string;
@@ -179,12 +179,16 @@ export class NetworkGrants {
       .where("org_id", "=", input.orgId)
       .where("status", "=", "approved")
       .where("scope", "=", "once")
-      // a person's decision, or a private address ask the review model or Full access approved
+      // A person's decision or an automatic private address grant.
       // (a run grant, `detail.decisionSource`)
       .where((eb) =>
         eb.or([
           eb("decided_by", "is not", null),
-          eb(sql<string>`detail->>'decisionSource'`, "in", ["review-model", "full-access"]),
+          eb(sql<string>`detail->>'decisionSource'`, "in", [
+            "review-model",
+            "full-access",
+            "task-grant",
+          ]),
         ]),
       )
       .where(sql<string>`detail->>'deviceId'`, "=", input.deviceId)

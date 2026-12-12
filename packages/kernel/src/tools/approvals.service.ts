@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   connectorToolKey,
+  LIFETIME_MS,
   type LocalizedName,
   parseToolKey,
+  type SignedApproval,
   type SiteAccessAction,
   type ToolDisplay,
   validateAllowHost,
@@ -23,6 +25,8 @@ import {
 } from "../automations/grant-rules.js";
 import { AutomationStore } from "../automations/store.js";
 import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.js";
+import { type OutsideSandboxExec, outsideExecSigningText } from "../background/launch.js";
+import { ConversationApprovalProfile } from "../conversations/approval-profile.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
@@ -86,6 +90,13 @@ import type { DevicePrivateHosts } from "../sandbox/private-hosts.js";
 import { DEVICE_PRIVATE_HOSTS } from "../sandbox/private-hosts.token.js";
 import { isSessionGrantableRule } from "../sandbox/review/types.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
+import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
+import { signingOrigin } from "../signing/signing-keys.service.js";
+import {
+  SIGNATURE_UNAVAILABLE_TEXT,
+  type SigningRequest,
+  SigningRequests,
+} from "../signing/signing-requests.service.js";
 import { gitPushPolicyName, personalAuth } from "./connector-account-policies.js";
 import { pluginDisplayNames } from "./display-names.js";
 import {
@@ -115,7 +126,7 @@ export type ApprovalScope = "once" | "session" | "always";
  * a git push the gateway held, a person about a command the review held (auto mode spec §5.4), or
  * the person for a call's secret fields (`secure_input`; profiles govern every approval, R4).
  */
-export type ApprovalKind = "tool" | "network" | "git" | "command" | "secure_input";
+export type ApprovalKind = "tool" | "network" | "git" | "command" | "secure_input" | "signature";
 
 /**
  * The formatted `tool_result` of a command an ask kept (≤ 16 KB; larger output already archived),
@@ -149,6 +160,7 @@ export type NetworkAppliesAt = "next-command" | "next-use" | "files-reset";
 
 /** What every network ask's `detail` holds ({@link NetworkAskDetail}). */
 interface NetworkAskDetailBase {
+  signingRequests?: SigningRequest[];
   deviceId: string;
   /** When hosts added to the device's own list apply ({@link NetworkAppliesAt}). */
   appliesAt: NetworkAppliesAt;
@@ -162,10 +174,10 @@ interface NetworkAskDetailBase {
    */
   outcome?: "once" | "always";
   /**
-   * A private address ask decided automatically: by the review model (Approve for me) or Full
+   * A private address ask decided automatically: by a task delegation, the review model or Full
    * access, a run grant only (`once`, never remembered on the device). Absent: the person.
    */
-  decisionSource?: "review-model" | "full-access";
+  decisionSource?: "review-model" | "full-access" | "task-grant";
 }
 
 /**
@@ -295,6 +307,10 @@ export type GitAskView = Omit<GitAskDetail, "result">;
  * gave. Display only; the run waits for the decision.
  */
 export interface CommandAskDetail {
+  signingRequests?: SigningRequest[];
+  outsideExec?: OutsideSandboxExec;
+  outsideSubject?: string;
+  approvalReason?: "delegation_required";
   permissionCandidate?: PermissionCandidate;
   permissionScope?: PermissionExpansion;
   targetPath?: string;
@@ -361,6 +377,7 @@ export interface ApprovalRecord {
   git: GitAskDetail | null;
   /** A command review ask's facts; null for any other kind. */
   command: CommandAskDetail | null;
+  signingRequests?: SigningRequest[];
   /**
    * A secure input request (kind `secure_input`; platform web parity spec §4.2, profiles govern
    * every approval R4): the secret fields the person enters, as specs (path, label, schema node),
@@ -448,6 +465,10 @@ interface CommandDecision {
  * The record without an ask's kept command result (what routes and cards may show). A secure
  * input request shows its fields and target, never the call's input it binds.
  */
+function publicCommand({ outsideSubject: _subject, ...command }: CommandAskDetail) {
+  return command;
+}
+
 export function publicRecord(r: ApprovalRecord): ApprovalPublicRecord {
   const strip = <T extends { result: KeptToolResult }>(d: T | null): Omit<T, "result"> | null => {
     if (d === null) return null;
@@ -457,6 +478,7 @@ export function publicRecord(r: ApprovalRecord): ApprovalPublicRecord {
   const { orgAskRevisions: _internalBinding, ...visible } = r;
   return {
     ...visible,
+    command: r.command === null ? null : publicCommand(r.command),
     // never offered, even from a row stored before the catch-all was excluded: a `command` ask
     // remembers one concrete rule class, and a classifier ask (no rule) remembers nothing
     scopes:
@@ -485,6 +507,8 @@ export interface ApprovalView extends ApprovalPublicRecord {
   conversationPath: string;
   /** Set when the approval belongs to a sub-agent: the conversation it was dispatched from. */
   parentConversationId?: string;
+  /** Root resolved from the run lineage for subagent approval review. */
+  rootConversationId?: string;
   /** 发起本次运行的人。 */
   initiatorAccountId: string;
   /** The person who decided (next to `decidedBy`); null while pending or when the account is gone. */
@@ -518,6 +542,7 @@ export interface ApprovalRequestInput {
   detail?: ToolAskDetail;
   /** Previous attempt invalidated by a change to its fixed org ask binding. */
   supersedesOrgAsk?: string;
+  signatureAsk?: { id: string; request: SigningRequest; callAttempt: number };
 }
 
 /**
@@ -622,6 +647,8 @@ export type DecisionVia = "web" | "im";
 
 /** A new network ask (network ask-to-allow spec §6.2), made by the tool pipeline. */
 export interface NetworkAskInput {
+  /** A fail-mode task cannot leave a pending private address ask if authority changes. */
+  requireTaskGrant?: boolean;
   orgId: string;
   conversationId: string;
   runId: string;
@@ -770,6 +797,10 @@ function toRecord(r: Selectable<ApprovalsTable>): ApprovalRecord {
     callId: r.call_id,
     attempt: r.attempt,
     kind: r.kind,
+    ...((r.kind === "network" || r.kind === "command" || r.kind === "signature") &&
+      (r.detail as CommandAskDetail | null)?.signingRequests !== undefined && {
+        signingRequests: (r.detail as CommandAskDetail).signingRequests,
+      }),
     detail: r.kind === "network" ? ((r.detail as NetworkAskDetail | null) ?? null) : null,
     git: r.kind === "git" ? ((r.detail as GitAskDetail | null) ?? null) : null,
     command: r.kind === "command" ? ((r.detail as CommandAskDetail | null) ?? null) : null,
@@ -810,7 +841,8 @@ function canHandle(
   accountId: string,
   role: OrgRole | null,
 ): boolean {
-  if (a.kind === "secure_input") return a.requestedFor !== null && a.requestedFor === accountId;
+  if (a.kind === "secure_input" || a.kind === "signature")
+    return a.requestedFor !== null && a.requestedFor === accountId;
   if (a.requestedFor !== null) return a.requestedFor === accountId;
   return (
     a.approverRole !== null &&
@@ -856,7 +888,10 @@ export class ApprovalsService {
     @Inject(SealedInputs) private readonly sealed: Pick<SealedInputs, "sealIn">,
     /** A network ask's "add to this device's list" writes the device's own network list. */
     @Inject(DevicesService)
-    private readonly devices: Pick<DevicesService, "lockNetworkAddSubject" | "addNetworkHostsIn">,
+    private readonly devices: Pick<
+      DevicesService,
+      "lockNetworkAddSubject" | "addNetworkHostsIn" | "needsSigning"
+    >,
     /** Every insert and status change publishes `inbox` to whoever the approval asks. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
     @Optional()
@@ -882,25 +917,31 @@ export class ApprovalsService {
     @Optional()
     @Inject(DEVICE_PRIVATE_HOSTS)
     private readonly privateHosts?: Pick<DevicePrivateHosts, "rememberLocked">,
+    @Optional()
+    @Inject(SigningRequests)
+    private readonly signing?: SigningRequests,
+    @Optional()
+    @Inject(ConversationApprovalProfile)
+    private readonly profiles?: ConversationApprovalProfile,
   ) {}
 
   /**
-   * 新建 pending 审批（`expires_at` = 现在 + `tools.approvalTimeoutHours`）并写 `approval_requested`，同一事务。
-   * 按 (run_id, call_id, attempt) 幂等：已存在则返回已有记录（不覆盖），事件按 `approval_requested:<approvalId>` 幂等。
+   * Create a pending approval and its `approval_requested` event in one transaction.
+   * The run, call, and attempt identify the approval. The event deduplicates by approval ID.
    */
   async request(input: ApprovalRequestInput): Promise<ApprovalRecord> {
     if (input.requestedFor === null && input.approverRole === null) {
       throw new Error("approval requires requestedFor or approverRole");
     }
     const { record, toSeq } = await this.requestIn(input);
-    await this.eventLog.notify(record.conversationId, toSeq);
+    if (toSeq !== null) await this.eventLog.notify(record.conversationId, toSeq);
     return record;
   }
 
   @Transactional()
   private async requestIn(
     input: ApprovalRequestInput,
-  ): Promise<{ record: ApprovalRecord; toSeq: number }> {
+  ): Promise<{ record: ApprovalRecord; toSeq: number | null }> {
     const hours = this.config.get().tools.approvalTimeoutHours;
     const t = this.db.db;
     // Lock the conversation row (the append's lock) before inserting the approval: the insert's
@@ -913,6 +954,21 @@ export class ApprovalsService {
       .where("org_id", "=", input.orgId)
       .forUpdate()
       .execute();
+    const sig = input.signatureAsk;
+    let attempt = input.attempt ?? 1;
+    if (sig) {
+      const rows = await t
+        .selectFrom("approvals")
+        .selectAll()
+        .where("org_id", "=", input.orgId)
+        .where("run_id", "=", input.runId)
+        .where("call_id", "=", input.callId)
+        .orderBy("attempt", "desc")
+        .execute();
+      const prior = rows.find((r) => r.kind === "signature" && r.spec_hash === input.specHash);
+      if (prior) return { record: toRecord(prior), toSeq: null };
+      attempt = (rows[0]?.attempt ?? 0) + 1;
+    }
     if (input.supersedesOrgAsk !== undefined) {
       const superseded = await t
         .updateTable("approvals")
@@ -930,12 +986,16 @@ export class ApprovalsService {
     await t
       .insertInto("approvals")
       .values({
-        id: randomUUID(),
+        id: sig?.id ?? randomUUID(),
         org_id: input.orgId,
         conversation_id: input.conversationId,
         run_id: input.runId,
         call_id: input.callId,
-        attempt: input.attempt ?? 1,
+        attempt,
+        ...(sig && {
+          kind: "signature" as const,
+          detail: JSON.stringify({ callAttempt: sig.callAttempt, signingRequests: [sig.request] }),
+        }),
         tool_key: input.toolKey,
         spec_hash: input.specHash,
         connector_id: input.connectorId,
@@ -947,7 +1007,9 @@ export class ApprovalsService {
         ...(input.detail !== undefined && { detail: JSON.stringify(input.detail) }),
         scope: null,
         decided_by: null,
-        expires_at: sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
+        expires_at: sig
+          ? new Date(sig.request.answerBy ?? sig.request.statement.expiresAt)
+          : sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
       })
       .onConflict((oc) => oc.columns(["run_id", "call_id", "attempt"]).doNothing())
       .execute();
@@ -957,7 +1019,7 @@ export class ApprovalsService {
       .where("org_id", "=", input.orgId)
       .where("run_id", "=", input.runId)
       .where("call_id", "=", input.callId)
-      .where("attempt", "=", input.attempt ?? 1)
+      .where("attempt", "=", attempt)
       .executeTakeFirstOrThrow();
     const rec = toRecord(row);
     this.hintApproval(rec);
@@ -972,6 +1034,7 @@ export class ApprovalsService {
           approvalId: rec.id,
           toolKey: rec.toolKey,
           expiresAt: rec.expiresAt,
+          ...(sig && { signatureRequired: true as const }),
           ...(input.policy !== undefined && { policy: input.policy }),
           requestedFor: rec.requestedFor,
           approverRole: rec.approverRole,
@@ -1111,7 +1174,10 @@ export class ApprovalsService {
       throw new Error(`a network ask's appliesAt is one of ${[...NETWORK_APPLIES_AT].join(", ")}`);
     }
     const { record, toSeq } = await this.requestNetworkIn(input);
-    if (toSeq !== null) await this.eventLog.notify(record.conversationId, toSeq);
+    if (toSeq !== null) {
+      if (record.status === "approved") await this.announceDecided(record, toSeq);
+      else await this.eventLog.notify(record.conversationId, toSeq);
+    }
     return record;
   }
 
@@ -1170,6 +1236,14 @@ export class ApprovalsService {
     }
     const existing = await this.networkForCall(input.runId, input.callId);
     if (existing !== null) return { record: existing, toSeq: null };
+    const detail = input.detail;
+    const approvalId = randomUUID();
+    const signingRequests =
+      "class" in detail && detail.class === "private"
+        ? await this.requestCrossingSignatures(input, approvalId, "private-host", [
+            ...new Set(detail.hosts.map(({ host }) => host.toLowerCase())),
+          ])
+        : undefined;
     const last = await t
       .selectFrom("approvals")
       .select(sql<number | null>`max(attempt)`.as("attempt"))
@@ -1180,14 +1254,14 @@ export class ApprovalsService {
     const row = await t
       .insertInto("approvals")
       .values({
-        id: randomUUID(),
+        id: approvalId,
         org_id: input.orgId,
         conversation_id: input.conversationId,
         run_id: input.runId,
         call_id: input.callId,
         attempt: Number(last?.attempt ?? 0) + 1,
         kind: "network",
-        detail: JSON.stringify(input.detail),
+        detail: JSON.stringify({ ...detail, signingRequests }),
         tool_key: input.toolKey,
         spec_hash: NETWORK_ASK_SPEC_HASH,
         connector_id: null,
@@ -1197,7 +1271,10 @@ export class ApprovalsService {
         scopes: [...new Set(input.scopes)],
         scope: null,
         decided_by: null,
-        expires_at: sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
+        expires_at:
+          signingRequests?.[0]?.answerBy !== undefined
+            ? new Date(signingRequests[0].answerBy)
+            : sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -1214,6 +1291,7 @@ export class ApprovalsService {
           approvalId: rec.id,
           toolKey: rec.toolKey,
           expiresAt: rec.expiresAt,
+          ...(signingRequests?.length && { signatureRequired: true as const }),
           ...(input.detail.kind === "loopback"
             ? {
                 loopback: {
@@ -1242,6 +1320,21 @@ export class ApprovalsService {
         },
       },
     ]);
+    // Check persisted lineage and live coverage while issuing the grant. A fail-mode
+    // task must never commit a pending request, even if its delegation just expired.
+    if (signingRequests?.length && (await unattendedTaskRunOf(t, input.runId))) {
+      const decided = await this.decidePrivateAskIn(input.orgId, approvalId, {
+        approve: true,
+        source: "task-grant",
+        reason: "The signed task delegation covers these private hosts.",
+      });
+      if (decided) return decided;
+    }
+    if ("requireTaskGrant" in input && input.requireTaskGrant)
+      throw new ApiError(
+        "delegation_required",
+        "The task delegation no longer covers these private hosts.",
+      );
     return { record: rec, toSeq: Math.max(...written.map((e) => e.seq)) };
   }
 
@@ -1441,6 +1534,41 @@ export class ApprovalsService {
           input.detail.permissionCandidate.candidateHash)
     )
       return { record: existing, toSeq: null };
+    const shorterTimeout =
+      existing?.command?.outsideExec &&
+      input.detail.outsideExec &&
+      input.detail.outsideExec.timeoutMs < existing.command.outsideExec.timeoutMs;
+    if (existing?.status === "pending" && shorterTimeout) {
+      const reason = "The command needs a shorter timeout to fit the run's deadline.";
+      const revision = input.detail.permissionCandidate?.binding.profileRevision ?? 0;
+      await t
+        .updateTable("approvals")
+        .set({
+          status: "superseded",
+          superseded_reason: reason,
+          superseded_revision: revision,
+        })
+        .where("org_id", "=", input.orgId)
+        .where("id", "=", existing.id)
+        .where("status", "=", "pending")
+        .execute();
+      await this.eventLog.appendIn(existing.conversationId, [
+        {
+          type: "approval_decided",
+          runId: existing.runId,
+          idemKey: `approval_decided:${existing.id}`,
+          payload: {
+            approvalId: existing.id,
+            callId: existing.callId,
+            decision: "superseded",
+            byAccountId: null,
+            reason,
+            revision,
+          },
+        },
+      ]);
+      this.hintApproval(existing);
+    }
     const last = await t
       .selectFrom("approvals")
       .select(sql<number | null>`max(attempt)`.as("attempt"))
@@ -1448,9 +1576,27 @@ export class ApprovalsService {
       .where("run_id", "=", input.runId)
       .where("call_id", "=", input.callId)
       .executeTakeFirst();
+    const approvalId = randomUUID();
     const candidate = input.detail.permissionCandidate;
+    const signingRequests =
+      candidate?.scopeKind === "sandbox-escalation"
+        ? await this.requestCrossingSignatures(
+            input,
+            approvalId,
+            "outside-sandbox",
+            input.detail.outsideSubject === undefined ? [] : [input.detail.outsideSubject],
+          )
+        : candidate && candidate.permissionScope.writeDirectories.length > 0
+          ? await this.requestCrossingSignatures(
+              input,
+              approvalId,
+              "directory",
+              candidate.permissionScope.writeDirectories,
+            )
+          : undefined;
     const detail: CommandAskDetail = {
       ...input.detail,
+      ...(signingRequests && { signingRequests }),
       ...(candidate
         ? {
             permissionScope: candidate.permissionScope,
@@ -1465,7 +1611,7 @@ export class ApprovalsService {
     const row = await t
       .insertInto("approvals")
       .values({
-        id: randomUUID(),
+        id: approvalId,
         org_id: input.orgId,
         conversation_id: input.conversationId,
         run_id: input.runId,
@@ -1482,7 +1628,10 @@ export class ApprovalsService {
         scopes: [...new Set(input.scopes)],
         scope: null,
         decided_by: null,
-        expires_at: sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
+        expires_at:
+          signingRequests?.[0]?.answerBy !== undefined
+            ? new Date(signingRequests[0].answerBy)
+            : sql<Date>`now() + ${hours}::integer * interval '1 hour'`,
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -1499,6 +1648,7 @@ export class ApprovalsService {
           approvalId: rec.id,
           toolKey: rec.toolKey,
           expiresAt: rec.expiresAt,
+          ...(signingRequests?.length && { signatureRequired: true as const }),
           command: {
             ...(detail.permissionCandidate
               ? {
@@ -1779,6 +1929,11 @@ export class ApprovalsService {
           { orgId, deviceId: detail.deviceId },
           { kind: "write", level: "device" },
         );
+        const signatures = await this.crossingSignatures(
+          ask,
+          accountId,
+          granted.map((h) => h.toLowerCase()),
+        );
         for (const host of granted)
           await privateHosts.rememberLocked({
             orgId,
@@ -1786,6 +1941,17 @@ export class ApprovalsService {
             host,
             approvalId: id,
             grantedBy: accountId,
+            signature:
+              signatures.find((approval) => approval.statement.subject === host.toLowerCase()) ??
+              null,
+          });
+        for (const { keyId, statement } of signatures)
+          await audit(this.db.db, {
+            actorAccountId: accountId,
+            orgId,
+            action: "device.approval_signed",
+            target: detail.deviceId,
+            detail: { approvalId: id, kind: statement.kind, keyId },
           });
       }, decide);
     } else if (network.outcome === "always") {
@@ -1806,7 +1972,7 @@ export class ApprovalsService {
 
   /**
    * The automatic decision of a private address ask (device model simplification design §5.3):
-   * the review model (Approve for me) or Full access approved or denied it. An approval is a run
+   * the review model, Full access or a signed task delegation decided it. An approval is a run
    * grant only (`once`, the row itself, `detail.decisionSource`), never remembered on the device;
    * a denial refuses the hosts for the run tree. Audited, the run resumed in the same
    * transaction, announced after the commit. A decided or expired ask is left as it is.
@@ -1824,7 +1990,11 @@ export class ApprovalsService {
   private async decidePrivateAskIn(
     orgId: string,
     id: string,
-    decision: { approve: boolean; source: "review-model" | "full-access"; reason: string },
+    decision: {
+      approve: boolean;
+      source: "review-model" | "full-access" | "task-grant";
+      reason: string;
+    },
   ): Promise<{ record: ApprovalRecord; toSeq: number } | null> {
     const t = this.db.db;
     if (!(await this.lockConversationOf(id, orgId))) throw notFound();
@@ -1850,6 +2020,35 @@ export class ApprovalsService {
       throw new Error(`approval ${id} is no private address ask`);
     if (before.status !== "pending" || locked.expired) return null;
     const asked = [...new Set(networkAskHosts(detail))];
+    if (
+      decision.approve &&
+      (decision.source === "task-grant" ||
+        (await this.devices.needsSigning(orgId, detail.deviceId)))
+    ) {
+      if (!before.requestedFor) return null;
+      const subject = await this.commandSubject(orgId, before.conversationId, detail.deviceId);
+      const scheduled = await unattendedTaskRunOf(t, before.runId);
+      if (scheduled) {
+        if (decision.source !== "task-grant") return null;
+      } else {
+        if (decision.source === "task-grant") return null;
+        const profile = (
+          await this.profiles?.resolve({
+            orgId,
+            rootConversationId: subject.rootConversationId,
+            requestedFor: before.requestedFor,
+          })
+        )?.profile;
+        if (profile !== (decision.source === "full-access" ? "full-access" : "approve-for-me"))
+          return null;
+      }
+      const delegation = await liveDelegation(t, {
+        ...subject,
+        accountId: before.requestedFor,
+        runId: before.runId,
+      });
+      if (!coversExpansion(delegation, false, { writeDirectories: [], hosts: asked })) return null;
+    }
     const reason = decision.approve
       ? null
       : clipText(decision.reason, APPROVAL_DENY_REASON_MAX_CHARS);
@@ -2325,6 +2524,125 @@ export class ApprovalsService {
     return decided.record;
   }
 
+  private async requestCrossingSignatures(
+    input: {
+      orgId: string;
+      conversationId: string;
+      requestedFor: string;
+      callId: string;
+      detail: { deviceId: string; outsideExec?: OutsideSandboxExec };
+    },
+    approvalId: string,
+    kind: "outside-sandbox" | "private-host" | "directory",
+    subjects: readonly string[],
+  ): Promise<SigningRequest[] | undefined> {
+    const {
+      orgId,
+      conversationId,
+      requestedFor: accountId,
+      callId,
+      detail: { deviceId },
+    } = input;
+    if (!(await this.devices.needsSigning(orgId, deviceId))) return undefined;
+    if (!this.signing) throw new ApiError("signature_unavailable", SIGNATURE_UNAVAILABLE_TEXT);
+    if (subjects.length === 0)
+      throw new ApiError(
+        "approval_signature_invalid",
+        "The approval has no exact operation to sign.",
+      );
+    await this.signing.assertAvailable(orgId, accountId, deviceId);
+    const origin = signingOrigin(this.config).origin;
+    const issuedAt = Date.now();
+    const lifetime =
+      kind === "outside-sandbox" ? "call" : kind === "directory" ? "conversation" : "device";
+    // A remembered host outlives the request that collects its signature.
+    const expiresAt =
+      lifetime === "device"
+        ? Date.UTC(9999, 11, 31, 23, 59, 59, 999)
+        : issuedAt + LIFETIME_MS[lifetime];
+    const answerBy = Math.min(
+      expiresAt,
+      issuedAt + this.config.get().tools.approvalTimeoutHours * 3_600_000,
+    );
+    const requests: SigningRequest[] = [];
+    for (const subject of subjects) {
+      const text =
+        kind === "outside-sandbox" && input.detail.outsideExec
+          ? outsideExecSigningText(input.detail.outsideExec)
+          : kind === "directory"
+            ? {
+                en: `Allow writing in ${subject} for this conversation.`,
+                zh: `允许在本次会话中写入 ${subject}。`,
+              }
+            : {
+                en: `Allow reaching private host ${subject} on this computer.`,
+                zh: `允许在这台电脑上访问内网地址 ${subject}。`,
+              };
+      if (text.en.length > 4000 || text.zh.length > 4000)
+        throw new ApiError(
+          "approval_signature_invalid",
+          "The signing text is too long. Shorten the command or use a shorter path.",
+        );
+      requests.push(
+        await this.signing.create({
+          orgId,
+          accountId,
+          deviceId,
+          conversationId,
+          answerBy,
+          approvalId,
+          statement: {
+            v: 1,
+            origin,
+            orgId,
+            deviceId,
+            kind,
+            subject,
+            text,
+            lifetime,
+            conversationId,
+            toolCallId: callId,
+            issuedAt,
+            expiresAt,
+            nonce: randomBytes(16).toString("base64url"),
+          },
+        }),
+      );
+    }
+    return requests;
+  }
+
+  private async crossingSignatures(
+    ask: ApprovalRecord,
+    accountId: string,
+    subjects: readonly string[],
+  ): Promise<SignedApproval[]> {
+    const deviceId = ask.command?.deviceId ?? ask.detail?.deviceId;
+    if (
+      !deviceId ||
+      subjects.length === 0 ||
+      (!ask.signingRequests?.length && !(await this.devices.needsSigning(ask.orgId, deviceId)))
+    )
+      return [];
+    if (!this.signing) throw new ApiError("signature_unavailable", SIGNATURE_UNAVAILABLE_TEXT);
+    await this.signing.assertAvailable(ask.orgId, accountId, deviceId);
+    if (!ask.signingRequests?.length) {
+      throw new ApiError("signature_required", "Ask again and sign the approval in Capybara.");
+    }
+    const approvals: SignedApproval[] = [];
+    for (const subject of subjects) {
+      const request = ask.signingRequests.find(({ statement }) => statement.subject === subject);
+      const approval = request && (await this.signing.result(ask.orgId, accountId, request.id));
+      if (!approval)
+        throw new ApiError(
+          "signature_required",
+          "Sign the approval in Capybara before allowing it.",
+        );
+      approvals.push(approval);
+    }
+    return approvals;
+  }
+
   private async commandSubject(orgId: string, conversationId: string, deviceId: string) {
     return {
       orgId,
@@ -2481,6 +2799,16 @@ export class ApprovalsService {
       await this.permissionGrants.assertCurrent(before.command.permissionCandidate.binding);
     }
     const approved = body.decision === "approve";
+    let signed: SignedApproval | null | undefined;
+    if (before.kind === "signature") {
+      if (actorTokenId !== undefined || via === "im")
+        throw new ApiError("auth.session_required", "Sign in to answer this signing request.");
+      const request = before.signingRequests?.[0];
+      if (approved && request)
+        signed = await this.signing?.approveTool(orgId, accountId, id, request.id);
+      if (approved && !signed)
+        throw new ApiError("signature_required", "Sign the statement before approving.");
+    }
     if (approved && before.orgAskRevisions && actorTokenId !== undefined) {
       throw new ApiError(
         "auth.session_required",
@@ -2589,10 +2917,25 @@ export class ApprovalsService {
         'Scope "session" is not allowed for a command with no concrete rule',
       );
     }
+    const commandCandidate = before.command?.permissionCandidate;
+    const signatures =
+      approved && commandCandidate
+        ? await this.crossingSignatures(
+            before,
+            accountId,
+            commandCandidate.scopeKind === "sandbox-escalation"
+              ? [before.command?.outsideSubject ?? ""]
+              : commandCandidate.permissionScope.writeDirectories,
+          )
+        : [];
+    if (signed) signatures.push(signed);
+    const callSignature =
+      signed ?? signatures.find(({ statement }) => statement.kind === "outside-sandbox");
     const updated = await t
       .updateTable("approvals")
       .set({
         status: approved ? "approved" : "denied",
+        ...(callSignature && { signature: JSON.stringify(callSignature) }),
         scope,
         decided_by: accountId,
         decided_at: sql<Date>`now()`,
@@ -2625,13 +2968,27 @@ export class ApprovalsService {
       .returningAll()
       .executeTakeFirstOrThrow();
     this.hintApproval(before);
+    for (const { statement, keyId } of signatures) {
+      await audit(t, {
+        actorAccountId: accountId,
+        orgId,
+        action: "device.approval_signed",
+        target: statement.deviceId,
+        detail: { approvalId: id, kind: statement.kind, keyId },
+      });
+    }
     if (approved && before.command?.permissionCandidate) {
       if (!this.permissionGrants) throw new Error("Permission grants are unavailable");
       // a device with an owner: an approved directory is the conversation's for 24 h (written,
       // audited and its root epoch bumped here); anything else is a grant of this one call
       const candidate = before.command.permissionCandidate;
       const decision = { approvalId: id, decidedBy: accountId };
-      if (!(await this.permissionGrants.grantDirectoriesLocked(candidate, decision)))
+      if (
+        !(await this.permissionGrants.grantDirectoriesLocked(candidate, {
+          ...decision,
+          signatures,
+        }))
+      )
         await this.permissionGrants.issueLocked(candidate, { source: "human", ...decision });
     }
     // 授权绑定所批准的定义指纹与来源连接器（同 slug 重新安装的连接器 id 不同，不继承）
@@ -3570,6 +3927,7 @@ export class ApprovalsService {
             ? {
                 conversationPath: `/chat/${roots.get(c.parent_conversation_id) ?? c.parent_conversation_id}?subagent=${r.conversationId}`,
                 parentConversationId: c.parent_conversation_id,
+                rootConversationId: roots.get(c.parent_conversation_id) ?? c.parent_conversation_id,
               }
             : { conversationPath: `/chat/${r.conversationId}` }),
           initiatorAccountId: c.trigger_account_id,

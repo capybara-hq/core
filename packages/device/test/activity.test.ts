@@ -8,6 +8,10 @@ import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
+import { testOwner } from "./helpers/no-widening.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = { roots: ["/work"], outside: true };
 
 // What the control socket's `running` op lists: the operations executing now, with who asked
 // and how they run, never the command, its arguments or its environment.
@@ -81,7 +85,7 @@ const request = (args: unknown) =>
 describe("running operations from the operation dispatch", () => {
   const run = async (profile: "approve-for-me" | "full-access", fail = false) => {
     const running = new RunningOperations();
-    const owner: StagedOwner = { running };
+    const owner: StagedOwner = testOwner(SIGNED, { running });
     let during: RunningOperation[] = [];
     const backend = {
       operation: async () => ({
@@ -219,7 +223,7 @@ describe("background tasks in the running operations", () => {
   it("the dispatch keeps a started background task only while its status says running", async () => {
     for (const state of ["running", "exited"] as const) {
       const running = new RunningOperations();
-      const owner: StagedOwner = { running };
+      const owner: StagedOwner = testOwner(SIGNED, { running });
       const ref = { id: "bg_1", operationId: "op_1", deviceId: "d", instanceGeneration: "g" };
       const backend = {
         background: { start: async () => ref, status: async () => ({ state }) },

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { DeviceAccessCtx, SignedApproval } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_SERVICE_ROLL_CHECK,
   DeviceAccessError,
@@ -120,6 +121,7 @@ export interface DeviceAccessCaller {
    * the owner's machine outside the device sandbox ({@link HostServiceAccess}).
    */
   hostServices?: readonly string[];
+  signingTexts?: Record<string, import("@capybara-hq/plugin-sdk").SigningTextTemplate>;
 }
 
 /**
@@ -230,15 +232,25 @@ export class DeviceAccessService {
     caller: DeviceAccessCaller,
     at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
+    options?: { approvals?: SignedApproval[] },
   ): Promise<DeviceServiceStatus> {
-    return this.host.ensure(caller, at, spec);
+    return this.host.ensure(caller, at, spec, options);
+  }
+  requestSignature(
+    caller: DeviceAccessCaller,
+    ...args: Parameters<DeviceAccessCtx["requestSignature"]>
+  ) {
+    return this.host.requestSignature(caller, ...args);
+  }
+  delegations(caller: DeviceAccessCaller, ...args: Parameters<DeviceAccessCtx["delegations"]>) {
+    return this.host.delegations(caller, ...args);
   }
 
   /** `ctx.deviceAccess.hostRequest` ({@link HostServiceAccess.request}). */
   hostRequest(
     caller: DeviceAccessCaller,
     at: DeviceToolScope | DevicePersonScope,
-    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+    req: Parameters<DeviceAccessCtx["hostRequest"]>[1],
   ): Promise<Uint8Array> {
     return this.host.request(caller, at, req);
   }

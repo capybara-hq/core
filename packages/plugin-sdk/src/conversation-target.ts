@@ -1,10 +1,16 @@
 import type { DevicePersonHandle } from "./ctx.js";
+import { type SignedApproval, scopeIssue } from "./device-signed-approval.js";
+import { SIGNING_TEXT_ID_RE } from "./device-signing-text.js";
 import type { LocalizedName } from "./plugin-package.js";
+import { sortedJson } from "./sorted-json.js";
+import type { JsonValue } from "./ui.js";
 
 /** One choice a target offers or a request asks the person to pick: a model, a mode, an answer. */
 export interface TargetOption {
   id: string;
   label: LocalizedName;
+  /** Claims to sign when this option is picked, with a reviewed signing text template id. */
+  signing?: { scope: JsonValue; text: string };
 }
 
 /** What a target offers on one of the person's devices. */
@@ -60,6 +66,7 @@ export interface ConversationTarget {
       mode?: string;
       text: string;
       messageId: string;
+      approval?: SignedApproval;
     },
   ): Promise<void>;
   /** Sends a later message; idempotent by `messageId`. `interrupt` asks to stop the current turn. */
@@ -79,6 +86,7 @@ export interface ConversationTarget {
       deviceId: string | null;
       requestId: string;
       optionId: string;
+      approval?: SignedApproval;
     },
   ): Promise<void>;
   /** Stops the current turn. */
@@ -253,6 +261,9 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
         return {
           id: id(o, "id", oa, EXTERNAL_OPTION_ID_RE, EXTERNAL_EVENT_LIMITS.optionIdChars),
           label: localizedName(o.label, `${oa}.label`),
+          ...(o.signing !== undefined && {
+            signing: parseSigningOption(o.signing, `${oa}.signing`),
+          }),
         };
       });
       return {
@@ -276,6 +287,17 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
     default:
       throw new TypeError(`${at}.type is not an external event type`);
   }
+}
+
+function parseSigningOption(value: unknown, at: string): NonNullable<TargetOption["signing"]> {
+  const option = obj(value, at);
+  const scope = option.scope as JsonValue;
+  const issue = scopeIssue(scope);
+  if (issue) throw new TypeError(`${at}.${issue}`);
+  const text = bounded(option, "text", at);
+  if (!SIGNING_TEXT_ID_RE.test(text))
+    throw new TypeError(`${at}.text must be a signing text template id`);
+  return { scope: JSON.parse(sortedJson(scope)) as JsonValue, text };
 }
 
 /**

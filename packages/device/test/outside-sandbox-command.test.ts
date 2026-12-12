@@ -38,7 +38,7 @@ it("on shows what it lets through, then asks on the terminal (default No)", asyn
   expect(await run("on", { ask })).toBe(1);
   expect(lines[0]).toBe(OUTSIDE_SANDBOX_TEXT.en);
   // what stays open is said before the question
-  expect(lines[0]).toContain("could run commands here as you");
+  expect(lines[0]).toContain("signed with one of your signing keys");
   expect(ask).toHaveBeenCalledWith(`${OUTSIDE_SANDBOX_QUESTION.en} `);
   expect(state()).toBe("off");
   expect(new ConsentStore(dir).exists()).toBe(false);

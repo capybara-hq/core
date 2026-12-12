@@ -36,7 +36,7 @@ const cred = (deviceId: string, host = "x.test"): Credential => ({
   orgId: "org-1",
   deviceId,
   dir: join(home, "work", deviceId),
-  protocol: 7,
+  protocol: 8,
   reconnectGraceSeconds: 90,
   maxFrameBytes: 16_777_216,
 });

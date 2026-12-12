@@ -10,6 +10,7 @@ import { RuntimeModule } from "../runtime/runtime.module.js";
 import { OperationAuthorityModule } from "../sandbox/operation-authority.module.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
+import { SigningModule } from "../signing/signing.module.js";
 import { SkillsModule } from "../skills/skills.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
@@ -37,6 +38,7 @@ import { ConversationQueue } from "./queue.service.js";
   imports: [
     OperationAuthorityModule,
     PermissionFactsModule,
+    SigningModule,
     PermissionProfileStoreModule,
     PermissionAuthorityModule,
     EventLogModule,

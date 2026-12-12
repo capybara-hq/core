@@ -26,6 +26,11 @@ export interface TokenResponse {
   deviceName?: string | null;
   /** The organization's name at the deployment; stored only when a string. */
   orgName?: string;
+  /**
+   * The signing keys the person chose on the link page (`PinnedKey[]`, §5.4 enrollment): the
+   * machine pins them, replacing any pinned before. Checked strictly before use.
+   */
+  keys?: unknown;
 }
 
 /** An error response of the kernel: `{ error: { code, message } }`. */

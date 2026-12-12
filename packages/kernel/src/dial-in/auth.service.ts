@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { LocalizedName } from "@capybara-hq/plugin-sdk";
+import type { LocalizedName, PinnedKey } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { DevicesService, dialInProviderUnavailable } from "../devices/devices.service.js";
@@ -19,6 +19,7 @@ import type { KernelLogger } from "../log.js";
 import { authorizeOrgAction } from "../orgs/org.guard.js";
 import { readOrgSettings } from "../orgs/settings.service.js";
 import { allowedDeviceMode, readDeploymentDevicePolicy } from "../sandbox/modes.js";
+import { liveSigningKeys, pinnedSigningKey } from "../signing/signing-keys.service.js";
 import { DialInHandlers } from "./handlers.js";
 import { DialInMachines } from "./machines.js";
 
@@ -108,6 +109,7 @@ interface CodeInfo {
 }
 
 interface Grant {
+  keys: PinnedKey[];
   credential: string;
   orgId: string;
   deviceId: string;
@@ -388,6 +390,7 @@ export class DialInAuthService {
       userCode: string;
       orgId: string;
       provider: string;
+      keyIds?: string[] | undefined;
       deviceId?: string | undefined;
       name?: string | undefined;
     },
@@ -488,6 +491,7 @@ export class DialInAuthService {
     input: {
       orgId: string;
       provider: string;
+      keyIds?: string[] | undefined;
       deviceId?: string | undefined;
       name?: string | undefined;
     },
@@ -495,6 +499,23 @@ export class DialInAuthService {
   ): Promise<Issued> {
     const { orgId, provider } = input;
     const { machine } = info;
+    const keyIds = input.keyIds ?? [];
+    const selected =
+      keyIds.length === 0
+        ? []
+        : await liveSigningKeys(this.db.db, orgId, accountId)
+            .where("key_id", "in", keyIds)
+            .execute();
+    const rowsById = new Map(selected.map((row) => [row.key_id, row]));
+    const keys = keyIds.map((id) => {
+      const row = rowsById.get(id);
+      if (!row)
+        throw new ApiError(
+          "validation_failed",
+          "Choose live signing keys registered to your account.",
+        );
+      return pinnedSigningKey(row);
+    });
     // the provider takes machines in this org and speaks this program's protocol
     const served = (await this.dialIn.onInOrg(orgId)).find((p) => p.plugin === provider);
     if (served === undefined || served.protocol !== machine.protocol) {
@@ -539,7 +560,7 @@ export class DialInAuthService {
       deviceId,
       machineId,
       accountId,
-      grant: { credential, orgId, deviceId },
+      grant: { credential, orgId, deviceId, keys },
     };
   }
 

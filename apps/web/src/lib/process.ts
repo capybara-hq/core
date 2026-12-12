@@ -158,6 +158,7 @@ export function classOf(e: TimelineEntry): EntryClass {
     case "subagent-wait":
       return "waits";
     case "files":
+    case "signing":
     case "handoff":
     case "reveal":
       return "event";
@@ -369,7 +370,7 @@ export function groupProcess(
    * reveals share one pending entry. A burst's outputs stay together: the timeline puts them after
    * their group, before the next step's entries.
    */
-  const event = (e: Entry<"files" | "card" | "handoff" | "reveal">) => {
+  const event = (e: Entry<"signing" | "files" | "card" | "handoff" | "reveal">) => {
     close("live");
     if (e.kind !== "handoff" && e.kind !== "reveal") {
       out.push(e);
@@ -462,6 +463,7 @@ export function groupProcess(
           addStep(e, { kind: "decided", key: e.key, entry: e });
         else outside(e);
         break;
+      case "signing":
       case "handoff":
       case "reveal":
       case "files":

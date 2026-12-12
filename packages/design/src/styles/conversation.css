@@ -3001,3 +3001,15 @@ button.cb-file-card:focus-visible {
     min-height: var(--cb-touch-hit);
   }
 }
+
+/* Signing statements can contain a single long command or path. Keep every character visible. */
+.cb-signing-prompt {
+  width: 100%;
+  max-width: var(--cb-layout-chat);
+  margin-inline: auto;
+}
+.cb-signing-statement {
+  padding-block: var(--cb-space-3);
+  border-block: 1px solid var(--cb-line-soft);
+  overflow-wrap: anywhere;
+}

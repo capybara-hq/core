@@ -13,6 +13,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -43,6 +44,7 @@ import {
  * path is refused instead of asked. Driven by model-fake and a `fake-dial-in` machine whose home
  * is `/home/ann` and which holds a repository at `/srv/app`.
  */
+const origin = "https://cap.example";
 const HOME = "/home/ann";
 const REPO = "/srv/app";
 
@@ -69,6 +71,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
+        http: { publicUrl: origin },
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
     ),
@@ -120,6 +123,7 @@ interface Setup {
   agentId: string;
   conversationId: string;
   machine: FakeMachine;
+  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
 }
 let s: Setup;
 
@@ -188,7 +192,13 @@ async function setup(): Promise<Setup> {
   expect(res.statusCode, res.body).toBe(201);
   const agentId = (res.json() as { agent: { id: string } }).agent.id;
   const conversationId = await conversation(req, agentId, device.deviceId);
-  return { accountId, req, deviceId: device.deviceId, agentId, conversationId, machine };
+  const signing = await pinTestDeviceKey(db, {
+    orgId,
+    accountId,
+    deviceId: device.deviceId,
+    origin,
+  });
+  return { accountId, req, deviceId: device.deviceId, agentId, conversationId, machine, signing };
 }
 
 /** A conversation of the agent on the device, whose person approves every crossing. */
@@ -227,8 +237,24 @@ const nextAsk = (conversationId = s.conversationId) =>
     "a pending command ask",
   );
 
-const decide = (id: string, payload: Record<string, unknown>) =>
-  s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
+const decide = async (id: string, payload: Record<string, unknown>) => {
+  if (payload.decision === "approve") {
+    const { detail } = await db
+      .selectFrom("approvals")
+      .select("detail")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    for (const request of approvalSigningRequests(detail)) {
+      const asserted = await s.req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+        payload: await s.signing.sign(request.statement),
+      });
+      expect(asserted.statusCode, asserted.body).toBe(204);
+    }
+  }
+  return s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
+};
 
 const written = (path: string) =>
   s.machine.frames.filter(

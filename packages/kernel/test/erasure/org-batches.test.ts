@@ -380,15 +380,80 @@ it("finds owned event detail under enforced org RLS", async () => {
 it("blocks for an unknown relation or a new cascade on a reviewed relation", async () => {
   const db = kernelDb(pool);
   expect(await orgCatalogDrift(db)).toBeUndefined();
-  await db.transaction().execute(async (handle) => {
-    await sql`create table capybara.unreviewed_tenant (org_id text references capybara.orgs on delete cascade)`.execute(
-      handle,
-    );
-    expect(await orgCatalogDrift(handle)).toBeDefined();
-    await sql`drop table capybara.unreviewed_tenant`.execute(handle);
-    await sql`alter table capybara.platform_icons add column erased_org text references capybara.orgs on delete cascade`.execute(
-      handle,
-    );
-    expect(await orgCatalogDrift(handle)).toBeDefined();
+  const rollback = new Error("restore the reviewed schema");
+  await expect(
+    db.transaction().execute(async (handle) => {
+      await sql`create table capybara.unreviewed_tenant (org_id text references capybara.orgs on delete cascade)`.execute(
+        handle,
+      );
+      expect(await orgCatalogDrift(handle)).toBeDefined();
+      await sql`drop table capybara.unreviewed_tenant`.execute(handle);
+      await sql`alter table capybara.platform_icons add column erased_org text references capybara.orgs on delete cascade`.execute(
+        handle,
+      );
+      expect(await orgCatalogDrift(handle)).toBeDefined();
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+});
+
+it("erases the deleted org's signing data before it deletes the device", async () => {
+  const db = kernelDb(pool);
+  const orgId = "signing-target";
+  await sql`
+    INSERT INTO capybara.orgs (id, slug, name, deleted_at) VALUES
+      ('signing-target', 'signing-target', 'Target', now()),
+      ('signing-survivor', 'signing-survivor', 'Survivor', null);
+    INSERT INTO capybara.accounts (id, display_name) VALUES ('signing-admin', 'Admin');
+    INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, files_destroyed_at)
+    VALUES ('signing-dev-a', 'signing-target', 'personal', 'signing-admin', now()),
+      ('signing-dev-b', 'signing-survivor', 'personal', 'signing-admin', now());
+    INSERT INTO capybara.agents (id, org_id, visibility, owner_account_id, current_version)
+    VALUES ('signing-agent-a', 'signing-target', 'org', 'signing-admin', 1),
+      ('signing-agent-b', 'signing-survivor', 'org', 'signing-admin', 1);
+    INSERT INTO capybara.automations (id, org_id, account_id, agent_id, name, prompt, trigger, mode)
+    VALUES ('signing-task-a', 'signing-target', 'signing-admin', 'signing-agent-a',
+      'Target', 'Prompt', '{"kind":"event"}', 'new'),
+      ('signing-task-b', 'signing-survivor', 'signing-admin', 'signing-agent-b',
+      'Survivor', 'Prompt', '{"kind":"event"}', 'new');
+    INSERT INTO capybara.account_signing_keys
+      (key_id, org_id, account_id, kind, alg, public_key_spki, client_name)
+    VALUES ('signing-key-a', 'signing-target', 'signing-admin', 'app', -7, 'spki', 'Client'),
+      ('signing-key-b', 'signing-survivor', 'signing-admin', 'app', -7, 'spki', 'Client');
+    INSERT INTO capybara.device_delegations
+      (id, org_id, device_id, account_id, task_id, statement, signature, expires_at)
+    VALUES ('signing-delegation-a', 'signing-target', 'signing-dev-a', 'signing-admin', 'signing-task-a', '{}', '{}', now() + interval '1 day'),
+      ('signing-delegation-b', 'signing-survivor', 'signing-dev-b', 'signing-admin', 'signing-task-b', '{}', '{}', now() + interval '1 day');
+    INSERT INTO capybara.device_signed_ops (org_id, device_id, seq, kind, payload)
+    VALUES ('signing-target', 'signing-dev-a', 1, 'record', '{}'),
+      ('signing-survivor', 'signing-dev-b', 1, 'record', '{}');
+  `.execute(db);
+
+  await withOrgScope(orgId, async () => {
+    for (const table of [
+      "account_signing_keys",
+      "device_delegations",
+      "device_signed_ops",
+    ] as const) {
+      expect(
+        await db.selectFrom(table).select("org_id").where("org_id", "=", orgId).execute(),
+      ).toEqual([{ org_id: orgId }]);
+      expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
+        removed: 1,
+      });
+      expect(
+        await db.selectFrom(table).select("org_id").where("org_id", "=", orgId).execute(),
+      ).toEqual([]);
+      expect(
+        await db
+          .selectFrom(table)
+          .select("org_id")
+          .where("org_id", "=", "signing-survivor")
+          .execute(),
+      ).toEqual([{ org_id: "signing-survivor" }]);
+    }
+    expect(
+      await db.selectFrom("devices").select("id").where("id", "=", "signing-dev-a").execute(),
+    ).toEqual([{ id: "signing-dev-a" }]);
   });
 });

@@ -941,6 +941,7 @@ export class ConversationsController {
         p.account.id,
         params.requestId,
         body.optionId,
+        body.signingRequestId,
       ),
     };
   }

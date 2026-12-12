@@ -132,6 +132,8 @@ import { ShareOpenController } from "../shares/share-open.controller.js";
 import { SharePreviewsController } from "../shares/share-previews.controller.js";
 import { SharesController } from "../shares/shares.controller.js";
 import { SharesModule } from "../shares/shares.module.js";
+import { SigningController } from "../signing/signing.controller.js";
+import { SigningModule } from "../signing/signing.module.js";
 import { AgentSkillsController } from "../skills/agent-skills.controller.js";
 import { InboxController, SkillChangesController } from "../skills/changes.controller.js";
 import { InvocableSkillsController } from "../skills/invocable.controller.js";
@@ -224,6 +226,7 @@ const CONTROLLERS: Type[] = [
   ConnectorContentController,
   ConnectorsController,
   ApprovalsController,
+  SigningController,
   ToolGrantsController,
   QuestionsController,
   ExtensionToolsController,
@@ -295,6 +298,7 @@ const CONTROLLERS: Type[] = [
     // a plugin's suggested appearance (its own module: it writes through the org settings)
     AppearanceModule,
     ToolsModule,
+    SigningModule,
     AgentsModule,
     ConversationsModule,
     BackgroundModule,

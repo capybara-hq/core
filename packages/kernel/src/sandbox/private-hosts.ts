@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { validatePrivateHost } from "@capybara-hq/plugin-sdk";
+import {
+  parseSignedApproval,
+  type SignedApproval,
+  statementDigestId,
+  validatePrivateHost,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { deviceNotFound } from "../devices/errors.js";
@@ -10,6 +15,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
+import { SignedOps } from "../signing/signed-ops.js";
 import { isExecutionMethod } from "./operation-authority-types.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { assertAuthorityWriteHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
@@ -62,6 +68,7 @@ export class DevicePrivateHosts {
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(SignedOps) private readonly signedOps: SignedOps,
   ) {}
 
   /**
@@ -77,6 +84,7 @@ export class DevicePrivateHosts {
     host: string;
     approvalId: string | null;
     grantedBy: string;
+    signature?: SignedApproval | null;
   }): Promise<DevicePrivateHost> {
     const { orgId, deviceId } = input;
     assertAuthorityWriteHeld({ orgId, deviceId }, "device");
@@ -85,13 +93,16 @@ export class DevicePrivateHosts {
       throw new ApiError("validation_failed", `${input.host} is not a private host`);
     const t = this.db.db;
     // one statement: a row is written only for the live device whose owner is `grantedBy`
+    const signature = input.signature ? JSON.stringify(input.signature) : null;
     const inserted = await sql<{ id: string }>`
-      INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, approval_id, granted_by)
-      SELECT ${randomUUID()}, d.org_id, d.id, ${host}, ${input.approvalId}, d.owner_account_id
+      INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, approval_id, granted_by, signature)
+      SELECT ${randomUUID()}, d.org_id, d.id, ${host}, ${input.approvalId}, d.owner_account_id, ${signature}::jsonb
       FROM capybara.devices d
       WHERE d.id = ${deviceId} AND d.org_id = ${orgId} AND d.deleted_at IS NULL
         AND d.owner_account_id = ${input.grantedBy}
-      ON CONFLICT (device_id, host) WHERE revoked_at IS NULL DO NOTHING
+      ON CONFLICT (device_id, host) WHERE revoked_at IS NULL DO UPDATE
+      SET signature = EXCLUDED.signature, approval_id = EXCLUDED.approval_id
+      WHERE device_private_hosts.signature IS NULL AND EXCLUDED.signature IS NOT NULL
       RETURNING id`.execute(t);
     const live = await this.liveRow(orgId, deviceId, host);
     if (!live || live.grantedBy !== input.grantedBy)
@@ -104,6 +115,7 @@ export class DevicePrivateHosts {
       target: deviceId,
       detail: {
         hostId: live.id,
+        signed: input.signature != null,
         deviceId,
         host,
         ...(input.approvalId !== null && { approvalId: input.approvalId }),
@@ -148,6 +160,14 @@ export class DevicePrivateHosts {
   }): Promise<boolean> {
     const { orgId, deviceId } = input;
     const subject = { orgId, deviceId };
+    // SignedOps advances the sequence on the device row before owing the operation.
+    await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .forUpdate()
+      .executeTakeFirst();
     await this.locks.acquire(subject, { kind: "write", level: "device" });
     const row = await this.db
       .updateTable("device_private_hosts")
@@ -156,9 +176,13 @@ export class DevicePrivateHosts {
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
-      .returning(["id", "host"])
+      .returning(["id", "host", "signature"])
       .executeTakeFirst();
     if (!row) return false;
+    if (row.signature !== null) {
+      const digest = await statementDigestId(parseSignedApproval(row.signature).statement);
+      await this.signedOps.owe(orgId, deviceId, { type: "revocations", digests: [digest] });
+    }
     // phase 1: the device cannot tell which command holds the host, so every running and
     // background command of the device is killed
     const running = await this.db
@@ -192,6 +216,7 @@ export class DevicePrivateHosts {
         host: row.host,
         killed: tags.length,
         ...input.auditDetail,
+        signed: row.signature !== null,
       },
     });
     await this.outbox.add({

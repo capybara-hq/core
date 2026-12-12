@@ -1407,7 +1407,7 @@ class Delivery {
     // secrets are typed on the web only (a secure input request, or a tool ask with person
     // fields): IM gets a link, never an approval card (no card is recorded, so `approval_decided`
     // has nothing to update)
-    const bind = await personFieldsCard(this.d, approvalId, this.base, this.locale);
+    const bind = await personFieldsCard(this.d, approvalId, this.base, this.locale, this.product());
     if (bind) {
       await this.send(cardMessage(bind.text, bind), this.key(seq));
       return this.advance(seq);

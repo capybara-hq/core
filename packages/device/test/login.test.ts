@@ -177,7 +177,7 @@ const flatCredential = (): Credential => ({
   orgId: "org-1",
   deviceId: "env-1",
   dir: join(home, ".capybara", "devices", "env-1"),
-  protocol: 7,
+  protocol: 8,
   reconnectGraceSeconds: 90,
   maxFrameBytes: 16_777_216,
 });
@@ -203,6 +203,8 @@ describe("login --json", () => {
         dir: join(home, ".capybara", "devices", "env-1"),
         workspace: join(home, ".capybara", "workspace", "env-1"),
         replaced: false,
+        // the link result carried no signing key: none pinned
+        keys: [],
       },
     ]);
     expect(opened).toEqual([]);
@@ -377,7 +379,7 @@ describe("login", () => {
     expect(seen[0]?.body).toMatchObject({
       os: "linux",
       name: expect.any(String),
-      protocol: "capybara-device/7",
+      protocol: "capybara-device/8",
     });
     expect(seen[1]?.body).toEqual({ deviceCode: "cap_dvc_x" });
     expect(statSync(credFile()).mode & 0o777).toBe(0o600);
@@ -387,7 +389,7 @@ describe("login", () => {
       credential: "cap_dev_secret",
       deviceId: "env-1",
       orgId: "org-1",
-      protocol: 7,
+      protocol: 8,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
       dir: join(home, ".capybara", "devices", "env-1"),
@@ -672,7 +674,7 @@ describe("login", () => {
     const workspace = join(home, ".capybara", "workspace", "env-1");
     expect(readCredential(stateDir())).toMatchObject({
       dir: join(home, ".capybara", "devices", "env-1"),
-      protocol: 7,
+      protocol: 8,
     });
     expect(statSync(workspace).mode & 0o777).toBe(0o700);
     expect(out.join("\n")).toContain(`workspace ${workspace}`);

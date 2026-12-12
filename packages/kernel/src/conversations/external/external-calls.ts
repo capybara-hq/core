@@ -42,6 +42,7 @@ export interface ExternalCallJobData {
   /** `answer`: the request and the chosen option. */
   requestId?: string;
   optionId?: string;
+  approval?: import("@capybara-hq/plugin-sdk").SignedApproval;
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */

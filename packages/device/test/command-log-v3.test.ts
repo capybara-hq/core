@@ -17,6 +17,10 @@ import { CommandLog } from "../src/command-log.js";
 import { attachExecTimings } from "../src/exec/exec-timing.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
+import { testOwner } from "./helpers/no-widening.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = { roots: ["/work"], outside: true };
 
 // The local command log: one line per executed operation (its isolation, actor and the source of
 // its rules). Best effort; never a secret.
@@ -57,7 +61,7 @@ const lines = (): Record<string, unknown>[] => {
 };
 
 function owner(log: CommandLog = new CommandLog(dir)): StagedOwner {
-  return { log };
+  return testOwner(SIGNED, { log });
 }
 
 /** A backend whose exec answers `result` (or throws it) and whose background start answers a ref. */

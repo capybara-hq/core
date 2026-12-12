@@ -18,7 +18,7 @@ import {
 
 /*
  * The value guards of the device protocol (per-operation arguments and results, the hello's
- * optional fields), exercised through the protocol 7 bodies (`parseDeviceFrame`) that use them.
+ * optional fields), exercised through the protocol 8 bodies (`parseDeviceFrame`) that use them.
  */
 
 const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
@@ -29,7 +29,7 @@ const consent = {
   hostServices: "never",
   services: [],
 };
-/** A protocol 7 hello body of a bound instance. */
+/** A protocol 8 hello body of a bound instance. */
 const hello = {
   roots,
   sessionIsolation: true,
@@ -43,6 +43,7 @@ const hello = {
   },
   consent,
   instanceGeneration: "g",
+  keysRevision: { epoch: "e1", revision: 0 },
 };
 const parseHello = (o: unknown) => parseDeviceFrame(o, "hello");
 
@@ -486,10 +487,10 @@ describe("project refusals", () => {
       expect(() => parseDeviceFrame(res(bad), "res")).toThrow(DeviceProtocolError);
   });
 
-  it("the protocol version is the one this phase speaks; capybara-device/6 is refused", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(7);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/7");
+  it("the protocol version is the one this phase speaks; capybara-device/7 is refused", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(8);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/8");
     // the kernel admits a machine only when its protocol equals the provider's declared one
-    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/6");
+    expect(DEVICE_DIAL_IN_PROTOCOL as string).not.toBe("capybara-device/7");
   });
 });

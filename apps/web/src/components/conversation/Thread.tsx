@@ -91,6 +91,7 @@ import { InvitationLinkReveal } from "../InvitationLinkReveal";
 import { Person } from "../Person";
 import { QuestionCard, type QuestionPanel } from "../QuestionCard";
 import { useOpenDownload } from "../SessionFilePreview";
+import { SigningCard } from "../SigningCard";
 import { useSession } from "../shell/session";
 import { CompactingRow } from "./CompactingRow";
 import { NetworkFacts } from "./NetworkFacts";
@@ -965,8 +966,26 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
             <Prose markdown={e.text} streaming={false} />
           </Disclosure>
         );
+      case "signing":
+        return (
+          <SigningCard
+            orgId={orgId}
+            conversationId={conversationId}
+            request={e.request}
+            completed={e.completed}
+            {...(e.projectReason && { projectReason: e.projectReason })}
+            {...(e.projectName && { projectName: e.projectName })}
+          />
+        );
       case "approval":
-        return <ApprovalCard orgId={orgId} item={e.item} info={info.get(e.item.toolKey)} />;
+        return (
+          <ApprovalCard
+            orgId={orgId}
+            conversationId={conversationId}
+            item={e.item}
+            info={info.get(e.item.toolKey)}
+          />
+        );
       case "question":
         return (
           <QuestionCard
@@ -1736,7 +1755,14 @@ function DecidedStep({
       );
     }
     case "approval":
-      return <ApprovalCard orgId={c.orgId} item={e.item} info={c.info.get(e.item.toolKey)} />;
+      return (
+        <ApprovalCard
+          orgId={c.orgId}
+          conversationId={c.conversationId}
+          item={e.item}
+          info={c.info.get(e.item.toolKey)}
+        />
+      );
     case "question":
       return (
         <QuestionCard

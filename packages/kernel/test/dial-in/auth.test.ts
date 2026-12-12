@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import {
+  createFakePasskey,
   FAKE_DIAL_IN_PROTOCOL,
   FakeDialInMachine,
   signInFakeMachine,
@@ -347,7 +348,27 @@ describe("device authorization", () => {
       issueScopes.push(currentScope());
       return issue(input);
     });
-    const c = await confirm(m.req, { userCode: a.userCode, name: "Laptop" });
+    const chosen = await createFakePasskey({ origin: PUBLIC_URL, rpId: "cap.example.com" });
+    const other = await createFakePasskey({ origin: PUBLIC_URL, rpId: "cap.example.com" });
+    for (const { key } of [chosen, other])
+      await db
+        .insertInto("account_signing_keys")
+        .values({
+          key_id: key.keyId,
+          kind: key.kind,
+          alg: key.alg,
+          public_key_spki: key.publicKeySpki,
+          credential_id: key.keyId,
+          client_name: key.clientName,
+          org_id: orgId,
+          account_id: m.id,
+        })
+        .execute();
+    const c = await confirm(m.req, {
+      userCode: a.userCode,
+      name: "Laptop",
+      keyIds: [chosen.key.keyId],
+    });
     expect(issueScopes).toEqual([{ kind: "org", orgId }]);
     expect(c.statusCode, c.body).toBe(200);
     const { deviceId } = c.json() as { deviceId: string };
@@ -357,6 +378,7 @@ describe("device authorization", () => {
     const g = t.json() as Granted;
     expect(g).toEqual({
       credential: expect.stringMatching(/^cap_dev_[A-Za-z0-9_-]{43}$/),
+      keys: [chosen.key],
       orgId,
       deviceId,
       connectUrl: "wss://cap.example.com/device/connect",

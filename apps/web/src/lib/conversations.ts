@@ -10,6 +10,8 @@ import type { PermissionProfile, PermissionSelection } from "./permissions";
  * 与内核 `packages/kernel/src/conversations/events.ts` 的事件形状对应。Web 层不 import 内核代码。
  */
 
+type ConversationSigningRequest = import("./signing").SigningRequest;
+
 export type ContentBlock =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
@@ -449,8 +451,26 @@ type EventBody =
       payload: { step: number; callId: string; appId: string; appName: string; reconnect?: true };
     }
   | {
+      type: "machine_consent_requested";
+      payload: {
+        kind: "machine-consent";
+        signingRequest: ConversationSigningRequest;
+      };
+    }
+  | { type: "project_signature_completed"; payload: { signingRequestId: string } }
+  | { type: "machine_consent_signed"; payload: { signingRequestId: string } }
+  | {
+      type: "project_signature_requested";
+      payload: {
+        projectName: string;
+        reason: "missing" | "failed";
+        signingRequest: ConversationSigningRequest;
+      };
+    }
+  | {
       type: "approval_requested";
       payload: {
+        signatureRequired?: boolean;
         step: number;
         callId: string;
         approvalId: string;
@@ -1607,10 +1627,11 @@ export const answerExternalRequest = (
   id: string,
   requestId: string,
   optionId: string,
+  signingRequestId?: string,
 ) =>
   apiFetch<{ event: ConversationEvent }>(
     `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
-    { method: "POST", body: JSON.stringify({ optionId }) },
+    { method: "POST", body: JSON.stringify({ optionId, signingRequestId }) },
   );
 
 /** 会话事件流的 URL（SSE，经同源代理）。 */

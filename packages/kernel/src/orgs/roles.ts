@@ -27,6 +27,7 @@ export type OrgAction =
   | "connectors.manage"
   | "connectors.use"
   | "approvals.decide"
+  | "signing.manage"
   | "channels.manage"
   | "channels.connect"
   | "skills.read"
@@ -68,6 +69,7 @@ export const ACTION_MIN_ROLE: Record<OrgAction, OrgRole> = {
   "connectors.use": "guest",
   // 能否处理某条审批另由 requested_for / approver_role 判定；审批只能由人处理（服务令牌 / agent 不可）
   "approvals.decide": "guest",
+  "signing.manage": "guest",
   // 渠道连接（bot 凭据、绑定的 agent、未绑定用户策略）
   "channels.manage": "admin",
   // connect a channel to an agent one owns; edit and remove only one's own connections (the
