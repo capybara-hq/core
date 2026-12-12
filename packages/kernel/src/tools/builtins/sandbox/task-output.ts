@@ -489,18 +489,25 @@ async function finishSummary(
   return ev === undefined ? null : ev.payload.lastLines.replace(/\n$/, "") || "(none)";
 }
 
+/** The line before merge notes the completion notice carries too (not news to the model). */
+export const MERGE_NOTES_RECORDED =
+  "File changes recorded when the task finished (also in its completion notice; not new):";
+
 /**
  * What an ended task's writes became on the machine, as its finish logged them (`mergeNotes`, the
  * notes a `Bash` result ends with): empty while it runs, or when its device reported nothing.
- * Shared with `TaskStop`.
+ * When the finish was not reported by a tool call, its completion notice carries the same notes,
+ * so they come under {@link MERGE_NOTES_RECORDED}. Shared with `TaskStop`.
  */
 export async function finishedMergeNotes(
   deps: SandboxToolDeps,
   task: BackgroundTaskRow,
 ): Promise<string[]> {
   if (task.status === "running") return [];
-  const merge = (await finishedEvent(deps, task))?.payload.merge;
-  return merge === undefined ? [] : mergeNotes(merge);
+  const payload = (await finishedEvent(deps, task))?.payload;
+  if (payload?.merge === undefined) return [];
+  const notes = mergeNotes(payload.merge);
+  return notes.length > 0 && !payload.reported ? [MERGE_NOTES_RECORDED, ...notes] : notes;
 }
 
 function result(task: BackgroundTaskRow, lines: string[], loginCode: DeviceCode | null = null) {

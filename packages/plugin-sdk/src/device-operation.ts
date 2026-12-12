@@ -403,12 +403,13 @@ export type SandboxExecutionStatus =
   | { state: "lost" };
 
 /**
- * Atomically claimed terminal outcome; retries preserve it, including a prior natural exit (with
- * its merge report, as {@link SandboxExecutionStatus} carries it).
+ * Atomically claimed terminal outcome; retries preserve it, including a prior natural exit. A
+ * natural exit and a stopped command carry their merge report ({@link ExecWriteMerge}): a device
+ * that merges a command's writes from an overlay merges a killed command's writes too.
  */
 export type SandboxStopResult =
   | ({ outcome: "already-exited"; exitCode: number | null; timedOut: boolean } & ExecWriteMerge)
-  | { outcome: "stopped" }
+  | ({ outcome: "stopped" } & ExecWriteMerge)
   | { outcome: "cancel-pending" }
   | { outcome: "lost" };
 

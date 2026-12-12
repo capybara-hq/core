@@ -69,24 +69,27 @@ interface Entry {
   };
 }
 /**
- * A completed command's exit as its background status and already-exited stop report it: the exit
- * code, the time-out and what its writes became on the machine (Linux: the overlay merge's dropped
- * and conflicting paths and a failed merge), so the deployment can tell the model, as it does for
- * an exec's result. Fields the result lacks stay absent.
+ * What a completed command's writes became on the machine (Linux: the overlay merge's dropped and
+ * conflicting paths and a failed merge; a command killed by a stop is merged too), so the
+ * deployment can tell the model, as it does for an exec's result. Fields the result lacks stay
+ * absent; a result that is no command's reports nothing.
  */
-function exitOf(r: ExecResult): {
-  exitCode: number | null;
-  timedOut: boolean;
-} & ExecWriteMerge {
+function mergeOf(r: Entry["result"]): ExecWriteMerge {
+  if (!r || !("exitCode" in r)) return {};
   return {
-    exitCode: r.exitCode,
-    timedOut: r.timedOut,
     ...(r.dropped !== undefined && { dropped: r.dropped }),
     ...(r.droppedCount !== undefined && { droppedCount: r.droppedCount }),
     ...(r.conflicts !== undefined && { conflicts: r.conflicts }),
     ...(r.conflictCount !== undefined && { conflictCount: r.conflictCount }),
     ...(r.mergeError !== undefined && { mergeError: r.mergeError }),
   };
+}
+/** A completed command's exit as its background status and already-exited stop report it. */
+function exitOf(r: ExecResult): {
+  exitCode: number | null;
+  timedOut: boolean;
+} & ExecWriteMerge {
+  return { exitCode: r.exitCode, timedOut: r.timedOut, ...mergeOf(r) };
 }
 /** A completed read's bytes, kept for an in-process retry (journals written by earlier runs). */
 interface RetainedRead {
@@ -1570,7 +1573,8 @@ export class MacOperationSupervisor {
           await live.finished;
           await this.serial(() => {
             if (e.stop?.outcome === "cancel-pending") {
-              e.stop = { outcome: "stopped" };
+              // the killed command's writes were merged as it ended: its report goes with the stop
+              e.stop = { outcome: "stopped", ...mergeOf(e.result) };
               if (e.output) e.output.interruptedCancellation = false;
               this.faultOwners.delete(ref.operationId);
               this.notifyOwned();

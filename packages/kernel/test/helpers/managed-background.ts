@@ -59,6 +59,8 @@ export interface OwnedExecution {
   retained: "ok" | "lost" | "expired";
   /** The device applied a cancellation: the process exited, the claimed outcome is `stopped`. */
   cancelled?: boolean;
+  /** The merge report a stopped (killed) command's stop carries (any shape). */
+  stopMerge?: Record<string, unknown>;
 }
 
 /**
@@ -178,7 +180,7 @@ export function managedOutputProvider() {
       const e = owned(ref);
       await state.beforeStop?.(opts.signal, ref);
       // the atomically claimed outcome of an applied cancellation is kept on every retry
-      if (e.cancelled) return { outcome: "stopped" };
+      if (e.cancelled) return { outcome: "stopped", ...e.stopMerge };
       if (e.status.state === "exited") {
         // the natural exit with its merge report, as the status carries it
         const { state: _state, ...exit } = e.status;
@@ -188,7 +190,7 @@ export function managedOutputProvider() {
       if (e.stopAs === "stopped") {
         e.status = { state: "exited", exitCode: 143, timedOut: false };
         e.cancelled = true;
-        return { outcome: "stopped" };
+        return { outcome: "stopped", ...e.stopMerge };
       }
       if (e.stopAs === "lost") {
         e.status = { state: "lost" };

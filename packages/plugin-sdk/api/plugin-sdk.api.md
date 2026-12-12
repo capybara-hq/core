@@ -2094,6 +2094,9 @@ export interface EventFilterClause {
 export const EXEC_DROPPED_MAX = 20;
 
 // @public
+export const EXEC_MERGE_COUNT_MAX = 1000000;
+
+// @public
 export const EXEC_MERGE_ERROR_MAX = 4096;
 
 // @public
@@ -5809,9 +5812,9 @@ export type SandboxStopResult = ({
     outcome: "already-exited";
     exitCode: number | null;
     timedOut: boolean;
-} & ExecWriteMerge) | {
+} & ExecWriteMerge) | ({
     outcome: "stopped";
-} | {
+} & ExecWriteMerge) | {
     outcome: "cancel-pending";
 } | {
     outcome: "lost";

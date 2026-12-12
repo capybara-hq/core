@@ -1210,10 +1210,10 @@ export function parseOperationResult(
     if (!["already-exited", "stopped", "cancel-pending", "lost"].includes(String(o.outcome)))
       throw new DeviceProtocolError("Invalid stop outcome");
     if (o.outcome !== "already-exited") {
-      // only a natural exit reports its merge
-      const rest = { ...o };
+      // a natural exit and a stopped (killed) command report their merge; nothing else does
+      const rest: Record<string, unknown> = { ...o };
       for (const f of WRITE_MERGE_FIELDS) delete rest[f];
-      return freeze(rest);
+      return freeze(o.outcome === "stopped" ? { ...rest, ...parseExecWriteMerge(o) } : rest);
     }
     if ((o.exitCode !== null && !Number.isInteger(o.exitCode)) || typeof o.timedOut !== "boolean")
       throw new DeviceProtocolError("Invalid stopped execution status");

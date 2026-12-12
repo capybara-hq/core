@@ -647,8 +647,8 @@ describe("builtin tools on the managed route", () => {
     const r = await runTool(f, "Bash", { command: "echo made-repo", description: "Init" });
     const text = textOf(r);
     expect(text).toContain("made-repo");
-    expect(text).toContain("[Not kept on the computer (protected paths): /workspace/x/.git.");
-    expect(text).toContain("[Not merged, changed on the computer meanwhile: /workspace/a.txt.");
+    expect(text).toContain('[Not kept on the computer (protected paths): "/workspace/x/.git".');
+    expect(text).toContain('[Not merged, changed on the computer meanwhile: "/workspace/a.txt".');
     expectManaged(["exec"]);
   });
 

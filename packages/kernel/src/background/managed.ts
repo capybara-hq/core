@@ -1,4 +1,5 @@
 import {
+  type ExecWriteMerge,
   parseExecWriteMerge,
   parseSandboxExecutionRef,
   type SandboxBackground,
@@ -120,17 +121,18 @@ export const SUPERVISION_LOST: BackgroundFinish = {
 };
 
 /**
- * A reported exit as a finish, with the merge report it carried: validated again here (any
+ * The merge report a status or stop carried, as a finish keeps it: validated again here (any
  * provider answers `status` and `stop`, not only the device protocol's parser), kept only when it
  * says something.
  */
-function exitedEnd(r: {
-  exitCode: number | null;
-  timedOut: boolean;
-  [field: string]: unknown;
-}): BackgroundFinish {
-  const merge = parseExecWriteMerge(r);
-  const reported = Object.keys(merge).length > 0 ? { merge } : {};
+function reportedMerge(r: object): { merge?: ExecWriteMerge } {
+  const merge = parseExecWriteMerge(r as Record<string, unknown>);
+  return Object.keys(merge).length > 0 ? { merge } : {};
+}
+
+/** A reported exit as a finish, with its merge report. */
+function exitedEnd(r: { exitCode: number | null; timedOut: boolean }): BackgroundFinish {
+  const reported = reportedMerge(r);
   if (r.timedOut) return { status: "timed_out", exitCode: r.exitCode, ...reported };
   if (r.exitCode === 0) return { status: "completed", exitCode: 0, ...reported };
   return { status: "failed", exitCode: r.exitCode, ...reported };
@@ -149,7 +151,8 @@ export function statusEnd(s: SandboxExecutionStatus): BackgroundFinish | null {
  */
 export function stopEnd(r: SandboxStopResult): BackgroundFinish | null {
   if (r.outcome === "already-exited") return exitedEnd(r);
-  if (r.outcome === "stopped") return { status: "stopped" };
+  // a killed command's writes are merged as it ends: its report goes with the stop
+  if (r.outcome === "stopped") return { status: "stopped", ...reportedMerge(r) };
   if (r.outcome === "lost") return SUPERVISION_LOST;
   return null;
 }

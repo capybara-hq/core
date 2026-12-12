@@ -100,9 +100,9 @@ describe("renderBackgroundFinished", () => {
     expect(notes).toHaveLength(2);
     // a control character never reaches the model; the long text is clipped
     expect(notes[0]).toMatch(
-      /^\[None of this command's file changes were kept on the computer: over the limit\?x+…\. What/,
+      /^\[None of this command's file changes were kept on the computer: "over the limit\?x+…"\. What/,
     );
-    expect(notes[1]).toContain("/work/p9/.git … and 20 more.");
+    expect(notes[1]).toContain('"/work/p9/.git" … and 20 more.');
     expect(notes[1]).not.toContain("/work/p10/.git");
     // a finish a tool call already reported told the model there
     expect(renderBackgroundFinished({ ...FINISHED, merge, reported: true })).not.toContain(

@@ -6,6 +6,7 @@ import {
   parseDeviceFrame,
   parseOperationResult,
 } from "../src/device-protocol.js";
+import { EXEC_MERGE_COUNT_MAX } from "../src/device-provider.js";
 import { DIAL_IN_PROTOCOL_RE } from "../src/dial-in.js";
 
 const scope = {
@@ -542,9 +543,29 @@ describe("settings and dropped paths", () => {
         ...merge,
       }),
     ).toEqual({ outcome: "already-exited", exitCode: null, timedOut: true, ...kept });
-    expect(parseOperationResult("backgroundStop", { outcome: "stopped", mergeError: "x" })).toEqual(
-      { outcome: "stopped" },
-    );
+    // a killed command's writes are merged too: its stop carries the report
+    expect(parseOperationResult("backgroundStop", { outcome: "stopped", ...merge })).toEqual({
+      outcome: "stopped",
+      ...kept,
+    });
+    // no other outcome reports a merge
+    expect(
+      parseOperationResult("backgroundStop", { outcome: "cancel-pending", mergeError: "x" }),
+    ).toEqual({ outcome: "cancel-pending" });
+    // a count past the bound is clipped to it (never a provider's 2^53)
+    expect(
+      parseOperationResult("backgroundStatus", {
+        state: "exited",
+        exitCode: 0,
+        timedOut: false,
+        droppedCount: 2 ** 53 - 1,
+      }),
+    ).toEqual({
+      state: "exited",
+      exitCode: 0,
+      timedOut: false,
+      droppedCount: EXEC_MERGE_COUNT_MAX,
+    });
     // any other field is still refused
     expect(() =>
       parseOperationResult("backgroundStatus", {

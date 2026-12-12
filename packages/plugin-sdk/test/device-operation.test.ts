@@ -650,7 +650,7 @@ it("keeps browse methods read-only and background controls precisely reference-b
   }>();
   expectTypeOf<Awaited<ReturnType<SandboxBackground["stop"]>>>().toEqualTypeOf<
     | ({ outcome: "already-exited"; exitCode: number | null; timedOut: boolean } & ExecWriteMerge)
-    | { outcome: "stopped" }
+    | ({ outcome: "stopped" } & ExecWriteMerge)
     | { outcome: "cancel-pending" }
     | { outcome: "lost" }
   >();

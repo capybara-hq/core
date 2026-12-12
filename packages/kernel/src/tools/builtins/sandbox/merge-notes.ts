@@ -6,14 +6,23 @@ export const MERGE_NOTE_MAX_PATHS = 10;
 /** The longest path and merge error a merge note repeats. */
 const MERGE_NOTE_PATH_CHARS = 300;
 const MERGE_ERROR_CHARS = 500;
+/** The most uncounted paths a note names as a number ("… and more than 100000 more" beyond). */
+export const MERGE_NOTE_MAX_REST = 100_000;
 /** Control and format characters a device's path or text may not bring into a note. */
 const UNSAFE_NOTE_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
-const noteText = (s: string, max: number): string => clip(s.replace(UNSAFE_NOTE_RE, "?"), max);
+/**
+ * A device's path or text in a note: clipped, as a JSON string, so a `]` or a quote inside it can
+ * never close the note and fake another one.
+ */
+const noteText = (s: string, max: number): string =>
+  JSON.stringify(clip(s.replace(UNSAFE_NOTE_RE, "?"), max));
 
 /** `paths` as one list, at most {@link MERGE_NOTE_MAX_PATHS}, the rest of `count` counted. */
 function pathList(paths: readonly string[], count: number | undefined): string {
   const shown = paths.slice(0, MERGE_NOTE_MAX_PATHS).map((p) => noteText(p, MERGE_NOTE_PATH_CHARS));
   const rest = Math.max(count ?? 0, paths.length) - shown.length;
+  if (rest > MERGE_NOTE_MAX_REST)
+    return `${shown.join(", ")} … and more than ${MERGE_NOTE_MAX_REST} more`;
   return rest > 0 ? `${shown.join(", ")} … and ${rest} more` : shown.join(", ");
 }
 

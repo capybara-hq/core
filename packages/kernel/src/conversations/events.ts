@@ -6,6 +6,9 @@ import {
   type ContentBlock,
   DOCUMENT_MEDIA_TYPES,
   type Effort,
+  EXEC_DROPPED_MAX,
+  EXEC_MERGE_COUNT_MAX,
+  EXEC_MERGE_ERROR_MAX,
   EXTERNAL_EVENT_ID_RE,
   EXTERNAL_EVENT_LIMITS,
   EXTERNAL_OPTION_ID_RE,
@@ -2209,11 +2212,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
        */
       merge: z
         .object({
-          dropped: z.array(z.string()).max(20).optional(),
-          droppedCount: count.optional(),
-          conflicts: z.array(z.string()).max(20).optional(),
-          conflictCount: count.optional(),
-          mergeError: z.string().max(4096).optional(),
+          dropped: z.array(z.string()).max(EXEC_DROPPED_MAX).optional(),
+          droppedCount: count.max(EXEC_MERGE_COUNT_MAX).optional(),
+          conflicts: z.array(z.string()).max(EXEC_DROPPED_MAX).optional(),
+          conflictCount: count.max(EXEC_MERGE_COUNT_MAX).optional(),
+          mergeError: z.string().max(EXEC_MERGE_ERROR_MAX).optional(),
         })
         .optional(),
     }),

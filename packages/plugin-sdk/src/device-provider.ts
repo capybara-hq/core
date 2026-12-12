@@ -223,6 +223,9 @@ export const EXEC_DROPPED_MAX = 20;
 /** The longest {@link ExecResult.mergeError} a report keeps (longer ones are clipped). */
 export const EXEC_MERGE_ERROR_MAX = 4096;
 
+/** The largest `droppedCount` / `conflictCount` a report keeps (larger ones are clipped to it). */
+export const EXEC_MERGE_COUNT_MAX = 1_000_000;
+
 /**
  * What a command's writes became on the machine ({@link ExecResult}'s merge fields): reported by
  * an exec result and, for a background command, by its exited status and its already-exited stop.
@@ -236,8 +239,8 @@ export type ExecWriteMerge = Pick<
  * The merge fields of a reported result ({@link ExecWriteMerge}), validated as a report: an entry
  * that is not an absolute path is dropped (never failing the result), at most
  * {@link EXEC_DROPPED_MAX} paths per list are kept, a count stays as reported but never below the
- * paths listed, and a merge error is clipped to {@link EXEC_MERGE_ERROR_MAX} characters (an empty
- * one is none). Absent fields stay absent.
+ * paths listed nor above {@link EXEC_MERGE_COUNT_MAX}, and a merge error is clipped to
+ * {@link EXEC_MERGE_ERROR_MAX} characters (an empty one is none). Absent fields stay absent.
  */
 export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecWriteMerge {
   const out: ExecWriteMerge = {};
@@ -254,7 +257,8 @@ export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecW
     const n = r[count];
     const listed = out[list]?.length ?? 0;
     const reported = typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
-    if (Math.max(reported, listed) > 0) out[count] = Math.max(reported, listed);
+    if (Math.max(reported, listed) > 0)
+      out[count] = Math.min(Math.max(reported, listed), EXEC_MERGE_COUNT_MAX);
   }
   if (typeof r.mergeError === "string" && r.mergeError.length > 0)
     out.mergeError = r.mergeError.slice(0, EXEC_MERGE_ERROR_MAX);

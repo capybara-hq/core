@@ -65,6 +65,8 @@ async function fixture(
   let starts = 0;
   let finish!: (v: typeof result) => void;
   let cancelled = 0;
+  /** What the killed command's worker reports (its writes merged as it ended). */
+  let killedResult: typeof result = { ...result, exitCode: null };
   let output: (b: Buffer, stream?: "stdout" | "stderr") => void = () => {};
   const supervisor = new MacOperationSupervisor({
     stateDir,
@@ -86,7 +88,7 @@ async function fixture(
           cancelled++;
           if (denyCancel === true || (typeof denyCancel === "number" && cancelled <= denyCancel))
             throw Object.assign(new Error("Owned signal denied"), { code: "EPERM" });
-          finish({ ...result, exitCode: null });
+          finish(killedResult);
         },
       };
     },
@@ -105,6 +107,9 @@ async function fixture(
     cancelled: () => cancelled,
     finish: () => finish(result),
     finishWith: (v: typeof result) => finish(v),
+    setKilledResult: (v: typeof result) => {
+      killedResult = v;
+    },
   };
 }
 const request = (stateDir: string) => ({
@@ -140,6 +145,18 @@ it("reports a background command's merge with its exit, in its status and its st
   const stop = await f.supervisor.stop(ref, { graceMs: 0, signal });
   expect(stop).toEqual({ outcome: "already-exited", exitCode: 3, timedOut: false, ...merge });
   expect(parseOperationResult("backgroundStop", stop)).toEqual(stop);
+});
+it("reports a stopped background command's merge with its stop", async () => {
+  const f = await fixture();
+  const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
+  // the killed command's writes are merged as it ends; the worker's result carries the report
+  const merge = { dropped: ["/work/.git"], droppedCount: 1 };
+  f.setKilledResult({ ...result, exitCode: null, ...merge } as typeof result);
+  const stop = await f.supervisor.stop(ref, { graceMs: 0, signal });
+  expect(stop).toEqual({ outcome: "stopped", ...merge });
+  expect(parseOperationResult("backgroundStop", stop)).toEqual(stop);
+  // a retry keeps the claimed outcome with its report
+  expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual(stop);
 });
 it("consumes before launch, retains reference on retry, rejects changed input and expires tail", async () => {
   const f = await fixture();

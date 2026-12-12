@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { DeviceOfflineError, type SandboxExecutionRef } from "@capybara-hq/plugin-sdk";
+import {
+  DeviceOfflineError,
+  EXEC_MERGE_COUNT_MAX,
+  type SandboxExecutionRef,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -24,7 +28,10 @@ import { createLogger } from "../../src/log.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { taskListTool } from "../../src/tools/builtins/sandbox/task-list.js";
-import { taskOutputTool } from "../../src/tools/builtins/sandbox/task-output.js";
+import {
+  MERGE_NOTES_RECORDED,
+  taskOutputTool,
+} from "../../src/tools/builtins/sandbox/task-output.js";
 import { taskStopTool } from "../../src/tools/builtins/sandbox/task-stop.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -349,9 +356,9 @@ describe("what a background command's writes became on the machine (#1556)", () 
     conflictCount: 1,
   };
   const dropped =
-    "[Not kept on the computer (protected paths): /work/repo/.git … and 2 more. They existed only inside the sandbox while the command ran; create them outside the sandbox if they are needed.]";
+    '[Not kept on the computer (protected paths): "/work/repo/.git" … and 2 more. They existed only inside the sandbox while the command ran; create them outside the sandbox if they are needed.]';
   const conflict =
-    "[Not merged, changed on the computer meanwhile: /work/notes.txt. The computer's version was kept; the command's version of each file is beside it as <name>.capybara-conflict-<random>.]";
+    "[Not merged, changed on the computer meanwhile: \"/work/notes.txt\". The computer's version was kept; the command's version of each file is beside it as <name>.capybara-conflict-<random>.]";
 
   it("the poller logs the report with the finish; the completion notice and TaskOutput show it", async () => {
     const f = await fixture();
@@ -373,10 +380,11 @@ describe("what a background command's writes became on the machine (#1556)", () 
     expect(notice.endsWith(`Full output: ${payload.outputPath}\n${dropped}\n${conflict}`)).toBe(
       true,
     );
+    // the notice already told the model: TaskOutput labels the notes as recorded, not new
     const r = textOf(await f.taskOutput({}));
     expect(r).toContain("Status: completed, exit code 0");
     expect(r).toContain("Initialized empty Git repository");
-    expect(r.endsWith(`${dropped}\n${conflict}`)).toBe(true);
+    expect(r.endsWith(`${MERGE_NOTES_RECORDED}\n${dropped}\n${conflict}`)).toBe(true);
   });
 
   it("TaskOutput that settles the exit itself shows the report; the reported notice stays one line", async () => {
@@ -385,8 +393,10 @@ describe("what a background command's writes became on the machine (#1556)", () 
     const r = textOf(await f.taskOutput({}));
     expect(r).toContain("Status: failed, exit code 1");
     expect(r).toContain(
-      "[None of this command's file changes were kept on the computer: the overlay is over its size limit; kept in /o/1. What the command saw inside the sandbox is not the computer's state; check before relying on it.]",
+      "[None of this command's file changes were kept on the computer: \"the overlay is over its size limit; kept in /o/1\". What the command saw inside the sandbox is not the computer's state; check before relying on it.]",
     );
+    // reported here first: not labelled as recorded
+    expect(r).not.toContain(MERGE_NOTES_RECORDED);
     const [event] = await f.finishedEvents();
     const payload = event?.payload as EventPayload<"background_task_finished">;
     expect(payload).toMatchObject({
@@ -402,6 +412,41 @@ describe("what a background command's writes became on the machine (#1556)", () 
     const r = textOf(await f.taskStop());
     expect(r).toContain("had already finished");
     expect(r.endsWith(`${dropped}\n${conflict}`)).toBe(true);
+  });
+
+  it("TaskStop on a task the poller finished labels the notes as recorded", async () => {
+    const f = await fixture();
+    f.provider.exit(0, false, merge);
+    await poller().pollOnce();
+    const r = textOf(await f.taskStop());
+    expect(r).toContain("had already finished");
+    expect(r.endsWith(`${MERGE_NOTES_RECORDED}\n${dropped}\n${conflict}`)).toBe(true);
+  });
+
+  it("a command killed by TaskStop reports what its merge kept", async () => {
+    const f = await fixture();
+    f.provider.only().stopMerge = merge;
+    const r = textOf(await f.taskStop());
+    expect(r).toContain("was stopped");
+    expect(r.endsWith(`${dropped}\n${conflict}`)).toBe(true);
+    const [event] = await f.finishedEvents();
+    expect(event?.payload).toMatchObject({
+      status: "stopped",
+      reported: true,
+      merge: { dropped: ["/work/repo/.git"], droppedCount: 3 },
+    });
+  });
+
+  it("a provider's out-of-bound count is clipped before it is logged", async () => {
+    const f = await fixture();
+    f.provider.exit(0, false, { dropped: ["/work/.git"], droppedCount: 2 ** 53 - 1 });
+    expect(await poller().pollOnce()).toBe(1);
+    const [event] = await f.finishedEvents();
+    const payload = event?.payload as EventPayload<"background_task_finished">;
+    expect(payload.merge).toEqual({ dropped: ["/work/.git"], droppedCount: EXEC_MERGE_COUNT_MAX });
+    expect(renderBackgroundFinished(payload)).toContain(
+      '"/work/.git" … and more than 100000 more.',
+    );
   });
 
   it("an exit without a report logs no merge and adds no note", async () => {
