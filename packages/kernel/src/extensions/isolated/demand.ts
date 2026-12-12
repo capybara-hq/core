@@ -207,7 +207,12 @@ export class LaneDemandStore {
     });
   }
 
-  async read(plugin: string, revision: string, limit: number): Promise<LaneDemandSample[]> {
+  async read(
+    plugin: string,
+    revision: string,
+    limit: number,
+    policy = false,
+  ): Promise<LaneDemandSample[]> {
     // org-filter: deployment-wide startup sizing for this exact revision
     return asPlatform("read isolated lane startup demand", async () => {
       const rows = await this.kdb.db
@@ -216,7 +221,10 @@ export class LaneDemandStore {
         .where("plugin", "=", plugin)
         .where("revision", "=", revision)
         .where("sampled_at", ">=", new Date(Date.now() - DEMAND_WINDOW_MS))
+        .$if(policy, (q) => q.orderBy(sql`mode = 'org'`, "desc"))
         .orderBy(sql`greatest(unary_demand, stream_demand)`, "desc")
+        .orderBy("mode")
+        .orderBy("org_id")
         .limit(limit)
         .execute();
       return rows.map((row) => ({

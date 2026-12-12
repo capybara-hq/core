@@ -1,9 +1,10 @@
 import { startTestRedis } from "@capybara-hq/testing";
-import { Queue, Worker } from "bullmq";
+import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createQueue } from "../../src/ctx/queue.js";
 import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { gate } from "../helpers/runs.js";
 
 let box: Awaited<ReturnType<typeof startTestRedis>>;
 const queues: Array<{ close(): Promise<void> }> = [];
@@ -242,12 +243,11 @@ describe("ctx.queue", () => {
   });
 });
 
-it("hands a final attempt back as stalled only for local drain", async () => {
+it("defers a final attempt without spending it only for local drain", async () => {
   const { ExtensionDrainingError } = await import("../../src/extensions/inflight.js");
   const { IsolatedRpcError } = await import("../../src/extensions/isolated/rpc.js");
   const q = mk("q-last");
   const inspect = new Queue("cap.q-last.work", { connection: { url: box.url } });
-  const close = vi.spyOn(Worker.prototype, "close");
   const cleanup = vi.fn();
   let entered!: () => void;
   const claimed = new Promise<void>((r) => {
@@ -276,14 +276,72 @@ it("hands a final attempt back as stalled only for local drain", async () => {
     release();
     await q.drainWorkers(Date.now() + 5000);
     await q.stopWorker("work", Date.now());
-    expect(close).toHaveBeenCalledExactlyOnceWith(true);
-    expect(await job.getState()).toBe("active");
+    expect(await job.getState()).toBe("delayed");
     if (!job.id) throw new Error("Missing BullMQ job id");
     expect((await inspect.getJob(job.id))?.attemptsMade).toBe(0);
     expect(cleanup).toHaveBeenCalledOnce();
   } finally {
     release();
-    close.mockRestore();
+    await inspect.close();
+  }
+});
+
+it("hands back only the drained claim while a concurrent sibling commits exactly once", async () => {
+  const { LocalLaneDrain } = await import("../../src/extensions/isolated/rpc-frame.js");
+  const q = createQueue(box.url, "q-siblings", { runWorkers: true, admissionRetryMs: 500 });
+  queues.push(q);
+  const inspect = new Queue("cap.q-siblings.work", { connection: { url: box.url } });
+  const releaseA = gate(),
+    releaseB = gate();
+  const effects = vi.fn(),
+    cleanup = vi.fn();
+  const entered = new Set<string>();
+  try {
+    q.define<string>(
+      "work",
+      async (id) => {
+        entered.add(id);
+        if (id === "A") {
+          await releaseA.promise;
+          effects(id);
+          return;
+        }
+        try {
+          await releaseB.promise;
+          throw new LocalLaneDrain();
+        } finally {
+          cleanup();
+        }
+      },
+      { concurrency: 2 },
+    );
+    const a = await inspect.add("work", "A", { attempts: 1 });
+    const b = await inspect.add("work", "B", { attempts: 1 });
+    await until(() => entered.size === 2);
+    await q.pauseWorkers();
+    releaseB.open();
+    await vi.waitFor(
+      async () => {
+        expect(await b.getState()).toBe("delayed");
+      },
+      { timeout: 3000 },
+    );
+    if (!b.id) throw new Error("Missing B");
+    expect((await inspect.getJob(b.id))?.attemptsMade).toBe(0);
+    expect(await a.getState()).toBe("active");
+    releaseA.open();
+    await q.stopWorker("work", Date.now() + 5000);
+    expect(await a.getState()).toBe("completed");
+    const replacement = mk("q-siblings");
+    replacement.define<string>("work", async (id) => {
+      effects(id);
+    });
+    await vi.waitFor(async () => expect(await b.getState()).toBe("completed"), { timeout: 8000 });
+    expect(effects.mock.calls).toEqual([["A"], ["B"]]);
+    expect(cleanup).toHaveBeenCalledOnce();
+  } finally {
+    releaseA.open();
+    releaseB.open();
     await inspect.close();
   }
 });

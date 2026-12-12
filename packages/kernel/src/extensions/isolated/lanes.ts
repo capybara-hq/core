@@ -931,7 +931,7 @@ export class IsolatedLanes {
   private readonly warmWaiters = new Set<() => void>();
   private readonly warming = new Map<
     ServingGroup,
-    { reason: "prewarm" | "cutover"; signal: AbortSignal }
+    { reason: "prewarm" | "cutover"; signal: AbortSignal; deny(): void }
   >();
   /** The revision's PostgreSQL multiplexer, started with its first org lane. */
   private multiplexer: Promise<PgMultiplexer> | undefined;
@@ -1124,13 +1124,20 @@ export class IsolatedLanes {
     // abort-any(rare): once per prewarm at startup or cutover
     const stopped = AbortSignal.any([signal, this.lifetime]);
     if (stopped.aborted) return false;
+    let denied = false;
     const groups = targets
       .filter(({ count }) => count > 0)
       .map(({ mode, orgId, count }) => {
         const group = this.getGroup(mode, orgId);
         group.stagingWarm = Math.min(count, this.limits.maxLanesPerGroup);
 
-        this.warming.set(group, { reason, signal: stopped });
+        this.warming.set(group, {
+          reason,
+          signal: stopped,
+          deny: () => {
+            denied = true;
+          },
+        });
         return group;
       });
     if (groups.length === 0) return true;
@@ -1146,7 +1153,7 @@ export class IsolatedLanes {
         )
           resolve(false);
         else if (groups.every((group) => this.readyLanes(group) >= group.stagingWarm))
-          resolve(true);
+          resolve(!denied);
       };
       this.warmWaiters.add(check);
       check();
@@ -2416,7 +2423,11 @@ export class IsolatedLanes {
         if (this.lifetime.aborted || staging?.signal.aborted || this.warming.get(group) !== staging)
           return;
         if (!allowed) {
-          this.warming.delete(group);
+          // Fence earlier openings while their seed owner is still available.
+          if (staging) {
+            staging.deny();
+            this.releaseSeed(group, staging.signal);
+          }
           group.stagingWarm = 0;
           group.minWarm = 0;
           group.startupWarm = 0;

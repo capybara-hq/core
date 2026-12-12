@@ -309,7 +309,7 @@ interface WarmPlan {
   requested: number;
   skipped: number;
   failed: boolean;
-  candidates: WarmLaneTarget[];
+  candidates: { target: WarmLaneTarget; tier: "recent" | "seed" | "ordinary"; load: number }[];
   allocated: WarmLaneTarget[];
 }
 
@@ -3692,6 +3692,9 @@ export class ExtensionHost {
       if (!check || !current(p)) return;
       const seen = new Set<string | undefined>();
       const collect = async (samples: LaneDemandSample[]) => {
+        const loads = new Map(
+          samples.map((s) => [s.orgId, Math.max(s.demand.unary, s.demand.stream)]),
+        );
         const targets = lanes
           .startupWarmTargets(samples, this.demandReplicaCount)
           .filter((t) => t.count > 0 && !seen.has(t.orgId));
@@ -3720,13 +3723,15 @@ export class ExtensionHost {
         });
         for (const t of targets)
           if (eligible.has(t)) {
-            p.candidates.push(t);
+            const load = loads.get(t.orgId) ?? 0;
+            const tier = p.policy && t.mode === "org" ? (load > 0 ? "recent" : "seed") : "ordinary";
+            p.candidates.push({ target: t, tier, load });
             p.requested += t.count;
           }
       };
       try {
         const samples = await untilAborted(
-          store.read(inst.name, inst.sha256 ?? inst.entryUrl, limit),
+          store.read(inst.name, inst.sha256 ?? inst.entryUrl, limit, p.policy),
           read,
         ).catch(() => {
           p.failed = true;
@@ -3752,8 +3757,16 @@ export class ExtensionHost {
     for (const [inst, prior] of this.startupReports ?? []) {
       if (this.registry.current(inst.name) === inst) spare -= prior.ready();
     }
-    const ordered = plans.flatMap((p) =>
-      p.candidates.map((t) => ({ p, t, slot: { ...t, count: 0 } })),
+    // Stable revision order breaks ties. Each revision gets one group per turn in
+    // each policy tier. Deployment demand competes by load with all ordinary groups.
+    const ordered = (["recent", "seed", "ordinary"] as const).flatMap((tier) =>
+      plans
+        .flatMap((p) =>
+          p.candidates
+            .filter((c) => c.tier === tier)
+            .map(({ target: t, load }, turn) => ({ p, t, slot: { ...t, count: 0 }, turn, load })),
+        )
+        .sort((a, b) => (tier === "ordinary" ? b.load - a.load : a.turn - b.turn)),
     );
     for (let round = 0; spare > 0 && round < limit; round++) {
       for (const { p, t, slot } of ordered) {
@@ -3801,6 +3814,7 @@ export class ExtensionHost {
               ready,
               skipped,
               groups: allocated.length,
+              omittedGroups: p.candidates.length - allocated.length,
               elapsedMs: Math.round(performance.now() - started),
             },
           );

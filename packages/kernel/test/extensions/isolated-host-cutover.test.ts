@@ -344,7 +344,8 @@ it("freezes cross-revision policy priority and pages past invalid config before 
     orgLabels: { label: () => "other" },
     effective: { get: async (org: string) => ({ ok: org === "good" }) },
     laneDemand: {
-      read: async (n: string) => (n === previous.name ? [{ orgId: "ordinary" }] : []),
+      read: async (n: string) =>
+        n === previous.name ? [{ orgId: "ordinary", demand: { unary: 1, stream: 0 } }] : [],
       policyOrgs: async (_n: string, limit: number, after?: string) => {
         entered.resolve();
         await discovery.promise;
@@ -388,7 +389,7 @@ it("recounts first-pass lanes at the shared gate and refuses late startup after 
     log: { warn },
     refreshDemandReplicaCount: async () => {},
     orgLabels: { label: () => "other" },
-    laneDemand: { read: async () => [{ orgId: "a" }] },
+    laneDemand: { read: async () => [{ orgId: "a", demand: { unary: 1, stream: 0 } }] },
   });
   isolatedLanes.set(previous, {
     startupWarmTargets: () => [{ mode: "org", orgId: "a", count: 1 }],
@@ -412,3 +413,58 @@ it("recounts first-pass lanes at the shared gate and refuses late startup after 
   late.openWorkers();
   expect(run).toHaveBeenCalledOnce();
 });
+
+it.each([
+  { limit: 2, recent: false, expected: ["b1", "a1"] },
+  { limit: 2, recent: true, expected: ["a1", "b1"] },
+  { limit: 6, recent: true, expected: ["a1", "b1", "a2", "seed", "hot", "deployment"] },
+])(
+  "shares the first $limit slots by policy origin and revision, recent A = $recent",
+  async ({ limit, recent, expected }) => {
+    const { host, instance, isolatedLanes } = fixture("install");
+    const list = ["a", "b", "c"].map((name) => ({
+      ...instance(),
+      name,
+      hooks: name === "c" ? [] : [{ mode: "policy" }],
+      manifest: { permissions: { policyHooks: name === "c" ? [] : ["tool.preExecute"] } },
+    }));
+    const seen: string[] = [];
+    const row = (orgId: string | undefined, unary: number) => ({
+      orgId,
+      mode: orgId ? "org" : "deployment",
+      demand: { unary, stream: 0 },
+    });
+    Object.assign(host, {
+      registry: { current: (name: string) => list.find((x) => x.name === name) },
+      isolatedWarmChecks: new WeakMap(list.map((p) => [p, async () => true])),
+      startupPending: new Set(list),
+      startupWarmMs: 5000,
+      capacity: () => ({ servingLanes: limit }),
+      grantEpoch: { ensureFresh: async () => 1 },
+      log: { warn: vi.fn() },
+      refreshDemandReplicaCount: async () => {},
+      orgLabels: { label: () => "other" },
+      effective: { get: async () => ({ ok: true }) },
+      laneDemand: {
+        read: async (name: string) =>
+          name === "a"
+            ? [...(recent ? [row("a1", 8), row("a2", 7)] : []), row(undefined, 6)]
+            : name === "b"
+              ? [row("b1", 1)]
+              : [row("hot", 100)],
+        policyOrgs: async (name: string) => (name === "a" ? ["a1", "a2"] : ["b1", "seed"]),
+      },
+    });
+    for (const inst of list)
+      isolatedLanes.set(inst, {
+        startupWarmTargets: (rows: unknown[]) => rows.map((r) => ({ ...(r as object), count: 1 })),
+        prewarm: async (rows: { orgId?: string }[]) => {
+          seen.push(...rows.map((r) => r.orgId ?? "deployment"));
+          return true;
+        },
+        warmStatus: (rows: unknown[]) => rows.length,
+      });
+    await host.warmBeforeServing(new AbortController().signal);
+    expect(seen).toEqual(expected);
+  },
+);

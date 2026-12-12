@@ -3948,3 +3948,25 @@ describe("a failed call's child error message (warn log only)", () => {
     expect(written()).toEqual(["flood 0", "after the window"]);
   });
 });
+
+it("invalidates an opening seed when the second slot loses authorization", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const init = gate();
+  const authorize = vi.fn(async () => false).mockResolvedValueOnce(true);
+  const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+    demand: { configuredFloor: () => 0, report() {}, forget() {}, authorize },
+  });
+  await lanes.register();
+  beforeInitialize = () => init.promise;
+  const targets = [{ mode: "org" as const, orgId: "a", count: 2 }];
+  const warming = lanes.prewarm(targets, new AbortController().signal, "prewarm");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(authorize).toHaveBeenCalledTimes(2);
+  expect(created.filter((l) => l.org === "a")).toHaveLength(1);
+  const outcome = await warming;
+  init.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(lanes.warmStatus(targets)).toBe(0);
+  expect(outcome).toBe(false);
+  expect(created.at(-1)?.peer.closed).toBe(true);
+});

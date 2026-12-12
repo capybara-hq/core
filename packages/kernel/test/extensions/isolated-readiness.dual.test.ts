@@ -13,6 +13,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import * as authorization from "../../src/extensions/isolated/authorization.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
@@ -90,9 +91,28 @@ it("holds the joining replica until enabled policy groups without history are wa
   const entered = gate();
   const release = gate();
   const warmed: string[] = [];
+  const withdrawn = randomUUID();
   const disabled = randomUUID(),
     deleted = randomUUID(),
     ungranted = randomUUID();
+  const transitions: boolean[] = [];
+  const read = authorization.readIsolatedGrant;
+  vi.spyOn(authorization, "readIsolatedGrant").mockImplementation(async (dbHandle, grant) => {
+    const allowed = await read(dbHandle, grant);
+    if (grant.orgId === withdrawn) {
+      transitions.push(allowed);
+      if (allowed)
+        await withOrgScope(withdrawn, () =>
+          db
+            .updateTable("component_org_switches")
+            .set({ enabled: false })
+            .where("org_id", "=", withdrawn)
+            .where("component_id", "=", name)
+            .execute(),
+        );
+    }
+    return allowed;
+  });
   const starts = [
     vi.spyOn(WorkerRole.prototype, "start"),
     vi.spyOn(GatewayRole.prototype, "start"),
@@ -157,7 +177,7 @@ it("holds the joining replica until enabled policy groups without history are wa
           const init = payload as { nonce: string; orgId?: string };
           if (init.orgId) {
             warmed.push(init.orgId);
-            if (warmed.length === 2) {
+            if (passes === 2 && init.orgId === orgId) {
               entered.open();
               await release.promise;
             }
@@ -221,7 +241,7 @@ it("holds the joining replica until enabled policy groups without history are wa
   const cli = await openExtensionCli(config, log);
   try {
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
-    for (const id of [disabled, deleted, ungranted])
+    for (const id of [disabled, deleted, ungranted, withdrawn])
       await db
         .insertInto("orgs")
         .values({ id, name: id, slug: id, deleted_at: id === deleted ? new Date() : null })
@@ -244,7 +264,7 @@ it("holds the joining replica until enabled policy groups without history are wa
       await cli.ops.install(name, review.sha256, null);
       await grantPackageRevision(cli.app as never, bytes, {
         host: "available",
-        approvalScope: { mode: "named", orgs: [orgId, disabled, deleted] },
+        approvalScope: { mode: "named", orgs: [orgId, disabled, deleted, withdrawn] },
         purposes: [
           "permissions.bus",
           "permissions.hooks.policy:tool.preExecute",
@@ -252,8 +272,23 @@ it("holds the joining replica until enabled policy groups without history are wa
         ].map((key) => ({ key, zh: "检查工具", en: "Check tools" })),
       });
       await cli.ops.enable(name, null);
+      // Discovery already excludes these stale groups. Demand must pass the independent launch gate.
+      await db
+        .insertInto("extension_lane_demand")
+        .values(
+          [disabled, deleted, ungranted, withdrawn].map((org_id) => ({
+            plugin: name,
+            revision: review.sha256,
+            mode: "org" as const,
+            org_id,
+            sampled_at: new Date(),
+            unary_demand: 1,
+            stream_demand: 0,
+          })),
+        )
+        .execute();
     });
-    for (const id of [orgId, disabled, deleted, ungranted])
+    for (const id of [orgId, disabled, deleted, ungranted, withdrawn])
       await withOrgScope(id, () =>
         db
           .insertInto("component_org_switches")
@@ -271,6 +306,7 @@ it("holds the joining replica until enabled policy groups without history are wa
       );
     apps.push(await start(0));
     expect(warmed).toEqual([orgId]);
+    expect(transitions).toEqual([true, false]);
     const app = apps[0];
     if (!app) throw new Error("Missing first replica");
     const first = app.get(ExtensionHost);
