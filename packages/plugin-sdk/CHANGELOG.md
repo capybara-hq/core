@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.122
+
+### Patch Changes
+
+- f14e5d4: Concurrent host-service starts for the same files and entry share the on-machine consent
+  question. A request whose deadline elapses while the question is open reports `pending`.
+  The kernel explains the Not now cooldown and logs start refusals with the service key, reason,
+  and any queued prompt ID.
+
 ## 0.1.0-rc.121
 
 ### Minor Changes
