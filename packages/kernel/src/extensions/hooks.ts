@@ -14,9 +14,11 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 import type { LockService } from "../infra/lock/lock.service.js";
+import { deepFreeze } from "./deep-freeze.js";
 import { type EffectiveConfig, NEEDS_CONFIG_REASON } from "./effective-config.js";
-import { ExtensionUnloadedError, type InflightTracker, registrationKeys } from "./inflight.js";
+import { type InflightTracker, registrationKeys } from "./inflight.js";
 import type { CounterReportAdapter } from "./isolated/codecs/counter.js";
+import { policyVerdict } from "./isolated/codecs/hooks.js";
 
 /** Default of `hooks.timeoutMs` (used when a host is built without kernel config, e.g. in tests). */
 export const DEFAULT_HOOK_TIMEOUT_MS = 5000;
@@ -152,12 +154,7 @@ const failedReason = (plugin: string) => `The ${plugin} policy check failed`;
 const unavailableReason = (plugin: string) => `The ${plugin} policy check is unavailable`;
 const timeoutReason = (plugin: string) => `The ${plugin} policy check did not respond in time`;
 
-/** Deep-freezes a structured clone in place (typed arrays cannot be frozen and are left as they are). */
-export function deepFreeze<T>(v: T): T {
-  if (typeof v !== "object" || v === null || ArrayBuffer.isView(v) || Object.isFrozen(v)) return v;
-  for (const k of Reflect.ownKeys(v)) deepFreeze((v as Record<string | symbol, unknown>)[k]);
-  return Object.freeze(v);
-}
+export { deepFreeze } from "./deep-freeze.js";
 
 /** Validates a registration; throws a plain Error (permission checks happen in the ctx). */
 export function checkHookRegistration(
@@ -233,9 +230,7 @@ const clipDetail = (s: string): string => clipText(s, HOOK_DETAIL_MAX_CHARS);
  *    hook is called with `{ config }` as its third argument.
  * 3. Policy hooks run serially by plugin name (registration order within a plugin), each limited
  *    by `hooks.timeoutMs` (read on every run, hot). `{ deny }`, an error or a timeout stops the chain
- *    and denies (`deny` / `hook_error` / `timeout`). A policy hook cut off by its instance being
- *    revoked (`ExtensionUnloadedError`) reruns once on the plugin's current generation, if one is active
- *    and enabled; otherwise the call is denied.
+ *    and denies (`deny` / `hook_error` / `timeout`). A revoked decision denies without retrying.
  * 4. Observe hooks (resolved again from the active instances) are then dispatched concurrently, fire-and-forget, whether or not the call was
  *    denied (never awaited on the call path). At most {@link OBSERVE_INFLIGHT_MAX} run per plugin on
  *    this replica; overflow is dropped. Their verdicts are ignored; errors, timeouts and drops are
@@ -290,14 +285,16 @@ export class HookRegistry {
   }
 
   /**
-   * Plugins expected to run policy hooks on the mount (deployment state) that have no active instance
-   * on this replica, sorted by name. A loaded plugin that registered no policy hook is not listed.
+   * Expected policy plugins with no active policy handler on this mount, sorted by name.
+   * An observer on a loaded instance does not satisfy a policy declaration.
    */
   private unloadedPolicy(mount: AvailableHook): string[] {
     if (!POLICY.has(mount) || !this.d.expectedPolicy) return [];
     return this.d
       .expectedPolicy(mount as PolicyHook)
-      .filter((p) => this.d.current(p) === undefined)
+      .filter(
+        (p) => !this.d.current(p)?.hooks.some((h) => h.mount === mount && h.mode === "policy"),
+      )
       .sort();
   }
 
@@ -565,7 +562,7 @@ export class HookRegistry {
       .sort((a, b) => (a.src.name < b.src.name ? -1 : a.src.name > b.src.name ? 1 : 0));
   }
 
-  /** One plugin's policy hooks in registration order; reruns once on a newer generation if revoked. */
+  /** One plugin's policy hooks in registration order. */
   private async runPolicies(
     mount: AvailableHook,
     src: HookSource,
@@ -574,7 +571,6 @@ export class HookRegistry {
     call: { config: unknown },
     signal: AbortSignal,
     timeoutMs: number,
-    rerun = false,
   ): Promise<HookOutcome | undefined> {
     const plugin = src.name;
     for (const hook of hooks) {
@@ -588,13 +584,6 @@ export class HookRegistry {
         );
       } catch (err) {
         if (signal.aborted) throw signal.reason;
-        if (err instanceof ExtensionUnloadedError) {
-          const cur = this.d.current(plugin);
-          if (!rerun && cur && cur !== src) {
-            const again = cur.hooks.filter((h) => h.mount === mount && h.mode === "policy");
-            return this.runPolicies(mount, cur, again, payload, call, signal, timeoutMs, true);
-          }
-        }
         r = { kind: "error", message: errMsg(err) };
       }
       if (signal.aborted) throw signal.reason;
@@ -689,6 +678,7 @@ export class HookRegistry {
     s: AbortSignal,
     timeoutMs: number,
   ): Promise<CallResult> {
+    const deadline = performance.now() + timeoutMs;
     const ac = new AbortController();
     const onAbort = () => ac.abort(s.reason);
     if (s.aborted) onAbort();
@@ -708,13 +698,16 @@ export class HookRegistry {
           (err: unknown) => ({ err }),
         );
       const result = await Promise.race([handled, timedOut, abort.aborted]);
-      if (result === "timeout") {
+      if (result === "timeout" || performance.now() >= deadline) {
         ac.abort(new Error(`hook timed out after ${timeoutMs} ms`));
         return { kind: "timeout" };
       }
       if ("err" in result) return { kind: "error", message: errMsg(result.err) };
       const v = result.v as unknown;
-      // only `{ deny: string }` is recognized; anything else counts as "no objection"
+      if (hook.mode === "policy") {
+        const verdict = policyVerdict(v);
+        return verdict.kind === "allow" ? { kind: "ok" } : { kind: "ok", deny: verdict.reason };
+      }
       if (
         typeof v === "object" &&
         v !== null &&

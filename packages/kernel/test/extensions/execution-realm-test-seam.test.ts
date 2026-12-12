@@ -11,6 +11,7 @@ import {
   reviewDisplay,
   revisionReviewHash,
 } from "../../src/extensions/review-hash.js";
+import { checkAcknowledgement, type RevisionReview } from "../../src/extensions/revision-review.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 
 /**
@@ -77,12 +78,19 @@ describe("executionDecision without the isolation test seam", () => {
     expect(revisionReviewHash({ ...display, catalog: 12 })).toBe(
       "review:v1:1374909f3f2793cad6ce2f6c6d6710a2daf0c7fc466ff7f8f15416fa3c5d0400",
     );
-    expect(revisionReviewHash(display)).toBe(
+    const previous = revisionReviewHash({ ...display, catalog: 13 });
+    expect(previous).toBe(
       "review:v1:55496c98c34dc55a7a94af5df318bdd26cfd68b2ac0ab93a641d3827b4106a65",
     );
-    expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(
-      "review:v1:55496c98c34dc55a7a94af5df318bdd26cfd68b2ac0ab93a641d3827b4106a65",
-    );
+    const hash = revisionReviewHash(display);
+    expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(hash);
+    const current: Pick<RevisionReview, "hash" | "acknowledge"> = { hash, acknowledge: ["server"] };
+    expect(() =>
+      checkAcknowledgement(current, { reviewHash: previous, realms: ["server"] }),
+    ).toThrow(/another review/);
+    expect(() =>
+      checkAcknowledgement(current, { reviewHash: hash, realms: ["server"] }),
+    ).not.toThrow();
   });
 });
 

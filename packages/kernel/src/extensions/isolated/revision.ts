@@ -12,6 +12,7 @@ import {
   type IdentitySource,
   identityExchangeKey,
   type PluginExtensionSection,
+  POLICY_HOOKS,
   type RouteCaller,
   type RouteHandler,
   type RouteInput,
@@ -87,6 +88,7 @@ import {
   previewReply,
   previewSources,
 } from "./codecs/file-preview.js";
+import { policyDecision, policyRequest } from "./codecs/hooks.js";
 import {
   decodeHttpResponse,
   encodeHttpRequest,
@@ -108,6 +110,7 @@ import {
 import {
   CODEC_RPC_CEILING_MS,
   CodecInvocation,
+  type CodecMethod,
   CodecRegistry,
   type CodecSinkBudget,
 } from "./codecs/index.js";
@@ -232,6 +235,7 @@ const endpoints = z.discriminatedUnion("kind", [
     name: key,
     concurrency: z.number().int().min(1).max(32).optional(),
   }),
+  z.strictObject({ kind: z.literal("hook.policy"), id: key, mount: z.enum(POLICY_HOOKS) }),
   z.strictObject({
     kind: z.literal("hook.observe"),
     id: key,
@@ -311,6 +315,7 @@ const KINDS = new Set([
   "setup.check",
   "queue",
   "hook.observe",
+  "hook.policy",
   "trigger-source",
   "context",
   "counter",
@@ -397,6 +402,7 @@ export function registeredCallbacks(
   report: RegistrationReport,
   /** The routes `permissions.http` declares (plan task 3.2a); `http.route` must bind one of them. */
   routes: readonly HttpPermission[] = [],
+  policies: readonly string[] = [],
 ): ChildCallback[] {
   const refuse = (descriptor: string, rule: string, code: "refused" | "overloaded" = "refused") => {
     report.refused(descriptor, rule);
@@ -415,6 +421,18 @@ export function registeredCallbacks(
       `schema ${schemaPathLabel(path, DESCRIPTOR_KEYS) || "descriptor"}: ${issue?.code ?? "invalid"}`,
     );
   }
+  const registered = new Set<string>();
+  for (const endpoint of checked.data) {
+    if (endpoint.kind !== "hook.policy") continue;
+    if (
+      !policies.includes(endpoint.mount) ||
+      !endpoint.id.startsWith(`hook.policy:${endpoint.mount}:`)
+    )
+      throw refuse("hook.policy", "undeclared or invalid policy mount");
+    registered.add(endpoint.mount);
+  }
+  if (policies.some((mount) => !registered.has(mount)))
+    throw refuse("hook.policy", "missing policy registration");
   const queues = checked.data.filter((endpoint) => endpoint.kind === "queue");
   if (queues.length > 8) throw refuse("list", "more than 8 queues", "overloaded");
   if (queues.reduce((total, endpoint) => total + (endpoint.concurrency ?? 1), 0) > 32)
@@ -582,6 +600,8 @@ interface RevisionOptions {
   webFetchMaxChars?: (() => number) | undefined;
   /** The replica's budget for codec result sinks, shared by every revision (#1862 review L1). */
   codecSinkBudget?: CodecSinkBudget | undefined;
+  /** A separate replica budget for invocation-scoped policy input handles. */
+  policyInputBudget?: CodecSinkBudget | undefined;
 }
 
 /** The start's database check: each connect and each query. */
@@ -829,6 +849,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             }),
         },
         manifest.permissions?.http ?? [],
+        manifest.permissions?.policyHooks ?? [],
       );
       // An identity source registers its one identity source and, beside it, only setup checks of
       // the platform's extension page: no other place hands a check a target with config.
@@ -860,6 +881,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
             webFetchMaxChars: options.webFetchMaxChars,
             codecSinkBudget: options.codecSinkBudget,
+            policyInputBudget: options.policyInputBudget,
             network: options.broker.network,
             deploymentSchema: config?.deployment,
           },
@@ -963,9 +985,15 @@ async function bind(
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
+    policyInputBudget,
   }: Pick<
     RevisionOptions,
-    "manifest" | "revision" | "readOrgAdmissionPolicy" | "webFetchMaxChars" | "codecSinkBudget"
+    | "manifest"
+    | "revision"
+    | "readOrgAdmissionPolicy"
+    | "webFetchMaxChars"
+    | "codecSinkBudget"
+    | "policyInputBudget"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -1041,7 +1069,10 @@ async function bind(
     }
     const receivedAt = performance.now();
     const mode = orgId === undefined ? "deployment" : "org";
-    const method = codecCall && codecRegistry.get(codecCall.point)?.methods[codecCall.method];
+    const method: CodecMethod | undefined =
+      descriptor.kind === "hook.policy"
+        ? { maxTimeoutMs: CODEC_RPC_CEILING_MS }
+        : codecCall && codecRegistry.get(codecCall.point)?.methods[codecCall.method];
     if (codecCall && (!method || (!codecCall.deployment && orgId === undefined))) {
       throw new IsolatedRpcError("refused");
     }
@@ -1228,6 +1259,17 @@ async function bind(
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
+          if (descriptor.kind === "hook.policy") {
+            if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");
+            const confirmed = await authorize(orgId);
+            if (!confirmed) throw new IsolatedRpcError("refused");
+            try {
+              if (signal.aborted || confirmed.signal.aborted) throw new IsolatedRpcError("refused");
+              codec.remainingMs();
+            } finally {
+              confirmed.release();
+            }
+          }
           if (codecCall?.confirmResult) {
             await asPlatform("Confirm the classified push delivery", codecCall.confirmResult);
             codec.remainingMs();
@@ -1434,6 +1476,25 @@ async function bind(
           );
       });
       break;
+    case "hook.policy": {
+      ctx.hooks.on(
+        descriptor.mount,
+        async (event, signal, config) => {
+          const reply = await send(
+            id,
+            (codec) => [policyRequest(event, codec, policyInputBudget)],
+            {
+              orgId: event.orgId,
+              signal,
+              config: config?.config,
+            },
+          );
+          return policyDecision(reply);
+        },
+        { mode: "policy" },
+      );
+      break;
+    }
     case "hook.observe": {
       const observe: HookHandler<AvailableHook> = async (event, signal, config) => {
         const orgId = "orgId" in event && typeof event.orgId === "string" ? event.orgId : undefined;

@@ -2457,7 +2457,12 @@ export function createExtensionContext(
               ? { deny: `The ${name} hook permission on ${mount} is not confirmed` }
               : undefined;
           }
-          return inner(...args);
+          const result = await inner(...args);
+          // A decision cannot outlive the mount's authority, even if the invalidation hint was lost.
+          if (opts.mode === "policy" && lease) {
+            for (const key of hookKeys) if (!(await lease.check(key))) refuseDispatch(key);
+          }
+          return result;
         }) as unknown as HookHandler<AvailableHook>;
         const hook: RegisteredHook = {
           mount: mount as AvailableHook,

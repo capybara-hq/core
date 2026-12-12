@@ -62,3 +62,34 @@ export class CodecCreditWindow {
     this.remaining -= bytes;
   }
 }
+
+/** Read an exact number of bytes from a pull-based invocation handle. */
+export async function readBoundedBytes(
+  size: number,
+  pull: () => Promise<unknown>,
+): Promise<Uint8Array> {
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (;;) {
+    const chunk = await pull();
+    if (!(chunk instanceof RpcByteChunk)) {
+      if (
+        typeof chunk === "object" &&
+        chunk !== null &&
+        "done" in chunk &&
+        chunk.done === true &&
+        offset === size
+      )
+        return out;
+      throw new IsolatedRpcError("invalid");
+    }
+    if (
+      !chunk.bytes.byteLength ||
+      chunk.bytes.byteLength > CODEC_CREDIT_BYTES ||
+      offset + chunk.bytes.byteLength > size
+    )
+      throw new IsolatedRpcError("invalid");
+    out.set(chunk.bytes, offset);
+    offset += chunk.bytes.byteLength;
+  }
+}

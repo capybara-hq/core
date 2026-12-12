@@ -439,7 +439,6 @@ export function assertIsolatedSection(
     ) ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||
-    permissions?.policyHooks?.length ||
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))

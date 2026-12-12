@@ -70,7 +70,12 @@ const record = (
         ? [{ key: ROUTE_KEY, zh: "提供探测路由", en: "Serves a probe route" }]
         : []),
       ...(realms.server ?? [])
-        .filter((key) => key.startsWith("requires:") || key.startsWith("ui.embed:"))
+        .filter(
+          (key) =>
+            key.startsWith("requires:") ||
+            key.startsWith("ui.embed:") ||
+            key.startsWith("permissions.hooks.policy:"),
+        )
         .map((key) => ({ key, zh: "读取上下文", en: "Reads context" })),
     ],
     realms,
@@ -474,6 +479,22 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(await retirement.catalogFloor()).toBe(13);
     await retirement.retireIsolatedPoints();
     expect(await grants.live(rev)).toEqual(before);
+  });
+
+  it("retires policy reasons at floor 14 and keeps unrelated server authority", async () => {
+    const policy = "permissions.hooks.policy:model.request";
+    const provider = "execution.provider.unsupported:model-provider@2";
+    expect(retirableForcingKey(policy, 13)).toBe(false);
+    expect(retirableForcingKey(policy, 14)).toBe(true);
+    await clearReplicas();
+    const rev = revision("model-policy");
+    await record(rev, { server: [policy, provider] });
+    await replica("current", { catalog: 14, status: true });
+    await retirement.retireIsolatedPoints();
+    const after = await grants.live(rev);
+    expect(after?.retiredForcing.server).toEqual([policy]);
+    expect(after?.retiredKeys).not.toContain(fullAccessKey("server"));
+    expect(after?.keys).toContain(policy);
   });
 
   it("retires surface reasons once across catalog 11 to 12 without withdrawing the permissions", async () => {
