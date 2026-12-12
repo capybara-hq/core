@@ -88,7 +88,10 @@ it.each([
   const clients: Socket[] = [];
   const result = exchange(clients, isolation, pin);
   await expect(result).rejects.toBeInstanceOf(NetDeniedError);
-  await expect(result).rejects.toMatchObject({ code: "net.private_address", host: "device-engine" });
+  await expect(result).rejects.toMatchObject({
+    code: "net.private_address",
+    host: "device-engine",
+  });
 
   // Drain both sides before checking negative evidence. Compare actual client
   // writes and all received bytes with only the two complete probe frames.
