@@ -901,6 +901,9 @@ it("endDrain ends only a kernel stop's drain, never a generation switch's", asyn
   };
   await expect(f.supervisor.start(fresh, "hash", 2000, signal)).rejects.toThrow(/draining/);
   f.finish();
+  // the finished task still syncs its output and journals its result into the state directory:
+  // the test ends once that is done, never while the directory is being removed (ENOTEMPTY)
+  await f.supervisor.settled("op");
 });
 
 // Phase 8.4: graceful drain. A start RPC that already answered is not the task's owner: the
