@@ -266,6 +266,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       let liveness: ReturnType<typeof setTimeout> | undefined;
       let stable: ReturnType<typeof setTimeout> | undefined;
       let consentWatch: { close(): void } | undefined;
+      let keysWatch: { close(): void } | undefined;
       let served: ReturnType<typeof serveStagedSession> | undefined;
       let opened = false;
       let answered = false;
@@ -289,6 +290,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         void (async () => {
           // what the hello carried: a consent event is sent only for another epoch or revision
           let sent = "";
+          // the keys revision the hello carried: a keys event goes only for another one
+          let sentKeys = "";
           try {
             const report = await device.report({
               ...(opts.programVersion !== undefined && { programVersion: opts.programVersion }),
@@ -297,6 +300,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             });
             if (sock.readyState !== WebSocket.OPEN) return;
             sent = consentKey(report.body.consent);
+            sentKeys = consentKey(report.body.keysRevision);
             served = serveStagedSession(
               sock,
               report,
@@ -332,6 +336,28 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             },
             { pollMs: consentPollMs },
           );
+          // the pinned keys changed (a signed key added or removed, `keys remove` on the machine):
+          // the deployment hears the new set and revision, as for the consent
+          let reading = false;
+          keysWatch = device.signatures.keys.watch(
+            () => {
+              if (reading || !served?.ready() || sock.readyState !== WebSocket.OPEN) return;
+              const keysRevision = device.signatures.keys.revision();
+              const key = consentKey(keysRevision);
+              if (key === sentKeys) return;
+              reading = true;
+              void device.signatures.keys
+                .report()
+                .then((keys) => {
+                  if (served?.event({ type: "keys", keys, keysRevision })) sentKeys = key;
+                })
+                .catch(() => {})
+                .finally(() => {
+                  reading = false;
+                });
+            },
+            { pollMs: consentPollMs },
+          );
         })();
       });
       sock.on("unexpected-response", (_req, res) => {
@@ -362,6 +388,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         clearTimeout(liveness);
         clearTimeout(stable);
         consentWatch?.close();
+        keysWatch?.close();
         if (ws === sock) ws = undefined;
         if (!stopping && !exitAfterStop) {
           const why = reason.toString("utf8");

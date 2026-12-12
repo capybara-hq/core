@@ -4,6 +4,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -130,16 +131,38 @@ export function removeOldFormatFiles(dir: string): string[] {
   return removed;
 }
 
+/**
+ * Writes `text` to `file` (0600) atomically and durably: a temporary file in the same directory,
+ * fsynced, then renamed over `file`, and the directory fsynced, so a crash leaves the old or the
+ * new content, never a torn one.
+ */
 export function writePrivate(file: string, text: string): void {
-  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+  const dir = join(file, "..");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
   try {
-    writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });
+  }
+  try {
+    const d = openSync(dir, "r");
+    try {
+      fsyncSync(d);
+    } finally {
+      closeSync(d);
+    }
+  } catch {
+    // a directory fsync is not supported everywhere; the rename itself is atomic
   }
 }
 
@@ -256,12 +279,19 @@ function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void 
  * process); a held one is retried for about 2 s, then this throws. The lock is removed at the end only while it is still this
  * holder's file.
  */
+/** The state locks this process holds now (only during a synchronous {@link withStateLock}). */
+const heldLocks = new Set<string>();
+
 export function withStateLock<T>(
   dir: string,
   fn: () => T,
   opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
 ): T {
   const lock = stateLockPath(dir);
+  // re-entrant within one synchronous call: `fn` runs to its end before anything else in this
+  // process does, so a nested lock of the same directory is already held (several stores
+  // written under one lock: a consent switch and its revocation time, a check and its apply)
+  if (heldLocks.has(lock)) return fn();
   const now = opts.now ?? Date.now;
   const bootTime = opts.bootTime ?? bootTimeMs;
   const deadline = Date.now() + (opts.waitMs ?? STATE_LOCK_WAIT_MS);
@@ -302,9 +332,11 @@ export function withStateLock<T>(
       rmSync(lock, { force: true });
       throw e;
     }
+    heldLocks.add(lock);
     try {
       return fn();
     } finally {
+      heldLocks.delete(lock);
       try {
         // Another process may have taken the lock over meanwhile: leave its file alone.
         if (statSync(lock).ino === ino) rmSync(lock, { force: true });

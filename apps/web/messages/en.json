@@ -301,6 +301,11 @@
     }
   },
   "errors": {
+    "approval_signature_invalid": "The signature could not be verified. Review the request and sign again.",
+    "signature_unavailable": "Connect a signing key: run capybara-device keys add on the computer.",
+    "signature_required": "Sign this request with a key enrolled on the computer.",
+    "approval_denied": "The signing request was declined.",
+    "delegation_required": "Sign a delegation before enabling automatic approval on this computer.",
     "retention": {
       "confirmation_required": "Confirm the shorter retention periods to save these settings."
     },

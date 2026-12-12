@@ -28,9 +28,11 @@ const consent = {
   hostServices: "off",
   services: [],
 };
+/** The pinned keys' revision every protocol 8 hello carries. */
+const keysRevision = { epoch: "e1", revision: 0 };
 /** A request body (the envelope's `req` carries it with its id and deadline). */
 const frame = (op: string, args: unknown) => ({ op, args });
-describe("protocol 7 operations", () => {
+describe("protocol 8 operations", () => {
   it("rejects a removed operation on the current protocol", () => {
     expect(() =>
       parseDeviceFrame(frame("attestRetired", { deviceId: "d", generation: "123" }), "req"),
@@ -59,9 +61,9 @@ describe("protocol 7 operations", () => {
     ])
       expect(() => parseDeviceFrame(bad, "res"), JSON.stringify(bad)).toThrow(DeviceProtocolError);
   });
-  it("speaks protocol 7 and requires fresh user scopes", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(7);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/7");
+  it("speaks protocol 8 and requires fresh user scopes", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(8);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/8");
     expect(DIAL_IN_PROTOCOL_RE.test(DEVICE_DIAL_IN_PROTOCOL)).toBe(true);
     for (const op of ["readFile", "writeFile", "stat", "list", "scan"]) {
       const args = {
@@ -81,7 +83,7 @@ describe("protocol 7 operations", () => {
       expect(parseDeviceFrame(frame(op, args), "req").op).toBe(op);
       expect(() => parseDeviceFrame(frame(op, { ...args, scope: undefined }), "req")).toThrow();
       expect(() => parseDeviceFrame(frame(op, { ...args, untrusted: true }), "req")).toThrow();
-      // a protocol 6 scope (filesystem and network, no rules) is not a protocol 7 frame
+      // a protocol 6 scope (filesystem and network, no rules) is not a protocol 8 frame
       const { rules: _, ...bare } = scope;
       const legacy = {
         ...bare,
@@ -166,6 +168,7 @@ it("keeps absent runtime identity unprobed and refuses incomplete or mismatched 
     },
     consent,
     instanceGeneration: "g",
+    keysRevision,
   };
   expect(parseDeviceFrame(hello, "hello").instanceGeneration).toBe("g");
   const identity = {
@@ -272,6 +275,7 @@ it("canonical unbound hello remains unprobed and the consent is required", () =>
       unavailableReason: "Awaiting instance binding",
     },
     consent,
+    keysRevision,
   };
   expect(parseDeviceFrame(hello, "hello")).toMatchObject({
     instanceGeneration: null,

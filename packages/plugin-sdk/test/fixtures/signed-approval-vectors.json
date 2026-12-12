@@ -1,0 +1,320 @@
+[
+  {
+    "name": "directory/es256",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-es256",
+      "kind": "webauthn",
+      "alg": -7,
+      "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECBWORHRBTeyOTojZwmduqj_drOJF38f04ntAJjxmExJpM7R8d6T8l57EY0M7DJYY0rr5OPwtVqKb79hWXDOz1g",
+      "clientName": "Test browser",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "directory",
+        "subject": "/Users/ann/src/app",
+        "lifetime": "conversation",
+        "conversationId": "conv-1",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800086400000,
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "keyId": "k-es256",
+      "signature": {
+        "type": "webauthn",
+        "credentialId": "3snbKlZRUBc71M2vUIHzaQ",
+        "authenticatorData": "BXkMzr1Pinz16SYOO2nwdyxGpgcGj8_lrirH_iiXOlUFAAAAAQ",
+        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZ2k3WmZrRWM1Mm9BVXF2VWdKeWF2NEVLMVY3ZTJ5cVEwVmVfT2tmeWhZWSIsIm9yaWdpbiI6Imh0dHBzOi8vY2FweS5leGFtcGxlLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+        "signature": "MEQCID_uq0dW9jH_XPmz0l-DmuQ_VNf4nrnC5uO4MdbfupKFAiByPfLg0v8Vnk6oeQJP9VTUBInCa-KKl-_LOqBAz1Hk5A"
+      }
+    },
+    "canonical": "{\"conversationId\":\"conv-1\",\"deviceId\":\"dev-1\",\"expiresAt\":1800086400000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"directory\",\"lifetime\":\"conversation\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"/Users/ann/src/app\",\"v\":1}",
+    "digest": "gi7ZfkEc52oAUqvUgJyav4EK1V7e2yqQ0Ve_OkfyhYY"
+  },
+  {
+    "name": "directory/rs256",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-rs256",
+      "kind": "webauthn",
+      "alg": -257,
+      "publicKeySpki": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAySkWkLEOfDXJaRGqGQfP8cJFf_OXO3SJM8klRCa2rU18_7k6H78tjJlcKT3NmAEpV9sny_YszB0DPiRcHt-jP4jI57_3e08aFLZCpTNQtKAj4iYpffEuuJtjpBqpnXFOyz-05OzHSl90-GCbn-Y44d4OGlOY35SOPeVWeMn9QlN7Nqb9mx8Qi1YDY5hnEJM16G7U6-RHuAkFcylwjNMJT4XeCHeU352ku-0n-Qgkq9zy7ZhrVNjVocjDM871YeadSIkJ1aY7C0p_WlMLR72vTPXTsUQoFYwJT2Kpev0dpIN1H83VzJl8OlScN3nNpInJe_VhSFOfpdnIQCgtISFfJQIDAQAB",
+      "clientName": "Test browser",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "directory",
+        "subject": "/Users/ann/src/app",
+        "lifetime": "conversation",
+        "conversationId": "conv-1",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800086400000,
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "keyId": "k-rs256",
+      "signature": {
+        "type": "webauthn",
+        "credentialId": "oKEJTYUhQodIxCozMoFgAg",
+        "authenticatorData": "BXkMzr1Pinz16SYOO2nwdyxGpgcGj8_lrirH_iiXOlUFAAAAAQ",
+        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZ2k3WmZrRWM1Mm9BVXF2VWdKeWF2NEVLMVY3ZTJ5cVEwVmVfT2tmeWhZWSIsIm9yaWdpbiI6Imh0dHBzOi8vY2FweS5leGFtcGxlLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+        "signature": "b-S-RTjRirLhKgNXfH5wMHDJF0dMPdSRCLyVB8YH4ECM0L2Nrem9upMy5-JEzHqym14c-dxZhGUxcg9bW9UDFdGeNgjzsYPpoFpeZrHZN9lchAIub1TUxSwDwax3WurQJpFYTM7VsdS1sOlcjfz-mRIEHm9FArQIZ7m-gtks_etwsBOPn6kdt0EmOiy1k-83Su0i7beWiyrjXK3wQ4LJHyk2Uffdkd3G2ExmA5T1GjGHZl9K2r29W8tkLBFHeVRJQjPGQCpKYUJuIvMapEtPcbBQb-FEnPEpXdFh4htRpEuT-Y2BOYxv0_nsnPEW5zoVqJg4LXONk3oHx2KH3EMtFA"
+      }
+    },
+    "canonical": "{\"conversationId\":\"conv-1\",\"deviceId\":\"dev-1\",\"expiresAt\":1800086400000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"directory\",\"lifetime\":\"conversation\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"/Users/ann/src/app\",\"v\":1}",
+    "digest": "gi7ZfkEc52oAUqvUgJyav4EK1V7e2yqQ0Ve_OkfyhYY"
+  },
+  {
+    "name": "directory/eddsa",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-eddsa",
+      "kind": "webauthn",
+      "alg": -8,
+      "publicKeySpki": "MCowBQYDK2VwAyEAPdhZlE-ykBvNVVK7fll4jVp19pcwwUrMTtWs0kWnzOQ",
+      "clientName": "Test browser",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "directory",
+        "subject": "/Users/ann/src/app",
+        "lifetime": "conversation",
+        "conversationId": "conv-1",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800086400000,
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "keyId": "k-eddsa",
+      "signature": {
+        "type": "webauthn",
+        "credentialId": "w3xxPlvuyeti0UrvX8x-og",
+        "authenticatorData": "BXkMzr1Pinz16SYOO2nwdyxGpgcGj8_lrirH_iiXOlUFAAAAAQ",
+        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZ2k3WmZrRWM1Mm9BVXF2VWdKeWF2NEVLMVY3ZTJ5cVEwVmVfT2tmeWhZWSIsIm9yaWdpbiI6Imh0dHBzOi8vY2FweS5leGFtcGxlLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+        "signature": "h8ZnoDpAtQvuf8zpZ6FRiJH1HAiz6TR7KrJOGx7-ZgB5m12UpcdniyP9cG1QWfwnCfcj3o4FlkL_nPbmvyjOCQ"
+      }
+    },
+    "canonical": "{\"conversationId\":\"conv-1\",\"deviceId\":\"dev-1\",\"expiresAt\":1800086400000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"directory\",\"lifetime\":\"conversation\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"/Users/ann/src/app\",\"v\":1}",
+    "digest": "gi7ZfkEc52oAUqvUgJyav4EK1V7e2yqQ0Ve_OkfyhYY"
+  },
+  {
+    "name": "directory/app",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-app",
+      "kind": "app",
+      "alg": -7,
+      "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmmRiwnb2CkQiEjC3NWPLC1zO9UbZUO9qWX8R4hVVmtnuMqwaE_ufVHxTvPlTExBfOXzR8v0aJkoqGtlgVroVNA",
+      "clientName": "Test phone",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "directory",
+        "subject": "/Users/ann/src/app",
+        "lifetime": "conversation",
+        "conversationId": "conv-1",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800086400000,
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "keyId": "k-app",
+      "signature": {
+        "type": "app",
+        "signature": "MEQCIBJv3epofuV245z3EuD_3gdHD2qRRD-tnEfdRlaMG7jyAiBwUwltVLf9xO2ZQK7FmcJ-W88yKYqaRnpzhuWM2wp-Bg"
+      }
+    },
+    "canonical": "{\"conversationId\":\"conv-1\",\"deviceId\":\"dev-1\",\"expiresAt\":1800086400000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"directory\",\"lifetime\":\"conversation\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"/Users/ann/src/app\",\"v\":1}",
+    "digest": "gi7ZfkEc52oAUqvUgJyav4EK1V7e2yqQ0Ve_OkfyhYY"
+  },
+  {
+    "name": "machine-consent/es256",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-es256",
+      "kind": "webauthn",
+      "alg": -7,
+      "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECBWORHRBTeyOTojZwmduqj_drOJF38f04ntAJjxmExJpM7R8d6T8l57EY0M7DJYY0rr5OPwtVqKb79hWXDOz1g",
+      "clientName": "Test browser",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "machine-consent",
+        "subject": "{\"digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"entry\":\"main.js\",\"service\":\"local-agents.cli\",\"switch\":\"host-services\"}",
+        "lifetime": "device",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000900000,
+        "nonce": "AQEBAQEBAQEBAQEBAQEBAQ"
+      },
+      "keyId": "k-es256",
+      "signature": {
+        "type": "webauthn",
+        "credentialId": "3snbKlZRUBc71M2vUIHzaQ",
+        "authenticatorData": "BXkMzr1Pinz16SYOO2nwdyxGpgcGj8_lrirH_iiXOlUFAAAAAg",
+        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiMEd6T2U3VVhoNnlSQ0NrdGFPRDJKeklTMVNnaS1PeEVXSGdzTXdtYldXRSIsIm9yaWdpbiI6Imh0dHBzOi8vY2FweS5leGFtcGxlLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+        "signature": "MEYCIQCabuDNZFQkvmm87SSiqbLUUuK9HXAYF4RWCihDQrWJLgIhAMZDijPKjWLFNkKiaBLFUWFAcWxT9puGu0h_p2SmyPuu"
+      }
+    },
+    "canonical": "{\"deviceId\":\"dev-1\",\"expiresAt\":1800000900000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"machine-consent\",\"lifetime\":\"device\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"{\\\"digest\\\":\\\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\\",\\\"entry\\\":\\\"main.js\\\",\\\"service\\\":\\\"local-agents.cli\\\",\\\"switch\\\":\\\"host-services\\\"}\",\"v\":1}",
+    "digest": "0GzOe7UXh6yRCCktaOD2JzIS1Sgi-OxEWHgsMwmbWWE"
+  },
+  {
+    "name": "machine-consent/rs256",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-rs256",
+      "kind": "webauthn",
+      "alg": -257,
+      "publicKeySpki": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAySkWkLEOfDXJaRGqGQfP8cJFf_OXO3SJM8klRCa2rU18_7k6H78tjJlcKT3NmAEpV9sny_YszB0DPiRcHt-jP4jI57_3e08aFLZCpTNQtKAj4iYpffEuuJtjpBqpnXFOyz-05OzHSl90-GCbn-Y44d4OGlOY35SOPeVWeMn9QlN7Nqb9mx8Qi1YDY5hnEJM16G7U6-RHuAkFcylwjNMJT4XeCHeU352ku-0n-Qgkq9zy7ZhrVNjVocjDM871YeadSIkJ1aY7C0p_WlMLR72vTPXTsUQoFYwJT2Kpev0dpIN1H83VzJl8OlScN3nNpInJe_VhSFOfpdnIQCgtISFfJQIDAQAB",
+      "clientName": "Test browser",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "machine-consent",
+        "subject": "{\"digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"entry\":\"main.js\",\"service\":\"local-agents.cli\",\"switch\":\"host-services\"}",
+        "lifetime": "device",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000900000,
+        "nonce": "AQEBAQEBAQEBAQEBAQEBAQ"
+      },
+      "keyId": "k-rs256",
+      "signature": {
+        "type": "webauthn",
+        "credentialId": "oKEJTYUhQodIxCozMoFgAg",
+        "authenticatorData": "BXkMzr1Pinz16SYOO2nwdyxGpgcGj8_lrirH_iiXOlUFAAAAAg",
+        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiMEd6T2U3VVhoNnlSQ0NrdGFPRDJKeklTMVNnaS1PeEVXSGdzTXdtYldXRSIsIm9yaWdpbiI6Imh0dHBzOi8vY2FweS5leGFtcGxlLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+        "signature": "Sr4s96xLsy2YSiWOYRSuQ8Ey_AJ7IlOBs3Uo2_8EZMx4N76eH_XfrlM2nWP_NvTus7TIytWZjosDpaTAqlO_-ocm0z6fsl1gteoqa17ds3bUq5bTPVe9tPgb8c8pS-1R5yoWXpz0pFQvQJWWZ2xUSg0t9xSkkYDigVAHuj43ZNBCvP1wPYqJEpzvIfS8U_mq1HqT24c2z2rZDZfAAtThb18nU7beZIRe867yQ1IjhXx_wN1JS3QPpeCdD8xh6thn_kAhaDmDFwxhhlLf55ejZQllPU05BwPMHcdnKsurdkDuGxtySRyq-h5P97LrBOYWXwi25G9JTSOZiKqDr8xIXg"
+      }
+    },
+    "canonical": "{\"deviceId\":\"dev-1\",\"expiresAt\":1800000900000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"machine-consent\",\"lifetime\":\"device\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"{\\\"digest\\\":\\\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\\",\\\"entry\\\":\\\"main.js\\\",\\\"service\\\":\\\"local-agents.cli\\\",\\\"switch\\\":\\\"host-services\\\"}\",\"v\":1}",
+    "digest": "0GzOe7UXh6yRCCktaOD2JzIS1Sgi-OxEWHgsMwmbWWE"
+  },
+  {
+    "name": "machine-consent/eddsa",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-eddsa",
+      "kind": "webauthn",
+      "alg": -8,
+      "publicKeySpki": "MCowBQYDK2VwAyEAPdhZlE-ykBvNVVK7fll4jVp19pcwwUrMTtWs0kWnzOQ",
+      "clientName": "Test browser",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "machine-consent",
+        "subject": "{\"digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"entry\":\"main.js\",\"service\":\"local-agents.cli\",\"switch\":\"host-services\"}",
+        "lifetime": "device",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000900000,
+        "nonce": "AQEBAQEBAQEBAQEBAQEBAQ"
+      },
+      "keyId": "k-eddsa",
+      "signature": {
+        "type": "webauthn",
+        "credentialId": "w3xxPlvuyeti0UrvX8x-og",
+        "authenticatorData": "BXkMzr1Pinz16SYOO2nwdyxGpgcGj8_lrirH_iiXOlUFAAAAAg",
+        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiMEd6T2U3VVhoNnlSQ0NrdGFPRDJKeklTMVNnaS1PeEVXSGdzTXdtYldXRSIsIm9yaWdpbiI6Imh0dHBzOi8vY2FweS5leGFtcGxlLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+        "signature": "RTamKfURwwjIPQXBJQFnnT7sIysivVSDrAjvNCe33VbhvAqEAzF-YrnJXUdB7GLxPAASaNyDwaot-hrfNJb6BQ"
+      }
+    },
+    "canonical": "{\"deviceId\":\"dev-1\",\"expiresAt\":1800000900000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"machine-consent\",\"lifetime\":\"device\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"{\\\"digest\\\":\\\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\\",\\\"entry\\\":\\\"main.js\\\",\\\"service\\\":\\\"local-agents.cli\\\",\\\"switch\\\":\\\"host-services\\\"}\",\"v\":1}",
+    "digest": "0GzOe7UXh6yRCCktaOD2JzIS1Sgi-OxEWHgsMwmbWWE"
+  },
+  {
+    "name": "machine-consent/app",
+    "origin": "https://capy.example.com",
+    "rpId": "capy.example.com",
+    "deviceId": "dev-1",
+    "now": 1800000060000,
+    "key": {
+      "keyId": "k-app",
+      "kind": "app",
+      "alg": -7,
+      "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmmRiwnb2CkQiEjC3NWPLC1zO9UbZUO9qWX8R4hVVmtnuMqwaE_ufVHxTvPlTExBfOXzR8v0aJkoqGtlgVroVNA",
+      "clientName": "Test phone",
+      "signCount": 0
+    },
+    "approval": {
+      "statement": {
+        "v": 1,
+        "origin": "https://capy.example.com",
+        "orgId": "org-1",
+        "deviceId": "dev-1",
+        "keysEpoch": "epoch-1",
+        "kind": "machine-consent",
+        "subject": "{\"digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"entry\":\"main.js\",\"service\":\"local-agents.cli\",\"switch\":\"host-services\"}",
+        "lifetime": "device",
+        "issuedAt": 1800000000000,
+        "expiresAt": 1800000900000,
+        "nonce": "AQEBAQEBAQEBAQEBAQEBAQ"
+      },
+      "keyId": "k-app",
+      "signature": {
+        "type": "app",
+        "signature": "MEQCIFTzqSdBmOLEyhJFefQp6psBS-bP3ouspnO84HYKbBGVAiAGJMtRJEG4Wsr5qe7n7I0v6xU8gMI_SvZ2pe4JJem8dw"
+      }
+    },
+    "canonical": "{\"deviceId\":\"dev-1\",\"expiresAt\":1800000900000,\"issuedAt\":1800000000000,\"keysEpoch\":\"epoch-1\",\"kind\":\"machine-consent\",\"lifetime\":\"device\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"orgId\":\"org-1\",\"origin\":\"https://capy.example.com\",\"subject\":\"{\\\"digest\\\":\\\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\\",\\\"entry\\\":\\\"main.js\\\",\\\"service\\\":\\\"local-agents.cli\\\",\\\"switch\\\":\\\"host-services\\\"}\",\"v\":1}",
+    "digest": "0GzOe7UXh6yRCCktaOD2JzIS1Sgi-OxEWHgsMwmbWWE"
+  }
+]

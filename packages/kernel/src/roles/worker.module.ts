@@ -66,6 +66,8 @@ import { LoopbackExpiryJob } from "../sandbox/loopback-expiry.job.js";
 import { PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ShareSweepJob } from "../shares/sweep.job.js";
+import { SignedOpsModule } from "../signing/signed-ops.js";
+import { SignedOpsSweep } from "../signing/signed-ops-sweep.js";
 import { StoragePurgeJob } from "../storage/purge.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ConnectorToolsWorkersModule } from "../tools/connector-tools.processor.js";
@@ -90,6 +92,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       imports: [
+        SignedOpsModule,
         DiscoveryModule,
         DeviceSiteGrantsModule,
         KernelScheduleModule,
@@ -170,6 +173,7 @@ export class WorkerModule {
         // owed host service stops of connected machines and deleted devices (local agents spec,
         // call 5)
         HostServiceStopSweepJob,
+        SignedOpsSweep,
         // loopback port grants past their 24 hours (browser loopback port grants design §4)
         LoopbackExpiryJob,
         ToolJobs,

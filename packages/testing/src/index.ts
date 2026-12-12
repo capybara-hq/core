@@ -53,6 +53,13 @@ export {
   extensionDeploymentSecretValues,
 } from "./extension-config.js";
 export {
+  createFakeAppKey,
+  createFakePasskey,
+  type FakeAuthenticator,
+  type FakePasskeyAlg,
+  type FakeSignOverrides,
+} from "./fake-authenticator.js";
+export {
   FAKE_CHANNEL_BAD_SECRET,
   FAKE_WEBHOOK_SIGNATURE_HEADER,
   type FakeChannelCheckCall,

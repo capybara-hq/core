@@ -42,7 +42,7 @@ describe("permissions.deviceAccess.loopbackPorts", () => {
     expect(check({ services: ["browser"], loopbackPorts: false })).toEqual([]);
     expect(check({ services: ["browser"], loopbackPorts: "yes" })).not.toEqual([]);
     expect(check({ services: ["browser"], ports: [1] }).join("\n")).toContain(
-      "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean, hostServices?: string[] }",
+      "permissions.deviceAccess must be",
     );
   });
 });

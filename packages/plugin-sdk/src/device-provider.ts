@@ -22,6 +22,7 @@ import type {
   SandboxPreparationScope,
 } from "./device-operation.js";
 import type { ExecNetworkReport } from "./device-rules.js";
+import type { DeviceSignedOp, DeviceSignedResult } from "./device-signed-approval.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
 
@@ -797,6 +798,20 @@ export interface DeviceProvider {
    * hands it the hellos and unsolicited frames of the machines serving its devices.
    */
   readonly dialIn?: DialInHandler;
+  /**
+   * Delivers an owed signed operation to the device's machine (device model simplification §5.4):
+   * revocations of signed statements, or one recorded statement (a machine consent or its removal,
+   * a key added or removed, a project's directory). The machine verifies and applies it and
+   * answers `{ applied: true }`, or `{ applied: false, reason }` when it refused it (a refusal is
+   * final: the kernel audits it and does not retry). Throws when the machine could not be reached,
+   * so the kernel retries the owed operation. The kernel owes signed operations only to a provider
+   * that implements this (a device with an owner and enrolled keys).
+   */
+  deliverSigned?(
+    device: DeviceRef,
+    op: DeviceSignedOp,
+    signal: AbortSignal,
+  ): Promise<DeviceSignedResult>;
   /**
    * Whether the provider isolates the sessions of one device from each other inside the
    * instance (a declared capability; absent means false).

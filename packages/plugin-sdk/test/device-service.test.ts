@@ -16,7 +16,7 @@ import {
   parseConversationDeleted,
   parseLoopbackPorts,
   parseRollCheck,
-  parseServiceEventFrame,
+  parseServiceFrameFromService,
   parseViewerContext,
   SERVICE_CONNECTION_KINDS,
   ServiceMessageDecoder,
@@ -232,14 +232,14 @@ describe("service event frames", () => {
   });
   it("round-trips a service event frame", () => {
     const f = encodeServiceEventFrame({ seq: 7, body: new Uint8Array([1, 2]) });
-    expect(parseServiceEventFrame(f)).toEqual({ seq: 7, body: new Uint8Array([1, 2]) });
+    expect(parseServiceFrameFromService(f)).toEqual({ seq: 7, body: new Uint8Array([1, 2]) });
   });
   it("refuses a frame with a negative seq", () => {
-    expect(parseServiceEventFrame(encodeRaw({ seq: -1, body: "" }))).toBeNull();
+    expect(parseServiceFrameFromService(encodeRaw({ seq: -1, body: "" }))).toBeNull();
   });
   it("refuses a non-integer seq, a bad body and a wrong length", () => {
-    expect(parseServiceEventFrame(encodeRaw({ seq: 1.5, body: "" }))).toBeNull();
-    expect(parseServiceEventFrame(encodeRaw({ seq: 1, body: "!!" }))).toBeNull();
-    expect(parseServiceEventFrame(new Uint8Array([0, 0, 0, 9, 1]))).toBeNull();
+    expect(parseServiceFrameFromService(encodeRaw({ seq: 1.5, body: "" }))).toBeNull();
+    expect(parseServiceFrameFromService(encodeRaw({ seq: 1, body: "!!" }))).toBeNull();
+    expect(parseServiceFrameFromService(new Uint8Array([0, 0, 0, 9, 1]))).toBeNull();
   });
 });
