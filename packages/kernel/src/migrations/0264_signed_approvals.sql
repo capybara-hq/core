@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS device_delegations (
   FOREIGN KEY (org_id, task_id) REFERENCES automations(org_id, id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS device_delegations_live_key_idx
+  ON device_delegations (org_id, (signature->>'keyId')) WHERE revoked_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS device_delegations_org_account_idx
   ON device_delegations (org_id, account_id);
 CREATE INDEX IF NOT EXISTS device_delegations_device_idx ON device_delegations (device_id);
@@ -80,8 +83,14 @@ CREATE TABLE IF NOT EXISTS device_signed_ops (
   created_at timestamptz NOT NULL DEFAULT now(),
   acked_at timestamptz,
   failed_reason text,
+  host_retry_request_id text,
+  host_retry_claimed_at timestamptz,
   PRIMARY KEY (device_id, seq)
 );
+
+CREATE INDEX IF NOT EXISTS device_signed_ops_stalled_idx
+  ON device_signed_ops (org_id, device_id, seq, created_at)
+  WHERE acked_at IS NULL AND failed_reason IS NULL;
 
 CREATE INDEX IF NOT EXISTS device_signed_ops_org_idx ON device_signed_ops (org_id);
 

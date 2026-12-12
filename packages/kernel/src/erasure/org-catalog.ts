@@ -54,6 +54,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // Device cleanup also erases delegations and signed ops. Delegations are removed in bounded
 // batches when their conversation or automation is erased, with same-org cascading FKs.
 // Signatures, pinned keys and the sequence high water are data of the rows that hold them.
+// A signed op's host retry columns hold a temporary request id and an attempt timestamp. They
+// are erased with the signed op and introduce no separate account reference.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -84,5 +86,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "ab5722dbb1b31b581e8d2d6575ee3255" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "201007693b844069898a5168f83735e5" ? undefined : "schema-drift";
 }

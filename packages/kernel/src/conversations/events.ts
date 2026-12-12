@@ -969,6 +969,22 @@ const externalId = z.string().regex(EXTERNAL_EVENT_ID_RE);
  * 读出时按写入时的形状原样返回。
  */
 export const ConversationEventSchema = z.discriminatedUnion("type", [
+  ev(
+    "machine_consent_requested",
+    z.object({
+      kind: z.literal("machine-consent"),
+      signingRequest: z.object({
+        id: z.uuid(),
+        statement: z.record(z.string(), z.unknown()),
+        challenge: z.string(),
+        answerBy: z.number().int().optional(),
+        allowCredentials: z.array(
+          z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
+        ),
+      }),
+    }),
+  ),
+  ev("machine_consent_signed", z.object({ signingRequestId: z.uuid() })),
   ev("permission_context", PermissionContextV2Schema),
   /**
    * An ask addressed to the conversation's person that the profile decided without asking (Auto,
