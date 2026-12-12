@@ -2,6 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import {
   decodeFrame,
   encodeFrame,
+  frameError,
   HEADER_BYTES,
   IsolatedRpcError,
   type IsolatedRpcErrorCode,
@@ -10,10 +11,17 @@ import {
   type RpcFrame,
   type RpcRequest,
   readFrameHeader,
+  sanitizeChildErrorDetail,
   VERSION,
 } from "./rpc-frame.js";
 
-export { IsolatedRpcError, type IsolatedRpcErrorCode, RpcByteChunk } from "./rpc-frame.js";
+export {
+  childErrorDetail,
+  IsolatedRpcError,
+  type IsolatedRpcErrorCode,
+  RpcByteChunk,
+  sanitizeChildErrorDetail,
+} from "./rpc-frame.js";
 
 export const RPC_CREDENTIAL_BYTES = 32;
 
@@ -113,8 +121,20 @@ const DEFAULTS: RpcLimits = {
 
 /** Ceiling for the largest configured lane (256 unary calls plus 1,024 streams). */
 export const MAX_ISOLATED_RPC_IN_FLIGHT = 1_280;
-/** Ceiling of the waits counted apart (`IsolatedRpcOptions.waits`): two per stream of the largest lane. */
-export const MAX_ISOLATED_RPC_WAITS = 2_048;
+/**
+ * Live `ctx.bus` subscriptions made inside calls (request subscriptions: an SSE route's, a
+ * tool's) that one isolated lane may hold at once, across its calls (#1519 P3.2). It covers one
+ * subscription per stream of a default stream lane (200). The child and the kernel both enforce
+ * it. Defined here, beside the wait ceiling it raises; `child-protocol.ts` re-exports it.
+ */
+export const ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE = 256;
+
+/**
+ * Ceiling of the waits counted apart (`IsolatedRpcOptions.waits`): two per stream of the largest
+ * lane, plus one per live request bus subscription a lane may hold (`bus.next`, at most one per
+ * invocation, so at most {@link ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE}).
+ */
+export const MAX_ISOLATED_RPC_WAITS = 2_048 + ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE;
 const CEILINGS: RpcLimits = {
   ...DEFAULTS,
   // a child's outgoing calls include its waits
@@ -159,6 +179,17 @@ export interface IsolatedRpcOptions {
    * (#1859 L2).
    */
   waits?: { methods: ReadonlySet<string>; inFlight: number };
+  /**
+   * The child side only: the message of a handler's own error (one that is not an
+   * `IsolatedRpcError`), answered as `failed` with this sanitized `detail` for the kernel's warn
+   * log. Undefined: no detail (the default).
+   */
+  errorDetail?: (error: unknown) => string | undefined;
+  /**
+   * The kernel side only: keep a `failed` reply's detail beside the rejected error
+   * (`childErrorDetail`); without it, a detail is dropped.
+   */
+  acceptErrorDetail?: boolean;
 }
 
 export interface RpcCallOptions {
@@ -487,7 +518,10 @@ export class IsolatedRpcPeer {
         const pending = this.takeOutgoing(frame.id);
         if (pending?.cancellation) pending.reject(pending.cancellation);
         else if (frame.t === "reply") pending?.resolve(frame.payload);
-        else pending?.reject(new IsolatedRpcError(frame.code));
+        else
+          pending?.reject(
+            this.options.acceptErrorDetail ? frameError(frame) : new IsolatedRpcError(frame.code),
+          );
       }
     }
   }
@@ -512,7 +546,18 @@ export class IsolatedRpcPeer {
       const result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
-      terminal = { v: VERSION, t: "error", id: frame.id, code: safeError(error, "failed").code };
+      const code = safeError(error, "failed").code;
+      const detail =
+        code === "failed" && !(error instanceof IsolatedRpcError)
+          ? sanitizeChildErrorDetail(this.options.errorDetail?.(error))
+          : undefined;
+      terminal = {
+        v: VERSION,
+        t: "error",
+        id: frame.id,
+        code,
+        ...(detail !== undefined && { detail }),
+      };
     } finally {
       clear();
       this.incoming.delete(frame.id);

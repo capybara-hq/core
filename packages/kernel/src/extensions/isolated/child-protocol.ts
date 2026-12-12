@@ -11,12 +11,19 @@ import {
 import { z } from "zod";
 import { childIngressSchema } from "./child-ingress.js";
 import type { previewMetadata } from "./codecs/file-preview.js";
-import type { RpcByteChunk } from "./rpc.js";
+import { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE, type RpcByteChunk } from "./rpc.js";
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
 export const ISOLATED_STREAM_CHUNK = 64 * 1024;
 export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
+
+export { ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE };
+
+/** What an extension sees when a request subscription is over the lane's limit. */
+export const REQUEST_SUBSCRIPTION_LIMIT_MESSAGE =
+  `ctx.bus.subscribe refused: this isolated lane already holds ${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE} live subscriptions made inside calls (its limit). ` +
+  "Call the returned unsubscribe as soon as a call no longer needs its subscription (each one also ends with its call), avoid subscribing to one topic twice in a call, or subscribe once in setup for events every call shares.";
 
 /** Config preparation leaves room for the version, retired entries and RPC envelope. */
 export const ISOLATED_CONFIG_BYTES = 240 * 1024;

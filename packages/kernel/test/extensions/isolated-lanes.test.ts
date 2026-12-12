@@ -185,6 +185,8 @@ beforeEach(() => {
     });
     const peer = new IsolatedRpcPeer(input, output, {
       limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT },
+      // as the real child sends it (childFailureDetail)
+      errorDetail: (error) => (error instanceof Error ? error.message : undefined),
       onClose: () => {
         live.delete(peer);
         finish();
@@ -3456,5 +3458,172 @@ describe("the node budget and launch priority (plan task 3.1b)", () => {
     expect(refresh).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(calls);
+  });
+});
+
+describe("request bus subscriptions on a lane (#1519 P3.2)", () => {
+  /** A kernel bus whose listeners the test counts; the broker binds them as the real one does. */
+  function busBroker() {
+    const listeners = new Set<(data: unknown) => void>();
+    const broker: BrokerCall = async (method, args, invocation, signal) => {
+      const requestBus = invocation.requestBus;
+      if (!requestBus) throw new IsolatedRpcError("refused");
+      if (method === "broker.bus.subscribe")
+        return requestBus.subscribe(invocation, async (deliver) => {
+          listeners.add(deliver);
+          return async () => {
+            listeners.delete(deliver);
+          };
+        });
+      if (method === "broker.bus.next") return requestBus.next(invocation, signal);
+      if (method === "broker.bus.unsubscribe")
+        return requestBus.unsubscribe(invocation, String(args[0])).then(() => null);
+      return null;
+    };
+    return { broker, listeners };
+  }
+
+  /** The child subscribes in its call, then holds the call open until the kernel ends it. */
+  function holdSubscribed(subscribed: () => void) {
+    handleInvocation = async (_method, payload, signal) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      await lane.peer.call("broker.bus.subscribe", { invocation, args: ["board"] });
+      subscribed();
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      return "ended";
+    };
+  }
+
+  it("binds each call to its lane's subscriptions and ends them with the call", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      await lane.peer.call("broker.bus.subscribe", { invocation, args: ["board"] });
+      return listeners.size;
+    };
+    await expect(lanes.invoke("run", [], org("a"))).resolves.toBe(1);
+    // the call settled: its cleanup ended the subscription
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+  });
+
+  it("ends a held call's subscriptions when its org is revoked and the lane stops", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    const subscribed = gate();
+    holdSubscribed(subscribed.resolve);
+    const held = lanes.invoke("run", [], org("a")).catch((error: unknown) => error);
+    await subscribed.promise;
+    expect(listeners.size).toBe(1);
+    lanes.revokeOrg("a");
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    expect(await held).toBeInstanceOf(Error);
+  });
+
+  it("ends a held call's subscriptions when its caller goes away", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    const subscribed = gate();
+    holdSubscribed(subscribed.resolve);
+    const client = new AbortController();
+    const held = lanes.invoke("run", [], org("a", "api", client.signal)).catch((e: unknown) => e);
+    await subscribed.promise;
+    client.abort();
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    expect(await held).toMatchObject({ code: "cancelled" });
+  });
+
+  it("ends every subscription when the lane's sandbox exits", async () => {
+    const { broker, listeners } = busBroker();
+    const lanes = supervisor(undefined, undefined, undefined, broker);
+    await lanes.register();
+    const subscribed = gate();
+    holdSubscribed(subscribed.resolve);
+    const held = lanes.invoke("run", [], org("a")).catch((error: unknown) => error);
+    await subscribed.promise;
+    created.find((lane) => lane.org === "a")?.peer.close();
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    expect(await held).toBeInstanceOf(Error);
+  });
+
+  it("lets a call wait for its next event beside 32 busy callbacks", async () => {
+    const entered = gate();
+    const release = gate();
+    let busy = 0;
+    const { broker: busCalls } = busBroker();
+    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, callsPerLane: 32 }));
+    const lanes = supervisor(quota, "revision-a", vi.fn(), async (method, ...rest) => {
+      if (method.startsWith("broker.bus.")) return busCalls(method, ...rest);
+      if (++busy === 32) entered.resolve();
+      await release.promise;
+      return "accepted";
+    });
+    await lanes.register();
+    handleInvocation = async (_method, payload) => {
+      const { invocation } = payload as Request;
+      const lane = created.at(-1);
+      if (!lane) throw new Error("Expected a serving lane");
+      const call = (method: string, args: unknown[] = []) =>
+        lane.peer.call(method, { invocation, args });
+      const id = await call("broker.bus.subscribe", ["board"]);
+      const pending = Array.from({ length: 32 }, () => call("broker.scope"));
+      let next: Promise<unknown>;
+      try {
+        await entered.promise;
+        // the serving callback allowance is spent; the wait is counted apart and admitted
+        next = call("broker.bus.next");
+        await expect(call("broker.scope")).rejects.toMatchObject({ code: "overloaded" });
+      } finally {
+        release.resolve();
+        await Promise.allSettled(pending);
+      }
+      // the wait was still pending: its subscription's end answers it
+      await call("broker.bus.unsubscribe", [id]);
+      return next;
+    };
+    await expect(lanes.invoke("run", [], org("a"))).resolves.toBeNull();
+  });
+});
+
+describe("a failed call's child error message (warn log only)", () => {
+  it("reports it sanitized beside the closed error the caller gets, never for an identity source", async () => {
+    const onHandlerFailed = vi.fn();
+    const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
+      onHandlerFailed,
+    });
+    await lanes.register();
+    handleInvocation = () => {
+      throw new Error("lookup failed for key sk-live-1\n    at handler (index.js:1:1)");
+    };
+    const error = await lanes.invoke("tool:lookup", [], org("a")).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "failed", message: "Isolated RPC handler failed" });
+    expect(JSON.stringify(error)).not.toContain("lookup failed");
+    expect(onHandlerFailed).toHaveBeenCalledExactlyOnceWith({
+      callback: "tool",
+      mode: "org",
+      orgId: "a",
+      message: "lookup failed for key sk-live-1",
+      config: undefined,
+    });
+    // an identity source's callbacks are never reported (#1815, #1821)
+    onHandlerFailed.mockClear();
+    await expect(lanes.invoke("identity-source.callback", [], org("a"))).rejects.toMatchObject({
+      code: "failed",
+    });
+    // a typed refusal carries no child text
+    handleInvocation = () => {
+      throw new IsolatedRpcError("refused");
+    };
+    await expect(lanes.invoke("tool:lookup", [], org("a"))).rejects.toMatchObject({
+      code: "refused",
+    });
+    expect(onHandlerFailed).not.toHaveBeenCalled();
   });
 });

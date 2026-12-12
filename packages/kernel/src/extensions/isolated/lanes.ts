@@ -15,7 +15,11 @@ import {
   increasedChildIngress,
   laneIngressFactor,
 } from "./child-ingress.js";
-import { ISOLATED_DB_LEASE, invocationUsesConfig } from "./child-protocol.js";
+import {
+  ISOLATED_DB_LEASE,
+  ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+  invocationUsesConfig,
+} from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import type { CredentialConfig } from "./credential-broker.js";
@@ -94,7 +98,9 @@ import type {
 } from "./pg-upstream.js";
 import { PreflightSlots } from "./preflight-slots.js";
 import { AdaptivePrincipalCap } from "./principal-cap.js";
+import { LaneRequestBus, REQUEST_BUS_WAIT_METHOD } from "./request-bus.js";
 import {
+  childErrorDetail,
   createRpcBudget,
   IsolatedRpcError,
   type IsolatedRpcErrorCode,
@@ -163,6 +169,11 @@ export interface Invocation {
    * invocation is live.
    */
   connector?: IsolatedConnectorCallScope | undefined;
+  /**
+   * The request bus subscriptions of the lane the call is bound to (#1519 P3.2): set by the lanes
+   * when they bind the call, never by its caller. `bus.subscribe` inside the call adds to it.
+   */
+  requestBus?: LaneRequestBus | undefined;
 }
 
 /** A connector session call's kernel side, as the broker reaches it (isolated/connector-adapter). */
@@ -258,6 +269,22 @@ export interface IsolatedLaneOptions {
   /** Report a typed RPC error whose caller-facing result became a deadline error. */
   onMaskedInvokeError?: (code: IsolatedRpcErrorCode) => void;
   /**
+   * A call failed in the child's own code (`failed`) and the child sent its error's sanitized
+   * message (`childErrorDetail`): for the host's warn log only, never the caller. Not called for
+   * an identity source's callbacks, whose refusals the kernel never logs (#1815, #1821).
+   */
+  onHandlerFailed?: (report: {
+    /** The callback's kind (its id up to the first `:`), never the rest of the child's id. */
+    callback: string;
+    mode: InvocationMode;
+    orgId?: string | undefined;
+    message: string;
+    /** The call's effective config, whose secrets the log redacts from `message`. */
+    config: unknown;
+  }) => void;
+  /** A call's request bus subscriptions dropped an event (queue full or too large): once a call. */
+  onRequestBusDrop?: (orgId: string | undefined) => void;
+  /**
    * A lane failed to start outside capacity or cancellation. Diagnostics carry a fixed RPC
    * category or allowlisted PID 1 observations.
    */
@@ -309,6 +336,15 @@ const HTTP_WAIT_METHODS: ReadonlySet<string> = new Set([
   "broker.http.write",
   "broker.http.wait",
   "broker.http.ws.receive",
+]);
+/**
+ * Every wait the RPC peer counts apart: an HTTP route's, and a call's wait for its next request
+ * bus event (at most one per call with live request subscriptions, so at most
+ * {@link ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE} on a lane; #1519 P3.2).
+ */
+const SERVING_WAIT_METHODS: ReadonlySet<string> = new Set([
+  ...HTTP_WAIT_METHODS,
+  REQUEST_BUS_WAIT_METHOD,
 ]);
 /** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
 const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
@@ -758,6 +794,8 @@ interface Lane {
   invocations: Map<string, BoundInvocation>;
   /** Aborts when the lane starts closing, for any reason (session leases end with it). */
   ended: AbortSignal;
+  /** Its calls' request bus subscriptions, all ended when the lane closes. */
+  requestBus: LaneRequestBus;
 }
 
 interface LaneProcess {
@@ -1240,6 +1278,7 @@ export class IsolatedLanes {
         id: invocation,
         signal: callSignal,
         cleanup,
+        requestBus: lane.requestBus,
       });
       codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
@@ -1268,6 +1307,7 @@ export class IsolatedLanes {
         },
       );
     } catch (error) {
+      this.handlerFailed(callback, scope, error);
       if (requestedDeadline !== undefined && !(error instanceof IsolatedLaneColdStart)) {
         try {
           remainingCallMs(deadlineAt);
@@ -1437,6 +1477,7 @@ export class IsolatedLanes {
         id: invocation,
         signal: call.signal,
         cleanup,
+        requestBus: lane.requestBus,
       });
       codec?.bindLane(codecScope(lane.identity, bound));
       lane.invocations.set(invocation, bound);
@@ -1453,6 +1494,7 @@ export class IsolatedLanes {
         () => this.options.observer?.invoked(scope.orgId),
       );
     } catch (error) {
+      this.handlerFailed(callback, scope, error);
       // the session's lane is gone (stopped, dead, revoked) or its lease was released: `closed`;
       // a lease that ran out is the parent operation's deadline
       if (lane.ended.aborted) throw new IsolatedRpcError("closed");
@@ -1466,6 +1508,26 @@ export class IsolatedLanes {
         void Promise.resolve()
           .then(dispose)
           .catch(() => {});
+    }
+  }
+
+  /**
+   * The child's own code failed the call and sent its error's sanitized message: the host's warn
+   * log gets it (never the caller). An identity source's callbacks are never reported (#1815).
+   */
+  private handlerFailed(callback: string, scope: Invocation, error: unknown): void {
+    const message = childErrorDetail(error);
+    if (message === undefined || callback.startsWith("identity-source.")) return;
+    try {
+      this.options.onHandlerFailed?.({
+        callback: callback.split(":", 1)[0]?.slice(0, 64) ?? "",
+        mode: scope.mode,
+        orgId: scope.orgId,
+        message,
+        config: scope.config,
+      });
+    } catch {
+      // Diagnostics must leave the caller's result intact.
     }
   }
 
@@ -2360,6 +2422,15 @@ export class IsolatedLanes {
     });
     const invocations = new Map<string, BoundInvocation>();
     const ended = new AbortController();
+    const requestBus = new LaneRequestBus({
+      onDrop: () => {
+        try {
+          this.options.onRequestBusDrop?.(orgId);
+        } catch {
+          // Diagnostics must leave delivery intact.
+        }
+      },
+    });
     let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
     let sandboxCheck: ReturnType<typeof readSandboxCheck> | undefined;
     let pgLane: PgLaneSocket | undefined;
@@ -2414,11 +2485,17 @@ export class IsolatedLanes {
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
         // the kernel grants leases (calls beyond the unary ceiling) and enforces their hard limit
         lease: "grant",
+        // a `failed` call's child error message, kept for the warn log only (handlerFailed)
+        acceptErrorDetail: true,
         ...(kind === "serving" && {
           limits: { inFlight: slots.unary + slots.stream },
           // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
-          // for write credit, one for a socket message; counted apart from the other requests
-          waits: { methods: HTTP_WAIT_METHODS, inFlight: 2 * slots.stream },
+          // for write credit, one for a socket message; and each call with request bus
+          // subscriptions in one for its next event; counted apart from the other requests
+          waits: {
+            methods: SERVING_WAIT_METHODS,
+            inFlight: 2 * slots.stream + ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
+          },
         }),
         budget: lease.budget,
         requestBudget: lease.requestBudget,
@@ -2471,10 +2548,15 @@ export class IsolatedLanes {
           const traced = traceCallback(scope.diagnosticCallId, method);
           let releaseService: () => void;
           try {
-            if (scope.http && HTTP_WAIT_METHODS.has(method)) {
+            if (
+              (scope.http && HTTP_WAIT_METHODS.has(method)) ||
+              method === REQUEST_BUS_WAIT_METHOD
+            ) {
               // an HTTP route's waits (write credit, socket messages) hold no loop work while
               // they wait, and the exchange allows one of each per invocation, itself bounded by
-              // the lane's stream slots: they do not take the serving callback allowance
+              // the lane's stream slots; a request bus wait is one per call with subscriptions,
+              // bounded by the lane's subscription limit: they do not take the serving callback
+              // allowance
               releaseService = () => {};
             } else if (kind === "serving") {
               const { org, principal } = fairnessKey(scope.orgId, scope.admission);
@@ -2568,6 +2650,8 @@ export class IsolatedLanes {
         if (closing) return closing;
         exitReason = reason;
         ended.abort();
+        // every request bus subscription of the lane's calls ends with it
+        void requestBus.close();
         retiring();
         end.removeEventListener("abort", tearDown);
         closing = Promise.resolve().then(async () => {
@@ -2656,6 +2740,7 @@ export class IsolatedLanes {
         invocations,
         prepareIngress,
         ended: ended.signal,
+        requestBus,
       };
     } catch (error) {
       const failure = startFailure(error, admission);

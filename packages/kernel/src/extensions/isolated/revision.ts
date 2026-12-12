@@ -655,6 +655,19 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       if (pushBroker) pushEgress?.onConfigChange(() => pushBroker.configChanged());
       const identityPolicy = manifest.permissions?.identityPolicy;
       const identityProbes = new IdentityProbeLimiter();
+      /** Child text for a kernel log: the database and config secrets it may hold redacted. */
+      const redactChildText = (message: string, effectiveConfig: unknown): string => {
+        const secrets = [
+          ...databaseSecrets,
+          ...(config ? secretValues(config.deployment, effectiveConfig) : []),
+        ];
+        if (
+          secrets.some((value) => value.length > 0 && value.length < 4 && message.includes(value))
+        ) {
+          return "[REDACTED]";
+        }
+        return createRedactor(secrets, 4)(message);
+      };
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
         sandbox,
@@ -681,6 +694,21 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           ctx.log.warn("Isolated invocation failed after its deadline", {
             revision: options.revision,
             originalCode: code,
+          }),
+        // the child's own error message, sanitized: in this warn log only, never in the caller's
+        // answer, an event or an audit record (an identity source's callbacks are never reported)
+        onHandlerFailed: ({ callback, mode, orgId, message, config: effectiveConfig }) =>
+          ctx.log.warn("Isolated RPC handler failed", {
+            revision: options.revision,
+            callback,
+            mode,
+            ...(orgId !== undefined && { orgId }),
+            childMessage: redactChildText(message, effectiveConfig),
+          }),
+        onRequestBusDrop: (orgId) =>
+          ctx.log.warn("Isolated request bus subscription dropped events", {
+            revision: options.revision,
+            ...(orgId !== undefined && { orgId }),
           }),
         ...(options.onCrash && { onCrash: options.onCrash }),
         ...(options.onStartFailure && { onStartFailure: options.onStartFailure }),
@@ -718,20 +746,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
               }),
             }),
           observer: options.observer,
-          redactLog(message, effectiveConfig) {
-            const secrets = [
-              ...databaseSecrets,
-              ...(config ? secretValues(config.deployment, effectiveConfig) : []),
-            ];
-            if (
-              secrets.some(
-                (value) => value.length > 0 && value.length < 4 && message.includes(value),
-              )
-            ) {
-              return "[REDACTED]";
-            }
-            return createRedactor(secrets, 4)(message);
-          },
+          redactLog: redactChildText,
         }),
       });
       lanes = instance;

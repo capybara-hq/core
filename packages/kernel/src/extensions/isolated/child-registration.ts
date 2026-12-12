@@ -580,6 +580,10 @@ export class ChildRegistrationLedger {
   }
 
   bus(topic: string, handler: (data: unknown) => void): string {
+    if (this.sealed)
+      throw new Error(
+        "ctx.bus.subscribe works in setup or inside a call (an HTTP route handler, a tool, a view); outside both it is unavailable to isolated extensions",
+      );
     const id = `bus:${topic}:${this.nextOrdinal++}`;
     this.add({ kind: "bus", id, topic }, [[id, ([data]) => handler(data)]]);
     return id;

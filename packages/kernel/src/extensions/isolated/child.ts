@@ -1,7 +1,7 @@
 import { createConnection } from "node:net";
 import { createChildIngress } from "./child-ingress.js";
 import { ISOLATED_PACKAGE_ROOT } from "./child-protocol.js";
-import { createChildSession } from "./child-session.js";
+import { childFailureDetail, createChildSession } from "./child-session.js";
 import { SANDBOX_RPC_SOCKET } from "./engine-policy.js";
 import {
   IsolatedRpcPeer,
@@ -29,6 +29,8 @@ async function run() {
     lease: "accept",
     // its own calls, and the waits of its HTTP route invocations, which the kernel counts apart
     limits: { inFlight: MAX_ISOLATED_RPC_IN_FLIGHT + MAX_ISOLATED_RPC_WAITS },
+    // a failed call's own error message, sanitized, for the kernel's warn log (never a refusal)
+    errorDetail: childFailureDetail,
     handle: session.handle,
     onClose: () => {
       void session.close().catch(() => {});

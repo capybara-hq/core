@@ -77,6 +77,7 @@ const UPGRADE_METHODS = new Set(["net.websocket", "net.upgrade"]);
 
 const ACKNOWLEDGED_WRITES = new Set([
   "bus.publish",
+  "bus.unsubscribe",
   "inbox.post",
   "inbox.resolve",
   "kv.set",
@@ -230,6 +231,11 @@ const requestInit = z.strictObject({
     .max(4 * Math.ceil(CHUNK_BYTES / 3))
     .optional(),
 });
+
+/** A topic, as a setup subscription's descriptor carries it (`revision.ts`). */
+const busTopic = z.string().min(1).max(256);
+/** What an isolated publish puts on the kernel bus (`bus.publish`): its org and payload. */
+const busMessage = z.object({ orgId: z.string().min(1).max(256), payload: z.unknown() });
 
 const leaseInput = z.strictObject({ ttlMs: z.number().int().min(100).max(60_000) });
 // Built once: a zod schema costs far more to build than to apply, and these run per callback
@@ -668,6 +674,36 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     "kv.incr": (args, org) => incrementIsolatedKv(ctx, args, org),
     "bus.publish": ([topic, payload], org) =>
       ctx.bus.publish(string(topic), { orgId: org, payload }),
+    // A request subscription (#1519 P3.2): ctx.bus.subscribe inside a call. The same kernel bus
+    // subscription as a setup one (the revision's namespace, the permissions.bus gate and its
+    // revocation), filtered to the call's org; its events go only to this call on its lane
+    // (bus.next), and it ends with the call, the lane, or the child's unsubscribe.
+    "bus.subscribe": async (args, org, scope, signal) => {
+      const bus = scope.requestBus;
+      if (args.length !== 1 || !bus) return refuse();
+      const topic = busTopic.parse(args[0]);
+      const id = await bus.subscribe(scope, (deliver) =>
+        ctx.bus.subscribe(topic, (data) => {
+          const message = busMessage.safeParse(data);
+          if (message.success && message.data.orgId === org) deliver(message.data.payload);
+        }),
+      );
+      if (!isCurrent(signal)) {
+        // refused below: the child never learns the id, so the subscription ends here
+        await bus.unsubscribe(scope, id);
+        return refuse();
+      }
+      return id;
+    },
+    "bus.unsubscribe": async (args, _org, scope) => {
+      if (args.length !== 1 || !scope.requestBus) return refuse();
+      await scope.requestBus.unsubscribe(scope, string(args[0]));
+      return null;
+    },
+    "bus.next": (args, _org, scope, signal) => {
+      if (args.length !== 0 || !scope.requestBus) return refuse();
+      return scope.requestBus.next(scope, signal);
+    },
 
     "queue.add": ([name, data, opts], org) => {
       const queue = string(name);
