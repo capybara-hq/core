@@ -110,6 +110,8 @@ export type PermissionReviewSnapshot = Readonly<
     /** An owner device's private hosts (its remembered ones and the run's grants); else empty. */
     privateHosts?: readonly string[];
     signedApprovals?: SignedApproval[];
+    delegation?: SignedApproval;
+    taskApproval?: boolean;
     projectWriteAuthority?: ProjectWriteAuthority;
     baseWriteDirectories: readonly string[];
     baseHosts: readonly string[];

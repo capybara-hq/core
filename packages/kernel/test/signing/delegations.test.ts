@@ -1,0 +1,456 @@
+import { randomUUID } from "node:crypto";
+import { statementDigestId } from "@capybara-hq/plugin-sdk";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
+import type { SigningRequest } from "../../src/signing/signing-requests.service.js";
+import { legacyDbFor } from "../helpers/conversations.js";
+import { pinTestDeviceKey } from "../helpers/device-signing.js";
+import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
+import { onlyBuiltins } from "../helpers/disabled-tools.js";
+import { accountsFor } from "../helpers/identity.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import {
+  createConv,
+  createOrgWithProviders,
+  enableExtensions,
+  PW,
+  postMessage,
+  type Req,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+  waitFor,
+  waitForTerminal,
+} from "../helpers/runs.js";
+
+const origin = "https://cap.example.test";
+const home = "/home/owner";
+const host = "db.corp:5432";
+let pg: TestContainer;
+let redis: TestContainer;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let kernel: TestKernel;
+let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
+let req: Req;
+let orgId: string;
+let accountId: string;
+let agentId: string;
+let deviceId: string;
+
+let conversationId: string;
+let machine: EnvelopeMachine;
+let signer: Awaited<ReturnType<typeof pinTestDeviceKey>>;
+beforeAll(async () => {
+  [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pg.url, 4);
+  db = legacyDbFor(raw);
+  bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
+  kernel = await startKernel(
+    runConfig(
+      { pg: pg.url, redis: redis.url },
+      {
+        roles: ["api", "worker", "gateway"],
+        devices: { maxPersonal: 40 },
+        http: { port: 0, publicUrl: origin },
+      },
+    ),
+    {
+      bootstrap: { dir: bootstrap.dir },
+      bootstrapManifest: bootstrap.manifest,
+    },
+  );
+  accountId = (
+    await accountsFor(db).createLocal({
+      login: "owner",
+      password: PW,
+      displayName: "Owner",
+    })
+  ).id;
+  req = await session(kernel, "owner");
+  orgId = await createOrgWithProviders(kernel, req);
+  await enableExtensions(raw, orgId, "fake-dial-in");
+  await waitFor(async () => kernel.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
+  const response = await req({
+    method: "POST",
+    url: orgPath("/agents"),
+    payload: {
+      definition: {
+        name: "Coder",
+        instructions: "Use the device.",
+        model: { provider: "model-fake", model: "fake-1" },
+        disabledTools: onlyBuiltins([
+          { kind: "builtin", name: "Bash" },
+          { kind: "builtin", name: "Write" },
+          { kind: "builtin", name: "Read" },
+        ]),
+      },
+      visibility: "org",
+    },
+  });
+  expect(response.statusCode, response.body).toBe(201);
+  agentId = response.json().agent.id;
+});
+
+beforeEach(async () => {
+  const issued = await withOrgScope(orgId, () =>
+    kernel.app.get(TransactionHost).run(async () => {
+      const device = await kernel.app
+        .get(DevicesService)
+        .createDialIn(orgId, accountId, "fake-dial-in", `Box ${randomUUID().slice(0, 8)}`);
+      deviceId = device.id;
+      return kernel.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+    }),
+  );
+
+  machine = new EnvelopeMachine(
+    `ws://127.0.0.1:${kernel.port}/device/connect`,
+    issued.credential,
+    (r) => {
+      switch (r.op) {
+        case "resume":
+          return "resumed";
+        case "signed":
+          return { applied: true };
+        case "exec":
+          if ((r.args as { command: string }).command === "curl db")
+            return {
+              exitCode: 7,
+              stdout: "",
+              stderr: "",
+              truncated: false,
+              timedOut: false,
+              network: { asks: [host], privateAccess: [] },
+            };
+          return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+        default:
+          return null;
+      }
+    },
+    { hello: false },
+  );
+  await machine.opened;
+  machine.hello({ outsideSandbox: true, openPublic: true, background: true, home });
+  await machine.ready;
+  await waitFor(
+    async () =>
+      (
+        await db
+          .selectFrom("devices")
+          .select("report")
+          .where("id", "=", deviceId)
+          .executeTakeFirst()
+      )?.report != null,
+  );
+  conversationId = await createConv(req, orgId, agentId);
+  await db
+    .updateTable("conversations")
+    .set({ device_id: deviceId, permission_profile: "request-approval" })
+    .where("id", "=", conversationId)
+    .execute();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  machine?.close();
+});
+afterAll(async () => {
+  await kernel?.close();
+  await raw?.destroy();
+  await bootstrap?.cleanup();
+  await Promise.all([pg?.stop(), redis?.stop()]);
+});
+
+const orgPath = (p: string) => `/api/v1/orgs/${orgId}${p}`;
+const devicePath = (p: string) => orgPath(`/devices/${deviceId}${p}`);
+const run = (input: object) =>
+  postMessage(req, orgId, conversationId, `tool:Bash:${JSON.stringify(input)}`);
+
+async function enroll() {
+  // The first start publishes the provider support that Full access consent binds.
+  await run({ command: "echo ready", description: "Start device" });
+  await waitForTerminal(db, conversationId, 1, 20000);
+  signer = await pinTestDeviceKey(db, { orgId, accountId, deviceId, origin });
+}
+const nextAsk = () =>
+  waitFor(async () =>
+    db
+      .selectFrom("approvals")
+      .selectAll()
+      .where("conversation_id", "=", conversationId)
+      .where("status", "=", "pending")
+      .executeTakeFirst(),
+  );
+
+async function assertRequest(request: SigningRequest) {
+  const signed = await signer.sign(request.statement);
+  const result = await req({
+    method: "POST",
+    url: orgPath(`/signing-requests/${request.id}/assertion`),
+    payload: signed,
+  });
+  expect(result.statusCode, result.body).toBe(204);
+  return signed;
+}
+
+const request = (payload: object) =>
+  req({ method: "POST", url: devicePath("/delegations"), payload });
+async function delegate(scope: object) {
+  const response = await request(scope);
+  expect(response.statusCode, response.body).toBe(201);
+  return assertRequest(response.json().signingRequest);
+}
+const permissions = () => orgPath(`/conversations/${conversationId}/permissions`);
+async function change(profile = "full-access") {
+  const { revision, scopeRevision } = (await req({ method: "GET", url: permissions() })).json();
+  return req({
+    method: "PATCH",
+    url: permissions(),
+    payload: { profile, expectedRevision: revision, consentScopeRevision: scopeRevision },
+  });
+}
+it("full access switch on owner device waits for delegation", async () => {
+  await enroll();
+  for (const profile of ["full-access", "approve-for-me"]) {
+    const { error } = (await change(profile)).json();
+    expect(error.code).toBe("delegation_required");
+    const offer = error.details[0].signingRequest as SigningRequest;
+    expect(JSON.parse(offer.statement.subject).kinds).not.toContain("outside-sandbox");
+    expect((await req({ method: "GET", url: permissions() })).json().profile).toBe(
+      "request-approval",
+    );
+  }
+  const signed = await delegate({ conversationId, kinds: ["outside-sandbox"] });
+  expect(signed.statement.text?.en).toContain(
+    "While this is on, Capybara can run commands outside the sandbox on this computer without asking you, until",
+  );
+  expect((await change()).statusCode).toBe(200);
+  await run({
+    command: "printf hello",
+    description: "Print text",
+    sandbox: "escalated",
+    justification: "Check access",
+  });
+  await waitForTerminal(db, conversationId, 2, 20000);
+  expect(machine.frames).toContainEqual(
+    expect.objectContaining({
+      op: "exec",
+      args: expect.objectContaining({
+        scope: expect.objectContaining({
+          rules: expect.objectContaining({ outsideSandbox: true, approvals: [signed] }),
+        }),
+      }),
+    }),
+  );
+});
+it("outside delegation roots becomes a person ask", async () => {
+  await enroll();
+  const signed = await delegate({
+    conversationId,
+    kinds: ["directory"],
+    directories: [`${home}/repo`],
+  });
+  expect((await change()).statusCode).toBe(200);
+  await run({ command: `cd ${home}/repo/src && pwd`, description: "Enter repository" });
+  await waitForTerminal(db, conversationId, 2, 20000);
+  expect(machine.frames.findLast((r) => r.type === "req" && r.op === "exec")).toMatchObject({
+    args: { scope: { rules: { approvals: [signed] } } },
+  });
+  await run({ command: `cd ${home}/repo-other && pwd`, description: "Enter other repository" });
+  expect((await nextAsk()).detail).toMatchObject({
+    signingRequests: [{ statement: { kind: "directory", subject: `${home}/repo-other` } }],
+  });
+});
+it("25 h conversation delegation refused", async () => {
+  await enroll();
+  expect(
+    (await request({ conversationId, kinds: ["directory"], expiresAt: Date.now() + 25 * 3600000 }))
+      .statusCode,
+  ).toBe(400);
+});
+it("automation delegation admits its steps until expiry", async () => {
+  await enroll();
+  // model-fake recognizes tool directives at the start of the prompt only. Let it
+  // see the directive after the scheduled-task header without changing recorded input.
+  const registry = kernel.app.get(ProviderRegistry);
+  const resolve = registry.resolve.bind(registry);
+  vi.spyOn(registry, "resolve").mockImplementation(async (...args) => {
+    const result = await resolve(...args);
+    const provider = result.provider;
+    return {
+      ...result,
+      provider: {
+        ...provider,
+        stream(request, opts) {
+          return provider.stream(
+            {
+              ...request,
+              messages: request.messages.map((m) =>
+                m.role !== "user"
+                  ? m
+                  : {
+                      ...m,
+                      content: m.content.filter(
+                        (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
+                      ),
+                    },
+              ),
+            },
+            opts,
+          );
+        },
+      },
+    };
+  });
+  const response = await req({
+    method: "POST",
+    url: orgPath("/automations"),
+    payload: {
+      agentId,
+      deviceId,
+      name: "Check",
+      prompt: 'tool:Bash:{"command":"cd /home/owner/repo && pwd","description":"Check repository"}',
+      mode: "new",
+      trigger: { kind: "cron", expr: "0 9 * * *" },
+    },
+  });
+  expect(response.json().task, response.body).toMatchObject({ status: "paused" });
+  const taskId = response.json().task.id;
+  const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
+  expect((await resume()).json().error.code).toBe("delegation_required");
+  const signed = await delegate({ taskId, kinds: ["directory"], directories: [`${home}/repo`] });
+  expect((await resume()).json().task.status).toBe("active");
+  const fire = async () => {
+    const result = await req({
+      method: "POST",
+      url: orgPath(`/automations/${taskId}/run`),
+      payload: {},
+    });
+    const id = result.json().run.id;
+    conversationId = await waitFor(
+      async () =>
+        (
+          await db
+            .selectFrom("automation_runs")
+            .select("conversation_id")
+            .where("id", "=", id)
+            .executeTakeFirst()
+        )?.conversation_id ?? null,
+      20000,
+      "scheduled conversation",
+    );
+  };
+  await fire();
+  await waitForTerminal(db, conversationId, 1, 20000);
+  expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
+    args: { scope: { rules: { approvals: [signed] } } },
+  });
+  await db
+    .updateTable("device_delegations")
+    .set({ created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) })
+    .where("task_id", "=", taskId)
+    .execute();
+  expect(
+    (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
+  ).toEqual([]);
+  await fire();
+  expect((await nextAsk()).detail).toMatchObject({
+    signingRequests: [{ statement: { kind: "directory" } }],
+  });
+});
+it("a delegated private address is granted only for this run", async () => {
+  await enroll();
+  await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
+  expect((await change()).statusCode).toBe(200);
+  await run({ command: "curl db", description: "Fetch" });
+  await waitForTerminal(db, conversationId, 2, 20000);
+  const row = await db
+    .selectFrom("approvals")
+    .selectAll()
+    .where("conversation_id", "=", conversationId)
+    .where("kind", "=", "network")
+    .executeTakeFirstOrThrow();
+  expect(row).toMatchObject({
+    status: "approved",
+    scope: "once",
+    detail: { decisionSource: "full-access", grantedHosts: [host] },
+  });
+  expect(
+    await db
+      .selectFrom("device_private_hosts")
+      .select("id")
+      .where("device_id", "=", deviceId)
+      .execute(),
+  ).toEqual([]);
+});
+it("replacing a delegation retires its digest and a repeated assertion cannot restore it", async () => {
+  await enroll();
+  const prepared = await request({ conversationId, kinds: ["outside-sandbox"] });
+  const first = prepared.json().signingRequest;
+  const signed = await assertRequest(first);
+  const second = await delegate({
+    conversationId,
+    kinds: ["directory"],
+    directories: [`${home}/repo`],
+  });
+  const retry = await req({
+    method: "POST",
+    url: orgPath(`/signing-requests/${first.id}/assertion`),
+    payload: signed,
+  });
+  expect(retry.statusCode).toBe(204);
+  expect(
+    (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
+  ).toEqual([{ id: expect.any(String), keyId: second.keyId, statement: second.statement }]);
+  const rows = await db
+    .selectFrom("device_signed_ops")
+    .select("payload")
+    .where("device_id", "=", deviceId)
+    .execute();
+  expect(rows).toContainEqual({
+    payload: { type: "revocations", digests: [await statementDigestId(signed.statement)] },
+  });
+});
+
+it("first send cannot select automatic permissions before a conversation exists to sign", async () => {
+  const result = await req({
+    method: "POST",
+    url: orgPath("/conversations/first-message"),
+    payload: {
+      agentId,
+      deviceId,
+      message: { text: "Hello", clientMessageId: randomUUID() },
+      permission: { profile: "approve-for-me" },
+    },
+  });
+  expect(result.json().error?.code, result.body).toBe("delegation_required");
+});
+
+it("Approve for me signs only the chosen scope and still asks outside it", async () => {
+  await enroll();
+  const pending = await change("approve-for-me");
+  const request = pending.json().error.details[0].signingRequest;
+  await assertRequest(request);
+  expect((await change("approve-for-me")).statusCode).toBe(200);
+  await run({ command: "cd /home/owner/new && pwd", description: "Check another directory" });
+  expect((await nextAsk()).detail).toMatchObject({
+    signingRequests: [{ statement: { kind: "directory", subject: "/home/owner/new" } }],
+  });
+});

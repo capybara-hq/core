@@ -26,6 +26,7 @@ import {
 import { AutomationStore } from "../automations/store.js";
 import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.js";
 import { type OutsideSandboxExec, outsideExecSigningText } from "../background/launch.js";
+import { ConversationApprovalProfile } from "../conversations/approval-profile.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
@@ -89,6 +90,7 @@ import type { DevicePrivateHosts } from "../sandbox/private-hosts.js";
 import { DEVICE_PRIVATE_HOSTS } from "../sandbox/private-hosts.token.js";
 import { isSessionGrantableRule } from "../sandbox/review/types.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
+import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
 import { signingOrigin } from "../signing/signing-keys.service.js";
 import {
   SIGNATURE_UNAVAILABLE_TEXT,
@@ -912,6 +914,9 @@ export class ApprovalsService {
     @Optional()
     @Inject(SigningRequests)
     private readonly signing?: SigningRequests,
+    @Optional()
+    @Inject(ConversationApprovalProfile)
+    private readonly profiles?: ConversationApprovalProfile,
   ) {}
 
   /**
@@ -1964,8 +1969,29 @@ export class ApprovalsService {
     )
       throw new Error(`approval ${id} is no private address ask`);
     if (before.status !== "pending" || locked.expired) return null;
-    if (decision.approve && (await this.devices.needsSigning(orgId, detail.deviceId))) return null;
     const asked = [...new Set(networkAskHosts(detail))];
+    if (decision.approve && (await this.devices.needsSigning(orgId, detail.deviceId))) {
+      if (!before.requestedFor) return null;
+      const subject = await this.commandSubject(orgId, before.conversationId, detail.deviceId);
+      const scheduled = await unattendedTaskRunOf(t, before.runId);
+      const profile = scheduled
+        ? "full-access"
+        : (
+            await this.profiles?.resolve({
+              orgId,
+              rootConversationId: subject.rootConversationId,
+              requestedFor: before.requestedFor,
+            })
+          )?.profile;
+      if (profile !== (decision.source === "full-access" ? "full-access" : "approve-for-me"))
+        return null;
+      const delegation = await liveDelegation(t, {
+        ...subject,
+        accountId: before.requestedFor,
+        runId: before.runId,
+      });
+      if (!coversExpansion(delegation, false, { writeDirectories: [], hosts: asked })) return null;
+    }
     const reason = decision.approve
       ? null
       : clipText(decision.reason, APPROVAL_DENY_REASON_MAX_CHARS);

@@ -483,12 +483,14 @@ export function buildPermissionCandidate(
         code: "escalation-unavailable",
         message: ESCALATION_JUSTIFICATION_TOO_LONG_TEXT,
       };
-    if (facts.unattended || facts.escalationRefusal)
+    if ((facts.unattended && !facts.taskApproval) || facts.escalationRefusal)
       return {
         kind: "unsupported",
         code: "escalation-unavailable",
         message: escalationRefusedText(
-          facts.unattended ? ESCALATION_UNATTENDED_WHY : (facts.escalationRefusal as string),
+          facts.unattended && !facts.taskApproval
+            ? ESCALATION_UNATTENDED_WHY
+            : (facts.escalationRefusal as string),
           facts.workingRoot,
         ),
       };

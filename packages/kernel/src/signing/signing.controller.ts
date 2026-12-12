@@ -9,7 +9,11 @@ import {
 } from "../identity/principal.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
+import { Delegations } from "./delegations.service.js";
 import {
+  type DelegationInput,
+  DelegationInputDto,
+  DelegationParamsDto,
   type RegistrationBody,
   RegistrationBodyDto,
   type RemoveKeyBody,
@@ -20,10 +24,10 @@ import {
 } from "./dto.js";
 import { SigningKeys } from "./signing-keys.service.js";
 import { SigningRequests, signingRefusal } from "./signing-requests.service.js";
-
 @Controller("api/v1/orgs/:orgId")
 export class SigningController {
   constructor(
+    @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(SigningKeys) private readonly keys: SigningKeys,
     @Inject(SigningRequests) private readonly requests: SigningRequests,
   ) {}
@@ -86,6 +90,48 @@ export class SigningController {
     return this.requests.assert(org.orgId, requireUser(p).account.id, id, body);
   }
 
+  @Post("devices/:id/delegations")
+  @OrgAction("signing.manage")
+  @SessionOnly()
+  async delegate(
+    @CurrentOrg() org: OrgContext,
+    @CurrentPrincipal() p: Principal,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
+    @ZBody(DelegationInputDto) body: z.infer<typeof DelegationInput>,
+  ) {
+    const who = { orgId: org.orgId, deviceId: id, accountId: requireUser(p).account.id };
+    return {
+      signingRequest: await this.requests.create(await this.delegations.prepare(who, body)),
+    };
+  }
+  @Get("devices/:id/delegations")
+  @OrgAction("signing.manage")
+  @SessionOnly()
+  listDelegations(
+    @CurrentOrg() org: OrgContext,
+    @CurrentPrincipal() p: Principal,
+    @ZParam(SigningIdParamsDto) { id }: SigningIdParamsDto,
+  ) {
+    return this.delegations.list({
+      orgId: org.orgId,
+      deviceId: id,
+      accountId: requireUser(p).account.id,
+    });
+  }
+  @Delete("devices/:id/delegations/:delegationId")
+  @HttpCode(204)
+  @OrgAction("signing.manage")
+  @SessionOnly()
+  revoke(
+    @CurrentOrg() org: OrgContext,
+    @CurrentPrincipal() p: Principal,
+    @ZParam(DelegationParamsDto) { id, delegationId }: DelegationParamsDto,
+  ) {
+    return this.delegations.revoke(
+      { orgId: org.orgId, deviceId: id, accountId: requireUser(p).account.id },
+      delegationId,
+    );
+  }
   @Get("devices/:id/signing-requests")
   @OrgAction("signing.manage")
   @SessionOnly()

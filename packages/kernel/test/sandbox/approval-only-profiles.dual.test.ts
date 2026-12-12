@@ -22,7 +22,11 @@ import {
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
 import { type ScriptRule, scriptRules } from "../fixtures/plugins/model-script/index.js";
-import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
+import {
+  approvalSigningRequests,
+  pinTestDeviceKey,
+  signNarrowDelegation,
+} from "../helpers/device-signing.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -576,6 +580,8 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     // case below)
     const bound = await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     expect(bound.payload.isError, bound.payload.content).toBe(false);
+    if (profile === "full-access")
+      await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
     if (profile !== "approve-for-me") await setProfile(s, conv, profile);
     reviewModelAnswers("allow");
     const crossings = CROSSINGS(profile);
@@ -649,6 +655,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
+    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
     await setProfile(s, conv, "full-access");
     reviewModelAnswers("allow");
     const input = {
@@ -695,6 +702,7 @@ describe("a profile change while a card waits", () => {
       30_000,
       "the run waiting on the card",
     );
+    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
     await setProfile(s, conv, "full-access");
     const replacement = await pendingAsk(conv);
     expect(replacement.id).not.toBe(ask.id);
@@ -753,6 +761,7 @@ describe("org ceilings leave a device with an owner alone", () => {
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
+    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
     await setProfile(s, conv, "full-access");
     const input = {
       command: "sleep 301",
@@ -894,6 +903,7 @@ describe("Full access chosen before a device's first start", () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
+    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
     await setProfile(s, conv, "full-access");
     const first = await call(s, conv, "Bash", { command: "echo first", description: "Run" }, 1);
     expect(first.payload.isError, first.payload.content).toBe(false);

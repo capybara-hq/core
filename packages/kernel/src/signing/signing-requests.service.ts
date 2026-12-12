@@ -29,6 +29,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { REDIS } from "../infra/tokens.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { Delegations } from "./delegations.service.js";
 import { jsonbBytes, STATEMENT_BYTES } from "./dto.js";
 import { projectSignatureState } from "./project-signature-state.js";
 import { SignedOps, type SignedOpsJobData } from "./signed-ops.js";
@@ -170,6 +171,7 @@ function view({
 @Injectable()
 export class SigningRequests {
   constructor(
+    @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -611,6 +613,8 @@ export class SigningRequests {
       machine.epoch,
     );
     if (reason !== null) return reason;
+    if (expected.kind === "delegation")
+      await this.delegations.accept(accountId, request.id, approval);
     if (request.renewProject) await this.renewProject(orgId, accountId, request, approval);
     if (expected.kind === "machine-consent") {
       if (!(await this.recordExists(orgId, deviceId, approval))) {
@@ -829,7 +833,11 @@ export class SigningRequests {
       if (reason !== null) return reason;
     }
     for (const [key, count] of counters) await this.storeCounter(orgId, accountId, key, count);
-    await this.ops.revokeKeyDelegations(orgId, accountId, keyId);
+    // Removing a key can affect several devices. Their common authority lock fences
+    // admission while the revocation and each exact command stop are recorded.
+    await this.ceilings.lock({ orgId }, "org");
+    const revokedDevices = await this.ops.revokeKeyDelegations(orgId, accountId, keyId);
+    await this.ceilings.revokeDeviceCommandsLocked(orgId, revokedDevices);
     for (const approval of approvals)
       await this.ops.owe(orgId, approval.statement.deviceId, { type: "record", approval });
     await db
