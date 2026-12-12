@@ -201,6 +201,10 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   failing isolation or unconfigured replicas. Resolve the blocker and retry after a timeout.
   The old version stays installed on abort. After publication, use a new upgrade attempt to
   return to an earlier version.
+  An active chain of policy hooks in one plugin must finish on the old version within the
+  freeze budget. If it takes too long, the upgrade aborts. New chains wait under their own
+  hook deadlines and can deny the protected action on timeout, even if the upgrade aborts.
+  For long chains, [retry during quieter traffic](upgrade.md#policy-hooks-during-an-isolated-upgrade).
   While both revisions overlap, index builds are allowed only on tables created in the
   same pending batch. Defer indexes on existing tables until after the switch.
   Publication limits lock waits and individual statements to the remaining freeze budget.
