@@ -41,7 +41,23 @@ export interface KeysFile {
   enrolledAt: number;
   revision: number;
   keys: PinnedKey[];
+  /**
+   * Keys removed within this enrollment (`keys remove`, a signed `key-remove`), each with its
+   * removal time: a retired key verifies only the remembered approvals it signed before that time
+   * (a private host, a conversation's directory), never anything newer, never a delegation or a
+   * call. A new enrollment and `logout` drop them.
+   */
+  retired: RetiredKey[];
 }
+
+/** A key removed within the enrollment and the time it was removed (epoch milliseconds). */
+export interface RetiredKey {
+  key: PinnedKey;
+  removedAt: number;
+}
+
+/** The most retired keys kept; past it the earliest removed goes. */
+export const RETIRED_KEYS_MAX = 64;
 
 /**
  * A pinned key from an untrusted source (the link result, the file): the SDK's key subject
@@ -70,7 +86,7 @@ function parseKeysFile(raw: unknown, file: string): KeysFile {
   const bad = (why: string) => new SignedStateFileError(file, why);
   if (!isRecord(raw)) throw bad("not an object");
   for (const k of Object.keys(raw))
-    if (!["version", "epoch", "enrolledAt", "revision", "keys"].includes(k))
+    if (!["version", "epoch", "enrolledAt", "revision", "keys", "retired"].includes(k))
       throw bad(`unknown field ${k}`);
   if (raw.version !== 1) throw bad("format version is not 1");
   if (typeof raw.epoch !== "string" || !MACHINE_CONSENT_EPOCH_RE.test(raw.epoch))
@@ -88,12 +104,25 @@ function parseKeysFile(raw: unknown, file: string): KeysFile {
     }
   });
   if (new Set(keys.map((k) => k.keyId)).size !== keys.length) throw bad("a key id repeats");
+  const rawRetired = raw.retired ?? [];
+  if (!Array.isArray(rawRetired) || rawRetired.length > RETIRED_KEYS_MAX)
+    throw bad(`retired must be a list of at most ${RETIRED_KEYS_MAX}`);
+  const retired = rawRetired.map((r): RetiredKey => {
+    if (!isRecord(r) || !isCount(r.removedAt) || Object.keys(r).length !== 2)
+      throw bad("a retired key is malformed");
+    try {
+      return { key: parsePinnedKey(r.key), removedAt: r.removedAt };
+    } catch (e) {
+      throw bad(`a retired key is malformed (${(e as Error).message})`);
+    }
+  });
   return {
     version: 1,
     epoch: raw.epoch,
     enrolledAt: raw.enrolledAt,
     revision: raw.revision,
     keys,
+    retired,
   };
 }
 
@@ -138,6 +167,25 @@ export class KeyStore {
     return this.readSafe()?.keys ?? [];
   }
 
+  /** The retired keys ([] without a trusted file). */
+  retired(): RetiredKey[] {
+    return this.readSafe()?.retired ?? [];
+  }
+
+  /** The retired keys with their client names, fingerprints and removal times. */
+  async retiredViews(): Promise<(PinnedKeyView & { removedAt: number })[]> {
+    const f = this.read();
+    return Promise.all(
+      (f?.retired ?? []).map(async (r) => ({
+        keyId: r.key.keyId,
+        kind: r.key.kind,
+        clientName: r.key.clientName,
+        fingerprint: await keyFingerprint(r.key.publicKeySpki),
+        removedAt: r.removedAt,
+      })),
+    );
+  }
+
   /** The revision the hello and the `keys` event report. */
   revision(): DeviceKeysRevision {
     const f = this.readSafe();
@@ -175,7 +223,8 @@ export class KeyStore {
     if (keys.length > DEVICE_PINNED_KEYS_MAX)
       throw new Error(`At most ${DEVICE_PINNED_KEYS_MAX} keys can be pinned`);
     withStateLock(this.dir, () =>
-      this.write({ version: 1, epoch: newEpoch(), enrolledAt, revision: 1, keys }),
+      // a clean slate: the keys retired in the earlier enrollment go too
+      this.write({ version: 1, epoch: newEpoch(), enrolledAt, revision: 1, keys, retired: [] }),
     );
   }
 
@@ -187,17 +236,30 @@ export class KeyStore {
       if (f.keys.length >= DEVICE_PINNED_KEYS_MAX)
         throw new Error(`At most ${DEVICE_PINNED_KEYS_MAX} keys can be pinned`);
       added = true;
-      return { ...f, keys: [...f.keys, key] };
+      // pinned again by a newer key-add: it is no longer retired
+      return {
+        ...f,
+        keys: [...f.keys, key],
+        retired: f.retired.filter((r) => r.key.keyId !== key.keyId),
+      };
     }, true);
     return added;
   }
 
-  /** Unpins `keyId`; the key removed, if it was pinned. */
-  remove(keyId: string): PinnedKey | undefined {
+  /**
+   * Unpins `keyId` and retires it at `removedAt` ({@link KeysFile.retired}); the key removed, if
+   * it was pinned.
+   */
+  remove(keyId: string, removedAt: number): PinnedKey | undefined {
     let removed: PinnedKey | undefined;
     this.update((f) => {
       removed = f.keys.find((k) => k.keyId === keyId);
-      return removed ? { ...f, keys: f.keys.filter((k) => k.keyId !== keyId) } : undefined;
+      if (!removed) return undefined;
+      const retired = [
+        ...f.retired.filter((r) => r.key.keyId !== keyId),
+        { key: removed, removedAt },
+      ].slice(-RETIRED_KEYS_MAX);
+      return { ...f, keys: f.keys.filter((k) => k.keyId !== keyId), retired };
     }, true);
     return removed;
   }

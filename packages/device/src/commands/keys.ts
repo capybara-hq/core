@@ -56,7 +56,7 @@ export async function keysCommand(
     const revocations = new Revocations(conn.stateDir);
     revocations.revokeKey(key.keyId, at);
     revocations.revokeSubject(`key:${key.keyId}`, at);
-    store.remove(key.keyId);
+    store.remove(key.keyId, at);
     new CommandLog(conn.stateDir).append({
       time: new Date(at).toISOString(),
       op: "keys",
@@ -67,7 +67,7 @@ export async function keysCommand(
       signedBy: "machine",
     });
     out(
-      `Removed ${key.clientName} (${key.fingerprint}). The delegations it signed stop working now; a running command they admitted is stopped.`,
+      `Removed ${key.clientName} (${key.fingerprint}). The delegations it signed stop working now; a running command they admitted is stopped. The private hosts and directories it approved earlier stay until you revoke them.`,
     );
     return 0;
   } catch (error) {

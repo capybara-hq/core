@@ -17,6 +17,10 @@ import type { OrphanProcesses } from "../src/exec/mac-orphans.js";
 import { RuntimeManifestError } from "../src/exec/runtime-manifest.js";
 import { createStagedSessionState, serveStagedSession } from "../src/staged-session.js";
 import { readMachineFrame, readyFrame, requestFrame, stagedHello } from "./dial-in-wire.js";
+import { testOwner } from "./helpers/no-widening.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = { outside: true };
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -714,6 +718,7 @@ it("an unbound first hello admits no operation until the authenticated bind", as
     { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
     b,
+    testOwner(SIGNED),
   );
   await vi.waitFor(() => expect(session.ready()).toBeDefined());
   expect(hello?.instanceGeneration).toBeNull();

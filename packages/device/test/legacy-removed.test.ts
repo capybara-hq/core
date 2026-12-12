@@ -7,6 +7,10 @@ import { parseCommandLine, USAGE } from "../src/args.js";
 import { runCli } from "../src/cli.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { serveOperationV3 } from "../src/server-ops.js";
+import { testOwner } from "./helpers/no-widening.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = {};
 
 // The protocol-2 surface is gone (permission activation W5-P1): the only dispatch left is the
 // protocol 3 one, and the operations only the old dispatch served are refused there as unknown.
@@ -50,7 +54,14 @@ describe("removed protocol 2 operations", () => {
     it(`${op} is refused as an unknown operation by the protocol 3 dispatch`, async () => {
       const { backend, touched } = recordingBackend();
       const binder = { bind: vi.fn() };
-      const res = await serveOperationV3(backend, handle, request(op, args), signal, binder);
+      const res = await serveOperationV3(
+        backend,
+        handle,
+        request(op, args),
+        signal,
+        binder,
+        testOwner(SIGNED),
+      );
       expect(res).toEqual({
         type: "res",
         id: "request",
@@ -105,7 +116,14 @@ describe("unscoped protocol 2 operation shapes", () => {
   for (const [op, args] of SHAPES) {
     it(`an unscoped ${op} is refused before the backend`, async () => {
       const { backend, touched } = recordingBackend();
-      const res = await serveOperationV3(backend, handle, request(op, args), signal);
+      const res = await serveOperationV3(
+        backend,
+        handle,
+        request(op, args),
+        signal,
+        undefined,
+        testOwner(SIGNED),
+      );
       expect(res).toMatchObject({ ok: false });
       expect(touched).toEqual([]);
     });

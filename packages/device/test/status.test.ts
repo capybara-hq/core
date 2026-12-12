@@ -275,6 +275,24 @@ describe("status: every connection of the machine", () => {
       signedBy: { hostServices: signedBy },
       services: [{ id: "ext.agents", signedBy }],
     });
+    // a removed key is shown retired, with when it was removed
+    const phone = await createFakePasskey({
+      rpId: "a.test",
+      origin: "http://a.test",
+      clientName: "Phone",
+    });
+    new KeyStore(a).add(phone.key);
+    new KeyStore(a).remove(phone.key.keyId, 1_700_000_100_000);
+    const retired = (await run(m, false, { running: () => undefined }, "dev-a")).out.join("\n");
+    expect(retired).toContain(
+      `retired keys:        Phone ${await keyFingerprint(phone.key.publicKeySpki)} (${phone.key.keyId}, removed 2023-11-14T22:15:00.000Z`,
+    );
+    const again = JSON.parse(
+      (await run(m, true, { running: () => undefined }, "dev-a")).out[0] ?? "",
+    );
+    expect(again.keys.retired).toMatchObject([
+      { keyId: phone.key.keyId, clientName: "Phone", removedAt: 1_700_000_100_000 },
+    ]);
     // a connection without keys says how to connect one
     addConnection("dev-b", { url: "http://b.test" });
     expect((await run(m, false, { running: () => undefined }, "dev-b")).out.join("\n")).toContain(

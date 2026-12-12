@@ -32,7 +32,7 @@ import {
 import type { CommandLog, CommandLogEntry } from "../command-log.js";
 import type { ConsentStore, SignedBy } from "../consent/consent-store.js";
 import type { PromptsQueue } from "../consent/prompts-queue.js";
-import { KeyStore } from "./key-store.js";
+import { KeyStore, type RetiredKey } from "./key-store.js";
 import { ReplayStore, type SpentNonce } from "./replay-store.js";
 import { Revocations, revocationSubjects } from "./revocations.js";
 import { SignedStore, type VerifiedStatement } from "./signed-store.js";
@@ -195,7 +195,13 @@ export class MachineSignatures {
       return this.refusal("missing", kind, undefined, true);
     }
     const approvals = rules?.approvals ?? [];
-    const ctx = { ...this.o.context(), keys, now, enrolledAt: file?.enrolledAt };
+    const ctx = {
+      ...this.o.context(),
+      keys,
+      retired: file?.retired ?? [],
+      now,
+      enrolledAt: file?.enrolledAt,
+    };
     // each delegation verified at most once per operation
     const delegations: { a: SignedApproval; out: Promise<VerifyOutcome> }[] = approvals
       .filter((a) => a.statement.kind === "delegation")
@@ -212,11 +218,14 @@ export class MachineSignatures {
         const lifetime = expectedLifetime(part, a);
         if (lifetime === undefined) continue;
         const subject = part.kind === "host-service" ? part.digest : subjectOf(part);
+        // a remembered approval (a private host, a conversation's directory) still verifies with
+        // a key retired after it was signed; a call never does
         const out = await this.verify(
           a,
           { expect: { kind: part.kind, subject, lifetime } },
           ctx,
           op.operationId,
+          lifetime !== "call",
         );
         if (out.ok) {
           used.set(out.v.digest, out.v);
@@ -363,7 +372,7 @@ export class MachineSignatures {
     const a = op.approval;
     const file = this.keys.readSafe();
     const keys = file?.keys ?? [];
-    const ctx = { ...this.o.context(), keys, now, enrolledAt: file?.enrolledAt };
+    const ctx = { ...this.o.context(), keys, retired: [], now, enrolledAt: file?.enrolledAt };
     let digest: string | undefined;
     try {
       digest = await statementDigestId(a.statement);
@@ -451,7 +460,8 @@ export class MachineSignatures {
         return { applied: true };
       }
       case "key-remove": {
-        this.keys.remove(s.subject);
+        // retired, not forgotten: the remembered approvals it signed before now stay (§5.4)
+        this.keys.remove(s.subject, now);
         this.revocations.revokeKey(s.subject, now);
         this.revocations.revokeSubject(`key:${s.subject}`, now);
         this.revokeAdmitted({ keyIds: [s.subject] });
@@ -486,8 +496,15 @@ export class MachineSignatures {
   private async verify(
     a: SignedApproval,
     binding: VerifyBinding,
-    ctx: SignatureContext & { keys: PinnedKey[]; now: number; enrolledAt: number | undefined },
+    ctx: SignatureContext & {
+      keys: PinnedKey[];
+      retired: readonly RetiredKey[];
+      now: number;
+      enrolledAt: number | undefined;
+    },
     useId: string | undefined,
+    /** Whether a key retired after the statement was issued may verify it (remembered only). */
+    allowRetired = false,
   ): Promise<VerifyOutcome> {
     let digest: string;
     try {
@@ -500,9 +517,16 @@ export class MachineSignatures {
       a.statement.lifetime !== "call" && !isRecordedStatement(a.statement)
         ? this.signed.verified(digest, a.keyId)
         : undefined;
+    // a retired key verifies only what it signed before its removal; its removal time then
+    // refuses nothing it signed earlier (it is the point of retiring it), the subjects' times do
+    const retired =
+      allowRetired && !ctx.keys.some((k) => k.keyId === a.keyId)
+        ? ctx.retired.find((r) => r.key.keyId === a.keyId && a.statement.issuedAt < r.removedAt)
+        : undefined;
+    const candidates = retired ? [...ctx.keys, retired.key] : ctx.keys;
     const keys = remembered
-      ? ctx.keys.map((k) => (k.keyId === a.keyId ? { ...k, signCount: remembered.signCount } : k))
-      : ctx.keys;
+      ? candidates.map((k) => (k.keyId === a.keyId ? { ...k, signCount: remembered.signCount } : k))
+      : candidates;
     let r: Awaited<ReturnType<typeof verifySignedApproval>>;
     try {
       r = await verifySignedApproval(a, {
@@ -515,7 +539,7 @@ export class MachineSignatures {
         now: ctx.now,
         ...(ctx.enrolledAt !== undefined && { enrolledAt: ctx.enrolledAt }),
         seen: (nonce) => this.replay.seen(nonce, useId),
-        revokedBefore: (s) => this.revocations.revokedBefore(s, a.keyId),
+        revokedBefore: (s) => this.revocations.revokedBefore(s, retired ? undefined : a.keyId),
       } as Parameters<typeof verifySignedApproval>[1]);
     } catch {
       return { ok: false, reason: "malformed", digest };
@@ -540,7 +564,11 @@ export class MachineSignatures {
     if (!d) return undefined;
     if (enrolledAt === undefined || d.issuedAt < enrolledAt) return undefined;
     if (this.revocations.isRevoked(d.digest)) return undefined;
-    const revokedAt = this.revocations.revokedBefore({ kind: "directory", subject: root }, d.keyId);
+    // its key's removal does not refuse it: a remembered approval stays until revoked (§5.4)
+    const revokedAt = this.revocations.revokedBefore(
+      { kind: "directory", subject: root },
+      undefined,
+    );
     if (revokedAt !== undefined && d.issuedAt < revokedAt) return undefined;
     return { keyId: d.keyId, kind: "directory", digest: d.digest, via: "recorded" };
   }

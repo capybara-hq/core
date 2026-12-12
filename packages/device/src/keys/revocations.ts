@@ -145,18 +145,23 @@ export class Revocations {
 
   /**
    * The latest revocation time that applies to `s` signed by `keyId`: its subjects' and its key's
-   * (`Number.MAX_SAFE_INTEGER` when the file cannot be trusted: everything is revoked).
+   * (`Number.MAX_SAFE_INTEGER` when the file cannot be trusted: everything is revoked). Without
+   * `keyId` only the subjects' times apply (a retired key's remembered approval).
    */
-  revokedBefore(s: Pick<SignedStatement, "kind" | "subject">, keyId: string): number | undefined {
+  revokedBefore(
+    s: Pick<SignedStatement, "kind" | "subject">,
+    keyId: string | undefined,
+  ): number | undefined {
     let f: RevokedFile;
     try {
       f = this.read();
     } catch {
       return Number.MAX_SAFE_INTEGER;
     }
-    const all = [...revocationSubjects(s).map((k) => f.subjects[k]), f.keys[keyId]].filter(
-      (t): t is number => t !== undefined,
-    );
+    const all = [
+      ...revocationSubjects(s).map((k) => f.subjects[k]),
+      keyId === undefined ? undefined : f.keys[keyId],
+    ].filter((t): t is number => t !== undefined);
     return all.length === 0 ? undefined : Math.max(...all);
   }
 

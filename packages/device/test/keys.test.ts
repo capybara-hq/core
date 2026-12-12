@@ -172,6 +172,125 @@ describe("keys on the machine", () => {
   });
 });
 
+describe("retired keys", () => {
+  it("a removed key keeps the remembered approvals it signed before, and nothing else", async () => {
+    m = await machine();
+    const phone = await createFakeAppKey({ clientName: "Phone" });
+    await m.signatures.applySigned({
+      type: "record",
+      approval: await m.passkey.sign(statement("key-add", keyAdd(phone), "device", T0)),
+    });
+    const host = await phone.sign(statement("private-host", "db.lan:5432", "device", T0));
+    const dir = await phone.sign(statement("directory", "/srv/app", "conversation", T0));
+    const project = await phone.sign(statement("directory", "/srv/proj", "device", T0));
+    const d = await phone.sign(
+      delegation({ kinds: ["private-host"], hosts: ["cache.lan:6379"] }, T0),
+    );
+    const exec = { command: "ls", timeoutMs: 1000 };
+    const { outsideSandboxSubject } = await import("@capybara-hq/plugin-sdk");
+    const call = await phone.sign(
+      statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0),
+    );
+    expect(await m.signatures.applySigned({ type: "record", approval: project })).toEqual({
+      applied: true,
+    });
+    const remembered = rules({
+      writeRoots: ["/srv/app", "/srv/proj"],
+      privateHosts: ["db.lan:5432"],
+      approvals: [host, dir],
+    });
+    expect((await m.signatures.admitWidening({ operationId: "a" }, remembered)).ok).toBe(true);
+    // the phone is lost: removed on another client with a signed key-remove
+    m.clock.now = T0 + 1000;
+    await m.signatures.applySigned({
+      type: "record",
+      approval: await m.passkey.sign(statement("key-remove", phone.key.keyId, "device", T0 + 1000)),
+    });
+    expect(m.signatures.keys.keys().map((k) => k.keyId)).toEqual([m.passkey.key.keyId]);
+    expect(m.signatures.keys.retired()).toMatchObject([
+      { key: { keyId: phone.key.keyId }, removedAt: T0 + 1000 },
+    ]);
+    // what it approved earlier stays: the private host, the directory, the recorded project
+    expect(await m.signatures.admitWidening({ operationId: "b" }, remembered)).toMatchObject({
+      ok: true,
+      admitted: [
+        { kind: "directory", via: "approval", keyId: phone.key.keyId },
+        { kind: "directory", via: "recorded", keyId: phone.key.keyId },
+        { kind: "private-host", via: "approval", keyId: phone.key.keyId },
+      ],
+    });
+    // its delegation and a call it signed before do not
+    expect(
+      await m.signatures.admitWidening(
+        { operationId: "c" },
+        rules({ privateHosts: ["cache.lan:6379"], approvals: [d] }),
+      ),
+    ).toMatchObject({ ok: false, reason: "unknown_key" });
+    expect(
+      await m.signatures.admitWidening(
+        { operationId: "d", exec },
+        rules({ outsideSandbox: true, approvals: [call] }),
+      ),
+    ).toMatchObject({ ok: false, reason: "unknown_key" });
+    // nothing it signed after its removal verifies, remembered or not
+    const late = await phone.sign(statement("private-host", "db2.lan:5432", "device", T0 + 2000));
+    m.clock.now = T0 + 2000;
+    expect(
+      await m.signatures.admitWidening(
+        { operationId: "e" },
+        rules({ privateHosts: ["db2.lan:5432"], approvals: [late] }),
+      ),
+    ).toMatchObject({ ok: false, reason: "unknown_key" });
+    // a revocation of the remembered approval still refuses it
+    const { statementDigestId } = await import("@capybara-hq/plugin-sdk");
+    await m.signatures.applySigned({
+      type: "revocations",
+      digests: [await statementDigestId(host.statement)],
+    });
+    expect(
+      await m.signatures.admitWidening(
+        { operationId: "f" },
+        rules({ privateHosts: ["db.lan:5432"], approvals: [host] }),
+      ),
+    ).toMatchObject({ ok: false, reason: "revoked" });
+  });
+
+  it("keys remove on the machine retires the key; a new enrollment drops retired keys", async () => {
+    m = await machine();
+    const phone = await createFakeAppKey({ clientName: "Phone" });
+    await m.signatures.applySigned({
+      type: "record",
+      approval: await m.passkey.sign(statement("key-add", keyAdd(phone), "device", T0)),
+    });
+    const host = await phone.sign(statement("private-host", "db.lan:5432", "device", T0));
+    const r = rules({ privateHosts: ["db.lan:5432"], approvals: [host] });
+    expect(
+      await keysCommand(
+        {
+          command: "keys",
+          action: "remove",
+          fingerprint: await keyFingerprint(phone.key.publicKeySpki),
+        },
+        {
+          conn: { stateDir: m.dir, url: ORIGIN, deviceId: DEVICE },
+          out: () => {},
+          err: () => {},
+          login: { machineDir: m.dir, home: m.dir },
+          now: () => T0 + 1000,
+        },
+      ),
+    ).toBe(0);
+    expect((await m.signatures.admitWidening({ operationId: "a" }, r)).ok).toBe(true);
+    // re-enrollment is a clean slate: the retired key goes with the others
+    m.signatures.keys.enroll([m.passkey.key], T0 - 1000);
+    expect(m.signatures.keys.retired()).toEqual([]);
+    expect(await m.signatures.admitWidening({ operationId: "b" }, r)).toMatchObject({
+      ok: false,
+      reason: "unknown_key",
+    });
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // login, keys add and logout
 

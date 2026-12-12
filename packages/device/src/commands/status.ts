@@ -89,6 +89,11 @@ export type KeysStatus =
       /** Epoch milliseconds of the enrollment (`login`, `keys add`); null without keys. */
       enrolledAt: number | null;
       keys: PinnedKeyView[];
+      /**
+       * Keys removed within this enrollment: each still verifies the remembered approvals it
+       * signed before `removedAt` (epoch milliseconds), nothing else.
+       */
+      retired: (PinnedKeyView & { removedAt: number })[];
       /** Project directories recorded from signed statements. */
       directories: Pick<RecordedDirectory, "root" | "keyId" | "issuedAt">[];
     }
@@ -143,6 +148,7 @@ async function keysStatus(c: ConnectionInfo): Promise<KeysStatus> {
     return {
       enrolledAt: file?.enrolledAt ?? null,
       keys: await store.views(),
+      retired: await store.retiredViews(),
       directories: new SignedStore(c.stateDir)
         .read()
         .directories.map((d) => ({ root: d.root, keyId: d.keyId, issuedAt: d.issuedAt })),
@@ -165,6 +171,10 @@ export function keysLines(s: KeysStatus): string[] {
           (k, i) =>
             `${i === 0 ? "  signing keys:        " : "                       "}${k.clientName} ${k.fingerprint} (${k.keyId})`,
         )),
+    ...s.retired.map(
+      (k, i) =>
+        `${i === 0 ? "  retired keys:        " : "                       "}${k.clientName} ${k.fingerprint} (${k.keyId}, removed ${new Date(k.removedAt).toISOString()}; keeps only what it approved before)`,
+    ),
     ...(s.enrolledAt === null
       ? []
       : [`  enrolled:            ${new Date(s.enrolledAt).toISOString()}`]),

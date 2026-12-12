@@ -24,7 +24,11 @@ import {
   requestFrame,
   stagedHello,
 } from "./dial-in-wire.js";
+import { testOwner } from "./helpers/no-widening.js";
 import { machine, statement, T0 } from "./helpers/signing.js";
+
+/** The widening parts these tests treat as signed (the signatures have their own tests). */
+const SIGNED = { outside: true };
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -199,7 +203,7 @@ async function fixture(
     handle,
     state,
     binder,
-    opts.owner,
+    opts.owner ?? testOwner(SIGNED),
     opts.machine,
   );
   if (negotiate) await expect.poll(() => session.ready()).toBeDefined();
@@ -244,6 +248,7 @@ async function fixture(
         handle,
         state,
         binder,
+        testOwner(SIGNED),
       );
       await expect.poll(() => session.ready()).toBeDefined();
     },
@@ -696,6 +701,8 @@ it("the reconnect grace is required: no silent default of 0 (B-4)", async () => 
       backend,
       { id: "d" },
       undefined as never,
+      undefined,
+      testOwner(SIGNED),
     ),
   ).toThrow(/session state/);
 });
@@ -736,6 +743,8 @@ it("session states are kept per credential; a change discards held answers (rere
       f.backend,
       f.handle,
       first,
+      undefined,
+      testOwner(SIGNED),
     ),
   ).toThrow(/session state/);
   await f.reconnect(second);
@@ -851,6 +860,8 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
     {} as Parameters<typeof serveStagedSession>[3],
     { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
+    undefined,
+    testOwner(SIGNED),
   );
   const [raw] = (await first) as [Buffer];
   expect(JSON.parse(raw.toString())).toEqual({

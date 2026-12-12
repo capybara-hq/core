@@ -198,16 +198,12 @@ export type StagedEvent =
  * machine's signature checks in this process. Its result is the SDK's `DeviceSignedResult`.
  */
 async function serveSigned(
-  owner: StagedOwner | undefined,
+  owner: StagedOwner,
   req: { id: string; args: Readonly<Record<string, unknown>> },
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
   try {
-    if (!owner?.signatures)
-      throw new sdk.SandboxPermissionUnsupportedError(
-        "This program keeps no signing keys; update capybara-device",
-      );
     const op = sdk.parseDeviceSignedOp(req.args);
     const result = await owner.signatures.applySigned(op);
     return {
@@ -397,9 +393,12 @@ export function serveStagedSession(
    * The post-commit binder (B4). With one, operations go to the generation it bound (none while
    * unbound) and `bindInstance` is served; without one, the fixed backend serves a bound hello.
    */
-  binder?: InstanceBinder,
-  /** The owner's local records: the command log and the running operations it lists. */
-  owner?: StagedOwner,
+  binder: InstanceBinder | undefined,
+  /**
+   * The owner's local records (the command log, the running operations it lists) and the
+   * machine's signature checks: required, so no session serves an operation unchecked.
+   */
+  owner: StagedOwner,
   /** Serves the machine lifecycle `create` and `stop`; without it they are unsupported. */
   machine?: StagedMachineControl,
   /**

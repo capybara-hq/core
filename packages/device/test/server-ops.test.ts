@@ -15,6 +15,7 @@ import { DialogBudget } from "../src/consent/dialog-budget.js";
 import { outsideSandboxGate } from "../src/consent/outside-sandbox.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { serveOperationV3 } from "../src/server-ops.js";
+import { noWidening } from "./helpers/no-widening.js";
 import {
   createFakePasskey,
   DEVICE,
@@ -179,5 +180,80 @@ describe("signatures before anything runs", () => {
         via: "approval",
       },
     ]);
+  });
+});
+
+describe("no operation is served unchecked", () => {
+  const scopeOf = (r: OperationRules) => ({
+    operationId: "op-u",
+    admitBeforeMs: T0 + 60_000,
+    deviceId: DEVICE,
+    rootConversationId: "r",
+    profileRevision: 0,
+    ceilingRevision: "c",
+    profile: "approve-for-me",
+    actor: { accountId: "a", conversationId: "r" },
+    tag: "t",
+    rules: r,
+  });
+
+  it("every scoped operation passes the owner's signature checks before the backend", async () => {
+    const operation = vi.fn();
+    const start = vi.fn();
+    const backend = {
+      operation,
+      background: { start },
+    } as unknown as MacOperationBackend;
+    const checked: string[] = [];
+    const signatures = noWidening();
+    const owner = {
+      signatures: {
+        ...signatures,
+        admitWidening: async (...a: Parameters<typeof signatures.admitWidening>) => {
+          checked.push(a[0].exec ? "exec" : "file");
+          return signatures.admitWidening(...a);
+        },
+      },
+    };
+    const widening = scopeOf(rules({ writeRoots: ["/srv/data"], privateHosts: ["db.lan:5432"] }));
+    for (const [op, args] of [
+      ["exec", { scope: widening, command: "x", timeoutMs: 100, maxOutputBytes: 100 }],
+      [
+        "backgroundStart",
+        {
+          scope: widening,
+          command: "x",
+          timeoutMs: 100,
+          maxOutputBytes: 100,
+          taskId: "t1",
+          outputPath: "/srv/data/out",
+          retainUntilMs: T0 + 120_000,
+        },
+      ],
+      ["writeFile", { scope: widening, path: "/srv/data/f", dataB64: "QQ==" }],
+      ["stat", { scope: widening, path: "/srv/data/f" }],
+    ] as const) {
+      const res = await serveOperationV3(
+        backend,
+        { id: DEVICE },
+        { type: "req", id: op, op, args, deadlineMs: 1000 } as KernelRequest,
+        signal,
+        undefined,
+        owner,
+      );
+      expect([op, res]).toMatchObject([op, { ok: false, error: { kind: "denied" } }]);
+    }
+    expect(checked).toEqual(["exec", "exec", "file", "file"]);
+    expect(operation).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("the owner and its signature checks are required by the types", () => {
+    const backend = {} as MacOperationBackend;
+    const req = { type: "req", id: "x", op: "stat", args: {}, deadlineMs: 1 } as KernelRequest;
+    // @ts-expect-error: no owner, so no signature checks: refused at compile time
+    void (() => serveOperationV3(backend, { id: DEVICE }, req, signal));
+    // @ts-expect-error: an owner without signature checks is not an owner
+    void (() => serveOperationV3(backend, { id: DEVICE }, req, signal, undefined, {}));
   });
 });

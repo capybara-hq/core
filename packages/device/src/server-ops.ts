@@ -17,6 +17,15 @@ import type { InstanceBinder } from "./exec/instance-binding.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { Admission, MachineSignatures, WideningOp } from "./keys/admit.js";
 
+/**
+ * What the session needs of the machine's signature checks ({@link MachineSignatures}): the
+ * admission of operations and the `signed` operation.
+ */
+export type SignatureAdmission = Pick<
+  MachineSignatures,
+  "admitWidening" | "track" | "untrack" | "applySigned"
+>;
+
 /** A deployment-supplied string fit for the local log: no control or format characters. */
 function clean(s: unknown, max: number): string {
   return String(s ?? "")
@@ -33,10 +42,9 @@ export interface StagedOwner {
   running?: RunningOperations;
   /**
    * The machine's signature checks (§5.4): every operation's widening parts are admitted by them
-   * before anything else runs. Production always has them (`createStagedDevice`); a session built
-   * without them (tests of other parts) checks no signature.
+   * before anything else runs. Required, so no construction can serve an operation unchecked.
    */
-  signatures?: MachineSignatures;
+  signatures: SignatureAdmission;
 }
 
 /** Appends one line to the local command log: best effort, never fails or delays an operation. */
@@ -137,13 +145,14 @@ function operationEntry(
  */
 async function admitSigned(
   sdk: typeof import("@capybara-hq/plugin-sdk"),
-  owner: StagedOwner | undefined,
+  owner: StagedOwner,
   scope: import("@capybara-hq/plugin-sdk").SandboxOperationScope,
   op: WideningOp,
   emit: ((e: DeviceSignatureRefused) => void) | undefined,
 ): Promise<Admission[]> {
-  const signatures = owner?.signatures;
-  if (!signatures || !scope.rules) return [];
+  const signatures = owner.signatures;
+  // a scope without rules (a device without an owner) is refused by the backend itself
+  if (!scope.rules) return [];
   const verdict = await signatures.admitWidening(
     { ...op, operationId: scope.operationId },
     scope.rules,
@@ -179,8 +188,9 @@ export async function serveOperationV3(
   handle: SandboxHandle,
   request: KernelRequest,
   signal: AbortSignal,
-  binder?: Pick<InstanceBinder, "bind">,
-  owner?: StagedOwner,
+  binder: Pick<InstanceBinder, "bind"> | undefined,
+  /** The owner's records and signature checks: required, so nothing runs unchecked. */
+  owner: StagedOwner,
   /** Sends a `signature.refused` event on the connection (best effort). */
   emit?: (e: DeviceSignatureRefused) => void,
 ): Promise<DeviceResponse> {
@@ -269,7 +279,7 @@ export async function serveOperationV3(
         };
         // listed as running from here until its worker is gone (an exec: its answer; a background
         // task: the backend reports its end, completion or kill); never the command
-        const running = owner?.running;
+        const running = owner.running;
         const received = performance.now();
         running?.begin(
           {
@@ -293,16 +303,16 @@ export async function serveOperationV3(
                 });
         } catch (error) {
           running?.endOperation(scope.operationId);
-          owner?.signatures?.untrack(scope.operationId);
+          owner.signatures.untrack(scope.operationId);
           note(
-            owner?.log,
+            owner.log,
             operationEntry(parsed.op, scope, null, { failure: errorKind(sdk, error), admitted }),
           );
           throw error;
         }
         if (parsed.op === "exec") {
           running?.endOperation(scope.operationId);
-          owner?.signatures?.untrack(scope.operationId);
+          owner.signatures.untrack(scope.operationId);
         } else if (running)
           await keepIfStillRunning(running, backend, handle, result, scope, signal);
         const exec = parsed.op === "exec" ? (result as ExecResult) : undefined;
@@ -312,7 +322,7 @@ export async function serveOperationV3(
           receive: Math.round(performance.now() - received),
         };
         note(
-          owner?.log,
+          owner.log,
           operationEntry(parsed.op, scope, exec?.exitCode ?? null, {
             ...(exec?.dropped && { dropped: exec.dropped }),
             ...(exec?.droppedCount !== undefined && { droppedCount: exec.droppedCount }),
