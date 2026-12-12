@@ -953,6 +953,13 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
       .execute();
     await settleDelayedOnB(allDegraded.jobId, allDegraded.eventId);
 
+    // From here the test edits replica A's own rows (its status reason, package, heartbeats and
+    // isolation heartbeat). A's convergence writes them back (a periodic reconcile restores
+    // isolation_unavailable), so a convergence between an edit and the dispatch read would undo
+    // it. Finish the one in flight, then stop A's lifecycle: nothing on A rewrites them any more
+    const lifecycleA = appA.get(ExtensionLifecycle);
+    await lifecycleA.reconcile("periodic");
+    await lifecycleA.stop();
     const local = (
       await r.db
         .selectFrom("extension_replica_status")
