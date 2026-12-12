@@ -28,6 +28,7 @@ import type { AgentDefinition } from "../agents/definition.js";
 import {
   appendMissingGrant,
   connectionGrantKey,
+  networkGrantKey,
   reviewHoldKey,
   UNATTENDED_CONNECTION_ERROR,
   UNATTENDED_ELICITATION_NOTE,
@@ -231,6 +232,7 @@ import {
   serviceAskTerms,
   settledNetworkNotes,
   tooManyNote,
+  unattendedNetworkNote,
   withNetworkNotes,
 } from "./network-asks.js";
 import {
@@ -4172,9 +4174,22 @@ export class ToolPipeline {
       orgId: ctx.orgId,
       deviceId: report.deviceId,
     });
+    const privateCommand = service === undefined && hosts.some((h) => h.layer === "private");
+    const failPrivate = privateCommand && unattendedFails(ctx.unattended);
+    const taskDelegation =
+      failPrivate && ctx.unattended
+        ? await liveDelegation(this.deps.db, {
+            orgId: ctx.orgId,
+            accountId: ctx.accountId,
+            deviceId: report.deviceId,
+            taskId: ctx.unattended.taskId,
+          })
+        : undefined;
     const plan = planNetworkAsk(hosts, run, {
       unattended: ctx.unattended,
-      ...(hosts.some((h) => h.layer === "private") && {
+      taskCoversPrivateHost: (host) =>
+        coversExpansion(taskDelegation, false, { writeDirectories: [], hosts: [host] }),
+      ...(privateCommand && {
         privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId),
       }),
       outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
@@ -4303,8 +4318,26 @@ export class ToolPipeline {
                 result: kept,
               },
         scopes: offer.scopes,
+        ...(failPrivate && offer === PRIVATE_ASK_OFFER && { requireTaskGrant: true }),
       });
     } catch (error) {
+      // The signature may expire or be revoked between planning and the transaction.
+      if (
+        failPrivate &&
+        ctx.unattended &&
+        error instanceof ApiError &&
+        error.code === "delegation_required"
+      ) {
+        const refused = plan.ask.map((h) => h.host);
+        for (const host of refused)
+          await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, networkGrantKey(host));
+        return {
+          kind: "write",
+          event,
+          notes: [...plan.notes, unattendedNetworkNote(refused)],
+          addressNote,
+        };
+      }
       if (!(error instanceof ApiError) || error.code !== "signature_unavailable") throw error;
       return {
         kind: "write",
@@ -4313,7 +4346,7 @@ export class ToolPipeline {
         addressNote,
       };
     }
-    if (offer === PRIVATE_ASK_OFFER)
+    if (offer === PRIVATE_ASK_OFFER && !ctx.unattended && ask.status === "pending")
       await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
   }
@@ -4367,18 +4400,16 @@ export class ToolPipeline {
         runId: ctx.runId,
       });
       if (!coversExpansion(delegation, false, { writeDirectories: [], hosts })) return;
-    } else if (ctx.unattended) return;
+    }
     let profile: string | undefined;
     try {
-      profile = ctx.unattended
-        ? "full-access"
-        : (
-            await profiles.resolve({
-              orgId: ctx.orgId,
-              rootConversationId,
-              requestedFor: ask.requestedFor,
-            })
-          )?.profile;
+      profile = (
+        await profiles.resolve({
+          orgId: ctx.orgId,
+          rootConversationId,
+          requestedFor: ask.requestedFor,
+        })
+      )?.profile;
     } catch (err) {
       this.deps.log.warn("cannot read the conversation's permission profile; asking the person", {
         conversationId: ctx.conversationId,

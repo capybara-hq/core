@@ -1832,9 +1832,9 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       byAccountId: z.string().nullable(),
       /**
        * A private address ask decided automatically (device model simplification design §5.3):
-       * by the review model or Full access (`byAccountId` null). Display only.
+       * by a task delegation, the review model or Full access (`byAccountId` null). Display only.
        */
-      decisionSource: z.enum(["review-model", "full-access"]).optional(),
+      decisionSource: z.enum(["review-model", "full-access", "task-grant"]).optional(),
       /**
        * The reason given with a denial (UI refresh B; display only here: the model sees it in the
        * denied call's `tool_result`).

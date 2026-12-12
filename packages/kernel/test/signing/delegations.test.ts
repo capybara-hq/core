@@ -21,6 +21,7 @@ import {
   type SigningRequest,
   SigningRequests,
 } from "../../src/signing/signing-requests.service.js";
+import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
@@ -312,178 +313,234 @@ function scriptMessages(rewrite: (messages: ModelRequest["messages"]) => ModelRe
     };
   });
 }
-it.each(["ordinary", "sensitive", "private-fail"])(
-  "automation delegation checks %s",
-  async (scenario) => {
-    await enroll();
-    // model-fake recognizes tool directives at the start of the prompt only. Let it
-    // see the directive after the scheduled-task header without changing recorded input.
-    scriptMessages((messages) =>
-      messages.map((m) =>
-        m.role !== "user"
-          ? m
-          : {
-              ...m,
-              content: m.content.filter(
-                (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
-              ),
-            },
-      ),
-    );
-    const response = await req({
-      method: "POST",
-      url: orgPath("/automations"),
-      payload: {
-        agentId,
-        deviceId,
-        name: "Check",
-        unattendedAsk: "fail",
-        prompt:
-          "tool:Bash:" +
-          JSON.stringify({
-            command:
-              scenario === "private-fail"
-                ? "curl db"
-                : "cd /home/owner/repo && " +
-                  (scenario === "sensitive" ? "sudo touch marker" : "pwd"),
-            description: "Check repository",
-          }),
-        mode: "new",
-        trigger: { kind: "cron", expr: "0 9 * * *" },
-      },
-    });
-    expect(response.json().task, response.body).toMatchObject({ status: "paused" });
-    const taskId = response.json().task.id;
-    const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
-    expect((await resume()).json().error.code).toBe("delegation_required");
-    const paused = await req({
+const automationScenarios = [
+  "ordinary",
+  "sensitive",
+  "private-fail",
+  "private-wait",
+  "private-covered-fail",
+  "private-covered-wait",
+  "private-expired-fail",
+];
+it.each(automationScenarios)("automation delegation checks %s", async (scenario) => {
+  await enroll();
+  const isPrivate = scenario.startsWith("private");
+  const covered = scenario.includes("covered");
+  const expiresDuringGrant = scenario === "private-expired-fail";
+  const mode = scenario.endsWith("wait") ? "wait" : "fail";
+  // model-fake recognizes tool directives at the start of the prompt only. Let it
+  // see the directive after the scheduled-task header without changing recorded input.
+  scriptMessages((messages) =>
+    (covered ? followPrivateGrant(messages) : messages).map((m) =>
+      m.role !== "user"
+        ? m
+        : {
+            ...m,
+            content: m.content.filter(
+              (b) => b.type !== "text" || !b.text.startsWith("[Scheduled task "),
+            ),
+          },
+    ),
+  );
+  const response = await req({
+    method: "POST",
+    url: orgPath("/automations"),
+    payload: {
+      agentId,
+      deviceId,
+      name: "Check",
+      unattendedAsk: mode,
+      prompt:
+        "tool:Bash:" +
+        JSON.stringify({
+          command: isPrivate
+            ? "curl db"
+            : `cd /home/owner/repo && ${scenario === "sensitive" ? "sudo touch marker" : "pwd"}`,
+          description: "Check repository",
+        }),
+      mode: "new",
+      trigger: { kind: "cron", expr: "0 9 * * *" },
+    },
+  });
+  expect(response.json().task, response.body).toMatchObject({ status: "paused" });
+  const taskId = response.json().task.id;
+  const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
+  expect((await resume()).json().error.code).toBe("delegation_required");
+  const paused = await req({
+    method: "POST",
+    url: orgPath(`/automations/${taskId}/run`),
+    payload: {},
+  });
+  expect(paused.statusCode).toBe(409);
+  expect(paused.json().error.code).toBe("delegation_required");
+  const signed = await delegate(
+    isPrivate
+      ? {
+          taskId,
+          kinds: ["private-host"],
+          hosts: [covered || expiresDuringGrant ? host : "other.corp:5432"],
+        }
+      : { taskId, kinds: ["directory"], directories: [`${home}/repo`] },
+  );
+  for (const text of [signed.statement.text?.en, signed.statement.text?.zh]) {
+    expect(text).toContain("Check");
+    expect(text).toContain("30");
+    expect(text).not.toContain(taskId);
+  }
+  expect((await resume()).json().task.status).toBe("active");
+  const fire = async () => {
+    const result = await req({
       method: "POST",
       url: orgPath(`/automations/${taskId}/run`),
       payload: {},
     });
-    expect(paused.statusCode).toBe(409);
-    expect(paused.json().error.code).toBe("delegation_required");
-    const signed = await delegate({ taskId, kinds: ["directory"], directories: [`${home}/repo`] });
-    for (const text of [signed.statement.text?.en, signed.statement.text?.zh]) {
-      expect(text).toContain("Check");
-      expect(text).toContain("30");
-      expect(text).not.toContain(taskId);
-    }
-    expect((await resume()).json().task.status).toBe("active");
-    const fire = async () => {
-      const result = await req({
-        method: "POST",
-        url: orgPath(`/automations/${taskId}/run`),
-        payload: {},
-      });
-      const id = result.json().run.id;
-      conversationId = await waitFor(
-        async () =>
-          (
-            await db
-              .selectFrom("automation_runs")
-              .select("conversation_id")
-              .where("id", "=", id)
-              .executeTakeFirst()
-          )?.conversation_id ?? null,
-        20000,
-        "scheduled conversation",
-      );
-    };
-    await fire();
-    await waitForTerminal(db, conversationId, 1, 20000);
-    if (scenario === "sensitive") {
-      const result = await db
-        .selectFrom("conversation_events")
-        .select("payload")
-        .where("conversation_id", "=", conversationId)
-        .where("type", "=", "tool_result")
-        .executeTakeFirstOrThrow();
-      expect(result.payload).toMatchObject({ review: { decision: "deny", rule: "ask.sudo" } });
-    }
-    if (scenario !== "ordinary") {
-      expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
-        args: { command: scenario === "private-fail" ? "curl db" : "echo ready" },
-      });
-      expect(
-        await db
-          .selectFrom("approvals")
-          .select("id")
-          .where("conversation_id", "=", conversationId)
-          .execute(),
-      ).toEqual([]);
-      return;
-    }
+    const id = result.json().run.id;
+    conversationId = await waitFor(
+      async () =>
+        (
+          await db
+            .selectFrom("automation_runs")
+            .select("conversation_id")
+            .where("id", "=", id)
+            .executeTakeFirst()
+        )?.conversation_id ?? null,
+      20000,
+      "scheduled conversation",
+    );
+  };
+  if (expiresDuringGrant) {
+    const approvals = kernel.app.get(ApprovalsService);
+    const requestNetwork = approvals.requestNetwork.bind(approvals);
+    vi.spyOn(approvals, "requestNetwork").mockImplementationOnce(async (input) => {
+      await db
+        .updateTable("device_delegations")
+        .set({ created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) })
+        .where("task_id", "=", taskId)
+        .execute();
+      return requestNetwork(input);
+    });
+  }
+  await fire();
+  if (isPrivate && !covered && mode === "wait") {
+    expect(await nextAsk()).toMatchObject({
+      kind: "network",
+      detail: {
+        class: "private",
+        signingRequests: [{ statement: { kind: "private-host", subject: host } }],
+      },
+    });
+    return;
+  }
+  await waitForTerminal(db, conversationId, 1, 20000);
+  if (covered) {
+    const grant = await db
+      .selectFrom("approvals")
+      .selectAll()
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "network")
+      .executeTakeFirst();
+    expect(grant).toMatchObject({
+      status: "approved",
+      scope: "once",
+      detail: { decisionSource: "task-grant", grantedHosts: [host] },
+    });
+    const decision = await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "approval_decided")
+      .executeTakeFirstOrThrow();
+    expect(decision.payload).toMatchObject({ decisionSource: "task-grant", approvalId: grant?.id });
     expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
-      args: { scope: { rules: { approvals: [signed] } } },
+      args: {
+        command: "echo next",
+        scope: { rules: { privateHosts: [host], approvals: [signed] } },
+      },
+    });
+    return;
+  }
+  if (scenario === "sensitive") {
+    const result = await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "tool_result")
+      .executeTakeFirstOrThrow();
+    expect(result.payload).toMatchObject({ review: { decision: "deny", rule: "ask.sudo" } });
+  }
+  if (isPrivate) {
+    const result = await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "tool_result")
+      .executeTakeFirstOrThrow();
+    expect(result.payload).toMatchObject({
+      content: expect.stringContaining("this scheduled run cannot ask for network access"),
+    });
+  }
+  if (scenario !== "ordinary") {
+    expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
+      args: { command: isPrivate ? "curl db" : "echo ready" },
     });
     expect(
       await db
-        .selectFrom("permission_call_grants")
-        .select(["source", "profile"])
+        .selectFrom("approvals")
+        .select("id")
         .where("conversation_id", "=", conversationId)
         .execute(),
-    ).toEqual([{ source: "task-grant", profile: "request-approval" }]);
-    await db
-      .updateTable("device_delegations")
-      .set({ created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) })
-      .where("task_id", "=", taskId)
-      .execute();
-    expect(
-      (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
     ).toEqual([]);
-    vi.spyOn(kernel.app.get(PushProviderHost), "any").mockResolvedValue(true);
-    const fanouts = vi.spyOn(kernel.app.get(OutboxService), "addMany");
-    await fire();
-    const ask = await nextAsk();
-    const inbox = await req({ method: "GET", url: orgPath("/inbox") });
-    expect(inbox.json().items).toContainEqual(
-      expect.objectContaining({ type: "tool_approval", id: ask.id }),
-    );
-    const event = await db
-      .selectFrom("conversation_events")
-      .select("seq")
+    return;
+  }
+  expect(machine.frames.findLast((f) => f.type === "req" && f.op === "exec")).toMatchObject({
+    args: { scope: { rules: { approvals: [signed] } } },
+  });
+  expect(
+    await db
+      .selectFrom("permission_call_grants")
+      .select(["source", "profile"])
       .where("conversation_id", "=", conversationId)
-      .where("type", "=", "approval_requested")
-      .executeTakeFirstOrThrow();
-    expect(fanouts.mock.calls.flatMap(([jobs]) => jobs)).toContainEqual(
-      expect.objectContaining({
-        name: "push-fanout",
-        data: expect.objectContaining({
-          source: { kind: "conversation", conversationId, seq: Number(event.seq) },
-        }),
+      .execute(),
+  ).toEqual([{ source: "task-grant", profile: "request-approval" }]);
+  await db
+    .updateTable("device_delegations")
+    .set({ created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) })
+    .where("task_id", "=", taskId)
+    .execute();
+  expect(
+    (await req({ method: "GET", url: devicePath("/delegations") })).json().delegations,
+  ).toEqual([]);
+  vi.spyOn(kernel.app.get(PushProviderHost), "any").mockResolvedValue(true);
+  const fanouts = vi.spyOn(kernel.app.get(OutboxService), "addMany");
+  await fire();
+  const ask = await nextAsk();
+  const inbox = await req({ method: "GET", url: orgPath("/inbox") });
+  expect(inbox.json().items).toContainEqual(
+    expect.objectContaining({ type: "tool_approval", id: ask.id }),
+  );
+  const event = await db
+    .selectFrom("conversation_events")
+    .select("seq")
+    .where("conversation_id", "=", conversationId)
+    .where("type", "=", "approval_requested")
+    .executeTakeFirstOrThrow();
+  expect(fanouts.mock.calls.flatMap(([jobs]) => jobs)).toContainEqual(
+    expect.objectContaining({
+      name: "push-fanout",
+      data: expect.objectContaining({
+        source: { kind: "conversation", conversationId, seq: Number(event.seq) },
       }),
-    );
-    expect(ask.detail).toMatchObject({
-      signingRequests: [{ statement: { kind: "directory" } }],
-    });
-  },
-);
+    }),
+  );
+  expect(ask.detail).toMatchObject({
+    signingRequests: [{ statement: { kind: "directory" } }],
+  });
+});
 it("a delegated private address is granted only for this run", async () => {
   await enroll();
   const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
   expect(coversExpansion(signed, true, { writeDirectories: [], hosts: [] })).toBe(false);
-  // Follow the grant with another command in this run.
-  scriptMessages((messages) => {
-    const last = messages.at(-1);
-    if (
-      last?.role !== "user" ||
-      !last.content.some((b) => b.type === "tool_result" && b.content.includes("db.corp"))
-    )
-      return messages;
-    return [
-      ...messages.slice(0, -1),
-      {
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: 'tool:Bash:{"command":"echo next","description":"Check next command"}',
-          },
-        ],
-      },
-    ];
-  });
+  scriptMessages(followPrivateGrant);
   expect((await change()).statusCode).toBe(200);
   await run({ command: "curl db", description: "Fetch" });
   await waitForTerminal(db, conversationId, 2, 20000);
@@ -671,3 +728,28 @@ it("checks scope again when issuing an automatic grant", async () => {
   await waitForTerminal(db, conversationId, 2, 20000);
   await expect(spy.mock.results[0]?.value).rejects.toMatchObject({ code: "delegation_required" });
 });
+
+function followPrivateGrant(messages: ModelRequest["messages"]): ModelRequest["messages"] {
+  // Scheduled runs may append context after the tool result.
+  const lastUser = messages.findLastIndex(
+    (m) => m.role === "user" && m.content.some((b) => b.type === "tool_result"),
+  );
+  const last = messages[lastUser];
+  if (
+    last?.role !== "user" ||
+    !last.content.some((b) => b.type === "tool_result" && b.content.includes("db.corp"))
+  )
+    return messages;
+  return [
+    ...messages.slice(0, lastUser),
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: 'tool:Bash:{"command":"echo next","description":"Check next command"}',
+        },
+      ],
+    },
+  ];
+}
