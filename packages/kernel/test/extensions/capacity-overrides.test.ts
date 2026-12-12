@@ -5,26 +5,22 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
-import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { CapacityOverrides } from "../../src/extensions/isolated/capacity-overrides.js";
 import { LaneDemandStore, MINUTE_MS } from "../../src/extensions/isolated/demand.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { SuperAdminLock } from "../../src/identity/super-admin.js";
-import { CacheService } from "../../src/infra/cache/cache.service.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { createLogger } from "../../src/log.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor, handlesFor } from "../helpers/identity.js";
 import {
   ageSessionAuthentication,
   createOrg,
-  gate,
   PW,
   type Req,
   reauthenticate,
@@ -41,7 +37,6 @@ let pg: TestContainer;
 let redis: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let peerPool: ReturnType<typeof createDb>;
-let peerRedis: Redis;
 let kernel: TestKernel;
 let db: KernelSchemaDb;
 let peerDb: KernelSchemaDb;
@@ -65,14 +60,8 @@ beforeAll(async () => {
   const cfg = kernel.app.get(KernelConfigService).get();
   peerPool = createDb(cfg.db.url, 2, () => {}, { rls: "enforce" });
   peerDb = kernelDb(peerPool);
-  peerRedis = new Redis(redis.url);
   const handles = handlesFor(peerPool);
-  peer = new CapacityOverrides(
-    handles.db,
-    handles.txHost,
-    new CacheService(peerRedis, createLogger("error", { write: () => {} })),
-    kernel.app.get(SuperAdminLock),
-  );
+  peer = new CapacityOverrides(handles.db, handles.txHost, kernel.app.get(SuperAdminLock));
   adminId = (
     await accountsFor(db).createLocal({
       login: "capacity-admin",
@@ -93,7 +82,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await kernel?.close();
-  peerRedis?.disconnect();
   await Promise.all([peerPool?.destroy(), raw?.destroy()]);
   await Promise.all([pg?.stop(), redis?.stop()]);
 });
@@ -121,10 +109,8 @@ async function runOperation(id: string, input: unknown) {
   return inTestOperationScope(op, ctx, () => op.run(op.input.parse(input), ctx));
 }
 
-const generationKey = (name: string) => `cache:capacity-override-generation:${name}`;
-
 async function capacityWriteState() {
-  const [rows, audit, generation] = await Promise.all([
+  const [rows, audit] = await Promise.all([
     db
       .selectFrom("extension_capacity_overrides")
       .select(["org_id", "overrides"])
@@ -138,14 +124,12 @@ async function capacityWriteState() {
       .where("target", "=", plugin)
       .orderBy("id")
       .execute(),
-    peerRedis.get(generationKey(plugin)),
   ]);
-  return { rows, audit, generation };
+  return { rows, audit };
 }
 
-it("shares cache invalidation and audits PAT and Platform quota adjustments in either direction", async () => {
+it("shares committed limits and audits PAT and Platform quota adjustments in either direction", async () => {
   expect(await peer.readFor(plugin, orgA)).toEqual({ extension: null, org: null });
-  expect(await peerRedis.get(generationKey(plugin))).toMatch(/^[0-9a-f-]{36}$/);
   const orgPath = `${path}/orgs/${orgA}`;
   const first = await pat("PATCH", path, {
     laneClass: "stream",
@@ -219,7 +203,6 @@ it("shares cache invalidation and audits PAT and Platform quota adjustments in e
 it("requires browser step-up for pooling and compares a reset with its inherited mode", async () => {
   expect((await pat("PATCH", path, { mode: "dedicated" })).statusCode).toBe(200);
   const dedicatedState = await capacityWriteState();
-  expect(dedicatedState.generation).not.toBeNull();
   const clear = await pat("PATCH", path, { mode: null, maxLanesPerGroup: 12 });
   expect(clear.json()).toMatchObject({ error: { code: "auth.reauth_browser_required" } });
   expect(await capacityWriteState()).toEqual(dedicatedState);
@@ -260,7 +243,7 @@ it("requires browser step-up for pooling and compares a reset with its inherited
   expect((await pat("PATCH", path, { mode: null })).statusCode).toBe(200);
 });
 
-it("keeps the prior cache and audit state when an outer transaction rolls back", async () => {
+it("keeps the prior limits and audit state when an outer transaction rolls back", async () => {
   const before = await peer.readFor(plugin);
   const beforeWrite = await capacityWriteState();
   const service = kernel.app.get(CapacityOverrides);
@@ -281,93 +264,33 @@ it("keeps the prior cache and audit state when an outer transaction rolls back",
   expect(await capacityWriteState()).toEqual(beforeWrite);
 });
 
-it.each(["read error", "missing key"])(
-  "ignores generation-zero capacity entries on a generation %s",
-  async (fault) => {
-    const name = `capacity-generation-${fault.replace(" ", "-")}`;
-    const key = generationKey(name);
-    const service = kernel.app.get(CapacityOverrides);
-    // Keep a stale value in the slot previously used when the generation was unavailable.
-    await peerRedis.set(key, "0");
-    expect(await peer.readFor(name)).toEqual({ extension: null, org: null });
-    await service.patch(name, null, { maxLanesPerGroup: 8 }, { accountId: adminId });
-    if (fault === "missing key") expect(await peerRedis.del(key)).toBe(1);
-
-    const read = peerRedis.get.bind(peerRedis);
-    const get = vi.spyOn(peerRedis, "get");
-    if (fault === "read error") get.mockRejectedValueOnce(new Error("generation GET failed"));
-    const set = vi.spyOn(peer.cacheService, "setJson");
-    try {
-      expect(await peer.readFor(name)).toEqual({
-        extension: { maxLanesPerGroup: 8 },
-        org: null,
-      });
-      if (fault === "read error") {
-        expect(get.mock.calls).toEqual([[key]]);
-        expect(set).not.toHaveBeenCalled();
-      } else {
-        expect(await read(key)).toMatch(/^[0-9a-f-]{36}$/);
-        expect(set).toHaveBeenCalledTimes(1);
-      }
-    } finally {
-      get.mockRestore();
-      set.mockRestore();
-    }
-  },
-);
-
-it("keeps a read that finishes after commit from refilling the current cache entry", async () => {
-  const name = "capacity-stale-read-fixture";
+it("applies stricter upgrade and lane limits on a peer without any invalidation", async () => {
+  const name = "capacity-lost-invalidation";
   const service = kernel.app.get(CapacityOverrides);
-  await service.patch(name, null, { maxLanesPerGroup: 3 }, { accountId: adminId });
-  const cache = peer.cacheService;
-  const setJson = cache.setJson.bind(cache);
-  const reachedCache = gate();
-  const finishRead = gate();
-  const set = vi.spyOn(cache, "setJson").mockImplementationOnce(async (...args) => {
-    reachedCache.open();
-    await finishRead.promise;
-    await setJson(...args);
+  await service.patch(name, null, { maxLanesPerGroup: 8 }, { accountId: adminId });
+  await service.patch(name, orgA, { maxUpgrades: 5 }, { accountId: adminId });
+  expect(await peer.readFor(name, orgA)).toEqual({
+    extension: { maxLanesPerGroup: 8 },
+    org: { maxUpgrades: 5 },
   });
-  const stale = peer.readFor(name);
-  try {
-    await Promise.race([
-      reachedCache.promise,
-      stale.then(() => {
-        throw new Error("Read finished before reaching the cache write");
-      }),
-    ]);
-    await service.patch(name, null, { maxLanesPerGroup: 8 }, { accountId: adminId });
-  } finally {
-    finishRead.open();
-    await stale.finally(() => set.mockRestore());
-  }
-
-  expect(await stale).toEqual({ extension: { maxLanesPerGroup: 3 }, org: null });
-  expect(await peer.readFor(name)).toEqual({ extension: { maxLanesPerGroup: 8 }, org: null });
-  await service.patch(name, null, { maxLanesPerGroup: null }, { accountId: adminId });
-  expect(await peer.readFor(name)).toEqual({ extension: null, org: null });
-});
-
-it("reads the generation and cache entry initialized by a competing replica", async () => {
-  const name = "capacity-competing-initializer";
-  const key = generationKey(name);
-  const winner = "competing-generation";
-  const rows = { extension: { maxLanesPerGroup: 11 }, org: null };
-  const cache = kernel.app.get(CapacityOverrides).cacheService;
-  const get = peerRedis.get.bind(peerRedis);
-  const reads = vi.spyOn(peerRedis, "get").mockImplementationOnce(async (...args) => {
-    const value = await get(...args);
-    await cache.set(key, winner, 60);
-    await cache.setJson(`capacity-overrides:${JSON.stringify([name, null, winner])}`, rows, 15);
-    return value;
+  // Commit the same row changes as the writer, with no after-commit work.
+  await db
+    .updateTable("extension_capacity_overrides")
+    .set({ overrides: '{"maxUpgrades":0}' })
+    .where("plugin", "=", name)
+    .where("org_id", "=", orgA)
+    .execute();
+  await db
+    .updateTable("extension_capacity_overrides")
+    .set({ overrides: '{"maxLanesPerGroup":1}' })
+    .where("plugin", "=", name)
+    .where("org_id", "is", null)
+    .execute();
+  expect(await peer.readFor(name, orgA)).toEqual({
+    extension: { maxLanesPerGroup: 1 },
+    org: { maxUpgrades: 0 },
   });
-  try {
-    expect(await peer.readFor(name)).toEqual(rows);
-    expect(await get(key)).toBe(winner);
-  } finally {
-    reads.mockRestore();
-  }
+  expect(await peer.readFor(name, orgB)).toEqual({ extension: { maxLanesPerGroup: 1 }, org: null });
 });
 
 it("forces RLS for deployment and per-org overrides", async () => {

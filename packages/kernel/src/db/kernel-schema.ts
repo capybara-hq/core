@@ -366,6 +366,7 @@ export interface ExtensionOrgConfigsTable {
 
 /** An org's copy of an extension's overridable deployment config fields (0086, spec A §5.4). */
 export interface ExtensionOrgOverridesTable {
+  cache_revision: Generated<string>;
   plugin: string;
   org_id: string;
   /** The copy's non-secret values (its secrets are in `secrets`). */

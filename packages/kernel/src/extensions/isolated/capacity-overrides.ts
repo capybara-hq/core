@@ -1,15 +1,11 @@
-import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { z } from "zod";
 import { ApiError } from "../../errors.js";
 import { audit } from "../../identity/audit.js";
 import { SuperAdminLock } from "../../identity/super-admin.js";
-import { CacheService } from "../../infra/cache/cache.service.js";
-import { Cacheable } from "../../infra/cache/cacheable.decorator.js";
-import { afterCommit } from "../../infra/database/after-commit.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
-import { currentStore, TransactionHost } from "../../infra/database/transaction-host.js";
+import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import {
   DeploymentCapacityOverride,
@@ -36,9 +32,6 @@ interface Actor {
   requireRecentBrowser?: () => Promise<unknown>;
 }
 
-const CACHE_TTL = 15;
-const GENERATION_TTL = 86_400;
-const generationKey = (plugin: string) => `capacity-override-generation:${plugin}`;
 // The C2 design's inherited mode. The C1 capacity presets have no lane mode yet.
 const DEFAULT_MODE: Mode = "auto";
 const poolingRank = { dedicated: 0, auto: 1, pooled: 2 } satisfies Record<Mode, number>;
@@ -52,7 +45,6 @@ export class CapacityOverrides {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Inject(CacheService) readonly cacheService: CacheService,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
   ) {}
 
@@ -64,17 +56,9 @@ export class CapacityOverrides {
     extension: DeploymentOverride | null;
     org: OrgOverride | null;
   }> {
-    if (currentStore()) return this.readRows(plugin, orgId ?? null);
-    const generation = await this.cacheService.getOrInitGeneration(
-      generationKey(plugin),
-      GENERATION_TTL,
-    );
-    if (generation === undefined) return this.readRows(plugin, orgId ?? null);
-    return this.cachedRows(
-      JSON.stringify([plugin, orgId ?? null, generation]),
-      plugin,
-      orgId ?? null,
-    );
+    // A stale maxUpgrades can admit a connection after an admin lowered the ceiling.
+    // Reading both small rows costs one indexed lookup, as would validating their versions.
+    return this.readRows(plugin, orgId ?? null);
   }
 
   /** The chosen scope's saved overrides, or null when it inherits. */
@@ -148,15 +132,8 @@ export class CapacityOverrides {
           after,
         },
       });
-      // A late old read only fills the previous generation, and a lost hint expires with its value.
-      afterCommit(() => this.cacheService.set(generationKey(plugin), randomUUID(), GENERATION_TTL));
       return after;
     });
-  }
-
-  @Cacheable({ key: "capacity-overrides:#{0}", ttl: CACHE_TTL })
-  private cachedRows(_key: string, plugin: string, orgId: string | null) {
-    return this.readRows(plugin, orgId);
   }
 
   private async readRows(plugin: string, orgId: string | null) {
