@@ -570,3 +570,52 @@ it("audits signed machine consent removal once", async () => {
     { detail: { deviceId, subject: approval.statement.subject, keyId: approval.keyId } },
   ]);
 });
+
+it("only reports applied subjects of this enrollment matching the current consent after a local change", async () => {
+  const signer = await pinnedSigner();
+  const request = await requestFor(statement("machine-consent"));
+  const { service, digest } = JSON.parse(request.statement.subject);
+  const reply = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
+    payload: await signer.sign(request.statement),
+  });
+  expect(reply.statusCode).toBe(204);
+  const read = async () =>
+    (
+      await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/machine-consents`,
+      })
+    ).json();
+  const local = async (current: string, epoch = keysEpoch) =>
+    db
+      .updateTable("device_machines")
+      .set({
+        consent: JSON.stringify({
+          epoch: "local",
+          revision: 2,
+          outsideSandbox: "off",
+          hostServices: "on",
+          services: [{ id: service, digest: current }],
+        }),
+        keys_revision: JSON.stringify({ epoch, revision: 1 }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .execute();
+  await local(digest);
+  expect(await read()).toMatchObject({ keysEpoch, signedSubjects: [] });
+  await db
+    .updateTable("device_signed_ops")
+    .set({ acked_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("payload", "is not", null)
+    .execute();
+  expect((await read()).signedSubjects).toContain(request.statement.subject);
+  await local(`sha256:${"1".repeat(64)}`);
+  expect((await read()).signedSubjects).toEqual([]);
+  await local(digest, randomUUID());
+  expect((await read()).signedSubjects).toEqual([]);
+});

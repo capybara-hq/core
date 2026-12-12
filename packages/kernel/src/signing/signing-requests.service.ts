@@ -4,8 +4,10 @@ import type { DeviceServiceSpec } from "@capybara-hq/plugin-sdk";
 import {
   type ExpectedSubject,
   keyFingerprint,
+  type MachineConsent,
   type PinnedKey,
   parseDeviceSignedOp,
+  parseMachineConsentSubject,
   RECORDED_DELIVERY_MS,
   type SignedApproval,
   type SignedStatement,
@@ -821,8 +823,51 @@ export class SigningRequests {
   async machineConsents(orgId: string, accountId: string, deviceId: string) {
     const device = await this.device(orgId, accountId, deviceId);
     const machine = await this.machine(orgId, deviceId);
+    const consent = device.logged_out_at
+      ? null
+      : ((machine?.consent ?? null) as MachineConsent | null);
+    const keysEpoch = device.logged_out_at ? null : (machine?.epoch ?? null);
+    // Consent reports carry no signer. Only attribute matching, acknowledged records
+    // from this enrollment. A later removal supersedes all earlier starts of a service.
+    const subjects = new Map<string, string>();
+    if (consent && keysEpoch) {
+      const records = await this.kdb.db
+        .selectFrom("device_signed_ops")
+        .select([
+          sql<string>`payload #>> '{approval,statement,subject}'`.as("subject"),
+          sql<string>`payload #>> '{approval,statement,kind}'`.as("kind"),
+        ])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("acked_at", "is not", null)
+        .where(
+          sql<boolean>`payload #>> '{approval,statement,keysEpoch}' = ${keysEpoch} and payload #>> '{approval,statement,kind}' in ('machine-consent','machine-consent-remove')`,
+        )
+        .orderBy("seq")
+        .execute();
+      for (const { subject, kind } of records) {
+        const q = parseMachineConsentSubject(subject);
+        const key = "service" in q ? `service:${q.service}` : q.switch;
+        subjects.delete(key);
+        if (kind === "machine-consent-remove") continue;
+        if (
+          "switch" in q &&
+          (q.switch === "outside-sandbox" ? consent.outsideSandbox : consent.hostServices) !== "on"
+        )
+          continue;
+        if (
+          "service" in q &&
+          (consent.hostServices !== "on" ||
+            !consent.services.some((s) => s.id === q.service && s.digest === q.digest))
+        )
+          continue;
+        subjects.set(key, subject);
+      }
+    }
     return {
-      consent: device.logged_out_at ? null : (machine?.consent ?? null),
+      consent,
+      keysEpoch,
+      signedSubjects: [...subjects.values()],
       keys: device.logged_out_at ? [] : mirroredSigningKeys(machine?.pinned_keys),
     };
   }

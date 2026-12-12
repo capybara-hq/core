@@ -365,7 +365,10 @@ it.each(automationScenarios)("automation delegation checks %s", async (scenario)
   expect(response.json().task, response.body).toMatchObject({ status: "paused" });
   const taskId = response.json().task.id;
   const resume = () => req({ method: "POST", url: orgPath(`/automations/${taskId}/resume`) });
-  expect((await resume()).json().error.code).toBe("delegation_required");
+  expect((await resume()).json().error).toMatchObject({
+    code: "delegation_required",
+    details: [{ deviceId }],
+  });
   const paused = await req({
     method: "POST",
     url: orgPath(`/automations/${taskId}/run`),
