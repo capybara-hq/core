@@ -109,6 +109,7 @@ interface Instruments {
   pgCancelUnconfirmed: Counter;
   principalDeferrals: Counter;
   capacityOverrideReadFailures: Counter;
+  startupWarmups: Counter;
   cutoverColdFallbacks: Counter;
   overhead: Histogram;
   laneStarts: Counter;
@@ -163,6 +164,10 @@ function create(meter: Meter): Instruments {
         description: "Org admission override reads that fell back to preset capacity",
       },
     ),
+    startupWarmups: meter.createCounter("capybara.isolation.startup_warmups", {
+      unit: "{revision}",
+      description: "Replica warm-up outcomes per isolated revision, by reason",
+    }),
     cutoverColdFallbacks: meter.createCounter("capybara.isolation.cutover_cold_fallbacks", {
       unit: "{cutover}",
       description: "Isolated revision cutovers that reached their warm-up deadline",
@@ -545,6 +550,14 @@ export class IsolationObserver {
       ...this.labels(call),
       outcome,
       ...(reason !== undefined && { reason }),
+    });
+  }
+
+  startupWarmup(reason: "ready" | "read_failed" | "timeout" | "shortfall"): void {
+    instruments().startupWarmups.add(1, {
+      plugin: this.plugin,
+      revision: this.revisionLabel,
+      reason,
     });
   }
 

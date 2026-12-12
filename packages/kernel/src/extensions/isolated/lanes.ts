@@ -1038,6 +1038,15 @@ export class IsolatedLanes {
     }));
   }
 
+  warmStatus(targets: readonly WarmLaneTarget[]): number {
+    let ready = 0;
+    for (const { mode, orgId, count } of targets) {
+      const group = this.groups.get(JSON.stringify([this.options.revision, mode, orgId]));
+      if (group) ready += Math.min(count, this.readyLanes(group));
+    }
+    return ready;
+  }
+
   /** Keeps serving admission independent of staging and respects the shared process quota. */
   async prewarm(
     targets: readonly WarmLaneTarget[],

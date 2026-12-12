@@ -7,6 +7,7 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import type { KernelLogger } from "../../log.js";
+import { enabledExtensionsByOrg } from "../enabled.js";
 import type { ServingMode, WorkKind } from "./lane-groups.js";
 
 export const MINUTE_MS = 60_000;
@@ -192,6 +193,18 @@ export class LaneDemandStore {
       delay,
     );
     this.timer.unref();
+  }
+
+  /** Policy calls cannot spend their whole deadline starting a child on a new replica. */
+  async policyOrgs(plugin: string, limit: number): Promise<string[]> {
+    // org-filter: deployment-wide policy warm hints, checked against the exact grant before launch
+    return asPlatform("read enabled policy groups", async () => {
+      const rows = await enabledExtensionsByOrg(this.kdb.db, [plugin])
+        .orderBy("enabled_org.id")
+        .limit(limit)
+        .execute();
+      return rows.map((row) => row.org_id);
+    });
   }
 
   async read(plugin: string, revision: string, limit: number): Promise<LaneDemandSample[]> {

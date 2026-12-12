@@ -416,18 +416,11 @@ export class KernelLifecycle
     // channel connection. An extension's `ctx.bus` subscription made during the load already
     // receives messages (the bus has no gate). The required pins and config-declared extensions are
     // all known here; the pass after the bootstrap step's second pass checks again what that pass
-    // added (optional and builtin plugins, whose queue workers start with it), and a refusal there
-    // closes the kernel, stopping its roles.
+    // added (optional and builtin plugins) before opening the role gates.
     await this.bootstrapReview.atStart({ ...(await reviewInput()), enforce: true });
     this.checkpoint();
-    // the extension queue workers the load defined start only now
-    this.host.openWorkers();
-    // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
-    // start gate: their timers are armed at application bootstrap, but no tick runs before the
-    // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's
-    // supervisor and webhook inbound
-    worker?.start();
-    if (gateway) await gateway.start(() => this.checkpoint());
+    await this.shutdown.trackInFlight(this.host.warmBeforeServing(this.shutdown.signal));
+    this.checkpoint();
     // Routes stay mounted and are resolved live: 503 extension.unavailable after an extension is revoked, back after it reloads (C17)
     this.http.mountPlugins(this.host.routeTable());
     // 订阅插件生命周期主题后补一次 reconcile（启动加载期间错过的消息，并写下第一轮心跳）
@@ -460,6 +453,17 @@ export class KernelLifecycle
       await this.extensionLifecycle.reconcile("bootstrap-review");
       this.checkpoint();
     }
+    // Include revisions added or approved by the second pass before claiming work.
+    await this.shutdown.trackInFlight(this.host.warmBeforeServing(this.shutdown.signal));
+    this.checkpoint();
+    // the extension queue workers the load defined start only now
+    this.host.openWorkers();
+    // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the
+    // start gate: their timers are armed at application bootstrap, but no tick runs before the
+    // worker role opens the start gate here; the runOnStart jobs run then), the gateway role's
+    // supervisor and webhook inbound
+    worker?.start();
+    if (gateway) await gateway.start(() => this.checkpoint());
     // The extra manifest's defaults (the platform default theme), at every start whether or not
     // the step ran in it (compose's `init` usually ran it): its themes exist only once the second
     // pass imported them. A no-op once applied or once a super admin chose; never fails the start
