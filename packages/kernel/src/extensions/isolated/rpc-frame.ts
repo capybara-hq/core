@@ -1,3 +1,4 @@
+export const STREAM_FRAME_BYTES = 8 * 1024;
 export const VERSION = 1;
 export const HEADER_BYTES = 4;
 // Bit 31 marks a JSON length followed by JSON metadata and the raw binary tail.
@@ -79,9 +80,9 @@ export function frameError(frame: { code: IsolatedRpcErrorCode; detail?: string 
 }
 
 /** One pull response or granted write. Stream owners account for credit per handle. */
-export class RpcByteChunk {
+export class RpcByteChunk<T = unknown> {
   constructor(
-    readonly metadata: unknown,
+    readonly metadata: T,
     readonly bytes: Uint8Array,
   ) {}
 }
@@ -95,6 +96,8 @@ export type RpcRequest = Message & {
 };
 export type RpcFrame =
   | RpcRequest
+  | (Message & { t: "data"; payload: RpcByteChunk<number> })
+  | (Message & { t: "credit"; bytes: number; events: number })
   | (Message & { t: "reply"; payload: unknown })
   /**
    * `detail`: only from a peer configured to send it (the child), only on `failed`: the sanitized
@@ -117,7 +120,7 @@ export const isMethod = (value: unknown): value is string =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-function validateDecoded(value: unknown, depth = 0): void {
+export function validateDecoded(value: unknown, depth = 0): void {
   if (depth > MAX_JSON_DEPTH || (typeof value === "number" && !Number.isFinite(value))) {
     throw new IsolatedRpcError("invalid");
   }
@@ -145,6 +148,26 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
   const common = { v: VERSION, id: value.id } as const;
   const payload = binaryPayload ? new RpcByteChunk(value.payload, binaryPayload) : value.payload;
   switch (value.t) {
+    case "data":
+      if (
+        count === 4 &&
+        isId(value.payload) &&
+        binaryPayload?.length &&
+        binaryPayload.length <= STREAM_FRAME_BYTES
+      ) {
+        return { ...common, t: "data", payload: new RpcByteChunk(value.payload, binaryPayload) };
+      }
+      break;
+    case "credit":
+      if (
+        !binary &&
+        count === 5 &&
+        isId(value.bytes) &&
+        (value.events === 0 || isId(value.events))
+      ) {
+        return { ...common, t: "credit", bytes: value.bytes, events: value.events };
+      }
+      break;
     case "request":
       if (
         count === 6 &&
@@ -247,6 +270,18 @@ function jsonBytes(value: unknown, limit: number, depth = 0): number {
     default:
       throw new IsolatedRpcError("invalid");
   }
+}
+
+/** Bound the serialized snapshot before copying any event into the stream. */
+export function encodeRecord(value: unknown, limit: number) {
+  if (jsonBytes(value, limit) > limit) throw new IsolatedRpcError("invalid");
+  const json = JSON.stringify(value);
+  const length = Buffer.byteLength(json);
+  if (length > limit) throw new IsolatedRpcError("invalid");
+  const record = Buffer.allocUnsafe(length + 4);
+  record.writeUInt32BE(length);
+  record.write(json, 4);
+  return record;
 }
 
 export function readFrameHeader(header: Buffer): { length: number; binary: boolean } {
