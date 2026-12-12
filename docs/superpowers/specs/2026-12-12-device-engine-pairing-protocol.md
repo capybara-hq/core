@@ -33,7 +33,7 @@ rollback is unsupported. Require a cold restart and fresh enrollment checks afte
 Two functions are missing. The following concrete split minimizes privileged components.
 
 1. **An independent provisioning authority** owns a durable, linearizable conditional register
-   per provisioned host slot and a signing key outside the application's backup, restore,
+   per deployment lineage across host slots and a signing key outside the application's backup, restore,
    administrator and credential domains. Use an existing infrastructure provisioning service
    if it meets this contract. It must retain issued maxima and tombstones across restore,
    reject rollback and split brain, and stop signing if continuity cannot be proved. Use an
@@ -49,12 +49,40 @@ Two functions are missing. The following concrete split minimizes privileged com
    The supervisor owns no plugin-facing endpoint. Integrate with the existing host preparation
    flow only after verifying the installer and service images independently.
 
-This choice adds an online infrastructure dependency. The authority signs a fresh read for
-each admission and liveness renewal. Loss of that path stops service. No separate identity
-registry, shared plugin secret or external service holding Engine sockets is needed.
-Unmanaged Compose, including a plain first start on an existing machine, lacks these
-guarantees. Do not silently enroll it. A future local hardware implementation would need
-equivalent first-issuance, non-cloning, reset detection and rollback semantics.
+### Proposed local admission profile
+
+Keep the independent root off the ordinary request path. Consult it for enrollment, changes
+(including recovery and retirement) and every cold start of the supervisor or protected
+stores. During one uninterrupted boot only the enrolled host supervisor may authorize
+operations and renewals. This avoids requiring users to operate an external signer per
+request. Trusted first provisioning still needs the root. No user copies Engine IDs.
+
+- The root conditionally delegates one domain, active head, boot sequence, host key and
+  ephemeral supervisor key. Record the outstanding delegation **before** returning it.
+  The root cannot activate a competing boot, change assignments, retire the domain or
+  report a successful remote freeze until it has a verified surrender or independent
+  physical fence. A pending change at the root does not itself stop a partitioned host.
+  Return pending to the administrator until §6 completes. Neither expiry nor a new slot
+  releases this exclusion.
+- Require one OS-enforced supervisor instance, exclusive ownership of all guard admission
+  channels and a non-exportable boot key. Use a host-protected monotonic conditional head
+  outside disk snapshots for boot sequence, delegated revision, freeze phase and drain
+  journal digest. Bind each update to the preceding head. Never sign against a lower,
+  missing or conflicting head. Require a mechanism that disables old boot keys and
+  listeners before issuing a restart certificate. A PID file or filesystem lock alone
+  cannot fence a restored VM. Loss of the supervisor closes guard channels and streams.
+  No hot standby, live snapshot restore or concurrent execution of two boot instances.
+- At cold start fence prior processes and sockets, verify protected storage continuity
+  and reconcile the local head against the independent root. Start with a fresh boot
+  sequence, keys and empty reservations. A frozen or incomplete transition may resume
+  only in its recorded restricted phase. Never reopen from the last active certificate.
+  While the root is offline an intact delegated boot can continue under unchanged policy
+  and can always freeze locally. No cold start, new delegation or reassignment can finish.
+- Every admission still requires fresh authenticated local authorization and live D and I
+  measurements in paired mode. No cached peer result. Loss of local exclusivity, protected
+  state, control liveness or any required measurement closes the path. The root cannot
+  promise immediate remote revocation during a partition. If that guarantee is required,
+  this profile must remain disabled pending a different availability decision.
 
 ### Host evidence
 
@@ -86,13 +114,13 @@ paired mode or refuse. Never infer absence from an unreachable daemon.
 
 | Owner | Durable contents | Access and failure rules |
 | --- | --- | --- |
-| Independent authority | Slot, host public key, unique domain, ever-issued flag, monotonic revision, highest reserved generation, phase, transition ID, mode, protocol floor, public manifest digest, evidence digest and retired domains | Atomic compare-and-set on exact previous revision and digest. Every mutation advances revision, including freezes and cancelled preparations. Never recycle generations or slots. |
+| Independent authority | Lineage, slot history, outstanding delegation, host public key, unique domain, ever-issued flag, monotonic revision, highest reserved generation, phase, transition ID, mode, protocol floor, public manifest digest, evidence digest and retired domains | Atomic compare-and-set on exact previous revision and digest. Every mutation advances revision, including freezes and cancelled preparations. Never recycle generations or slots. |
 | Platform PostgreSQL | Singleton deployment row mirroring the signed authority state and a transition row per random transaction ID with expected revision, proposed generation, opaque candidate commitment, approval binding, receipts and status | Platform-only service access. Restrict extension logins. Unique domain/generation and transaction constraints. No external action inside a database transaction. The row cannot override the register. |
-| Host supervisor | Host credential, approved service graph, registered process incarnations and transition journal | Private host storage outside Compose. Seal keys to the provisioned host. Recover journal entries only against fresh authoritative state. Rebuild the live inventory under a closed fence. |
+| Host supervisor | Host credential, protected boot and phase head, approved service graph, member set and drain journal | Private host storage outside Compose. Seal keys to the provisioned host. Recover journal entries only against fresh authoritative state. Rebuild the live inventory under a closed fence. |
 | Each guard | Its own signing and transport keys, role assignment commitment, comparison key, accepted public manifest and prepared transaction | Separate restricted persistent stores outside stage, shared volumes and backups available to kernels. Atomic durable replacement before acknowledgement. A missing store blocks service. |
 | Each kernel replica | Public trust bundle plus a short-lived role and incarnation scoped mutual TLS credential | Inject at authenticated startup over a private mount. No guard signing key, comparison key, enrollment capability or raw socket. Expire and revoke on fencing. |
 
-For each slot, the register head contains the revision and a hash of the complete state.
+For each deployment lineage, the register head contains the revision and a hash of the complete state.
 Append the proposed state with its predecessor hash, force it durable, then atomically advance
 the independently protected head from the expected predecessor. Sign only the committed
 entry. Ignore losing branches. A current read fetches the head, verifies the corresponding
@@ -100,6 +128,31 @@ journal entry and binds the caller's fresh nonce to that exact revision. Failure
 either side or prove continuity denies signing. The signing service must never serve a
 restored journal from a cached head. The independent head and host credential are irreducible
 infrastructure requirements in this proposal.
+
+### Exactly one preparation and restore detection
+
+At reservation bind the independent head to one transaction ID, predecessor, target generation,
+domain, host and ordered role list. Each guard durably seals a canonical private assignment
+record with those fields, its key versions, comparison key commitment, identity commitment,
+mode, layout and a fresh private random salt. Sign its digest and transaction together.
+The authority CAS binds the **ordered role digests**, approval digest where required and
+manifest to that single preparation before installation. Device-only binds explicit absence.
+Reject another prepared value even for the same transaction and revision. Each durable
+installation receipt names that digest and head. Recompute from the actual private records
+and verify key possession on restart. Keep mutable admission and spent-ticket state in the
+separate protected boot journal. An unchanged assignment digest cannot restore that journal.
+
+A matching pairing revision cannot distinguish an earlier PostgreSQL snapshot with revoked
+grants still enabled. Require independently protected database continuity through the last
+acknowledged security write, including approval, grant and outbox state. For example, a
+trusted storage layer can advance a non-rollbackable authenticated commit head before
+acknowledging durability and verify the complete chain on mount. Enforce exclusive mounts
+and fence live storage replacement. A database-local sequence or pairing row is insufficient.
+Without continuity, quarantine the restored database even at the same revision. Deny old
+sessions, grants, approvals, outbox deliveries and queued work. Re-establish administrator
+authority independently, reconcile effects, rebuild permissions from trusted records or
+fresh reviews and issue new work under the recovered generation. Never replay a restored
+queue. Check current authorization and boot fencing at consumption even after a clean restart.
 
 The authority certifies the host and approved manifest digest. The manifest binds distinct
 role verification keys and TLS identities, destinations and minimum protocol to the domain
@@ -115,10 +168,20 @@ specific commitment crosses into protected transition storage. Do not put it, cr
 proofs or replayable handles in configuration, environment, user-visible responses, audit,
 logs, tracing or support bundles. Audit actor, operation, generation, outcome and reason code.
 
+The root revision orders control changes. A separate active manifest revision remains
+fixed for the life of a delegation. Staging a new transaction advances the control head
+without silently rewriting the delegated manifest. Every guard and replica must match
+the latter exactly. A local freeze can only narrow the delegation.
+
 ## 4. Creation and commit
 
 1. The trusted provisioning system allocates a previously unused host slot from its own
-   inventory. A caller cannot select a new name to bypass a used slot. The authority
+   inventory. The root tracks the deployment lineage independently of host names, disks and
+   slot IDs. Bind a replacement to its predecessor and retire the old delegation under §6
+   before authorizing another host. Require independent provisioning evidence that a new
+   slot has no prior lineage or inherited deployment resources. Unknown provenance blocks
+   creation. A new project name, replacement machine or restored data cannot claim virgin
+   status. For a genuinely new lineage the authority
    atomically consumes the virgin state, records the domain and first reserved generation,
    and issues a signed, expiring creation capability bound to host key, layout, mode,
    transaction and nonce. Present it via the private host channel with proof of possession.
@@ -127,7 +190,7 @@ logs, tracing or support bundles. Audit actor, operation, generation, outcome an
 2. The supervisor starts only closed listeners and provisions the guards. Each guard measures
    its own daemon and exchanges authenticated evidence as in §5. Require distinct identities
    in paired mode. Bind each prepared receipt to its role, keys, transaction, generation,
-   layout and private candidate commitment. Both sign the same ordered set of receipts.
+   layout and private candidate commitment. Each required guard signs the ordered receipt set.
    Device-only requires the supervisor's positive absence evidence in place of I.
 3. Serialize platform transitions with a deployment lock outside transactions. Persist intent
    and outbox work together. Use the transaction ID and step as the external idempotency key.
@@ -135,13 +198,15 @@ logs, tracing or support bundles. Audit actor, operation, generation, outcome an
    but closed after all preparations match. Install the same manifest in all required stores,
    collect durable acknowledgements and verify the actual graph again. Only then conditionally
    advance the authority to active and mirror its signed receipt in PostgreSQL.
-4. Require exact agreement at admission. A crash between any writes leaves mismatching
+4. Before normal admission obtain the exclusive boot delegation and complete guarded
+   startup under a startup-only gate. Preparation probes are private control traffic.
+   They cannot issue launch or cleanup permits. Require exact agreement at admission. A crash between any writes leaves mismatching
    participants closed. Read back an uncertain external result by transaction ID before
    continuing. Resume only an authenticated, identical pending operation. A replay must return
    the recorded outcome without repeating enrollment. Burn abandoned generations. Never
    repair an old active snapshot by automatically copying a newer record over it.
 
-## 5. One business operation
+## 5. Logical requests and Engine operations
 
 Use mutually authenticated TLS with distinct client, server and peer roles. Restrict peer
 traffic to private Unix sockets. Use length-delimited deterministic CBOR with a fixed schema,
@@ -152,38 +217,82 @@ kernel connection. Disable early data and cross-request reuse. All steps share t
 bounded acquisition deadline measured locally. A signed timestamp alone cannot establish
 freshness.
 
-1. **Challenge.** Before dialing, enforce current grant, epoch, realm, destination, operation,
-   limits and local configuration. On authenticated ingress bind the nonce and channel to
-   domain, generation, revision, mode, destination, caller incarnation, operation digest and
-   deadline. Include method, versioned target, canonical query, allowed headers, body length
-   and digest, and expected upgrade in the operation digest. No business bytes yet.
-2. **Measure.** The target guard reserves one direct socket. In paired mode obtain a fresh
-   peer measurement on the other guard's own socket for this challenge. Peer requests do
-   local measurement only, with reserved bounded capacity to avoid recursion. Check liveness
-   and read bounded, fully framed versioned info. Require a unique valid ID, no trailing
-   bytes and a reusable socket. Reject ambiguous JSON, connection close or redial. Check
-   stored assignments and any additional pin. Exchange tags only on the peer channel.
-3. **Ready.** Obtain a nonce-bound signed active read from the authority via the supervisor.
-   Bind the supervisor's fresh graph evidence, authority receipt, challenge and random
-   reservation handle to the same transcript. Each required guard signs the transcript
-   after checking both assignments and inequality, or positive absence for device-only.
-   Keep the measured sockets and peer session live. The kernel verifies the authority,
-   supervisor and required role signatures against provisioned keys and exact pending
-   challenge, then rechecks live grants before sending the request on that channel.
-4. **Dispatch.** Route through the existing private ACL and back to the same guard. Use a
-   one-use internal handle tied to the reservation. Reject injected fields, changed bodies,
-   ambiguous framing and extra requests. Strip all control fields. Under a local dispatch
-   lock shared with freeze, verify current health and obtain a final fresh active read bound
-   to a new nonce and this reservation. Consume once and write only on the original measured
-   socket. No retry or proxy redispatch. A freeze racing this read must account for every
-   already authorized operation before declaring the domain fenced.
-5. **Finish.** Preserve response limits and projection, including failures. Only the approved
-   exec-start 101 reaches the device client. Internal isolation attach uses the same proof.
-   Apply to inventory, capacity, startup and cleanup too. Close on cancellation, revocation,
-   peer loss or failed liveness renewal. Bound renewal intervals and expiry by the stricter
-   of the grant freshness window and operation lease. Require fresh nonce-bound authority
-   and peer evidence at renewal. Release resources exactly once. A new request or reconnect
-   starts at step 1. Record uncertain effects for reconciliation without blind replay.
+### Parent admission and the ACL
+
+Before dialing, check current grant, epoch, realm, destination, limits and configuration.
+Bind a parent nonce to the authenticated kernel incarnation, TLS exporter, owner, domain,
+boot, revision, role, generation, destination, deadline and canonical logical request digest.
+Cover method, versioned target, exact query, security-relevant headers, body length and hash
+and upgrade intent. Authenticate the owner independently of an owner header.
+
+Before any kernel business bytes, the ingress obtains a live proof as below for the parent.
+The kernel verifies the root delegation, fresh supervisor signature and required guard
+signatures, then rechecks live grants. Route the logical request through the existing private
+HAProxy ACL. At its return socket verify a one-use correlation handle, recompute the same
+logical digest after stripping only specified transport fields and reject ambiguity,
+mutation, extra requests and injected internal headers. Denial cancels the reservation.
+Do not expose new methods, inspect, start, raw info or control routes through either ACL.
+
+For a byte-equivalent direct device operation, use the parent reservation once on the same
+measured socket after the ACL check. For a compound isolation request consume the parent
+only as authorization to enter a closed guard state machine. Close its probe sockets.
+The returned logical request cannot be sent to the daemon as a substitute for its children.
+A local budget response needs no daemon write. Keep the parent's authenticated channel,
+revocation fence and lifetime attached to every dependent operation.
+
+### Closed set of children
+
+Follow [engine-proxy.ts](../../../packages/kernel/src/extensions/isolated/engine-proxy.ts).
+Each row is a permitted derivation inside the trusted guard. No kernel or plugin can supply
+a child template, arbitrary path, mount, target or next sequence number.
+
+| Parent | Permitted steps in order |
+| --- | --- |
+| Launch (lines 184–231) | Reserve capacity, stage and verify binds, reconstruct the restricted container from approved image, class, mounts, incarnation and owner. Bind the exact rebuilt create body. Only a validated 201 with a valid ID and no warnings permits a separately proved start for that ID after verifying binds again. |
+| Removal (lines 428–451) | Resolve ID to name by inspect if needed. Acquire the name lock and inspect again under it. Only the locked result selects the immutable DELETE ID. Preserve terminal-only versus owner-checked forced removal, exact query and vault cleanup rules. |
+| Attach (lines 589–629) | Inspect the immutable ID, verify owner, then bind a separate attach to that ID and exact query. Check the 101 and TCP upgrade before releasing bytes. Count the tunnel until both ends close. |
+| Reads | Bind projected info, pinned image inspect and filtered terminal listing individually. Sanitize non-success responses. A measurement never doubles as a returned info response. |
+| Abandoned launch | Cancel normal children. Only a supervisor-issued cleanup parent linked to the failed launch, recorded owner and validated created ID may run the restricted discard DELETE. If proof fails, retain the vault and reconcile later. During freeze require §6 drain authority. |
+| Guard startup (lines 642–654) | The supervisor issues a boot-only internal parent for capacity info when needed and the exact startup inventory query. Recover vaults before opening ingress. Enable private local probe handlers first on both guards, without recursively starting inventory or requiring a kernel caller. |
+
+For each child authenticate the parent digest, monotonically increasing sequence, previous
+validated result digest, owner, allowed transition, derived exact wire request digest,
+deadline, generation and boot. The guard maintains one next step under a parent lock.
+Reject gaps, replay, cross-parent substitution and execution after cancellation. Consume
+each sequence and reservation once. A failed or uncertain step terminates that chain.
+Independent maintenance parents are narrowly typed, issued once and cannot authorize a
+normal launch. Internal operations never add a route to the frontend ACL.
+
+### Proof and dispatch for every physical operation
+
+1. Reserve a **new direct socket for each child**. Use the same proof procedure for parent
+   readiness. Check direct peer ownership, liveness and bounded, fully framed versioned info
+   on that socket. Require one valid canonical ID and a reusable connection. Reject ambiguous
+   JSON, trailing bytes, EOF or redial. In paired mode the opposite guard measures on its
+   own fresh socket for this nonce, with bounded non-recursive probe capacity. Check stored
+   assignments, pins and unequal common-key tags privately. Keep both sessions live.
+2. Bind the operation transcript, proof nonce, both socket reservations in paired mode,
+   supervisor graph evidence and exact delegated boot to signed role endorsements. Verify
+   them at the consuming guard and supervisor. The kernel verifies parent endorsements.
+   No child inherits a previous probe. Keep private details off the kernel channel.
+3. Under the guard dispatch lock obtain the final asynchronous single-use authorization from
+   the unique supervisor. Under its serialized gate the supervisor checks phase and boot,
+   inserts the operation into its outstanding set **before** issuing the permit and refuses
+   new normal permits after freeze begins. Count lost replies and unresolved writes until
+   positively reconciled. Register parent reservations and active streams separately.
+4. After the **last await**, synchronously recheck the local freeze latch, permit, boot,
+   nonce, parent and sequence, owner, grant and cancellation fences, deadlines, peer and
+   socket liveness, and immutable request bytes. Reject on any mismatch. With no yield,
+   callbacks or further asynchronous preparation, consume the reservation, transfer its
+   count to in-flight and enqueue the first write on that exact socket under the same lock.
+   This is the guard dispatch linearization point. Never reconnect, retry or redispatch.
+   Uncertain writes stay counted. Freeze intents racing a previously issued permit must
+   wait for the guard barrier in §6 before claiming a completed fence.
+5. Enforce response limits, projection and backpressure. Only validated device exec-start
+   can expose a duplex to the device client. Renew live supervisor and required peer proofs
+   within the stricter of the grant freshness window and operation lease. Close on loss,
+   expiry or revocation. Release capacity once, after close and effect reconciliation.
+   Any reconnect needs a new parent and fresh measurements.
 
 ## 6. Fencing, replacement and recovery
 
@@ -191,6 +300,7 @@ Reserve the next generation and unique transition at the authority before reques
 consent. While pending, only the old assignments can serve, and only if still fully proven.
 Bind the pending record to the active manifest. A new reservation cannot reactivate blocked
 assignments. On cancellation, consume the transaction and invalidate its approvals.
+Cancellation after freezing leaves the domain closed.
 
 Before confirmation, privately measure candidates in quarantine with no business ingress.
 Bind single-use interactive super admin consent to the exact transition, prior revision,
@@ -199,10 +309,38 @@ Authenticate the actor again at commit. Reject org, plugin, setup-token and unat
 approval. Show role and impact without identifiers. Do not let a restored approval authorize
 a different transition.
 
-Freeze the authority first. Refuse new normal reservations, cancel pending handles, close
-101s and quiesce all issuers. A freeze is a request to stop. Completion requires the
-following signed receipts over a fresh barrier nonce, transaction, old generation and
-registered member set.
+### Two barriers and irreversible drain closure
+
+1. **Freeze normal admission.** Record change intent at the root when reachable. The
+   supervisor can also initiate an emergency freeze without it. Under the serialized
+   admission gate stop membership, normal permits and renewals, seal the exact member
+   list and CAS the protected local head from active to freezing. Release the gate before
+   waiting for any guard. Deliver a latched stop to each guard, cancel pending handles,
+   close streams and cross every dispatch lock. A stop can latch during an asynchronous
+   permit read. A write that won the race remains counted, including partial writes.
+   Reconcile issued, cancelled, dispatched and uncertain entries against each guard.
+   No new normal write can linearize after the last lock barrier. A missing member
+   requires positive physical fencing. The durable frozen receipt after that barrier
+   linearizes completion of the normal freeze. It does not certify zero workloads.
+2. **Restricted drain.** Only after the first barrier CAS to draining with a sealed finite
+   inventory of old workloads and permitted cleanup steps. Bind each ticket to a unique
+   transaction, barrier nonce, old assignment, boot, guard, workload, step and sequence.
+   Before issuing a final drain permit, CAS that exact ticket from unspent to spent and
+   outstanding under the protected head while still draining. Require the same live
+   measurements and synchronous dispatch checks as §5. No new launches. Never reissue
+   on lost acknowledgement or restart. Reconcile an uncertain effect by independently
+   verified inventory. If further cleanup is necessary require a separately authorized
+   transition with fresh evidence. An unknown journal blocks recovery.
+3. **Seal and count.** Under the same admission gate CAS draining to drain-closed,
+   irrevocably invalidating all unspent tickets and stopping issuance and renewal.
+   After closure latch both paths shut and cross **all** dispatch locks again, including
+   cleanup and startup. Reject late replies and reconcile every outstanding permit and
+   effect. Only now collect zero counts. Reboot cannot revert drain-closed to draining.
+   After collecting the receipts below, the root records the signed final barrier and
+   surrender by CAS before any replacement delegation. No issuance lock is held while waiting for a guard lock.
+
+Require the following signed receipts over the same final head, fresh barrier nonce,
+transaction, old generation and sealed member set.
 
 | Signer | Required evidence |
 | --- | --- |
@@ -210,12 +348,7 @@ registered member set.
 | Each old guard or trusted host fence | Dispatch lock crossed, zero pending sockets, active streams and in-flight operations, uncertain effects accounted for, old socket access revoked before reassignment |
 | Kernel roles and workload owners | No outstanding launches, queued old-generation work fenced, device holders and isolation lanes reconciled with actual inventory, including sandbox sidecars, restartable containers and orphan processes |
 
-Use a separate drain-only phase for verified stop and cleanup of recorded old workloads.
-Authorize only that finite inventory under the frozen transition with the same dual proofs,
-using a signed drain authorization in place of the normal active read. Bind it to one
-allowed cleanup operation, old assignment, barrier nonce and workload. Reject unrelated
-operations, especially new launches. Then close that path and collect final zero counts. Preserve device files and provider
-binding. [SandboxService](../../../packages/kernel/src/sandbox/sandbox.service.ts) fences
+Preserve device files and provider binding. [SandboxService](../../../packages/kernel/src/sandbox/sandbox.service.ts) fences
 individual lifecycle calls. Its leases and empty database results cannot prove host drain.
 If a member cannot respond, require independent host evidence of process termination,
 disabled restart and inaccessible sockets plus reconciled workload inventory. If the old
@@ -241,7 +374,7 @@ images even with valid old signatures. Use a closed maintenance window if necess
 
 Extend the [fake matrix](../plans/2026-12-12-device-engine-pairing.md#fake-acceptance-matrix)
 with a conditional register fake, host supervisor fake and fault barriers at each durable
-write, final active read and dispatch lock. Restore every combination of application stores
+write, final local permit read and dispatch lock. Restore every combination of application stores
 against a newer head. Simulate a missing head, reused host slot, forged receipt, dead peer,
 hidden route, stale approval, swapped candidate, disconnected issuer and old image restart.
 Assert no second creation, no lower generation, no premature fence receipt, no business bytes
@@ -249,10 +382,28 @@ before proof and no daemon write on a substituted socket. Verify one successful 
 one measured operation per serial and one release per reservation. Test both modes and
 both initiating roles where enabled. No real Engine is required for these tests.
 
-Independent review must accept the provisioning root and its availability cost, validate
-host enforcement and drain coverage, and review the wire encoding, key custody and crash
-protocol before implementation. A fake pass cannot establish any real host capability.
-Multi-host management and provider migration remain outside this proposal.
+| Additional negative case | Observable refusal |
+| --- | --- |
+| ACL body mutation, forged start, repeated sequence, swapped inspect result, direct startup inventory from a kernel | Zero unauthorized daemon writes. Each legitimate create, start, inspect, delete, attach and boot read has its own measured serial and single consumption. |
+| Same revision with altered guard secret, second preparation or restored PG granting revoked access | Reject mismatched private digest or conflicting CAS. Without database continuity no resumed permission, approval, queue delivery or deployment activation. |
+| Replacement on a new slot while the old host is partitioned, duplicate supervisor or restored boot key | No second delegation, successful remote freeze or replacement activation. |
+| Root unreachable during uninterrupted boot, then peer loss or cold restart | Only the intact delegated boot with both live measurements may operate in paired mode. Missing peer or restart yields zero admission. |
+| Pause after final permit read, then latch freeze, revoke or close socket | No first write after latch. A write already queued remains counted through reconciliation. No premature zero receipt. |
+| Crash after drain spend, replay after restart, race late cleanup with drain-closed | No second dispatch, no reopened ticket and no final receipt until both barriers and the final inventory agree. |
+
+### Implementation boundary
+
+The existing code supports immediate work on fake transcripts, canonical request and child
+validation, ACL regression tests, barrier scheduling and failure injection. Keep these
+behind closed admission. They require no external signer or production access.
+
+Independent security and operations decisions remain on the provisioning root, host-bound
+credentials, enforceable single-supervisor control, protected local and database continuity,
+physical fencing and acceptance of delayed remote revocation during a partition. Confirm
+that the intended installer can supply all of them automatically before promising ordinary
+Compose availability. If it cannot, keep the mode closed. No fallback to an unprotected
+local service or silent introduction of per-request external signing. Multi-host management
+and provider migration remain outside this proposal.
 
 ## AGENTS.md rules touched
 
