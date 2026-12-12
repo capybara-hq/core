@@ -14,6 +14,12 @@ import type { LoopSaturation } from "./loop-saturation.js";
  * in-flight calls dip under its lowered cap is not handed the full cap back at once.
  *
  * The constants are provisional until 2.7a measures them (coordinator decision 2026-12-09).
+ *
+ * Dominance is judged on reserved calls, not on demand (reserved plus queued): plan task 2.7b
+ * measured both on prod at a load the host carries (#1519). Judging on demand raised members'
+ * p95 under a heavy principal by 37% against the reserved rule, for the same heavy cost, while
+ * the reserved rule at a 40% target cost the heavy principal 2% of its calls for 21% better
+ * members' p95.
  */
 
 export const CAP_DECREASE = 0.75;
@@ -43,14 +49,7 @@ export class AdaptivePrincipalCap {
     { principals: new Set(), overflow: false },
   ];
 
-  /**
-   * `queuedWeight`: how much a principal's queued calls count toward dominance, 0 to 1
-   * (`adaptiveCapQueuedWeightPercent` / 100). At 0, dominance is judged on reserved calls only.
-   */
-  constructor(
-    private readonly saturation: LoopSaturation,
-    private readonly queuedWeight: () => number = () => 0,
-  ) {
+  constructor(private readonly saturation: LoopSaturation) {
     saturation.onWindow((utilization, target) => this.closeWindow(utilization, target));
   }
 
@@ -61,18 +60,9 @@ export class AdaptivePrincipalCap {
 
   /**
    * The unary in-flight cap for `principal`, which holds `reserved` of the extension's
-   * `totalReserved` unary calls on this replica and has `queued` of its `totalQueued` waiting;
-   * `base` is `maxUnaryPerPrincipal`. Dominance counts `reserved + w × queued` against
-   * `totalReserved + w × totalQueued`, `w` the queued weight (0: reserved calls only, as in 2.2i).
+   * `totalReserved` unary calls on this replica; `base` is `maxUnaryPerPrincipal`.
    */
-  limit(
-    principal: string,
-    base: number,
-    reserved: number,
-    totalReserved: number,
-    queued = 0,
-    totalQueued = 0,
-  ): number {
+  limit(principal: string, base: number, reserved: number, totalReserved: number): number {
     this.saturation.advance();
     this.remember(principal);
     if (this.factor >= 1) return base;
@@ -82,10 +72,7 @@ export class AdaptivePrincipalCap {
     // now" would rarely hold; a principal truly alone on the extension has no one here to
     // protect, and saturation from elsewhere is left to each extension's own dominant principal
     // (#1800 review L1).
-    const weight = Math.min(1, Math.max(0, this.queuedWeight()));
-    const demand = reserved + weight * queued;
-    const totalDemand = totalReserved + weight * totalQueued;
-    if (demand >= CAP_FLOOR && demand * 2 >= totalDemand && this.othersRecently(principal)) {
+    if (reserved >= CAP_FLOOR && reserved * 2 >= totalReserved && this.othersRecently(principal)) {
       this.dominantUntil.set(principal, window + 1);
     }
     const until = this.dominantUntil.get(principal);

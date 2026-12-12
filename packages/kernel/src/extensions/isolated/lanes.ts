@@ -466,7 +466,6 @@ export class IsolatedExtensionQuota {
         ...(callbackTiming?.utilization && { utilization: callbackTiming.utilization }),
         ...(callbackTiming?.now && { now: callbackTiming.now }),
       }),
-      () => this.limits().adaptiveCapQueuedWeightPercent / 100,
     );
     const current = limits();
     this.starts = {
@@ -671,14 +670,6 @@ export class IsolatedExtensionQuota {
         policy: undefined,
       }),
       this.admission.reserved("unary"),
-      this.admission.principalQueued({
-        org: call.org,
-        principal: call.principal,
-        conversation: undefined,
-        work: "unary",
-        policy: undefined,
-      }),
-      this.admission.queuedTotal(),
     );
   }
 
