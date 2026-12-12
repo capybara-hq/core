@@ -128,11 +128,11 @@ export function hostConsentText(
     case "never":
       return `${HOST_CONSENT_NEVER_TEXT} ${serviceId} did not start.`;
     case "timeout":
-      return `Nobody answered the question to allow ${serviceId} on the computer in time, so it did not start. The owner can answer it on the computer (capybara-device prompts list shows the questions waiting there). Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
+      return `The computer did not get a consent answer for ${serviceId}, so it did not start. The owner can check for a waiting question on the computer with capybara-device prompts list. Tell the user, and try again once only after they say they allowed it. ${HOST_CONSENT_NO_LOOP}`;
     case "not-now":
       return `The owner of this computer chose Not now for ${serviceId}, so it did not start. The computer will wait about five minutes before asking again. ${HOST_CONSENT_NO_LOOP}`;
     case "pending":
-      return `A question to allow ${serviceId} is still open on the computer. This request ran out of time waiting for an answer. Ask the owner to answer on the computer, then try again once they have allowed it. ${HOST_CONSENT_NO_LOOP}`;
+      return `A consent question is still open on the computer. This request to start ${serviceId} ran out of time waiting for an answer. Ask the owner to answer the open question on the computer before trying again. ${HOST_CONSENT_NO_LOOP}`;
     case "declined":
       return `The previous question to allow ${serviceId} was declined or went unanswered, so it did not start. The computer asks again in a few minutes. Ask the user first. ${HOST_CONSENT_NO_LOOP}`;
     case "changed":
@@ -389,20 +389,7 @@ export class HostServiceAccess {
         return { ...started, name };
       });
     };
-    try {
-      return await (r.call !== null ? whileDeviceStarting(r.call, start) : start());
-    } catch (error) {
-      if (error instanceof DeviceAccessError && error.code === "host_consent_missing") {
-        this.log.info("Host service start refused for consent", {
-          orgId: r.orgId,
-          deviceId: r.deviceId,
-          service: id,
-          reason: error.details?.reason ?? "unknown",
-          ...(error.details?.prompt !== undefined && { prompt: error.details.prompt }),
-        });
-      }
-      throw error;
-    }
+    return r.call !== null ? whileDeviceStarting(r.call, start) : start();
   }
 
   /**
@@ -991,15 +978,22 @@ export class HostServiceAccess {
       );
     } catch (e) {
       // the kernel's own refusal (step 5), told apart from a provider's of the same class
-      if (e instanceof HostConsentNever)
-        throw new DeviceAccessError("host_consent_missing", HOST_CONSENT_NEVER_TEXT, {
-          details: { reason: "never" },
+      const gateClosed = e instanceof HostConsentNever;
+      if (gateClosed || isProviderRefusal(e, "host_consent_missing")) {
+        const id = deviceServiceId(caller.extension, service);
+        const details: DeviceConsentRefusalDetails | undefined = gateClosed
+          ? { reason: "never" }
+          : consentDetailsOf(e);
+        this.log.info("Host service refused for consent", {
+          orgId: a.orgId,
+          deviceId: a.deviceId,
+          service: id,
+          reason: details?.reason ?? "unknown",
+          ...(details?.prompt !== undefined && { prompt: details.prompt }),
         });
-      if (isProviderRefusal(e, "host_consent_missing")) {
-        const details = consentDetailsOf(e);
         throw new DeviceAccessError(
           "host_consent_missing",
-          hostConsentText(details, deviceServiceId(caller.extension, service)),
+          gateClosed ? HOST_CONSENT_NEVER_TEXT : hostConsentText(details, id),
           { cause: e, ...(details !== undefined && { details }) },
         );
       }

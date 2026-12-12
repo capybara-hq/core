@@ -345,11 +345,13 @@ export function loopbackKey(ports: readonly number[] | undefined): string {
 function withSignal<T>(
   p: Promise<T>,
   signal: AbortSignal,
-  reason = () => signal.reason,
+  opts?: { reason: () => unknown; committed: () => boolean },
 ): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(reason());
+    const onAbort = () => {
+      if (!opts?.committed()) reject(opts ? opts.reason() : signal.reason);
+    };
     signal.addEventListener("abort", onAbort, { once: true });
     p.then(
       (v) => {
@@ -573,7 +575,7 @@ export class ServiceSupervisor {
    * digest answers `files_needed` before the running service is stopped.
    * With `ifRunning` a stopped service stays stopped and its stopped status is answered (R15).
    * Ensures of one name run one after another. A host ensure can receive a shared dialog refusal
-   * while still in the queue. The caller's signal bounds its wait and admission to launch.
+   * while still in the queue. Once a host launch commits, the caller gets its actual outcome.
    */
   ensure(
     spec: LocalServiceSpec,
@@ -595,10 +597,16 @@ export class ServiceSupervisor {
         ? undefined
         : (this.hostEnsures.get(question) ?? new Set<Promise<DeviceServiceStatus>>());
     const prior = pending?.values().next().value;
-    // Only consent is shared. A previous ensure may have lacked the files or failed its own launch.
+    // Share the answer to the question. Pending belongs to the wait that ran out of time.
     const shared = prior?.catch((error: unknown) => {
-      if (error instanceof HostConsentNeededError) throw error;
+      if (
+        error instanceof HostConsentNeededError &&
+        (error.reason === "not-now" || error.reason === "declined" || error.reason === "timeout")
+      )
+        throw error;
     });
+    let awaitingConsent = hostRequest !== undefined;
+    let launchCommitted = false;
     const run = this.serialize(name, async () => {
       if (shared) await shared;
       // a process that removed its socket is on its way out: it is not running for this ensure
@@ -619,6 +627,7 @@ export class ServiceSupervisor {
           await this.checkStoredEntry(name, spec.entry);
         }
         await hostRequest.consent.admit(hostRequest.service, signal);
+        awaitingConsent = false;
         signal.throwIfAborted();
       }
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
@@ -639,11 +648,17 @@ export class ServiceSupervisor {
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
       if (current) {
+        if (hostRequest) signal.throwIfAborted();
         current.stopping = true;
         await current.proc.stop(SERVICE_STOP_GRACE_MS);
         await current.gone;
       }
       const filesDigest = hostDigest ?? opts.filesDigest;
+      if (hostRequest) {
+        // Commit the launch in the same turn as the deadline check and starting it.
+        signal.throwIfAborted();
+        launchCommitted = true;
+      }
       return this.controlledStart(name, host, (startSignal) =>
         this.start(launch, network, key, startSignal, {
           ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
@@ -663,11 +678,13 @@ export class ServiceSupervisor {
         if (pending.size === 0) this.hostEnsures.delete(question);
       })
       .catch(() => {});
-    return withSignal(result, signal, () =>
-      hostRequest.consent.isAsking(hostRequest.service)
-        ? new HostConsentNeededError(name, hostRequest.service.digest, "pending")
-        : signal.reason,
-    );
+    return withSignal(result, signal, {
+      committed: () => launchCommitted,
+      reason: () =>
+        awaitingConsent && hostRequest.consent.isAsking()
+          ? new HostConsentNeededError(name, hostRequest.service.digest, "pending")
+          : signal.reason,
+    });
   }
 
   /** The launcher a start of this kind uses (the host launcher for a host service). */

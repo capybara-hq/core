@@ -108,7 +108,7 @@ const sameApproval = (s: { id: string; digest: string; entry: string }, service:
 export class HostConsent {
   /** One host-service dialog at a time. */
   private dialogs: Promise<unknown> = Promise.resolve();
-  private openQuestion: string | undefined;
+  private dialogOpen = false;
   /**
    * The refusals remembered per service id and files digest ({@link HOST_CONSENT_DECLINED_MS}):
    * this program's own memory, so a restart may ask once more.
@@ -159,8 +159,8 @@ export class HostConsent {
   }
 
   /** A caller's deadline can end its wait while the owner is still being asked. */
-  isAsking(service: DialogService): boolean {
-    return this.openQuestion === hostConsentQuestionKey(service);
+  isAsking(): boolean {
+    return this.dialogOpen;
   }
 
   /** True when admitted without a question; throws when refused without one. */
@@ -192,16 +192,16 @@ export class HostConsent {
             updated: c.services.some((s) => s.id === service.id),
           };
     const dialog = this.o.dialog?.();
-    if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "not-now");
+    if (!dialog) throw new HostConsentNeededError(service.id, service.digest, "timeout");
     // a few dialogs at a time per plugin, and per machine whatever the plugins are called
     if (!this.budget.take(service.plugin))
       throw new HostConsentNeededError(service.id, service.digest, "rate_limited");
-    this.openQuestion = hostConsentQuestionKey(service);
+    this.dialogOpen = true;
     let result: Awaited<ReturnType<Dialog["ask"]>>;
     try {
       result = await dialog.ask(q);
     } finally {
-      this.openQuestion = undefined;
+      this.dialogOpen = false;
     }
     const { answer, prompt } = result;
     if (answer === "allow") {

@@ -526,6 +526,18 @@ describe("host device services", () => {
   it("passes validated host consent details to the extension page action", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
+    const blocked = await machineOf(me, {
+      hello: { consent: consentOf({ hostServices: "never" }) },
+    });
+    const consentDetails = async (deviceId: string) => {
+      const res = await me.req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
+        payload: { actionId: "consent-details", payload: { deviceId } },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return JSON.parse(res.json().toast.en);
+    };
     const cases = [
       [{ reason: "pending" }, { reason: "pending" }],
       [
@@ -533,21 +545,23 @@ describe("host device services", () => {
         { reason: "timeout", prompt: "0a1b2c3d" },
       ],
       [{ reason: "timeout", prompt: "invalid-prompt" }, { reason: "timeout" }],
+      [{ reason: "unknown-reason", prompt: "0a1b2c3d" }, undefined],
     ] as const;
     try {
       for (const [answer, details] of cases) {
         setFakeHostRefusal(deviceId, KEY, answer);
-        const res = await me.req({
-          method: "POST",
-          url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
-          payload: { actionId: "consent-details", payload: { deviceId } },
+        expect(await consentDetails(deviceId)).toStrictEqual({
+          code: "host_consent_missing",
+          ...(details !== undefined && { details }),
         });
-        expect(res.statusCode, res.body).toBe(200);
-        expect(JSON.parse(res.json().toast.en)).toEqual({ code: "host_consent_missing", details });
       }
     } finally {
       setFakeHostRefusal(deviceId, KEY, null);
     }
+    expect(await consentDetails(blocked.deviceId)).toStrictEqual({
+      code: "host_consent_missing",
+      details: { reason: "never" },
+    });
   });
 
   it("refuses a person scope a tool handler builds or keeps past its page action", async () => {
@@ -884,8 +898,17 @@ describe("host device services", () => {
         code: "host_consent_missing",
         message: HOST_CONSENT_NEVER_TEXT,
       });
+    const logged = expect.objectContaining({
+      level: "info",
+      orgId,
+      deviceId,
+      service: KEY,
+      reason: "never",
+      msg: "Host service refused for consent",
+    });
     expect(logs.slice(before).filter((line) => line.context === HostServiceAccess.name)).toEqual([
-      expect.objectContaining({ level: "info", orgId, deviceId, service: KEY, reason: "never" }),
+      logged,
+      logged,
     ]);
     // refused by the kernel: nothing reached the machine, nothing was placed
     expect(asked).toBe(0);
@@ -970,7 +993,7 @@ describe("host device services", () => {
         expect(refusals).toEqual([
           expect.objectContaining({
             level: "info",
-            msg: "Host service start refused for consent",
+            msg: "Host service refused for consent",
             orgId,
             deviceId,
             service: KEY,
