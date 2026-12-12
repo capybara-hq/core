@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "93610de1c0e866757af2b20704283c80777976db"
+    "commit": "69b43f282beb009ca2d70a443fc4a91768080dc7"
   },
   "plugins": [
     {
@@ -98,8 +98,8 @@
       "name": "device-local",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-local",
-      "version": "0.1.0-rc.29",
-      "integrity": "sha512-eMO4dOtD47ObVWFkFaKq2Jd2aaVcw1mv9pAPt7RtpKur/ovK7uCrsa0C+EpgWqX34PE39sfSrf4GtoR11QBpFg==",
+      "version": "0.1.0-rc.30",
+      "integrity": "sha512-FgSeiBUhQqxPa7EYvZ6DSVlITOnXrb5TxAhp9Rz+Auq/iU+8JzndJ2hdq1DZXe0jUD6uqKWsGZgCiitMgPNP1g==",
       "required": false,
       "scope": "all"
     },
