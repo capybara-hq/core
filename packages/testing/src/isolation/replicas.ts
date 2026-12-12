@@ -163,6 +163,11 @@ export async function startIsolatedDualReplica(
   input: IsolatedDualReplicaInput,
 ): Promise<IsolatedDualReplica> {
   assertArchivePaths(input.extensions);
+  if (input.storage !== undefined) {
+    throw new Error(
+      "the storage option is startIsolatedTestKernel's only: the replicas run no bootstrap step",
+    );
+  }
   const postgres = isolatedPostgresOf(input);
   const cleanups: (() => Promise<unknown>)[] = [];
   const runners: Runner[] = [];
