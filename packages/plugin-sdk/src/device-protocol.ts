@@ -32,17 +32,34 @@ import {
 } from "./device-provider.js";
 import {
   type ExecNetworkReport,
+  MACHINE_CONSENT_EPOCH_RE,
+  MACHINE_CONSENT_MAX_REVISION,
   type MachineConsent,
   parseExecNetworkReport,
   parseMachineConsent,
 } from "./device-rules.js";
+import {
+  APPROVAL_KINDS,
+  type ApprovalKind,
+  type DeviceSignedOp,
+  type DeviceSignedResult,
+  KEY_FINGERPRINT_RE,
+  parseDeviceSignedOp,
+  parseDeviceSignedResult,
+  SIGNING_KEY_ID_RE,
+  type SignedAdmissionReason,
+  STATEMENT_DIGEST_ID_RE,
+  VERIFY_REASONS,
+} from "./device-signed-approval.js";
 
 /**
  * The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. Protocol 7 carries the operation's rules
- * in every operation scope and the machine's consent in the hello; no reader of an older major
- * is kept, so a machine of an older protocol signs in again.
+ * in every operation scope and the machine's consent in the hello. Protocol 8 adds signed
+ * approvals: the pinned keys in the hello and the `keys` event, signed approvals in the rules, the
+ * `signed` operation and the `signature.refused` event. No reader of an older major is kept, so a
+ * machine of an older protocol signs in again.
  */
-export const DEVICE_PROTOCOL_VERSION = 7;
+export const DEVICE_PROTOCOL_VERSION = 8;
 
 /**
  * The dial-in protocol `capybara-device` speaks (`<name>/<major>`, see `DIAL_IN_PROTOCOL_RE`): the
@@ -519,9 +536,11 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
 // ---- Protocol 7: scope-bearing operations ----
 
 /**
- * The operations the kernel asks a protocol 7 device to run: every user operation carries its
+ * The operations the kernel asks a protocol 8 device to run: every user operation carries its
  * admitted scope, with the operation's rules; there is no broad kill (`killTagged` / `killAll`).
- * The owner's consent changes only on the machine, which reports it ({@link DeviceConsentChanged}).
+ * The owner's consent changes only on the machine, which reports it ({@link DeviceConsentChanged}),
+ * or through a recorded signed statement the kernel delivers (`signed`, {@link DeviceSignedOp}:
+ * its result is a {@link DeviceSignedResult}).
  */
 export type DeviceOperation =
   | Exclude<DeviceOp, "killTagged" | "killAll">
@@ -538,7 +557,8 @@ export type DeviceOperation =
   | "backgroundStop"
   | "revokeOperation"
   | "bindInstance"
-  | "settings";
+  | "settings"
+  | "signed";
 /** Why a device refused a project path: the `refusal` of a `project_refused` outcome. */
 export type DeviceProjectRefusal = "other-connection" | "denied";
 /**
@@ -547,6 +567,39 @@ export type DeviceProjectRefusal = "other-connection" | "denied";
 export interface DeviceConsentChanged {
   type: "consent";
   consent: MachineConsent;
+}
+/** The most keys a machine pins ({@link DeviceHello.keys}). */
+export const DEVICE_PINNED_KEYS_MAX = 32;
+/** A key a machine pinned, as it reports it: the key's id and its fingerprint (`keyFingerprint`). */
+export interface DevicePinnedKeyReport {
+  keyId: string;
+  fingerprint: string;
+}
+/**
+ * The revision of a machine's pinned keys: `epoch` names one enrollment (a new `login` or
+ * `keys add` starts a new one, a clean slate), `revision` grows with every key added or removed
+ * within it (at most `MACHINE_CONSENT_MAX_REVISION`). Same shapes as the consent's.
+ */
+export interface DeviceKeysRevision {
+  epoch: string;
+  revision: number;
+}
+/** An event body: the machine's pinned keys changed while connected. */
+export interface DeviceKeysChanged {
+  type: "keys";
+  keys: DevicePinnedKeyReport[];
+  keysRevision: DeviceKeysRevision;
+}
+/**
+ * An event body: the machine refused a signed approval (or a widening part without one,
+ * `missing`) for an operation or a recorded statement; the kernel audits it. `digest` names the
+ * statement (`statementDigestId`), absent when there is none to name.
+ */
+export interface DeviceSignatureRefused {
+  type: "signature.refused";
+  kind: ApprovalKind;
+  reason: SignedAdmissionReason;
+  digest?: string;
 }
 /** When the machine keeps itself awake: never, while operations run, or while connected. */
 export type DeviceKeepAwake = "off" | "while-busy" | "connected";
@@ -584,6 +637,10 @@ export interface DeviceHello {
   instanceGeneration: string | null;
   /** Absent until the program can attest actual installed runtime/helper/environment bytes. */
   runtimeIdentity?: DeviceRuntimeIdentity;
+  /** The keys the machine pinned; absent when it has none (before enrollment, after `logout`). */
+  keys?: DevicePinnedKeyReport[];
+  /** The revision of the pinned keys ({@link DeviceKeysRevision}). */
+  keysRevision: DeviceKeysRevision;
 }
 /** A verified installed runtime/helper/environment identity bound to one instance generation. */
 export interface DeviceRuntimeIdentity {
@@ -658,12 +715,12 @@ export type DeviceResponseBody =
     };
 /** A response as the device produces it: its body with the envelope's `id`. */
 export type DeviceResponse = { type: "res"; id: string } & DeviceResponseBody;
-/** The bodies of protocol 7, by the envelope frame that carries them. */
+/** The bodies of protocol 8, by the envelope frame that carries them. */
 export interface DeviceBodies {
   hello: DeviceHello;
   req: DeviceRequestBody;
   res: DeviceResponseBody;
-  event: DeviceConsentChanged;
+  event: DeviceConsentChanged | DeviceKeysChanged | DeviceSignatureRefused;
 }
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -860,6 +917,17 @@ function requestBody(value: unknown): DeviceRequestBody {
     validateArgs(op as DeviceOp, a);
     return freeze({ op: op as DeviceOperation, args: a });
   }
+  if (op === "signed") {
+    let signed: DeviceSignedOp;
+    try {
+      signed = parseDeviceSignedOp(a);
+    } catch (e) {
+      if (e instanceof TypeError)
+        throw new DeviceProtocolError(`Invalid signed operation: ${e.message}`);
+      throw e;
+    }
+    return freeze({ op: "signed", args: signed });
+  }
   if (op === "settings") {
     keys(a, ["keepAwake"]);
     if (!(DEVICE_KEEP_AWAKE_MODES as readonly unknown[]).includes(a.keepAwake))
@@ -998,6 +1066,8 @@ function helloBody(value: unknown): DeviceHello {
     "consent",
     "instanceGeneration",
     "runtimeIdentity",
+    "keys",
+    "keysRevision",
   ]);
   if (typeof o.sessionIsolation !== "boolean")
     throw new DeviceProtocolError('field "sessionIsolation" must be a boolean');
@@ -1030,7 +1100,33 @@ function helloBody(value: unknown): DeviceHello {
     consent: consent(o.consent),
     instanceGeneration: o.instanceGeneration === null ? null : string(o.instanceGeneration),
     ...(runtimeIdentity && { runtimeIdentity }),
+    ...(o.keys !== undefined && { keys: pinnedKeys(o.keys) }),
+    keysRevision: keysRevision(o.keysRevision),
   });
+}
+/** The pinned keys a machine reports: at most {@link DEVICE_PINNED_KEYS_MAX}, ids unique. */
+function pinnedKeys(value: unknown): DevicePinnedKeyReport[] {
+  if (!Array.isArray(value) || value.length > DEVICE_PINNED_KEYS_MAX)
+    throw new DeviceProtocolError(`keys must be an array of at most ${DEVICE_PINNED_KEYS_MAX}`);
+  const out = value.map((k) => {
+    const o = object(k);
+    keys(o, ["keyId", "fingerprint"]);
+    if (typeof o.keyId !== "string" || !SIGNING_KEY_ID_RE.test(o.keyId))
+      throw new DeviceProtocolError("A pinned key needs a key id");
+    if (typeof o.fingerprint !== "string" || !KEY_FINGERPRINT_RE.test(o.fingerprint))
+      throw new DeviceProtocolError("A pinned key needs a fingerprint");
+    return { keyId: o.keyId, fingerprint: o.fingerprint };
+  });
+  if (new Set(out.map((k) => k.keyId)).size !== out.length)
+    throw new DeviceProtocolError("Pinned key ids must be unique");
+  return out;
+}
+function keysRevision(value: unknown): DeviceKeysRevision {
+  const o = object(value);
+  keys(o, ["epoch", "revision"]);
+  if (typeof o.epoch !== "string" || !MACHINE_CONSENT_EPOCH_RE.test(o.epoch))
+    throw new DeviceProtocolError("keysRevision.epoch is malformed");
+  return { epoch: o.epoch, revision: integer(o.revision, 0, MACHINE_CONSENT_MAX_REVISION) };
 }
 function responseBody(value: unknown): DeviceResponseBody {
   const o = object(value);
@@ -1059,8 +1155,34 @@ function responseBody(value: unknown): DeviceResponseBody {
     },
   });
 }
-function eventBody(value: unknown): DeviceConsentChanged {
+function eventBody(value: unknown): DeviceBodies["event"] {
   const o = object(value);
+  if (o.type === "keys") {
+    keys(o, ["type", "keys", "keysRevision"]);
+    return freeze({
+      type: "keys",
+      keys: pinnedKeys(o.keys),
+      keysRevision: keysRevision(o.keysRevision),
+    });
+  }
+  if (o.type === "signature.refused") {
+    keys(o, ["type", "kind", "reason", "digest"]);
+    if (!APPROVAL_KINDS.includes(o.kind as ApprovalKind))
+      throw new DeviceProtocolError("Unknown approval kind");
+    if (o.reason !== "missing" && !VERIFY_REASONS.includes(o.reason as never))
+      throw new DeviceProtocolError("Unknown signature refusal reason");
+    if (
+      o.digest !== undefined &&
+      (typeof o.digest !== "string" || !STATEMENT_DIGEST_ID_RE.test(o.digest))
+    )
+      throw new DeviceProtocolError("A refused statement's digest is malformed");
+    return freeze({
+      type: "signature.refused",
+      kind: o.kind as ApprovalKind,
+      reason: o.reason as SignedAdmissionReason,
+      ...(o.digest !== undefined && { digest: o.digest as string }),
+    });
+  }
   if (o.type !== "consent") throw new DeviceProtocolError("Unknown event type");
   keys(o, ["type", "consent"]);
   return freeze({ type: "consent", consent: consent(o.consent) });
@@ -1076,7 +1198,7 @@ function consent(value: unknown): MachineConsent {
 }
 
 /**
- * Strictly parses one protocol 7 body, as carried by the dial-in envelope frame of type `kind`
+ * Strictly parses one protocol 8 body, as carried by the dial-in envelope frame of type `kind`
  * (`hello`, `event` and `res` from the device, `req` from the kernel), and returns a frozen copy;
  * throws {@link DeviceProtocolError}. The envelope (its ids, deadline and size bound) is checked
  * before: `parseDialInMachineFrame` on the kernel, `parseDialInKernelFrame` on the machine.
@@ -1223,6 +1345,15 @@ export function parseOperationResult(
       timedOut: o.timedOut,
       ...parseExecWriteMerge(o),
     });
+  }
+  if (op === "signed") {
+    try {
+      return parseDeviceSignedResult(result) satisfies DeviceSignedResult;
+    } catch (e) {
+      if (e instanceof TypeError)
+        throw new DeviceProtocolError(`Invalid signed result: ${e.message}`);
+      throw e;
+    }
   }
   if (op === "revokeOperation" || op === "settings") {
     if (result !== null) throw new DeviceProtocolError(`${op} result must be null`);

@@ -535,7 +535,8 @@ class DeviceConnection {
       let consent: MachineConsent | undefined;
       if (isConsentEvent(frame.body)) {
         try {
-          consent = parseDeviceFrame(frame.body, "event").consent;
+          const event = parseDeviceFrame(frame.body, "event");
+          consent = event.type === "consent" ? event.consent : undefined;
         } catch (e) {
           this.gw.log.warn("device sent an invalid consent event", {
             deviceId: this.deviceId,

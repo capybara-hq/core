@@ -13,6 +13,7 @@ import {
   validateAllowHost,
   validateSandboxPathShape,
 } from "./device-provider.js";
+import { parseSignedApproval, type SignedApproval } from "./device-signed-approval.js";
 import { classifyAddress } from "./network-classes.js";
 import {
   isSandboxHomeWriteDenied,
@@ -31,12 +32,19 @@ import {
  *   or `host:port`); every other private address stays closed. Metadata is never admitted.
  * - `publicNetwork`: `"open"`, or an allowlist (only for a device without an owner).
  * - `outsideSandbox`: present only for a call approved to run outside the sandbox, this call only.
+ * - `approvals`: the signed approvals (and delegations) that admit the widening parts on a device
+ *   with an owner and enrolled keys: write roots beyond the base, private hosts, outside the
+ *   sandbox. The machine verifies each before acting (device model simplification §5.4). At most
+ *   {@link OPERATION_RULES_MAX_APPROVALS}, and they must fit the connection's frame
+ *   ({@link operationRulesApprovalsFit}): the kernel refuses an operation that would not before
+ *   sending it.
  */
 export interface OperationRules {
   writeRoots: string[] | "instance";
   privateHosts: string[];
   publicNetwork: "open" | { allowlist: string[] };
   outsideSandbox?: true;
+  approvals?: SignedApproval[];
 }
 
 /** The most write roots one {@link OperationRules} carries. */
@@ -45,6 +53,18 @@ export const OPERATION_RULES_MAX_WRITE_ROOTS = 64;
 export const OPERATION_RULES_MAX_PRIVATE_HOSTS = 256;
 /** The most allowlist hosts one {@link OperationRules} carries. */
 export const OPERATION_RULES_MAX_ALLOWLIST = 100;
+/** The most signed approvals one {@link OperationRules} carries. */
+export const OPERATION_RULES_MAX_APPROVALS = 32;
+
+/**
+ * Whether the rules' approvals fit a frame of `maxFrameBytes` (the connection's negotiated
+ * capacity): their JSON takes at most half of it, leaving the rest to the operation. The kernel
+ * refuses an operation whose approvals do not fit before sending it.
+ */
+export function operationRulesApprovalsFit(rules: OperationRules, maxFrameBytes: number): boolean {
+  if (!rules.approvals?.length) return true;
+  return new TextEncoder().encode(JSON.stringify(rules.approvals)).length <= maxFrameBytes / 2;
+}
 
 /**
  * What a command reports about the private network, per operation: `asks` are the private hosts
@@ -282,12 +302,14 @@ function normalizedPathProblems(p: string): string[] {
  * field. Write roots are `"instance"` or at most {@link OPERATION_RULES_MAX_WRITE_ROOTS} absolute,
  * normalized paths; private hosts at most {@link OPERATION_RULES_MAX_PRIVATE_HOSTS} entries
  * ({@link validatePrivateHost}); an allowlist at most {@link OPERATION_RULES_MAX_ALLOWLIST} hosts
- * (`validateAllowHost`); `outsideSandbox` is `true` or absent. Unknown fields are refused.
+ * (`validateAllowHost`); `outsideSandbox` is `true` or absent; `approvals` at most
+ * {@link OPERATION_RULES_MAX_APPROVALS} well-shaped signed approvals (`parseSignedApproval`; the
+ * machine verifies them). Unknown fields are refused.
  */
 export function parseOperationRules(x: unknown): OperationRules {
   const o = strictRecord(
     x,
-    ["writeRoots", "privateHosts", "publicNetwork", "outsideSandbox"],
+    ["writeRoots", "privateHosts", "publicNetwork", "outsideSandbox", "approvals"],
     "rules",
   );
   let writeRoots: string[] | "instance";
@@ -326,11 +348,24 @@ export function parseOperationRules(x: unknown): OperationRules {
   }
   if (o.outsideSandbox !== undefined && o.outsideSandbox !== true)
     throw new TypeError("outsideSandbox must be true or absent");
+  const approvals =
+    o.approvals === undefined
+      ? undefined
+      : (Object.freeze(
+          boundedArray(o.approvals, OPERATION_RULES_MAX_APPROVALS, "approvals").map((a, i) => {
+            try {
+              return parseSignedApproval(a);
+            } catch (e) {
+              throw e instanceof TypeError ? new TypeError(`approvals[${i}]: ${e.message}`) : e;
+            }
+          }),
+        ) as SignedApproval[]);
   return Object.freeze({
     writeRoots,
     privateHosts,
     publicNetwork,
     ...(o.outsideSandbox === true && { outsideSandbox: true as const }),
+    ...(approvals !== undefined && { approvals }),
   });
 }
 
