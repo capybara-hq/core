@@ -465,7 +465,8 @@
         "empty": "这个资源是空的"
       },
       "not_personal": "该连接器整个组织共用一个凭据，没有按成员设置的工具权限。",
-      "git_push_widen_not_allowed": "放宽连接器的 git 推送策略需要由人在连接器的设置页操作。"
+      "git_push_widen_not_allowed": "放宽连接器的 git 推送策略需要由人在连接器的设置页操作。",
+      "destination_widening_not_allowed": "连接器的端点决定它向哪里发送请求：请在网页的连接器页面新建连接器，或修改它发送请求的地址。"
     },
     "approval": {
       "not_found": "审批不存在，或你无权处理。",
@@ -3214,7 +3215,7 @@
       "specFileRequired": "请选择文档文件。",
       "specTooLarge": "文档超过 2 MB。",
       "baseUrlLabel": "API 基址",
-      "baseUrlHelp": "留空则使用文档里的 servers。带凭据的连接需要填写：凭据只会发往这个地址。",
+      "baseUrlHelp": "留空则使用文档里的 servers；隔离运行的连接器只能访问这里填写的地址，所以要填写。带凭据的连接也需要填写：凭据只会发往这个地址。",
       "required": "必填。",
       "authTitle": "认证",
       "hintLabel": "文档声明的认证方式",
@@ -3321,6 +3322,10 @@
       "hint": "智能体在沙箱里用这个连接器的凭据推送代码时（主机：{hosts}）。需审批时每个仓库都会问发起人，成员可以为自己一直允许某个仓库；禁止时拒绝所有推送。",
       "hintShared": "智能体在沙箱里用这个连接器的共享凭据推送代码时（主机：{hosts}）。需审批时每次推送都会问发起人（只有个人凭据的连接器才能一直允许某个仓库）；禁止时拒绝所有推送。",
       "label": "推送默认策略"
+    },
+    "reach": {
+      "withHelp": "{help}填写后，连接器就可以向这个地址发送请求。",
+      "note": "填写后，连接器就可以向这个地址发送请求。"
     }
   },
   "connections": {
@@ -6599,7 +6604,8 @@
         "configAfterEnable": "启用后在扩展页配置",
         "licenseText": "全文",
         "close": "关闭",
-        "skillBody": "SKILL.md"
+        "skillBody": "SKILL.md",
+        "reaches": "由它创建的连接可以向 {paths} 中的地址发送请求。"
       },
       "entries": {
         "title": "浏览市场",

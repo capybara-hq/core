@@ -63,9 +63,12 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   full access included) is a `human security consent` exclusion with no operation, so it is never
   done unattended; the review operation returns a handoff link card to the web confirm page, and
   revocation (it only narrows) is an operation.
-  Platform and token writes may only narrow org tool policy, profile availability, project reach
-  and a plugin's scope (`plugin.scope_widening_not_allowed`). Widening requires the interactive web
-  route and a handoff to its settings page.
+  Platform and token writes may only narrow org tool policy, profile availability, project reach,
+  a plugin's scope (`plugin.scope_widening_not_allowed`) and where connectors send requests
+  (`connector.destination_widening_not_allowed`: creating a custom connector is a `human-only`
+  exclusion, and an endpoint change or a template connector's endpoint that moves the destination
+  is refused before the card; headers keep it). Widening requires the interactive web route and a
+  handoff to its settings page.
 
 ## Modules and providers
 

@@ -597,7 +597,10 @@ with an actionable `ToolError` naming the endpoint field to set. This decides on
 destination: `ctx.net`'s rules (private and loopback addresses, metadata, DNS pinning, schemes,
 redirects, org ceilings) still decide each request, so an internal endpoint still needs the org's
 private-host allowance. An OpenAPI document's `servers` are no destination: without `baseUrl` an
-isolated call to them is refused and asks to set `baseUrl`.
+isolated call to them is refused and asks to set `baseUrl`. Because the endpoint decides the
+destinations, writing one widens the org's egress: an API token or the Platform tool may not create
+a custom connector or move an endpoint to another destination (`connector.destination_widening_not_allowed`);
+a person does it on the web. A `format: "uri"` inside a union branch names no destination.
 
 **Review exposure.** Endpoint and requested operations, tool inputs and external results. May
 act with the approved service or linked person's credential.

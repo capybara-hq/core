@@ -83,17 +83,14 @@ export function credentialOriginFields(schema: JsonSchema): string[] {
 }
 
 /**
- * Whether a property's schema (or a branch of a union) is a URL field: one marked as a credential
- * origin, or a string of JSON Schema `format: "uri"` (what `z.url()` becomes).
+ * Whether a property's schema is a URL field: one marked as a credential origin (also through a
+ * union branch, as {@link credentialOrigins} reads it), or a plain string property of JSON Schema
+ * `format: "uri"` (what `z.url()` becomes). A `format: "uri"` inside a union branch (`anyOf`,
+ * `oneOf`, `allOf`) does not count: such a field may hold any string, so it names no destination.
  */
 function urlField(node: unknown): boolean {
-  if (!isObject(node)) return false;
-  if (node[CREDENTIAL_ORIGIN_KEYWORD] === true || node.format === "uri") return true;
-  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
-    const branches = node[key];
-    if (Array.isArray(branches) && branches.some(urlField)) return true;
-  }
-  return false;
+  if (marked(node)) return true;
+  return isObject(node) && node.format === "uri";
 }
 
 /**

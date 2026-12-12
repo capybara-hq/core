@@ -591,7 +591,12 @@ export function useConnectorWizard(
             />
           </Field>
           {connector === "mcp" ? (
-            <Field label={t("form.urlLabel")} required help={t("form.urlHelp")} {...errorOf("url")}>
+            <Field
+              label={t("form.urlLabel")}
+              required
+              help={t("reach.withHelp", { help: t("form.urlHelp") })}
+              {...errorOf("url")}
+            >
               <Input
                 type="url"
                 placeholder="https://"
@@ -620,7 +625,7 @@ export function useConnectorWizard(
                 <Field
                   label={t("wizard.specUrlLabel")}
                   required
-                  help={t("wizard.specUrlHelp")}
+                  help={t("reach.withHelp", { help: t("wizard.specUrlHelp") })}
                   {...errorOf("specUrl")}
                 >
                   <Input
@@ -651,7 +656,11 @@ export function useConnectorWizard(
                   />
                 </Field>
               )}
-              <Field label={t("wizard.baseUrlLabel")} optional help={t("wizard.baseUrlHelp")}>
+              <Field
+                label={t("wizard.baseUrlLabel")}
+                optional
+                help={t("reach.withHelp", { help: t("wizard.baseUrlHelp") })}
+              >
                 <Input
                   type="url"
                   placeholder="https://"

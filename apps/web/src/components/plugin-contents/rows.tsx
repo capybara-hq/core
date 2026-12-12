@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
-import { endpointLeaves, hasHiddenCharacters, showValue } from "../../lib/catalog";
+import { endpointLeaves, hasHiddenCharacters, isHttpUrl, showValue } from "../../lib/catalog";
 import { HiddenCharactersWarning } from "../CatalogParts";
 import { PermissionReview } from "../PermissionReview";
 import {
@@ -283,6 +283,13 @@ export function TemplateRows({ rows }: { rows: TemplateRow[] }) {
       {rows.map((c) => {
         const host = hostOf(c.endpoint);
         const editable = c.editableEndpoint ?? [];
+        // the URL fields: what connections made from the template may send requests to (#1519)
+        const reaches =
+          c.endpoint === undefined
+            ? []
+            : endpointLeaves(c.endpoint)
+                .filter(([, v]) => isHttpUrl(v))
+                .map(([k]) => k);
         const line = [host, editable.length > 0 ? t("orgCanChange") : ""].filter((x) => x !== "");
         const details = c.endpoint !== undefined || c.auth !== undefined || c.description !== "";
         return (
@@ -324,6 +331,11 @@ export function TemplateRows({ rows }: { rows: TemplateRow[] }) {
                                 v: showValue(v),
                               }))}
                             />
+                          )}
+                          {reaches.length > 0 && (
+                            <Text variant="small" tone="muted">
+                              {t("reaches", { paths: reaches.join(", ") })}
+                            </Text>
                           )}
                           {editable.length > 0 && (
                             <Text variant="small" tone="muted">

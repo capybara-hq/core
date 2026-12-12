@@ -24,6 +24,7 @@ import {
   type KernelNetInjection,
   releaseCredentialResponse,
 } from "../../ctx/net.js";
+import { loggedHost } from "../../devices/public-suffix.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import {
   type ConnectorReferences,
@@ -429,7 +430,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   /**
    * A request to a destination the revision may not reach: refused, logged once per invocation
    * with closed fields only (plugin, org, host; never the path, query or any endpoint value), and
-   * reported to a connector call, which then fails with an actionable error.
+   * reported to a connector call, which then fails with an actionable error. The child chose the
+   * host: the log keeps its registrable domain and one subdomain label, at most 253 characters
+   * (`loggedHost`), so subdomain labels carry no data into the log.
    */
   const refuseDestination = (url: URL, org: string | undefined, scope: Invocation): never => {
     scope.connector?.refused(url.hostname);
@@ -438,7 +441,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       ctx.log.warn("Isolated extension request to an unapproved destination refused", {
         plugin: options.plugin,
         orgId: org,
-        host: url.hostname,
+        host: loggedHost(url.hostname),
       });
     }
     return refuse();

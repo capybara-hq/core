@@ -265,7 +265,16 @@ export class ConnectorsController {
     @ZBody(ConnectorCreateBody) body: z.infer<typeof CreateBody>,
   ): Promise<{ connector: ConnectorPage; issues: ToolIssue[] }> {
     const p = requireUser(principal);
-    const r = await this.connectors.create(org.orgId, p.account.id, body, patTokenId(p));
+    const tokenId = patTokenId(p);
+    // an API token may not choose where a new connector sends requests (#1519): a person does
+    const r = await this.connectors.create(
+      org.orgId,
+      p.account.id,
+      body,
+      tokenId,
+      undefined,
+      tokenId !== undefined,
+    );
     return { ...r, connector: await this.withGuide(org, r.connector) };
   }
 
@@ -314,12 +323,16 @@ export class ConnectorsController {
     @ZBody(ConnectorUpdateBody) body: z.infer<typeof UpdateBody>,
   ): Promise<{ connector: ConnectorPage }> {
     const p = requireUser(principal);
+    const tokenId = patTokenId(p);
+    // an API token may not move where a connector sends requests (#1519): a person does
     const view = await this.connectors.update(
       org.orgId,
       connectorId,
       p.account.id,
       body,
-      patTokenId(p),
+      tokenId,
+      undefined,
+      tokenId !== undefined,
     );
     return { connector: await this.withGuide(org, view) };
   }

@@ -324,7 +324,8 @@ export class OrgCatalogController {
         config: body.config as Parameters<PluginInstaller["addTemplateConnector"]>[3]["config"],
         ...(body.name !== undefined && { name: body.name }),
       },
-      tokenId !== undefined ? { actorTokenId: tokenId } : {},
+      // an API token may not move a template connector's destination off its preset (#1519)
+      tokenId !== undefined ? { actorTokenId: tokenId, onlyNarrows: true } : {},
     );
   }
 

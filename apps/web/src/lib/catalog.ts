@@ -2086,3 +2086,17 @@ export function dependencyOfError(e: unknown): { dependency: string } | { cycle:
   }
   return null;
 }
+
+/**
+ * Whether an endpoint value is an http(s) address: such a field lets the connector send requests
+ * to it (an isolated connector reaches only the origins of its endpoint's URL fields, #1519).
+ */
+export function isHttpUrl(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}

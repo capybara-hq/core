@@ -119,7 +119,15 @@ isolatable yet (a later phase-3 task with its own evidence): only tests run it, 
   field to set (`set baseUrl`), unless the plugin threw its own ToolError. A `ctx.net` refusal of
   an allowed origin (a private or metadata address, plain http) is reported the same way, with
   `ctx.net`'s reason. The binding decides only the destination: `ctx.net`'s rules all still apply,
-  so an administrator's internal endpoint still needs the org's private-host allowance. Tests:
+  so an administrator's internal endpoint still needs the org's private-host allowance. Since the
+  endpoint decides the destinations, writing one widens the org's egress: only a person does it in
+  a web session. An API token or the Platform tool gets 403
+  `connector.destination_widening_not_allowed` for a custom create (`POST …/connectors` is a
+  `human-only` Platform exclusion; `connectors.preview` hands the person the install wizard
+  prefilled), and for an update or a template connector whose endpoint moves the destination
+  (`destinationChanged`, `templateEndpointMoves`; headers alone do not), refused before the card.
+  The warning's host is cut by `loggedHost` (registrable domain plus one label, at most 253
+  characters). A `format: "uri"` inside a union branch is no destination field. Tests:
   `isolated-connector-destinations.test.ts` (unit) and `isolated-connector.test.ts` (end to end,
   https through TLS fronts, the real check; never mock `network`).
 - **Paging and results** (`isolated/codecs/connector.ts`). The plugin keeps returning whole arrays;

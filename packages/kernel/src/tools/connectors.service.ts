@@ -384,6 +384,21 @@ function assertGitPushSettable(
   }
 }
 
+/**
+ * A connector's endpoint decides where it sends requests (on the isolated tier, exactly the origins
+ * of its URL fields, #1519), so writing one widens the org's egress: the Platform tool and API
+ * tokens may not (AGENTS.md "Platform tool": they may only narrow). A person does it on the web
+ * (the Connectors page). Thrown by a custom create, by an endpoint change that moves the
+ * destination (`destinationChanged`; headers alone do not), and by a template connector whose
+ * endpoint differs from the template's reviewed preset in a destination field.
+ */
+export function destinationWideningRefused(): ApiError {
+  return new ApiError(
+    "connector.destination_widening_not_allowed",
+    "A connector's endpoint decides where it sends requests: create a connector or change where it sends requests on the Connectors page on the web.",
+  );
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -773,7 +788,14 @@ export class ConnectorsService {
     input: CreateConnectorInput,
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
+    /**
+     * The Platform tool or an API token: a custom connector (its endpoint is the caller's) widens
+     * the org's egress and is refused ({@link destinationWideningRefused}); a template connector's
+     * endpoint is checked against its preset by the caller ({@link PluginInstaller}).
+     */
+    onlyNarrows = false,
   ): Promise<{ connector: ConnectorDetail; issues: ToolIssue[] }> {
+    if (onlyNarrows && !input.template) throw destinationWideningRefused();
     // 自建被禁止时先拒绝（事务里再复核一次）：不该为此触发外连
     if (!input.template) await assertCustomAllowed(this.db, "customConnectors");
     await this.assertKindAvailable(orgId, input.connector);
@@ -1712,6 +1734,8 @@ export class ConnectorsService {
     patch: UpdateConnectorInput,
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
+    /** The Platform tool or an API token: an endpoint change that moves the destination is refused. */
+    onlyNarrows = false,
   ): Promise<ConnectorDetail> {
     const t = this.db;
     await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "connectors.manage");
@@ -1782,6 +1806,7 @@ export class ConnectorsService {
     }
     const ep =
       patch.endpoint !== undefined ? await this.endpointChange(t, app, patch.endpoint) : undefined;
+    if (onlyNarrows && ep?.destinationChanged) throw destinationWideningRefused();
 
     if (patch.status === "active" && app.status === "disabled" && ep === undefined) {
       await this.oweStaleEndpointList(orgId, app);
@@ -1948,6 +1973,21 @@ export class ConnectorsService {
       changed: merged.changed,
       destinationChanged: destinationChanged(app.endpoint, endpoint),
     };
+  }
+
+  /**
+   * The read-only check of an endpoint change through the Platform tool (its precheck): the
+   * connector exists, the change is valid, and it does not move the destination
+   * ({@link destinationWideningRefused}). Writes nothing.
+   */
+  async checkEndpointNarrows(
+    orgId: string,
+    connectorId: string,
+    endpoint: Record<string, unknown>,
+  ): Promise<void> {
+    const app = await this.row(this.db, orgId, connectorId);
+    const ep = await this.endpointChange(this.db, app, endpoint);
+    if (ep?.destinationChanged) throw destinationWideningRefused();
   }
 
   /**

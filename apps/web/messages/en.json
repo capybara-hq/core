@@ -465,7 +465,8 @@
         "empty": "This resource is empty"
       },
       "not_personal": "This connector uses one credential for the whole organization, so it has no per-member tool permissions.",
-      "git_push_widen_not_allowed": "Loosening the connector's git push policy needs a person on the connector's settings page."
+      "git_push_widen_not_allowed": "Loosening the connector's git push policy needs a person on the connector's settings page.",
+      "destination_widening_not_allowed": "A connector's endpoint decides where it sends requests: create a connector or change where it sends requests on the Connectors page."
     },
     "approval": {
       "not_found": "The approval does not exist or you cannot handle it.",
@@ -3226,7 +3227,7 @@
       "specFileRequired": "Choose a document file.",
       "specTooLarge": "The document is larger than 2 MB.",
       "baseUrlLabel": "API base URL",
-      "baseUrlHelp": "Leave empty to use the servers in the document. A connection with credentials needs it: credentials are sent only to this address.",
+      "baseUrlHelp": "Leave empty to use the servers in the document; a connector that runs isolated reaches only the addresses set here, so set it there. A connection with credentials needs it: credentials are sent only to this address.",
       "required": "Required.",
       "authTitle": "Authentication",
       "hintLabel": "Declared in the document",
@@ -3333,6 +3334,10 @@
       "hint": "When an agent pushes through this connector's credential in a sandbox (hosts: {hosts}). Ask asks the person for each repository, and each member can always allow a repository for themselves; Deny refuses every push.",
       "hintShared": "When an agent pushes through this connector's shared credential in a sandbox (hosts: {hosts}). Ask asks the person for every push (a repository can be always allowed only on a connector with personal credentials); Deny refuses every push.",
       "label": "Default for pushes"
+    },
+    "reach": {
+      "withHelp": "{help} Filling it in lets the connector send requests to this address.",
+      "note": "Filling it in lets the connector send requests to this address."
     }
   },
   "connections": {
@@ -6611,7 +6616,8 @@
         "configAfterEnable": "Set up on the extension page after enabling",
         "licenseText": "Full text",
         "close": "Close",
-        "skillBody": "SKILL.md"
+        "skillBody": "SKILL.md",
+        "reaches": "Connections made from it can send requests to the addresses in {paths}."
       },
       "entries": {
         "title": "Browse marketplaces",

@@ -114,4 +114,21 @@ describe("connectorEndpointOrigins", () => {
       expect.arrayContaining(credentialOrigins(json, endpoint)),
     );
   });
+
+  it("does not count a uri format inside a union branch (only plain properties, and marked ones)", () => {
+    const unions = connectorEndpointJsonSchema(
+      z.object({
+        either: z.union([z.url(), z.string()]).optional(),
+        nullable: z.url().nullable().optional(),
+        marked: credentialOrigin(z.url().nullable()).optional(),
+      }),
+    );
+    expect(
+      connectorEndpointOrigins(unions, {
+        either: "https://either.example.com/x",
+        nullable: "https://nullable.example.com/x",
+        marked: "https://marked.example.com/x",
+      }),
+    ).toEqual(["https://marked.example.com"]);
+  });
 });
