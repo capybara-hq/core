@@ -44,7 +44,6 @@ import {
   createOrg,
   enableOrgExtension,
   login,
-  TEST_PASSWORD,
   waitFor,
 } from "../src/kernel-helpers.js";
 import { seedLoginSources } from "../src/login-sources.js";
@@ -180,9 +179,9 @@ async function sessionCookies(port: number, account: string, password: string): 
  * An open server-sent event stream: `next()` reads its next event block (the text between blank
  * lines), `ended` settles when the server ends the response or it fails, `close()` disconnects.
  */
-async function openEvents(url: string, cookie: string) {
+async function openEvents(url: string, authorization: string) {
   const client = new AbortController();
-  const res = await fetch(url, { headers: { cookie }, signal: client.signal });
+  const res = await fetch(url, { headers: { authorization }, signal: client.signal });
   if (res.status !== 200 || !res.body)
     throw new Error(`the stream answered HTTP ${res.status}: ${await res.text()}`);
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -520,7 +519,14 @@ describe.skipIf(skip !== null)(
           const port = kernel.port;
           if (port === undefined) throw new Error("the kernel listens on no port");
           const base = `http://127.0.0.1:${port}/plugins/isolation-http/orgs/${orgId}`;
-          const cookie = await sessionCookies(port, "points-admin", TEST_PASSWORD);
+          // member routes take a person's personal API token, never a session cookie
+          const issued = await (await login(kernel, "points-admin"))({
+            method: "POST",
+            url: "/api/v1/me/tokens",
+            payload: { name: "request bus" },
+          });
+          expect(issued.statusCode, issued.body).toBe(200);
+          const auth = `Bearer ${(issued.json() as { token: string }).token}`;
           // the kernel bus's Redis: its subscriber holds one channel per topic with a listener
           const redis = new Redis(kernel.redisUrl, { lazyConnect: true });
           await redis.connect();
@@ -534,15 +540,15 @@ describe.skipIf(skip !== null)(
           const publish = async (body: unknown) => {
             const res = await fetch(`${base}/bus/publish`, {
               method: "POST",
-              headers: { cookie, "content-type": "application/json", "x-capybara-csrf": "1" },
+              headers: { authorization: auth, "content-type": "application/json" },
               body: JSON.stringify(body),
             });
             expect(res.status, await res.text()).toBe(200);
           };
           try {
             // two requests subscribe; a publish reaches both streams through their own calls
-            const one = await openEvents(`${base}/bus/events`, cookie);
-            const two = await openEvents(`${base}/bus/events`, cookie);
+            const one = await openEvents(`${base}/bus/events`, auth);
+            const two = await openEvents(`${base}/bus/events`, auth);
             expect(await one.next()).toBe(": subscribed");
             expect(await two.next()).toBe(": subscribed");
             expect(await listening("board")).toBe(1);
@@ -561,7 +567,7 @@ describe.skipIf(skip !== null)(
             // the lane's limit: refused with an actionable error, and all end with the call
             const many = await fetch(
               `${base}/bus/many?n=${ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE + 1}`,
-              { headers: { cookie } },
+              { headers: { authorization: auth } },
             );
             expect(many.status).toBe(200);
             const answer = (await many.json()) as { subscribed: number; error?: string };
@@ -574,11 +580,11 @@ describe.skipIf(skip !== null)(
               15_000,
               "the call's subscriptions to end",
             );
-            const again = await fetch(`${base}/bus/many?n=2`, { headers: { cookie } });
+            const again = await fetch(`${base}/bus/many?n=2`, { headers: { authorization: auth } });
             expect(await again.json()).toEqual({ subscribed: 2 });
 
             // revoking the revision's grant drops its live subscriptions and ends the stream
-            const held = await openEvents(`${base}/bus/events`, cookie);
+            const held = await openEvents(`${base}/bus/events`, auth);
             expect(await held.next()).toBe(": subscribed");
             expect(await listening("board")).toBe(1);
             // a super admin for this revocation only, with a password nobody else learns
