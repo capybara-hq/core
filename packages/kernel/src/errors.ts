@@ -546,8 +546,9 @@ export const ERROR_CODES = {
    */
   "connector.git_push_widen_not_allowed": 400,
   /**
-   * `connectors.preview` through the Platform tool while the org does not let agents use WebFetch
-   * without asking: an agent's preview is outbound web access (#1519); the web route is unaffected.
+   * `connectors.preview` through the Platform tool while the org or the agent does not let the agent
+   * use WebFetch without asking: an agent's preview is outbound web access (#1519); the web route
+   * is unaffected.
    */
   "connector.preview_web_fetch_off": 403,
   /**

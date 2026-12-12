@@ -1,6 +1,7 @@
 import type { ConnectorTemplateFile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
+import { builtinDisabled, normalizeStoredDefinition } from "../../agents/definition.js";
 import { ComponentScopeService } from "../../catalog/component-scope.service.js";
 import { connectorTemplateState } from "../../catalog/component-state.js";
 import {
@@ -206,19 +207,64 @@ export class ConnectorsOperations implements OnModuleInit {
 
   /**
    * An agent's preview sends a request to the address the agent names, as its own WebFetch does,
-   * so it follows the org's WebFetch policy for agents (#1519): refused, before the connector
-   * sends anything, unless the org lets agents fetch without asking (a read cannot ask). A
+   * so it follows the agent's effective WebFetch policy (#1519): the org's, and the agent's own
+   * `disabledTools` and `toolPolicies` (its current version and the run's), the stricter of them.
+   * Anything but `allow` refuses before the connector sends anything (a read cannot ask). A
    * person's preview on the web is not an agent's and stays as it is.
    */
   private async agentWebFetch(ctx: OperationContext): Promise<void> {
-    const { policy } = await readOrgToolPolicy(this.kdb.db, ctx.orgId, BUILTIN.WebFetch);
-    if (policy === "allow") return;
-    throw new ApiError(
-      "connector.preview_web_fetch_off",
-      policy === "deny"
-        ? "Web fetching (WebFetch) is turned off for agents in this organization, so connectors.preview does not call the endpoint's server."
-        : "Web fetching (WebFetch) needs a person's approval for agents in this organization, which connectors.preview cannot ask for, so it does not call the endpoint's server.",
-    );
+    const db = this.kdb.db;
+    const { policy } = await readOrgToolPolicy(db, ctx.orgId, BUILTIN.WebFetch);
+    if (policy !== "allow") {
+      throw new ApiError(
+        "connector.preview_web_fetch_off",
+        policy === "deny"
+          ? "Web fetching (WebFetch) is turned off for agents in this organization, so connectors.preview does not call the endpoint's server."
+          : "Web fetching (WebFetch) needs a person's approval for agents in this organization, which connectors.preview cannot ask for, so it does not call the endpoint's server.",
+      );
+    }
+    const runVersion =
+      ctx.runId === null
+        ? undefined
+        : (
+            await db
+              .selectFrom("runs as r")
+              .innerJoin("conversations as c", "c.id", "r.conversation_id")
+              .select("r.agent_version")
+              .where("r.id", "=", ctx.runId)
+              .where("c.org_id", "=", ctx.orgId)
+              .where("c.agent_id", "=", ctx.agentId)
+              .executeTakeFirst()
+          )?.agent_version;
+    const versions = await db
+      .selectFrom("agents as a")
+      .innerJoin("agent_versions as v", "v.agent_id", "a.id")
+      .select("v.definition")
+      .where("a.id", "=", ctx.agentId)
+      .where("a.org_id", "=", ctx.orgId)
+      .where((eb) =>
+        eb.or([
+          eb("v.version", "=", eb.ref("a.current_version")),
+          ...(runVersion === undefined ? [] : [eb("v.version", "=", runVersion)]),
+        ]),
+      )
+      .execute();
+    for (const { definition } of versions) {
+      const def = normalizeStoredDefinition(definition);
+      const own = (def.toolPolicies as Record<string, unknown> | undefined)?.[BUILTIN.WebFetch];
+      if (builtinDisabled(def.disabledTools, BUILTIN.WebFetch) || own === "deny") {
+        throw new ApiError(
+          "connector.preview_web_fetch_off",
+          "Web fetching (WebFetch) is turned off for this agent, so connectors.preview does not call the endpoint's server.",
+        );
+      }
+      if (own === "ask") {
+        throw new ApiError(
+          "connector.preview_web_fetch_off",
+          "Web fetching (WebFetch) needs a person's approval for this agent, which connectors.preview cannot ask for, so it does not call the endpoint's server.",
+        );
+      }
+    }
   }
 
   /** The actor's org role (the guide routes take it), `forbidden` when not a member. */
@@ -494,7 +540,7 @@ export class ConnectorsOperations implements OnModuleInit {
       defineOperation({
         id: "connectors.preview",
         description:
-          "Preview a custom connector (org admins): reads the endpoint's description (auth hints, operations) and, when it needs no credential (auth none or omitted), lists its tools with their default policy and issues. Writes nothing. No credential is passed here, so tools behind a credential come back as null (unknown until the connector is created). Calls the endpoint's server. A custom connector's endpoint decides where it sends requests, so only a person creates one, on the web: the result's card opens the install wizard with this endpoint for them to review. Calling the server is web access like WebFetch: refused when the org turns WebFetch off for agents or has it ask.",
+          "Preview a custom connector (org admins): reads the endpoint's description (auth hints, operations) and, when it needs no credential (auth none or omitted), lists its tools with their default policy and issues. Writes nothing. No credential is passed here, so tools behind a credential come back as null (unknown until the connector is created). Calls the endpoint's server. A custom connector's endpoint decides where it sends requests, so only a person creates one, on the web: the result's card opens the install wizard with this endpoint for them to review. Calling the server is web access like WebFetch: refused when the org or this agent turns WebFetch off or has it ask.",
         input: ConnectorPreviewSchema.omit({ credential: true }).strict(),
         example: { connector: "mcp", endpoint: { url: "https://mcp.example.com/mcp" } },
         authz: { orgAction: "connectors.manage" },
@@ -520,7 +566,7 @@ export class ConnectorsOperations implements OnModuleInit {
             code: "connector.preview_web_fetch_off",
             next: {
               orgAdmin:
-                "Do not retry: preview and create the connector yourself in the install wizard on the Connectors page on the web, or allow WebFetch for agents in the org's tool settings.",
+                "Do not retry: preview and create the connector yourself in the install wizard on the Connectors page on the web, or allow WebFetch for agents (the org's tool settings, or this agent's tools).",
               member:
                 "Do not retry: ask an org admin to preview and create the connector on the Connectors page on the web.",
             },

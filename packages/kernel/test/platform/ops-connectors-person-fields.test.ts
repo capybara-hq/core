@@ -661,7 +661,31 @@ describe("a plugin with a template connector", () => {
   });
 });
 
-describe("an agent's connectors.preview follows the org's WebFetch policy (#1519)", () => {
+describe("an agent's connectors.preview follows its effective WebFetch policy (#1519)", () => {
+  /** An agent of the org owner with `definition` on top of a minimal one. */
+  const agentWith = async (definition: Record<string, unknown>) => {
+    const res = await env.root({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/agents`,
+      payload: {
+        definition: {
+          name: `preview-${randomUUID().slice(0, 8)}`,
+          instructions: "Be helpful.",
+          model: { provider: "model-fake", model: "fake-1" },
+          ...definition,
+        },
+        visibility: "private",
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return (res.json() as { agent: { id: string } }).agent.id;
+  };
+  /** An agent that leaves WebFetch on with no policy of its own. */
+  let open: string;
+  beforeAll(async () => {
+    open = await agentWith({});
+  });
+
   const setWebFetch = async (policy: "allow" | "ask" | "deny" | null) => {
     await env.db.deleteFrom("org_tool_policies").where("org_id", "=", env.orgId).execute();
     if (policy === null) return;
@@ -671,10 +695,10 @@ describe("an agent's connectors.preview follows the org's WebFetch policy (#1519
       .execute();
   };
   /** The preview as the Platform tool runs it for an agent; the requests the server received. */
-  const agentPreview = async () => {
+  const agentPreview = async (agentId = open) => {
     const o = op("connectors.preview");
     const before = env.mcp.requests.length;
-    const ctx = ctxOf();
+    const ctx = ctxOf({ agentId });
     const outcome = await withOrgScope(ctx.orgId, () =>
       o.run(o.input.parse({ connector: "fake", endpoint: { url: env.mcp.url } }), ctx),
     ).then(
@@ -706,6 +730,31 @@ describe("an agent's connectors.preview follows the org's WebFetch policy (#1519
       const { outcome, sent } = await agentPreview();
       expect("result" in outcome, JSON.stringify(outcome)).toBe(true);
       expect(sent, String(policy)).toBeGreaterThan(0);
+    }
+  });
+
+  it("is refused, with nothing sent, when the agent turns WebFetch off though the org allows it", async () => {
+    await setWebFetch("allow");
+    const agents = [
+      await agentWith({ disabledTools: [{ kind: "builtin", name: "WebFetch" }] }),
+      await agentWith({ toolPolicies: { WebFetch: "deny" } }),
+      await agentWith({ toolPolicies: { WebFetch: "ask" } }),
+    ];
+    for (const agentId of agents) {
+      const { outcome, sent } = await agentPreview(agentId);
+      expect(sent).toBe(0);
+      expect("error" in outcome && outcome.error.code).toBe("connector.preview_web_fetch_off");
+      if ("error" in outcome) expect(outcome.error.message).toContain("this agent");
+    }
+  });
+
+  it("an agent allowed at both levels previews (another builtin off changes nothing)", async () => {
+    await setWebFetch("allow");
+    const other = await agentWith({ disabledTools: [{ kind: "builtin", name: "WebSearch" }] });
+    for (const agentId of [open, other]) {
+      const { outcome, sent } = await agentPreview(agentId);
+      expect("result" in outcome, JSON.stringify(outcome)).toBe(true);
+      expect(sent).toBeGreaterThan(0);
     }
   });
 
