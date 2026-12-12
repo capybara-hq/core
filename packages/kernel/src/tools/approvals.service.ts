@@ -2436,7 +2436,15 @@ export class ApprovalsService {
     const issuedAt = Date.now();
     const lifetime =
       kind === "outside-sandbox" ? "call" : kind === "directory" ? "conversation" : "device";
-    const expiresAt = lifetime === "device" ? 253402300799999 : issuedAt + LIFETIME_MS[lifetime];
+    // A remembered host outlives the request that collects its signature.
+    const expiresAt =
+      lifetime === "device"
+        ? Date.UTC(9999, 11, 31, 23, 59, 59, 999)
+        : issuedAt + LIFETIME_MS[lifetime];
+    const answerBy = Math.min(
+      expiresAt,
+      issuedAt + this.config.get().tools.approvalTimeoutHours * 3_600_000,
+    );
     const requests: SigningRequest[] = [];
     for (const subject of subjects) {
       requests.push(
@@ -2445,7 +2453,7 @@ export class ApprovalsService {
           accountId,
           deviceId,
           conversationId,
-          answerBy: issuedAt + LIFETIME_MS.call,
+          answerBy,
           statement: {
             v: 1,
             origin,
