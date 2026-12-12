@@ -1005,8 +1005,13 @@ export class IsolatedLanes {
   }
 
   private startDemandHistory(group: ServingGroup): void {
+    if (group.demand) {
+      // An idle group can receive a new call before its last slot is reaped.
+      if (group.minWarm === 0 && this.options.manifest.permissions?.policyHooks?.length)
+        group.minWarm = this.configuredWarmFloor();
+      return;
+    }
     if (
-      group.demand ||
       !this.options.demand ||
       this.groups.size >= this.limits.maxQueued + this.limits.servingLanes
     )
@@ -1091,21 +1096,21 @@ export class IsolatedLanes {
     return [...group.slots].filter((slot) => slot.ready && !slot.closing).length;
   }
 
-  private configuredWarmFloor(): number {
+  private configuredWarmFloor(active = true): number {
     const configured =
       this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
     // A cold start can consume the entire policy deadline. Keep one lane for known
     // groups under the same authorization and capacity limits as other demand floors.
-    return this.options.manifest.permissions?.policyHooks?.length
+    return active && this.options.manifest.permissions?.policyHooks?.length
       ? Math.max(1, configured)
       : configured;
   }
 
-  private warmFloor(demand: LaneDemandSample["demand"]): number {
+  private warmFloor(demand: LaneDemandSample["demand"], active = true): number {
     return warmLaneFloor(
       demand,
       laneSlots(this.limits, this.laneClass),
-      this.configuredWarmFloor(),
+      this.configuredWarmFloor(active),
       this.limits.maxLanesPerGroup,
     );
   }
@@ -2174,7 +2179,7 @@ export class IsolatedLanes {
         for (const group of this.groups.values()) {
           if (!group.demand) continue;
           const demand = group.demand.percentile(now);
-          group.minWarm = this.warmFloor(demand);
+          group.minWarm = this.warmFloor(demand, !group.demand.idleForWindow(now));
           // Retain the startup estimate until a complete local demand window replaces it.
           if (group.demand.hasFullWindow(now)) group.startupWarm = 0;
           if (demand.unary || demand.stream)

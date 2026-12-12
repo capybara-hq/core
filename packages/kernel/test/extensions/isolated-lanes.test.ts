@@ -255,11 +255,12 @@ function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): In
   return { orgId, role, mode: "org", signal };
 }
 
-it("keeps a policy lane beyond the idle timeout and demand window until revocation", async () => {
+it("refreshes the policy floor on sparse calls and forgets the group after an idle window", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   manifest.permissions = { hooks: ["model.request"], policyHooks: ["model.request"] };
+  const report = vi.fn();
   const lanes = supervisor(undefined, undefined, undefined, undefined, undefined, {
-    demand: { configuredFloor: () => 0, report() {}, forget() {}, authorize: async () => true },
+    demand: { configuredFloor: () => 0, report, forget() {}, authorize: async () => true },
   });
   await lanes.register();
   const sample = { mode: "org" as const, orgId: "a", demand: { unary: 0, stream: 0 } };
@@ -269,10 +270,20 @@ it("keeps a policy lane beyond the idle timeout and demand window until revocati
   await vi.advanceTimersByTimeAsync(1);
   await expect(warming).resolves.toBe(true);
   const original = created.at(-1);
-  await vi.advanceTimersByTimeAsync(DEMAND_WINDOW_MS + STANDARD_CAPACITY.idleReapMs + 1);
+  await vi.advanceTimersByTimeAsync(DEMAND_WINDOW_MS - 100);
   expect(original && live.has(original.peer)).toBe(true);
   await expect(lanes.invoke("run", ["first"], org("a"))).resolves.toBe("first");
   expect(created.at(-1)).toBe(original);
+  await vi.advanceTimersByTimeAsync(DEMAND_WINDOW_MS - 100);
+  expect(lanes.warmTargets()).toEqual(targets);
+  await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs + 60_001);
+  expect(lanes.warmTargets()).toEqual([]);
+  expect(report).toHaveBeenCalled();
+  report.mockClear();
+  await vi.advanceTimersByTimeAsync(60_001);
+  expect(report).not.toHaveBeenCalled();
+  await expect(lanes.invoke("run", ["again"], org("a"))).resolves.toBe("again");
+  expect(created.at(-1)).not.toBe(original);
   lanes.revokeOrg("a");
   await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs + 1);
   expect(lanes.warmTargets()).toEqual([]);

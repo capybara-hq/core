@@ -22,7 +22,7 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   own grant. Installed revisions run isolated or with full access in a realm (server, browser,
   device) whose forcing keys the grant covers. Grants come from a person's review, operator
   approval or development auto-approval. Isolated and in-process revisions can register
-  policy hooks. Both fail closed. From catalog 14, even in process, only a successful
+  policy hooks. Both fail closed. From this release (catalog 14), only a successful
   `undefined` allows the action. A strict `{ deny: string }` denies it with a reason.
   Any other result or a verdict over 16 KiB fails closed. Only revisions running in process
   under server full access can register model providers. Failed isolation refuses activation.
@@ -652,8 +652,8 @@ conversations, including model requests in eval replays. Payloads are deep-froze
   In isolation the child sends an explicit allow reply only for a successful void return.
   A missing handler or decision, a malformed or late reply, failed admission, lost authority
   or child exit denies the action. The hook timeout includes admission and final confirmation.
-  Known policy lane groups keep a warm floor of at least one within capacity and
-  authorization limits. Isolated inputs over 16 KiB use a read-only handle scoped to one
+  Policy groups keep one warm lane within capacity and authorization limits until a full
+  demand window passes without work. Explicit configured floors still apply. Isolated inputs over 16 KiB use a read-only handle scoped to one
   invocation (8 MiB each, 256 MiB per replica). A decision must fit in 16 KiB. The host never
   falls back to executing the revision in process.
 
