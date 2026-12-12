@@ -5,6 +5,7 @@ export interface Statement {
   origin: string;
   orgId: string;
   deviceId: string;
+  conversationId?: string;
   keysEpoch: string;
   kind: string;
   subject: string;
@@ -24,6 +25,7 @@ export interface SigningRequest {
   projectName?: string;
   reason?: string;
   replacesDelegationId?: string | null;
+  replacesOtherAccount?: true;
   allowCredentials: { type: "public-key"; id: string; keyId: string }[];
 }
 export interface OutsideExec {
@@ -196,12 +198,20 @@ export function eligibleConsent(request: SigningRequest, m: MachineKeys | undefi
     m.keys.some((k) => request.allowCredentials.some((c) => c.keyId === k.keyId))
   );
 }
-export function delegationScope(statement: Statement): DelegationScope | null {
+type BoundDelegation = DelegationScope & { notBefore: number; expiresAt: number };
+export function delegationScope(statement: Statement): BoundDelegation | null {
   try {
     const body = JSON.parse(statement.subject);
     if (
       !body ||
       body.deviceId !== statement.deviceId ||
+      (statement.conversationId !== undefined &&
+        statement.conversationId !== body.conversationId) ||
+      !!body.taskId === !!body.conversationId ||
+      typeof (body.taskId ?? body.conversationId) !== "string" ||
+      !Number.isSafeInteger(body.notBefore) ||
+      body.notBefore >= body.expiresAt ||
+      !Number.isFinite(new Date(body.notBefore).getTime()) ||
       body.expiresAt !== statement.expiresAt ||
       !Number.isFinite(new Date(body.expiresAt).getTime()) ||
       !Array.isArray(body.kinds) ||
@@ -232,9 +242,20 @@ export function matchesContext(statement: Statement, context: { orgId: string; d
     statement.origin === location.origin
   );
 }
+type SigningContext = {
+  orgId: string;
+  deviceId: string;
+  taskId?: string | undefined;
+  conversationId?: string | undefined;
+};
+export function matchesDelegation(scope: BoundDelegation | null, context: SigningContext) {
+  return (
+    !!scope && scope.taskId === context.taskId && scope.conversationId === context.conversationId
+  );
+}
 export async function signStatement(
   request: SigningRequest,
-  context: { orgId: string; deviceId: string },
+  context: SigningContext,
   exec?: OutsideExec,
 ) {
   const { statement, challenge, allowCredentials } = structuredClone(request);
@@ -242,7 +263,7 @@ export async function signStatement(
     !statement.text?.en ||
     !statement.text.zh ||
     !matchesContext(statement, context) ||
-    (statement.kind === "delegation" && !delegationScope(statement)) ||
+    (statement.kind === "delegation" && !matchesDelegation(delegationScope(statement), context)) ||
     (statement.kind === "directory" && !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(statement.subject)) ||
     (statement.kind === "host-call" && !statement.service) ||
     !allowCredentials.length ||

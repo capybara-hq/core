@@ -1261,10 +1261,10 @@ it.each([
       switch: "host-services",
       service: "browser.preview",
       entry: "run.js",
-      digest: "sha256:1234567890abcdef",
+      digest: `sha256:${"1234567890abcdef".repeat(4)}`,
       argsDigest: "hash",
     }),
-    ["host-services", "browser.preview", "run.js", /12345678/],
+    ["host-services", "browser.preview", "run.js", `sha256:${"1234567890abcdef".repeat(4)}`],
   ],
 ] as const)(
   "shows %s bindings independently of misleading prose",
@@ -1322,6 +1322,64 @@ it("blocks a wrong device even with a matching conversation label and a fresh ch
   expect((screen.getByRole("button", { name: "Sign" }) as HTMLButtonElement).disabled).toBe(true);
   expect(key.get).not.toHaveBeenCalled();
 });
+it("shows a private predecessor warning and allows a reviewed cross-account replacement", async () => {
+  const key = fakePasskey();
+  const request = await signingRequest("delegation");
+  const { replacesDelegationId: _id, ...other } = request;
+  const offer = { ...other, replacesOtherAccount: true as const };
+  const calls = stubApi({
+    "GET /api/v1/orgs/o1/conversations/c1": () =>
+      json(200, { conversation: { id: "c1", deviceId: "e1", title: "Release notes" } }),
+    "GET /api/v1/orgs/o1/devices/e1/delegations": () => json(200, { delegations: [] }),
+    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
+      new Response(null, { status: 204 }),
+  });
+  renderPage(<SigningCard orgId="o1" conversationId="c1" request={offer} />);
+  expect(await screen.findByText(/another person.s access/i)).toBeTruthy();
+  expect(document.body.textContent).toContain("Release notes");
+  expect(document.body.textContent).toContain("c1");
+  const sign = screen.getByRole("button", { name: "Sign" });
+  await waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
+  await userEvent.setup().click(sign);
+  await waitFor(() => expect(calls.some((c) => c.url.endsWith("/assertion"))).toBe(true));
+  expect(key.get).toHaveBeenCalledTimes(1);
+});
+it("requires a new review if the hidden predecessor changes during signing", async () => {
+  fakePasskey();
+  const request = await signingRequest("delegation");
+  const { replacesDelegationId: _id, ...other } = request;
+  stubApi({
+    "GET /api/v1/orgs/o1/conversations/c1": () =>
+      json(200, { conversation: { id: "c1", deviceId: "e1", title: "Notes" } }),
+    "GET /api/v1/orgs/o1/devices/e1/delegations": () => json(200, { delegations: [] }),
+    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () =>
+      json(409, {
+        error: {
+          code: "conflict",
+          message: "Changed",
+          details: [{ reason: "delegation_replaced" }],
+        },
+      }),
+    "POST /api/v1/orgs/o1/signing-requests/req/review": () =>
+      json(201, { signingRequest: request }),
+  });
+  renderPage(
+    <SigningCard
+      orgId="o1"
+      conversationId="c1"
+      request={{ ...other, replacesOtherAccount: true }}
+    />,
+  );
+  const sign = await screen.findByRole("button", { name: "Sign" });
+  await waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
+  const user = userEvent.setup();
+  await user.click(sign);
+  const renew = await screen.findByText(en.signing.renew);
+  expect(sign.hasAttribute("disabled")).toBe(true);
+  await user.click(renew);
+  await waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
+  expect(screen.queryByText(en.signing.otherAccount)).toBeNull();
+});
 it.each(["failed", "changed"])("blocks cached delegation data after a %s refresh", async (mode) => {
   const key = fakePasskey();
   const client = testQueryClient();
@@ -1343,6 +1401,8 @@ it.each(["failed", "changed"])("blocks cached delegation data after a %s refresh
   client.setQueryData(delegationsQuery("o1", "e1").queryKey, { delegations: [] });
   const path = "/api/v1/orgs/o1/devices/e1/delegations";
   const calls = stubApi({
+    "GET /api/v1/orgs/o1/conversations/c1": () =>
+      json(200, { conversation: { id: "c1", deviceId: "e1", title: "Release" } }),
     [`GET ${path}`]: () =>
       mode === "failed"
         ? json(503, { error: { message: "Unavailable" } })
@@ -1350,7 +1410,9 @@ it.each(["failed", "changed"])("blocks cached delegation data after a %s refresh
     "POST /api/v1/orgs/o1/signing-requests/req/review": () =>
       json(201, { signingRequest: { ...request, replacesDelegationId: prior.id } }),
   });
-  renderPage(<SigningCard orgId="o1" deviceId="e1" request={request} customize />, { client });
+  renderPage(<SigningCard orgId="o1" conversationId="c1" request={request} customize />, {
+    client,
+  });
   await screen.findByText(en.signing.stale);
   const sign = screen.getByRole("button", { name: "Sign" }) as HTMLButtonElement;
   expect(sign.disabled).toBe(true);

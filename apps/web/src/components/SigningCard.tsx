@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiClientError } from "../lib/api";
+import { automationQuery } from "../lib/query/automations";
 import { conversationQuery } from "../lib/query/conversation";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
@@ -11,11 +12,11 @@ import { delegationsQuery, machineKeysQuery, signingKeysQuery } from "../lib/que
 import {
   assertSignature,
   canonical,
-  type DelegationScope,
   delegationScope,
   eligibleConsent,
   machineSubject,
   matchesContext,
+  matchesDelegation,
   type OutsideExec,
   requestDelegation,
   reviewDelegation,
@@ -33,6 +34,7 @@ type Props = {
   customize?: boolean;
   deviceId?: string | undefined;
   conversationId?: string | undefined;
+  taskId?: string | undefined;
   exec?: OutsideExec | undefined;
   completed?: boolean;
   projectReason?: "missing" | "failed";
@@ -43,7 +45,10 @@ type Props = {
   submit?: (approval: SignedApproval) => Promise<void>;
 };
 
-function scopeText(scope: DelegationScope, t: ReturnType<typeof useTranslations<"signing">>) {
+function scopeText(
+  scope: NonNullable<ReturnType<typeof delegationScope>>,
+  t: ReturnType<typeof useTranslations<"signing">>,
+) {
   return [
     ...scope.kinds.map((k) =>
       k === "outside-sandbox"
@@ -55,7 +60,8 @@ function scopeText(scope: DelegationScope, t: ReturnType<typeof useTranslations<
             : `${t("services")} · ${scope.services?.join(", ")}`,
     ),
     ...(scope.serviceScopes ? [`${t("scopeLabel")} · ${canonical(scope.serviceScopes)}`] : []),
-    ...(scope.expiresAt ? [`${t("expiry")} · ${new Date(scope.expiresAt).toISOString()}`] : []),
+    `${t("starts")} · ${new Date(scope.notBefore).toISOString()}`,
+    `${t("expiry")} · ${new Date(scope.expiresAt).toISOString()}`,
   ].join("\n");
 }
 const lines = (s: string) =>
@@ -80,6 +86,7 @@ function StatementReview({
   customize,
   deviceId,
   conversationId,
+  taskId,
   exec,
   completed,
   projectReason,
@@ -103,12 +110,49 @@ function StatementReview({
     enabled: !!conversationId,
     retry: false,
   });
+  const scope = s.kind === "delegation" ? delegationScope(s) : null;
+  // Only the device list has no originating action. Resolve its task against the device in view.
+  const taskLookup = taskId ?? (embedded ? scope?.taskId : undefined);
+  const task = useQuery({
+    ...automationQuery(orgId, taskLookup ?? ""),
+    enabled: !!scope && !!taskLookup,
+    retry: false,
+  });
+  const automation = task.data?.task;
   const expected = {
     orgId,
+    conversationId,
+    taskId: taskId ?? (embedded ? automation?.id : undefined),
     deviceId: conversationId ? (conversation.data?.deviceId ?? "") : (deviceId ?? ""),
   };
-  const scope = s.kind === "delegation" ? delegationScope(s) : null;
-  const mismatch = !matchesContext(s, expected) || (s.kind === "delegation" && !scope);
+  const mismatch =
+    !matchesContext(s, expected) ||
+    (s.kind === "delegation" &&
+      (!matchesDelegation(scope, expected) ||
+        (scope?.taskId
+          ? task.isError ||
+            automation?.id !== scope.taskId ||
+            !automation?.name ||
+            (automation.deviceId != null && automation.deviceId !== expected.deviceId)
+          : conversation.isError ||
+            conversation.data?.id !== scope?.conversationId ||
+            (!!deviceId && deviceId !== expected.deviceId))));
+  const targetName = scope?.taskId
+    ? automation?.id === scope.taskId
+      ? automation.name
+      : ""
+    : scope?.conversationId === conversation.data?.id
+      ? (conversation.data?.title ?? t("untitled"))
+      : "";
+  const target = scope
+    ? [
+        t(scope.taskId ? "taskTarget" : "conversationTarget"),
+        targetName,
+        scope.taskId ?? scope.conversationId,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
   const machine = s.kind === "machine-consent";
   const live = useQuery({
     ...machineKeysQuery(orgId, expected.deviceId),
@@ -141,15 +185,20 @@ function StatementReview({
         : old.conversationId === scope.conversationId;
     });
   const removed = prior && delegationScope(prior.statement);
+  // The account-scoped list cannot show another person's grant changing.
+  const [reviewRequired, setReviewRequired] = useState(false);
   const stale =
     !!scope &&
-    (!existing.isFetchedAfterMount ||
+    (reviewRequired ||
+      !existing.isFetchedAfterMount ||
       existing.isFetching ||
       existing.isError ||
       existing.data?.delegations.some(
         (d) => !delegationScope(d.statement) || !matchesContext(d.statement, expected),
       ) ||
-      (prior?.id ?? null) !== request.replacesDelegationId);
+      (request.replacesOtherAccount
+        ? !!prior || request.replacesDelegationId !== undefined
+        : (prior?.id ?? null) !== request.replacesDelegationId));
   const update = useAppMutation({
     fn: (outside: boolean | "review") => {
       if (outside === "review") return reviewDelegation(orgId, request.id);
@@ -175,6 +224,7 @@ function StatementReview({
     invalidates: () => [],
     onSuccess: (r) => {
       void existing.refetch();
+      setReviewRequired(false);
       setRequest(r);
       setState("pending");
     },
@@ -227,11 +277,13 @@ function StatementReview({
       onSigned?.(request);
     },
     onError: (e) => {
+      if (scope && e instanceof ApiClientError && e.status === 409) setReviewRequired(true);
       if (scope) void existing.refetch();
       setState(e.name === "NotAllowedError" || e.name === "AbortError" ? "cancelled" : "error");
     },
   });
-  if (conversationId && conversation.isPending) return null;
+  if ((conversationId && conversation.isPending) || (scope && taskLookup && task.isPending))
+    return null;
   if (
     machine &&
     !completed &&
@@ -262,7 +314,7 @@ function StatementReview({
         ? [
             { label: t("setting"), value: consent.switch },
             { label: t("services"), value: consent.service },
-            { label: t("digest"), value: consent.digest?.slice(0, 23) },
+            { label: t("digest"), value: consent.digest },
             { label: t("entry"), value: consent.entry },
             { label: t("argsDigest"), value: consent.argsDigest },
           ].filter((r): r is { label: string; value: string } => !!r.value)
@@ -297,7 +349,7 @@ function StatementReview({
         machine
           ? "allow"
           : scope
-            ? prior
+            ? prior || request.replacesOtherAccount
               ? "replacement"
               : "delegate"
             : exec
@@ -311,7 +363,7 @@ function StatementReview({
                     : "review",
       )}
       device={s.deviceId}
-      context={projectName ?? request.projectName ?? ""}
+      context={scope ? target : (projectName ?? request.projectName ?? "")}
       command={!!exec}
       rows={rows}
       exactLabel={t("exact")}
@@ -354,6 +406,7 @@ function StatementReview({
     >
       {scope && (
         <Stack gap={8}>
+          {request.replacesOtherAccount && <Text>{t("otherAccount")}</Text>}
           {removed && !existing.isError && existing.isFetchedAfterMount && (
             <>
               <Text variant="h3">{t("previous")}</Text>
@@ -405,6 +458,8 @@ function StatementReview({
 }
 
 type Review = {
+  taskId: string | undefined;
+  conversationId: string | undefined;
   deviceId: string | undefined;
   request: SigningRequest;
   customize: boolean;
@@ -437,9 +492,9 @@ export function useSigningRetry(orgId: string, deviceId?: string, conversationId
   });
   async function retry<T>(
     send: (proof?: Proof) => Promise<T>,
-    taskId?: string,
-    targetDevice = deviceId,
+    target: { taskId?: string; deviceId?: string | undefined; conversationId?: string } = {},
   ): Promise<T> {
+    const { taskId } = target;
     try {
       return await send();
     } catch (e) {
@@ -464,7 +519,9 @@ export function useSigningRetry(orgId: string, deviceId?: string, conversationId
           request,
           customize,
           resolve,
-          deviceId: taskId ? detail?.deviceId : targetDevice,
+          taskId,
+          conversationId: target.conversationId ?? conversationId,
+          deviceId: taskId ? detail?.deviceId : (target.deviceId ?? deviceId),
         };
         setReview(current.current);
       });
@@ -482,7 +539,8 @@ export function useSigningRetry(orgId: string, deviceId?: string, conversationId
         key={review.request.id}
         orgId={orgId}
         deviceId={review.deviceId}
-        conversationId={conversationId}
+        conversationId={review.conversationId}
+        taskId={review.taskId}
         request={review.request}
         customize={review.customize}
         dialog

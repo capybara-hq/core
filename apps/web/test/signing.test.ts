@@ -28,13 +28,27 @@ it.each([
     await expect(
       signStatement(
         { ...request, statement, challenge: await statementChallenge(statement) },
-        context,
+        kind === "delegation" ? { ...context, conversationId: "c1" } : context,
         exec,
       ),
     ).rejects.toThrow();
   }
   expect(passkey.get).not.toHaveBeenCalled();
 });
+it.each([{ taskId: "s2" }, { conversationId: "c2" }, { taskId: "s1", conversationId: "c1" }])(
+  "refuses a delegation bound to a different target %o",
+  async (target) => {
+    const key = fakePasskey();
+    const request = await signingRequest(
+      "delegation",
+      JSON.stringify({ ...target, kinds: ["directory"] }),
+    );
+    for (const expected of [{ taskId: "s1" }, { conversationId: "c1" }, {}]) {
+      await expect(signStatement(request, { ...context, ...expected })).rejects.toThrow();
+    }
+    expect(key.get).not.toHaveBeenCalled();
+  },
+);
 beforeEach(() => {
   vi.stubGlobal("location", { origin: "https://example.test" });
 });

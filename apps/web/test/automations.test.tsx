@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
+import { statementChallenge } from "../src/lib/signing";
 import {
   bodyOf,
   json,
@@ -702,6 +703,35 @@ describe("/automations/[id]", () => {
     );
   });
 
+  it("refuses a consistent delegation for task B with prose naming task A on the same device", async () => {
+    const key = fakePasskey();
+    const request = await signingRequest(
+      "delegation",
+      JSON.stringify({ taskId: "s2", kinds: ["directory"] }),
+    );
+    request.statement.text.en = "Allow Daily report";
+    request.challenge = await statementChallenge(request.statement);
+    const calls = stubApi({
+      ...routes({ deviceId: "e1", status: "paused", pauseReason: "creator" }),
+      [`POST ${BASE}/s1/resume`]: () =>
+        json(409, {
+          error: { code: "delegation_required", message: "Sign", details: [{ deviceId: "e1" }] },
+        }),
+      [`POST ${ORG}/devices/e1/delegations`]: () => json(201, { signingRequest: request }),
+      [`GET ${ORG}/devices/e1/delegations`]: ok({ delegations: [] }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: E.actions.resume }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(en.signing.mismatch)).toBeTruthy();
+    expect(dialog.getByText(/s2/)).toBeTruthy();
+    const sign = dialog.getByRole("button", { name: "Sign" });
+    expect(sign.hasAttribute("disabled")).toBe(true);
+    await user.click(sign);
+    expect(key.get).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.url.endsWith("/assertion"))).toBe(false);
+  });
   it("resumes a paused owner task only after signing its task delegation", async () => {
     fakePasskey();
     const request = await signingRequest(
@@ -733,6 +763,10 @@ describe("/automations/[id]", () => {
     expect(
       bodyOf(calls.find((c) => c.method === "POST" && c.url.endsWith("/delegations"))),
     ).toEqual({ taskId: "s1", kinds: ["directory"] });
+    expect(dialog.textContent).toContain("Daily report");
+    expect(dialog.textContent).toContain(
+      new Date(JSON.parse(request.statement.subject).notBefore).toISOString(),
+    );
     const sign = within(dialog).getByRole("button", { name: "Sign" });
     await vi.waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
     await user.click(sign);

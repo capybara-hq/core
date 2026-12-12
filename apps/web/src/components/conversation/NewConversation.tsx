@@ -232,8 +232,7 @@ export function useNewConversationPage(
       const r = await signing.retry(
         (proof) =>
           submitFirstMessage(v.orgId, proof ? JSON.stringify({ ...body, ...proof }) : serialized),
-        undefined,
-        body.deviceId,
+        { deviceId: body.deviceId },
       );
       // Creation has committed. Never resubmit a message if the profile change is cancelled.
       if (automatic && alive.current) {
@@ -246,8 +245,7 @@ export function useNewConversationPage(
                 ...body.permission,
                 expectedRevision: current.revision,
               }),
-            undefined,
-            current.deviceId ?? undefined,
+            { deviceId: current.deviceId ?? undefined, conversationId: id },
           );
         } catch (error) {
           toast.error(errorMessage(error));

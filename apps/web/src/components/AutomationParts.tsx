@@ -114,12 +114,12 @@ export function useAutomationActions(orgId: string) {
     invalidates: (id) => touched(id),
   });
   const resume = useAppMutation({
-    fn: (id: string) => signing.retry(() => resumeAutomation(orgId, id), id),
+    fn: (id: string) => signing.retry(() => resumeAutomation(orgId, id), { taskId: id }),
     invalidates: (id) => touched(id),
   });
   const run = useAppMutation({
     fn: (v: { id: string; trial: boolean }) =>
-      signing.retry(() => runAutomation(orgId, v.id, v.trial), v.id),
+      signing.retry(() => runAutomation(orgId, v.id, v.trial), { taskId: v.id }),
     invalidates: (v) => [keys.org(orgId).automationRuns(v.id), keys.org(orgId).automationsAll()],
   });
   const remove = useAppMutation({

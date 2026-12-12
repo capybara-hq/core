@@ -653,6 +653,7 @@ describe("the device picker (environments design §4.1)", () => {
         items: [envView("e1", "Laptop", { dialIn: true, online: true })],
       }),
       [`POST ${ORG}/conversations/first-message`]: createdAt,
+      [`GET ${ORG}/conversations/c9`]: () => json(200, CONV("c9", { deviceId: "e1" })),
       [`GET ${permission}`]: () =>
         json(
           200,
