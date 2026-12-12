@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -176,7 +177,7 @@ export class InstallAttempts {
       configHash: input.configHash,
       permissions: input.permissions,
     };
-    await db
+    const inserted = await db
       .insertInto("extension_install_attempts")
       .values({
         id: permit.attemptId,
@@ -196,7 +197,10 @@ export class InstallAttempts {
         config_hash: input.configHash,
         expires_at: sql<Date>`clock_timestamp() + interval '120 seconds'`,
       })
-      .execute();
+      .onConflict((oc) => oc.doNothing())
+      .returning("id")
+      .executeTakeFirst();
+    if (!inserted) throw new ApiError("conflict", "Another isolated install is in progress");
     const valid = await warmInstallQuery(db, permit).select("a.id").executeTakeFirst();
     if (!valid) throw new Error("The reviewed package no longer qualifies for staging.");
     for (const member of await this.live(input.plugin)) {
