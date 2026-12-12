@@ -35,6 +35,9 @@ export const RAW_EGRESS_PERMISSION_KEY = "permissions.fullaccess.rawegress";
  */
 export const PRIVATE_ENDPOINT_KEY_PREFIX = "permissions.net.privateendpoints:";
 
+/** Each named device Engine requires its own grant, independent of private endpoints. */
+export const DEVICE_ENGINE_KEY_PREFIX = "permissions.net.deviceengine:";
+
 /** Catalog prefix for an approved secret reference destination. */
 export const SECRET_REFERENCE_KEY_PREFIX = "permissions.secrets.reference:";
 
@@ -186,6 +189,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   if (p.personalCredentials === true) keys.push(PERSONAL_CREDENTIALS_KEY);
   if (s.warningsDigest) keys.push(`${WARNINGS_KEY_PREFIX}${s.warningsDigest}`);
   if (p.fullAccess?.rawEgress) keys.push(RAW_EGRESS_PERMISSION_KEY);
+  for (const e of p.net?.deviceEngine ?? []) keys.push(`${DEVICE_ENGINE_KEY_PREFIX}${e.name}`);
   for (const e of p.net?.privateEndpoints ?? [])
     keys.push(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`);
   return [...new Set(keys)].sort();
@@ -199,8 +203,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
  * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
+ * Version 13 adds named device Engines.
  */
-export const PERMISSION_CATALOG_VERSION = 12;
+export const PERMISSION_CATALOG_VERSION = 13;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -378,6 +383,11 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.net\.credential-exchange:(.+)$/,
     risk: "sensitive",
     reason: "Places a reviewed configuration credential on an approved outbound request.",
+  },
+  "permissions.net.deviceengine": {
+    pattern: /^permissions\.net\.deviceengine:(.+)$/,
+    risk: "sensitive",
+    reason: "Operates the device Engine configured under this name.",
   },
   "permissions.net.privateendpoints": {
     pattern: /^permissions\.net\.privateendpoints:(.+)$/,
@@ -583,6 +593,8 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.hooks.policy": "server",
     "permissions.models": "isolated",
     "permissions.network": "isolated",
+    // A declaration never forces full access. Isolated calls are refused until an RPC exists.
+    "permissions.net.deviceengine": "isolated",
     "permissions.net.privateendpoints": "isolated",
     "permissions.client": "browser",
     "ui.view": "isolated",
@@ -693,6 +705,8 @@ export function lintPermissionPurposes(
   const purposes = new Map(inline);
   const raw = input.permissions?.fullAccess?.rawEgress;
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
+  for (const e of input.permissions?.net?.deviceEngine ?? [])
+    purposes.set(`${DEVICE_ENGINE_KEY_PREFIX}${e.name}`, e.purpose);
   for (const e of input.permissions?.net?.privateEndpoints ?? []) {
     purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
   }

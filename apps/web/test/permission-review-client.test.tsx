@@ -250,3 +250,25 @@ describe("PermissionReview highlights a changed response mode (#1856 L3)", () =>
     });
   }
 });
+
+it.each([
+  ["zh", "设备引擎", "执行命令"],
+  ["en", "Device Engines", "run commands"],
+] as const)("explains device Engine authority in %s", (locale, label, warning) => {
+  renderPage(
+    <PermissionReview
+      plugin="device-docker"
+      groups={[
+        {
+          category: "deviceEngine",
+          sensitive: true,
+          items: ["docker"],
+          entries: [{ value: "docker", sensitive: true, reason: "device_engine" }],
+        },
+      ]}
+    />,
+    { locale },
+  );
+  expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.getByText(new RegExp(warning))).toBeTruthy();
+});

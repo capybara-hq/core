@@ -237,11 +237,40 @@ export interface ExtensionUpgradeResult {
   socket?: ExtensionDuplex;
 }
 
+/** A device Engine request. The broker owns all HTTP headers and framing. */
+export interface DeviceEngineRequest {
+  /** Defaults to GET. Only the method admitted for the path is accepted. */
+  method?: "GET" | "POST" | "DELETE";
+  /** A JSON object encoded as text, only for operations that accept one. */
+  body?: string;
+  signal?: AbortSignal;
+}
+
+/** A POST to start an exec with a TCP upgrade. */
+export interface DeviceEngineUpgrade {
+  /** The JSON exec start options. */
+  body: string;
+  signal?: AbortSignal;
+}
+
+/** A named, operator-configured Engine. Paths start with the configured API version
+ * (e.g. /v1.44). Neither method follows redirects or accepts an endpoint or credentials.
+ * Each operation requires a live grant and verified Engine identity. */
+export interface DeviceEngineClient {
+  /** An allowed HTTP operation. Identity probes are private to the kernel. */
+  fetch(path: string, init?: DeviceEngineRequest): Promise<Response>;
+  /** Only POST /v1.N/exec/{id}/start with Upgrade: tcp. */
+  upgrade(path: string, init: DeviceEngineUpgrade): Promise<ExtensionUpgradeResult>;
+}
+
 /**
  * `ctx.net`: the kernel's guarded HTTP client, no permission needed. It needs a kernel that ships
  * it: a plugin that calls it raises its manifest's minimum `sdk` to the SDK release that added it.
  */
 export interface ExtensionNet {
+  /** Requires a matching permissions.net.deviceEngine declaration. Only available in
+   * process. Raise the manifest minimum SDK before relying on this optional API. */
+  deviceEngine?(name: string): DeviceEngineClient;
   /** Redeems the current isolated identity callback's approved OAuth transaction. */
   exchangeIdentity?(exchange: IdentityExchangeReference): Promise<IdentityExchangeResult>;
   /**

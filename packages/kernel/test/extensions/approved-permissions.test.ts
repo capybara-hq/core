@@ -258,22 +258,25 @@ describe("deployed revisions and history", () => {
     expect(await revisionsLiveReplicasServe(db)).toEqual([revisions[0]]);
   });
 
-  it("counts every grant as history, whatever its state", async () => {
-    await grant(OLD.sha512);
-    await sql`UPDATE capybara.extension_revision_grants SET state = 'revoked',
+  it.each(["permissions.net.privateendpoints:object-store", "permissions.net.deviceengine:docker"])(
+    "counts withdrawn %s as data capability history",
+    async (key) => {
+      await grant(OLD.sha512);
+      await sql`UPDATE capybara.extension_revision_grants SET state = 'revoked',
       disabled_keys = keys WHERE sha512 = ${OLD.sha512}`.execute(pool);
-    expect(await everGrantedPluginNames(db)).toEqual([PLUGIN]);
-    const key = "permissions.net.privateendpoints:object-store";
-    await sql`INSERT INTO capybara.extension_revision_grants
+      expect(await everGrantedPluginNames(db)).toEqual([PLUGIN]);
+
+      await sql`INSERT INTO capybara.extension_revision_grants
       (plugin, version, sha512, generation, keys, purposes, purposes_digest, review_hash,
        approval_scope, source, authority, publisher_evidence, state, disabled_keys)
       VALUES ('pe', '1.0.0', ${NEW.sha512}, 1, ${JSON.stringify([key])}::jsonb,
         ${JSON.stringify([{ key, zh: "存储", en: "Storage" }])}::jsonb, ${"0".repeat(64)}, 'h',
         'all', 'review', 'super_admin', 'none', 'revoked', ${JSON.stringify([key])}::jsonb)`.execute(
-      pool,
-    );
-    expect(await everApprovedDataCapability(db)).toBe(true);
-  });
+        pool,
+      );
+      expect(await everApprovedDataCapability(db)).toBe(true);
+    },
+  );
 });
 
 describe("lease keys", () => {

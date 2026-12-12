@@ -3858,6 +3858,7 @@
       "people": "不透明成员 ID",
       "peopleFields": "成员身份字段",
       "personalCredentials": "使用个人凭据",
+      "deviceEngine": "设备引擎",
       "privateEndpoints": "私有端点",
       "fullAccess": "完全访问"
     },
@@ -3905,6 +3906,7 @@
         "device_host_service": "其设备服务可在本人的电脑上以沙箱外方式运行",
         "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准",
         "raw_egress": "自行建立网络连接，不经过平台的网络规则（服务端完全访问）",
+        "device_engine": "可在指定设备引擎上创建和控制容器、执行命令并管理卷、网络和镜像。",
         "private_endpoint": "在组织之外访问运维方别名授权的内网地址"
       },
       "warnings": "迁移警告",
@@ -7055,6 +7057,7 @@
           "migration_warnings": "数据库迁移警告",
           "permissions_fullaccess_rawegress": "不经代理的出站网络",
           "unknown": "无法识别的权限",
+          "permissions_net_deviceengine": "设备引擎 — 可在指定设备引擎上创建和控制容器、执行命令并管理卷、网络和镜像。",
           "permissions_net_privateendpoints": "内部服务地址"
         },
         "realmName": {

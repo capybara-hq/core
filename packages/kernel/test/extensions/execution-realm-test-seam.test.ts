@@ -73,12 +73,15 @@ describe("executionDecision without the isolation test seam", () => {
       realms: { server: [PROVIDER] },
       confirmable: true,
     });
-    // pinned: without the seam the hash is what the catalog alone gives (catalog 12)
-    expect(revisionReviewHash(display)).toBe(
+    // Only the catalog changes this existing review. An old confirmation cannot be replayed.
+    expect(revisionReviewHash({ ...display, catalog: 12 })).toBe(
       "review:v1:1374909f3f2793cad6ce2f6c6d6710a2daf0c7fc466ff7f8f15416fa3c5d0400",
     );
+    expect(revisionReviewHash(display)).toBe(
+      "review:v1:55496c98c34dc55a7a94af5df318bdd26cfd68b2ac0ab93a641d3827b4106a65",
+    );
     expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(
-      "review:v1:1374909f3f2793cad6ce2f6c6d6710a2daf0c7fc466ff7f8f15416fa3c5d0400",
+      "review:v1:55496c98c34dc55a7a94af5df318bdd26cfd68b2ac0ab93a641d3827b4106a65",
     );
   });
 });

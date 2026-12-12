@@ -6,6 +6,8 @@ import {
   appearanceIssues,
   CONNECTOR_TEMPLATE_LIMITS,
   ConnectorTemplateFileSchema,
+  lintPermissionPurposes,
+  PERMISSION_REALM_FIT,
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_LIMITS,
   type PluginManifest,
@@ -13,8 +15,11 @@ import {
   PUSH_TOKEN_PLACEHOLDER,
   parseConnectorTemplateFile,
   parsePluginManifest,
+  permissionCatalogMatches,
+  permissionKeys,
   pluginDescription,
   type StaticExtensionManifest,
+  validatePermissions,
   validatePluginPackageJsonFor,
 } from "../src/index.js";
 
@@ -164,6 +169,47 @@ describe("parsePluginManifest", () => {
     expect(errorsOf(withNet({ other: true }))).not.toEqual([]);
     expect(errorsOf(withNet({}))).not.toEqual([]);
     expect(errorsOf(withNet({ privateEndpoints: [{ alias: "a--b", purpose }] }))).not.toEqual([]);
+  });
+
+  it("binds each named engine to its own sensitive purpose without forcing server access", () => {
+    const purpose = { zh: "运行设备命令", en: "Run device commands" };
+    const row = { name: "docker", purpose };
+    const net = { deviceEngine: [row] };
+    const key = "permissions.net.deviceengine:docker";
+    const input = { permissions: { net } };
+    expect(errorsOf(withExtension({}, input))).toEqual([]);
+    expect(permissionKeys(input)).toEqual([key]);
+    expect(permissionCatalogMatches(key)).toEqual([
+      expect.objectContaining({
+        family: "permissions.net.deviceengine",
+        risk: "sensitive",
+        declaration: "docker",
+      }),
+    ]);
+    expect(PERMISSION_REALM_FIT["permissions.net.deviceengine"]).toBe("isolated");
+    expect(lintPermissionPurposes(input).purposes.get(key)).toEqual(purpose);
+    const both = {
+      permissions: { net: { ...net, privateEndpoints: [{ alias: "docker", purpose }] } },
+    };
+    expect(errorsOf(withExtension({}, both))).toEqual([]);
+    expect(permissionKeys(both).sort()).toEqual([key, "permissions.net.privateendpoints:docker"]);
+    for (const deviceEngine of [
+      [],
+      [row, row],
+      [{ name: "docker" }],
+      [{ ...row, name: "Docker" }],
+      [{ ...row, endpoint: "x" }],
+      [{ ...row, purpose: { zh: "", en: "x" } }],
+      Array.from({ length: 11 }, (_, i) => ({ ...row, name: `a${i}` })),
+    ]) {
+      const permissions = { net: { deviceEngine } };
+      expect(validatePermissions("todo", permissions)).not.toEqual([]);
+      expect(
+        errorsOf(
+          withExtension({}, { permissions: permissions as StaticExtensionManifest["permissions"] }),
+        ),
+      ).not.toEqual([]);
+    }
   });
 
   it("accepts $schema", () => {

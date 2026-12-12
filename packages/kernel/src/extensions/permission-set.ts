@@ -182,7 +182,10 @@ export interface PermissionSet {
      * (`permissions.net.privateEndpoints`), sorted by alias, with their declared purposes. One
      * sensitive, blocking key per alias. Absent when not declared.
      */
-    net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
+    net?: {
+      privateEndpoints?: { alias: string; purpose: PermissionPurpose }[];
+      deviceEngine?: { name: string; purpose: PermissionPurpose }[];
+    };
   };
   /**
    * 安装记录包迁移警告的摘要（`warningsDigest`，Ruling P4）；没有警告或不是安装记录时省略。
@@ -382,13 +385,20 @@ export function buildPermissionSet(input: {
       ...(p.fullAccess?.rawEgress
         ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
         : {}),
-      // only when declared: the private endpoint aliases (purposes kept for the review)
-      ...(p.net?.privateEndpoints?.length
+      // only when declared: private endpoints and device Engines (purposes kept for the review)
+      ...(p.net?.privateEndpoints?.length || p.net?.deviceEngine?.length
         ? {
             net: {
-              privateEndpoints: p.net.privateEndpoints
-                .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
-                .sort((a, b) => cmp(a.alias, b.alias)),
+              ...(p.net.deviceEngine?.length && {
+                deviceEngine: p.net.deviceEngine
+                  .map((e) => ({ name: e.name, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
+                  .sort((a, b) => cmp(a.name, b.name)),
+              }),
+              ...(p.net.privateEndpoints?.length && {
+                privateEndpoints: p.net.privateEndpoints
+                  .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
+                  .sort((a, b) => cmp(a.alias, b.alias)),
+              }),
             },
           }
         : {}),

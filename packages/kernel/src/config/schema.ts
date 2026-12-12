@@ -11,6 +11,7 @@ import {
 import { z } from "zod";
 import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
 import { LOG_FORMATS, LOG_LEVELS } from "../log.js";
+import { ENGINE_OPERATIONS, engineEndpointValid } from "../net/device-engine-policy.js";
 import {
   PRIVATE_ENDPOINT_ALIAS_RE,
   PRIVATE_ENDPOINT_METHODS,
@@ -1176,6 +1177,45 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             description:
               "Hostnames or IP addresses that bypass net.httpsProxy (an entry also matches its subdomains; a leading dot is allowed). These hosts are resolved locally and must resolve to public addresses unless listed in net.allowPrivateHosts (the kernel's own requests) or in an organization's allowed internal endpoints (ctx.net.fetch). List an organization's allowed internal https hosts here when net.httpsProxy is set, otherwise the proxy resolves them and the allowances do not apply. net.privateEndpoints origins need no entry: alias requests always bypass the proxy",
+          }),
+        ),
+      deviceEngines: z
+        .record(
+          z.string().regex(PRIVATE_ENDPOINT_ALIAS_RE),
+          z.strictObject({
+            endpoint: z
+              .string()
+              .max(512)
+              .refine(
+                engineEndpointValid,
+                "Use a private tcp://host:port or unix:///absolute/path endpoint",
+              ),
+            plugins: z
+              .array(z.string().regex(EXTENSION_NAME_RE))
+              .min(1)
+              .max(100)
+              .refine((xs) => new Set(xs).size === xs.length),
+            identity: z.strictObject({
+              engineId: z
+                .string()
+                .regex(/^[a-zA-Z0-9:_-]{1,128}$/)
+                .optional(),
+            }),
+            apiPrefix: z.string().regex(/^\/v1\.[1-9][0-9]{1,2}$/),
+            allowedPaths: z
+              .array(z.enum(ENGINE_OPERATIONS))
+              .min(1)
+              .max(ENGINE_OPERATIONS.length)
+              .refine((xs) => new Set(xs).size === xs.length)
+              .optional(),
+          }),
+        )
+        .default({})
+        .meta(
+          meta({
+            secret: true,
+            description:
+              "Named device Engine brokers keyed by lower-case alias. Each requires endpoint, plugins, identity (optional additional engineId pin) and apiPrefix, e.g. /v1.44. allowedPaths narrows the fixed method and route templates in docs/superpowers/plans/2026-12-11-brokered-egress-upgrades.md (section 6.1). Access stays disabled until the kernel can verify backend identity.",
           }),
         ),
       privateEndpoints: z
