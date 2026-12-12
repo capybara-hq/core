@@ -13,7 +13,8 @@ Signed approvals (device model simplification, phase 2), the SDK foundation.
   `RECORDED_DELIVERY_MS`, `DELEGATION_MAX_MS`, `CLOCK_SKEW_MS`).
 - `verifySignedApproval`: a WebCrypto verifier of WebAuthn assertions (ES256, RS256, EdDSA) and
   mobile app key signatures against pinned keys, with injected replay, revocation and enrollment
-  checks.
+  checks. Every call names a binding (`VerifyBinding`: `expect`, `service` or `recorded`);
+  `verifyWebAuthnAssertion` checks one assertion and `signingKeyIssue` a key to pin.
 - The machine's refusal head: `signedApprovalRefusalMessage` / `signedApprovalRefusalOf`.
 - Device protocol 8 (breaking for machines and providers of protocol 7): the hello carries the
   pinned `keys` and a required `keysRevision`; new `keys` and `signature.refused` events; a new

@@ -7,6 +7,7 @@
  */
 
 import { isSandboxScopeDeniedError } from "./device-operation.js";
+import type { DeviceExecArgs } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE } from "./device-provider.js";
 import { validatePrivateHost } from "./device-rules.js";
 import { base64url, fromBase64url, hex, sha256Bytes, utf8 } from "./device-signing-bytes.js";
@@ -55,7 +56,8 @@ const LIFETIMES: readonly Lifetime[] = ["call", "conversation", "device"];
  * - `outside-sandbox`: {@link outsideSandboxSubject} of the exec as sent;
  * - `private-host`: the host (`validatePrivateHost`);
  * - `directory`: the absolute, normalized path;
- * - `host-service`: the `deviceServiceFilesDigest` of the start's files, with `service`;
+ * - `host-service`: the `deviceServiceFilesDigest` of the start's files, with `service`
+ *   (lifetime `call`: spent once, by the start's admission or the §6.10 `verify`);
  * - `host-call`: {@link hostCallSubject} of `scope`, with `service`;
  * - `machine-consent` and `machine-consent-remove`: {@link machineConsentSubject};
  * - `delegation`: {@link delegationSubject} of the {@link DelegationBody};
@@ -436,23 +438,69 @@ export const KEY_FINGERPRINT_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // subjects
 
 /**
+ * Which fields of an exec, as sent on the wire, an `outside-sandbox` signature binds
+ * ({@link outsideSandboxSubject}). Outside the sandbox nothing else limits what the command does,
+ * so every field that changes an effect on the machine is bound:
+ *
+ * - `command`, `cwd`, `env`: what runs, where and with which environment;
+ * - `timeoutMs`: how long it may run (a short approved check must not become a long-running one);
+ * - background `outputPath`: where the machine writes the output (outside the sandbox the
+ *   artifact root is `/`, so it decides which file is written);
+ * - background `retainUntilMs`: how long the machine keeps the run's record and output.
+ *
+ * Not bound, because they change no effect on the machine: `maxOutputBytes` (how much output
+ * returns to the kernel, capped by the machine), `tag` (the kernel's label to stop its own
+ * commands), `actor` (who asked, for the log) and the background `taskId` (the run's name for its
+ * status and stop calls).
+ *
+ * The map is checked against `DeviceExecArgs` at compile time: a field added there fails to
+ * compile until it is classified here, and a bound one joins the subject in the same change.
+ */
+export const OUTSIDE_SANDBOX_EXEC_FIELDS = Object.freeze({
+  command: "bound",
+  cwd: "bound",
+  env: "bound",
+  timeoutMs: "bound",
+  maxOutputBytes: "unbound",
+  tag: "unbound",
+  actor: "unbound",
+} as const satisfies Record<keyof DeviceExecArgs, "bound" | "unbound">);
+
+/** The background start's own fields ({@link OUTSIDE_SANDBOX_EXEC_FIELDS}). */
+export const OUTSIDE_SANDBOX_BACKGROUND_FIELDS = Object.freeze({
+  outputPath: "bound",
+  retainUntilMs: "bound",
+  taskId: "unbound",
+} as const);
+
+/**
  * The subject of an `outside-sandbox` statement: `sha256:` and the hex SHA-256 of the canonical
- * `{ command, cwd, env }` of the exec as sent on the wire (`DeviceExecArgs`), with
- * `background: true` for a background start. A changed command, directory or environment needs a
- * new signature.
+ * bound fields of the exec as sent on the wire ({@link OUTSIDE_SANDBOX_EXEC_FIELDS}:
+ * `{ command, cwd, env, timeoutMs }`, plus `background: { outputPath, retainUntilMs }` for a
+ * background start). Any change to them needs a new signature, so the kernel fixes these values
+ * before it asks for the signature and sends exactly them.
  */
 export async function outsideSandboxSubject(args: {
   command: string;
   cwd?: string;
   env?: Record<string, string>;
-  background?: true;
+  timeoutMs: number;
+  background?: { outputPath: string; retainUntilMs: number };
 }): Promise<string> {
   const subject = {
     command: args.command,
-    cwd: args.cwd,
-    env: args.env,
-    ...(args.background === true && { background: true }),
+    ...(args.cwd !== undefined && { cwd: args.cwd }),
+    ...(args.env !== undefined && { env: args.env }),
+    timeoutMs: args.timeoutMs,
+    ...(args.background && {
+      background: {
+        outputPath: args.background.outputPath,
+        retainUntilMs: args.background.retainUntilMs,
+      },
+    }),
   };
+  const issue = jsonIssue(subject, 0);
+  if (issue) throw new TypeError(`exec ${issue}`);
   return `sha256:${hex(await sha256Bytes(utf8(sortedJson(subject))))}`;
 }
 
@@ -601,6 +649,14 @@ function delegationFields(v: unknown): DelegationBody {
     expiresAt: int(o.expiresAt, "delegation.expiresAt"),
   };
   if (body.kinds.length === 0) throw new TypeError("delegation.kinds must not be empty");
+  // each list belongs to its kind: a list without its kind would grant nothing and hide a mistake
+  for (const [list, kind] of [
+    ["directories", "directory"],
+    ["hosts", "private-host"],
+    ["services", "host-service"],
+  ] as const)
+    if (o[list] !== undefined && !body.kinds.includes(kind))
+      throw new TypeError(`delegation.${list} needs the ${kind} kind`);
   if (o.directories !== undefined)
     body.directories = uniqueList(o.directories, 64, "delegation.directories", normalizedPath);
   if (o.hosts !== undefined)
@@ -640,7 +696,8 @@ function delegationFields(v: unknown): DelegationBody {
 /**
  * The subject of a `delegation` statement: the canonical JSON of its body. Throws a `TypeError`
  * for a malformed body (exactly one of `conversationId` and `taskId`; at most 24 hours for a
- * conversation and 30 days for a task; `serviceScopes` only for listed services).
+ * conversation and 30 days for a task; `directories`, `hosts` and `services` only with their kind;
+ * `serviceScopes` only for listed services).
  */
 export function delegationSubject(body: DelegationBody): string {
   return sortedJson(delegationFields(body));
@@ -716,6 +773,8 @@ export function statementIssue(s: SignedStatement): string | null {
   const lifetimes: Partial<Record<ApprovalKind, readonly Lifetime[]>> = {
     "outside-sandbox": ["call"],
     "host-call": ["call"],
+    // a host start is approved per start: spent once, by the start's admission or §6.10 verify
+    "host-service": ["call"],
     "private-host": ["conversation", "device"],
     directory: ["conversation", "device"],
     "machine-consent": ["device"],
@@ -762,6 +821,11 @@ export function statementIssue(s: SignedStatement): string | null {
         const body = parseDelegationBody(s.subject);
         if (body.deviceId !== s.deviceId) return "the delegation names another device";
         if (body.expiresAt !== s.expiresAt) return "the delegation expires with its statement";
+        const max =
+          body.taskId !== undefined ? DELEGATION_MAX_MS.task : DELEGATION_MAX_MS.conversation;
+        if (s.expiresAt - s.issuedAt > max) return `a delegation expires within ${max} ms of issue`;
+        if (body.notBefore - s.issuedAt > max)
+          return `a delegation starts within ${max} ms of issue`;
         const lifetime = body.taskId !== undefined ? "device" : "conversation";
         if (s.lifetime !== lifetime)
           return `a delegation for a ${body.taskId !== undefined ? "task" : "conversation"} has lifetime ${lifetime}`;

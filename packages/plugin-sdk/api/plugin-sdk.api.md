@@ -2220,11 +2220,13 @@ export interface ExecResult {
 export type ExecWriteMerge = Pick<ExecResult, "dropped" | "droppedCount" | "conflicts" | "conflictCount" | "mergeError">;
 
 // @public
-export interface ExpectedSubject {
-    kind: ApprovalKind;
-    lifetime?: Lifetime;
-    subject?: string;
-}
+export type ExpectedSubject = {
+    kind: Exclude<ApprovalKind, "delegation">;
+    subject: string;
+    lifetime: Lifetime;
+} | {
+    kind: "delegation";
+};
 
 // @public
 export const EXTENSION_NAME_RE: RegExp;
@@ -4371,6 +4373,24 @@ export interface OutboundMessage {
 }
 
 // @public
+export const OUTSIDE_SANDBOX_BACKGROUND_FIELDS: Readonly<{
+    readonly outputPath: "bound";
+    readonly retainUntilMs: "bound";
+    readonly taskId: "unbound";
+}>;
+
+// @public
+export const OUTSIDE_SANDBOX_EXEC_FIELDS: Readonly<{
+    readonly command: "bound";
+    readonly cwd: "bound";
+    readonly env: "bound";
+    readonly timeoutMs: "bound";
+    readonly maxOutputBytes: "unbound";
+    readonly tag: "unbound";
+    readonly actor: "unbound";
+}>;
+
+// @public
 export function outsideSandboxConsentMessage(refusal: OutsideSandboxConsentRefusal, text: string): string;
 
 // @public
@@ -4390,7 +4410,11 @@ export function outsideSandboxSubject(args: {
     command: string;
     cwd?: string;
     env?: Record<string, string>;
-    background?: true;
+    timeoutMs: number;
+    background?: {
+        outputPath: string;
+        retainUntilMs: number;
+    };
 }): Promise<string>;
 
 // @public
@@ -6388,6 +6412,12 @@ export interface SignInCapabilityV1 {
 export const SIGNING_KEY_ID_RE: RegExp;
 
 // @public
+export const SIGNING_KEY_MIN_RSA_BITS = 2048;
+
+// @public
+export function signingKeyIssue(key: Pick<PinnedKey, "alg" | "publicKeySpki">): Promise<string | null>;
+
+// @public
 export type SigningKeySubject = Omit<PinnedKey, "signCount">;
 
 // @public
@@ -7816,18 +7846,35 @@ export function validateUiView(v: unknown, opts?: {
 export const VERIFY_REASONS: readonly VerifyReason[];
 
 // @public
-export interface VerifyOptions {
+export type VerifyBinding = {
+    expect: ExpectedSubject;
+    service?: never;
+    recorded?: never;
+} | {
+    service: string;
+    expect?: never;
+    recorded?: never;
+} | {
+    recorded: true;
+    expect?: never;
+    service?: never;
+};
+
+// @public
+export interface VerifyContext {
     deviceId: string;
     enrolledAt?: number;
-    expect?: ExpectedSubject;
     keys: PinnedKey[];
     now: number;
+    orgId: string;
     origin: string;
     revokedBefore?: (s: SignedStatement) => number | undefined;
     rpId: string;
     seen?: (nonce: string) => boolean;
-    service?: string;
 }
+
+// @public
+export type VerifyOptions = VerifyContext & VerifyBinding;
 
 // @public
 export type VerifyReason = "bad_signature" | "unknown_key" | "wrong_device" | "wrong_service" | "expired" | "not_yet_valid" | "replayed" | "revoked" | "malformed";
@@ -7845,6 +7892,19 @@ export type VerifyResult = {
 
 // @public
 export function verifySignedApproval(a: SignedApproval, opts: VerifyOptions): Promise<VerifyResult>;
+
+// @public
+export function verifyWebAuthnAssertion(signature: WebAuthnSignature, key: Pick<PinnedKey, "alg" | "publicKeySpki">, opts: {
+    challenge: Uint8Array;
+    origin: string;
+    rpId: string;
+    requireUserVerification?: boolean;
+}): Promise<{
+    valid: true;
+    signCount: number;
+} | {
+    valid: false;
+}>;
 
 // @public
 export const WARNINGS_KEY_PREFIX = "migration.warnings:";

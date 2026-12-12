@@ -1,12 +1,18 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+// The one cross-package import of the SDK's tests: the fake authenticator lives in
+// @capybara-hq/testing, which the SDK may not depend on (it depends on no @capybara-hq/* package),
+// so the tests import its source file directly.
 import { createFakeAppKey, createFakePasskey } from "../../testing/src/fake-authenticator.js";
 import {
   canonicalStatement,
   type DelegationBody,
   delegationAdmits,
+  delegationSubject,
   keyFingerprint,
   machineConsentSubject,
+  OUTSIDE_SANDBOX_BACKGROUND_FIELDS,
+  OUTSIDE_SANDBOX_EXEC_FIELDS,
   outsideSandboxSubject,
   type PinnedKey,
   parseMachineConsentSubject,
@@ -70,24 +76,43 @@ describe("canonical statements", () => {
 
 describe("subjects", () => {
   it("subject covers env", async () => {
-    const a = await outsideSandboxSubject({ command: "make", cwd: "/w", env: { PATH: "/bin" } });
-    const b = await outsideSandboxSubject({
-      command: "make",
-      cwd: "/w",
-      env: { PATH: "/usr/bin" },
-    });
+    const exec = { command: "make", cwd: "/w", env: { PATH: "/bin" }, timeoutMs: 60_000 };
+    const a = await outsideSandboxSubject(exec);
+    const b = await outsideSandboxSubject({ ...exec, env: { PATH: "/usr/bin" } });
     expect(a).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(a).not.toBe(b);
-    expect(await outsideSandboxSubject({ command: "make", cwd: "/w", env: { PATH: "/bin" } })).toBe(
-      a,
-    );
-    const bg = await outsideSandboxSubject({
-      command: "make",
-      cwd: "/w",
-      env: { PATH: "/bin" },
-      background: true,
-    });
+    expect(await outsideSandboxSubject({ ...exec })).toBe(a);
+  });
+
+  it("subject binds the timeout and a background start's output path and retention", async () => {
+    const exec = { command: "make", cwd: "/w", env: { PATH: "/bin" }, timeoutMs: 60_000 };
+    const a = await outsideSandboxSubject(exec);
+    expect(await outsideSandboxSubject({ ...exec, timeoutMs: 3_600_000 })).not.toBe(a);
+    const background = { outputPath: "/w/.out/task.log", retainUntilMs: 1_800_000_000_000 };
+    const bg = await outsideSandboxSubject({ ...exec, background });
     expect(bg).not.toBe(a);
+    // a compromised kernel redirecting the output (outside the sandbox the artifact root is /)
+    expect(
+      await outsideSandboxSubject({
+        ...exec,
+        background: { ...background, outputPath: "/Users/ann/.zshrc" },
+      }),
+    ).not.toBe(bg);
+    expect(
+      await outsideSandboxSubject({ ...exec, background: { ...background, retainUntilMs: 1 } }),
+    ).not.toBe(bg);
+    // every exec field is classified; the bound ones are the effect fields
+    expect(Object.entries(OUTSIDE_SANDBOX_EXEC_FIELDS).filter(([, v]) => v === "bound")).toEqual([
+      ["command", "bound"],
+      ["cwd", "bound"],
+      ["env", "bound"],
+      ["timeoutMs", "bound"],
+    ]);
+    expect(OUTSIDE_SANDBOX_BACKGROUND_FIELDS).toEqual({
+      outputPath: "bound",
+      retainUntilMs: "bound",
+      taskId: "unbound",
+    });
   });
 
   it("machine-consent subjects are canonical", () => {
@@ -131,6 +156,18 @@ describe("delegations", () => {
     notBefore: 1000,
     expiresAt: 5000,
   };
+
+  it("a list needs its kind", () => {
+    expect(() => delegationSubject(body)).not.toThrow();
+    for (const [kind, list] of [
+      ["directory", "directories"],
+      ["private-host", "hosts"],
+      ["host-service", "services"],
+    ] as const) {
+      const without = { ...body, kinds: body.kinds.filter((k) => k !== kind) };
+      expect(() => delegationSubject(without), list).toThrow(new RegExp(list));
+    }
+  });
 
   it("delegationAdmits refuses /a/bc for root /a/b", () => {
     expect(delegationAdmits(body, { kind: "directory", path: "/a/b" }, 2000)).toBe(true);
@@ -265,12 +302,15 @@ describe("vectors", () => {
       expect(Buffer.from(await statementDigest(v.approval.statement)).toString("base64url")).toBe(
         v.digest,
       );
+      const st = v.approval.statement;
       const r = await verifySignedApproval(v.approval, {
         keys: [v.key],
         origin: v.origin,
         rpId: v.rpId,
+        orgId: st.orgId,
         deviceId: v.deviceId,
         now: v.now,
+        expect: { kind: st.kind as "directory", subject: st.subject, lifetime: st.lifetime },
       });
       expect(r.valid, v.name).toBe(true);
     }
