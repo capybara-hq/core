@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.177
+
+### Patch Changes
+
+- e38bcbd: Catalog 14 lets isolated revisions register policy hooks and tightens in-process checks too.
+  In both modes only a successful `undefined` return allows the action. Return exactly
+  `{ deny: string }` to deny with a reason. Verdicts must fit in 16 KiB. Missing, malformed, late or
+  revoked decisions deny the action. Existing policy-only server grants move to isolation
+  without another approval. The kernel retires those forcing reasons after all live replicas
+  upgrade and preserves unrelated server permissions.
+- 6f8fdf9: Warm isolated demand and policy groups before serving. Report degraded warm-up, release idle
+  policy lanes and drain dispatched calls and streams on generation replacement and shutdown.
+- 7807582: Add opt-in, credit-limited event streams to isolated RPC. Model provider registration remains unchanged.
+- Updated dependencies [e38bcbd]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.124
+
 ## 0.1.0-rc.176
 
 ### Minor Changes
