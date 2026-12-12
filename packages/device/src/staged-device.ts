@@ -21,6 +21,7 @@ import { type Dialog, pickDialog } from "./consent/dialog.js";
 import { DialogBudget } from "./consent/dialog-budget.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
 import { PromptsQueue } from "./consent/prompts-queue.js";
+import { consentLanguage, KEY_ALLOW_HINT } from "./consent/texts.js";
 import { credentialIdentity, InstanceBinder, type StoredBinding } from "./exec/instance-binding.js";
 import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
@@ -29,6 +30,7 @@ import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.
 import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
+import { MachineSignatures, signatureContext } from "./keys/admit.js";
 import { type FixedRules, fixedRules, otherConnectionDirs } from "./rules/fixed.js";
 import type { StagedOwner } from "./server-ops.js";
 import { HostConsent } from "./services/host-consent.js";
@@ -45,6 +47,7 @@ import {
 } from "./services/install-cache.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
 import {
+  type HostSignatures,
   ServiceSupervisor,
   serviceCodeRoot,
   serviceHostInstallRoot,
@@ -152,6 +155,12 @@ export interface StagedDeviceOptions {
    */
   sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
   netns?: ConnectionNetns;
+  /**
+   * Test seam: the host services' signature checks (default: this connection's machine
+   * signatures). Tests of the host service lifecycle treat every start as signed; the gate has its
+   * own tests on the real checks.
+   */
+  hostSignatures?: HostSignatures;
 }
 
 /** What `start` serves a staged connection with: one per process and machine credential. */
@@ -167,6 +176,8 @@ export interface StagedDevice {
   readonly services: ServiceSupervisor;
   /** The owner's consent on this machine for this connection (`consent.json`). */
   readonly consent: ConsentStore;
+  /** The pinned keys and the signature checks of this connection (§5.4). */
+  readonly signatures: MachineSignatures;
   /**
    * The consent dialog of this machine (a system dialog, or the prompts queue on a headless
    * machine): host service starts ask through it, and so does the first approved
@@ -367,14 +378,30 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   }
   const consent = new ConsentStore(stateDir);
   const prompts = new PromptsQueue(stateDir);
+  // the signature checks run here, in the program process, before any dialog or worker
+  const commandLog = new CommandLog(stateDir);
+  const signatures = new MachineSignatures({
+    dir: stateDir,
+    context: () => signatureContext(cred),
+    // free mode's root (the workspace this program computes) and the temporary directory need
+    // no signature: never a root the deployment names
+    baseRoots: () => [...new Set([workspace, real(workspace), tempBase(), real(tempBase())])],
+    consent,
+    prompts,
+    log: commandLog,
+  });
   const dialog = o.consentDialog ?? pickDialog({ queue: prompts, platform });
   // one dialog budget for the machine's questions, host services and outside-sandbox calls alike
   const budget = new DialogBudget();
+  // a question still open can also be answered with a pinned key (§5.4)
+  const lang = consentLanguage();
+  const keysHint = () => (signatures.hasKeys() ? KEY_ALLOW_HINT[lang] : undefined);
   const outsideSandbox = outsideSandboxGate({
     consent,
     dialog: () => dialog,
     budget,
     queue: prompts,
+    keysHint,
     ...(o.backendDependencies?.now && { now: o.backendDependencies.now }),
   });
 
@@ -399,7 +426,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       // HOME of a sandboxed command: the device's own, next to its roots
       sandboxHome: deviceSandboxHome(deviceDir),
       runtimeHash,
-      onOperationEnded: (operationId: string) => running.endOperation(operationId),
+      onOperationEnded: (operationId: string) => {
+        running.endOperation(operationId);
+        // a background task's end: nothing to stop for it when its signer is revoked
+        signatures.untrack(operationId);
+      },
       ...(o.log && { onDiagnostic: o.log }),
       ...(linux && { linux }),
     };
@@ -503,7 +534,15 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     launcher: () => (platform === "darwin" || platform === "linux" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     // host services depend only on the consent's hostServices switch and per-service approvals
-    hostConsent: new HostConsent(consent, { dialog: () => dialog, queue: prompts, budget }),
+    hostConsent: new HostConsent(consent, {
+      dialog: () => dialog,
+      queue: prompts,
+      budget,
+      keysHint,
+    }),
+    // a host start is admitted by a signature before any dialog; a running host service has
+    // statements verified on its event socket (spec §6.10)
+    hostSignatures: o.hostSignatures ?? signatures,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
@@ -515,7 +554,21 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     createBackend,
     verify,
   });
-  const owner: StagedOwner = { log: new CommandLog(stateDir), running };
+  const owner: StagedOwner = { log: commandLog, running, signatures };
+  // a key removed (signed, or on the machine) or a delegation revoked stops what it admitted
+  signatures.onRevokedOperations((refs) => {
+    const bound = binder.current();
+    if (!bound) return;
+    for (const ref of refs)
+      void bound.backend
+        .revokeOperation(bound.handle, ref, AbortSignal.timeout(10_000))
+        .catch((e: unknown) =>
+          (o.log ?? ((line: string) => console.error(line)))(
+            `Stopping operation ${ref.operationId} after its signer was revoked failed: ${String(e)}`,
+          ),
+        );
+  });
+  const keysWatch = signatures.watchKeys();
   const backend = () => binder.current()?.backend ?? UNBOUND_BACKEND;
   /** The machine stop in flight or last made ({@link StagedDevice.cancelOwners}). */
   let cancelling: Promise<unknown> = Promise.resolve();
@@ -546,6 +599,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     owner,
     services,
     consent,
+    signatures,
     dialog,
     fixed,
     backend,
@@ -557,6 +611,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         ? await bound.backend.permissionSupport(bound.handle, AbortSignal.timeout(30_000))
         : UNBOUND_SUPPORT;
       const ownerHome = r.home ?? home;
+      // the revision first: a change while the keys are read reports again by the keys watch
+      const keysRevision = signatures.keys.revision();
+      const keys = await signatures.keys.report();
       const features: DeviceFeature[] = [
         "networkReport",
         "projects",
@@ -581,6 +638,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
           consent: consentReport(),
           instanceGeneration: bound?.binding.instanceGeneration ?? null,
           ...(bound && { runtimeIdentity: bound.binding.runtimeIdentity }),
+          ...(keys.length > 0 && { keys }),
+          keysRevision,
         },
       };
     },
@@ -621,6 +680,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       binder.current()?.backend.lifecycle.endDrain();
     },
     async dispose() {
+      keysWatch.close();
       // this program ends: every service ends with it, host services included, and the
       // connection's network namespace
       await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });

@@ -18,7 +18,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -27,6 +27,7 @@ import {
 } from "../../src/device-access/device-access.service.js";
 import { HOST_CONSENT_NEVER_TEXT } from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
+import { SignatureAsks } from "../../src/device-access/signature-asks.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
@@ -116,6 +117,11 @@ beforeAll(async () => {
   await waitFor(async () => a.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
 });
 
+// These placement, consent and stop scenarios assume an already authorized start.
+beforeEach(() => {
+  const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
+  return () => start.mockRestore();
+});
 afterEach(async () => {
   for (const m of open.splice(0)) await m.close();
 });

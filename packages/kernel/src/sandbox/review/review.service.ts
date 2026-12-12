@@ -91,6 +91,7 @@ export interface ReviewVerdict {
    * or nobody (Full access). Absent outside the permission review.
    */
   approver?: PermissionApprover;
+  approvalReason?: "delegation_required";
   /** The sensitive-command consents (rule ids) a Full access allow skipped. */
   sensitive?: string[];
 }
@@ -99,6 +100,9 @@ export interface ReviewVerdict {
 export interface ReviewInput {
   permissionProfile?: PermissionProfile;
   permissionCandidate?: PermissionCandidate;
+  ownerDevice?: boolean;
+  delegated?: boolean;
+  taskApproval?: boolean;
   /**
    * A restricted `Bash` call on a device and org whose ceiling allows running outside the sandbox:
    * a refusal of its outside reach tells the model it may retry with `sandbox: "escalated"`.
@@ -393,17 +397,34 @@ export class CommandReviewService implements CommandReview {
         : (h.outcome === "ask" && !SCOPE_ASK_RULES.has(h.id)) || h.outcome === "unsure",
     );
     const candidate = input.permissionCandidate;
+    // A task signature settles the crossing only. Never consult session consents.
+    const taskCrossing = input.taskApproval && candidate && input.delegated && !input.attended;
+    if (taskCrossing) {
+      const hit = consentHits.find((h) => h.outcome === "ask");
+      if (hit)
+        return { decision: "ask", by: "rule", rule: hit.id, reason: hit.reason, approver: "task" };
+      if (!consentHits.length)
+        return {
+          ...allow("The signed task delegation covers this crossing.", null),
+          approver: "task",
+          crossing: crossingOfCandidate(candidate),
+        };
+    }
     const subAgent = input.parentRunId !== undefined;
     const credentialConsent = consentHits.some((h) => isCredentialConsentRule(h.id));
     // who decides (approval-only profiles design, "Profiles"): under Full access an escalation a
     // sub-agent asks for, or one carrying a credential consent, goes to the review model; the fixed
     // denies were evaluated before this
-    const approver = approverForCrossing({
-      profile: input.permissionProfile ?? "approve-for-me",
-      crossing: candidate ? crossingOfCandidate(candidate) : "sensitive",
-      subAgent,
-      credentialConsent,
-    });
+    const approver = taskCrossing
+      ? "task"
+      : approverForCrossing({
+          profile: input.permissionProfile ?? "approve-for-me",
+          crossing: candidate ? crossingOfCandidate(candidate) : "sensitive",
+          subAgent,
+          credentialConsent,
+          owner: input.ownerDevice ?? false,
+          delegated: input.delegated ?? false,
+        });
     // why the review model sees a Full access call at all (its input says so, neutrally)
     const fullAccessReview =
       input.permissionProfile === "full-access" && approver === "review-model"
@@ -471,7 +492,19 @@ export class CommandReviewService implements CommandReview {
       ? escalationAskReason(escalation, consent?.reason)
       : (consent?.reason ??
         (scopeHit?.reason ? `${scopeHit.reason} ${EXPANSION_ASK_REASON}` : EXPANSION_ASK_REASON));
-    const ask: ReviewVerdict = { decision: "ask", by: "rule", rule, reason, approver };
+    const needsDelegation =
+      candidate &&
+      input.ownerDevice &&
+      !input.delegated &&
+      input.permissionProfile !== "request-approval";
+    const ask: ReviewVerdict = {
+      decision: "ask",
+      by: "rule",
+      rule,
+      reason: needsDelegation ? `${reason} A signature is required without a delegation.` : reason,
+      approver,
+      ...(needsDelegation && { approvalReason: "delegation_required" }),
+    };
     if (approver === "person") return ask;
     if (!(await this.classifierMapped(input.orgId))) return ask;
     const answer = await runClassifier(

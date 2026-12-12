@@ -1,4 +1,5 @@
-import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
+import type { PermissionProfile, SignedApproval } from "@capybara-hq/plugin-sdk";
+import type { ProjectWriteAuthority } from "../signing/project-signature-state.js";
 import type { HostGrantCeiling } from "./device-sandbox.js";
 import type { EffectiveDevicePolicy } from "./modes.js";
 import type { PermissionAvailabilityCause } from "./permission-availability.js";
@@ -33,6 +34,7 @@ export type PermissionCallBinding = Readonly<{
 export type PermissionGrantDecision =
   | { source: "human"; approvalId: string; decidedBy: string }
   | { source: "review-model"; reviewEventSeq: number; decidedBy: null }
+  | { source: "task-grant"; reviewEventSeq: number; decidedBy: null }
   | PermissionFullAccessGrantDecision;
 /**
  * Full access granted the crossing within the device's ceilings (approval-only profiles design,
@@ -45,7 +47,7 @@ export type PermissionFullAccessGrantDecision = {
   reviewEventSeq: number;
   decidedBy: null;
 };
-/** Where a grant's evidence came from: the person, the review model or a Full access auto-grant. */
+/** Where a grant's evidence came from: the person, the review model, a task delegation or Full access. */
 export type PermissionGrantSource = PermissionGrantDecision["source"];
 /**
  * The kind of one boundary crossing, as `ReviewRecord.crossing` records it: a directory outside the
@@ -108,6 +110,10 @@ export type PermissionReviewSnapshot = Readonly<
     owner?: boolean;
     /** An owner device's private hosts (its remembered ones and the run's grants); else empty. */
     privateHosts?: readonly string[];
+    signedApprovals?: SignedApproval[];
+    delegation?: SignedApproval;
+    taskApproval?: boolean;
+    projectWriteAuthority?: ProjectWriteAuthority;
     baseWriteDirectories: readonly string[];
     baseHosts: readonly string[];
     workingRoot: string;

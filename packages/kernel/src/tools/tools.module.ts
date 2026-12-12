@@ -30,6 +30,7 @@ import { PermissionAuthorityModule } from "../sandbox/permission-authority.modul
 import { PermissionCallGrantsModule } from "../sandbox/permission-call-grants.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
+import { SigningModule } from "../signing/signing.module.js";
 import { SkillsModule } from "../skills/skills.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { AdminConnectors } from "./admin-connectors.js";
@@ -70,6 +71,7 @@ import { WatchedWaitsLock } from "./watched-waits-lock.js";
   imports: [
     // invalidation hints its writers publish after their commit
     InvalidationHintsModule,
+    SigningModule,
     PermissionCallGrantsModule,
     PermissionAuthorityModule,
     OperationAuthorityModule,

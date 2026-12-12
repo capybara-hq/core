@@ -4,6 +4,7 @@ import {
   isDeviceOfflineError,
   isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
+  outsideSandboxConsentOf,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
   parseSandboxOperationScope,
@@ -15,10 +16,15 @@ import {
   type SandboxPreparation,
   type SandboxPreparationScope,
   SandboxScopeDeniedError,
+  signedApprovalRefusalOf,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
+import { OutsideExecSubjectMismatch } from "../background/launch.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
+import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
+import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
+import { SigningRequests } from "../signing/signing-requests.service.js";
 import {
   createHeldOperations,
   type HeldProvider,
@@ -762,6 +768,12 @@ export class SandboxService {
     @Optional()
     @Inject(DialInRelay)
     private readonly relay?: Pick<DialInRelay, "connection">,
+    @Optional()
+    @Inject(MachineConsentSigning)
+    private readonly machineConsentSigning?: MachineConsentSigning,
+    @Optional()
+    @Inject(SigningRequests)
+    private readonly signingRequests?: SigningRequests,
   ) {}
 
   /** Poll interval while waiting for a lease (the leases' own). */
@@ -2051,7 +2063,31 @@ export class SandboxService {
               sig,
             ),
           );
-        const pending = await refreshPending();
+        const recordRefusal = async (error: unknown) => {
+          if (error instanceof ProjectWriteRefusal && this.signingRequests) {
+            const signing = this.signingRequests;
+            await runOutsideTransaction(() =>
+              signing.offerProjectWrite(
+                ctx.orgId,
+                ctx.actor.accountId,
+                ctx.deviceId,
+                error.project,
+                ctx.holderConversationId,
+              ),
+            );
+          }
+          if (error instanceof OutsideExecSubjectMismatch)
+            this.log.warn("Kernel bug: outside-sandbox dispatch differed from its signed plan", {
+              deviceId: ctx.deviceId,
+              callId: identity.callId,
+            });
+          if (signedApprovalRefusalOf(error))
+            await runOutsideTransaction(() =>
+              this.operationIntents.auditSignatureRefusal(ctx, identity, error),
+            );
+          throw error;
+        };
+        const pending = await refreshPending().catch(recordRefusal);
         // An acknowledged start returns its recorded exact ref; it never dispatches again.
         if (pending.state === "background-running" && pending.execution_ref)
           return parseSandboxExecutionRef(pending.execution_ref) as Awaited<
@@ -2065,9 +2101,11 @@ export class SandboxService {
         try {
           current = await runOutsideTransaction(() => this.operationIntents.admit(ctx, identity));
         } catch (error) {
-          if (!(error instanceof PermissionAdmissionStale)) throw error;
-          await refreshPending();
-          current = await runOutsideTransaction(() => this.operationIntents.admit(ctx, identity));
+          if (!(error instanceof PermissionAdmissionStale)) return recordRefusal(error);
+          await refreshPending().catch(recordRefusal);
+          current = await runOutsideTransaction(() =>
+            this.operationIntents.admit(ctx, identity),
+          ).catch(recordRefusal);
         }
         // Kernel checks on the admitted scope come before any dispatch state is written.
         if (preflight && current.state !== "completed" && current.state !== "background-running") {
@@ -2151,11 +2189,41 @@ export class SandboxService {
               );
             }
             const kind = failureKindOf(error);
+            const consent = outsideSandboxConsentOf(error);
+            let consentOffered = false;
+            const signing = this.machineConsentSigning;
+            if (consent && signing) {
+              try {
+                consentOffered =
+                  (await runOutsideTransaction(() =>
+                    signing.offer({
+                      orgId: ctx.orgId,
+                      deviceId: ctx.deviceId,
+                      conversationId: ctx.holderConversationId,
+                      subject: { switch: "outside-sandbox" },
+                      reason: consent.reason,
+                      ...(consent.prompt !== undefined && { prompt: consent.prompt }),
+                    }),
+                  )) !== null;
+              } catch (error) {
+                this.log.warn("Outside-sandbox consent signing could not be offered", {
+                  err: error,
+                });
+              }
+            }
             await runOutsideTransaction(() =>
               this.operationIntents.complete(admitted.operation_id, identity.claim.executionId, {
-                $failure: { kind, message: error.message },
+                $failure: {
+                  kind,
+                  message: error.message,
+                  ...(consentOffered && { consentOffered }),
+                },
               }),
             );
+            if (consentOffered)
+              throw Object.assign(new SandboxScopeDeniedError(error.message), {
+                outsideConsentOffered: true,
+              });
             throw error;
           }
           if (definiteFailureAnswer(error, method, reconciling)) {

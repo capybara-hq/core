@@ -1,21 +1,26 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   type ConversationTarget,
   type ConversationTargetCall,
   type ConversationTargetInfo,
   CtxReadError,
+  deviceServiceId,
   EXTERNAL_EVENT_LIMITS,
   type ExternalConversationState,
   type ExternalEvent,
+  hostCallSubject,
   INBOX_LIMITS,
   InboxError,
   type LocalizedName,
   parseExternalEvents,
+  type SignedApproval,
+  type TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
+import { renderClaims } from "../../device-access/signature-asks.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
@@ -27,6 +32,7 @@ import {
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
+import { ExtensionRegistry, ExtensionRegistryModule } from "../../extensions/registry.js";
 import { InboxItemsModule, InboxItemsService } from "../../inbox/inbox-items.service.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
@@ -39,6 +45,10 @@ import { QueueModule } from "../../infra/queue/queue.module.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../../infra/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
+import { SigningModule } from "../../signing/signing.module.js";
+import { signingOrigin } from "../../signing/signing-keys.service.js";
+import { SigningRequests } from "../../signing/signing-requests.service.js";
+import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
 import {
@@ -77,6 +87,8 @@ export interface ConversationTargetItem {
 
 /** A first message that starts an external conversation (`POST …/conversations/first-message`). */
 export interface ExternalFirstMessage {
+  signingRequestId?: string;
+  conversationId?: string;
   extension: string;
   targetKey: string;
   deviceId?: string;
@@ -243,6 +255,7 @@ function projectExternal(e: ExternalEvent): ExternalEvent {
       const { requestId, title, detail } = e.payload;
       const options = e.payload.options.map((o) => ({
         id: o.id,
+        ...(o.signing && { signing: o.signing }),
         label: { zh: o.label.zh, en: o.label.en },
       }));
       return {
@@ -302,6 +315,8 @@ const titleOf = (text: string): string | null => {
 @Injectable()
 export class ExternalConversationsService {
   constructor(
+    @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
+    @Inject(SigningRequests) private readonly signing: SigningRequests,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(EventLog)
@@ -490,10 +505,17 @@ export class ExternalConversationsService {
     const deviceId = await this.deviceFor(orgId, accountId, target, chosen);
     assertOptionsFit(target, deviceId, req);
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
-    const id = randomUUID();
+    const offered = target.devices.find((d) => d.deviceId === deviceId);
+    const choice = offered?.modes.find((o) => o.id === (req.mode ?? offered.defaults.mode));
+    if (!!req.conversationId !== !!req.signingRequestId)
+      throw new ApiError(
+        "validation_failed",
+        "Supply both the reserved conversation and signing request.",
+      );
+    const id = req.conversationId ?? randomUUID();
     let event: ConversationEvent | undefined;
     try {
-      event = await this.createIn({ id, orgId, accountId, deviceId, label }, req);
+      event = await this.createIn({ id, orgId, accountId, deviceId, label }, req, choice);
     } catch (e) {
       // a concurrent first send with this id created it while this one resolved the binding
       if (!(e instanceof ApiError)) throw e;
@@ -541,6 +563,109 @@ export class ExternalConversationsService {
     return id;
   }
 
+  /** The Redis request reserves the account's id for ten minutes. The conversation primary
+   * key and the answer event's idempotency key consume the reservation in the outbox transaction. */
+  private async optionApproval(
+    orgId: string,
+    accountId: string,
+    conversationId: string,
+    deviceId: string | null,
+    extension: string,
+    path: string | null,
+    option: TargetOption | undefined,
+    id: string | undefined,
+    operation: unknown,
+    reserve: boolean,
+  ): Promise<SignedApproval | undefined> {
+    const mismatch = () =>
+      new ApiError(
+        "approval_signature_invalid",
+        "This signature does not cover the selected option.",
+      );
+    if (!option?.signing || !deviceId) {
+      if (id) throw mismatch();
+      return;
+    }
+    const access = this.registry.current(extension)?.manifest.permissions?.deviceAccess;
+    const [local] = access?.hostServices ?? [];
+    if (!local || access?.hostServices?.length !== 1)
+      throw new ApiError(
+        "conversation.target_fields",
+        "signed options need a single host service until a selector exists",
+      );
+    const service = deviceServiceId(extension, local);
+    const templates = access.signingTexts;
+    const { scope: raw, text: key } = option.signing;
+    let claims: ReturnType<typeof renderClaims>;
+    try {
+      claims = renderClaims(
+        templates && Object.hasOwn(templates, key) ? templates[key] : undefined,
+        raw,
+        conversationId,
+        deviceId,
+        path,
+      );
+    } catch {
+      throw new ApiError(
+        "conversation.target_fields",
+        "The option needs a valid reviewed signing text and scope.",
+      );
+    }
+    const subject = await hostCallSubject(claims.scope);
+    const binding = createHash("sha256")
+      .update(
+        canonicalJson({
+          operation,
+          conversationId,
+          deviceId,
+          service,
+          subject,
+          text: claims.text,
+          option: option.id,
+        }),
+      )
+      .digest("hex");
+    if (id) {
+      const result = await this.signing.externalResult(orgId, accountId, id, binding);
+      if (!result) throw mismatch();
+      return result;
+    }
+    if ((await this.signing.ownerOf(orgId, deviceId)) !== accountId) return;
+    try {
+      await this.signing.assertAvailable(orgId, accountId, deviceId);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "signature_unavailable") return;
+      throw e;
+    }
+    const issuedAt = Date.now();
+
+    const signingRequest = await this.signing.create({
+      orgId,
+      accountId,
+      deviceId,
+      conversationId,
+      external: { binding, reserve },
+      answerBy: issuedAt + 600_000,
+      statement: {
+        v: 1,
+        orgId,
+        deviceId,
+        conversationId,
+        origin: signingOrigin(this.config).origin,
+        kind: "host-call",
+        lifetime: "call",
+        service,
+        subject,
+        ...claims,
+        issuedAt,
+        expiresAt: issuedAt + 900_000,
+        nonce: randomBytes(16).toString("base64url"),
+      },
+    });
+    throw new ApiError("signature_required", "Sign the selected option.", [
+      { signingRequest, ...(reserve && { conversationId }) },
+    ]);
+  }
   private async assertCanBind(extension: string): Promise<void> {
     if (!(await this.availability.platformAllows(TARGET_POINT, extension))) {
       throw targetUnavailable(
@@ -554,6 +679,7 @@ export class ExternalConversationsService {
   private async createIn(
     conv: { id: string; orgId: string; accountId: string; deviceId: string; label: string },
     req: ExternalFirstMessage,
+    option?: TargetOption,
   ): Promise<ConversationEvent | undefined> {
     const { id, orgId, accountId, deviceId } = conv;
     let project: { name: string; path: string } | undefined;
@@ -561,12 +687,26 @@ export class ExternalConversationsService {
       project = await this.projects.resolveForBinding(orgId, deviceId, accountId, req.project);
     }
     await this.assertCanBind(req.extension);
+    const { signingRequestId, conversationId: _reserved, ...fields } = req;
+    const startApproval = await this.optionApproval(
+      orgId,
+      accountId,
+      id,
+      deviceId,
+      req.extension,
+      project?.path ?? null,
+      option,
+      signingRequestId,
+      { start: fields },
+      true,
+    );
     const title = titleOf(req.text);
     // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
+    const mode = startApproval ? option?.id : req.mode;
     const options = {
       ...(req.model !== undefined && { model: req.model }),
       ...(req.effort !== undefined && { effort: req.effort }),
-      ...(req.mode !== undefined && { mode: req.mode }),
+      ...(mode !== undefined && { mode }),
     };
     const row = await this.db
       .insertInto("conversations")
@@ -587,6 +727,7 @@ export class ExternalConversationsService {
           extension: req.extension,
           targetKey: req.targetKey,
           label: conv.label,
+          ...(startApproval && { startApproval }),
           options,
         } satisfies ExternalRef),
       })
@@ -742,9 +883,17 @@ export class ExternalConversationsService {
     accountId: string,
     requestId: string,
     optionId: string,
+    signingRequestId?: string,
   ): Promise<ConversationEvent> {
     await this.writableExternal(orgId, conversationId, accountId);
-    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId);
+    const event = await this.answerIn(
+      orgId,
+      conversationId,
+      accountId,
+      requestId,
+      optionId,
+      signingRequestId,
+    );
     await this.eventLog.notify(conversationId, event.seq);
     return event;
   }
@@ -756,8 +905,9 @@ export class ExternalConversationsService {
     accountId: string,
     requestId: string,
     optionId: string,
+    signingRequestId?: string,
   ): Promise<ConversationEvent> {
-    await this.lockLive(orgId, conversationId);
+    const conv = await this.lockLive(orgId, conversationId);
     const req = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -769,11 +919,32 @@ export class ExternalConversationsService {
       .executeTakeFirst();
     if (!req)
       throw new ApiError("conversation.request_not_found", "The conversation has no such request");
-    const options = (req.payload as { options: { id: string }[] }).options;
+    const options = (req.payload as { options: TargetOption[] }).options;
     if (!options.some((o) => o.id === optionId))
       throw new ApiError("validation_failed", "The request does not offer that option", [
         { path: ["optionId"], message: "not one of the request's options" },
       ]);
+    // Never challenge the owner for a choice which already lost to an answer or closure.
+    const resolved = await this.eventLog.findByIdem(conversationId, requestResolvedKey(requestId));
+    if (resolved?.type === "external_request_closed")
+      throw new ApiError(
+        "conversation.request_closed",
+        "The request was closed without an answer; it can no longer be answered",
+      );
+    if (resolved)
+      throw new ApiError("conversation.request_answered", "The request was already answered");
+    const approval = await this.optionApproval(
+      orgId,
+      accountId,
+      conversationId,
+      conv.device_id,
+      conv.external?.extension ?? "",
+      conv.project_path,
+      options.find((o) => o.id === optionId),
+      signingRequestId,
+      { requestId, optionId },
+      false,
+    );
     const r = await this.eventLog.appendInReport(conversationId, [
       {
         type: "external_request_answered",
@@ -791,7 +962,14 @@ export class ExternalConversationsService {
     }
     await this.inbox.resolveKernelItem(orgId, accountId, requestItemKey(conversationId, requestId));
     await this.outbox.add(
-      externalCallJob({ orgId, conversationId, call: "answer", requestId, optionId }),
+      externalCallJob({
+        orgId,
+        conversationId,
+        call: "answer",
+        requestId,
+        optionId,
+        ...(approval && { approval }),
+      }),
     );
     return r.events[0] as ConversationEvent;
   }
@@ -812,10 +990,24 @@ export class ExternalConversationsService {
   private async lockLive(
     orgId: string,
     conversationId: string,
-  ): Promise<{ lastSeq: number; external_state: string; external_delivered_seq: string }> {
+  ): Promise<{
+    lastSeq: number;
+    external_state: string;
+    external_delivered_seq: string;
+    device_id: string | null;
+    project_path: string | null;
+    external: ExternalRef | null;
+  }> {
     const row = await this.db
       .selectFrom("conversations")
-      .select(["last_seq", "external_state", "external_delivered_seq"])
+      .select([
+        "last_seq",
+        "external_state",
+        "external_delivered_seq",
+        "device_id",
+        "project_path",
+        "external",
+      ])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("kind", "=", "external")
@@ -1006,6 +1198,7 @@ export class ExternalConversationsService {
                     ? { name: conv.project_name, path: conv.project_path }
                     : null,
                 ...ext.options,
+                ...(ext.startApproval && { approval: ext.startApproval }),
                 text: m.text,
                 messageId: m.messageId,
               });
@@ -1026,6 +1219,7 @@ export class ExternalConversationsService {
                 ...at,
                 requestId: d.requestId ?? "",
                 optionId: d.optionId ?? "",
+                ...(d.approval && { approval: d.approval }),
               });
             case "stop":
               return provider.impl.stop({ ...a, ...at });
@@ -1425,6 +1619,8 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
 @Module({
   imports: [
     ExtensionsModule,
+    SigningModule,
+    ExtensionRegistryModule,
     CapabilityAvailabilityModule,
     EventLogModule,
     DevicesModule,

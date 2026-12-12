@@ -556,6 +556,9 @@ function transcriptLine(e: ConversationEvent, notes: ReadonlyMap<number, string>
     case "plugin_context":
     case "tool_call_started":
     case "connection_required":
+    case "project_signature_requested":
+    case "machine_consent_requested":
+    case "machine_consent_signed":
     case "approval_requested":
     case "approval_decided":
     case "approval_updated":

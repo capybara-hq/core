@@ -204,7 +204,7 @@ export const ESCALATION_RETRY_HINT = ` If this command must reach outside the sa
  * asks the person, Approve for me asks the review model, Full access asks nobody and grants it
  * for that call within the device's ceiling for running outside the sandbox.
  */
-export type PermissionApprover = "person" | "review-model" | "none";
+export type PermissionApprover = "task" | "person" | "review-model" | "none";
 export const approverForProfile = (profile: PermissionProfile): PermissionApprover =>
   profile === "request-approval"
     ? "person"
@@ -241,7 +241,18 @@ export function approverForCrossing(input: {
   subAgent: boolean;
   /** The call carries a credential consent (its rule hits; absent: none). */
   credentialConsent?: boolean;
+  owner?: boolean;
+  delegated?: boolean;
+  privateHost?: boolean;
 }): PermissionApprover {
+  if (
+    input.owner &&
+    !input.delegated &&
+    (input.crossing === "directory" ||
+      (input.crossing === "host" && input.privateHost) ||
+      input.crossing === "outside-sandbox")
+  )
+    return "person";
   const approver = approverForProfile(input.profile);
   // only the person or the review model approves these escalations, never the agent tree itself
   if (approver !== "none") return approver;
@@ -472,12 +483,14 @@ export function buildPermissionCandidate(
         code: "escalation-unavailable",
         message: ESCALATION_JUSTIFICATION_TOO_LONG_TEXT,
       };
-    if (facts.unattended || facts.escalationRefusal)
+    if ((facts.unattended && !facts.taskApproval) || facts.escalationRefusal)
       return {
         kind: "unsupported",
         code: "escalation-unavailable",
         message: escalationRefusedText(
-          facts.unattended ? ESCALATION_UNATTENDED_WHY : (facts.escalationRefusal as string),
+          facts.unattended && !facts.taskApproval
+            ? ESCALATION_UNATTENDED_WHY
+            : (facts.escalationRefusal as string),
           facts.workingRoot,
         ),
       };

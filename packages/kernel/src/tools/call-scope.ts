@@ -18,6 +18,8 @@ export const CALL_SCOPE = Symbol("capybara.callScope");
 
 /** The run facts of a call (what the command review of a device service launch needs). */
 export interface CallFacts {
+  toolKey?: string;
+  callAttempt?: number;
   runId: string;
   step: number;
   /** The root conversation of the run's tree (a sub-agent works in its root's device). */
@@ -34,6 +36,7 @@ export interface CallFacts {
 }
 
 export interface CallScope {
+  signatureWait?: { id: string; expiresAt: string };
   /** Absent for a scope attached outside the pipeline (nothing reads it then). */
   facts?: CallFacts;
   /**

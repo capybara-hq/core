@@ -27,9 +27,13 @@ import {
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
   encodeServiceMessage,
+  encodeServiceRequestEnvelope,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
+  type ServiceVerifyResult,
+  type SignedApproval,
+  signedApprovalRefusalMessage,
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
@@ -287,6 +291,29 @@ interface Running {
   stopping: boolean;
 }
 
+/** What the supervisor needs of the machine's signature checks (`MachineSignatures`). */
+export interface HostSignatures {
+  /**
+   * Checks a host start's signature (nothing spent); `commit` spends it, run only when the start
+   * is admitted, in the turn that launches it.
+   */
+  admitHostStart(o: {
+    service: string;
+    digest: string;
+    entry: string;
+    args: readonly string[];
+    approvals?: readonly SignedApproval[];
+  }): Promise<
+    | { ok: false; message: string }
+    | { ok: true; commit: () => { ok: true } | { ok: false; message: string } }
+  >;
+  verifyForService(service: string, approval: SignedApproval): Promise<ServiceVerifyResult>;
+  /** Logs and reports a service asking to verify past the rate (called once per second). */
+  reportRateLimited(service: string): void;
+  /** The keys epoch now: a host service revived on its own needs the one its start was under. */
+  keysEpoch(): string | undefined;
+}
+
 export interface ServiceSupervisorOptions {
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
@@ -304,6 +331,13 @@ export interface ServiceSupervisorOptions {
    * with the dialogs that ask for them); without it every host spec is refused.
    */
   hostConsent?: HostConsent;
+  /**
+   * The machine's signature checks for host services (spec §6.1 phase 2, §6.10): a host start is
+   * admitted by a signature before the owner's consent is asked, and a running host service has
+   * statements verified on its event socket. With `hostConsent` and without these, every host
+   * start is refused (fail closed).
+   */
+  hostSignatures?: HostSignatures;
   /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
   hostConsentPollMs?: number;
   /** A test seam: false runs no consent watch (the reconcile and connection checks remain). */
@@ -505,14 +539,27 @@ export class ServiceSupervisor {
   /** A consent check is running: a notification meanwhile is covered by the next poll. */
   private consentChecking = false;
 
+  /**
+   * The keys epoch each host service's last admitted (signed) start was under: a revival of its
+   * socket relaunches the same spec and files only under that epoch, otherwise it needs a new
+   * signed start.
+   */
+  private readonly admittedEpochs = new Map<string, string | undefined>();
+
   /** Host service events kept until the provider acknowledges them (`<device dir>/svc-host-events`). */
   private readonly hostEvents: HostServiceEvents;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
+    const signatures = o.hostSignatures;
     this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn, {
       ...(o.eventResendMs !== undefined && { resendMs: o.eventResendMs }),
+      ...(signatures && {
+        verify: (service: string, approval: SignedApproval) =>
+          signatures.verifyForService(service, approval),
+        onRateLimited: (service: string) => signatures.reportRateLimited(service),
+      }),
     });
   }
 
@@ -584,7 +631,12 @@ export class ServiceSupervisor {
     spec: LocalServiceSpec,
     network: DeviceServiceNetwork | undefined,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean; filesDigest?: string } = {},
+    opts: {
+      ifRunning?: boolean;
+      filesDigest?: string;
+      /** The signed approvals the start carries (a host start on a machine with keys needs one). */
+      approvals?: readonly SignedApproval[];
+    } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
@@ -623,6 +675,14 @@ export class ServiceSupervisor {
       // a host start runs only files the owner allowed: refused before anything is stopped or
       // written, and checked again on the files themselves right before the launch
       const hostDigest = hostRequest?.service.digest;
+      /** The host start's signature check, committed when the launch is. */
+      let signed: { commit: () => { ok: true } | { ok: false; message: string } } | undefined;
+      // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
+      const wanted = opts.ifRunning
+        ? undefined
+        : (hostDigest ??
+          opts.filesDigest ??
+          (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
       if (hostRequest) {
         signal.throwIfAborted();
         // Confirm stored files and entry before asking the owner to allow them.
@@ -630,16 +690,18 @@ export class ServiceSupervisor {
           await this.checkStoredDigest(name, hostRequest.service.digest);
           await this.checkStoredEntry(name, spec.entry);
         }
+        // a launch needs the person's signature, checked before any dialog: a forged approval
+        // never shows one (the running service with these files needs nothing new)
+        const launches = !(
+          current?.network === key &&
+          (wanted === undefined || wanted === current.filesDigest)
+        );
+        if (launches)
+          signed = await this.admitHostStart(hostRequest.service, spec.args, opts.approvals);
         await hostRequest.consent.admit(hostRequest.service, signal);
         awaitingConsent = false;
         signal.throwIfAborted();
       }
-      // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
-      const wanted = opts.ifRunning
-        ? undefined
-        : (hostDigest ??
-          opts.filesDigest ??
-          (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
       if (current?.network === key && (wanted === undefined || wanted === current.filesDigest))
         return this.status(name);
       if (!current && opts.ifRunning) return this.status(name);
@@ -651,6 +713,16 @@ export class ServiceSupervisor {
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
+      if (hostRequest && signed) {
+        signal.throwIfAborted();
+        // the signature is spent only now, with the start admitted (a start refused for the
+        // owner's consent leaves it usable for the retry), and before a running service is
+        // stopped: a refusal here leaves the old one running
+        const epoch = this.o.hostSignatures?.keysEpoch();
+        const spent = signed.commit();
+        if (!spent.ok) throw new SandboxScopeDeniedError(spent.message);
+        this.admittedEpochs.set(name, epoch);
+      }
       if (current) {
         if (hostRequest) signal.throwIfAborted();
         current.stopping = true;
@@ -694,6 +766,32 @@ export class ServiceSupervisor {
           ? new HostConsentNeededError(name, hostRequest.service.digest, "pending")
           : signal.reason,
     });
+  }
+
+  /**
+   * The signature that admits a host start ({@link HostSignatures}), checked and not yet spent;
+   * throws a scope denial whose message carries the SDK head (`approval_signature_invalid[...]`)
+   * when none does, and when this supervisor has no signature checks at all.
+   */
+  private async admitHostStart(
+    service: { id: string; digest: string; entry: string },
+    args: readonly string[],
+    approvals: readonly SignedApproval[] | undefined,
+  ): Promise<{ commit: () => { ok: true } | { ok: false; message: string } }> {
+    const signatures = this.o.hostSignatures;
+    if (!signatures)
+      throw new SandboxScopeDeniedError(
+        "This program checks no signatures for host services, so it starts none; update capybara-device",
+      );
+    const verdict = await signatures.admitHostStart({
+      service: service.id,
+      digest: service.digest,
+      entry: service.entry,
+      args,
+      ...(approvals !== undefined && { approvals }),
+    });
+    if (!verdict.ok) throw new SandboxScopeDeniedError(verdict.message);
+    return verdict;
   }
 
   /** The launcher a start of this kind uses (the host launcher for a host service). */
@@ -847,6 +945,18 @@ export class ServiceSupervisor {
     await r.gone;
   }
 
+  /** The last signed start is usable only in its enrollment with a live pinned key. */
+  private requireLiveEnrollment(name: string): void {
+    const epoch = this.o.hostSignatures?.keysEpoch();
+    if (epoch === undefined || this.admittedEpochs.get(name) !== epoch)
+      throw new SandboxScopeDeniedError(
+        signedApprovalRefusalMessage(
+          { reason: "revoked", kind: "host-service" },
+          `The last signed start for ${name} no longer holds. Start it again with a new signature.`,
+        ),
+      );
+  }
+
   /**
    * Starts again a service that a connection found without its socket (`was`, the record it
    * found): once the old process is gone, the spec it was launched with runs on the code already
@@ -859,6 +969,9 @@ export class ServiceSupervisor {
     if (current) return current;
     if (was.stopping) throw new ServiceNotRunningError(name);
     const host = was.spec.host === true;
+    // a host service relaunches on its own only with the spec and files of its last signed
+    // start (`was`), under the same enrollment; anything else is a new start through the gate
+    if (host) this.requireLiveEnrollment(name);
     const key = await this.keyOf(host, was.launchNetwork);
     await this.controlledStart(name, host, (startSignal) =>
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
@@ -1015,9 +1128,17 @@ export class ServiceSupervisor {
   async request(
     name: string,
     body: Uint8Array,
-    opts: { timeoutMs: number; signal: AbortSignal },
+    opts: {
+      timeoutMs: number;
+      signal: AbortSignal;
+      /**
+       * Signed approvals for the service (spec §6.10): sent unread in the request envelope, before
+       * the body; the service has each verified on its event socket.
+       */
+      approvals?: readonly SignedApproval[];
+    },
   ): Promise<Uint8Array> {
-    const conn = await this.connect(name, "request", opts.signal);
+    const conn = await this.connect(name, "request", opts.signal, opts.approvals);
     return new Promise<Uint8Array>((resolve, reject) => {
       const decoder = new ServiceMessageDecoder();
       let settled = false;
@@ -1090,7 +1211,16 @@ export class ServiceSupervisor {
     name: string,
     kind: "request" | "stream",
     signal: AbortSignal,
+    approvals?: readonly SignedApproval[],
   ): Promise<Socket> {
+    // the envelope is built (and its approvals checked against the limits) before connecting
+    const envelope =
+      kind === "request"
+        ? encodeServiceRequestEnvelope({
+            kind: "request",
+            ...(approvals !== undefined && approvals.length > 0 && { approvals: [...approvals] }),
+          })
+        : encodeServiceMessage(Buffer.from(JSON.stringify({ kind })));
     signal.throwIfAborted();
     // Keep a socket revival and an authority refresh in order. A request must never revive
     // a wider launch after a refresh has acknowledged that the service is stopped.
@@ -1116,7 +1246,7 @@ export class ServiceSupervisor {
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
         conn = await this.dial(await this.revive(name, r), signal);
       }
-      conn.write(encodeServiceMessage(Buffer.from(JSON.stringify({ kind }))));
+      conn.write(kind === "request" ? encodeServiceMessage(envelope) : envelope);
       return conn;
     });
     return withSignal(run, signal);
@@ -1343,6 +1473,8 @@ export class ServiceSupervisor {
     let proc: ServiceProcess;
     try {
       signal.throwIfAborted();
+      // Setup and stopping the previous process can outlast the enrollment.
+      if (spec.host === true) this.requireLiveEnrollment(spec.name);
       proc = await launcher.launch(
         {
           name: spec.name,

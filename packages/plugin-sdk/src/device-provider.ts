@@ -1,3 +1,4 @@
+import type { SignedApproval } from "./device-signed-approval.js";
 /**
  * Device provider contract `device-provider@1`: a multi, brokered, org-scoped extension point
  * (only the kernel's `SandboxService` consumes it; `requires` orders loading and grants no access). The provider implements only the
@@ -22,6 +23,7 @@ import type {
   SandboxPreparationScope,
 } from "./device-operation.js";
 import type { ExecNetworkReport } from "./device-rules.js";
+import type { DeviceSignedOp, DeviceSignedResult } from "./device-signed-approval.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
 
@@ -798,6 +800,20 @@ export interface DeviceProvider {
    */
   readonly dialIn?: DialInHandler;
   /**
+   * Delivers an owed signed operation to the device's machine (device model simplification §5.4):
+   * revocations of signed statements, or one recorded statement (a machine consent or its removal,
+   * a key added or removed, a project's directory). The machine verifies and applies it and
+   * answers `{ applied: true }`, or `{ applied: false, reason }` when it refused it (a refusal is
+   * final: the kernel audits it and does not retry). Throws when the machine could not be reached,
+   * so the kernel retries the owed operation. The kernel owes signed operations only to a provider
+   * that implements this (a device with an owner and enrolled keys).
+   */
+  deliverSigned?(
+    device: DeviceRef,
+    op: DeviceSignedOp,
+    signal: AbortSignal,
+  ): Promise<DeviceSignedResult>;
+  /**
    * Whether the provider isolates the sessions of one device from each other inside the
    * instance (a declared capability; absent means false).
    */
@@ -1045,6 +1061,8 @@ export interface DeviceProvider {
     opts?: {
       ifRunning?: boolean;
       loopbackPorts?: readonly number[];
+      /** Signed authority for a host start, relayed unchanged to the machine. */
+      approvals?: readonly SignedApproval[];
     },
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */
@@ -1063,7 +1081,12 @@ export interface DeviceProvider {
     h: SandboxHandle,
     name: string,
     body: Uint8Array,
-    opts: { timeoutMs: number; signal: AbortSignal },
+    opts: {
+      timeoutMs: number;
+      signal: AbortSignal;
+      /** Host calls carry these unchanged to the service for verification on its machine. */
+      approvals?: readonly SignedApproval[];
+    },
   ): Promise<Uint8Array>;
   /**
    * Opens a `stream` connection to the named service's socket (optional; the browser's live view

@@ -46,6 +46,7 @@ import type { ApprovalDecision, ApprovalItem } from "../lib/timeline";
 import { lang, PLATFORM_PREFIX, toolLabel, toolLabelOfKey, toolLabelText } from "../lib/tool-label";
 import { useErrorMessage } from "../lib/use-error-message";
 import { Person } from "./Person";
+import { SigningCard } from "./SigningCard";
 import { SiteApprovalBody } from "./SiteApprovalBody";
 import { useSession } from "./shell/session";
 
@@ -248,11 +249,13 @@ export function ApprovalCard({
   orgId,
   item,
   info,
+  conversationId,
   fromRead = false,
 }: {
   orgId: string;
   item: ApprovalItem;
   info?: ToolInfo | undefined;
+  conversationId?: string;
   fromRead?: boolean;
 }) {
   const t = useTranslations("approval");
@@ -261,6 +264,11 @@ export function ApprovalCard({
   const { me } = useSession();
   const [local, setLocal] = useState<(Outcome & { at: string }) | null>(null);
   const { decide, pending } = useDecide(orgId);
+  const [signed, setSigned] = useState<string[]>([]);
+  const [selection, setSelection] = useState<{
+    scope: ApprovalScope;
+    hosts?: string[] | undefined;
+  }>();
   // What the person types lives only here: sent once with the submit, cleared after, never cached.
   const [values, setValues] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -359,6 +367,7 @@ export function ApprovalCard({
           }
         : undefined,
     );
+    if (!r && view?.kind === "signature") setSigned([]);
     if (r) {
       setValues({});
       setFieldErrors({});
@@ -599,6 +608,58 @@ export function ApprovalCard({
   } else {
     state = { kind: "pending", busy: pending !== undefined || view === undefined };
   }
+  const requests = view?.signingRequests ?? [];
+  const selected = requests.filter(
+    (r) =>
+      !selection?.hosts || selection.hosts.some((h) => h.toLowerCase() === r.statement.subject),
+  );
+  const next = selected.find((r) => !signed.includes(r.id));
+  const approve = (choice: ApprovalScope, hosts?: string[]) => {
+    if (
+      requests.some(
+        (r) =>
+          !signed.includes(r.id) &&
+          (!hosts || hosts.some((h) => h.toLowerCase() === r.statement.subject)),
+      )
+    ) {
+      setSelection({ scope: choice, hosts });
+      return;
+    }
+    void onDecide("approve", choice, undefined, hosts);
+  };
+  if (
+    state.kind === "pending" &&
+    view &&
+    (view.kind === "signature" || item.signatureRequired) &&
+    !requests.length
+  )
+    return <Text tone="fail">{t("otherApprover", { tool, key: item.toolKey })}</Text>;
+  if (state.kind === "pending" && next && (selection || (!network && requests.length === 1))) {
+    return (
+      <div data-role="approval" data-approval-id={item.approvalId}>
+        <SigningCard
+          key={next.id}
+          request={next}
+          orgId={orgId}
+          conversationId={conversationId ?? view?.conversationId}
+          exec={view?.command?.outsideExec}
+          onDecline={() => void onDecide("deny", "once")}
+          onSigned={() => {
+            setSigned([...signed, next.id]);
+            if (selected.every((r) => r.id === next.id || signed.includes(r.id))) {
+              setSelection(undefined);
+              void onDecide(
+                "approve",
+                selection?.scope ?? scopes[0] ?? "once",
+                undefined,
+                selection?.hosts,
+              );
+            }
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <div data-role="approval" data-approval-id={item.approvalId}>
       <ApprovalBlock
@@ -634,12 +695,7 @@ export function ApprovalCard({
           : {})}
         {...(secureInput !== undefined ? { secureInput } : {})}
         onApprove={(scope, hosts) =>
-          void onDecide(
-            "approve",
-            scope,
-            undefined,
-            network !== undefined && loopback === undefined ? hosts : undefined,
-          )
+          approve(scope, network !== undefined && loopback === undefined ? hosts : undefined)
         }
         onDeny={(reason) => void onDecide("deny", "once", reason)}
         {...details}

@@ -1,10 +1,15 @@
-import type { ConsentState } from "@capybara-hq/plugin-sdk";
+import { type ConsentState, DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { storedMachineConsent } from "../dial-in/machine-consent.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
+
+export interface HostRetryEnrollment {
+  machineId: string;
+  epoch: string;
+}
 
 /**
  * The host gate (device model simplification design §6.2): a host service runs on the whole
@@ -51,6 +56,7 @@ export class HostServiceGate {
     deviceId: string,
     onClosed: (why: "never") => never,
     send: () => Promise<T>,
+    enrollment?: HostRetryEnrollment,
   ): Promise<T> {
     const { pending } = await runOutsideTransaction(() =>
       this.transactions.run(
@@ -59,6 +65,21 @@ export class HostServiceGate {
           await this.publication.assertCurrent();
           const closed = await this.refusal(orgId, deviceId);
           if (closed !== null) onClosed(closed);
+          if (enrollment !== undefined) {
+            const current = await this.kdb.db
+              .selectFrom("device_machines")
+              .select("keys_revision")
+              .where("org_id", "=", orgId)
+              .where("device_id", "=", deviceId)
+              .where("id", "=", enrollment.machineId)
+              .where("revoked_at", "is", null)
+              .executeTakeFirst();
+            if (current?.keys_revision?.epoch !== enrollment.epoch)
+              throw new DeviceAccessError(
+                "signature_unavailable",
+                "The device's signing enrollment changed.",
+              );
+          }
           const sent = runOutsideTransaction(send);
           void sent.catch(() => {});
           return { pending: sent };

@@ -1153,6 +1153,7 @@ function toolApprovalDetail({
   const secure = approval.kind === "secure_input";
   const personCount = approval.personFields?.length ?? 0;
   const person = secure && !final;
+  const requiresSignature = approval.kind === "signature" || !!approval.signingRequests?.length;
   const site = siteApprovalOf(approval);
   const open = { label: t("openConversation"), onSelect: openConversation };
   const deny = {
@@ -1230,14 +1231,14 @@ function toolApprovalDetail({
     ],
     // a person approval's one way to the conversation is the primary action
     aside:
-      final || person ? undefined : (
+      final || person || requiresSignature ? undefined : (
         <Stack direction="row">
           <Button onClick={openConversation}>{t("openConversation")}</Button>
         </Stack>
       ),
     actionRow: final
       ? { primary: open }
-      : person || (site && firstSiteScope === undefined)
+      : person || requiresSignature || (site && firstSiteScope === undefined)
         ? { primary: open, secondary: deny }
         : firstSiteScope !== undefined
           ? {

@@ -98,6 +98,11 @@ export const CONSENT_TEXT: Record<ConsentLanguage, string> = {
     "In a conversation on the web you can approve more directories, private hosts on your " +
       "network, and running a command outside the sandbox; running outside the sandbox also needs " +
       "your Allow in a dialog on this computer the first time.",
+    "Every such approval needs your signature: this computer checks it against the signing keys " +
+      "you connect when you confirm this login (a passkey, or the Capybara app on your phone), and " +
+      "refuses an approval the deployment made up. The questions this computer asks in a dialog can " +
+      "also be answered with one of those keys. Connect only to a deployment you trust: the keys " +
+      "pinned now are the ones it trusts from here on (capybara-device keys add pins new ones).",
     "What the sandbox leaves open:",
     "- On macOS a server started in the sandbox that listens on all interfaces can be reached " +
       "from your local network (the sandbox sets HOST=127.0.0.1, so most dev servers listen only " +
@@ -123,6 +128,9 @@ export const CONSENT_TEXT: Record<ConsentLanguage, string> = {
       "没有项目的会话只能写入工作区；其他目录需要你在会话中批准。",
     "你可以在网页的会话中批准更多目录、内网主机，以及在沙箱外运行某条命令；第一次在沙箱外运行时，" +
       "还需要你在这台电脑弹出的对话框中点击允许。",
+    "每一项这样的批准都需要你的签名：这台电脑用你确认这次登录时连接的签名密钥（通行密钥，或手机上的 " +
+      "Capybara 应用）核对，拒绝部署伪造的批准。这台电脑在对话框中问的问题，也可以用这些密钥回答。" +
+      "只连接你信任的部署：现在固定下来的密钥就是之后唯一被信任的密钥（capybara-device keys add 可以换新的）。",
     "沙箱没有挡住的地方：",
     "- 在 macOS 上，沙箱中启动的服务如果监听所有网卡，局域网内的设备可以访问它（沙箱设置了 " +
       "HOST=127.0.0.1，大多数开发服务器只监听本机）。",
@@ -146,18 +154,18 @@ export const OUTSIDE_SANDBOX_TEXT: Record<ConsentLanguage, string> = {
     "Once this is on, a command you approve in a conversation to run outside the sandbox runs " +
       "on this computer as you, with everything you can read, write and reach, and this computer " +
       "no longer asks in a dialog first.",
-    "Each such command still needs its approval in the conversation, and runs outside the " +
-      "sandbox for that call only.",
-    "What stays open: this computer trusts the deployment's record of that approval, so someone " +
-      "who controls the deployment could run commands here as you.",
+    "Each such command still needs its approval in the conversation, signed with one of your " +
+      "signing keys, and runs outside the sandbox for that call only.",
+    "What stays open: a delegation you sign (Full access, Approve for me, an automation) lets " +
+      "Capybara run commands here without asking you, until it expires.",
     "`capybara-device outside-sandbox off` asks in a dialog again; `capybara-device " +
       "outside-sandbox never` refuses without asking.",
   ].join("\n"),
   zh: [
     "开启后，你在会话中批准在沙箱外运行的命令会以你的身份在这台电脑上运行，可以读写和访问你能访问的一切，" +
       "这台电脑也不再先弹出对话框询问。",
-    "每条这样的命令仍需要你在会话中批准，并且只有那一次调用在沙箱外运行。",
-    "仍然存在的风险：这台电脑信任部署记录的批准，控制了部署的人可以以你的身份在这里运行命令。",
+    "每条这样的命令仍需要你在会话中用签名密钥批准，并且只有那一次调用在沙箱外运行。",
+    "仍然存在的风险：你签名的委托（完全访问、替我批准、自动化任务）在到期前让 Capybara 无需询问就能在这里运行命令。",
     "`capybara-device outside-sandbox off` 恢复为弹出对话框询问；`capybara-device outside-sandbox never` " +
       "不再询问，直接拒绝。",
   ].join("\n"),
@@ -173,6 +181,15 @@ export const OUTSIDE_SANDBOX_QUESTION: Record<ConsentLanguage, string> = {
 export const SERVICE_ALLOW_QUESTION: Record<ConsentLanguage, string> = {
   en: "Allow it with these files? [y/N]",
   zh: "允许它以这些文件运行？[y/N]",
+};
+
+/**
+ * Said on a machine with pinned keys wherever a consent question waits (§5.4 machine consent from
+ * a signed statement): the person may answer it remotely.
+ */
+export const KEY_ALLOW_HINT: Record<ConsentLanguage, string> = {
+  en: "You can also allow this from Capybara with your key.",
+  zh: "你也可以在 Capybara 中用你的密钥允许。",
 };
 
 /** The digest of the consent text in both languages, stored as `textDigest`. */

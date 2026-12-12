@@ -34,6 +34,7 @@ const EXPECTED: Record<OrgAction, OrgRole[]> = {
   "connectors.manage": [A, O],
   "connectors.use": [G, M, A, O],
   "approvals.decide": [G, M, A, O],
+  "signing.manage": [G, M, A, O],
   "channels.manage": [A, O],
   "channels.connect": [M, A, O],
   "skills.read": [M, A, O],
@@ -61,7 +62,7 @@ describe("roles", () => {
     expect(roleAtLeast("guest", "member")).toBe(false);
   });
 
-  it("ACTION_MIN_ROLE covers all 32 actions", () => {
+  it("ACTION_MIN_ROLE covers every action", () => {
     expect(Object.keys(ACTION_MIN_ROLE).sort()).toEqual(Object.keys(EXPECTED).sort());
   });
 
@@ -70,20 +71,21 @@ describe("roles", () => {
       (action) => [role, action, EXPECTED[action].includes(role)] as const,
     ),
   );
-  it("the truth table has 4×32 = 128 combinations", () => {
-    expect(cases.length).toBe(128);
+  it("the truth table includes all 33 actions for all four roles", () => {
+    expect(cases.length).toBe(132);
   });
   it.each(cases)("can(%s, %s) = %s", (role, action, allowed) => {
     expect(can(role, action)).toBe(allowed);
   });
 
-  it("HUMAN_ONLY 是除 org.read、org.members.read、agents.use 外的全部动作", () => {
+  it("HUMAN_ONLY covers all actions except the three explicitly available to service tokens", () => {
     for (const a of SERVICE_OK) expect(HUMAN_ONLY.has(a)).toBe(false);
     expect(HUMAN_ONLY.has("agents.create")).toBe(true);
     for (const a of [
       "connectors.manage",
       "connectors.use",
       "approvals.decide",
+      "signing.manage",
       "channels.manage",
       "channels.connect",
       "ui.use",

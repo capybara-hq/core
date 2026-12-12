@@ -53,6 +53,13 @@ export {
   extensionDeploymentSecretValues,
 } from "./extension-config.js";
 export {
+  createFakeAppKey,
+  createFakePasskey,
+  type FakeAuthenticator,
+  type FakePasskeyAlg,
+  type FakeSignOverrides,
+} from "./fake-authenticator.js";
+export {
   FAKE_CHANNEL_BAD_SECRET,
   FAKE_WEBHOOK_SIGNATURE_HEADER,
   type FakeChannelCheckCall,
@@ -102,6 +109,7 @@ export {
   type FakeGitServerOptions,
   startFakeGitServer,
 } from "./fake-git-server.js";
+export { type FakeHostVerifySocket, fakeHostVerifySocket } from "./fake-host-verify-socket.js";
 export {
   encryptLarkWebhook,
   type FakeLarkAck,

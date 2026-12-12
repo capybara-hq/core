@@ -101,6 +101,7 @@ export const DeviceProjectAddBody = z
         message: "The path must not contain control characters or backslashes",
       }),
     name: DeviceProjectName.optional(),
+    signingRequestId: z.uuid().optional(),
   })
   .strict();
 

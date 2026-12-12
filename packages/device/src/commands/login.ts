@@ -18,6 +18,7 @@ import {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { ApiError, authorize, type FetchFn, programVersion, token } from "../api.js";
 import type { Command } from "../args.js";
+import { CommandLog } from "../command-log.js";
 import {
   connectionDir,
   connectionLine,
@@ -40,6 +41,8 @@ import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
+import { checkedPinnedKey, KeyStore } from "../keys/key-store.js";
+import { SignedStore } from "../keys/signed-store.js";
 import { readRunningPid } from "../pid.js";
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
@@ -143,6 +146,82 @@ export interface LoginDeps {
   lang?: ConsentLanguage;
   /** The environment (default: this process's): where an earlier release kept its state. */
   env?: NodeJS.ProcessEnv;
+  /** The clock of the enrollment time (default: `Date.now`). */
+  now?: () => number;
+  /**
+   * `keys add` (§5.4 key loss and recovery): the link flow again for this connection's device,
+   * without the sandbox probe, the consent text and the consent question; it replaces the pinned
+   * keys like a login.
+   */
+  keysAdd?: { deviceId: string };
+}
+
+/**
+ * Pins the link result's keys in `connDir` (a new enrollment: the keys pinned before are replaced,
+ * ruling 1) and prints each client name and fingerprint. A key that is malformed or does not
+ * import is left out and said; none at all leaves the machine without keys (every widening
+ * approval refused until `keys add`).
+ */
+async function pinLinkedKeys(
+  connDir: string,
+  raw: unknown,
+  enrolledAt: number,
+  out: (line: string) => void,
+  err: (line: string) => void,
+): Promise<{ keyId: string; clientName: string; fingerprint: string }[]> {
+  const { keyFingerprint } = await import("@capybara-hq/plugin-sdk");
+  const listed = Array.isArray(raw) ? raw : [];
+  if (raw !== undefined && !Array.isArray(raw))
+    err("The deployment sent signing keys that are not a list; none was pinned.");
+  const keys: import("@capybara-hq/plugin-sdk").PinnedKey[] = [];
+  for (const k of listed.slice(0, 32)) {
+    try {
+      const key = await checkedPinnedKey(k);
+      if (!keys.some((x) => x.keyId === key.keyId)) keys.push(key);
+    } catch (e) {
+      err(`Left out a signing key the deployment sent: ${(e as Error).message}`);
+    }
+  }
+  const store = new KeyStore(connDir);
+  store.enroll(keys, enrolledAt);
+  // the clean slate (ruling 1): a new enrollment takes back every answer a signed statement gave
+  // in the consent, even one the same key signed (it is pinned again, for a new epoch), and
+  // forgets the remembered approvals; what the owner set on the machine stays
+  try {
+    new ConsentStore(connDir).clearSigned();
+  } catch (e) {
+    err(`Cannot take back the consent answered by signed statements: ${(e as Error).message}`);
+  }
+  try {
+    new SignedStore(connDir).startEnrollment();
+  } catch (e) {
+    err(`Cannot forget the approvals remembered for the earlier keys: ${(e as Error).message}`);
+  }
+  const shown = await Promise.all(
+    keys.map(async (k) => ({
+      keyId: k.keyId,
+      clientName: k.clientName,
+      fingerprint: await keyFingerprint(k.publicKeySpki),
+    })),
+  );
+  if (shown.length === 0)
+    out(
+      "No signing key is connected: approvals that widen what this device may do are refused until you run capybara-device keys add.",
+    );
+  else {
+    out("Signing keys pinned on this computer (compare each fingerprint with your client):");
+    for (const k of shown) out(`  ${k.clientName}  ${k.fingerprint}`);
+  }
+  new CommandLog(connDir).append({
+    time: new Date(enrolledAt).toISOString(),
+    op: "keys",
+    tag: null,
+    actor: null,
+    exitCode: null,
+    detail: `enrolled ${shown.length} key(s): ${shown.map((k) => `${k.keyId} ${k.fingerprint}`).join(", ") || "none"}`,
+    signedBy: "machine",
+  });
+  return shown;
 }
 
 /** The login question without its terminal answer hint, for a client that draws its own. */
@@ -361,13 +440,10 @@ export async function login(
       return fail("machine_dir_unusable", `Cannot use ${deps.machineDir}: ${problem}.`, 1);
   }
   // also before the person approves anything: one command run as every sandboxed command runs
-  const available = await checkSandbox(
-    deps.sandboxAvailable,
-    deps.machineDir,
-    deps.home,
-    platform,
-    deps.sysctl,
-  );
+  // (`keys add` re-enrolls a connection that already passed it: no probe)
+  const available: SandboxResult = deps.keysAdd
+    ? { ok: true }
+    : await checkSandbox(deps.sandboxAvailable, deps.machineDir, deps.home, platform, deps.sysctl);
   if (!available.ok && available.broken)
     return fail(
       "sandbox_broken",
@@ -412,6 +488,12 @@ export async function login(
           );
         }
         const deviceId = granted.deviceId;
+        if (deps.keysAdd && deviceId !== deps.keysAdd.deviceId)
+          return fail(
+            "device_mismatch",
+            `The link was confirmed for device ${deviceId}, not ${deps.keysAdd.deviceId}; nothing was stored. Run keys add again and choose this device.`,
+            1,
+          );
         const connDir = connectionDir(deps.machineDir, deviceId);
         // lstat before any mkdir: a symlinked connections/ or connection directory is refused
         // (the listing never follows one) and nothing is created at its target
@@ -466,22 +548,29 @@ export async function login(
           } catch (e) {
             err(`Cannot remove old-format files from ${d}: ${(e as Error).message}`);
           }
+        if (deps.keysAdd && served === undefined)
+          return fail(
+            "not_logged_in",
+            `This machine has no connection to ${baseUrl} for device ${deviceId}; log in instead.`,
+            1,
+          );
         /** Why sandboxed work cannot run here: the OS sandbox is missing. */
         let noSandbox: string | undefined;
         if (!available.ok) noSandbox = available.reason;
         // the consent text says what the deployment can do here; the question is asked once per
-        // connection (a connection that already has its consent keeps it)
+        // connection (a connection that already has its consent keeps it; `keys add` asks nothing)
         const lang = deps.lang ?? consentLanguage({ platform });
-        out(CONSENT_TEXT[lang]);
+        if (!deps.keysAdd) out(CONSENT_TEXT[lang]);
         const consent = new ConsentStore(connDir);
-        let consentKnown = false;
-        try {
-          consent.readFile();
-          consentKnown = existsSync(consent.file);
-        } catch (e) {
-          err(`Cannot read the consent in ${connDir}: ${(e as Error).message}`);
-          consentKnown = true;
-        }
+        let consentKnown = deps.keysAdd !== undefined;
+        if (!consentKnown)
+          try {
+            consent.readFile();
+            consentKnown = existsSync(consent.file);
+          } catch (e) {
+            err(`Cannot read the consent in ${connDir}: ${(e as Error).message}`);
+            consentKnown = true;
+          }
         if (!consentKnown) {
           const yes = await askHostServices({
             json,
@@ -501,6 +590,15 @@ export async function login(
               : "Trusted platform plugins do not run programs here: the first request asks in a dialog on this computer, or `capybara-device services enable` turns it on.",
           );
         }
+        // the keys the person chose on the link page replace any pinned before (ruling 1); the
+        // enrollment time is the cutoff for every statement signed before it
+        const pinned = await pinLinkedKeys(
+          connDir,
+          granted.keys,
+          (deps.now ?? Date.now)(),
+          out,
+          err,
+        );
         writeCredential(connDir, {
           url: baseUrl,
           connectUrl: granted.connectUrl,
@@ -541,7 +639,25 @@ export async function login(
           }
         }
         const replaced = served !== undefined;
-        emit({ event: "done", deviceId, orgId: granted.orgId, dir, workspace, replaced });
+        emit({
+          event: "done",
+          deviceId,
+          orgId: granted.orgId,
+          dir,
+          workspace,
+          replaced,
+          keys: pinned,
+        });
+        if (deps.keysAdd) {
+          out(
+            `Signing keys of device ${deviceId} replaced. ${
+              hasLoginService(deps.home, platform, deviceId)
+                ? `Restart the login service to use the new credential: \`capybara-device service restart -c ${deviceId}\`.`
+                : `A running capybara-device restarts with the new credential; otherwise run \`capybara-device start -c ${deviceId}\`.`
+            }`,
+          );
+          return 0;
+        }
         out(
           replaced
             ? `Logged in again. Device ${deviceId} keeps its connection, workspace ${workspace}`

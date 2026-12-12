@@ -34,7 +34,11 @@ import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-wr
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { SignedOps } from "../../src/signing/signed-ops.js";
+import type { SigningRequest } from "../../src/signing/signing-requests.service.js";
+import { SigningRequests } from "../../src/signing/signing-requests.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import {
   type Answer,
   EnvelopeMachine as FakeMachine,
@@ -68,6 +72,8 @@ const SANDBOX_FAKE = fileURLToPath(
   new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url),
 );
 
+const origin = "https://cap.example";
+const projectSigners = new Map<string, Awaited<ReturnType<typeof pinTestDeviceKey>>>();
 const HOME = "/home/me";
 
 /** Directories the fake machine has; a path ending in `.txt` is a file. */
@@ -106,6 +112,7 @@ beforeAll(async () => {
         // limits fixed at the file system: a narrowed cloud device can await a files reset
         extensionConfig: { "device-fake": { root: sandboxRoot, limitsApplyAt: "fileSystem" } },
         devices: { dialIn: { reconnectGraceSeconds: 2, leaseTtlMs: 6000 } },
+        http: { publicUrl: origin },
       },
     ),
     { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
@@ -163,7 +170,9 @@ async function owned() {
       return { deviceId, ...issued };
     }),
   );
-  return { accountId, login, req: await session(k, login), ...d };
+  const signer = await pinTestDeviceKey(db, { orgId, accountId, deviceId: d.deviceId, origin });
+  projectSigners.set(d.deviceId, signer);
+  return { accountId, login, req: await session(k, login), signer, ...d };
 }
 
 /** A machine with the directories of {@link DIRS} answering the owner browse and `scan`. */
@@ -176,6 +185,8 @@ function answering(
     switch (req.op) {
       case "resume":
         return "resumed";
+      case "signed":
+        return { applied: true };
       case "browseList":
         // the test answers itself (two adds held at the device at once)
         if (opts.holdList === true) return undefined;
@@ -252,8 +263,47 @@ async function connect(
   return machine;
 }
 
-const add = (req: Req, deviceId: string, payload: Record<string, unknown>) =>
-  req({ method: "POST", url: base(deviceId), payload });
+async function signProjectFailure(
+  d: Pick<Awaited<ReturnType<typeof owned>>, "req" | "signer">,
+  error: unknown,
+): Promise<string> {
+  expect(error).toMatchObject({ code: "signature_required" });
+  const details = (error as ApiError).details as { signingRequest: SigningRequest }[];
+  const [detail] = details;
+  if (!detail) throw new Error("Expected a project signing request");
+  const { signingRequest } = detail;
+  const asserted = await d.req({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/signing-requests/${signingRequest.id}/assertion`,
+    payload: await d.signer.sign(signingRequest.statement),
+  });
+  expect(asserted.statusCode, asserted.body).toBe(204);
+  return signingRequest.id;
+}
+
+async function signedProjectInputs(
+  d: Awaited<ReturnType<typeof owned>>,
+  candidates: { path: string; name: string }[],
+  prepared: PromiseSettledResult<unknown>[],
+) {
+  const inputs = [];
+  for (const [index, result] of prepared.entries()) {
+    if (result.status !== "rejected") throw new Error("Expected a signing request before adding");
+    const candidate = candidates[index];
+    if (!candidate) throw new Error("Missing project candidate");
+    inputs.push({ ...candidate, signingRequestId: await signProjectFailure(d, result.reason) });
+  }
+  return inputs;
+}
+
+const add = async (req: Req, deviceId: string, payload: Record<string, unknown>) => {
+  const response = await req({ method: "POST", url: base(deviceId), payload });
+  if (response.statusCode !== 409 || errCode(response) !== "signature_required") return response;
+  const signer = projectSigners.get(deviceId);
+  if (!signer) throw new Error("The test device has no signing key");
+  const signingRequestId = await signProjectFailure({ req, signer }, response.json().error);
+  return req({ method: "POST", url: base(deviceId), payload: { ...payload, signingRequestId } });
+};
 const listOf = async (req: Req, deviceId: string) => {
   const res = await req({ method: "GET", url: base(deviceId) });
   expect(res.statusCode, res.body).toBe(200);
@@ -695,18 +745,24 @@ describe("device projects", () => {
   it("two concurrent adds of one name: exactly one is stored, the other is name_taken", async () => {
     const d = await owned();
     const machine = await connect(d, HOME, answering([], { holdList: true }));
-    const both = withOrgScope(orgId, () =>
-      Promise.allSettled([
-        projects.add(orgId, d.accountId, d.deviceId, { path: "src", name: "same" }),
-        projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "same" }),
-      ]),
+    const candidates = [
+      { path: "src", name: "same" },
+      { path: "src/capybara", name: "same" },
+    ];
+    const preparing = withOrgScope(orgId, () =>
+      Promise.allSettled(
+        candidates.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
+      ),
     );
-    // both passed the precheck and wait at the device: only the insert can decide now
     await waitFor(async () => reqsOf(machine, "list").length === 2, 10_000, "two lists held");
-    for (const r of reqsOf(machine, "list")) {
+    for (const r of reqsOf(machine, "list"))
       machine.respond(r.id, listAnswer((r.args as { path: string }).path));
-    }
-    const out = await both;
+    const inputs = await signedProjectInputs(d, candidates, await preparing);
+    const out = await withOrgScope(orgId, () =>
+      Promise.allSettled(
+        inputs.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
+      ),
+    );
     expect(out.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const failed = out.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     expect(failed.map((r) => (r.reason as ApiError).code)).toEqual(["device.project_name_taken"]);
@@ -718,8 +774,9 @@ describe("device projects", () => {
     // design, §5.2): its browse binds no org epoch, so the reach narrowing leaves it running
     const d = await owned();
     const machine = await connect(d, HOME, answering([], { holdList: true }));
-    const added = withOrgScope(orgId, () =>
-      projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "held" }),
+    const input = { path: "src/capybara", name: "held" };
+    const prepared = withOrgScope(orgId, () =>
+      projects.add(orgId, d.accountId, d.deviceId, input).catch((error: unknown) => error),
     );
     await waitFor(async () => reqsOf(machine, "list").length === 1, 10_000, "the list held");
     const intents = () =>
@@ -748,7 +805,12 @@ describe("device projects", () => {
       expect(await intents()).toMatchObject([{ state: "dispatching" }]);
       const [held] = reqsOf(machine, "list");
       machine.respond(held?.id as string, listAnswer(`${HOME}/src/capybara`));
-      await expect(added).resolves.toMatchObject({ name: "held" });
+      const signingRequestId = await signProjectFailure(d, await prepared);
+      await expect(
+        withOrgScope(orgId, () =>
+          projects.add(orgId, d.accountId, d.deviceId, { ...input, signingRequestId }),
+        ),
+      ).resolves.toMatchObject({ name: "held" });
     } finally {
       await db
         .updateTable("orgs")
@@ -772,17 +834,24 @@ describe("device projects", () => {
         })),
       )
       .execute();
-    const both = withOrgScope(orgId, () =>
-      Promise.allSettled([
-        projects.add(orgId, d.accountId, d.deviceId, { path: "src", name: "one" }),
-        projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "two" }),
-      ]),
+    const candidates = [
+      { path: "src", name: "one" },
+      { path: "src/capybara", name: "two" },
+    ];
+    const preparing = withOrgScope(orgId, () =>
+      Promise.allSettled(
+        candidates.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
+      ),
     );
     await waitFor(async () => reqsOf(machine, "list").length === 2, 10_000, "two lists held");
-    for (const r of reqsOf(machine, "list")) {
+    for (const r of reqsOf(machine, "list"))
       machine.respond(r.id, listAnswer((r.args as { path: string }).path));
-    }
-    const out = await both;
+    const inputs = await signedProjectInputs(d, candidates, await preparing);
+    const out = await withOrgScope(orgId, () =>
+      Promise.allSettled(
+        inputs.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
+      ),
+    );
     expect(out.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const failed = out.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     expect(failed.map((r) => (r.reason as ApiError).code)).toEqual([
@@ -905,6 +974,8 @@ describe("device projects", () => {
       ),
       k.app.get(PermissionCeilingWrites),
       { warn: () => {} },
+      k.app.get(SigningRequests),
+      k.app.get(SignedOps),
     );
     // its files were made in auto mode with the open network, then the device was narrowed to
     // sandbox mode: the kernel-only mode is no dimension of a cloud instance's limits (it has no
