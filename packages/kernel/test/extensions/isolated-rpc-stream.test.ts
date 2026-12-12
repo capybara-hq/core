@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
+import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
+import { writeModelStream } from "../../src/extensions/isolated/child-streams.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import {
   decodeFrame,
@@ -14,6 +17,14 @@ import {
   type StreamHandler,
   StreamWriter,
 } from "../../src/extensions/isolated/rpc-stream.js";
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((open) => {
+    resolve = open;
+  });
+  return { promise, resolve };
+}
 
 const limits = { maxBytes: 1_000_000, maxRecordBytes: 200_000, maxEvents: 1000 };
 const consumer: StreamConsumer = {
@@ -45,8 +56,8 @@ function pair(handler: StreamHandler) {
   return { caller, child, frames };
 }
 it("holds the event window until consumption and renews at half use", async () => {
-  const blocked = Promise.withResolvers<void>(),
-    resume = Promise.withResolvers<void>();
+  const blocked = gate(),
+    resume = gate();
   const { caller, frames } = pair(async (_, __, writer) => {
     const encode = recordEncoder(limits);
     for (let i = 0; i < 130; i++) {
@@ -99,8 +110,8 @@ it("rejects forged, duplicate and excessive credit", async () => {
   writer.dispose();
 });
 it("aborts a producer waiting for credit without starving another invocation", async () => {
-  const blocked = Promise.withResolvers<void>(),
-    ended = Promise.withResolvers<void>(),
+  const blocked = gate(),
+    ended = gate(),
     ctrl = new AbortController();
   const { caller } = pair(async (_, __, writer) => {
     const encode = recordEncoder(limits);
@@ -159,3 +170,143 @@ it.each<[string, RpcFrame[]]>([
   for (const frame of frames) input.write(encodeFrame(frame, 65536, 65536));
   await expect(call).rejects.toMatchObject({ code: "invalid" });
 });
+
+const delta = (text: string): ModelStreamEvent => ({ type: "text_delta", text });
+const terminal: ModelStreamEvent = {
+  type: "message_complete",
+  content: [],
+  stopReason: "end_turn",
+  usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 },
+};
+const modelConsumer: StreamConsumer = {
+  ...consumer,
+  decode(value) {
+    return { terminal: (value as ModelStreamEvent).type === "message_complete", value };
+  },
+};
+function modelPair(source: () => AsyncIterable<ModelStreamEvent>) {
+  return pair((_, signal, writer) => writeModelStream(source(), writer, signal, limits));
+}
+it("flushes the first delta, a non-sliding deadline and interleaved tool boundaries", async () => {
+  vi.useFakeTimers();
+  const next = gate();
+  const tool = (id: string): ModelStreamEvent => ({ type: "tool_call_delta", id, input: "{}" });
+  const events: ModelStreamEvent[] = [
+    delta(""),
+    delta("a"),
+    delta("a"),
+    { type: "thinking_delta", text: "界" },
+    { type: "tool_call_start", id: "a", name: "first" },
+    tool("a"),
+    tool("a"),
+    { type: "tool_call_start", id: "b", name: "second" },
+    tool("b"),
+    tool("a"),
+    delta("z"),
+    terminal,
+  ];
+  const { caller, frames } = modelPair(async function* () {
+    yield* events.slice(0, 2);
+    await next.promise;
+    yield events[2] as ModelStreamEvent;
+    await resume.promise;
+    yield* events.slice(3);
+  });
+  const resume = gate();
+  const seen: unknown[] = [];
+  const call = caller.call("test.stream", null, {
+    stream: {
+      ...modelConsumer,
+      consume(value) {
+        seen.push(value);
+      },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(15);
+  next.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seen).toEqual(events.slice(0, 1));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(seen).toEqual(events.slice(0, 3));
+  resume.resolve();
+  await expect(call).resolves.toEqual(terminal);
+  expect(seen).toEqual(events.slice(0, -1));
+  expect(frames.filter((f) => f.t === "data")).toHaveLength(10);
+  expect(vi.getTimerCount()).toBe(0);
+});
+it.each([8191, 8192, 8193])("bounds encoded records at %i bytes", async (size) => {
+  vi.useFakeTimers();
+  const sizes: number[] = [];
+  const writer = new StreamWriter(new AbortController(), (part) => sizes.push(part.bytes.length));
+  await writer.append(recordEncoder(limits)("x".repeat(size - 6)));
+  expect(sizes).toEqual(size === 8191 ? [] : size === 8192 ? [8192] : [8192, 1]);
+  writer.finish();
+  expect(sizes.reduce((a, b) => a + b, 0)).toBe(size);
+  expect(vi.getTimerCount()).toBe(0);
+});
+it.each(["missing", "duplicate", "throw"])("never resolves incomplete usage (%s)", async (kind) => {
+  const { caller } = modelPair(async function* () {
+    yield delta("partial");
+    if (kind === "missing") return;
+    yield terminal;
+    if (kind === "throw") throw Error("after terminal");
+    yield terminal;
+  });
+  await expect(caller.call("test.stream", null, { stream: modelConsumer })).rejects.toThrow();
+});
+it.each(["cancel", "deadline"])(
+  "discards a buffered record on %s even with a stalled source",
+  async (kind) => {
+    vi.useFakeTimers();
+    const ctrl = new AbortController(),
+      stalled = gate();
+    const { caller, frames } = modelPair(async function* () {
+      yield delta("first");
+      yield delta("buffered");
+      await stalled.promise;
+      yield terminal;
+    });
+    const call = caller.call("test.stream", null, {
+      stream: modelConsumer,
+      signal: ctrl.signal,
+      timeoutMs: 10,
+      cancelGraceMs: 50,
+    });
+    const rejected = expect(call).rejects.toMatchObject({
+      code: kind === "cancel" ? "cancelled" : "deadline",
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    if (kind === "cancel") ctrl.abort();
+    await vi.advanceTimersByTimeAsync(12);
+    await rejected;
+    stalled.resolve();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(frames.filter((f) => f.t === "data")).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+it.each(["before flush", "mid-record", "after terminal"])(
+  "rejects child exit %s",
+  async (stage) => {
+    const child = spawn(process.execPath, [
+      "-e",
+      `process.stdin.once("data",()=>process.stdout.end(Buffer.from(process.argv[1],"base64"),()=>process.exit(0)))`,
+      stage === "before flush"
+        ? ""
+        : encodeFrame(
+            data(stage === "mid-record" ? end.subarray(0, 5) : end),
+            65536,
+            65536,
+          ).toString("base64"),
+    ]);
+    const caller = new IsolatedRpcPeer(child.stdout, child.stdin);
+    peers.push(caller);
+    try {
+      await expect(caller.call("test.stream", null, { stream: consumer })).rejects.toMatchObject({
+        code: "closed",
+      });
+    } finally {
+      child.kill();
+    }
+  },
+);
