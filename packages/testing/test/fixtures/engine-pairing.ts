@@ -62,6 +62,9 @@ export async function pairingSockets() {
   const accepted = new Map<number, { at: Endpoint; socket: Socket }>();
   const paused = new Set<Endpoint>();
   const events: Trace[] = [];
+  // Count ingress before parsing, including incomplete requests and tunnel bytes.
+  const received = { relay: 0, a: 0, b: 0 };
+  const probeBytes = { relay: 0, a: 0, b: 0 };
   const changes = new EventEmitter();
   const scripts: Record<Engine, Script[]> = { a: [], b: [] };
   let serial = 0;
@@ -95,6 +98,8 @@ export async function pairingSockets() {
     paths,
     scripts,
     events,
+    received,
+    probeBytes,
     route: (() => "a") as Route,
     get openSockets() {
       return live.size;
@@ -151,12 +156,16 @@ export async function pairingSockets() {
     // The first tunnel bytes can share the HTTP request's final read.
     const early: Buffer[] = [];
     let streaming = false;
+    socket.on("data", (chunk: Buffer) => {
+      received[at] += chunk.length;
+    });
     requests(
       socket,
       (path, frame, upgrade) => {
         const route = path.replace(/^\/v\d+\.\d+\//, "/");
         const probe =
           frame.subarray(0, 4).toString() === "GET " && (route === "/info" || route === "/_ping");
+        if (probe) probeBytes[at] += frame.length;
         record(probe ? "probe" : "business", path);
         if (upgrade) record("upgrade", path);
         if (at === "relay") {

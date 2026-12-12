@@ -4,6 +4,7 @@ import { createConnection, type Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { linkSignals } from "../../kernel/src/linked-signal.js";
 import { engineExchange, type FakeEngineBinding } from "../../kernel/src/net/device-engine.js";
+import { NetDeniedError } from "../../kernel/src/net/public-address.js";
 import { pairingSockets } from "./fixtures/engine-pairing.js";
 
 let lab: Awaited<ReturnType<typeof pairingSockets>>;
@@ -46,30 +47,26 @@ async function request(client: Socket, path: string, body: string) {
   );
 }
 
-it.each([
-  { swap: false, scenario: "stable relay preserves the measured backend socket" },
-  { swap: true, scenario: "switching relay defeats frontend reuse and must stay unsupported" },
-])("engineExchange: $scenario", async ({ swap }) => {
-  const path = "/v1.44/version";
-  lab.route = (request) => (swap && request.path === path ? "b" : "a");
-  // Deliberately violate the fake binding's direct-backend promise. Even a
-  // matching pin and a successful reply cannot certify this relay for use.
+const path = "/v1.44/version";
+
+async function exchange(clients: Socket[], isolation: string, pin: string) {
   const binding: FakeEngineBinding = {
-    direct: vi.fn(async (_endpoint, signal) => {
+    direct: async (_endpoint, signal) => {
       const client = createConnection({ path: lab.paths.relay, signal });
       await once(client, "connect");
+      clients.push(client);
       return client;
-    }),
-    isolationId: async () => "canary-b",
+    },
+    isolationId: async () => isolation,
   };
   const link = linkSignals();
   try {
-    const result = await engineExchange(
+    return await engineExchange(
       binding,
       {
         endpoint: `unix://${lab.paths.relay}`,
         apiPrefix: "/v1.44",
-        identity: { engineId: "canary-a" },
+        identity: { engineId: pin },
         plugins: ["device-docker"],
       },
       true,
@@ -79,11 +76,56 @@ it.each([
       link,
       1000,
     );
-    expect(result.status).toBe(200);
   } finally {
     link.dispose();
   }
-  expect(binding.direct).toHaveBeenCalledTimes(1);
+}
+
+it.each([
+  { scenario: "identity collision", isolation: "canary-a", pin: "canary-a" },
+  { scenario: "incorrect pin", isolation: "canary-b", pin: "canary-c" },
+])("engineExchange rejects $scenario before any business write", async ({ isolation, pin }) => {
+  const clients: Socket[] = [];
+  const result = exchange(clients, isolation, pin);
+  await expect(result).rejects.toBeInstanceOf(NetDeniedError);
+  await expect(result).rejects.toMatchObject({ code: "net.private_address", host: "device-engine" });
+
+  // Drain both sides before checking negative evidence. Compare actual client
+  // writes and all received bytes with only the two complete probe frames.
+  await lab.waitFor((e) => e.at === "relay" && e.kind === "close");
+  await lab.waitFor((e) => e.at === "a" && e.kind === "close");
+  expect(clients).toHaveLength(1);
+  expect(clients[0]?.bytesWritten).toBe(lab.probeBytes.relay);
+  expect(lab.received).toEqual(lab.probeBytes);
+  expect(lab.events.filter((e) => e.kind === "forward").map((e) => e.path)).toEqual([
+    "/_ping",
+    "/info",
+  ]);
+  const probes = lab.events.filter((e) => e.at !== "relay" && e.kind === "probe");
+  expect(probes.map((e) => e.path)).toEqual(["/_ping", "/info"]);
+  expect(lab.events.filter((e) => e.kind === "business" || e.kind === "upgrade")).toEqual([]);
+});
+
+it("counts a partial business write even without a complete request frame", async () => {
+  const client = await connect();
+  await request(client, "/info", '{"ID":"canary-a"}');
+  client.end("G");
+  await lab.waitFor((e) => e.at === "relay" && e.kind === "close");
+  expect(lab.received.relay - lab.probeBytes.relay).toBe(1);
+  expect(lab.events.some((e) => e.kind === "business")).toBe(false);
+});
+
+it.each([
+  { swap: false, scenario: "stable relay preserves the measured backend socket" },
+  { swap: true, scenario: "switching relay defeats frontend reuse and must stay unsupported" },
+])("engineExchange: $scenario", async ({ swap }) => {
+  lab.route = (request) => (swap && request.path === path ? "b" : "a");
+  // Deliberately violate the fake binding's direct-backend promise. Even a
+  // matching pin and a successful reply cannot certify this relay for use.
+  const clients: Socket[] = [];
+  const result = await exchange(clients, "canary-b", "canary-a");
+  expect(result.status).toBe(200);
+  expect(clients).toHaveLength(1);
   const front = lab.events.filter(
     (e) => e.at === "relay" && (e.kind === "probe" || e.kind === "business"),
   );
