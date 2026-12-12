@@ -6,8 +6,7 @@ const purpose = {
 };
 
 /**
- * Fixture of `@capybara-hq/testing/isolation`: a UI embed (P3.2), isolated only under the test
- * seam's `embedsFixture` (the embed) and `httpRoutesFixture` (its routes) until 3.3a marks them.
+ * Fixture of `@capybara-hq/testing/isolation`: a UI embed (P3.2), isolated since catalog 12.
  * - embed `board` on an org page, at `/ui/board`;
  * - `GET /ui/board`: the page an iframe loads (a `public` GET), naming the answering process;
  * - `GET /ui/claims`: an `embed` route of surface `board`; the kernel resolves the ticket before

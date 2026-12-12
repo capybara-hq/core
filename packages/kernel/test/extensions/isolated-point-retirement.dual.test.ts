@@ -31,23 +31,18 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   probeExtensionSandboxChecks: async () => ({ ok: true }),
 }));
 
-/**
- * Marking an extension point isolatable on two replicas (plan task 2.5b; `push-provider@1`). A
- * push provider approved before the mark carries a grant whose server realm is full access forced
- * by `execution.provider.unsupported:push-provider@1`. On replicas running the new catalog the
- * revision is placed isolated at once (the drain to the isolated form: the module throws if the
- * kernel process imports it, so an in-process generation would fail loudly), while its grant keeps
- * the forcing key as long as any live replica reports an older catalog, or none: an old replica
- * still forces that key and would send the revision back to review if it were gone. Once that
- * replica is gone, one replica retires the key and the server full access with it (one audit row,
- * whatever the race), and both replicas keep serving the revision isolated: no full access remains.
- */
-it("drains a push provider to isolated and retires its full access once no replica is older", async () => {
+// Two current replicas compete for retirement. The previous replica reports either no
+// catalog (pre-reporting images) or catalog 11. Only the sandbox adapter is substituted.
+it.each([
+  { point: "push-provider@1", catalog: null },
+  { point: "web-fetch@1", catalog: 11 },
+])("retires $point once after the old replica drains", async ({ point, catalog }) => {
+  const forcing = `execution.provider.unsupported:${point}`;
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-point-retirement-"));
   const raw = createDb(postgres.url, 2);
   const db = kernelDb(raw);
-  const name = "push-retirement";
+  const name = "point-retirement";
   const orgId = randomUUID();
   const log = createLogger("error");
   const config = runConfig(
@@ -83,7 +78,13 @@ it("drains a push provider to isolated and retires its full access once no repli
   vi.mocked(isolatedRevision).mockImplementation(async ({ manifest }) => ({
     ...manifest,
     setup(ctx) {
-      ctx.provide("push-provider@1", { apps: () => [], send: async () => [] });
+      if (point === "web-fetch@1") {
+        ctx.provide("web-fetch@1", {
+          fetch: async () => {
+            throw new Error("not invoked");
+          },
+        });
+      } else ctx.provide("push-provider@1", { apps: () => [], send: async () => [] });
       served.push(starting);
     },
   }));
@@ -93,7 +94,7 @@ it("drains a push provider to isolated and retires its full access once no repli
     const bytes = await pluginTgz({
       manifest: { name, version: "1.0.0" },
       extension: {
-        manifest: { provides: ["push-provider@1"] } as never,
+        manifest: { provides: [point] } as never,
         entry: "throw new Error('Unexpected host import')",
       },
     });
@@ -103,18 +104,18 @@ it("drains a push provider to isolated and retires its full access once no repli
       sha512: createHash("sha512").update(bytes).digest("hex"),
     };
     await db.insertInto("orgs").values({ id: orgId, name: "Push org", slug: "push" }).execute();
-    await asPlatform("stage the push provider", async () => {
+    await asPlatform("stage the provider", async () => {
       const review = await cli.installs.ingest(null, bytes, { source: "file", ref: "push" });
       await cli.ops.install(name, review.sha256, null);
       // the grant a review before the mark recorded: server full access forced by the provider
-      // contract (catalog 9)
+      // contract
       await cli.app.get(ExtensionRevisionGrants).record({
         revision,
         purposes: [
-          { key: "provides:push-provider@1", zh: "发送推送", en: "Sends pushes" },
+          { key: `provides:${point}`, zh: "提供服务", en: "Serves the point" },
           { key: fullAccessKey("server"), zh: "完全访问", en: "Full access" },
         ],
-        realms: { server: [PUSH] },
+        realms: { server: [forcing] },
         reviewHash: "review:before-the-mark",
         approvalScope: { mode: "all" },
         source: "operator_cli",
@@ -129,10 +130,10 @@ it("drains a push provider to isolated and retires its full access once no repli
         .values({ org_id: orgId, kind: "extension", component_id: name, enabled: true })
         .execute(),
     );
-    // a live replica of the previous image: its isolation row reports no catalog version
+    // Model the previous image through its live isolation report.
     await sql`INSERT INTO capybara.extension_replica_isolation
-      (replica_id, state, placement, heartbeat_at)
-      VALUES ('previous-image', 'available', '[]'::jsonb, now())`.execute(raw);
+      (replica_id, state, placement, heartbeat_at, catalog_version, catalog_reported_at)
+      VALUES ('previous-image', 'available', '[]'::jsonb, now(), ${catalog}, now())`.execute(raw);
     for (const replica of [0, 1]) {
       starting = replica;
       apps.push(
@@ -184,8 +185,15 @@ it("drains a push provider to isolated and retires its full access once no repli
     await servesIsolated();
     await Promise.all(lifecycles.map((l) => l.reconcile("periodic")));
     expect((await grants.live(revision))?.retiredForcing).toEqual({});
+    if (catalog !== null) {
+      // A reused ID with a fresh heartbeat but a stale catalog report cannot release the gate.
+      await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 12,
+        heartbeat_at = catalog_reported_at + interval '1 second'
+        WHERE replica_id = 'previous-image'`.execute(raw);
+      await Promise.all(lifecycles.map((l) => l.reconcile("periodic")));
+    }
     const before = await grants.live(revision);
-    expect(before && effectiveRealms(before).server).toEqual([PUSH]);
+    expect(before && effectiveRealms(before).server).toEqual([forcing]);
     expect(await audits()).toHaveLength(0);
 
     // the previous image is gone: the next periodic convergence retires the key, exactly once
@@ -193,7 +201,7 @@ it("drains a push provider to isolated and retires its full access once no repli
       WHERE replica_id = 'previous-image'`.execute(raw);
     await Promise.all(lifecycles.map((l) => l.reconcile("periodic")));
     const after = await grants.live(revision);
-    expect(after?.retiredForcing).toEqual({ server: [PUSH] });
+    expect(after?.retiredForcing).toEqual({ server: [forcing] });
     expect(after?.retiredKeys).toEqual([fullAccessKey("server")]);
     expect(after && effectiveRealms(after)).toEqual({});
     // one deployment row, whatever the race, and its copy for the org that enabled it
@@ -202,7 +210,7 @@ it("drains a push provider to isolated and retires its full access once no repli
     expect(deployment).toHaveLength(1);
     expect(rows.filter((r) => (r.detail as { via?: string }).via === "platform")).toHaveLength(1);
     expect(deployment[0]?.detail).toMatchObject({
-      forcingKey: PUSH,
+      forcingKey: forcing,
       reason: "extension point marked isolatable",
       realmRetired: true,
     });
@@ -219,5 +227,3 @@ it("drains a push provider to isolated and retires its full access once no repli
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   }
 });
-
-const PUSH = "execution.provider.unsupported:push-provider@1";

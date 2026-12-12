@@ -198,7 +198,7 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
  * 6: reviewed config credential placement; 7: identity fields and personal credentials;
  * 8: reviewed push delivery; 9: reviewed identity exchange policies; 10: the extension points
  * plan task 2.5b marks isolatable; 11: counter@1 and identity-source@1 (2.5c, 2.5a), see
- * {@link ISOLATED_SINCE}). Both targeted version 8 during development.
+ * {@link ISOLATED_SINCE}). Version 12 marks connector@1, web-fetch@1, HTTP access levels and UI embeds.
  */
 export const PERMISSION_CATALOG_VERSION = 12;
 
@@ -540,7 +540,14 @@ export const PERMISSION_FAMILIES = Object.keys(PERMISSION_CATALOG) as Permission
  *   {@link ISOLATED_EXTENSION_POINTS}, otherwise its provider contract forces server full access;
  * - `kernel`: a key the kernel generates (migration warnings, execution reasons), never declared.
  */
-export type PermissionRealmFit = "surface" | "isolated" | "server" | "browser" | "device" | "point" | "kernel";
+export type PermissionRealmFit =
+  | "surface"
+  | "isolated"
+  | "server"
+  | "browser"
+  | "device"
+  | "point"
+  | "kernel";
 
 /** Exhaustive by family: a new family must say where it runs before it can be declared. */
 export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>> =
@@ -579,7 +586,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.net.privateendpoints": "isolated",
     "permissions.client": "browser",
     "ui.view": "isolated",
-    "ui.embed": "server",
+    "ui.embed": "surface",
     "ui.component": "browser",
     "ui.query": "isolated",
     "ui.action": "isolated",
@@ -612,6 +619,7 @@ export const ISOLATED_SURFACE_SINCE: Readonly<Record<string, number>> = Object.f
   "permissions.http.embed": 12,
   "permissions.http.member": 12,
   "permissions.http.admin": 12,
+  "ui.embed": 12,
 });
 
 /**

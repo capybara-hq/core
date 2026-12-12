@@ -21,7 +21,16 @@ const KEYED = "/keyed";
 
 const DeploymentConfig = platformOnly(
   z.object({
-    readerUrl: z.string().url().default(ORIGIN),
+    readerUrl: z
+      .string()
+      .url()
+      .default(ORIGIN)
+      .meta({
+        purpose: {
+          en: "Bind reader credentials to the platform reader URL.",
+          zh: "将读取凭据绑定到平台指定的读取地址。",
+        },
+      }),
     apiKey: secret(z.string())
       .optional()
       .meta({
@@ -106,7 +115,12 @@ export default defineExtension({
           const { headers, secretRef } = await auth(current);
           const response = await ctx.net.fetch(
             current,
-            { method: secretRef || headers ? "POST" : "GET", redirect: "manual", signal, ...(headers && { headers }) },
+            {
+              method: secretRef || headers ? "POST" : "GET",
+              redirect: "manual",
+              signal,
+              ...(headers && { headers }),
+            },
             secretRef ? { secretRef } : undefined,
           );
           const location = response.headers.get("location");

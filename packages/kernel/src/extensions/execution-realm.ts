@@ -127,8 +127,6 @@ function forcedRealm(
     case "server":
     case "browser":
     case "device":
-      // tests only (the isolation test seam's `embedsFixture`, P3.2): UI embeds treated as isolatable
-      if (match.family === "ui.embed" && testIsolatedPoints?.includes("ui.embed")) return undefined;
       return { realm: fit, forcingKey: key };
     case "point": {
       const point = match.declaration;

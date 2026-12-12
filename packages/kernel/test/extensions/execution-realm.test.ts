@@ -3,6 +3,7 @@ import {
   ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SINCE,
+  ISOLATED_SURFACE_SINCE,
   PERMISSION_CATALOG_VERSION,
   PERMISSION_FAMILIES,
   PERMISSION_REALM_FIT,
@@ -27,10 +28,6 @@ import {
   secretMarkMismatches,
   unbrokeredSecretFields,
 } from "../../src/extensions/isolated/admission.js";
-import {
-  EMBEDS_TEST_POINT,
-  HTTP_ROUTES_TEST_POINT,
-} from "../../src/extensions/isolation-test-seam.js";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
 
@@ -272,6 +269,11 @@ describe("PERMISSION_REALM_FIT", () => {
     expect(Object.isFrozen(PERMISSION_REALM_FIT)).toBe(true);
     expect(Object.isFrozen(ISOLATED_EXTENSION_POINTS)).toBe(true);
     expect(Object.isFrozen(ISOLATED_SINCE)).toBe(true);
+    expect(Object.isFrozen(ISOLATED_SURFACE_SINCE)).toBe(true);
+    for (const since of Object.values(ISOLATED_SURFACE_SINCE)) {
+      expect(Number.isInteger(since) && since >= 12).toBe(true);
+      expect(since).toBeLessThanOrEqual(PERMISSION_CATALOG_VERSION);
+    }
   });
 
   it("dates every isolated point by a catalog version this catalog has reached", () => {
@@ -283,9 +285,11 @@ describe("PERMISSION_REALM_FIT", () => {
     }
   });
 
-  it.each(["member","admin","public","embed"])("isolates HTTP access %s", (access) => {
+  it.each(["member", "admin", "public", "embed"])("isolates HTTP access %s", (access) => {
     const keys = [`permissions.http.${access}:GET /ui/board`];
-    expect(executionDecision({keys,server:true,host:"available"}).server).toEqual({mode:"isolated"});
+    expect(executionDecision({ keys, server: true, host: "available" }).server).toEqual({
+      mode: "isolated",
+    });
   });
 
   it("says where every catalog family runs", () => {
@@ -299,7 +303,6 @@ describe("PERMISSION_REALM_FIT", () => {
       "permissions.hooks.policy",
       "permissions.dialin",
       "permissions.deviceaccess",
-      "ui.embed",
       "permissions.fullaccess.rawegress",
     ] as const) {
       expect(PERMISSION_REALM_FIT[family], family).toBe("server");
@@ -510,7 +513,7 @@ describe("parity with today's isolated admission", () => {
     expect(decided(section)).toBe(admitted(section));
   });
 
-  describe("UI embeds and the isolation test seam's embedsFixture (P3.2)", () => {
+  describe("UI embeds on catalog 12", () => {
     const purpose = { zh: "原因", en: "Why" };
     const embedManifest = {
       ui: [
@@ -532,51 +535,17 @@ describe("parity with today's isolated admission", () => {
     };
     const section = sectionOf(embedManifest);
     const keys = permissionKeys(permissionSetOfSection(section, []));
-    const admittedWith = (grant: Parameters<typeof assertIsolatedSection>[1]) => {
-      try {
-        assertIsolatedSection(section, grant);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const placed = (testIsolatedPoints?: string[]) =>
-      executionDecision({
-        keys,
-        server: true,
-        host: "available",
-        ...(testIsolatedPoints && { testIsolatedPoints }),
-      });
-
-    it("refuses embeds on the isolated tier without the seam, and with only httpRoutesFixture", () => {
+    it("admits both the embed and its routes without fixture flags", () => {
       expect(keys).toEqual(
-        expect.arrayContaining(["ui.embed:board", "permissions.http.embed:GET /ui/data"]),
-      );
-      expect(admittedWith(undefined)).toBe(false);
-      expect(admittedWith({ httpRoutesFixture: true })).toBe(false);
-      expect(admittedWith({ browserFullAccess: true, httpRoutesFixture: true })).toBe(false);
-      // the decision agrees: ui.embed still forces the server realm
-      expect(placed().server).toMatchObject({ mode: "full-access" });
-      expect(placed([HTTP_ROUTES_TEST_POINT]).server).toEqual({
-        mode: "full-access",
-        forcingKeys: ["ui.embed:board"],
-      });
-      expect(PERMISSION_REALM_FIT["ui.embed"]).toBe("server");
-    });
-
-    it("admits embeds with embedsFixture; embed routes still need httpRoutesFixture", () => {
-      expect(admittedWith({ embedsFixture: true, httpRoutesFixture: true })).toBe(true);
-      expect(placed([HTTP_ROUTES_TEST_POINT, EMBEDS_TEST_POINT]).server).toEqual({
-        mode: "isolated",
-      });
-      // the embed routes are permissions.http: embedsFixture alone does not open them
-      expect(admittedWith({ embedsFixture: true })).toBe(false);
-      expect(placed([EMBEDS_TEST_POINT]).server).toEqual({
-        mode: "full-access",
-        forcingKeys: [
+        expect.arrayContaining([
+          "ui.embed:board",
           "permissions.http.embed:GET /ui/data",
           "permissions.http.public:GET /ui/board",
-        ],
+        ]),
+      );
+      expect(() => assertIsolatedSection(section)).not.toThrow();
+      expect(executionDecision({ keys, server: true, host: "available" }).server).toEqual({
+        mode: "isolated",
       });
     });
 
@@ -597,9 +566,7 @@ describe("parity with today's isolated admission", () => {
           ],
         } as PluginExtensionSection["manifest"],
       };
-      expect(() =>
-        assertIsolatedSection(component, { embedsFixture: true, httpRoutesFixture: true }),
-      ).toThrow("requires trusted execution");
+      expect(() => assertIsolatedSection(component)).toThrow("requires trusted execution");
       const hooked = sectionOf({
         ...embedManifest,
         permissions: {
@@ -608,9 +575,7 @@ describe("parity with today's isolated admission", () => {
           policyHooks: ["tool.preExecute"],
         },
       });
-      expect(() =>
-        assertIsolatedSection(hooked, { embedsFixture: true, httpRoutesFixture: true }),
-      ).toThrow("requires trusted execution");
+      expect(() => assertIsolatedSection(hooked)).toThrow("requires trusted execution");
     });
   });
 

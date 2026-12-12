@@ -7,7 +7,6 @@ import {
   responseWriter,
 } from "../../src/extensions/isolated/child-http.js";
 import { ISOLATED_STREAM_CHUNK } from "../../src/extensions/isolated/child-protocol.js";
-import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import type { InvokeBroker } from "../../src/extensions/isolated/child-streams.js";
 import {
   decodeHttpRequest,
@@ -22,9 +21,7 @@ import {
   HttpExchange,
 } from "../../src/extensions/isolated/http-exchange.js";
 import { registeredCallbacks } from "../../src/extensions/isolated/revision.js";
-import {
-  testIsolatedPointsFor,
-} from "../../src/extensions/isolation-test-seam.js";
+import { testIsolatedPointsFor } from "../../src/extensions/isolation-test-seam.js";
 import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 
@@ -455,6 +452,6 @@ describe("the isolation test seam for routes", () => {
     expect(testIsolatedPointsFor(seams, "p")).toBeUndefined();
     expect(testIsolatedPointsFor(seams, "q")).toBeUndefined();
     const plain = executionDecision({ keys, server: true, host: "available" });
-    expect(plain.server).toEqual({mode:"isolated"});
+    expect(plain.server).toEqual({ mode: "isolated" });
   });
 });

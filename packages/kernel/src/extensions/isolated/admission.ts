@@ -6,6 +6,7 @@ import {
   type PluginExtensionSection,
   pushCredentialFields,
   type StaticExtensionManifest,
+  staticPermissionDeclarations,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields, unreachableSecrets } from "../../config/fields.js";
@@ -382,11 +383,7 @@ export interface IsolatedSectionGrant {
   connectorFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   webFetchFixture?: true;
-  /**
-   * TESTS ONLY: `ui` entries of kind `embed` are admitted beside an isolated server before the
-   * catalog marks embeds isolatable (P3.2, prerequisite of 3.3a). Embed routes still need
-   * `httpRoutesFixture`.
-   */
+  /** No-op since catalog 12. Kept for existing isolation harness callers. */
   embedsFixture?: true;
 }
 
@@ -435,10 +432,11 @@ export function assertIsolatedSection(
       (entry) =>
         entry.kind !== "view" &&
         !(inPage && entry.kind === "component") &&
-        // tests only: the isolation test seam's `embedsFixture`; production grants never carry it
-        !(grant.embedsFixture === true && entry.kind === "embed"),
+        !(entry.kind === "embed" && Object.hasOwn(ISOLATED_SURFACE_SINCE, "ui.embed")),
     ) ||
-    permissions?.http?.some((route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`)) ||
+    staticPermissionDeclarations(manifest).permissions.http?.some(
+      (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
+    ) ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||
     permissions?.policyHooks?.length ||

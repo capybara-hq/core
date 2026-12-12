@@ -251,7 +251,6 @@ export function admissionPoints(flags: IsolationTestAdmission | undefined): stri
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
-  if (flags?.embedsFixture === true) points.push("ui.embed");
   return points.length > 0 ? points : undefined;
 }
 

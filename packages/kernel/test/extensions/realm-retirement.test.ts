@@ -70,7 +70,7 @@ const record = (
         ? [{ key: ROUTE_KEY, zh: "提供探测路由", en: "Serves a probe route" }]
         : []),
       ...(realms.server ?? [])
-        .filter((key) => key.startsWith("requires:"))
+        .filter((key) => key.startsWith("requires:") || key.startsWith("ui.embed:"))
         .map((key) => ({ key, zh: "读取上下文", en: "Reads context" })),
     ],
     realms,
@@ -279,7 +279,20 @@ describe("the forcing keys of an extension point", () => {
     expect(retirableForcingKey(PUSH, 10, MARKED)).toBe(true);
     expect(retirableForcingKey(PUSH, 9, MARKED)).toBe(false);
     expect(retirableForcingKey(CHANNEL, 99, MARKED)).toBe(false);
-    expect(retirableForcingKey(ROUTE_KEY, 99, MARKED)).toBe(false);
+    expect(retirableForcingKey("permissions.http:GET /probe", 99)).toBe(false);
+    for (const key of [
+      ROUTE_KEY,
+      "permissions.http.admin:GET /admin",
+      "permissions.http.public:GET /ui",
+      "permissions.http.embed:GET /ui/data",
+      "ui.embed:board",
+      "execution.provider.unsupported:connector@1",
+      "requires:web-fetch@1",
+      "optional:connector@1",
+    ]) {
+      expect(retirableForcingKey(key, 11), key).toBe(false);
+      expect(retirableForcingKey(key, 12), key).toBe(true);
+    }
   });
 });
 
@@ -444,6 +457,29 @@ describe("ForcingKeyRetirement: extension points marked isolatable (2.5b)", () =
     expect(row?.catalog_version).toBe(PERMISSION_CATALOG_VERSION);
     expect(row?.catalog_reported_at).toEqual(row?.heartbeat_at);
     expect(await retirement.catalogFloor()).toBe(PERMISSION_CATALOG_VERSION);
+  });
+
+  it("retires surface reasons once across catalog 11 to 12 without withdrawing the permissions", async () => {
+    await clearReplicas();
+    const rev = revision("board-rollout");
+    const reasons = [ROUTE_KEY, "ui.embed:board"];
+    await record(rev, { server: reasons });
+    await replica("old", { catalog: 11, status: true });
+    await replica("new", { catalog: 12, status: true });
+    await retirement.retireIsolatedPoints();
+    expect((await grants.live(rev))?.retiredForcing).toEqual({});
+    await sql`UPDATE capybara.extension_replica_isolation SET catalog_version = 12,
+      heartbeat_at = now(), catalog_reported_at = now() WHERE replica_id = 'old'`.execute(raw);
+    const results = await Promise.all([
+      retirement.retireIsolatedPoints(),
+      retirement.retireIsolatedPoints(),
+    ]);
+    expect(results.flat().filter((r) => r.revision.plugin === rev.plugin)).toHaveLength(1);
+    const after = await grants.live(rev);
+    expect(after?.retiredForcing.server).toEqual(reasons);
+    expect(after?.retiredKeys).toEqual([fullAccessKey("server")]);
+    expect(after?.keys).toEqual(expect.arrayContaining(reasons));
+    expect(await audits(rev.plugin)).toHaveLength(2);
   });
 
   it("retires identity-source@1's provider key once every live replica runs catalog 11 (2.5a, #1458)", async () => {
