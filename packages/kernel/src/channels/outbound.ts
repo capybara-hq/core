@@ -28,6 +28,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { isRequeueSignal, requeueNow } from "../infra/queue/requeue.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import {
@@ -391,7 +392,7 @@ export class ChannelOutbound {
 
   /** The worker's `failed` event (a requeue for later is not a failure). */
   onFailed(job: Job<ChannelJobData> | undefined, err: Error): void {
-    if (err instanceof DelayedError || err.name === "DelayedError") return;
+    if (isRequeueSignal(err)) return;
     this.log.warn("channel delivery attempt failed", { jobId: job?.id, error: err.message });
   }
 
@@ -404,7 +405,9 @@ export class ChannelOutbound {
     await w?.close().catch(() => {});
   }
 
+  /** Back to the queue: at once for no delay (never the delayed set "due now"), else delayed. */
   private async requeue(job: Job, token: string | undefined, delayMs: number): Promise<never> {
+    if (delayMs <= 0) return requeueNow(job, token);
     await job.moveToDelayed(Date.now() + delayMs, token);
     throw new DelayedError();
   }

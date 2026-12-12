@@ -2,4 +2,4 @@
 "@capybara-hq/kernel": patch
 ---
 
-A replica that stops during a `usage.report` delivery now puts the job straight back to waiting, where another replica takes it at once. It used to move the job to the delayed set due "now", which runs only after a worker promotes it: with the other replica busy, the delivery could wait about a minute.
+Jobs handed back to their queue at once now go straight to waiting, where any replica takes them: a `usage.report` delivery, an eval case or a channel delivery stopped by shutdown, and a run that is interrupted or stopped by shutdown. They used to move to the delayed set due "now", which runs only after a worker promotes it: with the other replica busy, a job could wait about a minute. Requeues with a real delay (lock busy, quota full, plugin pending) are unchanged.
