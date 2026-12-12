@@ -301,7 +301,7 @@ describe("mergeCopy (the copy half of the effective config)", () => {
 });
 
 describe("org copies of overridable config", () => {
-  it("caches a following org on its first read before any invalidation", async () => {
+  it("observes a new copy even when the first invalidation is lost", async () => {
     const plugin = "generation-first-read";
     const redis = k?.app.get<Redis>(REDIS);
     if (!redis) throw new Error("Kernel Redis was not started");
@@ -310,19 +310,14 @@ describe("org copies of overridable config", () => {
     expect(await redis.get(generation)).toBeNull();
     expect(await copy()).toBeUndefined();
 
-    // Changing PostgreSQL without invalidating lets the next read distinguish a hit from a query.
+    const config = { baseUrl: "https://fresh.example" };
     await db
       .insertInto("extension_org_overrides")
-      .values({ org_id: orgA, plugin, config: '{"baseUrl":"https://fresh.example"}' })
+      .values({ org_id: orgA, plugin, config: JSON.stringify(config) })
       .execute();
     try {
-      expect(await copy()).toBeUndefined();
-      const token = await redis.get(generation);
-      expect(token).toMatch(/^[0-9a-f-]{36}$/);
-      expect(await redis.ttl(generation)).toBeGreaterThan(0);
+      expect(await copy()).toEqual({ config, secrets: {} });
     } finally {
-      const token = await redis.get(generation);
-      if (token) await redis.del(generation, `cache:effective-config:${orgA}:${plugin}:${token}`);
       await db
         .deleteFrom("extension_org_overrides")
         .where("plugin", "=", plugin)
@@ -683,6 +678,53 @@ describe("org copies of overridable config", () => {
       .execute();
     expect(rows[1]?.detail).toEqual({ changedPaths: [] });
     expect((await owner({ method: "DELETE", url: ovUrl(orgC) })).statusCode).toBe(200);
+  });
+
+  it("observes secret-only rotation, reset and recreation despite lost invalidations", async () => {
+    expect((await save(orgA, { baseUrl: "https://o.example", apiKey: OK })).statusCode).toBe(200);
+    expect(await effectiveForOrg(orgA)).toMatchObject({ source: "copy", config: { apiKey: OK } });
+    const redis = k?.app.get<Redis>(REDIS);
+    if (!redis) throw new Error("Kernel Redis was not started");
+    const generation = await redis.get(`cache:effective-config-gen:${orgA}:orglevels`);
+    const key = `cache:effective-config:${orgA}:orglevels:${generation}`;
+    const stale = await redis.get(key);
+    if (!stale) throw new Error("Expected a warm sealed copy");
+    expect(stale).not.toContain(OK);
+    const lost = vi.spyOn(effective(), "invalidate").mockResolvedValue(undefined);
+    try {
+      expect((await save(orgA, { apiKey: OK2 })).statusCode).toBe(200);
+      expect(await effectiveForOrg(orgA)).toMatchObject({
+        source: "copy",
+        config: { apiKey: OK2 },
+      });
+      // An in-flight reader repopulates the very same Redis generation after the rotation.
+      await redis.set(key, stale, "EX", 300);
+      expect(await effectiveForOrg(orgA)).toMatchObject({
+        source: "copy",
+        config: { apiKey: OK2 },
+      });
+      await redis.set(key, stale, "EX", 300);
+      expect((await owner({ method: "DELETE", url: ovUrl(orgA) })).statusCode).toBe(200);
+      expect(await effectiveForOrg(orgA)).toMatchObject({
+        source: "platform",
+        config: { apiKey: PK },
+      });
+      expect((await save(orgA, { baseUrl: "https://new.example", apiKey: OK })).statusCode).toBe(
+        200,
+      );
+      expect(await effectiveForOrg(orgA)).toMatchObject({
+        source: "copy",
+        config: { baseUrl: "https://new.example", apiKey: OK },
+      });
+      expect(await effectiveForOrg(orgB)).toMatchObject({
+        source: "platform",
+        config: { apiKey: PK },
+      });
+      expect(lost).toHaveBeenCalledTimes(3);
+    } finally {
+      lost.mockRestore();
+      await owner({ method: "DELETE", url: ovUrl(orgA) });
+    }
   });
 
   it("8. a platform without the overridable values: following orgs need config and are counted until they bring a copy", async () => {

@@ -263,8 +263,13 @@ scope change still applies.
   copy equal to the platform".
 - Writes are org-audited (`extension.org_config_copied`, `..._taken`, `..._reset`: names are the
   builder's), run in `@Transactional` methods, and invalidate cached effective config after the
-  commit. No in-process state; every replica resolves the effective config from PG and Redis
-  (AGENTS.md multi-replica rules).
+  commit. Each fresh resolution checks the org and plugin row in PostgreSQL before using
+  Redis. No row means the org follows the platform. An insert or update rotates the row UUID,
+  including a secret-only save, which writes the parent row in the same transaction. The
+  sealed cache entry authenticates the org, plugin and UUID. A missed eviction or late cache
+  fill cannot extend the life of a withdrawn credential. The 300 s TTL bounds storage only.
+  This check applies to new resolutions. It does not cancel work already using a snapshot.
+  Grant revocation has its own five-second bound.
 - Disabling or uninstalling an extension keeps the copies, like org config today.
 
 ## 6. Delivering the effective config
