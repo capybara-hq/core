@@ -1,5 +1,31 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.173
+
+### Patch Changes
+
+- 64f37f9: An eval case stopped by shutdown no longer leaves an unhandled `WaitingError` rejection: the worker awaits the requeue inside its `try`, instead of returning the promise while its `finally` releases the org quota slot.
+- 7ae3a75: An isolated extension's `ctx.queue.add` on its own queue needs only `permissions.queue`, as in
+  process: the broker owes it through the outbox without requiring `permissions.outbox`. A staged
+  effect on the isolated tier (`ctx.outbox.add`, `ctx.triggers.emit` or `ctx.inbox.post` with `tx`)
+  now passes the checks of its direct form, declaration and grant, so a revoked trigger type or inbox
+  refuses it at once.
+- 31cfd9f: An extension effect staged in a transaction (`ctx.outbox.add`, `ctx.triggers.emit` or
+  `ctx.inbox.post` with `tx`, in process or through the isolated broker) is checked again against
+  the grant of the revision serving the extension when the kernel applies it after the commit
+  (revocation takes effect within the 5 s grant epoch plus milliseconds). A key the super admin
+  revoked between staging and the commit cancels the effect (`permission_revoked`, recorded, never
+  retried; a retried handoff of a cancelled effect is never applied). A grant that cannot be
+  confirmed keeps the effect owed without spending its attempts, retried every 30 s and parked 24 h
+  after staging; the new `capybara.extension.effects.parked` counter reports parked effects by
+  `reason` (`exhausted`, `invalid`, `grant_unconfirmed`).
+- 2684d70: An agent's `connectors.preview` (the Platform tool) follows the agent's effective WebFetch policy:
+  when the org or the agent itself (`disabledTools`, `toolPolicies`) turns WebFetch off or has it
+  ask, the preview is refused with `connector.preview_web_fetch_off` before the connector sends
+  anything; a person's preview on the web is unchanged. `ctx.net` drops a plugin's `Forwarded` and
+  `X-Forwarded-*` headers on fetches, WebSocket and upgrade handshakes without a credential (fetches
+  from isolated children too); the credentialed paths keep refusing them.
+
 ## 0.1.0-rc.172
 
 ### Minor Changes
