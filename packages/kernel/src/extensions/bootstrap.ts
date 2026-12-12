@@ -814,7 +814,7 @@ export class BootstrapService {
       result = { name: e.name, action: "installed", version: e.version };
     } else if (row.source === "bootstrap" && isLower(row.version, e.version)) {
       if (row.desired_state === "enabled") {
-        await this.assertUpgradeGranted(e, bytes, row.version, source.ref);
+        await this.assertUpgradeGranted(e, bytes, row, source.ref);
       }
       // The desired state the admin chose is kept; a required plugin is enabled below anyway
       leftDisabled = await this.deploy(
@@ -873,10 +873,19 @@ export class BootstrapService {
   private async assertUpgradeGranted(
     e: MergedBootstrapEntry,
     bytes: Uint8Array,
-    from: string,
+    serving: { version: string; sha256: string },
     ref: string,
   ): Promise<void> {
     const sha512 = createHash("sha512").update(bytes).digest("hex");
+    const from = serving.version;
+    // the serving revision is the installed package's: matched by its sha512, not by version
+    const servingSha512 = (
+      await this.db
+        .selectFrom("extension_packages")
+        .select("sha512")
+        .where("sha256", "=", serving.sha256)
+        .executeTakeFirst()
+    )?.sha512;
     const grants = await this.db
       .selectFrom("extension_revision_grants")
       .select(["version", "sha512", "state"])
@@ -885,7 +894,7 @@ export class BootstrapService {
       .execute();
     const live = (g: (typeof grants)[number]) => isLive(g.state);
     if (grants.some((g) => live(g) && g.version === e.version && g.sha512 === sha512)) return;
-    if (!grants.some((g) => live(g) && g.version === from)) return;
+    if (!grants.some((g) => live(g) && g.version === from && g.sha512 === servingSha512)) return;
     // the verified package goes to the store (not installed), so the batch's review reads it
     // offline and a preseed, autoApprove or the operator can grant it before the next pass
     await this.installs.ingest(null, bytes, { source: "bootstrap", ref }, { store: "pg" });

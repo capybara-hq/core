@@ -75,7 +75,9 @@ export const USAGE = `Usage:
                                                --dir (default config bootstrap.dir, ./bootstrap)
                                                with the pinned sha512, else downloaded from
                                                packages.npmRegistry; --manifest replaces the
-                                               bootstrap.json shipped with the kernel;
+                                               bootstrap.json shipped with the kernel (its pins
+                                               are then trusted by every kernel until the next
+                                               run: use only a released manifest);
                                                --extra-manifest (default config
                                                bootstrap.extraManifest) is merged into it. Done
                                                once per manifest: a re-run does nothing

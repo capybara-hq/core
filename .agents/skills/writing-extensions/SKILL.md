@@ -92,11 +92,15 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
 
 - **Admission and placement.** Source and integrity checks admit exact bootstrap pins and official
   marketplace packages with verified publisher proof or a reviewed pin-only grant. A bootstrap
-  install is admitted on the kernel's own pin or on a pin an earlier bootstrap run of the
-  deployment recorded (its platform catalog version with source `bootstrap`, bytes checked against
-  that integrity: `extensions/bootstrap-recorded-pins.ts`), so the old and the new kernel of a
-  rolling upgrade both serve it on either pin; any other version waits as `bootstrap_pin_moved`
-  (pending, with the update to the pin as its action), never `failed`. Every installed
+  install is admitted on the kernel's own pin or on a pin of the deployment's latest bootstrap run
+  (named in the latest completed `bootstrap_runs` results, or recorded after it by a run still in
+  progress; recorded as a platform catalog version with source `bootstrap`, bytes checked against
+  that integrity:
+  `extensions/bootstrap-recorded-pins.ts`), so the old and the new kernel of a rolling upgrade
+  both serve it on either pin; any other version, an earlier pin included, waits as
+  `bootstrap_pin_moved` (pending, with the CLI and web steps to the pin as its action), never
+  `failed`. A run of `capybara bootstrap --manifest <path>` makes that manifest's pins trusted until
+  the next run: run only a released manifest. Every installed
   revision uses its own covering grant to determine placement. Config-declared extensions use
   their operator-selected archive or in-process entry under the approved bootstrap batch.
   The Linux sandbox enforces process, database and network boundaries. Isolated server code uses

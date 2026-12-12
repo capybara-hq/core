@@ -814,11 +814,15 @@ export interface StatusInput {
 }
 
 /**
- * 由期望状态、快照、配置校验、`migrated_sha` 与各副本状态推出部署级状态，优先级：
- * `failed` > `dependency` > `conflict` > `bootstrap_pin_moved` > `pending_approval` > `pending_config` > `pending_migration` > `converging` > `enabled` / `disabled`。
- * - 安装记录只看目标包（`desired.sha256`）的副本行：旧包的失败不算；
- * - 停用的安装记录不看迁移；仍有副本加载着时为 `converging`；
- * - 配置声明始终期望启用。
+ * The deployment status derived from the desired state, the snapshot, the config validation,
+ * `migrated_sha` and the replicas' rows, in this priority: `failed` > `dependency` > `conflict` >
+ * `bootstrap_pin_moved` > `pending_approval` > `pending_config` > `pending_migration` >
+ * `converging` > `enabled` / `disabled`.
+ * - An install record looks only at the replica rows of its target package (`desired.sha256`):
+ *   a failure of the old package does not count;
+ * - a disabled install record ignores migrations, and is `converging` while a replica still has
+ *   it loaded;
+ * - a config-declared extension is always wanted enabled.
  */
 export function deriveExtensionStatus(i: StatusInput): DeploymentExtensionStatus {
   const target = i.desired?.sha256 ?? null;

@@ -270,7 +270,7 @@ describe("a bootstrap install on another version than the kernel's pin", () => {
     integrity: async (name: string, version: string) => pins[`${name}@${version}`],
   });
 
-  it("is trusted when the deployment recorded that version as a bootstrap pin, checked by its bytes", async () => {
+  it("is trusted when the latest bootstrap run pinned that version, checked by its bytes", async () => {
     const pins = recorded({ "alpha@1.0.0": integrityOf(oldBytes) });
     const tier = (bytes: Uint8Array) =>
       installedExtensionTier(install, manifest, blobs(bytes), true, undefined, undefined, pins);
@@ -279,7 +279,7 @@ describe("a bootstrap install on another version than the kernel's pin", () => {
     await expect(tier(newBytes)).resolves.toBe("refused");
   });
 
-  it("waits as a moved pin, not a refused revision, when no run recorded it", async () => {
+  it("waits as a moved pin, not a refused revision, when the latest run did not pin it", async () => {
     const err = await installedExtensionTier(
       install,
       manifest,
@@ -291,6 +291,9 @@ describe("a bootstrap install on another version than the kernel's pin", () => {
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BootstrapPinMovedError);
     expect(err).toMatchObject({ plugin: "alpha", installed: "1.0.0", pinned: "1.1.0" });
-    expect((err as BootstrapPinMovedError).action).toContain("Update alpha to 1.1.0");
+    // the CLI steps always: offline, or with the upgrade held, the web has no version to offer
+    const action = (err as BootstrapPinMovedError).action;
+    expect(action).toContain("Move alpha to 1.1.0");
+    expect(action).toContain("capybara bootstrap approve --review-hash");
   });
 });

@@ -32,11 +32,12 @@ import {
 export type ExtensionTier = "trusted" | "isolated" | "refused";
 
 /**
- * The bootstrap pins this deployment recorded: the integrity of `name@version` when a bootstrap
- * step imported it as a platform catalog version (source `bootstrap`, its bytes checked against
- * the pin of the manifest that run read), else undefined. A kernel trusts these besides its own
- * manifest's pins, so during a rolling upgrade the old and the new kernel both serve an install on
- * either pin ({@link installedExtensionTier}).
+ * The pins of the deployment's latest bootstrap run: the integrity of `name@version` when the
+ * bootstrap step recorded it as a platform catalog version (source `bootstrap`, its bytes checked
+ * against the pin) and the latest completed run names it, or a run still in progress recorded it,
+ * else undefined. A kernel trusts these
+ * besides its own manifest's pins, so during a rolling upgrade the old and the new kernel both
+ * serve an install on either pin; an older pin is not trusted ({@link installedExtensionTier}).
  */
 export interface RecordedBootstrapPins {
   integrity(name: string, version: string): Promise<string | undefined>;
@@ -54,14 +55,17 @@ export class BootstrapPinMovedError extends Error {
     readonly pinned: string,
   ) {
     super(
-      `This bootstrap plugin runs ${installed}, but this kernel pins ${pinned} and the deployment has no record of ${installed} as a bootstrap pin`,
+      `This bootstrap plugin runs ${installed}, but this kernel pins ${pinned} and the latest bootstrap run did not install ${installed}`,
     );
     this.name = "BootstrapPinMovedError";
   }
 
-  /** What the super admin does about it. */
+  /**
+   * What the super admin does about it, with the CLI steps too: an offline deployment, or a pin
+   * whose upgrade was held, has no newer catalog version for the web to offer.
+   */
   get action(): string {
-    return `Update ${this.plugin} to ${this.pinned} on its platform plugin page (or run capybara bootstrap); approve the pinned revision first if it asks for a review.`;
+    return `Move ${this.plugin} to ${this.pinned}: approve the pinned revision if it asks for a review (capybara bootstrap review, then capybara bootstrap approve --review-hash <hash>), then run capybara bootstrap; once this kernel's bootstrap run is done, update the plugin to ${this.pinned} on its platform plugin page (Admin → Plugins) instead.`;
   }
 }
 
@@ -254,8 +258,8 @@ async function extraPinTier(
  * name. `pinOnly` (absent in the CLI) admits a proofless official revision a human reviewed under
  * pin-only (see {@link PinOnlyAdmission}); `extraPins` places an extra-manifest npm pin under its
  * reviewed full-access grant ({@link extraPinTier}). A bootstrap install on another version than
- * the built-in pin is trusted when `recorded` holds that version as a pin of this deployment (its
- * bytes checked against the recorded integrity), else it throws {@link BootstrapPinMovedError}.
+ * the built-in pin is trusted when `recorded` holds it as a pin of the latest completed bootstrap
+ * run (its bytes checked against that integrity), else it throws {@link BootstrapPinMovedError}.
  */
 export async function installedExtensionTier(
   extension: DesiredExtension,
@@ -265,7 +269,7 @@ export async function installedExtensionTier(
   pinOnly?: PinOnlyAdmission,
   /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
   extraPins?: ReviewedGrants,
-  /** The pins earlier bootstrap runs recorded; absent: only the built-in pin is trusted. */
+  /** The latest completed bootstrap run's pins; absent: only the built-in pin is trusted. */
   recorded?: RecordedBootstrapPins,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
