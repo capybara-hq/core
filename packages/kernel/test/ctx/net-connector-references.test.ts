@@ -423,6 +423,8 @@ describe("the isolated broker with a connector reference", () => {
   const sessionCall = (owns: boolean) => ({
     callback: async () => unavailable(),
     owns: () => owns,
+    reaches: () => false,
+    refused: () => {},
   });
   const scope: Invocation = { mode: "org", orgId: "org-a", connector: sessionCall(true) };
 

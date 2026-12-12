@@ -12,6 +12,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
   reason: string;
 }[] = [
   {
+    route: "POST /api/v1/orgs/:orgId/connectors",
+    category: "human-only",
+    reason:
+      "A custom connector's endpoint decides where it sends requests, so creating one widens the org's egress, which only a person does in the web install wizard (#1519); connectors.preview reads the endpoint and hands the person the wizard prefilled",
+  },
+  {
     route: "PUT /api/v1/admin/extension-points/:point/default",
     category: "human-only",
     reason: "Changing the fallback provider for every organization requires a super admin session",

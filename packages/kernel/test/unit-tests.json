@@ -92,6 +92,7 @@
   "extensions/isolated-child.test.ts",
   "extensions/isolated-codecs.test.ts",
   "extensions/isolated-connector-child.test.ts",
+  "extensions/isolated-connector-destinations.test.ts",
   "extensions/isolated-connector-codec.test.ts",
   "extensions/isolated-demand.test.ts",
   "extensions/isolated-engine-admission.test.ts",

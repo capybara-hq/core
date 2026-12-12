@@ -4,7 +4,7 @@ import { Button, Card, Field, Input, Stack, Text, useToast } from "@capybara-hq/
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
-import { type OrgCatalogTemplate, setPath, showValue } from "../lib/catalog";
+import { isHttpUrl, type OrgCatalogTemplate, setPath, showValue } from "../lib/catalog";
 import type { ConnectorDetail, UpdateConnectorInput } from "../lib/connectors";
 import { orgCatalogItemQuery } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
@@ -89,6 +89,7 @@ export function ConnectorEndpointCard({
   blocked?: boolean;
 }) {
   const t = useTranslations("connectors.endpointEdit");
+  const tr = useTranslations("connectors.reach");
   const toast = useToast();
   const errorMessage = useErrorMessage();
   // the connector's endpoint as the presets: its current values at the editable paths
@@ -135,7 +136,11 @@ export function ConnectorEndpointCard({
           {t("hint")}
         </Text>
         {fields.map((f) => (
-          <Field key={f.path} label={label(f.path)}>
+          <Field
+            key={f.path}
+            label={label(f.path)}
+            {...(isHttpUrl(values[f.path] ?? f.preset) && { help: tr("note") })}
+          >
             <Input
               value={values[f.path] ?? ""}
               onChange={(e) => setValues((v) => ({ ...v, [f.path]: e.target.value }))}

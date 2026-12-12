@@ -826,6 +826,9 @@ export interface ConnectorCredential {
 export function connectorEndpointJsonSchema(schema: z.ZodTypeAny): JsonSchema_2;
 
 // @public
+export function connectorEndpointOrigins(schema: JsonSchema_2, endpoint: unknown): string[];
+
+// @public
 export interface ConnectorInspection {
     authHints: AuthHint[];
     operations?: ConnectorOperation[];

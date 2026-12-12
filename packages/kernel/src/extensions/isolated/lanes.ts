@@ -170,6 +170,18 @@ export interface IsolatedConnectorCallScope {
   callback(id: unknown, payload: unknown, signal: AbortSignal): Promise<unknown>;
   /** Whether this session's `auth` issued `ref`: only its own session may claim a reference. */
   owns(ref: string): boolean;
+  /**
+   * Whether a broker request of this call may go to `url`: its origin is one of the session's
+   * endpoint origins (the URL fields of the endpoint the kernel opened the session with), and the
+   * call is live. Only the destination: `ctx.net`'s rules still decide the request.
+   */
+  reaches(url: URL): boolean;
+  /**
+   * The broker refused a request of this call: its destination (`reason` absent) or a `ctx.net`
+   * rule (`reason`, the kernel's English text). The call then fails with an actionable ToolError
+   * naming the host, unless the plugin threw its own ToolError.
+   */
+  refused(host: string, reason?: string): void;
 }
 
 /**

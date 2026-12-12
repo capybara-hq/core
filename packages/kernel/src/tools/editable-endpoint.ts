@@ -105,3 +105,22 @@ export function destinationChanged(before: unknown, after: unknown): boolean {
     );
   return stableJson(rest(before)) !== stableJson(rest(after));
 }
+
+/**
+ * Whether the org's values `given` for a template's editable endpoint paths move the destination
+ * off the template's reviewed preset ({@link destinationChanged} of the merged endpoint): what the
+ * Platform tool and API tokens may not do (#1519). Invalid input counts as no move: the create
+ * reports it.
+ */
+export function templateEndpointMoves(
+  preset: unknown,
+  editable: readonly string[],
+  given: unknown,
+): boolean {
+  if (given === undefined) return false;
+  try {
+    return destinationChanged(preset, mergeEditableEndpoint(preset, editable, given, "").endpoint);
+  } catch {
+    return false;
+  }
+}

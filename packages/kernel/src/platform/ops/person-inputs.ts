@@ -30,7 +30,7 @@ export function withPersonInputs<T>(
 /**
  * Ruling R11 (platform web parity plan): the one exception to "the write runs inside
  * `personInputs.apply`". The catalog install runs `requires_new` steps that take the org row lock;
- * inside `apply`, `connectors.create` would take that lock in the consuming transaction and the
+ * inside `apply`, `ConnectorsService.create` would take that lock in the consuming transaction and the
  * next step would wait on it for good. Such a write takes the values first and runs outside.
  *
  * The person's card values for a write that cannot run inside the consuming transaction: one made

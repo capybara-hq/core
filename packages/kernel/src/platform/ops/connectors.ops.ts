@@ -12,7 +12,6 @@ import { PluginInstaller } from "../../catalog/plugin-install.js";
 import { ApiError } from "../../errors.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import {
-  ConnectorCreateSchema,
   ConnectorGuideAckSchema,
   ConnectorPathParams,
   ConnectorPreviewSchema,
@@ -24,8 +23,10 @@ import {
   type ConnectorPreview,
   type ConnectorSummary,
   ConnectorsService,
+  destinationWideningRefused,
 } from "../../tools/connectors.service.js";
 import type { ConnectorAuth } from "../../tools/credentials.js";
+import { templateEndpointMoves } from "../../tools/editable-endpoint.js";
 import { publicEndpoint } from "../../tools/endpoint.js";
 import {
   clientProblem,
@@ -59,11 +60,6 @@ const ClientParam = z
     "The OAuth client registered at the authorization server (oauth_client, or oauth_code with client manual): its id; the person enters the client secret in a secure input request.",
   );
 
-/** `connectors.create`: the create body without the credential, the client id and askPerson. */
-const CreateInput = ConnectorCreateSchema.omit({ credential: true })
-  .extend({ client: ClientParam.optional(), askPerson: personFieldParams.askPerson })
-  .strict();
-
 /** `connectors.update`: the PATCH body without per-tool policies (ruling R4). */
 const UpdateInput = z
   .object({ connectorId: ConnectorId })
@@ -81,6 +77,23 @@ const FromTemplateInput = z
     askPerson: personFieldParams.askPerson,
   })
   .strict();
+
+/**
+ * The install wizard prefilled with a previewed custom connector (`?kind=&endpoint=&name=`; the
+ * wizard takes MCP's url and OpenAPI's specUrl), or the bare wizard for any other kind.
+ */
+function installWizardUrl(input: { connector: string; endpoint: unknown; name?: unknown }): string {
+  const e = isRecord(input.endpoint) ? input.endpoint : {};
+  const endpoint =
+    input.connector === "mcp" ? e.url : input.connector === "openapi" ? e.specUrl : undefined;
+  if (typeof endpoint !== "string") return "/connectors/install";
+  const q = new URLSearchParams({ kind: input.connector, endpoint });
+  if (typeof input.name === "string") q.set("name", input.name);
+  return `/connectors/install?${q.toString()}`;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The card's word for what the person enters: the OAuth client, or whose credential it is. */
 const ownershipOf = (auth: ConnectorAuth) => {
@@ -240,6 +253,8 @@ export class ConnectorsOperations implements OnModuleInit {
       name: file.displayName?.en ?? templateId,
       zh: file.displayName?.zh ?? templateId,
       auth: file.template.auth as unknown as ConnectorAuth,
+      endpoint: file.template.endpoint,
+      editableEndpoint: file.template.editableEndpoint ?? [],
     };
   }
 
@@ -449,7 +464,7 @@ export class ConnectorsOperations implements OnModuleInit {
       defineOperation({
         id: "connectors.kinds",
         description:
-          "List the connector kinds this org can create connectors of (org admins), each with the plugin providing it: the connector values connectors.create and connectors.preview take. Empty when no connector extension is on in the org.",
+          "List the connector kinds this org can create connectors of (org admins), each with the plugin providing it: the connector values connectors.preview takes. Empty when no connector extension is on in the org.",
         input: z.object({}).strict(),
         example: {},
         authz: { orgAction: "connectors.manage" },
@@ -460,14 +475,14 @@ export class ConnectorsOperations implements OnModuleInit {
       defineOperation({
         id: "connectors.preview",
         description:
-          "Preview a custom connector before creating it (org admins): reads the endpoint's description (auth hints, operations) and, when it needs no credential (auth none or omitted), lists its tools with their default policy and issues. Writes nothing. No credential is passed here, so tools behind a credential come back as null (unknown until the connector is created). Calls the endpoint's server.",
+          "Preview a custom connector (org admins): reads the endpoint's description (auth hints, operations) and, when it needs no credential (auth none or omitted), lists its tools with their default policy and issues. Writes nothing. No credential is passed here, so tools behind a credential come back as null (unknown until the connector is created). Calls the endpoint's server. A custom connector's endpoint decides where it sends requests, so only a person creates one, on the web: the result's card opens the install wizard with this endpoint for them to review.",
         input: ConnectorPreviewSchema.omit({ credential: true }).strict(),
         example: { connector: "mcp", endpoint: { url: "https://mcp.example.com/mcp" } },
         authz: { orgAction: "connectors.manage" },
         mirrors: ["POST /api/v1/orgs/:orgId/connectors/preview"],
         omits: ["credential"],
         withoutSecrets:
-          "a read never asks the person: without the credential, tools behind it stay unknown until connectors.create",
+          "a read never asks the person: without the credential, tools behind it stay unknown until a person creates the connector on the web",
         confirm: "read",
         errors: [
           {
@@ -489,87 +504,20 @@ export class ConnectorsOperations implements OnModuleInit {
         ],
         run: async (input, ctx) =>
           previewOf(await this.connectors.preview(ctx.orgId, input, ctx.actorAccountId)),
-      }),
-      defineOperation<z.infer<typeof CreateInput>>({
-        id: "connectors.create",
-        description:
-          "Create a custom connector (org admins): name, connector kind (connectors.kinds), endpoint and auth method; it connects, lists the tools and stores them for review. The credential is never a param: the person enters it in a secure input request (bearer and api_key: credential.token; basic: credential.username and credential.password; oauth_client, or oauth_code with client manual: client.clientSecret, with the client id in client). Required credential fields are asked even when not listed in askPerson. Custom header credentials are entered on the web. Preview first with connectors.preview.",
-        input: CreateInput,
-        example: {
-          name: "Docs",
-          connector: "mcp",
-          endpoint: { url: "https://mcp.example.com/mcp" },
-          auth: { type: "bearer", ownership: "org" },
-          askPerson: ["credential.token"],
-        },
-        authz: { orgAction: "connectors.manage" },
-        mirrors: ["POST /api/v1/orgs/:orgId/connectors"],
-        omits: ["credential"],
-        extras: ["client", "askPerson"],
-        confirm: "org",
-        errors: [
-          {
-            code: "connector.slug_taken",
-            next: "Another connector of the org has this slug; pass another slug.",
+        // creating it widens where the org's connectors send requests: a person's, in the wizard
+        handoff: (input) => ({
+          kind: "handoff",
+          title: {
+            zh: "在网页上审阅并创建该连接器",
+            en: "Review and create the connector on the web",
           },
-          {
-            code: "connector.kind_unavailable",
-            next: "No enabled extension provides this connector kind here; list the kinds with connectors.kinds.",
-          },
-          {
-            code: "catalog.custom_disabled",
-            next: "The platform does not allow custom connectors; create one from a template (connectors.templates, connectors.add-from-template).",
-          },
-          {
-            code: "connector.connect_failed",
-            next: "The connector's server could not be reached or refused the credential or OAuth client (the error says which); check the endpoint with connectors.preview, then call again so the person enters the credential anew.",
-          },
-          {
-            code: "validation_failed",
-            next: "The error's details name the fields; correct the params (or have the person enter the credential again) and call again.",
-          },
-          {
-            code: "platform.secret_record_web_only",
-            next: "Tell the person to enter the credential on the connector's web page (Connectors).",
-          },
-        ],
-        precheck: async (i) => {
-          const auth = i.auth as ConnectorAuth;
-          const client = clientProblem(auth, i.client, "This connector");
-          if (client !== null) return { ok: false, code: "validation_failed", message: client };
-          return webOnly(headersWebOnly(auth, "This connector"));
-        },
-        personFields: async (i) => ({
-          target: connectorTarget(i.name, i.auth as ConnectorAuth),
-          fields: connectorPersonFields(i.auth as ConnectorAuth, new Set()),
+          target: { type: "link", url: installWizardUrl(input) },
         }),
-        summary: (i, ctx) => {
-          const e = entersText(ctx);
-          return {
-            zh: `创建连接器「${named(i.name)}」（${named(i.connector)}，认证 ${i.auth.type}）${e.zh}`,
-            en: `Create connector "${named(i.name)}" (${named(i.connector)}, auth ${i.auth.type})${e.en}`,
-          };
-        },
-        run: async (input, ctx) => {
-          const { askPerson: _ask, client, ...body } = input;
-          const auth = body.auth as ConnectorAuth;
-          const r = await withPersonInputs("connectors.create", ctx, (entered, auditDetail) => {
-            const credential = connectorCredential(auth, entered, client?.clientId);
-            return this.connectors.create(
-              ctx.orgId,
-              ctx.actorAccountId,
-              { ...body, auth, ...(credential !== undefined && { credential }) },
-              undefined,
-              auditDetail,
-            );
-          });
-          return { connector: detail(r.connector), issues: r.issues };
-        },
       }),
       defineOperation<z.infer<typeof UpdateInput>>({
         id: "connectors.update",
         description:
-          "Edit a connector (org admins): rename it, set or clear its own description (description; null clears it), switch it off or on (status), or use an org-credential connector that declares git hosts for git in sandboxes (useForGit; pushes are then the bot's). For a connector made from a connector template, endpoint changes the fields its template lets the org edit (e.g. { url } for a self-hosted server; other fields are refused); its tools are listed again afterwards, and a change to any field but headers (the url, a base URL, ...) moves the destination: OAuth tokens and members' own credentials are cleared (members connect again), and an OAuth client discovered at the old url too (the connector then needs an org admin's configuration). Credentials are not edited here (connectors.set-org-credential); per-tool state and default policies stay on the connector's web page.",
+          "Edit a connector (org admins): rename it, set or clear its own description (description; null clears it), switch it off or on (status), or use an org-credential connector that declares git hosts for git in sandboxes (useForGit; pushes are then the bot's). For a connector made from a connector template, endpoint changes the fields its template lets the org edit; through this tool only fields that keep the destination (headers): a change to any other field (the url, a base URL, ...) moves where the connector sends requests, which only a person does on the connector's web page. Credentials are not edited here (connectors.set-org-credential); per-tool state and default policies stay on the connector's web page.",
         input: UpdateInput,
         example: { connectorId: EXAMPLE_ID, name: "Docs (staging)" },
         authz: { orgAction: "connectors.manage" },
@@ -580,12 +528,26 @@ export class ConnectorsOperations implements OnModuleInit {
         errors: [
           { code: "connector.not_found", next: "Check the connector id with connectors.list." },
           {
+            code: "connector.destination_widening_not_allowed",
+            next: {
+              orgAdmin:
+                "Moving where a connector sends requests needs a person: change the endpoint yourself on the connector's page on the web.",
+              member: "Ask an org admin to change the connector's endpoint on its page on the web.",
+            },
+          },
+          {
             code: "validation_failed",
             next: "The error's details name the fields; correct the params (or have the person enter the credential again) and call again.",
           },
         ],
         precheck: (i, ctx) =>
-          precheckBy(() => this.connectors.get(ctx.orgId, i.connectorId, ctx.actorAccountId)),
+          precheckBy(async () => {
+            await this.connectors.get(ctx.orgId, i.connectorId, ctx.actorAccountId);
+            // the endpoint decides the destination: this tool may not move it (#1519)
+            if (i.endpoint !== undefined) {
+              await this.connectors.checkEndpointNarrows(ctx.orgId, i.connectorId, i.endpoint);
+            }
+          }),
         summary: async (i, ctx) => {
           const n = await this.connectorName(ctx, i.connectorId);
           const zh: string[] = [];
@@ -630,6 +592,8 @@ export class ConnectorsOperations implements OnModuleInit {
                 patch,
                 undefined,
                 viaAgent("connectors.update", ctx),
+                // only a person moves where a connector sends requests (#1519)
+                true,
               ),
             ),
           };
@@ -899,7 +863,7 @@ export class ConnectorsOperations implements OnModuleInit {
       defineOperation<z.infer<typeof FromTemplateInput>>({
         id: "connectors.add-from-template",
         description:
-          "Create one more connector from a platform connector template that is on in the org (org admins; connectors.templates lists them): an optional name and slug (defaults: the first free ones), the endpoint fields the template lets the org edit, and for an OAuth template the client id in client. The credential is never a param: the person enters it in a secure input request (credential.token; credential.username and credential.password; client.clientSecret). Required credential fields are asked even when not listed in askPerson.",
+          "Create one more connector from a platform connector template that is on in the org (org admins; connectors.templates lists them): an optional name and slug (defaults: the first free ones), the endpoint fields the template lets the org edit (through this tool only values that keep the template's address, such as headers; another address is the person's, on the web), and for an OAuth template the client id in client. The credential is never a param: the person enters it in a secure input request (credential.token; credential.username and credential.password; client.clientSecret). Required credential fields are asked even when not listed in askPerson.",
         input: FromTemplateInput,
         example: {
           templateId: "3f1c2a9e-5b7d-4e21-9c0a-1d2e3f4a5b6c",
@@ -922,6 +886,15 @@ export class ConnectorsOperations implements OnModuleInit {
             next: "The template (or its plugin) is off in this org; switch it on first (plugins.set-enabled for its plugin, or components.set-enabled for the template).",
           },
           {
+            code: "connector.destination_widening_not_allowed",
+            next: {
+              orgAdmin:
+                "Endpoint values that move the connector off the template's address need a person: leave endpoint out, or add the connector yourself on the Connectors page on the web.",
+              member:
+                "Leave endpoint out, or ask an org admin to add the connector on the Connectors page on the web.",
+            },
+          },
+          {
             code: "connector.slug_taken",
             next: "Another connector of the org has this slug; pass another slug or leave it out.",
           },
@@ -941,6 +914,11 @@ export class ConnectorsOperations implements OnModuleInit {
         precheck: async (i, ctx) => {
           const t = await this.template(ctx.orgId, i.templateId);
           const where = `Connector template ${named(t.name)}`;
+          // the template's reviewed address only: this tool may not move it (#1519)
+          if (templateEndpointMoves(t.endpoint, t.editableEndpoint, i.endpoint)) {
+            const e = destinationWideningRefused();
+            return { ok: false, code: e.code, message: e.message };
+          }
           const client = clientProblem(t.auth, i.client, where);
           if (client !== null) return { ok: false, code: "validation_failed", message: client };
           return webOnly(headersWebOnly(t.auth, where));
@@ -985,7 +963,8 @@ export class ConnectorsOperations implements OnModuleInit {
                         : { credential: value })),
                   },
                 },
-                { auditDetail },
+                // only a person moves a template connector off its preset address (#1519)
+                { auditDetail, onlyNarrows: true },
               );
             },
           );

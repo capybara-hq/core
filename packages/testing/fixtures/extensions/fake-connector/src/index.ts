@@ -9,6 +9,7 @@ import {
   defineExtension,
   type ElicitationRequest,
   type ExtensionNet,
+  isNetDeniedError,
   type Logger,
   type PromptInfo,
   platformOnly,
@@ -50,6 +51,10 @@ import { z } from "zod";
  *   calls the route of `ctx.spec.connectorData` when the kernel passes it, so a route change
  *   without a rename is a definition drift and calls keep the reviewed route until approval;
  * - the endpoint's optional `apiUrl` is a second URL the connector ignores;
+ * - the tool `fake_fetch` ({@link FAKE_FETCH_TOOL}) is served by the connector itself, not the
+ *   server: it sends one GET without credentials to its input's `url` (any URL, as an OpenAPI
+ *   connector sends to a document's `servers`) and answers `status <code>`; a `ctx.net` refusal
+ *   becomes a ToolError, any other failure is thrown as it came;
  * - the endpoint's optional `notesText` is free-form text the connector ignores (a `*Text` field
  *   the kernel summarizes in connector views instead of echoing it);
  * - the URL-mode elicitation error `-32042` goes through `onElicit` (each step accepted -> one
@@ -104,6 +109,32 @@ const DeploymentConfig = platformOnly(
       }),
   }),
 );
+
+/** The tool the connector serves itself: one GET to its input's `url` (destination tests). */
+export const FAKE_FETCH_TOOL = "fake_fetch";
+
+/** {@link FAKE_FETCH_TOOL}: one GET without credentials, redirects not followed. */
+async function fetchTool(
+  net: ExtensionNet,
+  orgId: string,
+  input: unknown,
+  signal: AbortSignal,
+): Promise<ToolResult> {
+  const url = isObj(input) && typeof input.url === "string" ? input.url : "";
+  let res: Response;
+  try {
+    res = await net.fetch(url, { redirect: "manual", signal }, { orgId });
+  } catch (e) {
+    if (isNetDeniedError(e)) {
+      throw new ToolError(
+        `The request to ${e.host} was refused: ${e.message} Ask an administrator to check the endpoint.`,
+      );
+    }
+    throw e;
+  }
+  await res.body?.cancel();
+  return { content: [{ type: "text", text: `status ${res.status}` }] };
+}
 
 /** The `_meta` key of a remote tool that names the remote tool serving it (its route). */
 export const FAKE_ROUTE_META = "fake/route";
@@ -339,42 +370,44 @@ async function openSession(
         return r.tools.map((t) => mapTool(t as Record<string, unknown>));
       }),
     callTool: (name, input, signal, ctx) =>
-      guarded(async () => {
-        const routed = ctx?.spec.connectorData?.tool;
-        const call = async () =>
-          (await client.callTool(
-            {
-              name: typeof routed === "string" ? routed : name,
-              arguments: isObj(input) ? input : {},
-            },
-            undefined,
-            opts(AbortSignal.any([signal, args.signal])),
-          )) as Record<string, unknown>;
-        let r: Record<string, unknown>;
-        try {
-          r = await call();
-        } catch (e) {
-          // URL-mode elicitation as an error (-32042): each step through onElicit, then one retry
-          const steps = urlElicitations(e);
-          if (!steps) throw e;
-          if (!args.onElicit) {
-            throw new ToolError(
-              `The connector requires a browser step first: ${steps.map((x) => x.url).join(", ")}; ask the user to complete it, then retry.`,
-            );
-          }
-          for (const step of steps) {
-            const answer = await args.onElicit(step);
-            if (answer.action !== "accept") {
-              throw new ToolError(
-                `The user did not complete the step the connector required (${step.message}); ask the user whether to try again.`,
-              );
+      name === FAKE_FETCH_TOOL
+        ? fetchTool(net, args.orgId, input, AbortSignal.any([signal, args.signal]))
+        : guarded(async () => {
+            const routed = ctx?.spec.connectorData?.tool;
+            const call = async () =>
+              (await client.callTool(
+                {
+                  name: typeof routed === "string" ? routed : name,
+                  arguments: isObj(input) ? input : {},
+                },
+                undefined,
+                opts(AbortSignal.any([signal, args.signal])),
+              )) as Record<string, unknown>;
+            let r: Record<string, unknown>;
+            try {
+              r = await call();
+            } catch (e) {
+              // URL-mode elicitation as an error (-32042): each step through onElicit, then one retry
+              const steps = urlElicitations(e);
+              if (!steps) throw e;
+              if (!args.onElicit) {
+                throw new ToolError(
+                  `The connector requires a browser step first: ${steps.map((x) => x.url).join(", ")}; ask the user to complete it, then retry.`,
+                );
+              }
+              for (const step of steps) {
+                const answer = await args.onElicit(step);
+                if (answer.action !== "accept") {
+                  throw new ToolError(
+                    `The user did not complete the step the connector required (${step.message}); ask the user whether to try again.`,
+                  );
+                }
+              }
+              r = await call();
             }
-          }
-          r = await call();
-        }
-        const content = Array.isArray(r.content) ? r.content.map(mapContent) : [];
-        return { content, ...(r.isError === true && { isError: true }) } satisfies ToolResult;
-      }),
+            const content = Array.isArray(r.content) ? r.content.map(mapContent) : [];
+            return { content, ...(r.isError === true && { isError: true }) } satisfies ToolResult;
+          }),
     async close() {
       if (transport.sessionId) await transport.terminateSession().catch(() => {});
       await client.close();

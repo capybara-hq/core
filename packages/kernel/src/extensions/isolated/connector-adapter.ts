@@ -9,7 +9,11 @@ import type {
   ToolResult,
   ToolSpec,
 } from "@capybara-hq/plugin-sdk";
-import { ToolError } from "@capybara-hq/plugin-sdk";
+import {
+  connectorEndpointOrigins,
+  credentialOriginFields,
+  ToolError,
+} from "@capybara-hq/plugin-sdk";
 import type { ZodTypeAny } from "zod";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import {
@@ -72,6 +76,45 @@ function operationDeadline(signal: AbortSignal): number {
 const refused = () => new IsolatedRpcError("refused");
 
 /**
+ * Where the calls of one session (or one `inspect`) may send requests: the origins of the URL
+ * fields of the endpoint the kernel passed (`connectorEndpointOrigins` over the registered endpoint
+ * JSON Schema), never what the child reports. Exact origins: no suffix or subdomain matching.
+ */
+export class EndpointDestinations {
+  private readonly origins: ReadonlySet<string>;
+
+  constructor(
+    schema: Record<string, unknown>,
+    endpoint: unknown,
+    /** The credential-origin fields, named in the error of a refused destination. */
+    private readonly fields: readonly string[],
+  ) {
+    this.origins = new Set(connectorEndpointOrigins(schema, endpoint));
+  }
+
+  has(url: URL): boolean {
+    return this.origins.has(url.origin);
+  }
+
+  /** What a call fails with after the broker refused one of its requests (model-visible). */
+  refusal(host: string, reason: string | undefined): ToolError {
+    const target = host || "the connector's server";
+    if (reason !== undefined) {
+      return new ToolError(
+        `The request to ${target} was refused by the platform's network rules: ${reason} Ask an administrator to check the connector's endpoint.`,
+      );
+    }
+    const fix =
+      this.fields.length > 0
+        ? `Ask an administrator to set ${this.fields.join(" or ")} in the connector's endpoint to the address of the service it calls.`
+        : "Ask an administrator to check the connector's endpoint URLs.";
+    return new ToolError(
+      `The request to ${target} was refused: an isolated connector may reach only the origins of its endpoint's URLs. ${fix}`,
+    );
+  }
+}
+
+/**
  * The kernel callbacks of one session, behind random session-bound IDs (32 bytes each). The
  * kernel's own functions (`auth`, `onUnauthorized`, …) never leave this object; the child holds
  * only the IDs and reaches a function through a broker call of a live call of this session.
@@ -98,8 +141,8 @@ class SessionCallbacks {
   }
 
   /** A call of the session: callbacks are accepted while it is live, then refused. */
-  begin(): SessionCall {
-    return new SessionCall(this);
+  begin(destinations: EndpointDestinations): SessionCall {
+    return new SessionCall(destinations, this);
   }
 
   owns(ref: string): boolean {
@@ -140,21 +183,27 @@ class SessionCallbacks {
 }
 
 /**
- * One call of a session (one invocation): the scope the broker hands a `connector.callback` of
- * that invocation. A callback is refused once the call has ended, and an ID of another session is
- * unknown here. A kernel callback that failed is remembered, so the call fails with the kernel's
- * own error (a missing credential, a disabled connector, an elicitation to ask) rather than the
- * child's code, as it would in process.
+ * One call of a session (one invocation), or of an `inspect`: the scope the broker hands the
+ * broker calls of that invocation. A callback is refused once the call has ended, and an ID of
+ * another session is unknown here (an `inspect` call has none). Its requests may reach the
+ * endpoint's origins while it is live. A kernel callback that failed is remembered, so the call
+ * fails with the kernel's own error (a missing credential, a disabled connector, an elicitation to
+ * ask) rather than the child's code, as it would in process; so is a request the broker refused,
+ * which becomes an actionable ToolError naming the host.
  */
 class SessionCall implements IsolatedConnectorCallScope {
   private active = true;
   private kernelError: { error: unknown } | undefined;
+  private refusal: ToolError | undefined;
 
-  constructor(private readonly callbacks: SessionCallbacks) {}
+  constructor(
+    private readonly destinations: EndpointDestinations,
+    private readonly callbacks?: SessionCallbacks,
+  ) {}
 
   async callback(id: unknown, payload: unknown, signal: AbortSignal): Promise<unknown> {
-    const kind = this.callbacks.kind(id);
-    if (!this.active || kind === undefined) throw refused();
+    const kind = this.callbacks?.kind(id);
+    if (!this.active || !this.callbacks || kind === undefined) throw refused();
     try {
       return await untilAborted(this.callbacks.run(kind, payload), signal);
     } catch (error) {
@@ -164,17 +213,29 @@ class SessionCall implements IsolatedConnectorCallScope {
   }
 
   owns(ref: string): boolean {
-    return this.active && this.callbacks.owns(ref);
+    return this.active && this.callbacks?.owns(ref) === true;
+  }
+
+  reaches(url: URL): boolean {
+    return this.active && this.destinations.has(url);
+  }
+
+  refused(host: string, reason?: string): void {
+    if (this.active) this.refusal ??= this.destinations.refusal(host, reason);
   }
 
   end(): void {
     this.active = false;
   }
 
-  /** What the call fails with: a ToolError of the plugin, else a kernel callback's own error. */
+  /**
+   * What the call fails with: a ToolError of the plugin, else a kernel callback's own error, else
+   * the refusal of one of its requests, else the error as it came.
+   */
   failure(error: unknown): unknown {
-    if (error instanceof ToolError || this.kernelError === undefined) return error;
-    return this.kernelError.error;
+    if (error instanceof ToolError) return error;
+    if (this.kernelError !== undefined) return this.kernelError.error;
+    return this.refusal ?? error;
   }
 }
 
@@ -187,6 +248,7 @@ class IsolatedConnectorSession {
     private readonly send: ConnectorSend,
     private readonly args: ConnectorOpenArgs,
     private readonly callbacks: SessionCallbacks,
+    private readonly destinations: EndpointDestinations,
     private readonly lease: IsolatedSessionLease,
     private readonly handle: string,
   ) {
@@ -202,7 +264,7 @@ class IsolatedConnectorSession {
   ): Promise<unknown> {
     // no silent reopen: a session whose lane is gone fails `closed`
     if (this.closing || this.lease.signal.aborted) throw new IsolatedRpcError("closed");
-    const call = this.callbacks.begin();
+    const call = this.callbacks.begin(this.destinations);
     try {
       return await this.send(
         method,
@@ -253,7 +315,7 @@ class IsolatedConnectorSession {
     this.args.signal.removeEventListener("abort", this.onOperationEnd);
     // closing is a call of the session too: the plugin may end its remote session with a request
     // (its `auth()` still answers while the operation's references live, as in process)
-    const call = this.callbacks.begin();
+    const call = this.callbacks.begin(this.destinations);
     try {
       if (!this.lease.signal.aborted) {
         await this.send(
@@ -309,12 +371,15 @@ class IsolatedConnectorSession {
 async function openSession(
   send: ConnectorSend,
   args: ConnectorOpenArgs,
+  destinationsOf: (endpoint: unknown) => EndpointDestinations,
 ): Promise<ConnectorSession> {
   if (args.signal.aborted) throw new IsolatedRpcError("cancelled");
   const callbacks = new SessionCallbacks(args);
+  // the endpoint the kernel opens the session with: its calls reach these origins only
+  const destinations = destinationsOf(args.endpoint);
   let lease: IsolatedSessionLease | undefined;
   let abandoned = false;
-  const call = callbacks.begin();
+  const call = callbacks.begin(destinations);
   try {
     const reply = await send(
       "open",
@@ -335,7 +400,9 @@ async function openSession(
     );
     const { handle, has } = connectorOpenReply(reply);
     if (!lease) throw new IsolatedRpcError("closed");
-    return new IsolatedConnectorSession(send, args, callbacks, lease, handle).facade(has);
+    return new IsolatedConnectorSession(send, args, callbacks, destinations, lease, handle).facade(
+      has,
+    );
   } catch (error) {
     // nothing was opened in the child (an error reply keeps no session): give the lane back
     abandoned = true;
@@ -349,8 +416,26 @@ async function openSession(
 async function inspectEndpoint(
   send: ConnectorSend,
   args: Parameters<NonNullable<Connector["inspect"]>>[0],
+  destinationsOf: (endpoint: unknown) => EndpointDestinations,
 ): Promise<ConnectorInspection> {
   if (args.signal.aborted) throw new IsolatedRpcError("cancelled");
+  // an inspection reads the endpoint the kernel passed: its requests reach these origins only
+  const destinations = destinationsOf(args.endpoint);
+  /** One inspection invocation, its requests bound to the endpoint's origins while it runs. */
+  const run = async (
+    method: ConnectorMethod,
+    request: Record<string, unknown>,
+    options: Omit<Parameters<ConnectorSend>[2], "call">,
+  ): Promise<unknown> => {
+    const call = new SessionCall(destinations);
+    try {
+      return await send(method, request, { ...options, call });
+    } catch (error) {
+      throw call.failure(error);
+    } finally {
+      call.end();
+    }
+  };
   let lease: IsolatedSessionLease | undefined;
   const pinned = () => {
     if (!lease || lease.signal.aborted) throw new IsolatedRpcError("closed");
@@ -360,7 +445,7 @@ async function inspectEndpoint(
   let abandoned = false;
   try {
     const reply = connectorInspectReply(
-      await send(
+      await run(
         "inspect",
         { orgId: args.orgId, endpoint: args.endpoint },
         {
@@ -383,7 +468,7 @@ async function inspectEndpoint(
     do {
       const current = pinned();
       cursor = operations.add(
-        await send(
+        await run(
           "list",
           { orgId: args.orgId, handle, list: "operations", ...(cursor && { cursor }) },
           {
@@ -399,7 +484,7 @@ async function inspectEndpoint(
   } finally {
     const current = lease;
     if (current && handle !== undefined && !current.signal.aborted) {
-      await send(
+      await run(
         "close",
         { orgId: args.orgId, handle },
         {
@@ -418,7 +503,8 @@ async function inspectEndpoint(
 /**
  * The kernel's `connector@1` implementation of an isolated connector extension (plan task 3.2d).
  * `kind` and the endpoint schema come from registration (static JSON Schema, compiled to the
- * bounded subset for validation); the credential origins are read from the registered JSON Schema.
+ * bounded subset for validation); the credential origins are read from the registered JSON Schema,
+ * and so are the destination origins each session's (and each inspection's) requests may reach.
  * `open` returns a session facade pinned to the lane that opened the session.
  */
 export function isolatedConnector(options: {
@@ -428,12 +514,15 @@ export function isolatedConnector(options: {
   inspect: boolean;
   send: ConnectorSend;
 }): Connector {
-  const { send } = options;
+  const { send, endpointJsonSchema } = options;
+  const fields = credentialOriginFields(endpointJsonSchema);
+  const destinationsOf = (endpoint: unknown) =>
+    new EndpointDestinations(endpointJsonSchema, endpoint, fields);
   const connector: Connector = {
     kind: options.kind,
     endpointSchema: options.endpointSchema,
-    open: (args) => openSession(send, args),
-    ...(options.inspect && { inspect: (args) => inspectEndpoint(send, args) }),
+    open: (args) => openSession(send, args, destinationsOf),
+    ...(options.inspect && { inspect: (args) => inspectEndpoint(send, args, destinationsOf) }),
   };
   registerConnectorEndpointJsonSchema(connector, options.endpointJsonSchema);
   return connector;

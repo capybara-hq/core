@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
@@ -31,9 +32,10 @@ import { consentAndSubmit } from "../helpers/secure-input.js";
 /**
  * Connector and catalog operations on person fields (platform web parity spec §7.2, Task 10): a
  * connector's credential comes from its auth method (ruling R3) and is typed by the person on the
- * card; creating a connector and installing a plugin with a template connector run end to end
- * through the `Platform` tool, the approval decision and the sealed values. The credential is found
- * in no event, approval, audit row or log line.
+ * card; adding a template connector and installing a plugin with a template connector run end to
+ * end through the `Platform` tool, the approval decision and the sealed values. The credential is
+ * found in no event, approval, audit row or log line. A connector's endpoint decides where it sends
+ * requests (#1519): creating a custom connector, or moving an endpoint, is a person's on the web.
  */
 
 /** A templates-only plugin whose template `github-mcp` has the setup guide `gh`. */
@@ -44,7 +46,8 @@ const guidePlugin = () =>
       setupGuides: [{ id: "gh", place: "connector-template", templates: [TEMPLATE_ID] }],
     },
     files: {
-      ...templateFiles(TEMPLATE_ID, mcpTemplate(), {
+      // the template's reviewed address is the fake server's
+      ...templateFiles(TEMPLATE_ID, mcpTemplate({ endpoint: { url: env.mcp.url } }), {
         displayName: { zh: "GitHub 连接器", en: "GitHub MCP" },
       }),
       "guides/gh.md": [
@@ -161,7 +164,6 @@ async function foundNowhere(value: string) {
 describe("registration", () => {
   const MOVED = [
     "GET /api/v1/orgs/:orgId/connectors/kinds",
-    "POST /api/v1/orgs/:orgId/connectors",
     "POST /api/v1/orgs/:orgId/connectors/preview",
     "PATCH /api/v1/orgs/:orgId/connectors/:connectorId",
     "POST /api/v1/orgs/:orgId/connectors/:connectorId/guide-ack",
@@ -183,7 +185,6 @@ describe("registration", () => {
 
   it("credential writes have person fields; setting your own credential is never remembered", () => {
     for (const id of [
-      "connectors.create",
       "connectors.set-org-credential",
       "connectors.set-my-credential",
       "connectors.add-from-template",
@@ -214,109 +215,74 @@ describe("registration", () => {
   });
 });
 
-describe("connectors.create", () => {
-  const params = (over: Record<string, unknown> = {}) => ({
+/** An API token of the org owner: what a script or an outside app calls the routes with. */
+const ownerToken = async () =>
+  (await env.k.app.get(ApiTokenService).createPersonal(env.rootId, { name: "script" })).token;
+
+describe("custom connectors are a person's (#1519)", () => {
+  const body = (over: Record<string, unknown> = {}) => ({
     name: "Docs",
     connector: "fake",
     endpoint: { url: env.mcp.url },
     auth: { type: "bearer", ownership: "org" },
-    askPerson: ["credential.token"],
+    credential: { token: MCP_TOKEN },
     ...over,
   });
 
-  it("asks the credential fields of the auth method, never one the model passes", async () => {
-    const t = await personFieldsOf("connectors.create", params());
-    expect(t.target.en).toBe("Connector Docs (org)");
-    expect(t.fields.map((f) => [f.path, f.label, f.required])).toEqual([
-      ["credential.token", { zh: "令牌", en: "Token" }, true],
-    ]);
-    // the credential is no param
-    expect(op("connectors.create").input.safeParse({ ...params(), credential: {} }).success).toBe(
-      false,
-    );
-    const basic = await personFieldsOf(
-      "connectors.create",
-      params({ auth: { type: "basic", ownership: "org" }, askPerson: [] }),
-    );
-    expect(basic.fields.map((f) => f.path)).toEqual(["credential.username", "credential.password"]);
-  });
-
-  it("refuses custom header credentials before the card: the person enters them on the web", async () => {
-    const o = op("connectors.create");
-    const pre = await withOrgScope(env.orgId, () =>
-      o.precheck?.(
-        o.input.parse(params({ auth: { type: "headers", ownership: "org", names: ["X-Key"] } })),
-        ctxOf(),
-      ),
-    );
-    expect(pre).toMatchObject({ ok: false, code: "platform.secret_record_web_only" });
-  });
-
-  it("refuses an OAuth client without its id, and a client for an auth method that takes none", async () => {
-    const o = op("connectors.create");
-    const oauth = {
-      type: "oauth_client",
-      ownership: "org",
-      tokenUrl: "https://auth.example.com/token",
-    };
-    expect(
-      await withOrgScope(env.orgId, () =>
-        o.precheck?.(o.input.parse(params({ auth: oauth, askPerson: [] })), ctxOf()),
-      ),
-    ).toMatchObject({ ok: false, code: "validation_failed" });
-    expect(
-      await withOrgScope(env.orgId, () =>
-        o.precheck?.(
-          o.input.parse(params({ auth: oauth, client: { clientId: "cid" }, askPerson: [] })),
-          ctxOf(),
-        ),
-      ),
-    ).toEqual({ ok: true });
-    const bearer = await withOrgScope(env.orgId, () =>
-      o.precheck?.(o.input.parse(params({ client: { clientId: "cid" } })), ctxOf()),
-    );
-    expect(bearer).toMatchObject({ ok: false, code: "validation_failed" });
-    expect((bearer as { message: string }).message).toContain("leave client out");
-  });
-
-  it("creates the connector with the token the person typed on the card, and leaks it nowhere", async () => {
-    const agentId = await platformAgent("Connector maker");
-    const { convId, paths, result } = await callWithCard(agentId, "connectors.create", params(), {
-      "credential.token": MCP_TOKEN,
+  it("the create route is a human-only exclusion: no operation creates a custom connector", () => {
+    const route = "POST /api/v1/orgs/:orgId/connectors";
+    expect(PLATFORM_EXCLUSIONS.find((e) => e.route === route)).toMatchObject({
+      category: "human-only",
     });
-    expect(paths).toEqual(["credential.token"]);
-    expect(result?.isError, result?.content).toBe(false);
-    expect(result?.content).toContain("`credential.token`: entered by the person");
+    expect(ops.all().some((o) => o.mirrors.includes(route))).toBe(false);
+    expect(ops.get("connectors.create")).toBeNull();
+  });
 
-    const c = await env.db
+  it("an API token may not create one: 403, nothing written, the server never called", async () => {
+    const token = await ownerToken();
+    const before = env.mcp.requests.length;
+    const r = await env.k.http.inject({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/connectors`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: body({ name: "Scripted", slug: "scripted" }),
+    });
+    expect(r.statusCode, r.body).toBe(403);
+    expect(r.json().error.code).toBe("connector.destination_widening_not_allowed");
+    expect(env.mcp.requests.length).toBe(before);
+    const rows = await env.db
       .selectFrom("connectors")
       .select("id")
       .where("org_id", "=", env.orgId)
-      .where("slug", "=", "docs")
-      .where("deleted_at", "is", null)
-      .executeTakeFirstOrThrow();
-    const read = (await withOrgScope(env.orgId, () =>
-      op("connectors.get").run({ connectorId: c.id }, ctxOf()),
-    )) as {
-      connector: { credential: unknown; tools: { name: string }[] };
-    };
-    expect(read.connector.credential).toMatchObject({ ownership: "org", status: "connected" });
-    // the connector listed its tools with the typed token (the fake server requires it)
-    expect(read.connector.tools.map((t) => t.name)).toContain("search");
+      .where("slug", "=", "scripted")
+      .execute();
+    expect(rows).toEqual([]);
+  });
 
-    const audit = await env.db
-      .selectFrom("audit_events")
-      .select("detail")
-      .where("action", "=", "connector.created")
-      .where("target", "=", c.id)
-      .executeTakeFirstOrThrow();
-    expect(audit.detail).toMatchObject({
-      via: "agent",
-      operation: "connectors.create",
-      agentConversationId: convId,
-      inputsProvided: ["credential.token"],
+  it("connectors.preview hands the person the install wizard prefilled with the endpoint", async () => {
+    const o = op("connectors.preview");
+    const input = o.input.parse({ connector: "mcp", endpoint: { url: env.mcp.url }, name: "Docs" });
+    expect(o.handoff?.(input, {}, ctxOf())).toEqual({
+      kind: "handoff",
+      title: { zh: "在网页上审阅并创建该连接器", en: "Review and create the connector on the web" },
+      target: {
+        type: "link",
+        url: `/connectors/install?${new URLSearchParams({ kind: "mcp", endpoint: env.mcp.url, name: "Docs" })}`,
+      },
     });
-    await foundNowhere(MCP_TOKEN);
+    const other = o.input.parse({ connector: "fake", endpoint: { url: env.mcp.url } });
+    expect(o.handoff?.(other, {}, ctxOf())).toMatchObject({
+      target: { type: "link", url: "/connectors/install" },
+    });
+  });
+
+  it("a person creates one in a web session", async () => {
+    const r = await env.root({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/connectors`,
+      payload: body(),
+    });
+    expect(r.statusCode, r.body).toBe(201);
   });
 });
 
@@ -620,5 +586,77 @@ describe("a plugin with a template connector", () => {
       name: "Ops GitHub",
       credential: { ownership: "org", status: "connected" },
     });
+  });
+
+  it("moving a template connector's address is refused to this tool and to a token; a person does it (#1519)", async () => {
+    const tpl = await env.db
+      .selectFrom("platform_connector_templates")
+      .select("id")
+      .where("catalog_item_id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    const moved = { url: "https://elsewhere.example.com/mcp" };
+    // one more connector, off the template's address: refused before the card, and by the run
+    const add = op("connectors.add-from-template");
+    const addInput = add.input.parse({ templateId: tpl.id, endpoint: moved });
+    expect(await withOrgScope(env.orgId, () => add.precheck?.(addInput, ctxOf()))).toMatchObject({
+      ok: false,
+      code: "connector.destination_widening_not_allowed",
+    });
+    await expect(withOrgScope(env.orgId, () => add.run(addInput, ctxOf()))).rejects.toMatchObject({
+      code: "connector.destination_widening_not_allowed",
+    });
+    // the template's own address passes the precheck
+    expect(
+      await withOrgScope(env.orgId, () =>
+        add.precheck?.(
+          add.input.parse({ templateId: tpl.id, endpoint: { url: env.mcp.url } }),
+          ctxOf(),
+        ),
+      ),
+    ).toEqual({ ok: true });
+    const token = await ownerToken();
+    const viaToken = await env.k.http.inject({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/connector-templates/${tpl.id}/connectors`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { config: { endpoint: moved, credential: { token: MCP_TOKEN } } },
+    });
+    expect(viaToken.statusCode, viaToken.body).toBe(403);
+    expect(viaToken.json().error.code).toBe("connector.destination_widening_not_allowed");
+
+    // an existing template connector's endpoint: the same
+    const [c] = await templateConnectors();
+    if (c === undefined) throw new Error("no template connector");
+    const update = op("connectors.update");
+    const updateInput = update.input.parse({ connectorId: c.id, endpoint: moved });
+    expect(
+      await withOrgScope(env.orgId, () => update.precheck?.(updateInput, ctxOf())),
+    ).toMatchObject({ ok: false, code: "connector.destination_widening_not_allowed" });
+    await expect(
+      withOrgScope(env.orgId, () => update.run(updateInput, ctxOf())),
+    ).rejects.toMatchObject({ code: "connector.destination_widening_not_allowed" });
+    const patch = (headers: Record<string, string>) =>
+      env.k.http.inject({
+        method: "PATCH",
+        url: `/api/v1/orgs/${env.orgId}/connectors/${c.id}`,
+        headers,
+        payload: { endpoint: moved },
+      });
+    const tokenPatch = await patch({ authorization: `Bearer ${token}` });
+    expect(tokenPatch.statusCode, tokenPatch.body).toBe(403);
+    expect(tokenPatch.json().error.code).toBe("connector.destination_widening_not_allowed");
+    const stored = await env.db
+      .selectFrom("connectors")
+      .select("endpoint")
+      .where("id", "=", c.id)
+      .executeTakeFirstOrThrow();
+    expect(stored.endpoint).toMatchObject({ url: env.mcp.url });
+    // a person in a web session moves it
+    const byPerson = await env.root({
+      method: "PATCH",
+      url: `/api/v1/orgs/${env.orgId}/connectors/${c.id}`,
+      payload: { endpoint: moved },
+    });
+    expect(byPerson.statusCode, byPerson.body).toBe(200);
   });
 });

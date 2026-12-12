@@ -247,6 +247,32 @@ describe("the real kernel tree", { timeout: 30_000 }, () => {
     expect(wrong).toEqual([]);
   });
 
+  // A connector's endpoint decides where it sends requests (#1519): the Platform tool may only
+  // narrow, so no operation creates a custom connector (the route is a human-only exclusion, which
+  // check:platform-ops requires of a route no operation mirrors), and every operation that takes
+  // an endpoint either writes nothing (the preview) or refuses a move before the card.
+  it("leaves where connectors send requests to a person (#1519)", () => {
+    const create = "POST /api/v1/orgs/:orgId/connectors";
+    expect(kernelRoutes(repoRoot).has(create)).toBe(true);
+    expect(ops.filter((o) => o.mirrors.includes(create)).map((o) => o.id)).toEqual([]);
+    const takingEndpoint = ops.filter(
+      (o) => o.input instanceof z.ZodObject && "endpoint" in o.input.shape,
+    );
+    expect(takingEndpoint.map((o) => o.id).sort()).toEqual([
+      "connectors.add-from-template",
+      "connectors.preview",
+      "connectors.update",
+    ]);
+    for (const op of takingEndpoint) {
+      if (op.confirm === "read") continue;
+      expect(op.precheck, op.id).toBeTypeOf("function");
+      expect(
+        op.errors?.map((e) => e.code),
+        op.id,
+      ).toContain("connector.destination_widening_not_allowed");
+    }
+  });
+
   it("goes red when a mirrored route gains a required field the operation lacks", () => {
     const op = ops.find((o) => o.id === "requests.create-import");
     const r = ROUTE_SCHEMAS.find((x) => x.route === op?.mirrors[0]);

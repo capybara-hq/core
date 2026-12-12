@@ -58,8 +58,9 @@ import type {
   CreateConnectorInput,
   ToolIssue,
 } from "../tools/connectors.service.js";
-import { ConnectorsService } from "../tools/connectors.service.js";
+import { ConnectorsService, destinationWideningRefused } from "../tools/connectors.service.js";
 import { isOAuth } from "../tools/credentials.js";
+import { templateEndpointMoves } from "../tools/editable-endpoint.js";
 import {
   type CatalogVersionFiles,
   findConnectorIn,
@@ -2149,7 +2150,15 @@ export class PluginInstaller {
     actor: string,
     templateId: string,
     input: { name?: string | undefined; config: Omit<ConnectorInstallInput, "name"> },
-    opts: { actorTokenId?: string; auditDetail?: AuditDetail } = {},
+    opts: {
+      actorTokenId?: string;
+      auditDetail?: AuditDetail;
+      /**
+       * The Platform tool or an API token: endpoint values that move the destination off the
+       * template's reviewed preset are refused (`connector.destination_widening_not_allowed`).
+       */
+      onlyNarrows?: boolean;
+    } = {},
   ): Promise<{ connector: ConnectorDetail; issues: ToolIssue[] }> {
     const notFound = () =>
       new ApiError(
@@ -2186,6 +2195,16 @@ export class PluginInstaller {
       .where("t.id", "=", templateId)
       .executeTakeFirstOrThrow();
     const ct = { id: row.template_id, file: row.file as ConnectorTemplateFile };
+    if (
+      opts.onlyNarrows &&
+      templateEndpointMoves(
+        ct.file.template.endpoint,
+        ct.file.template.editableEndpoint ?? [],
+        input.config.endpoint,
+      )
+    ) {
+      throw destinationWideningRefused();
+    }
     const at = `connectors.${ct.id}`;
     // the paths of an install's input and of the create, under `config` here (`name` stays)
     const rebase = (e: unknown): unknown => {

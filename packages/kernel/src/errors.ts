@@ -545,6 +545,12 @@ export const ERROR_CODES = {
    * only a person in a session widens it.
    */
   "connector.git_push_widen_not_allowed": 400,
+  /**
+   * Creating a custom connector, or moving a connector's endpoint to another destination, through
+   * the Platform tool or an API token: the endpoint decides the org's egress, only a person on the
+   * web widens it (#1519).
+   */
+  "connector.destination_widening_not_allowed": 403,
   "approval.not_found": 404,
   "approval.already_decided": 409,
   "approval.scope_not_allowed": 409,

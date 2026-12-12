@@ -20,6 +20,7 @@ import {
   displayNameOf,
   endpointLeaves,
   getPath,
+  isHttpUrl,
   isOAuth,
   type OrgCatalogDetail,
   type OrgCatalogTemplate,
@@ -465,6 +466,7 @@ export function TemplateStep({
   onChange(next: TemplateDraft): void;
 }) {
   const t = useTranslations("catalog.org.install");
+  const tr = useTranslations("connectors.reach");
   const locale = useLocale();
   const auth = template.auth;
   const oauth = isOAuth(auth);
@@ -488,7 +490,11 @@ export function TemplateStep({
           {t("endpointHint")}
         </Text>
         {endpointFields(template).map((f) => (
-          <Field key={f.path} label={f.path}>
+          <Field
+            key={f.path}
+            label={f.path}
+            {...(isHttpUrl(draft.endpoint[f.path] ?? f.preset) && { help: tr("note") })}
+          >
             {f.editable ? (
               <Input
                 value={draft.endpoint[f.path] ?? ""}

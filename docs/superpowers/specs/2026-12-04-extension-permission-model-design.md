@@ -585,6 +585,23 @@ Kernel owns connector instance, reviewed tool specification, OAuth/session lifec
 binding and tool authorization. Provide typed open, catalog, execute and close callbacks. Egress
 and personal token use are audited and destination-bound.
 
+**Destination binding (#1519).** A connector extension declares no `permissions.network` host:
+its destinations are the endpoint an administrator configured. The broker lets a session's calls
+(each invocation carrying the session call scope, and an `inspect`) reach the exact origins of
+the endpoint's URL fields: the credential-origin fields and the other `format: "uri"` fields
+(`connectorEndpointOrigins` over the registered endpoint JSON Schema, on the endpoint the kernel
+opened the session with, never a value from the child). Outside a live call of that session, and
+for every other origin, the request is refused as before (declared hosts and org trusted origins
+still apply), logged once per invocation with the plugin, org and host only, and the call fails
+with an actionable `ToolError` naming the endpoint field to set. This decides only the
+destination: `ctx.net`'s rules (private and loopback addresses, metadata, DNS pinning, schemes,
+redirects, org ceilings) still decide each request, so an internal endpoint still needs the org's
+private-host allowance. An OpenAPI document's `servers` are no destination: without `baseUrl` an
+isolated call to them is refused and asks to set `baseUrl`. Because the endpoint decides the
+destinations, writing one widens the org's egress: an API token or the Platform tool may not create
+a custom connector or move an endpoint to another destination (`connector.destination_widening_not_allowed`);
+a person does it on the web. A `format: "uri"` inside a union branch names no destination.
+
 **Review exposure.** Endpoint and requested operations, tool inputs and external results. May
 act with the approved service or linked person's credential.
 
