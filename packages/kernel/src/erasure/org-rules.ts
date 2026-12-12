@@ -365,6 +365,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["automation_event_deliveries", "child.automation_id = parent.id"],
     ["automation_grants", "child.automation_id = parent.id"],
     ["automation_runs", "child.automation_id = parent.id"],
+    ["device_delegations", "child.org_id = parent.org_id AND child.task_id = parent.id"],
   ],
   channel_connections: [
     ["channel_card_messages", "child.connection_id = parent.id"],

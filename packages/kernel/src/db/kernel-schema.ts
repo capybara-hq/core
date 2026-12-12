@@ -1430,6 +1430,8 @@ export interface DevicesTable {
   >;
   /** 0262: when its machine logged out (`capybara-device logout`); null: logged in, or never out. */
   logged_out_at: TsNullable;
+  /** 0264: the last sequence allocated, including signed operations already pruned. */
+  signed_ops_last_seq: Int8;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1528,7 +1530,7 @@ export interface DeviceMachinesTable {
 }
 
 export interface AccountSigningKeysTable {
-  key_id: string;
+  key_id: Generated<string>;
   org_id: string;
   account_id: string;
   kind: "webauthn" | "app";
