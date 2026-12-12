@@ -160,6 +160,19 @@ function expectLaneStartBudget(kernel: IsolatedTestKernel, point: string, plugin
   expect(isolatedCallBudget(listed, 2_000)).toBe(2_000 + LANE_COLD_START_BUDGET_MS);
 }
 
+/**
+ * The error code of a kernel answer, and nothing else of its body: a body may hold a token or
+ * a secret, so a failure message names only this.
+ */
+async function errorCode(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: { code?: unknown } };
+    return typeof body.error?.code === "string" ? body.error.code : "no error code";
+  } catch {
+    return "not JSON";
+  }
+}
+
 /** A signed-in account's session cookies on the kernel's port (password login, as a browser). */
 async function sessionCookies(port: number, account: string, password: string): Promise<string> {
   const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
@@ -167,7 +180,8 @@ async function sessionCookies(port: number, account: string, password: string): 
     headers: { "content-type": "application/json", "x-capybara-csrf": "1" },
     body: JSON.stringify({ login: account, password }),
   });
-  if (res.status !== 200) throw new Error(`login answered HTTP ${res.status}: ${await res.text()}`);
+  if (res.status !== 200)
+    throw new Error(`login answered HTTP ${res.status}: ${await errorCode(res)}`);
   await res.body?.cancel();
   return res.headers
     .getSetCookie()
@@ -183,7 +197,7 @@ async function openEvents(url: string, authorization: string) {
   const client = new AbortController();
   const res = await fetch(url, { headers: { authorization }, signal: client.signal });
   if (res.status !== 200 || !res.body)
-    throw new Error(`the stream answered HTTP ${res.status}: ${await res.text()}`);
+    throw new Error(`the stream answered HTTP ${res.status}: ${await errorCode(res)}`);
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";
   let done = false;
@@ -514,9 +528,21 @@ describe.skipIf(skip !== null)(
 
     it("request bus subscriptions (P3.2, test seam): an SSE route streams events until its client, the cap or a revocation ends it", async () => {
       const kernelLog: string[] = [];
-      /** The kernel's warnings and errors, for a failed assertion's message. */
+      /**
+       * The messages of the kernel's warnings and errors, for a failure message: only their fixed
+       * `msg`, never their fields (which may carry child text or values).
+       */
       const problems = () =>
-        kernelLog.filter((line) => /"level":"(warn|error)"|"level":[45]0/.test(line)).join("\n");
+        kernelLog
+          .flatMap((line) => {
+            try {
+              const entry = JSON.parse(line) as { level?: unknown; msg?: unknown };
+              return entry.level === "warn" || entry.level === "error" ? [String(entry.msg)] : [];
+            } catch {
+              return [];
+            }
+          })
+          .join("\n");
       await withIsolatedPoint(
         "isolation-http",
         async (kernel, orgId) => {
@@ -548,7 +574,8 @@ describe.skipIf(skip !== null)(
               headers: { authorization: auth, "content-type": "application/json" },
               body: JSON.stringify(body),
             });
-            expect(res.status, await res.text()).toBe(200);
+            if (res.status !== 200)
+              throw new Error(`publish answered HTTP ${res.status}: ${await errorCode(res)}`);
           };
           try {
             // two requests subscribe; a publish reaches both streams through their own calls
@@ -575,7 +602,9 @@ describe.skipIf(skip !== null)(
               { headers: { authorization: auth } },
             );
             if (many.status !== 200)
-              throw new Error(`many answered ${many.status}: ${await many.text()}\n${problems()}`);
+              throw new Error(
+                `many answered HTTP ${many.status}: ${await errorCode(many)}\n${problems()}`,
+              );
             const answer = (await many.json()) as { subscribed: number; error?: string };
             expect(answer.subscribed).toBe(ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE);
             expect(answer.error).toContain(
@@ -624,7 +653,10 @@ describe.skipIf(skip !== null)(
                 body: JSON.stringify({ revision, reason: "request bus revocation" }),
               },
             );
-            expect(revoked.status, await revoked.text()).toBe(200);
+            if (revoked.status !== 200)
+              throw new Error(
+                `revoke answered HTTP ${revoked.status}: ${await errorCode(revoked)}`,
+              );
             await waitFor(
               async () => (await listening("board")) === 0,
               15_000,
