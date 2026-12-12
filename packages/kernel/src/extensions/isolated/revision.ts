@@ -600,6 +600,8 @@ interface RevisionOptions {
   webFetchMaxChars?: (() => number) | undefined;
   /** The replica's budget for codec result sinks, shared by every revision (#1862 review L1). */
   codecSinkBudget?: CodecSinkBudget | undefined;
+  /** A separate replica budget for invocation-scoped policy input handles. */
+  policyInputBudget?: CodecSinkBudget | undefined;
 }
 
 /** The start's database check: each connect and each query. */
@@ -879,6 +881,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             readOrgAdmissionPolicy: options.readOrgAdmissionPolicy,
             webFetchMaxChars: options.webFetchMaxChars,
             codecSinkBudget: options.codecSinkBudget,
+            policyInputBudget: options.policyInputBudget,
             network: options.broker.network,
             deploymentSchema: config?.deployment,
           },
@@ -982,9 +985,15 @@ async function bind(
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
+    policyInputBudget,
   }: Pick<
     RevisionOptions,
-    "manifest" | "revision" | "readOrgAdmissionPolicy" | "webFetchMaxChars" | "codecSinkBudget"
+    | "manifest"
+    | "revision"
+    | "readOrgAdmissionPolicy"
+    | "webFetchMaxChars"
+    | "codecSinkBudget"
+    | "policyInputBudget"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -1471,11 +1480,15 @@ async function bind(
       ctx.hooks.on(
         descriptor.mount,
         async (event, signal, config) => {
-          const reply = await send(id, (codec) => [policyRequest(event, codec)], {
-            orgId: event.orgId,
-            signal,
-            config: config?.config,
-          });
+          const reply = await send(
+            id,
+            (codec) => [policyRequest(event, codec, policyInputBudget)],
+            {
+              orgId: event.orgId,
+              signal,
+              config: config?.config,
+            },
+          );
           return policyDecision(reply);
         },
         { mode: "policy" },

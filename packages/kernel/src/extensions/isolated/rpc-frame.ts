@@ -223,6 +223,10 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
 
 function stringBytes(value: string, limit: number): number {
   if (value.length + 2 > limit) throw new IsolatedRpcError("invalid");
+  // Avoid allocating a second serialized copy of large strings that need no JSON
+  // escaping. Unicode mode distinguishes lone surrogates from valid pairs.
+  if (value.length >= 1024 && !/["\\\p{Cc}\p{Cs}]/u.test(value))
+    return Buffer.byteLength(value) + 2;
   return Buffer.byteLength(JSON.stringify(value));
 }
 

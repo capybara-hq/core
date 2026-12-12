@@ -5,6 +5,7 @@ import {
   CODEC_SINK_MAX_BYTES,
   type CodecInvocation,
   type CodecScope,
+  type CodecSinkBudget,
   codecValue,
 } from "./index.js";
 
@@ -56,12 +57,27 @@ class PolicyInput {
   }
 }
 
-export function policyRequest(event: unknown, codec: CodecInvocation<unknown, unknown>) {
+export function policyRequest(
+  event: unknown,
+  codec: CodecInvocation<unknown, unknown>,
+  budget: CodecSinkBudget | undefined,
+) {
   const size = jsonBytes(event, CODEC_SINK_MAX_BYTES);
   if (size <= POLICY_INLINE_BYTES) return { kind: "inline", event } as const;
   if (size > CODEC_SINK_MAX_BYTES) throw new IsolatedRpcError("invalid");
-  const input = new PolicyInput(Buffer.from(JSON.stringify(event)));
-  return { kind: "read", handle: codec.issueHandle(input), size } as const;
+  codec.remainingMs();
+  if (!budget?.reserve(size)) throw new IsolatedRpcError("overloaded");
+  try {
+    const bytes = Buffer.from(JSON.stringify(event));
+    if (bytes.length !== size) throw new IsolatedRpcError("invalid");
+    const handle = codec.issueHandle(new PolicyInput(bytes));
+    // Completion, cancellation and expiry all clear handles and abort this signal.
+    codec.signal.addEventListener("abort", () => budget.release(size), { once: true });
+    return { kind: "read", handle, size } as const;
+  } catch (error) {
+    budget.release(size);
+    throw error;
+  }
 }
 
 export function pullPolicy(

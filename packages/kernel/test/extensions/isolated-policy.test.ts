@@ -9,6 +9,7 @@ import { HookRegistry, type RegisteredHook } from "../../src/extensions/hooks.js
 import { InflightTracker } from "../../src/extensions/inflight.js";
 import { createChildIngress } from "../../src/extensions/isolated/child-ingress.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import {
   IsolatedExtensionQuota,
   type IsolatedLanes,
@@ -206,9 +207,11 @@ function registry() {
 }
 const isolated = registry();
 const control = registry();
+const policyInputBudget = new CodecSinkBudget();
 let adapter: Awaited<ReturnType<typeof isolatedRevision>>;
 beforeAll(async () => {
   adapter = await isolatedRevision({
+    policyInputBudget,
     manifest,
     revision: "policy-test",
     section: { entry: "./src/index.ts", manifest: staticManifestOf(manifest) },
@@ -289,7 +292,22 @@ it("runs both mounts and reads the complete payload in the serving lane", async 
   expect(await isolated.model()).toEqual({ allowed: true });
   expect(await isolated.run()).toEqual({ allowed: true });
 });
-it("denies malformed handler results", async () => {
+it("denies large inputs while the replica budget is exhausted", async () => {
+  const input = { data: "x".repeat(20000) };
+  expect(policyInputBudget.reserve(policyInputBudget.limitBytes)).toBe(true);
+  try {
+    expect(await isolated.run(input)).toMatchObject({ allowed: false, cause: "hook_error" });
+  } finally {
+    policyInputBudget.release(policyInputBudget.limitBytes);
+  }
+  expect(await isolated.run(input)).toEqual({ allowed: true });
+  expect(policyInputBudget.usedBytes).toBe(0);
+});
+it("denies malformed handler results in process and in isolation", async () => {
+  expect(await control.run({ action: "malformed" })).toMatchObject({
+    allowed: false,
+    cause: "hook_error",
+  });
   expect(await isolated.run({ action: "malformed" })).toMatchObject({
     allowed: false,
     cause: "hook_error",

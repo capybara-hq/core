@@ -85,6 +85,7 @@ import {
   decodeFrame,
   HEADER_BYTES,
   IsolatedRpcError,
+  jsonBytes,
   RpcByteChunk,
   type RpcFrame,
   readFrameHeader,
@@ -1137,6 +1138,25 @@ describe("web fetch codec (3.2e)", () => {
 });
 
 describe("policy decisions", () => {
+  it("counts large strings exactly with and without JSON escaping", () => {
+    for (const suffix of ["", '"', "\\", "\n", "\u0001", "\ud800", "\udfff"]) {
+      const value = "中😀".repeat(3000) + suffix;
+      expect(jsonBytes(value, 50000)).toBe(Buffer.byteLength(JSON.stringify(value)));
+    }
+  });
+  it("returns reserved bytes if the input handle cannot be issued", () => {
+    const budget = new CodecSinkBudget();
+    const codec = invocation({ maxReferences: 1 });
+    try {
+      codec.issueHandle("busy");
+      expect(() => policyRequest({ input: "x".repeat(20000) }, codec, budget)).toThrow(
+        new IsolatedRpcError("overloaded"),
+      );
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      codec.close();
+    }
+  });
   it.each([16383, 16384, 16385, 150000])(
     "bounds UTF-8 inline input at 16 KiB (%i bytes)",
     async (size) => {
@@ -1145,7 +1165,7 @@ describe("policy decisions", () => {
         const event = {
           input: `中${"x".repeat(size - Buffer.byteLength(JSON.stringify({ input: "中" })))}`,
         };
-        const value = policyRequest(event, codec);
+        const value = policyRequest(event, codec, new CodecSinkBudget());
         expect(value.kind).toBe(size <= 16384 ? "inline" : "read");
         if (value.kind === "read") {
           for (const other of [
@@ -1166,11 +1186,35 @@ describe("policy decisions", () => {
       }
     },
   );
+  it("charges large inputs across revisions and restores capacity on completion or cancellation", async () => {
+    const event = { input: "中😀".repeat(3000) };
+    const size = Buffer.byteLength(JSON.stringify(event));
+    const budget = new CodecSinkBudget(size);
+    const first = invocation();
+    const other = invocation({}, { ...scope, revision: "other" });
+    try {
+      const request = policyRequest(event, first, budget);
+      expect(budget.usedBytes).toBe(size);
+      expect(() => policyRequest(event, other, budget)).toThrow(new IsolatedRpcError("overloaded"));
+      expect(other.referenceCount).toBe(0);
+      expect(policyRequest({ input: "small" }, other, budget).kind).toBe("inline");
+      expect(await readPolicy(request, async (id) => pullPolicy(id, first, scope))).toEqual(event);
+      first.complete();
+      expect(budget.usedBytes).toBe(0);
+      policyRequest(event, other, budget);
+      expect(budget.usedBytes).toBe(size);
+      other.close();
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      first.close();
+      other.close();
+    }
+  });
   it("refuses oversized decisions and a closed input handle", () => {
     expect(() => policyVerdict({ deny: "中".repeat(6000) })).toThrow();
     expect(() => policyDecision({ kind: "deny", reason: "x".repeat(16384) })).toThrow();
     const codec = invocation();
-    const input = policyRequest({ text: "x".repeat(20000) }, codec);
+    const input = policyRequest({ text: "x".repeat(20000) }, codec, new CodecSinkBudget());
     codec.close();
     if (input.kind !== "read") throw new Error("expected a handle");
     expect(() => pullPolicy(input.handle, codec, scope)).toThrow();

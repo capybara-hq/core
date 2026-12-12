@@ -1016,6 +1016,8 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   /** The bytes every isolated codec result sink on this replica may hold together (3.2e L1). */
   private readonly codecSinkBudget = new CodecSinkBudget();
+  // Web fetch results must not starve policy inputs of replica capacity.
+  private readonly policyInputBudget = new CodecSinkBudget();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
@@ -4405,6 +4407,7 @@ export class ExtensionHost {
           effective: (orgId) => this.effective.get(orgId, name),
           webFetchMaxChars: () => this.config.get().web.fetch.maxPageChars,
           codecSinkBudget: this.codecSinkBudget,
+          policyInputBudget: this.policyInputBudget,
           authorize,
           broker: {
             plugin: name,
