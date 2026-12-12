@@ -1174,17 +1174,21 @@ class DeviceConnection {
     this.accepted = undefined;
     const handler = accepted?.handler;
     if (!handler?.onClose) return;
+    const deadline = new Error("close deadline");
     let timer: NodeJS.Timeout | undefined;
     try {
       // The connection signal is already aborted. Bound cleanup independently, after release.
       await Promise.race([
         this.inOrg(() => handler.onClose?.(this.deviceId, this.closeReason, this.info())),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("close deadline")), DEVICES_STOP_MS);
+          timer = setTimeout(() => reject(deadline), DEVICES_STOP_MS);
         }),
       ]);
-    } catch {
-      this.gw.log.warn("device provider failed onClose", { deviceId: this.deviceId });
+    } catch (error) {
+      this.gw.log.warn("device provider failed onClose", {
+        deviceId: this.deviceId,
+        code: error === deadline ? "timeout" : "failed",
+      });
     } finally {
       clearTimeout(timer);
     }

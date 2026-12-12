@@ -163,6 +163,7 @@ export default defineExtension(
     provides: [DEVICE_PROVIDER_EXTENSION_POINT],
     permissions: {
       kv: true,
+      bus: true,
       dialIn: { protocol: PROTOCOL },
       http: [
         { method: "POST", path: "/request", access: "public" },
@@ -427,6 +428,26 @@ export default defineExtension(
             await reportChanged(deviceId);
           },
           async onClose(deviceId, reason, connection) {
+            // A test can suspend just the old connection while a second replica takes over.
+            if (
+              reason === "replaced" &&
+              (await ctx.kv.get(`hold-close:${deviceId}`)) === connection.connectionId
+            ) {
+              let release!: () => void;
+              const resumed = new Promise<void>((resolve) => {
+                release = resolve;
+              });
+              const unsubscribe = await ctx.bus.subscribe(
+                `resume-close.${connection.connectionId}`,
+                release,
+              );
+              try {
+                await keepConnection("closing", deviceId, connection);
+                await resumed;
+              } finally {
+                await unsubscribe();
+              }
+            }
             // the connection first: a test that sees `closed:` finds its connection kept too
             await keepConnection("closed", deviceId, connection).then(() =>
               ctx.kv.set(`closed:${deviceId}`, reason, { ttlSeconds: HELLO_TTL_SECONDS }),

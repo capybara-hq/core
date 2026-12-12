@@ -297,3 +297,60 @@ it("rejects stream opens on a non-holder role", () => {
   const { controls } = fixture("worker");
   expect(() => controls.openStream({ service: "svc" }, vi.fn())).toThrowError(/refused/);
 });
+
+const reversed = [
+  { statement: { kind: "host-call" }, signature: "z" },
+  { statement: { kind: "delegation" }, signature: "a" },
+];
+// A test encoder can bind several operations. Revocations are signed operations,
+// never extra SignedApproval entries in a host service request.
+it.each([
+  ["absent", {}],
+  ["empty", { approvals: [] }],
+  ["reverse order", { approvals: reversed }],
+  [
+    "multiple signatures and revocations",
+    {
+      approvals: reversed,
+      signed: [{ type: "revocations", digests: ["f".repeat(64), "a".repeat(64)] }],
+    },
+  ],
+] as const)("preserves the exact bytes selected at issuance (%s)", async (_, fields) => {
+  const { controls, send } = fixture();
+  const operation = structuredClone({ op: "fixture.bundle", service: "plugin.svc", ...fields });
+  const expected = Buffer.from(JSON.stringify(operation));
+  const ref = controls.request(operation, 900, send);
+  Object.assign(operation, { approvals: null, signed: null });
+  await controls.dispatch(scope, ref);
+  expect(send).toHaveBeenCalledOnce();
+  expect(Buffer.from(JSON.stringify(send.mock.calls[0]?.[1]))).toEqual(expected);
+});
+
+it.each([undefined, Number.NaN, Infinity, -Infinity, -0])(
+  "refuses a lossy nested JSON value %# before issuing a handle",
+  (value) => {
+    const { controls, send, invocation } = fixture();
+    const before = invocation.referenceCount;
+    expect(() => controls.request({ op: "test", args: [value] }, 900, send)).toThrow();
+    expect(() => controls.request({ op: "test", args: { value } }, 900, send)).toThrow();
+    expect(invocation.referenceCount).toBe(before);
+  },
+);
+
+it("records a later site report even if the previous report failed", async () => {
+  const { controls } = fixture();
+  const record = vi.fn(async ({ detail }: { detail: string }) => {
+    if (detail === "first") throw new Error("not recorded");
+  });
+  const submit = (detail: string) =>
+    controls.dispatch(scope, {
+      ...controls.site("svc", record),
+      ask: { service: "svc", action: "evaluate", detail, origin: "https://example.org" },
+    });
+  const results = await Promise.allSettled([submit("first"), submit("second")]);
+  expect(results).toEqual([
+    { status: "rejected", reason: expect.any(Error) },
+    { status: "fulfilled", value: { recorded: true } },
+  ]);
+  expect(record.mock.calls.map(([ask]) => ask.detail)).toEqual(["first", "second"]);
+});

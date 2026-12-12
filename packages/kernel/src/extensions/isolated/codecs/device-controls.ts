@@ -86,7 +86,15 @@ const machineCredential = /cap_dev_[A-Za-z0-9_-]{43}/;
 export function deviceJson(value: unknown, limit: number) {
   const size = jsonBytes(value, limit);
   if (size > limit) throw new IsolatedRpcError("invalid");
-  const text = JSON.stringify(value);
+  // Reject values JSON would omit or coerce, including nested fields and array holes.
+  const text = JSON.stringify(value, (_key, item: unknown) => {
+    if (
+      item === undefined ||
+      (typeof item === "number" && (!Number.isFinite(item) || Object.is(item, -0)))
+    )
+      throw new IsolatedRpcError("invalid");
+    return item;
+  });
   if (text === undefined || Buffer.byteLength(text) !== size || machineCredential.test(text))
     refused();
   return text;
@@ -191,7 +199,8 @@ export class DeviceControls {
     if (input.kind !== "pull" && !this.invocation.releaseHandle(input.handle, scope)) refused();
     const previous = this.reports;
     const pending = this.invocation.run(async (signal) => {
-      if (input.kind === "site") await previous;
+      // Serialize attempts, but only the reporter of a failed attempt receives its error.
+      if (input.kind === "site") await previous.catch(() => {});
       await this.authorized();
       this.invocation.remainingMs();
       let result: unknown;
