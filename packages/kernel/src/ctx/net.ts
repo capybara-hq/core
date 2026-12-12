@@ -139,8 +139,6 @@ const KERNEL_HANDSHAKE_HEADERS = new Set([
   "te",
   "trailer",
   "keep-alive",
-  "forwarded",
-  "x-forwarded-host",
 ]);
 
 /** At most this many redirects of an upgrade handshake are followed. */
@@ -339,14 +337,21 @@ const AUTH_HEADERS = new Set([
 const isProxyHeader = (name: string): boolean =>
   name === "forwarded" || name.startsWith("x-forwarded-");
 
+/** `headers` without the plugin's proxy headers ({@link isProxyHeader}); `headers` if none. */
+function stripProxyHeaders(headers: Headers): Headers {
+  const proxy = [...headers.keys()].filter(isProxyHeader);
+  if (proxy.length === 0) return headers;
+  const out = new Headers(headers);
+  for (const name of proxy) out.delete(name);
+  return out;
+}
+
 /** `init` without the plugin's proxy headers ({@link isProxyHeader}). */
 function withoutProxyHeaders(init: RequestInit | undefined): RequestInit {
   if (init?.headers === undefined) return init ?? {};
   const headers = new Headers(init.headers);
-  const proxy = [...headers.keys()].filter(isProxyHeader);
-  if (proxy.length === 0) return init;
-  for (const name of proxy) headers.delete(name);
-  return { ...init, headers };
+  const stripped = stripProxyHeaders(headers);
+  return stripped === headers ? init : { ...init, headers: stripped };
 }
 
 function sanitizeCredentialedResponse(response: Response, value: string): Response {
@@ -1280,7 +1285,9 @@ export function createExtensionNet(
         ]);
         link.deadline(cfg.handshakeTimeoutMs);
         try {
-          let hopHeaders = headers;
+          // without a credential the plugin's proxy headers are dropped, as for a fetch; a
+          // credentialed handshake refuses them below
+          let hopHeaders = credential === undefined ? stripProxyHeaders(headers) : headers;
           if (credential !== undefined) {
             hopHeaders = new Headers(headers);
             if (

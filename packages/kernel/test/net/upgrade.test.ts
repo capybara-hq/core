@@ -94,8 +94,23 @@ for (const server of [wss, quiet]) {
   });
 }
 
+/** The proxy and custom headers of each handshake, as the fake servers received them. */
+const handshakeHeadersSeen: Record<string, string | string[] | undefined>[] = [];
+const PROXY_HEADERS = {
+  forwarded: "for=203.0.113.9;host=evil.example;proto=https",
+  "x-forwarded-host": "evil.example",
+  "x-forwarded-proto": "http",
+  "x-forwarded-for": "203.0.113.9",
+  "x-forwarded-port": "8443",
+};
+
 function onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer) {
   const path = req.url ?? "/";
+  handshakeHeadersSeen.push(
+    Object.fromEntries(
+      [...Object.keys(PROXY_HEADERS), "x-custom"].map((name) => [name, req.headers[name]]),
+    ),
+  );
   seen.push({
     path,
     host: req.headers.host,
@@ -311,6 +326,7 @@ beforeEach(() => {
     },
   };
   seen.length = 0;
+  handshakeHeadersSeen.length = 0;
   held.length = 0;
   dialed.length = 0;
   lookups.length = 0;
@@ -405,6 +421,69 @@ describe("ctx.net.websocket: checks before and at connect time", () => {
     await expect(
       makeNet().websocket(wsUrl(), { headers: { "sec-websocket-key": "x" } }),
     ).rejects.toThrow(TypeError);
+  });
+});
+
+describe("proxy headers of a handshake (#1519)", () => {
+  const sent = { ...PROXY_HEADERS, "x-custom": "kept" };
+  const expectStripped = () => {
+    expect(handshakeHeadersSeen).toHaveLength(1);
+    expect(handshakeHeadersSeen[0]?.["x-custom"]).toBe("kept");
+    for (const name of Object.keys(PROXY_HEADERS)) {
+      expect(handshakeHeadersSeen[0]?.[name], name).toBeUndefined();
+    }
+  };
+
+  it("drops Forwarded and X-Forwarded-* from a WebSocket handshake without a credential", async () => {
+    track(await makeNet().websocket(wsUrl(), { headers: sent }));
+    expectStripped();
+  });
+
+  it("drops them from an upgrade handshake without a credential", async () => {
+    cfg.net.privateEndpoints = {
+      engine: gwAlias({ operations: ["upgrade"], upgradeTokens: ["tcp"] }),
+    };
+    const result = await makeNet().upgrade(`http://gw.internal:${httpPort}/tcp`, {
+      protocol: "tcp",
+      headers: sent,
+    });
+    expect(result.status).toBe(101);
+    result.socket?.close();
+    expectStripped();
+  });
+
+  it("still refuses Forwarded and X-Forwarded-Host on a credentialed handshake, before sending", async () => {
+    const credential: KernelNetCredential = {
+      origin: `https://ws.example:${tlsPort}`,
+      resolve: async () => ({ value: "credential-value", sources: [] }),
+    };
+    for (const name of ["forwarded", "x-forwarded-host"] as const) {
+      await expect(
+        makeNet().websocket(
+          wsUrl(),
+          { orgId: "org-a", headers: { [name]: PROXY_HEADERS[name] } },
+          credential,
+        ),
+      ).rejects.toThrow("The credentialed request failed.");
+      await expect(
+        makeNet().upgrade(
+          `https://ws.example:${tlsPort}/tcp`,
+          { protocol: "tcp", orgId: "org-a", headers: { [name]: PROXY_HEADERS[name] } },
+          credential,
+        ),
+      ).rejects.toThrow("The credentialed request failed.");
+    }
+    expect(handshakeHeadersSeen).toEqual([]);
+    // the same handshakes without them go through
+    track(await makeNet().websocket(wsUrl(), { orgId: "org-a" }, credential));
+    const upgraded = await makeNet().upgrade(
+      `https://ws.example:${tlsPort}/tcp`,
+      { protocol: "tcp", orgId: "org-a" },
+      credential,
+    );
+    expect(upgraded.status).toBe(101);
+    upgraded.socket?.close();
+    expect(handshakeHeadersSeen).toHaveLength(2);
   });
 });
 
