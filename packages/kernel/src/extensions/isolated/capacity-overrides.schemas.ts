@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AdminOrgParams } from "../../admin/admin.schemas.js";
 import { AdminExtensionNamePathParams } from "../../admin/extensions.schemas.js";
-import { CAPACITY_FIELDS } from "../../config/capacity-presets.js";
+import { CAPACITY_FIELDS, CAPACITY_LANE_MODES } from "../../config/capacity-presets.js";
 import type { RouteSchemas } from "../../platform/route-schemas.js";
 
 export const CapacityParams = z.strictObject({
@@ -15,7 +15,7 @@ const lanes = laneCount.min(1);
 const warmLanes = laneCount.min(0);
 const weight = z.number().int().min(1).max(256);
 const maxShare = z.number().positive().max(1);
-const deploymentMode = z.enum(["dedicated", "auto", "pooled"]);
+const deploymentMode = z.enum(CAPACITY_LANE_MODES);
 const orgMode = z.enum(["dedicated", "inherit"]);
 const narrowingMode = z.literal("dedicated").nullable().optional();
 /**

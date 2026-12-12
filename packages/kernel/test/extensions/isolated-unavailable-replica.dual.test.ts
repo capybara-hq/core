@@ -945,12 +945,19 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
         .set({ desired_state: enabled ? "enabled" : "disabled" })
         .where("name", "=", name)
         .execute();
+    const lifecycleA = appA.get(ExtensionLifecycle);
     await setInstallEnabled(false);
+    // Exercise a periodic reconciliation during the disabled window. A loses its refusal.
+    await lifecycleA.reconcile("periodic");
     await settleDelayedOnB(pluginOff.jobId, pluginOff.eventId);
     await setInstallEnabled(true);
 
     supervisor.byEngine.set("http://127.0.0.1:2", false);
+    // A claims the next event. Both hosts being unloaded is insufficient evidence that
+    // A has recorded a fresh isolation refusal for the re-enabled install.
+    await lifecycleA.reconcile("periodic");
     await appB.get(ExtensionLifecycle).reconcile("periodic");
+    expect(await appA.get(ReplicaStatusStore).isolationRefusal(name)).toBeDefined();
     expect(r.hosts.every((host) => host.current(name) === undefined)).toBe(true);
     const allDegraded = await enqueue();
     await claimOnce(allDegraded.jobId);
@@ -967,7 +974,6 @@ it("delays a trigger event only for a confirmed isolation refusal of an authoriz
     // isolation heartbeat). A's convergence writes them back (a periodic reconcile restores
     // isolation_unavailable), so a convergence between an edit and the dispatch read would undo
     // it. Finish the one in flight, then stop A's lifecycle: nothing on A rewrites them any more
-    const lifecycleA = appA.get(ExtensionLifecycle);
     await lifecycleA.reconcile("periodic");
     await lifecycleA.stop();
     const local = (

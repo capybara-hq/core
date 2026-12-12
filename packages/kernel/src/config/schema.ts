@@ -32,6 +32,7 @@ import {
   CAPACITY_FIELD_NAMES,
   CAPACITY_FIELDS,
   CAPACITY_LANE_CLASSES,
+  CAPACITY_LANE_MODES,
   CAPACITY_PRESETS,
   type CapacityField,
   capacityDescription,
@@ -78,6 +79,29 @@ const capacityShape = {
         }),
       ),
   ),
+  lanes: z
+    .strictObject({
+      mode: platformOnly(
+        z
+          .enum(CAPACITY_LANE_MODES)
+          .optional()
+          .catch(() => {
+            noteConfigFallback("extensionHost.capacity.lanes.mode");
+            return undefined;
+          })
+          .meta(
+            meta({
+              description:
+                "Both auto (default) and dedicated run isolated lanes in separate processes per organization. Changes require a restart",
+            }),
+          ),
+      ),
+    })
+    .optional()
+    .catch(() => {
+      noteConfigFallback("extensionHost.capacity.lanes");
+      return undefined;
+    }),
   laneClass: platformOnly(
     z
       .enum(CAPACITY_LANE_CLASSES)
