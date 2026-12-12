@@ -318,7 +318,10 @@ it.each([200, 201, 206, 302, 403, 500])(
     });
     expect(recovery).toHaveBeenCalledOnce();
     infoStatus = status;
-    const { promise, resolve } = Promise.withResolvers<Buffer | undefined>();
+    let resolve!: (body?: Buffer) => void;
+    const promise = new Promise<Buffer | undefined>((done) => {
+      resolve = done;
+    });
     const response = { writeHead: vi.fn().mockReturnThis(), end: resolve };
     server.emit(
       "request",
