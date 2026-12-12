@@ -6,6 +6,19 @@ migrate.
 
 ## How an upgrade runs
 
+**Before moving from permission catalog 11 to 12**, check Jina installations outside the
+shipped bootstrap, including `bootstrap.extraManifest`. Upgrade versions through
+`0.1.0-rc.16` to `0.1.0-rc.17` or later and review and activate the reader placement before
+upgrading the kernel. Check the platform reader URL. Older readers fail authentication when
+isolated because the child receives no plaintext key. The shipped bootstrap pins rc.17.
+
+While catalogs differ, pause approvals of new revisions providing or consuming `connector@1`
+or `web-fetch@1`, declaring HTTP routes or serving UI embeds. Old replicas still require
+the previous full-access reasons. New replicas can isolate compatible revisions immediately.
+Once all live replicas report catalog 12 or later, the kernel retires those reasons and drops
+server full access if no other reason remains. A rollback cannot restore retired authority
+automatically. Review again before returning to in-process execution.
+
 1. **Pull the new images first.**
 2. **Migrate and bootstrap.** Run `capybara migrate`, then `capybara bootstrap` (the compose `init`
    container does both, or a Kubernetes Job; `capybara bootstrap` needs Redis as well as PostgreSQL)

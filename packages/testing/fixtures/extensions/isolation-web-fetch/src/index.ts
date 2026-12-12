@@ -21,6 +21,16 @@ const KEYED = "/keyed";
 
 const DeploymentConfig = platformOnly(
   z.object({
+    readerUrl: z
+      .string()
+      .url()
+      .default(ORIGIN)
+      .meta({
+        purpose: {
+          en: "Bind reader credentials to the platform reader URL.",
+          zh: "将读取凭据绑定到平台指定的读取地址。",
+        },
+      }),
     apiKey: secret(z.string())
       .optional()
       .meta({
@@ -33,8 +43,7 @@ const DeploymentConfig = platformOnly(
 );
 
 /**
- * Fixture of `@capybara-hq/testing/isolation`: a `web-fetch@1` provider (plan task 3.2e; isolated
- * only under the test seam's `webFetchFixture` until the point is marked). It fetches the URL
+ * Fixture of `@capybara-hq/testing/isolation`: a `web-fetch@1` provider (catalog 12). It fetches the URL
  * through `ctx.net` itself, following up to 20 redirects by hand (`redirect: "manual"`, each hop
  * its own brokered request), and answers the final body as the page's markdown, titled `page from
  * process <pid>`. A refused hop or a status other than 2xx is an `unavailable` provider error. It
@@ -70,13 +79,13 @@ export default defineExtension({
     ],
     credentialPlacements: [
       {
-        id: "page",
+        id: "reader",
         operation: "web-fetch.fetch",
         scheme: "bearer",
         field: "apiKey",
-        destination: { kind: "origin", origin: ORIGIN },
+        destination: { kind: "config-url", field: "readerUrl" },
         pathPrefix: KEYED,
-        method: "GET",
+        method: "POST",
         placement: { kind: "bearer" },
         purpose: {
           en: "In isolation, the platform attaches the fixture key to page requests; the extension never reads it.",
@@ -98,7 +107,7 @@ export default defineExtension({
           if (at.origin !== ORIGIN || !at.pathname.startsWith(`${KEYED}/`)) return {};
           if (apiKey !== undefined) return { headers: { authorization: `Bearer ${apiKey}` } };
           if (credentialPresent?.apiKey === true && configReference)
-            return { secretRef: await configReference.call(ctx.secrets, "page") };
+            return { secretRef: await configReference.call(ctx.secrets, "reader") };
           return {};
         };
         let current = url;
@@ -106,7 +115,12 @@ export default defineExtension({
           const { headers, secretRef } = await auth(current);
           const response = await ctx.net.fetch(
             current,
-            { redirect: "manual", signal, ...(headers && { headers }) },
+            {
+              method: secretRef || headers ? "POST" : "GET",
+              redirect: "manual",
+              signal,
+              ...(headers && { headers }),
+            },
             secretRef ? { secretRef } : undefined,
           );
           const location = response.headers.get("location");

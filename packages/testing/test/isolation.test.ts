@@ -203,12 +203,15 @@ describe("the isolated grants", () => {
     ]);
   });
 
-  it("pass embedsFixture through as the ui.embed fixture point, beside httpRoutesFixture", () => {
-    expect(admissionPoints({ embedsFixture: true })).toEqual(["ui.embed"]);
-    expect(admissionPoints({ embedsFixture: true, httpRoutesFixture: true })).toEqual([
-      "permissions.http",
-      "ui.embed",
-    ]);
+  it("accepts catalog 12 flags without adding fixture points", () => {
+    expect(
+      admissionPoints({
+        embedsFixture: true,
+        httpRoutesFixture: true,
+        connectorFixture: true,
+        webFetchFixture: true,
+      }),
+    ).toBeUndefined();
     expect(
       isolationTestSeams(
         { admission: { board: { embedsFixture: true, httpRoutesFixture: true } } },

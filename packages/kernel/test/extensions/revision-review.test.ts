@@ -400,14 +400,20 @@ describe("revisionPlacement: where each realm runs on a host (#1512)", () => {
       device: "none",
     });
   });
-  it("a forcing key keeps the server in-process on an isolating host; client code needs the browser", () => {
+  it("isolates a member route while a channel and client still need their own realms", () => {
     const route = buildPermissionSet({
       provides: [],
       config: { deployment: [] },
       tables: [],
       permissions: { http: [{ method: "GET", path: "/probe", access: "member" }] },
     });
-    expect(revisionPlacement({ section }, route, "available").server).toBe("full-access");
+    expect(revisionPlacement({ section }, route, "available").server).toBe("isolated");
+    const channel = buildPermissionSet({
+      provides: ["channel@1"],
+      config: { deployment: [] },
+      tables: [],
+    });
+    expect(revisionPlacement({ section }, channel, "available").server).toBe("full-access");
     expect(revisionPlacement({ section: withClient }, setOf(), "available").browser).toBe(
       "full-access",
     );

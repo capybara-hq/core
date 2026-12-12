@@ -73,12 +73,12 @@ describe("executionDecision without the isolation test seam", () => {
       realms: { server: [PROVIDER] },
       confirmable: true,
     });
-    // pinned: without the seam the hash is what the catalog alone gives (catalog 11)
+    // pinned: without the seam the hash is what the catalog alone gives (catalog 12)
     expect(revisionReviewHash(display)).toBe(
-      "review:v1:92ef31aa24823b126579fde77053009bc98c0e80dab2046271b95f2ddfe47342",
+      "review:v1:1374909f3f2793cad6ce2f6c6d6710a2daf0c7fc466ff7f8f15416fa3c5d0400",
     );
     expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(
-      "review:v1:92ef31aa24823b126579fde77053009bc98c0e80dab2046271b95f2ddfe47342",
+      "review:v1:1374909f3f2793cad6ce2f6c6d6710a2daf0c7fc466ff7f8f15416fa3c5d0400",
     );
   });
 });
@@ -211,11 +211,19 @@ describe("testIsolatedPointsFor", () => {
         "p",
       ),
     ).toEqual(["identity-source@1", "push-provider@1"]);
-    // embedsFixture gives the ui.embed fixture point, only for the plugin it names (P3.2)
     expect(
-      testIsolatedPointsFor(seams({ p: { embedsFixture: true, httpRoutesFixture: true } }), "p"),
-    ).toEqual(["permissions.http", "ui.embed"]);
-    expect(testIsolatedPointsFor(seams({ p: { embedsFixture: true } }), "q")).toBeUndefined();
+      testIsolatedPointsFor(
+        seams({
+          p: {
+            embedsFixture: true,
+            httpRoutesFixture: true,
+            webFetchFixture: true,
+            connectorFixture: true,
+          },
+        }),
+        "p",
+      ),
+    ).toBeUndefined();
   });
 
   it("accepts no free-form point and no inherited name", () => {

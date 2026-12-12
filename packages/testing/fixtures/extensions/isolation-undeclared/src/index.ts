@@ -9,8 +9,8 @@ const purpose = {
 /**
  * Fixture of `@capybara-hq/testing` (#1519): it declares no `kv`, `lock`, `bus` or `queue`, and
  * calls each through an org member route, `GET /probe/<capability>`, answering what the kernel
- * did (see `probe.ts`). Loaded in process by the kernel's tests, and isolated (under the test
- * seam's `httpRoutesFixture`) by `isolation-points.container.test.ts`.
+ * did (see `probe.ts`). Loaded in process by the kernel's tests, and isolated under catalog 12
+ * by `isolation-points.container.test.ts`.
  */
 export default defineExtension({
   name: "isolation-undeclared",

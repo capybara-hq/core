@@ -118,7 +118,7 @@ describe("revision placements by execution decision", () => {
   });
 
   it("a secret no broker names surfaces once another forcing reason is retired: review, never isolation (#1880 L2)", () => {
-    // a web-fetch provider whose key no placement names, in full access for its point today
+    // a web-fetch provider whose key no placement names, reviewed on catalog 11
     const deployment = z.object({ apiKey: secret(z.string()) });
     const section = sectionOf(
       { provides: ["web-fetch@1"], config: { deployment } },
@@ -126,15 +126,8 @@ describe("revision placements by execution decision", () => {
     );
     const provider = "execution.provider.unsupported:web-fetch@1";
     const reviewed = grant({ server: [provider] });
-    // today: the point's own key forces full access; the secret adds nothing (the grant fits)
-    expect(revisionPlacementOf(install(section), "available", reviewed)).toMatchObject({
-      placement: "in_process",
-      uncovered: {},
-    });
-    // the point becomes isolatable (the seam stands in for the catalog marking it, 3.3a): the
-    // provider key is gone, the unbrokered secret now forces full access, which the grant never
-    // reviewed: the revision waits for a review instead of running isolated with its key
-    const marked = revisionPlacementOf(install(section), "available", reviewed, ["web-fetch@1"]);
+    // Catalog 12 removes the point reason. The previous grant never covered this secret.
+    const marked = revisionPlacementOf(install(section), "available", reviewed);
     expect(marked).toMatchObject({
       placement: "pending_review",
       uncovered: { server: [`${SECRET_UNBROKERED_KEY_PREFIX}apiKey`] },
@@ -216,10 +209,10 @@ describe("revision placements by execution decision", () => {
 
   it("another forcing key keeps the reviewed exception after the host reason retires", () => {
     const section = sectionOf({
-      permissions: { http: [{ method: "GET", path: "/probe", access: "member" }] },
+      provides: ["model-provider@2"],
     });
     const g = grant(
-      { server: ["permissions.http.member:GET /probe", HOST_NO_ISOLATION_KEY] },
+      { server: ["execution.provider.unsupported:model-provider@2", HOST_NO_ISOLATION_KEY] },
       { retiredForcing: { server: [HOST_NO_ISOLATION_KEY] } },
     );
     expect(revisionPlacementOf(install(section), "available", g)).toMatchObject({
@@ -267,7 +260,8 @@ describe("isolated admission", () => {
     // a browser grant never admits server-realm capabilities
     const routes = sectionOf(
       {
-        permissions: { http: [{ method: "GET", path: "/probe", access: "member" }], client: true },
+        provides: ["model-provider@2"],
+        permissions: { client: true },
       },
       {
         client: { entry: "./dist/client.mjs" },
@@ -524,6 +518,81 @@ describe("identity sources and the sign-in slice at catalog 11 (2.5a, #1823 H1)"
   const identityPlusKv = sectionOf({
     provides: [point("identity-source@1")],
     permissions: { identityPolicy: policy, kv: true },
+  });
+
+  it.each([
+    ["Slack", "botToken"],
+    ["Lark", "appSecret"],
+  ])("keeps %s on its exact catalog 11 forcing set", (_plugin, field) => {
+    // Both channels carry a pattern outside the isolated config subset and raw egress.
+    const deployment = z.object({ [field]: secret(z.string()), id: z.string().regex(/^id-/) });
+    const section = sectionOf(
+      {
+        provides: larkShaped.manifest.provides,
+        config: { deployment },
+        permissions: { identityPolicy: policy, fullAccess: { rawEgress: { purpose } } },
+      },
+      { configSchemas: { deployment: configJsonSchema(deployment) } },
+    );
+    const server = ["execution.config.unsupported", CHANNEL, "permissions.fullaccess.rawegress"];
+    const result = revisionPlacementOf(install(section), "available", grant({ server }));
+    expect(result.decision.fullAccess).toEqual({ server });
+    expect(result).toMatchObject({ placement: "in_process", uncovered: {} });
+  });
+
+  it("keeps Browser in process on the device keys before and after retiring every surface", () => {
+    const routes = [
+      ["public", "GET", "/ui/browser"],
+      ["public", "GET", "/ui/panel.js"],
+      ["embed", "POST", "/ui/stream-ticket"],
+      ["embed", "POST", "/ui/network-hosts"],
+      ["embed", "POST", "/ui/handoff-answer"],
+      ["embed", "GET", "/ui/loopback-ports"],
+      ["embed", "POST", "/ui/loopback-ports"],
+      ["embed", "POST", "/ui/loopback-ports/revoke"],
+      ["embed", "GET", "/ui/site-grants"],
+      ["embed", "POST", "/ui/site-grants/revoke"],
+    ] as const;
+    const section = sectionOf({
+      ui: [
+        {
+          id: "browser",
+          title: purpose,
+          slot: "conversation.panel",
+          kind: "embed",
+          path: "/ui/browser",
+        },
+      ],
+      permissions: {
+        ui: { embeds: [{ covers: ["browser"], purpose }] },
+        http: routes.map(([access, method, path]) => ({
+          access,
+          method,
+          path,
+          purpose,
+          ...(access === "embed" && { surfaces: ["browser"] }),
+        })),
+        deviceAccess: { services: ["browser"], siteAccess: true, loopbackPorts: true },
+      },
+    });
+    const server = [
+      "permissions.deviceaccess.loopbackports",
+      "permissions.deviceaccess.siteaccess",
+      "permissions.deviceaccess:browser",
+    ];
+    const surfaces = [
+      "ui.embed:browser",
+      ...routes.map(([access, method, path]) => `permissions.http.${access}:${method} ${path}`),
+    ];
+    for (const retired of [[], surfaces]) {
+      const reviewed = grant(
+        { server: [...server, ...surfaces] },
+        { retiredForcing: { server: retired } },
+      );
+      const result = revisionPlacementOf(install(section), "available", reviewed);
+      expect(result.decision.fullAccess).toEqual({ server });
+      expect(result).toMatchObject({ placement: "in_process", uncovered: {} });
+    }
   });
 
   it("adds no shape key where another key already forces the server", () => {
