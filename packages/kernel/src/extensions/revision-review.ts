@@ -374,7 +374,7 @@ export function assertReviewConfirmable(review: RevisionReview): void {
 export function checkAcknowledgement(
   review: Pick<RevisionReview, "hash" | "acknowledge"> & {
     consent?: RevisionReview["consent"];
-    display?: Pick<ReviewDisplay, "rows" | "authority">;
+    display: Pick<ReviewDisplay, "rows" | "authority">;
   },
   ack: FullAccessAcknowledgement | undefined,
 ): void {
@@ -384,13 +384,13 @@ export function checkAcknowledgement(
   const required =
     review.consent && review.consent.kind !== "review"
       ? []
-      : (review.display?.rows ?? [])
+      : review.display.rows
           .filter((row) => row.platformCredential && row.change !== "withdrawn")
           .map((row) => row.key)
           .sort();
   const selected = [...(ack?.platformCredentialKeys ?? [])].sort();
   if (
-    (required.length && review.display?.authority !== "super_admin") ||
+    (required.length && review.display.authority !== "super_admin") ||
     required.length !== selected.length ||
     required.some((key, i) => key !== selected[i])
   ) {

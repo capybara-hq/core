@@ -1462,6 +1462,7 @@ it("binds a reviewed platform exchange to one POST and one exact tenant query", 
     suffix = "",
     method = "GET",
     redirect: "follow" | "manual" | "error" = "error",
+    afterIssue?: () => void,
   ) {
     const id = await credentials.issue(
       "login-app",
@@ -1474,6 +1475,7 @@ it("binds a reviewed platform exchange to one POST and one exact tenant query", 
       "org-a",
       current.signal,
     );
+    afterIssue?.();
     return credentials.claim(
       id,
       new URL(path + suffix, destination.origin),
@@ -1502,6 +1504,11 @@ it("binds a reviewed platform exchange to one POST and one exact tenant query", 
       `${destination.origin}/exchange`,
       expect.objectContaining({ method: "POST", redirect: "error" }),
     ]);
+    await expect(
+      claim("", "GET", "error", () => {
+        policy.id = "different";
+      }),
+    ).rejects.toMatchObject({ code: "refused" });
   } finally {
     call.close();
   }

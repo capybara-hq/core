@@ -446,6 +446,7 @@ it("binds separate super-admin consent for platform credentials to the current r
     },
   ];
   const r = review({ set });
+  expect(r.consent).toMatchObject({ kind: "review", reason: expect.stringContaining("login-app") });
   const row = r.display.rows.find((row) => row.platformCredential);
   if (!row) throw new Error("Missing platform credential warning");
   expect(row.en).toContain("Organization calls use a platform credential");
