@@ -15,7 +15,11 @@ import type { KernelAppOptions } from "../../app.js";
 import type { KernelConfig } from "../../config/schema.js";
 import { type BusSubscriber, createBus } from "../../ctx/bus.js";
 import { checkDatabaseMode } from "../../db/database-mode.js";
-import { KERNEL_APP_OPTIONS } from "../../lifecycle/tokens.js";
+import {
+  KERNEL_APP_OPTIONS,
+  KERNEL_ISOLATION_TEST_SEAMS,
+  type KernelIsolationTestSeams,
+} from "../../lifecycle/tokens.js";
 import type { KernelLogger } from "../../log.js";
 import { CacheModule } from "../cache/cache.module.js";
 import { ConfigModule } from "../config/config.module.js";
@@ -90,7 +94,7 @@ export class CliRedisLifecycle implements OnApplicationShutdown {
 })
 export class CliRedisModule {}
 
-export interface KernelCliOptions {
+export interface KernelCliOptions extends KernelIsolationTestSeams {
   logger: KernelLogger;
   /** Environment overrides (default `process.env`). */
   env?: NodeJS.ProcessEnv;
@@ -119,6 +123,9 @@ export class KernelCliModule {
   static forRoot(config: KernelConfig, opts: KernelCliOptions): DynamicModule {
     const appOptions: KernelAppOptions = {
       logger: opts.logger,
+      ...(opts[KERNEL_ISOLATION_TEST_SEAMS] && {
+        [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],
+      }),
       ...(opts.env !== undefined && { env: opts.env }),
       ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     };

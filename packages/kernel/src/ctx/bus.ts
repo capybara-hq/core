@@ -112,7 +112,11 @@ export function createBusSubscriber(
   };
 }
 
-/** 创建 ctx.bus：频道为 `cap:<namespace>:<topic>`，payload 为 JSON。 */
+/** Shared channel naming for JSON bus messages and atomic Redis publications. */
+export function busChannel(namespace: string, topic: string): string {
+  return `cap:${namespace}:${topic}`;
+}
+
 export function createBus(
   pub: Redis,
   subscriber: BusSubscriber,
@@ -120,7 +124,7 @@ export function createBus(
   log: ErrorLog = consoleLog,
 ): ExtensionContext["bus"] {
   assertNamespace(namespace);
-  const ch = (topic: string) => `cap:${namespace}:${topic}`;
+  const ch = (topic: string) => busChannel(namespace, topic);
   return {
     async publish(topic, payload) {
       await pub.publish(ch(topic), JSON.stringify(payload));

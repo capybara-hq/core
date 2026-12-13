@@ -92,6 +92,8 @@ import type { TriggerEventsService } from "../automations/events/trigger-events.
 import { conversationTopic } from "../conversations/event-log.js";
 import { checkExternalText } from "../conversations/external/external-calls.js";
 import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
+import { mirrorScope } from "../conversations/external/mirror-scope.js";
+import { OrderedDrafts } from "../conversations/external/ordered-drafts.js";
 import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
@@ -251,8 +253,7 @@ export interface KernelDeps {
   pluginReads?: () => PluginReadsBackend | undefined;
   /**
    * What `ctx.conversations`' external methods call through (`ExternalConversationsService`),
-   * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject
-   * (`streamExternalText` drops its hint).
+   * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject.
    */
   externalConversations?: () => ExternalConversationsBackend | undefined;
   /**
@@ -1797,11 +1798,25 @@ export function createExtensionContext(
     if (!b) throw new Error("External conversations are not available in this process.");
     return b;
   };
-  const confirmTarget = async (): Promise<void> => {
-    const key = `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`;
-    // Only an instance without a revision runs outside the grant system.
+  const drafts = providesTarget ? new OrderedDrafts(deps.redis) : undefined;
+  const targetKey = `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`;
+  const targetAuthority = (orgId: string, conversationId: string) => {
+    const scope = mirrorScope(name, orgId, conversationId);
+    if (identity.inProcess === false && !scope)
+      throw new CtxReadError("invalid_args", "A scoped external conversation is required");
+    const signal = leaseSignal(targetKey);
     const needsLease = identity.sha256 !== null || identity.revision !== undefined;
-    if (needsLease && !(await lease?.confirm(key))) refuse(key);
+    const fence = () => {
+      if (needsLease && !lease?.confirmedAllows(targetKey)) refuse(targetKey);
+      if (signal.aborted) refuse(targetKey);
+      scope?.signal.throwIfAborted();
+      scope?.check();
+    };
+    const confirm = async () => {
+      if (needsLease && !(await lease?.confirm(targetKey))) refuse(targetKey);
+      fence();
+    };
+    return { signal, scope, confirm, fence };
   };
   const conversationsApi: ConversationsCtx | undefined =
     perms.conversations || providesTarget
@@ -1825,41 +1840,61 @@ export function createExtensionContext(
           },
           appendExternal: async (args) => {
             const b = externalBackend();
-            await confirmTarget();
             const a = readArgs(args);
+            const auth = targetAuthority(a.orgId, a.conversationId as string);
+            await auth.confirm();
             return withOrgScope(a.orgId, () =>
-              b.appendExternal(name, {
-                orgId: a.orgId,
-                conversationId: a.conversationId as string,
-                events: a.events,
-              }),
+              b.appendExternal(
+                name,
+                {
+                  orgId: a.orgId,
+                  conversationId: a.conversationId as string,
+                  events: a.events,
+                },
+                auth.fence,
+              ),
             );
           },
           setExternalState: async (args) => {
             const b = externalBackend();
-            await confirmTarget();
             const a = readArgs(args);
+            const auth = targetAuthority(a.orgId, a.conversationId as string);
+            await auth.confirm();
             return withOrgScope(a.orgId, () =>
-              b.setExternalState(name, {
-                orgId: a.orgId,
-                conversationId: a.conversationId as string,
-                state: a.state,
-              }),
+              b.setExternalState(
+                name,
+                {
+                  orgId: a.orgId,
+                  conversationId: a.conversationId as string,
+                  state: a.state,
+                },
+                auth.fence,
+              ),
             );
           },
-          streamExternalText: (args) => {
+          streamExternalText: async (args) => {
             const b = externalBackend();
-            // checked now (a wrong call throws); the publish is a hint, its failure only logged
             const a = checkExternalText(args);
-            void confirmTarget()
-              .then(() => withOrgScope(a.orgId, () => b.streamExternalText(name, a)))
-              .catch((err) =>
-                deps.log.warn("external partial text failed", {
-                  plugin: name,
-                  conversationId: a.conversationId,
-                  err,
-                }),
+            if (!drafts) throw new Error("Draft publisher unavailable");
+            const auth = targetAuthority(a.orgId, a.conversationId);
+            if (auth.signal.aborted) refuse(targetKey);
+            const link = linkSignals([auth.signal, auth.scope?.signal]);
+            try {
+              await drafts.publish(
+                a,
+                link.signal,
+                async () => {
+                  await auth.confirm();
+                  await withOrgScope(a.orgId, () => b.authorizeDraft(name, a));
+                },
+                auth.fence,
               );
+            } catch (error) {
+              if (auth.signal.aborted) refuse(targetKey);
+              throw error;
+            } finally {
+              link.dispose();
+            }
           },
         } satisfies ConversationsCtx)
       : undefined;
@@ -2671,6 +2706,7 @@ export function createExtensionContext(
       closing ??= (async () => {
         if (!lifecycle.signal.aborted) lifecycle.abort();
         // no revocation callback reaches an instance that is closing; its checks stay right
+        drafts?.close();
         lease?.detach();
         await ledger.disposeAll((r, err) =>
           deps.log.warn("plugin registration dispose failed", {

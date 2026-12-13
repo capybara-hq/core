@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   type AvailableHook,
   type ContextProvider,
+  type ConversationTarget,
+  type ConversationTargetInfo,
   type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
@@ -72,6 +74,7 @@ import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import { CONNECTOR_CALLBACKS, connectorCodec } from "./codecs/connector.js";
 import { contextCodec, contextReply, contextRequest } from "./codecs/context.js";
+import type { TargetDispatch } from "./codecs/conversation-target.js";
 import {
   type CounterReportAdapter,
   counterAck,
@@ -109,6 +112,7 @@ import {
 } from "./codecs/identity-source.js";
 import {
   CODEC_RPC_CEILING_MS,
+  CODEC_SINK_MAX_BYTES,
   CodecInvocation,
   type CodecMethod,
   CodecRegistry,
@@ -126,6 +130,7 @@ import {
   pushProviderCodec,
   pushReply,
 } from "./codecs/push-provider.js";
+import { parseBytes, targetCodec, targetMethods } from "./codecs/target-wire.js";
 import {
   type TriggerSourceWithDeadline,
   triggerDeclarations,
@@ -174,9 +179,11 @@ import { resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import { TargetExchange } from "./target-exchange.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
+  targetCodec,
   connectorCodec,
   contextCodec,
   counterCodec,
@@ -259,6 +266,7 @@ const endpoints = z.discriminatedUnion("kind", [
       configured: z.boolean(),
     })
     .refine((counter) => counter.reportId !== undefined || counter.readId !== undefined),
+  z.strictObject({ kind: z.literal("conversation-target"), id: z.literal("conversation-target") }),
   z.strictObject({
     kind: z.literal("push-provider"),
     id: z.literal("push-provider"),
@@ -319,6 +327,7 @@ const KINDS = new Set([
   "trigger-source",
   "context",
   "counter",
+  "conversation-target",
   "push-provider",
   "directory",
   "web-search",
@@ -464,6 +473,9 @@ export function registeredCallbacks(
         break;
       case "trigger-source":
         additional = [endpoint.visibleId, endpoint.subjectLinkId];
+        break;
+      case "conversation-target":
+        additional = targetMethods.map((method) => `conversation-target.${method}`);
         break;
       case "push-provider":
         additional = [endpoint.appsId, endpoint.sendId];
@@ -912,6 +924,7 @@ type Authorize = RevisionOptions["authorize"];
 const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
 type CodecCall = {
+  target?: TargetDispatch;
   point: ExtensionPointRef;
   method: string;
   deadline?: number | undefined;
@@ -1109,7 +1122,9 @@ async function bind(
                   ? LANE_COLD_START_BUDGET_MS + method.maxTimeoutMs
                   : CODEC_RPC_CEILING_MS),
             ),
-            maxReferences: codecCall?.credentialOperation ? 16 : 1,
+            // A target delivery needs person and mirror references, plus one pull handle
+            // when the escaped request exceeds the inline frame budget.
+            maxReferences: codecCall?.target ? 3 : codecCall?.credentialOperation ? 16 : 1,
             laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
             ...(codecCall?.sinkBytes !== undefined && { sinkBytes: codecCall.sinkBytes }),
             ...(codecSinkBudget && { sinkBudget: codecSinkBudget }),
@@ -1247,6 +1262,16 @@ async function bind(
           receivedAt,
           grantChecked: grant.checked === true,
           ...(codec && { codec }),
+          ...(codec &&
+            codecCall?.target && {
+              target: new TargetExchange(
+                codec,
+                codecCall.target,
+                manifest.name,
+                signal,
+                codecSinkBudget,
+              ),
+            }),
           ...(codecCall?.providerProbe && { providerProbe: true }),
           ...(codecCall?.privateSearch && { privateSearch: true }),
           ...exchange,
@@ -1275,7 +1300,13 @@ async function bind(
           await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
-          const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
+          const result = (await lanes.invoke(
+            id,
+            () => (scope.target ? [scope.target.request()] : args(codec, config)),
+            scope,
+          )) as T;
+          if (scope.target && (!(await grant.confirm?.()) || signal.aborted))
+            throw new IsolatedRpcError("refused");
           if (descriptor.kind === "hook.policy") {
             if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");
             if (!(await grant.confirm?.()) || signal.aborted || grant.signal.aborted)
@@ -1742,6 +1773,62 @@ async function bind(
           ),
       };
       ctx.provide(webSearchCodec.point, isolatedPoint(point));
+      break;
+    }
+    case "conversation-target": {
+      const invoke = (target: TargetDispatch) => {
+        const { method, args } = target;
+        const list = method === "targets";
+        return send<unknown>(
+          `conversation-target.${method}`,
+          () => [],
+          { orgId: args.orgId, config: args.config, signal: args.signal },
+          {
+            codecCall: {
+              point: targetCodec.point,
+              method,
+              target,
+              roles: list ? ["api"] : ["worker"],
+              admission: {
+                accountId: args.accountId,
+                ...(target.method !== "targets" && { conversationId: target.args.conversationId }),
+              },
+              ...(list && { sinkBytes: CODEC_SINK_MAX_BYTES }),
+            },
+            finish: (value, codec) => {
+              if (!list) {
+                if (value !== null) throw new IsolatedRpcError("invalid");
+                return;
+              }
+              const bytes = codec.sink?.take();
+              if (!bytes || bytes.length !== value || codec.sink?.overloaded)
+                throw new IsolatedRpcError("invalid");
+              const result = parseBytes(bytes);
+              if (!Array.isArray(result)) throw new IsolatedRpcError("invalid");
+              return result;
+            },
+          },
+        );
+      };
+      const point: ConversationTarget = {
+        targets: (args) => invoke({ method: "targets", args }) as Promise<ConversationTargetInfo[]>,
+        start: async (args) => {
+          await invoke({ method: "start", args });
+        },
+        send: async (args) => {
+          await invoke({ method: "send", args });
+        },
+        answer: async (args) => {
+          await invoke({ method: "answer", args });
+        },
+        stop: async (args) => {
+          await invoke({ method: "stop", args });
+        },
+        deleted: async (args) => {
+          await invoke({ method: "deleted", args });
+        },
+      };
+      ctx.provide(targetCodec.point, isolatedPoint(point));
       break;
     }
     case "web-fetch": {

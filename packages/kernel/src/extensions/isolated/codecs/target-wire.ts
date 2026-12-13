@@ -1,0 +1,174 @@
+import {
+  type CodecHandleId,
+  type ConversationTarget,
+  CtxReadError,
+  EXTERNAL_EVENT_LIMITS,
+  parseSignedApproval,
+} from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import type { InvokeBroker } from "../child-streams.js";
+import { IsolatedRpcError, RpcByteChunk } from "../rpc-frame.js";
+import { targetPersonFacade } from "./conversation-target.js";
+import { CODEC_CONTROL_BYTES, CODEC_CREDIT_BYTES } from "./framing.js";
+import { CODEC_SINK_MAX_BYTES, codecValue, type ExtensionCodec } from "./index.js";
+
+export const targetMethods = ["targets", "start", "send", "answer", "stop", "deleted"] as const;
+export type TargetMethod = (typeof targetMethods)[number];
+// The service's linked deadline (including the consent window) bounds every leased call.
+export const targetCodec = {
+  point: "conversation-target@1",
+  methods: Object.fromEntries(
+    targetMethods.map((method) => [method, { maxTimeoutMs: 86_400_000, lease: true as const }]),
+  ),
+} as const satisfies ExtensionCodec;
+
+export const inlineLimit = CODEC_CONTROL_BYTES / 2;
+export const transferLimit = EXTERNAL_EVENT_LIMITS.callBytes + 4096;
+const id = z.string().min(1).max(256);
+const owner = z.object({ orgId: id, accountId: id });
+const at = owner.extend({ conversationId: id, deviceId: id.nullable() });
+const approved = z
+  .unknown()
+  .transform((value) => parseSignedApproval(value))
+  .optional();
+const text = z.string().refine((s) => Buffer.byteLength(s) <= EXTERNAL_EVENT_LIMITS.textBytes);
+const schemas = {
+  targets: owner,
+  start: at.extend({
+    targetKey: id,
+    project: z.strictObject({ name: z.string(), path: z.string() }).nullable(),
+    model: id.optional(),
+    effort: id.optional(),
+    mode: id.optional(),
+    text,
+    messageId: id,
+    approval: approved,
+  }),
+  send: at.extend({ text, messageId: id, interrupt: z.boolean() }),
+  answer: at.extend({ requestId: id, optionId: id, approval: approved }),
+  stop: at,
+  deleted: at,
+};
+export function targetFields(method: TargetMethod, args: unknown) {
+  return codecValue(schemas[method] as z.ZodType<Record<string, unknown>>, args);
+}
+const handle = z.string().regex(/^[a-f0-9]{32}$/);
+const request = z.strictObject({
+  person: handle,
+  mirror: handle.optional(),
+  input: z.union([
+    z.strictObject({ fields: z.record(z.string(), z.unknown()) }),
+    z.strictObject({ pull: handle, size: z.number().int().positive().max(transferLimit) }),
+  ]),
+});
+export function parseBytes(bytes: Uint8Array): unknown {
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+}
+
+export type MirrorMethod = "appendExternal" | "setExternalState" | "streamExternalText";
+
+/** The child holds only the opaque facade and the mirror reference for this call. */
+export class ChildTarget {
+  private readonly calls = new WeakMap<
+    AbortSignal,
+    { mirror?: string | undefined; person: ReturnType<typeof targetPersonFacade> }
+  >();
+  private readonly queues = new Map<string, { tail: Promise<void>; count: number }>();
+  constructor(private readonly broker: InvokeBroker) {}
+
+  async invoke(
+    provider: ConversationTarget,
+    method: TargetMethod,
+    value: unknown,
+    signal: AbortSignal,
+    config: unknown,
+  ) {
+    const { input, person, mirror } = codecValue(request, value);
+    let raw: unknown;
+    if ("pull" in input) {
+      const bytes = Buffer.alloc(input.size);
+      for (let offset = 0; offset < bytes.length; ) {
+        const part = await this.broker("target", "read", [input.pull, offset], signal);
+        if (
+          !(part instanceof RpcByteChunk) ||
+          part.bytes.length !== Math.min(CODEC_CREDIT_BYTES, bytes.length - offset)
+        )
+          throw new IsolatedRpcError("invalid");
+        bytes.set(part.bytes, offset);
+        offset += part.bytes.length;
+      }
+      raw = parseBytes(bytes);
+    } else raw = input.fields;
+    const fields = targetFields(method, raw);
+    const facade = targetPersonFacade(person as CodecHandleId, signal);
+    this.calls.set(signal, { person: facade, mirror });
+    try {
+      const result = await provider[method]({
+        ...fields,
+        person: facade.person,
+        config,
+        signal,
+      } as never);
+      if (method !== "targets") return null;
+      if (!Array.isArray(result)) throw new IsolatedRpcError("invalid");
+      const bytes = Buffer.from(JSON.stringify(result));
+      if (bytes.length > CODEC_SINK_MAX_BYTES) throw new IsolatedRpcError("overloaded");
+      for (let offset = 0; offset < bytes.length; offset += CODEC_CREDIT_BYTES)
+        await this.broker(
+          "codec",
+          "write",
+          [],
+          signal,
+          bytes.subarray(offset, offset + CODEC_CREDIT_BYTES),
+        );
+      return bytes.length;
+    } finally {
+      this.calls.delete(signal);
+    }
+  }
+
+  async write(signal: AbortSignal, method: MirrorMethod, args: unknown) {
+    const ref = this.calls.get(signal)?.mirror;
+    if (!ref) throw new IsolatedRpcError("refused");
+    const conversationId = (args as { conversationId?: unknown })?.conversationId;
+    if (typeof conversationId !== "string")
+      throw new CtxReadError("invalid_args", "conversationId is required");
+    const bytes = Buffer.from(JSON.stringify(args));
+    if (bytes.length > transferLimit)
+      throw new CtxReadError("invalid_args", "External write exceeds the transfer limit");
+    const submit = async () => {
+      signal.throwIfAborted();
+      let reply: unknown;
+      if (bytes.length <= inlineLimit)
+        reply = await this.broker("target", "write", [ref, method, parseBytes(bytes)], signal);
+      else {
+        const transfer = crypto.randomUUID();
+        for (let offset = 0; offset < bytes.length; offset += CODEC_CREDIT_BYTES) {
+          reply = await this.broker(
+            "target",
+            "chunk",
+            [ref, method, { transfer, offset, total: bytes.length }],
+            signal,
+            bytes.subarray(offset, offset + CODEC_CREDIT_BYTES),
+          );
+        }
+      }
+      if (reply === "invalid_args" || reply === "org_disabled")
+        throw new CtxReadError(reply, "External conversation write refused");
+      if (reply !== null) throw new IsolatedRpcError("refused");
+    };
+    // Serialize before the first RPC, including when escaping forces a draft into multiple frames.
+    // This lane only sequences submissions. Redis owns the cross-replica publication order.
+    const queue = this.queues.get(conversationId) ?? { tail: Promise.resolve(), count: 0 };
+    if (queue.count >= 64) throw new IsolatedRpcError("overloaded");
+    queue.count++;
+    this.queues.set(conversationId, queue);
+    const pending = queue.tail.then(submit);
+    queue.tail = pending.catch(() => {});
+    try {
+      await pending;
+    } finally {
+      if (--queue.count === 0) this.queues.delete(conversationId);
+    }
+  }
+}
