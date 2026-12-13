@@ -16,6 +16,7 @@ import { outsideSandboxGate } from "../src/consent/outside-sandbox.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { serveOperationV3 } from "../src/server-ops.js";
 import { noWidening } from "./helpers/no-widening.js";
+import { predicate } from "./helpers/private-host-predicate.js";
 import {
   createFakePasskey,
   DEVICE,
@@ -140,6 +141,66 @@ describe("signatures before anything runs", () => {
     expect(ok).toMatchObject({ ok: true });
     expect(asked).toEqual([{ kind: "outside-sandbox" }]);
   });
+
+  it.each([false, true])(
+    "drops only the invalid remembered host before dispatch (outside %s)",
+    async (outside) => {
+      m = await machine();
+      const { backend, operation, asked } = gatedBackend();
+      const host = "db.lan:5432";
+      const good = "other.lan:1234";
+      const original = await m.passkey.sign(statement("private-host", host, "device", T0));
+      const other = await m.passkey.sign(statement("private-host", good, "device", T0));
+      const bad = { ...original, signature: other.signature };
+      const approvals = [bad, other];
+      if (outside)
+        approvals.push(
+          await m.passkey.sign(
+            statement("outside-sandbox", await outsideSandboxSubject(execArgs), "call", T0),
+          ),
+        );
+      const events: unknown[] = [];
+      const result = await serveOperationV3(
+        backend,
+        { id: DEVICE },
+        req(
+          scopeWith(
+            rules({
+              privateHosts: [host, good],
+              approvals,
+              ...(outside && { outsideSandbox: true }),
+            }),
+          ),
+        ),
+        signal,
+        undefined,
+        { log: m.log, signatures: m.signatures },
+        (e) => events.push(e),
+      );
+      expect(result).toMatchObject({ ok: true });
+      expect(asked).toEqual(outside ? [{ kind: "outside-sandbox" }] : []);
+      const passed = operation.mock.calls[0]?.[1].rules;
+      expect(passed?.privateHosts).toEqual([good]);
+      expect(passed?.approvals).toEqual(approvals.slice(1));
+      if (!outside) {
+        const { allow, recorded } = predicate(passed?.privateHosts ?? []);
+        expect(allow("db.lan", "10.0.0.5", 5432)).toBe(false);
+        expect(allow("other.lan", "10.0.0.6", 1234)).toBe(true);
+        expect(recorded).toEqual({ asks: [host], privateAccess: [good] });
+      }
+      expect(events).toEqual([
+        {
+          type: "signature.refused",
+          kind: "private-host",
+          reason: "bad_signature",
+          digest: await statementDigestId(original.statement),
+        },
+      ]);
+      const detail = m.logged().find((e) => e.op === "signature.refused")?.detail;
+      expect(detail).toContain(host);
+      expect(detail).toContain("remove and re-approve it on the device page");
+    },
+  );
 
   it("commands.log records the admitting signatures", async () => {
     m = await machine();

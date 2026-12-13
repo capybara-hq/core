@@ -130,6 +130,7 @@ interface Device {
   private: Set<string>;
   /** A misbehaving machine that reports metadata as askable (the kernel never asks it). */
   reportMetadata?: boolean;
+  rejectedHost?: string;
   /** The machine refuses every `killTagged` while set. */
   killFails?: boolean;
   /** The tags of every `killTagged` the machine got, in order. */
@@ -177,6 +178,7 @@ function answer(dev: Device) {
       case "exec": {
         const args = req.args as ExecBody;
         const allowed = new Set(allowedHosts(args));
+        if (dev.rejectedHost) allowed.delete(dev.rejectedHost);
         const hosts = args.command.startsWith("curl ") ? args.command.split(" ").slice(1) : [];
         const priv = hosts.filter((h) => dev.private.has(h));
         const asks = priv.filter((h) => !allowed.has(h));
@@ -415,6 +417,30 @@ describe("the private-host ask and its outcomes", () => {
     expect(once.statusCode).toBe(409);
     // the public internet is open: a public host never asks
     expect(curlExecs()).toHaveLength(1);
+  });
+
+  it("asks again and names a remembered host the machine blocked", async () => {
+    await db
+      .insertInto("device_private_hosts")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        device_id: s.deviceId,
+        granted_by: s.accountId,
+        host: DB,
+        signature: JSON.stringify(await s.signing.privateHost(DB)),
+      })
+      .execute();
+    s.dev.rejectedHost = DB;
+    await post([curl([DB])]);
+    const ask = await nextAsk();
+    expect(allowedHosts(curlExecs()[0]?.args as ExecBody)).toContain(DB);
+    expect(ask.detail).toMatchObject({ class: "private", hosts: [{ host: DB, port: 5432 }] });
+    expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 20000);
+    const text = (await results())[0]?.content;
+    expect(text).toContain(DB);
+    expect(text).toContain("remove and re-approve it on the device page");
   });
 
   it("person's approval is remembered for the device", async () => {

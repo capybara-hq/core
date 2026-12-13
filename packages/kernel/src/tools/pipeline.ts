@@ -4213,13 +4213,14 @@ export class ToolPipeline {
             taskId: ctx.unattended.taskId,
           })
         : undefined;
+    const remembered = privateCommand
+      ? await this.rememberedPrivateHosts(ctx.orgId, report.deviceId)
+      : undefined;
     const plan = planNetworkAsk(hosts, run, {
       unattended: ctx.unattended,
       taskCoversPrivateHost: (host) =>
         coversExpansion(taskDelegation, false, { writeDirectories: [], hosts: [host] }),
-      ...(privateCommand && {
-        privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId),
-      }),
+      ...(remembered && { privateHostsFull: remembered.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS }),
       outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
       ...(sandbox !== undefined &&
         (service !== undefined
@@ -4232,6 +4233,13 @@ export class ToolPipeline {
             })),
       ...(service === undefined && escalationRefusal !== undefined && { escalationRefusal }),
     });
+    // A sandbox can block a host despite its saved approval. Preserve the normal ask.
+    for (const { host, layer } of hosts) {
+      if (layer === "private" && remembered?.has(host))
+        plan.notes.push(
+          `[network] This computer blocked remembered private host ${host}. Ask the user to remove and re-approve it on the device page.`,
+        );
+    }
     if (ctx.unattended != null) {
       for (const key of plan.missingGrants) {
         await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, key);
@@ -4383,7 +4391,7 @@ export class ToolPipeline {
    * Only signed addresses take space in an owner device's rules. A row cleared at re-enrollment
    * can be signed again even if the remembered list was full before re-enrollment.
    */
-  private async privateHostsFull(orgId: string, deviceId: string): Promise<boolean> {
+  private async rememberedPrivateHosts(orgId: string, deviceId: string): Promise<Set<string>> {
     const remembered = await this.deps.db
       .selectFrom("device_private_hosts")
       .select("host")
@@ -4392,13 +4400,12 @@ export class ToolPipeline {
       .where("revoked_at", "is", null)
       .where("signature", "is not", null)
       .execute();
-    const all = new Set(
+    return new Set(
       remembered
         .map((r) => r.host)
         .map(canonicalHost)
         .filter((h) => validatePrivateHost(h).length === 0),
     );
-    return all.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS;
   }
 
   /**
