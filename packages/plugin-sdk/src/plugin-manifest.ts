@@ -8,7 +8,10 @@ import {
   validateClientSection,
 } from "./client-section.js";
 import { CONFIG_UI_LIMITS, configSchemaProperty, type JsonSchema } from "./config-ui.js";
-import { credentialPlacementsSchema } from "./credential-placement.js";
+import {
+  credentialPlacementConfigError,
+  credentialPlacementsSchema,
+} from "./credential-placement.js";
 import {
   defineExtension,
   EXTENSION_NAME_RE,
@@ -756,6 +759,20 @@ const schema = z
     }
     const deployment = ext.configSchemas?.deployment;
     const fieldSpecs = new Map(em.config.deployment.map(({ path, secret }) => [path, secret]));
+    for (const item of em.permissions.credentialPlacements ?? []) {
+      const problem = credentialPlacementConfigError(item, (path) => {
+        const property = configSchemaProperty(deployment, path);
+        const secret = fieldSpecs.get(path);
+        if (!property || secret === undefined || secret !== (property["x-secret"] === true)) return;
+        const top = configSchemaProperty(deployment, path.split(".")[0] ?? "");
+        return {
+          secret,
+          platformOnly:
+            deployment?.["x-platform-only"] === true || top?.["x-platform-only"] === true,
+        };
+      });
+      if (problem) issue(["extension", "manifest", "permissions", "credentialPlacements"], problem);
+    }
     for (const item of em.permissions.channelCredentials ?? []) {
       const problem = (message: string) =>
         issue(["extension", "manifest", "permissions", "channelCredentials"], message);

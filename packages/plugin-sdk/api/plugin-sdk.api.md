@@ -1279,10 +1279,25 @@ export type CredentialPlacement = {
     path: string[];
 };
 
-// Warning: (ae-forgotten-export) The symbol "CredentialOperation" needs to be exported by the entry point index.d.ts
-//
 // @public
-export type CredentialPlacementDeclaration = CredentialOperation & ({
+export function credentialPlacementConfigError(item: CredentialPlacementDeclaration, lookup: (path: string) => {
+    secret: boolean;
+    platformOnly: boolean;
+} | undefined): string | undefined;
+
+// @public
+export type CredentialPlacementDeclaration = {
+    platformCredential?: true | undefined;
+    id: string;
+    operation: CredentialOperationName;
+    destination: CredentialDestination;
+    pathPrefix: string;
+    method: "GET" | "POST";
+    purpose: {
+        en: string;
+        zh: string;
+    };
+} & ({
     scheme: "bearer";
     field: string;
     placement: CredentialPlacement;
