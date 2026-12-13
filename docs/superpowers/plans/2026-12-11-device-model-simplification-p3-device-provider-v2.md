@@ -572,7 +572,7 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
 
 **Repository:** core and plugins.
 
-- [ ] **Step 1:** Maintainer merges the core PR (Tasks 1–6), then the version PR for the SDK,
+- [ ] **Step 1:** The coordinator merges the core PR (Tasks 1–6), then the version PR for the SDK,
   testing and affected core packages. Inspect the generated version diff for an implicit device
   bump from the SDK dependency. Hold any release that would publish protocol 9 devices early.
 - [ ] **Step 2:** Test Tasks 7–9 against the published SDK and testing packages. Verify one SDK
@@ -581,6 +581,9 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
 - [ ] **Step 3:** Refresh core `packages/kernel/bootstrap.json` pins and run
   `pnpm check:bootstrap --network`. After the plugins and pins are available, ship the device
   changeset and release **device last**. Verify the published versions and protocol together.
+  Protocol 8 devices (including rc.66) cannot connect to deployments running the new
+  `device-local`. This brief gap is accepted before 0.1.0. Release device immediately after
+  the pins land.
 - [ ] **Step 4:** Schedule acceptance with the maintainer. Have the super admin review the pending
   local-agents revision on each deployment before testing (#1940). Use an isolated Mac setup and
   local Docker for Linux, with fresh `capybara-device login` and key enrollment. Keep live E2B
