@@ -2,4 +2,5 @@
 "@capybara-hq/kernel": patch
 ---
 
-Stop host services when their device or server loses full access. Check the conversation target's permission lease before appending external events or updating state.
+Queue a stop for host services when the plugin revision loses full access on the device or server.
+For revision-backed conversation targets, require a confirmed permission lease before appending external events or changing external state.
