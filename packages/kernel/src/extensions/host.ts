@@ -1301,6 +1301,7 @@ export class ExtensionHost {
       enabledPlugins: (orgId) => this.enabledPlugins(orgId),
       effectiveConfig: (orgId, plugin) => effective.get(orgId, plugin),
       locks,
+      releaseCapacity: () => this.capacity(),
       config: () => ({ hooks: { timeoutMs: this.config.get().hooks.timeoutMs } }),
       log,
     });

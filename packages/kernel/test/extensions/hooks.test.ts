@@ -14,6 +14,7 @@ import {
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConversationEventSchema } from "../../src/conversations/events.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -45,6 +46,7 @@ import { createLogger } from "../../src/log.js";
 import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import type { HooksDrainState } from "../fixtures/plugins/hooks-drain/index.js";
 import { testHost } from "../helpers/extensions.js";
+import { gate } from "../helpers/runs.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
@@ -337,6 +339,158 @@ describe("HookRegistry.run: policy hooks", () => {
     finish();
     expect(await running).toEqual({ allowed: true });
     expect(log).toEqual(["one", "one", "two", "two"]);
+  });
+
+  it.each(["commit", "abort", "crossing"])(
+    "bounds policy release across a frozen burst on %s",
+    async (mode) => {
+      const { r, plugin, remove } = setup();
+      const old = plugin("alpha");
+      const decision = gate(),
+        finish = gate();
+      const source = {};
+      const seen: number[] = [];
+      let running = 0,
+        peak = 0,
+        arrived = 0;
+      const handle = async (event: ToolPreHookPayload) => {
+        seen.push((event.input as { n: number }).n);
+        peak = Math.max(peak, ++running);
+        await finish.promise;
+        running--;
+      };
+      const crossing = async () => {
+        arrived++;
+        await decision.promise;
+        throw new SupersededBeforeAdmission(source);
+      };
+      old.on("tool.preExecute", mode === "crossing" ? crossing : handle, { mode: "policy" });
+      const barrier = {
+        source,
+        config: async () => 1,
+        wait: async () => {
+          arrived++;
+          await decision.promise;
+          if (mode === "commit") throw new SupersededBeforeAdmission(source);
+        },
+      };
+      if (mode !== "crossing") old.inflight.installGate = barrier;
+      const run = (n: number, s = signal()) => r.run("tool.preExecute", toolPre({ n }), s);
+      const burst = Array.from({ length: 10 }, (_, i) => run(i));
+      await vi.waitFor(() => expect(arrived).toBeGreaterThanOrEqual(mode === "crossing" ? 10 : 6));
+      if (mode !== "abort") {
+        remove(old);
+        const next = plugin("alpha").on("tool.preExecute", handle, { mode: "policy" });
+        old.inflight.installGate = { ...barrier, target: new WeakRef(next.inflight) };
+      } else delete old.inflight.installGate;
+      decision.open();
+      await vi.waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(6));
+      const next = run(10);
+      const cancel = new AbortController();
+      const cancelled = run(11, cancel.signal);
+      cancel.abort(new Error("withdrawn"));
+      await expect(cancelled).rejects.toThrow("withdrawn");
+      finish.open();
+      expect(await Promise.all([...burst, next])).toEqual(Array(11).fill({ allowed: true }));
+      expect(seen.sort((a, b) => a - b)).toEqual(Array.from({ length: 11 }, (_, i) => i));
+      expect(peak).toBe(6);
+    },
+  );
+
+  it("paces frozen policy groups independently for each org", async () => {
+    const { r, plugin } = setup({ timeoutMs: 5000 });
+    const a = gate(),
+      b = gate();
+    const seen: string[] = [];
+    const src = plugin("alpha").on(
+      "tool.preExecute",
+      async ({ orgId }) => {
+        seen.push(orgId);
+        await (orgId === "a" ? a : b).promise;
+      },
+      { mode: "policy" },
+    );
+    src.inflight.installGate = { source: {}, config: async () => 1, wait: async () => {} };
+    const burst = (orgId: string) =>
+      Promise.all(
+        Array.from({ length: 8 }, () =>
+          r.run("tool.preExecute", { ...toolPre(), orgId }, signal()),
+        ),
+      );
+    const count = (org: string) => seen.filter((x) => x === org).length;
+    const first = burst("a");
+    try {
+      await vi.waitFor(() => expect(count("a")).toBe(6));
+      const second = burst("b");
+      await vi.waitFor(() => expect([count("a"), count("b")]).toEqual([6, 6]));
+      b.open();
+      expect(await second).toEqual(Array(8).fill({ allowed: true }));
+      expect(count("a")).toBe(6);
+    } finally {
+      a.open();
+      b.open();
+    }
+    expect(await first).toEqual(Array(8).fill({ allowed: true }));
+  });
+
+  it("denies a queued policy group at its own deadline without invoking the hook", async () => {
+    const options = { timeoutMs: 5000 };
+    const { r, plugin } = setup(options);
+    const finish = gate();
+    const handler = vi.fn(() => finish.promise);
+    const src = plugin("alpha").on("tool.preExecute", handler, { mode: "policy" });
+    src.inflight.installGate = { source: {}, config: async () => 1, wait: async () => {} };
+    const run = () => r.run("tool.preExecute", toolPre(), signal());
+    const busy = Array.from({ length: 6 }, run);
+    try {
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(6));
+      options.timeoutMs = 100;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const settled = vi.fn();
+      const queued = run().then(settled);
+      await vi.advanceTimersByTimeAsync(60);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(40);
+      expect(settled).toHaveBeenCalledWith(
+        expect.objectContaining({ allowed: false, plugin: "alpha", cause: "timeout" }),
+      );
+      await queued;
+    } finally {
+      vi.useRealTimers();
+      finish.open();
+    }
+    expect(await Promise.all(busy)).toEqual(Array(6).fill({ allowed: true }));
+    expect(handler).toHaveBeenCalledTimes(6);
+  });
+
+  it("buffers a full org lane queue during a freeze and reports overflow separately", async () => {
+    const { r, plugin } = setup({ timeoutMs: 5000 });
+    const decision = gate();
+    const handler = vi.fn(() => {});
+    const src = plugin("alpha").on("tool.preExecute", handler, { mode: "policy" });
+    const wait = vi.fn(() => decision.promise);
+    src.inflight.installGate = { source: {}, config: async () => 1, wait };
+    const run = () => r.run("tool.preExecute", toolPre(), signal());
+    const pending = Array.from({ length: 6 + 256 }, run);
+    try {
+      await vi.waitFor(() => expect(wait).toHaveBeenCalledTimes(6));
+      const denied = await run();
+      expect
+        .soft(denied)
+        .toMatchObject({ allowed: false, plugin: "alpha", cause: "release_queue_full" });
+      expect(
+        ConversationEventSchema.safeParse({
+          type: "hook_denied",
+          payload: { ...denied, mount: "tool.preExecute", step: 1 },
+        }).success,
+      ).toBe(true);
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      decision.open();
+    }
+    const outcomes = await Promise.all(pending);
+    expect(outcomes.filter((o) => o.allowed)).toHaveLength(262);
+    expect(handler).toHaveBeenCalledTimes(262);
   });
 
   it("charges a policy group pause to the original hook deadline", async () => {

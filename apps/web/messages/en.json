@@ -4492,6 +4492,7 @@
         "cause": "Cause",
         "causes": {
           "deny": "Denied",
+          "release_queue_full": "Policy check queue full during upgrade",
           "hook_error": "Hook failed",
           "timeout": "Hook timed out"
         },

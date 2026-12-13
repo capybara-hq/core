@@ -25,7 +25,7 @@ export function preflightHeadroom(limit: number): number {
 export type PreflightLimit = "org" | "principal";
 
 /** Thrown when no slot frees in time; `limit` names what was full at the last attempt. */
-export type PreflightRefusal = (limit: PreflightLimit) => Error;
+export type PreflightRefusal = (limit: PreflightLimit, reason: "full" | "timeout") => Error;
 
 interface Waiter {
   principal: string;
@@ -45,6 +45,10 @@ interface OrgSlots {
 }
 
 export interface PreflightSlotOptions {
+  /** Separate policy release gates use the original hook deadline. Real preflight
+   * slots always keep the default short wait. */
+  maxWaitMs?: number;
+  maxWaiters?: () => number;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   now?: () => number;
@@ -77,16 +81,22 @@ export class PreflightSlots {
       : this.blocked(slots, principal, limit());
     if (blocked === undefined) return this.take(org, slots, principal, limit);
     const now = (this.options.now ?? (() => performance.now()))();
-    const waitMs = Math.min(PREFLIGHT_WAIT_MS, (deadlineAt ?? Number.POSITIVE_INFINITY) - now);
-    if (waitMs <= 0 || slots.waiters >= PREFLIGHT_WAITERS_PER_ORG) {
+    const waitMs = Math.min(
+      this.options.maxWaitMs ?? PREFLIGHT_WAIT_MS,
+      (deadlineAt ?? Number.POSITIVE_INFINITY) - now,
+    );
+    if (
+      waitMs <= 0 ||
+      slots.waiters >= (this.options.maxWaiters?.() ?? PREFLIGHT_WAITERS_PER_ORG)
+    ) {
       this.forgetIfIdle(org, slots);
-      throw this.refusal(blocked);
+      throw this.refusal(blocked, waitMs <= 0 ? "timeout" : "full");
     }
     return new Promise<() => void>((resolve, reject) => {
       const set = this.options.setTimer ?? ((run, ms) => setTimeout(run, ms).unref());
       const clear = this.options.clearTimer ?? ((timer) => clearTimeout(timer as NodeJS.Timeout));
       const expire = () => {
-        if (this.remove(org, slots, waiter)) reject(this.refusal(waiter.blocked));
+        if (this.remove(org, slots, waiter)) reject(this.refusal(waiter.blocked, "timeout"));
       };
       const abort = () => {
         if (this.remove(org, slots, waiter)) reject(new IsolatedRpcError("cancelled"));
@@ -163,6 +173,9 @@ export class PreflightSlots {
         waiter.blocked = blocked;
         continue;
       }
+      // Reserve before unlinking the last waiter so remove cannot forget the
+      // org between owners when only one slot is available.
+      const release = this.take(org, slots, principal, limit);
       this.remove(org, slots, waiter);
       // The served principal goes to the back of the turn order.
       const rest = slots.waiting.get(principal);
@@ -170,7 +183,7 @@ export class PreflightSlots {
         slots.waiting.delete(principal);
         slots.waiting.set(principal, rest);
       }
-      waiter.resolve(this.take(org, slots, principal, limit));
+      waiter.resolve(release);
       return;
     }
   }

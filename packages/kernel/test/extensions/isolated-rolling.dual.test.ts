@@ -22,9 +22,17 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionDrainingError, InflightTracker } from "../../src/extensions/inflight.js";
 import { InstallAttempts } from "../../src/extensions/install-attempts.js";
-import { type IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import {
+  IsolatedExtensionQuota,
+  IsolatedLanes,
+  IsolatedRejection,
+} from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
-import { IsolatedRpcError, LocalLaneDrain } from "../../src/extensions/isolated/rpc-frame.js";
+import {
+  IsolatedRpcError,
+  LocalLaneDrain,
+  SupersededBeforeAdmission,
+} from "../../src/extensions/isolated/rpc-frame.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -464,17 +472,23 @@ it("serves warm policy requests through real child processes across an install b
         throw error;
       }
     });
-    const wait = IsolatedLanes.prototype.waitForDecision;
-    vi.spyOn(IsolatedLanes.prototype, "waitForDecision").mockImplementation(async function (
-      this: IsolatedLanes,
+    // A's internal drain can be consumed by a successful rebind. Only record
+    // terminal refusals, including B's preflight before it can invoke a lane.
+    const preflight = IsolatedExtensionQuota.prototype.admitPreflight;
+    vi.spyOn(IsolatedExtensionQuota.prototype, "admitPreflight").mockImplementation(function (
+      this: IsolatedExtensionQuota,
       ...args
     ) {
-      try {
-        return await wait.apply(this, args);
-      } catch (error) {
+      const refused = (error: unknown): never => {
         const current = call.getStore();
-        if (current && error instanceof LocalLaneDrain) current.failure = error;
+        if (current && error instanceof IsolatedRejection) current.failure = error;
         throw error;
+      };
+      try {
+        const result = preflight.apply(this, args);
+        return result instanceof Promise ? result.catch(refused) : result;
+      } catch (error) {
+        return refused(error);
       }
     });
     const invoke = IsolatedLanes.prototype.invoke;
@@ -488,6 +502,7 @@ it("serves warm policy requests through real child processes across an install b
         const current = call.getStore();
         if (
           current &&
+          !(error instanceof SupersededBeforeAdmission) &&
           (error instanceof LocalLaneDrain ||
             (error instanceof IsolatedRpcError && error.code === "overloaded"))
         )
@@ -495,12 +510,19 @@ it("serves warm policy requests through real child processes across an install b
         throw error;
       }
     });
-    const frozenArrivals = new Set<number>();
-    // The short CI scenario must exercise both queues even on a fast machine.
+    const frozenArrivals = new Map<number, number>();
+    // Collect more than the default six same-principal preflights per replica,
+    // reproducing the frozen burst from the release CI even on fast machines.
     // The measurement run never extends the freeze.
     if (!reportPath)
       publisher.mockImplementationOnce(async (...args) => {
-        await vi.waitFor(() => expect(frozenArrivals.size).toBe(2), { timeout: 2500 });
+        await vi.waitFor(
+          () => {
+            expect(frozenArrivals.size).toBe(2);
+            expect(Math.min(...frozenArrivals.values())).toBeGreaterThan(6);
+          },
+          { timeout: 2500 },
+        );
         return publish(...args);
       });
     const report = await runRollingLoad({
@@ -524,7 +546,8 @@ it("serves warm policy requests through real child processes across an install b
         call.run({}, async () => {
           const app = apps.find((a) => ids.get(a) === replica);
           if (!app) throw new Error("Missing replica");
-          if (lanes(app).frozen) frozenArrivals.add(replica);
+          if (lanes(app).frozen)
+            frozenArrivals.set(replica, (frozenArrivals.get(replica) ?? 0) + 1);
           try {
             const pending = request(app, id);
             if (app === first) retiring.add(pending);
@@ -559,7 +582,8 @@ it("serves warm policy requests through real child processes across an install b
     });
     if (reportPath) await writeFile(reportPath, JSON.stringify(report, null, 2));
     const cutover = report.phases.at(-1);
-    expect.soft(cutover?.completed).toBe(cutover?.offered);
+    const incomplete = cutover?.samples.filter((s) => s.outcome !== "completed");
+    expect.soft(cutover?.completed, JSON.stringify(incomplete)).toBe(cutover?.offered);
     expect.soft(cutover?.frozenCompleted).toBe(cutover?.frozenOffers);
     expect(report.violations).toEqual([]);
     expect(report.phases.map((p) => p.laneStarts)).toEqual([0, 1, 2]);
