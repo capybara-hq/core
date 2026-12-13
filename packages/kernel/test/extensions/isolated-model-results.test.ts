@@ -5,6 +5,7 @@ import {
   ModelError,
   type ModelInfo,
 } from "@capybara-hq/plugin-sdk";
+import type { Redis } from "ioredis";
 import { expect, it, vi } from "vitest";
 import {
   inlineEmbedding,
@@ -16,7 +17,9 @@ import {
 } from "../../src/extensions/isolated/codecs/model-results.js";
 import { MODEL_TRANSFERS } from "../../src/extensions/isolated/codecs/model-transfer.js";
 import { IsolatedRpcError, IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import { encodeRecord } from "../../src/extensions/isolated/rpc-frame.js";
 import type { StreamHandler } from "../../src/extensions/isolated/rpc-stream.js";
+import { providerRegistryFor } from "../helpers/runtime.js";
 
 const parent = new AbortController().signal;
 const size = { width: 1, height: 1 };
@@ -57,10 +60,13 @@ async function roundTrip(
   call: ModelResultCall,
   run: () => Promise<ModelInfo[] | EmbedResult | ImageGenerateResult>,
 ) {
+  return transfer(call, (_, __, writer) => writeModelResult(call, run, writer));
+}
+
+async function transfer(call: ModelResultCall, handler: StreamHandler) {
   const a = new PassThrough(),
     b = new PassThrough();
   const sender = new IsolatedRpcPeer(a, b, { lease: "grant", transfers: MODEL_TRANSFERS });
-  const handler: StreamHandler = (_, __, writer) => writeModelResult(call, run, writer);
   const receiver = new IsolatedRpcPeer(b, a, {
     lease: "accept",
     transfers: MODEL_TRANSFERS,
@@ -95,6 +101,87 @@ it("delivers a credited list only after all pages", async () => {
   }));
   expect(await roundTrip({ method: "listModels" }, async () => list)).toEqual(list);
 });
+const chat = {
+  id: "first",
+  displayName: "Chat",
+  contextWindow: 1024,
+  maxOutputTokens: 128,
+  capabilities: { tools: false, vision: false, reasoning: false, midConversationSystem: false },
+};
+const catalog = [
+  { ...chat, parameters: [] },
+  { ...chat, id: "bad", parameters: null },
+  { ...chat, id: "missing", kind: "chat" },
+  { ...chat, id: "last", parameters: [] },
+];
+
+function mixedCatalog(count?: number) {
+  const data = new Map<string, string>();
+  const warn = vi.fn();
+  const listModels = vi.fn(async () => {
+    const rows = await transfer({ method: "listModels" }, async (_, __, writer) => {
+      for (const [index, value] of catalog.entries()) {
+        await writer.append(encodeRecord({ type: "item", index, value }, 4096));
+      }
+      if (count !== undefined) await writer.append(encodeRecord({ type: "complete", count }, 4096));
+    });
+    expect(data.size).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+    expect(rows).toStrictEqual(catalog);
+    return rows;
+  });
+  const registry = providerRegistryFor(
+    { list: () => [{ plugin: "p", capability: "model-provider@2", impl: { listModels } }] },
+    {
+      get: async (key: string) => data.get(key) ?? null,
+      set: async (key: string, value: string) => data.set(key, value),
+    } as unknown as Redis,
+    { warn },
+  );
+  return { registry, data, warn, listModels };
+}
+
+it("drops only invalid chat declarations after verifying the full mixed catalog", async () => {
+  const { registry, warn, listModels } = mixedCatalog(catalog.length);
+  const listed = await registry.list("org");
+  expect(listed[0]?.models.map((m) => m.id)).toEqual(["first", "last"]);
+  expect(warn.mock.calls).toEqual(
+    ["bad", "missing"].map((model) => [
+      "model dropped from the provider's list",
+      expect.objectContaining({ model, provider: "p", problem: "invalid parameter declarations" }),
+    ]),
+  );
+  await expect(registry.resolve("org", { provider: "p", model: "last" })).resolves.toMatchObject({
+    info: { id: "last" },
+  });
+  await expect(registry.resolve("org", { provider: "p", model: "bad" })).rejects.toMatchObject({
+    code: "agent.model_unavailable",
+  });
+  expect(listModels).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [2, "server"],
+  [undefined, "network"],
+] as const)("rejects a mixed catalog with final count %s without caching", async (count, kind) => {
+  const { registry, data, warn } = mixedCatalog(count);
+  await expect(registry.resolve("org", { provider: "p", model: "first" })).rejects.toMatchObject({
+    name: "ProviderListError",
+    cause: { kind },
+  });
+  expect(data.size).toBe(0);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("still requires an array for non-chat parameters", async () => {
+  await expect(
+    roundTrip(
+      { method: "listModels" },
+      async () => [{ ...chat, kind: "embedding", parameters: null }] as unknown as ModelInfo[],
+    ),
+  ).rejects.toMatchObject({ kind: "server" });
+});
+
 it.each([
   { ...result, vectors: [[1, 2]] },
   { ...result, vectors: [[1, 2], [3]] },

@@ -32,7 +32,7 @@ const image = z.strictObject({ mediaType: z.enum(IMAGE_MEDIA_TYPES), data: z.str
 const page = z.strictObject({ type: z.literal("item"), index: count, value: z.unknown() });
 const vector = z.array(z.number());
 // Common fields used before the registry applies its per-kind declaration and cache rules.
-const listing = z.strictObject({
+const listingFields = z.strictObject({
   id: z.string().min(1),
   displayName: z.string().min(1),
   kind: z.string().optional(),
@@ -49,11 +49,15 @@ const listing = z.strictObject({
     documents: z.boolean().optional(),
   }),
   streamIdleTimeoutMs: count.positive().max(2147483647).optional(),
-  parameters: z.array(z.unknown()),
+  parameters: z.unknown().optional(),
   embedding: z.unknown().optional(),
   imageGeneration: z.unknown().optional(),
   cache: z.unknown().optional(),
 });
+// Only chat parameters are validated per entry by ProviderRegistry.
+const listing = listingFields.refine(
+  (m) => m.kind === undefined || m.kind === "chat" || Array.isArray(m.parameters),
+);
 const itemLimit = 16 * 1024 * 1024;
 const maxBytes = 40 * 1024 * 1024;
 
