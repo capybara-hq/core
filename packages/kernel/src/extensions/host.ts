@@ -4079,11 +4079,21 @@ export class ExtensionHost {
       !this.stopping &&
       !p.inst.signal.aborted &&
       this.registry.current(p.inst.name) === p.inst;
-    const refresh = Promise.all([this.refreshDemandReplicaCount(), this.grantEpoch.ensureFresh()]);
-    await untilAborted(refresh, read).catch(() => {
-      for (const p of plans) p.failed = true;
-    });
+    // This replica's serving status commit advances the epoch (0244). A cached
+    // read can predate it and let the next poll invalidate our own launch check.
+    const refresh = Promise.all([
+      this.refreshDemandReplicaCount(),
+      this.grantEpoch.refreshAfterCommit(),
+    ]);
+    const epoch = await untilAborted(refresh, read).then(
+      ([, value]) => value,
+      () => undefined,
+    );
     await warmBatch(plans, read, async (p) => {
+      if (epoch === undefined) {
+        p.failed = true;
+        return;
+      }
       const { inst, lanes } = p;
       const check = this.isolatedWarmChecks.get(inst);
       if (!check || !current(p)) return;

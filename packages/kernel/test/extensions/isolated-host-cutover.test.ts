@@ -175,6 +175,34 @@ it("withdraws an installed revision as soon as its replacement SHA differs", asy
   expect(checkOld).not.toHaveBeenCalled();
 });
 
+it("skips startup launches when the post-commit epoch read fails despite a fresh cache", async () => {
+  const { host, previous, isolatedLanes, checkOld } = fixture("install");
+  const warn = vi.fn();
+  const prewarm = vi.fn(async () => true);
+  Object.assign(host, {
+    startupPending: new Set([previous]),
+    startupWarmMs: 5000,
+    capacity: () => ({ servingLanes: 1 }),
+    grantEpoch: { ensureFresh: async () => "1", refreshAfterCommit: async () => undefined },
+    log: { warn },
+    refreshDemandReplicaCount: async () => {},
+    orgLabels: { label: () => "other" },
+    laneDemand: { read: async () => [{ orgId: "a", demand: { unary: 1, stream: 0 } }] },
+  });
+  isolatedLanes.set(previous, {
+    startupWarmTargets: () => [{ mode: "org", orgId: "a", count: 1 }],
+    prewarm,
+    warmStatus: () => 0,
+  });
+  await host.warmBeforeServing(new AbortController().signal);
+  expect(checkOld).not.toHaveBeenCalled();
+  expect(prewarm).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith(
+    "Isolated startup prewarm degraded",
+    expect.objectContaining({ reason: "read_failed", ready: 0 }),
+  );
+});
+
 it.each(["timeout", "read_failed", "shortfall"])(
   "completes the startup gate with observable degraded counts on %s",
   async (reason) => {
@@ -198,7 +226,7 @@ it.each(["timeout", "read_failed", "shortfall"])(
       log: { warn },
       effective: { get: async () => ({ ok: true }) },
       laneDemand: store,
-      grantEpoch: { ensureFresh: async () => 1 },
+      grantEpoch: { refreshAfterCommit: async () => "1" },
       capacity: () => ({ servingLanes: 2 }),
       refreshDemandReplicaCount: async () => {},
       orgLabels: { label: () => "other" },
@@ -347,7 +375,7 @@ it("freezes cross-revision policy priority and pages past invalid config before 
     startupPending: new Set(list),
     startupWarmMs: 5000,
     capacity: () => ({ servingLanes: 1 }),
-    grantEpoch: { ensureFresh: async () => 1 },
+    grantEpoch: { refreshAfterCommit: async () => "1" },
     log: { warn },
     refreshDemandReplicaCount: async () => {},
     orgLabels: { label: () => "other" },
@@ -394,7 +422,7 @@ it("recounts first-pass lanes at the shared gate and refuses late startup after 
     pendingWorkers: [run],
     startupWarmMs: 120000,
     capacity: () => ({ servingLanes: 1 }),
-    grantEpoch: { ensureFresh: async () => 1 },
+    grantEpoch: { refreshAfterCommit: async () => "1" },
     log: { warn },
     refreshDemandReplicaCount: async () => {},
     orgLabels: { label: () => "other" },
@@ -449,7 +477,7 @@ it.each([
       startupPending: new Set(list),
       startupWarmMs: 5000,
       capacity: () => ({ servingLanes: limit }),
-      grantEpoch: { ensureFresh: async () => 1 },
+      grantEpoch: { refreshAfterCommit: async () => "1" },
       log: { warn: vi.fn() },
       refreshDemandReplicaCount: async () => {},
       orgLabels: { label: () => "other" },

@@ -22,6 +22,7 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionDrainingError, InflightTracker } from "../../src/extensions/inflight.js";
 import { InstallAttempts } from "../../src/extensions/install-attempts.js";
+import * as authorization from "../../src/extensions/isolated/authorization.js";
 import {
   IsolatedExtensionQuota,
   IsolatedLanes,
@@ -604,7 +605,34 @@ it("serves warm policy requests through real child processes across an install b
           }
         }),
       replace: async () => {
-        await start(2);
+        // Let the joining replica's epoch poll finish during the launch grant
+        // check, after its own serving status has committed (migration 0244).
+        const joining = new AsyncLocalStorage<ExtensionHost>();
+        const before = ExtensionHost.prototype.warmBeforeServing;
+        const pass = vi
+          .spyOn(ExtensionHost.prototype, "warmBeforeServing")
+          .mockImplementation(function (this: ExtensionHost, stop) {
+            return joining.run(this, () => before.call(this, stop));
+          });
+        const read = authorization.readIsolatedGrant;
+        let checks = 0;
+        const grant = vi
+          .spyOn(authorization, "readIsolatedGrant")
+          .mockImplementation(async (...args) => {
+            const host = joining.getStore();
+            if (host && ++checks === 2) {
+              // biome-ignore lint/complexity/useLiteralKeys: drive the real replica poll.
+              await host["grantEpoch"].refresh();
+            }
+            return read(...args);
+          });
+        try {
+          await start(2);
+          expect(checks).toBeGreaterThanOrEqual(2);
+        } finally {
+          grant.mockRestore();
+          pass.mockRestore();
+        }
         await vi.waitFor(() => expect(joined).toBe(true), { timeout: 10000 });
 
         // Stop routing before shutdown. Other replicas keep taking the fixed-rate
