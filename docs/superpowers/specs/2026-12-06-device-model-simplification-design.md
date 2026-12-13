@@ -299,6 +299,11 @@ the operation with `approval_signature_invalid`, logs it in `commands.log`, and 
   outside the sandbox on this computer without asking you, until 18:00"). It offers narrower
   delegations without `outside-sandbox` first.
 
+**Owner conversation defaults (December 13, #1556).** Start new conversations on owner
+devices in Request approval. When a conversation grant expires or is revoked, the composer
+shows that the grant ended and offers another authorization or Request approval. Other
+devices keep their configured defaults.
+
 **Machine consent from a signed statement (amendment 2026-12-12, phase 2).** The on-machine consent
 questions of §6.1 are: the outside-sandbox switch, the host-services switch, and a service's first
 start or "updated" digest. In phase 1 they can be answered only on the computer, by a dialog or by

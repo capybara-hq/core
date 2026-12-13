@@ -975,3 +975,47 @@ it("full access asks for delegation and offers narrower first", async () => {
     statement: wider.statement,
   });
 });
+
+it.each(["revocation", "expiry"])(
+  "offers another authorization for the same Auto profile after %s",
+  async (reason) => {
+    resetNavigation("/chat/c1");
+    const view = permissionsView({
+      profile: "full-access",
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "r1",
+      availability: permissionAvailability("supported"),
+    });
+    const expired = await signingRequest(
+      "delegation",
+      JSON.stringify({
+        conversationId: "c1",
+        kinds: ["directory"],
+        notBefore: Date.now() - 60000,
+        expiresAt: Date.now() - 1,
+      }),
+    );
+    const routes = {
+      ...chatRoutes("c1", { deviceId: "e1" }, view),
+      "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      "GET /api/v1/orgs/o1/devices/e1/delegations": () =>
+        json(200, { delegations: reason === "expiry" ? [expired] : [] }),
+      "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 1 }),
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache("/chat/c1", routes);
+    await waitFor(() => expect(modeButton().textContent).toContain("Grant ended"));
+    const user = userEvent.setup();
+    await user.click(modeButton());
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByRole("menuitemradio", { name: /^Request approval/ })).toBeTruthy();
+    await user.click(full(menu));
+    await user.click(await screen.findByRole("button", { name: "Use Auto" }));
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toMatchObject({
+        profile: "full-access",
+      }),
+    );
+  },
+);

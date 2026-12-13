@@ -877,7 +877,7 @@ export class ConversationsService {
     const deviceId = await this.devices.forNew(orgId, accountId, pick);
     const id = randomUUID();
     await this.permissions.lockInitial(orgId, id, deviceId);
-    const profile = await this.permissions.defaultProfile(orgId);
+    const profile = await this.permissions.defaultProfile(orgId, deviceId);
     const project = await this.bindingFor(orgId, accountId, deviceId, pick.project);
     const row = await this.db
       .insertInto("conversations")
@@ -1032,7 +1032,7 @@ export class ConversationsService {
   ): Promise<ConversationEvent[] | undefined> {
     const { id, orgId, accountId } = conv;
     await this.permissions.lockInitial(orgId, id, conv.deviceId);
-    const profile = await this.permissions.defaultProfile(orgId);
+    const profile = await this.permissions.defaultProfile(orgId, conv.deviceId);
     const project = await this.bindingFor(orgId, accountId, conv.deviceId, conv.project);
     // the project changed since its files were checked: the blocks would name another root
     if (extra.projectRoot !== undefined && extra.projectRoot !== project?.path) {

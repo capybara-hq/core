@@ -26,6 +26,8 @@ export type ModeMenuProps = {
   label: string;
   /** The key hint in the head ("⇧Tab to switch"); absent when the modes cannot change. */
   hint?: Extract<ConvMenuEntry, { kind: "label" }>["hint"];
+  /** Status in place of a selected mode when none is active. */
+  status?: string;
   modes: ModeMenuMode[];
   onPickMode(id: string): void;
   /**
@@ -122,7 +124,8 @@ export function ModeMenu(
   const [open, setOpen] = useState(false);
   const current = p.modes.find((m) => m.checked) ?? p.modes[0];
   const effort = p.effort?.items.find((i) => i.checked);
-  const name = [p.label, current?.label, effort ? `${p.effort?.label} ${effort.label}` : undefined]
+  const value = p.status ?? current?.label;
+  const name = [p.label, value, effort ? `${p.effort?.label} ${effort.label}` : undefined]
     .filter((x) => x !== undefined)
     .join(": ");
   return (
@@ -146,7 +149,7 @@ export function ModeMenu(
           // locked: the reason on hover, as a locked picker's
           title={
             p.named && current
-              ? `${current.label}: ${p.locked ?? current.description}`
+              ? `${value}: ${p.locked ?? current.description}`
               : (p.locked ?? current?.description)
           }
           data-locked={p.locked !== undefined ? "true" : undefined}
@@ -154,7 +157,7 @@ export function ModeMenu(
         >
           {current ? <Icon name={current.icon} size={14} /> : null}
           <span className="cb-picker-value" data-part="picker-value">
-            {current?.label}
+            {value}
           </span>
           <Icon name="chevron-down" size={12} />
         </Button>

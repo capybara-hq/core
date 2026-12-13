@@ -111,6 +111,15 @@ afterEach(() => {
 });
 
 describe("the approvals of a device with an owner", () => {
+  it("uses compact text for empty grants and computer permissions", async () => {
+    await render(dev(true));
+    for (const id of ["delegations", "consents"]) {
+      const section = document.getElementById(id) as HTMLElement;
+      const empty = await within(section).findByText(en.signing.none);
+      expect(empty.closest('[data-part="empty-state"]')).toBeNull();
+    }
+  });
+
   it("owner device shows approvals, not network", async () => {
     await render(dev(true));
     const section = await screen.findByRole("region", { name: E.approvals.title });

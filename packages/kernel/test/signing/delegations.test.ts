@@ -890,6 +890,18 @@ it("first send cannot select automatic permissions before a conversation exists 
   expect(result.json().error?.code, result.body).toBe("delegation_required");
 });
 
+it("defaults new owner conversations to Request approval", async () => {
+  const created = await req({
+    method: "POST",
+    url: orgPath("/conversations"),
+    payload: { agentId, deviceId },
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  const id = created.json().conversation.id;
+  const current = await req({ method: "GET", url: orgPath(`/conversations/${id}/permissions`) });
+  expect(current.json().profile).toBe("request-approval");
+});
+
 it("Approve for me signs only the chosen scope and still asks outside it", async () => {
   await enroll();
   const pending = await change("approve-for-me");

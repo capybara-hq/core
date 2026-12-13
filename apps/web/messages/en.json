@@ -2248,6 +2248,7 @@
         "confirm": "Use Auto",
         "cancel": "Cancel"
       },
+      "grantMissing": "Grant ended · Renew or request approval",
       "unconfirmed": "Last confirmed permissions. Refreshing before they can change again.",
       "unconfirmedFailed": "Couldn't confirm the current permissions. The value shown is the last confirmed one.",
       "refresh": "Refresh",
