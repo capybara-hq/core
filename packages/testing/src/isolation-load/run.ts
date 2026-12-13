@@ -130,6 +130,8 @@ export interface RunOptions {
   };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** Test seam for short smokes that must complete cold startup before their timed windows. */
+  beforeDrive?: (arm: Arm, infra: Infra) => Promise<void>;
   /** Progress lines. */
   log?: (line: string) => void;
 }
@@ -329,6 +331,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         ...(options.stall && { stallDirectory: join(options.outDir, "stall") }),
       });
       try {
+        await options.beforeDrive?.(arm, infra);
         const diagnosticPids = infra.diagnostics
           ? {
               driver: process.pid,

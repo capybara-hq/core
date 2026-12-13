@@ -1071,6 +1071,26 @@ describe.skipIf(isolationSkip !== null)(
         },
         outDir: dir,
         mixes: ["reference"],
+        // A cold model lane can outlast the entire first window. Require one verified
+        // provider completion before collecting samples in each arm, including fairness.
+        runner: (options) =>
+          runIsolationLoad({
+            ...options,
+            async beforeDrive(arm, infra) {
+              const { model } = upstreamUrls(infra, arm.kind);
+              const ready = await arm.call(
+                0,
+                "model",
+                { url: `${model}/stream`, deltas: 8, intervalMs: 50 },
+                randomUUID(),
+              );
+              if (!ready.ok)
+                throw new Error(
+                  `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name})`,
+                );
+              expect(ready.answer.deltas).toBe(8);
+            },
+          }),
         ramp: {
           startMembers: 200,
           growth: 2,

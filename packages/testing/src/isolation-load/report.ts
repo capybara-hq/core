@@ -648,7 +648,7 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
         arm.model.firstDelta.count !== warm.count ||
         arm.model.deltasPerSecond.count !== warm.count
       )
-        return `model samples missing in the ${arm.kind} arm`;
+        return `model samples missing in the ${arm.kind} arm (${calls} steady calls, ${failures} failed, ${warm.count} warm successes, ${arm.model.firstDelta.count} first deltas, ${arm.model.deltasPerSecond.count} rates)`;
       if (failures > 0) {
         const reason =
           arm.kind === "isolated"
