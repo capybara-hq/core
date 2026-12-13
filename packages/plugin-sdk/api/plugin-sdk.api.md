@@ -1871,11 +1871,21 @@ export interface DialInHandler {
 // @public
 export type DialInKernelFrame =
 /**
+* Protocol 9 only, after hello validation and before provider admission or `ready`.
+* The kernel supplies the enrollment fence and a fresh challenge for this attempt.
+* Failed, missing, late or mismatched replies keep the machine unavailable.
+*/
+    {
+    type: "settle";
+    fence: string;
+    challenge: string;
+}
+/**
 * The kernel accepted the hello (the provider's `onHello` answered ok). `maxFrameBytes` is the
 * connection's effective frame capacity: the smaller of the machine's `transport.maxFrameBytes`
 * and the kernel's limit. Neither side sends a larger frame on this connection.
 */
-    {
+| {
     type: "ready";
     connectionId: string;
     maxFrameBytes: number;
@@ -1926,6 +1936,18 @@ export type DialInMachineFrame = {
         binaryStreamData?: true;
     };
     body: unknown;
+}
+/**
+* Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
+* Set `ok: true` only after verifying all pre-upgrade work and host services have stopped.
+* The gateway must check the authenticated enrollment, session and exact challenge
+* before clearing the matching debt. The receipt selects no work and grants no authority.
+*/
+| {
+    type: "settled";
+    fence: string;
+    challenge: string;
+    ok: boolean;
 }
 /** The answer to the kernel's `req` with the same `id`. */
 | {
