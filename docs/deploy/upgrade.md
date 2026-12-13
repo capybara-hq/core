@@ -61,9 +61,15 @@ For HTTP 409 `extension.cutover_blocked`, check `error.details` for the reason.
 
 - `warm_capacity` gives the shortfall in `missingWarmTargets`. The platform audit event
   `extension.cutover_blocked` and replica log identify the reporting replica and the count.
-- For `failing` or `not_configured`, restore the isolation checks or configure isolation
-  on all replicas. For `unknown_protocol`, finish rolling out compatible kernel versions.
-  Check the writer logs for the affected replicas before retrying.
+- `unknown` means the attempt has no recorded cause. Check the writer logs for replica
+  health at the time of the attempt. For `failing` or `not_configured`, restore the isolation
+  checks or configure isolation. For `unknown_protocol`, finish rolling out compatible
+  kernel versions. A later health reading cannot establish why the upgrade stopped.
+
+The early check covers only the plugin's serving limit. Other plugins share the node's
+sandbox memory and engine launch limits. Those resources can become available during
+preparation, so the guard checks each launch. Contention can still cause a wait or timeout
+even when the plugin has enough serving slots. Check node and engine usage before retrying.
 
 ### Policy hooks during an isolated upgrade
 

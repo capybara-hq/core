@@ -195,7 +195,9 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   both revisions at once. Reserve at least one free serving lane for the replacement alongside
   the old lane, and more if the replacement has multiple warm targets. For a busy plugin,
   raise `extensionHost.capacity.servingLanes` or wait for load to drop and idle lanes to
-  retire before retrying. See [Upgrade capacity](upgrade.md#upgrade-capacity). If the target
+  retire before retrying. The early check covers this plugin only. Other plugins share
+  node memory and engine launch limits, so a launch can still wait or time out.
+  See [Upgrade capacity](upgrade.md#upgrade-capacity). If the target
   needs review, approve that exact revision and retry the upgrade. Approval alone leaves the current version in service.
   Each replica prepares the replacement before the writer publishes it. Preparation allows
   only additive migrations, even if a destructive change carries a waiver. An aborted attempt

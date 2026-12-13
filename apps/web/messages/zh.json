@@ -5479,6 +5479,7 @@
         "extensionDbLoginRetryRequested": "重试了扩展的数据库登录",
         "extensionDbLoginVerifierReasserted": "恢复了扩展的数据库登录密码",
         "extensionDataPurgeConfirmed": "确认删除扩展的数据",
+        "extensionCutoverBlocked": "插件升级因副本预热容量不足而中止",
         "extensionRevisionGranted": "审阅权限后授权了扩展版本",
         "extensionFullAccessContinued": "为扩展的新版本延续了完全访问",
         "extensionFullAccessRetired": "撤除了扩展版本因主机无隔离而需的完全访问",

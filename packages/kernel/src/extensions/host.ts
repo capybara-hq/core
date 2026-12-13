@@ -3839,6 +3839,8 @@ export class ExtensionHost {
       // Preserve the serving snapshot while warming its replacement. Count only ready,
       // non-closing lanes on A. Temporary charges (e.g. a retiring child) can still
       // clear, so quota.atCapacity alone must never reject the attempt.
+      // Node memory and engine launch limits are shared across plugins. Their
+      // snapshots cannot establish a lasting shortage. The guard checks each launch.
       const serving = stage.previous
         ? this.isolatedLanes.get(stage.previous)?.warmTargets()
         : undefined;

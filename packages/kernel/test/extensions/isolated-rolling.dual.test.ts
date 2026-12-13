@@ -22,7 +22,7 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionDrainingError, InflightTracker } from "../../src/extensions/inflight.js";
 import { InstallAttempts } from "../../src/extensions/install-attempts.js";
-import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { type IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { IsolatedRpcError, LocalLaneDrain } from "../../src/extensions/isolated/rpc-frame.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -290,6 +290,25 @@ it("serves warm policy requests through real child processes across an install b
           .where("name", "=", name)
           .executeTakeFirstOrThrow()
       ).sha256;
+    // A closing child keeps its serving charge until removal succeeds. A and B
+    // fit exactly once that charge clears. Exercise the real quota and its wakeup.
+    const retiringHost = first.get(ExtensionHost) as unknown as {
+      capacity(): IsolatedCapacity;
+      quota: Map<string, IsolatedExtensionQuota>;
+    };
+    const firstLimits = retiringHost.capacity();
+    vi.spyOn(retiringHost, "capacity").mockReturnValue({ ...firstLimits, servingLanes: 2 });
+    const quota = retiringHost.quota.get(name);
+    const closing = quota?.process("serving");
+    if (!quota || !closing) throw new Error("Expected a spare serving charge");
+    const removing = gate();
+    quota.retryRemoval(async () => {
+      removing.open();
+      await release.promise;
+    }, closing.release);
+    await removing.promise;
+    expect(quota.atCapacity("serving")).toBe(true);
+    expect(lanes(first).warmTargets()).toHaveLength(1);
     const warm = IsolatedLanes.prototype.prewarm;
     let preparing = 0;
     vi.spyOn(IsolatedLanes.prototype, "prewarm").mockImplementation(async function (
@@ -298,11 +317,9 @@ it("serves warm policy requests through real child processes across an install b
       signal,
       reason,
     ) {
-      if (reason === "cutover" && ++preparing === 2) {
-        paused.open();
-        await release.promise;
-      }
-      return warm.call(this, targets, signal, reason);
+      const result = warm.call(this, targets, signal, reason);
+      if (reason === "cutover" && ++preparing === 2) paused.open();
+      return result;
     });
     const publish = store.publish.bind(store);
     const publisher = vi.spyOn(store, "publish");
@@ -316,6 +333,8 @@ it("serves warm policy requests through real child processes across an install b
     expect(preparing).toBe(0);
     await Promise.all(apps.map((app) => app.get(ExtensionLifecycle).reconcile("periodic")));
     await Promise.race([update, paused.promise]);
+    expect(preparing).toBe(2);
+    expect(quota.atCapacity("serving")).toBe(true);
     expect(await current()).toBe(a);
     expect(publisher).not.toHaveBeenCalled();
     await expect(install()).rejects.toMatchObject({ code: "conflict" });

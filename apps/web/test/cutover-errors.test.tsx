@@ -13,6 +13,7 @@ afterEach(cleanup);
 it.each(["zh", "en"] as const)("explains how to unblock an isolated upgrade (%s)", (locale) => {
   for (const [reason, text] of Object.entries({
     warm_capacity: "servingLanes",
+    unknown: locale === "zh" ? "检查平台日志" : "Check the platform logs",
     failing: locale === "zh" ? "隔离检查" : "isolation check",
     not_configured: locale === "zh" ? "配置隔离" : "Configure isolation",
     unknown_protocol: locale === "zh" ? "升级所有副本" : "Upgrade all replicas",

@@ -596,16 +596,12 @@ export class InstallAttempts {
         "The prior revision is still installed. Increase extensionHost.capacity.servingLanes or retry when load drops.",
         [{ reason: "warm_capacity", missingWarmTargets: missing }],
       );
-    const blockers = await this.blockers(permit.plugin);
-    if (blockers.length)
-      return new ApiError(
-        "extension.cutover_blocked",
-        "The prior revision is still installed. Upgrade all replicas and restore isolation before retrying.",
-        blockers.map(({ reason }) => ({ reason })),
-      );
+    // Replica health can change independently after an abort. Only a diagnosis
+    // committed with this attempt can explain it to the caller.
     return new ApiError(
-      "conflict",
-      "The isolated update expired or was cancelled. The prior revision remains installed.",
+      "extension.cutover_blocked",
+      "The isolated update stopped. The prior revision remains installed. Check the platform logs before retrying.",
+      [{ reason: "unknown" }],
     );
   }
 }

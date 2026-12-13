@@ -5491,6 +5491,7 @@
         "extensionDbLoginRetryRequested": "Retried an extension's database login",
         "extensionDbLoginVerifierReasserted": "Restored an extension's database login password",
         "extensionDataPurgeConfirmed": "Confirmed deleting an extension's data",
+        "extensionCutoverBlocked": "Plugin upgrade stopped because a replica lacked capacity to warm the replacement",
         "extensionRevisionGranted": "Granted an extension revision after reviewing its permissions",
         "extensionFullAccessContinued": "Continued an extension's full access for a new revision",
         "extensionFullAccessRetired": "Retired an extension revision's host-isolation full access",
