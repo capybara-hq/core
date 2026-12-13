@@ -22,7 +22,7 @@ export function bindViewerCaller(caller: object, value: Invocation): void {
 export async function withViewerCaller<T>(caller: object, run: () => Promise<T>): Promise<T> {
   const value = verified.get(caller);
   verified.delete(caller);
-  const slot = value ? { value } : {};
+  const slot: { value?: Invocation } = value ? { value } : {};
   try {
     return await invocation.run(slot, run);
   } finally {
