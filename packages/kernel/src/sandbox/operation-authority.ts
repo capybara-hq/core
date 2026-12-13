@@ -911,7 +911,10 @@ export class SandboxOperationAuthority {
         (opts.crossing !== "site-access" ||
           (await hasUnattendedTaskRun(this.db.db, ctx.actor.runId)));
     }
+    const effectiveProfile: PermissionProfile = unattended ? "request-approval" : view.profile;
     const base = await this.baseScopeLocked({
+      accountId: ctx.actor.accountId,
+      effectiveProfile,
       orgId: ctx.orgId,
       deviceId: ctx.deviceId,
       root,
@@ -944,15 +947,6 @@ export class SandboxOperationAuthority {
         ctx.actor.runId &&
         (await unattendedTaskRunOf(this.db.db, ctx.actor.runId)),
     );
-    const delegation =
-      view.owner && (!unattended || taskApproval)
-        ? await liveDelegation(this.db.db, {
-            ...subject,
-            accountId: ctx.actor.accountId,
-            runId: ctx.actor.runId,
-          })
-        : undefined;
-    const effectiveProfile: PermissionProfile = unattended ? "request-approval" : view.profile;
     // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
     // here, but provisioning is not an admitted operation: the lifecycle lease creates the
     // instance and records its evidence before the first operation is admitted
@@ -1014,7 +1008,7 @@ export class SandboxOperationAuthority {
       fullConsent: view.profile === "full-access",
       unattended,
       ...(taskApproval && { taskApproval }),
-      ...(delegation && { delegation }),
+      ...((!unattended || taskApproval) && base.delegation && { delegation: base.delegation }),
       // the review and admission see the recorded context's verdict, never a wider one
       availability: withheld ?? view.availability,
       admissionRefusal: withheld?.reason ?? null,
@@ -1068,6 +1062,8 @@ export class SandboxOperationAuthority {
    * operation, no provider call. Admission and the recorded permission context both read it here.
    */
   private async baseScopeLocked(input: {
+    accountId: string;
+    effectiveProfile: PermissionProfile;
     orgId: string;
     deviceId: string;
     root: PermissionRoot;
@@ -1080,6 +1076,16 @@ export class SandboxOperationAuthority {
     const { orgId, deviceId } = input;
     const { policy, sandbox, hostCeiling, hostRefusal, description, changeHint, owner } =
       await this.facts.readDevice(orgId, deviceId);
+    // Resolve once under the authority locks, even on a run's first command.
+    const delegation = owner
+      ? await liveDelegation(this.db.db, {
+          orgId,
+          deviceId,
+          accountId: input.accountId,
+          rootConversationId: input.root.id,
+          runId: input.runId,
+        })
+      : undefined;
     const place = await this.rules.workingPlace(input);
     const { workingRoot, projectRoot } = place;
     const projectWriteAuthority = owner
@@ -1093,6 +1099,7 @@ export class SandboxOperationAuthority {
           rootConversationId: input.root.id,
           runId: input.runId,
           place,
+          authority: { delegation, fullAccess: input.effectiveProfile === "full-access" },
           enforceFrame: input.enforceSignatureFrame === true,
           ...(projectWriteAuthority && { project: projectWriteAuthority }),
         })
@@ -1115,6 +1122,7 @@ export class SandboxOperationAuthority {
       projectWriteAuthority:
         projectWriteAuthority?.state === "applied" ? undefined : projectWriteAuthority,
       rules,
+      delegation,
       grant,
       grantHosts,
       allowedHosts,
@@ -1310,6 +1318,8 @@ export class SandboxOperationAuthority {
         root.project_name ?? undefined,
       );
       base = await this.baseScopeLocked({
+        accountId: input.accountId,
+        effectiveProfile,
         orgId: input.orgId,
         deviceId,
         root,

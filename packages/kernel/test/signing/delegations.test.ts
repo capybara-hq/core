@@ -23,6 +23,7 @@ import {
   SigningRequests,
 } from "../../src/signing/signing-requests.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
+import { ToolAskReview } from "../../src/tools/tool-review.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
@@ -141,8 +142,12 @@ beforeEach(async () => {
           return "resumed";
         case "signed":
           return { applied: true };
-        case "exec":
-          if ((r.args as { command: string }).command === "curl db")
+        case "exec": {
+          const { command, scope } = r.args as {
+            command: string;
+            scope: { rules: { privateHosts: string[] } };
+          };
+          if (command === "curl db" && !scope.rules.privateHosts.includes(host))
             return {
               exitCode: 7,
               stdout: "",
@@ -152,6 +157,7 @@ beforeEach(async () => {
               network: { asks: [host], privateAccess: [] },
             };
           return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+        }
         default:
           return null;
       }
@@ -604,14 +610,96 @@ it.each(automationScenarios)("automation delegation checks %s", async (scenario)
     signingRequests: [{ statement: { kind: "directory" } }],
   });
 });
-it("a delegated private address is granted only for this run", async () => {
+const fetchPrivate = () => run({ command: "curl db", description: "Fetch" });
+const lastExec = () => machine.frames.findLast((f) => f.type === "req" && f.op === "exec");
+
+it("Full access sends the signed private host on the first exec of each user run", async () => {
+  await enroll();
+  const signed = await delegate({
+    conversationId,
+    kinds: ["private-host"],
+    hosts: [host, "192.168.3.52:4556"],
+  });
+  expect(coversExpansion(signed, true, { writeDirectories: [], hosts: [] })).toBe(false);
+  expect((await change()).statusCode).toBe(200);
+  for (const count of [2, 3]) {
+    const start = machine.frames.length;
+    await fetchPrivate();
+    expect((await waitForTerminal(db, conversationId, count, 20000)).at(-1)?.type).toBe(
+      "run_finished",
+    );
+    expect(
+      machine.frames.slice(start).filter((f) => f.type === "req" && f.op === "exec"),
+    ).toMatchObject([
+      {
+        args: {
+          command: "curl db",
+          scope: { rules: { privateHosts: ["192.168.3.52:4556", host], approvals: [signed] } },
+        },
+      },
+    ]);
+  }
+  expect(
+    await db
+      .selectFrom("approvals")
+      .select("id")
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "network")
+      .execute(),
+  ).toEqual([]);
+});
+
+it.each(["uncovered", "expired", "revoked"])(
+  "Full access asks for a private host when %s",
+  async (state) => {
+    await enroll();
+    await delegate({
+      conversationId,
+      kinds: ["private-host"],
+      hosts: [state === "uncovered" ? "other.corp:5432" : host],
+    });
+    expect((await change()).statusCode).toBe(200);
+    if (state !== "uncovered") {
+      await fetchPrivate();
+      await waitForTerminal(db, conversationId, 2, 20000);
+      expect(lastExec()).toMatchObject({ args: { scope: { rules: { privateHosts: [host] } } } });
+      await db
+        .updateTable("device_delegations")
+        .set(
+          state === "expired"
+            ? { created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) }
+            : { revoked_at: new Date() },
+        )
+        .where("conversation_id", "=", conversationId)
+        .execute();
+    }
+    await fetchPrivate();
+    expect(await nextAsk()).toMatchObject({
+      kind: "network",
+      detail: { signingRequests: [{ statement: { kind: "private-host", subject: host } }] },
+    });
+    expect(lastExec()).toMatchObject({
+      args: {
+        command: "curl db",
+        scope: { rules: { privateHosts: state === "uncovered" ? ["other.corp:5432"] : [] } },
+      },
+    });
+  },
+);
+
+it("Approve for me reviews a covered private address before granting it for this run", async () => {
   await enroll();
   const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
-  expect(coversExpansion(signed, true, { writeDirectories: [], hosts: [] })).toBe(false);
+  const review = vi
+    .spyOn(kernel.app.get(ToolAskReview), "review")
+    .mockResolvedValue({ decision: "allow", reason: "Test address" });
   scriptMessages(followPrivateGrant);
-  expect((await change()).statusCode).toBe(200);
+  expect((await change("approve-for-me")).statusCode).toBe(200);
   await run({ command: "curl db", description: "Fetch" });
   await waitForTerminal(db, conversationId, 2, 20000);
+  expect(review).toHaveBeenCalledWith(
+    expect.objectContaining({ title: "Reach a private network address" }),
+  );
   const row = await db
     .selectFrom("approvals")
     .selectAll()
@@ -624,7 +712,7 @@ it("a delegated private address is granted only for this run", async () => {
   expect(row).toMatchObject({
     status: "approved",
     scope: "once",
-    detail: { decisionSource: "full-access", grantedHosts: [host] },
+    detail: { decisionSource: "review-model", grantedHosts: [host] },
   });
   expect(
     await db

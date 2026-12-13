@@ -1,10 +1,12 @@
 import {
+  delegationAdmits,
   machineWriteRootRefusal,
   OPERATION_RULES_MAX_APPROVALS,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
   type OperationRules,
   operationRulesApprovalsFit,
+  parseDelegationBody,
   parseOperationRules,
   parseSignedApproval,
   SandboxScopeDeniedError,
@@ -26,7 +28,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
+import { liveDelegation } from "../signing/live-delegation.js";
 import {
   type ProjectWriteAuthority,
   projectSignatureState,
@@ -125,7 +127,7 @@ export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
 
 /**
  * The private hosts an operation on a device with an owner may reach: the device's remembered
- * hosts plus the run's grants, lowercased, deduplicated and sorted. A grant that is no single
+ * hosts plus delegated or reviewed hosts, lowercased, deduplicated and sorted. A grant that is no single
  * private host the rules can carry (a wildcard pattern, a metadata address) is left out: public
  * hosts are open anyway, and metadata never is.
  */
@@ -216,6 +218,7 @@ export class OperationRulesService {
     deviceId: string;
     runId?: string | undefined;
     place: WorkingPlace;
+    authority?: { delegation: SignedApproval | undefined; fullAccess: boolean };
     enforceFrame?: boolean;
     project?: ProjectWriteAuthority;
   }): Promise<OperationRules> {
@@ -245,22 +248,33 @@ export class OperationRulesService {
       const approval = currentCrossingApproval(row.signature, epoch, "private-host", row.host, now);
       return approval ? [{ ...row, approval }] : [];
     });
-    const run = input.runId
-      ? await this.grants.runGrants({ orgId, deviceId, runId: input.runId })
-      : undefined;
-    const delegation = run
-      ? await liveDelegation(this.db.db, {
-          orgId,
-          deviceId,
-          rootConversationId,
-          accountId: run.source.accountId,
-          runId: input.runId,
-        })
-      : undefined;
-    const delegatedHosts =
-      run?.hosts.filter((host) =>
-        coversExpansion(delegation, false, { writeDirectories: [], hosts: [host] }),
-      ) ?? [];
+    // A task or a reviewed profile still needs a grant in this run tree. Only interactive
+    // Full access can use the signed conversation host list before any network ask.
+    const run =
+      input.runId && !input.authority?.fullAccess
+        ? await this.grants.runGrants({ orgId, deviceId, runId: input.runId })
+        : undefined;
+    const delegation = input.authority
+      ? input.authority.delegation
+      : run
+        ? await liveDelegation(this.db.db, {
+            orgId,
+            deviceId,
+            rootConversationId,
+            accountId: run.source.accountId,
+            runId: input.runId,
+          })
+        : undefined;
+    const body = delegation && parseDelegationBody(delegation.statement.subject);
+    const candidates =
+      input.authority?.fullAccess && body?.conversationId === rootConversationId
+        ? body.hosts
+        : run?.hosts;
+    const delegatedHosts = body
+      ? (candidates ?? []).filter((host) =>
+          delegationAdmits(body, { kind: "private-host", host }, now.getTime()),
+        )
+      : [];
     const rules = ownerOperationRules({
       place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
       directories: signedDirectories.filter(({ path }) => path !== blocked),
