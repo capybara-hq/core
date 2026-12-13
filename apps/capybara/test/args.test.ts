@@ -136,6 +136,9 @@ describe("parseCli", () => {
   });
 
   it("extensions review / approve", () => {
+    expect(parseCli(["extensions", "check-realms"])).toEqual({
+      command: "extensions-check-realms",
+    });
     expect(parseCli(["extensions", "review"])).toEqual({ command: "extensions-review" });
     expect(parseCli(["extensions", "approve", "todo"])).toEqual({
       command: "extensions-approve",

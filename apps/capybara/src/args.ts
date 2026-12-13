@@ -38,6 +38,7 @@ export type Command =
       passwordFile?: string;
     }
   | { command: "admin-grant"; login: string; grant: boolean }
+  | { command: "extensions-check-realms" }
   | { command: "extensions-review" }
   | {
       command: "extensions-approve";
@@ -119,6 +120,7 @@ export const USAGE = `Usage:
   capybara extensions disable <name>           Disable an installed extension on the deployment
   capybara extensions uninstall <name>         Remove a disabled extension's install record (its
                                                data is kept)
+  capybara extensions check-realms             List live grants missing required full access (read only)
   capybara extensions review                   List extensions awaiting permission approval and
                                                the permissions they add (runs kernel
                                                migrations first)
@@ -337,6 +339,7 @@ export function parseCli(argv: string[]): Command {
       "enable",
       "disable",
       "uninstall",
+      "check-realms",
       "review",
       "approve",
       "db-login",
@@ -354,8 +357,9 @@ export function parseCli(argv: string[]): Command {
     if (sub !== "approve" && sub !== "install" && v.yes !== undefined) {
       throw new UsageError("--yes is only valid for extensions approve and extensions install");
     }
-    if (sub === "review" || sub === "list") {
+    if (sub === "review" || sub === "list" || sub === "check-realms") {
       if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`);
+      if (sub === "check-realms") return { command: "extensions-check-realms" };
       return { command: sub === "review" ? "extensions-review" : "extensions-list" };
     }
     if (sub === "db-login") {

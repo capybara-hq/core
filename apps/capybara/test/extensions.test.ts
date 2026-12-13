@@ -181,6 +181,12 @@ describe("capybara extensions review / approve: config-declared extensions", () 
     expect(review.stdout).toMatch(/no extensions await/i);
   }, 60_000);
 
+  it("checks recorded realms without loading extensions or connecting to Redis", async () => {
+    const result = await run(["extensions", "check-realms"], "", []);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([]);
+  });
+
   it("a granted extension blocked only by a provider without a grant names the provider", async () => {
     const plugins = [PERM_A, PERM_DEP];
     await grantConfigured(plugins, "perm-dep");

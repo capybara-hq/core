@@ -9,7 +9,14 @@ import {
   PROVIDER_CONTRACTS,
   permissionCatalogMatches,
 } from "@capybara-hq/plugin-sdk";
-import { type ExecutionRealm, fullAccessKey } from "./revision-grants.js";
+
+export type ExecutionRealm = "server" | "browser" | "device";
+export const EXECUTION_REALMS: readonly ExecutionRealm[] = ["server", "browser", "device"];
+
+/** The kernel-generated permission key of full access in one realm, revocable on its own. */
+export function fullAccessKey(realm: ExecutionRealm): string {
+  return `execution.full-access:${realm}`;
+}
 
 /**
  * The catalog-driven execution decision (extension permission model spec, "Purpose and boundary";

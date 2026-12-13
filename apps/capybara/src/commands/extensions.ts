@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import {
   type AdminExtensionView,
+  checkGrantRealms,
+  createDb,
   type ExtensionCli,
   ExtensionDbLoginReconcileModule,
   ExtensionDbLoginReconciler,
@@ -10,6 +12,7 @@ import {
   type KernelConfig,
   KernelConfigSchema,
   type KernelLogger,
+  kernelDb,
   loadConfig,
   openExtensionCli,
   type PendingExtension,
@@ -106,6 +109,33 @@ const OBJECT_STORE_HINT =
 /** 包读不到的说明（对象存储里的包换成可操作的提示）。 */
 const unreadable = (v: AdminExtensionView): string =>
   v.error?.includes("object storage is not available") ? OBJECT_STORE_HINT : (v.error ?? "");
+
+/** A single read of the existing schema. Do not start the management context or run migrations. */
+export async function runExtensionsCheckRealms(
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  io: ExtensionsIo,
+): Promise<number> {
+  try {
+    const config = await loadConfig(env);
+    log.addSecrets(secretValues(KernelConfigSchema, config));
+    const db = createDb(config.db.url, 1, undefined, {
+      connectTimeoutMs: config.db.connectTimeoutMs,
+    });
+    try {
+      const findings = await checkGrantRealms(kernelDb(db));
+      io.stdout.write(`${JSON.stringify(findings, null, 2)}\n`);
+      return findings.length ? 2 : 0;
+    } finally {
+      await db.destroy();
+    }
+  } catch {
+    io.stderr.write(
+      "capybara: cannot check grant realms. Check database access and apply the upgrade migrations first.\n",
+    );
+    return 1;
+  }
+}
 
 /**
  * `capybara extensions review`: lists every extension whose revision is not admitted by its own

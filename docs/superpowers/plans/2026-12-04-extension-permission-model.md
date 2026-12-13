@@ -190,6 +190,12 @@ plugins CI force isolation through test config, never through the catalog.
 
 ### Wave 1.3
 
+**1.2e / 1.3a follow-up (#1519, deferred for automatic promotion).** The automatic
+`planPromotion` path leaves a candidate needing full access pending for human review.
+Carrying covered realms and their full-access keys from a verified source grant and emitting
+`extension.full_access_continued` in the promotion transaction remain open for this path.
+The separate catalog review and confirm flow already handles reviewed continuity.
+
 **Shared files:** test lists → 1.3a. `config/schema.ts` and `docs/config.md` → 1.3c
 (`bootstrap.approvedReviews` and `extensionPermissions.autoApprove`). `extensions-admin.ops.ts`
 and `exclusions.ts` → none this wave.

@@ -259,6 +259,24 @@ export interface RevisionFacts {
   required: boolean;
 }
 
+/** Admission and automatic promotion must make the same placement decision. */
+function revisionExecution(
+  keys: string[],
+  section: RevisionFacts["section"],
+  host: HostIsolation,
+  testIsolatedPoints?: readonly string[],
+) {
+  return executionDecision({
+    keys,
+    server: true,
+    client: section.client !== undefined ? {} : undefined,
+    host,
+    configSchemaIsolatable: deploymentConfigIsolatable(section as PluginExtensionSection),
+    unbrokeredSecrets: unbrokeredSecretFields(section as PluginExtensionSection),
+    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
+  });
+}
+
 /**
  * The decision for one revision with its execution decision on `host`: whether its review needs
  * full access acknowledged and which forcing keys its own grant leaves uncovered, then
@@ -276,15 +294,12 @@ export function revisionDecision(
   /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` of this revision's plugin. */
   testIsolatedPoints?: readonly string[],
 ): RevisionDecision {
-  const decision = executionDecision({
-    keys: permissionKeys(facts.set),
-    server: true,
-    client: facts.section.client !== undefined ? {} : undefined,
+  const decision = revisionExecution(
+    permissionKeys(facts.set),
+    facts.section,
     host,
-    configSchemaIsolatable: deploymentConfigIsolatable(facts.section as PluginExtensionSection),
-    unbrokeredSecrets: unbrokeredSecretFields(facts.section as PluginExtensionSection),
-    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
-  });
+    testIsolatedPoints,
+  );
   // awaiting_acknowledgement only where a person's catalog review grants it: a required
   // (bootstrap or config-declared) revision is granted by the bootstrap approval (1.3c), and
   // unknown keys block any review
@@ -366,9 +381,13 @@ export type PromotionKind = "upgrade" | "rollback";
 
 /** The candidate's purpose rows, read before the promotion's transaction, or why they are missing. */
 type PromotionPurposes =
-  | { rows: PurposeRow[]; missing: string[] }
+  | { rows: PurposeRow[]; missing: string[]; keys: string[] }
   | "unknown_digest"
   | "unreadable";
+
+function promotionPurposes(set: PermissionSet) {
+  return { ...purposeRowsOf(set), keys: permissionKeys(set) };
+}
 
 export type PromotionOutcome =
   | { status: "promoted"; grant: RevisionGrant; continued: boolean }
@@ -588,7 +607,12 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     set: PermissionSet,
     kind: PromotionKind,
   ): Promise<PromotionOutcome> {
-    return this.promoteIn(candidate, { publisher: { evidence: "none" } }, kind, purposeRowsOf(set));
+    return this.promoteIn(
+      candidate,
+      { publisher: { evidence: "none" } },
+      kind,
+      promotionPurposes(set),
+    );
   }
 
   /** The installs the start gate refuses (required) or holds back (the others). */
@@ -606,8 +630,8 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
    * approved revision when that has a live grant and the candidate is a continuation of it (the
    * store's rules): the continuity grant is recorded in the same transaction before the promotion.
    * Anything else leaves the revision as the install's candidate, pending review, with the reason;
-   * it never throws for a refusal. A continuation carries no full-access realm (narrower, so safe):
-   * realms and the `extension.full_access_continued` audit come with plan tasks 1.2e and 1.3a.
+   * it never throws for a refusal. A candidate requiring full access waits for review until promotion can carry
+   * the covered realms and audit the continuation.
    *
    * The package is read before the transaction: no object storage call holds a connection.
    */
@@ -621,7 +645,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     if (sha256 === undefined) purposes = "unknown_digest";
     else {
       try {
-        purposes = purposeRowsOf(await this.setOf(sha256));
+        purposes = promotionPurposes(await this.setOf(sha256));
       } catch {
         // storage unavailable, the package too large or refused: a revision with its own grant
         // still promotes, anything else waits
@@ -640,7 +664,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     evidence: PromotionEvidence,
     kind: PromotionKind,
   ) {
-    return this.planPromotion(candidate, evidence, kind, purposeRowsOf(set));
+    return this.planPromotion(candidate, evidence, kind, promotionPurposes(set));
   }
 
   @Transactional()
@@ -704,6 +728,25 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         `the grant covers the ${source.approvalScope.mode} scope only; a required or builtin plugin is reviewed for every org`,
       );
     }
+    // A continuity proposal records only permission rows. Never publish it without the
+    // realms required by the candidate's code, config or the deployment's isolation state.
+    const pkg = await this.kdb.db
+      .selectFrom("extension_packages")
+      .select("section")
+      .where("name", "=", candidate.plugin)
+      .where("version", "=", candidate.version)
+      .where("sha512", "=", candidate.sha512)
+      .executeTakeFirst();
+    const section = pkg?.section as PluginExtensionSection | undefined;
+    if (!section?.manifest?.config) return pending("the package section is unavailable for review");
+    const decision = revisionExecution(
+      purposes.keys,
+      section,
+      await this.host(),
+      this.testPoints(candidate.plugin),
+    );
+    const required = Object.keys(decision.fullAccess);
+    if (required.length) return pending(`full access requires review for ${required.join(", ")}`);
     const problem = continuityProblem(source, {
       purposes: purposes.rows,
       realms: {},

@@ -11,6 +11,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import {
+  checkGrantRealms,
   ExtensionRevisionGrants,
   effectiveKeys,
   effectiveRealms,
@@ -296,6 +297,44 @@ describe("record and read", () => {
     await expect(
       grants.record(grant(revision("invalid", "1.0.0"), overrides as Partial<NewRevisionGrant>)),
     ).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it.each([
+    ["permissions.deviceaccess.host:agents", "server"],
+    ["permissions.deviceaccess.host:agents", "device"],
+    ["permissions.deviceaccess:agents", "server"],
+    ["permissions.client", "browser"],
+  ] as const)("rejects %s without the %s realm", async (key, missing) => {
+    const other = missing === "device" ? "server" : "device";
+    const host = key.includes(".host:");
+    await expect(
+      grants.record(
+        grant(revision("missing-realm", "1.0.0"), {
+          purposes: [
+            { key, zh: "服务", en: "Service" },
+            ...(host ? [{ ...serverFullAccess, key: fullAccessKey(other) }] : []),
+          ],
+          realms: host ? { [other]: [key] } : {},
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining(missing) });
+  });
+
+  it("reports only live grants missing required realms without changing the grant epoch", async () => {
+    const rev = revision("old-host-grant", "1.0.0");
+    const retired = revision("old-revoked", "1.0.0");
+    await grants.record(grant(rev));
+    await grants.record(grant(retired));
+    await grants.revoke(retired, "admin");
+    // Model grants persisted before the store checked the realms forced by permission keys.
+    await sql`UPDATE capybara.extension_revision_grants
+      SET keys = '["permissions.deviceaccess.host:agents"]'::jsonb
+      WHERE plugin IN (${rev.plugin}, ${retired.plugin})`.execute(raw);
+    const before = await readEpoch(raw);
+    expect(await checkGrantRealms(kernelDb(raw))).toEqual([
+      { ...rev, generation: 1, missing: ["server", "device"] },
+    ]);
+    expect(await readEpoch(raw)).toBe(before);
   });
 
   it("refuses a revision whose sha512 is not lowercase hex", async () => {
