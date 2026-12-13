@@ -35,3 +35,7 @@ Run the affected tests and pnpm verify --fast for each change. Include package c
 - G15 changes model-visible history and needs a replay design and a product decision on provenance.
 - The audit's proposed extra step-up ceremonies need separate UX review. Preserve existing
   step-up requirements throughout.
+- G11 follow-up. The daily event budget applies to one conversation. Add a separate daily
+  limit on new external conversations per device across replicas. Count successful starts
+  once across retries and size the limit against deployments with shared devices. The
+  general API rate limit does not bound a device's total daily conversation count.
