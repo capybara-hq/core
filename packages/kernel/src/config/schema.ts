@@ -847,13 +847,14 @@ export const KernelConfigSchema = z.strictObject({
       ),
       drainSeconds: z
         .number()
+        .max(600)
         .int()
         .positive()
         .default(30)
         .meta(
           meta({
             description:
-              "Seconds for in-flight calls, streams and jobs to drain on revision replacement. At process shutdown isolated work gets at most the remaining 30-second stop budget minus 2 seconds for cleanup. Allow sufficient orchestrator stop grace (Compose stop_grace_period or Kubernetes terminationGracePeriodSeconds)",
+              "Seconds (maximum 600) for in-flight calls, streams and jobs to drain on revision replacement. At process shutdown isolated work gets at most the remaining 30-second stop budget minus 2 seconds for cleanup. Allow sufficient orchestrator stop grace (Compose stop_grace_period or Kubernetes terminationGracePeriodSeconds)",
           }),
         ),
       disposeTimeoutSeconds: z

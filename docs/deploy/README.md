@@ -181,7 +181,7 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   Iceberg and Lance servers are turned off.
 - **Shutdown:** the kernel services and `web` run with `init: true`, so signals reach node. The kernel
   services have `stop_grace_period: 40s`, which is longer than the kernel's drain
-  (`extensionHost.drainSeconds`, default 30). Revision replacement gets the configured grace.
+  (`extensionHost.drainSeconds`, default 30, maximum 600). Revision replacement gets the configured grace.
   On process shutdown isolated calls and streams get the smaller of that grace and the
   remaining 30-second stop budget minus 2 seconds for cleanup. The kernel logs any reduction.
   To allow a longer drain, also increase Compose `stop_grace_period` or Kubernetes
@@ -190,6 +190,29 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   recent demand and enabled policy groups to warm before listening. A bounded warm-up failure
   logs `Isolated startup prewarm degraded` with counts and a reason. Cold policy calls can
   then fail closed until ordinary demand or lane sizing restores capacity.
+- **Isolated extension upgrades** require an upgraded writer and compatible replicas. Finish
+  rolling out the kernel before changing an enabled isolated install. Leave spare lane capacity
+  for both versions. If the target needs review, approve that exact revision and retry the
+  upgrade. Approval alone leaves the current version in service.
+  Each replica prepares the replacement before the writer publishes it. Preparation allows
+  only additive migrations, even if a destructive change carries a waiver. An aborted attempt
+  can leave those additive schema changes in place. The writer waits up to 120 seconds including
+  a final freeze of at most 5 seconds. Check the writer logs for missing protocol support,
+  failing isolation or unconfigured replicas. Resolve the blocker and retry after a timeout.
+  The old version stays installed on abort. After publication, use a new upgrade attempt to
+  return to an earlier version.
+  An active chain of policy hooks in one plugin must finish on the old version within the
+  freeze budget. If it takes too long, the upgrade aborts. New chains wait under their own
+  hook deadlines and can deny the protected action on timeout, even if the upgrade aborts.
+  For long chains, [retry during quieter traffic](upgrade.md#policy-hooks-during-an-isolated-upgrade).
+  While both revisions overlap, index builds are allowed only on tables created in the
+  same pending batch. Defer indexes on existing tables until after the switch.
+  Publication limits lock waits and individual statements to the remaining freeze budget.
+  On PostgreSQL 17 and later the writer also sets a local `transaction_timeout`. The kernel
+  and Compose leave the session default at zero. A nonzero role, session or server setting
+  starts the timer at transaction start. Changing the setting mid-transaction cannot shorten
+  a running timer. Expiry terminates the session and the pool discards the connection.
+  PostgreSQL 15 and 16 have only the lock and statement limits plus the final expiry check.
 - **Extension packages:** each kernel container unpacks installed extensions into its own anonymous volume
   (`/var/lib/capybara/plugins`, declared by the image). It's a cache rebuilt from PostgreSQL and
   object storage, so it isn't shared between containers (the same rule as on Kubernetes below), and

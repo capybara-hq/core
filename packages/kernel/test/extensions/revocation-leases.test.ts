@@ -622,3 +622,22 @@ it("reloads on restoring a key whose refusal disposed setup state, never on a ca
   // a refusal that only refused calls serves again in place
   expect(await restore("permissions.kv")).toBe(false);
 });
+
+it("keeps a staging context unconfirmed until publication", async () => {
+  const { owner, read } = leases(leaseStateOf(grant()));
+  let publish!: () => Promise<void>;
+  const lease = owner.open({
+    plugin: "p",
+    sha256: "a".repeat(64),
+    inProcess: false,
+    defer: (start) => {
+      publish = start;
+    },
+  });
+  expect(await lease?.check("permissions.kv")).toBe(false);
+  expect(lease?.wouldAllow("permissions.kv")).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+  await publish();
+  expect(lease?.confirmedAllows("permissions.kv")).toBe(true);
+  lease?.close();
+});

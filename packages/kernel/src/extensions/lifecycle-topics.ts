@@ -23,3 +23,6 @@ export const PLUGIN_DEPLOYMENT_CONFIG_TOPIC = "plugin-deployment-config";
 
 /** Revokes a direct grant or refreshes org grants when catalog eligibility may have changed. */
 export const ISOLATED_REVOKED_TOPIC = "plugins.isolated-revoked";
+
+export const CUTOVER_PROTOCOL = 1;
+export const CUTOVER_TOPIC = "kernel.plugins.cutover";

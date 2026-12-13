@@ -642,3 +642,33 @@ decision. Any denied call fails the measurement.
 
 Added p95 was **4.185 ms** against the 5 ms target. An unpaced development run
 hit the RPC budget. The fixed schedule keeps the offered rate comparable between arms.
+
+## Rolling replicas and install cutover
+
+Run this focused container scenario from the repository root.
+
+```sh
+CAPYBARA_TEST_ROLLING_REPORT=/tmp/rolling.json pnpm exec vitest run packages/kernel/test/extensions/isolated-rolling.dual.test.ts
+```
+
+The portable driver in `rolling.ts` sends 40 policy calls per second to one org, round robin,
+without waiting for replies or retrying. Each arm lasts at least five seconds with a report
+path, one second in the normal container suite, and includes half a second after the transition.
+First measure two serving replicas. Then add a third, observe its first real reply, stop routing to the first, drain its outstanding requests and retire
+the first. Finally publish a new install while arrivals continue through the freeze.
+
+The kernels share a Node event loop, PostgreSQL and Valkey. Each policy lane runs a separate
+Node child on pipes with a test package. The fixture replaces the sandbox launcher, engine
+probe, node capacity check and child database gate. Use this for relative measurements on one
+machine. Use the Engine profiles above for containment and capacity measurements.
+
+The JSON includes scheduled and actual send times, child admission notifications over IPC,
+reply markers and latency from both send and scheduled arrival. Check the per-second counts,
+maximum admission and completion gaps alongside p95 for completed calls. The baseline ratios
+include the whole transition in elapsed time. Every offer must complete with exactly one child
+admission. The response must come from a prewarmed child on the sampled revision or, during
+publication, its exact successor. Frozen arrivals must all finish on the successor. Any drain
+counts as a violation in this workload. Separate reservation tests cover bound calls that
+must drain. The short CI scenario waits for a frozen offer on each replica before publication.
+The measurement run leaves the freeze duration untouched. The ready count samples physical warm lanes per offer,
+including lanes temporarily frozen for admission. Frozen offers are reported separately.

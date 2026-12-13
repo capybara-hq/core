@@ -431,6 +431,8 @@ export interface AdmissionLeaseState {
 }
 
 export interface LeaseOptions {
+  /** A staged registration may only attach to the live lease set after commit. */
+  defer?: ((start: () => Promise<void>) => void) | undefined;
   plugin: string;
   /** The package of the instance; null for a config-declared extension. */
   sha256: string | null;
@@ -493,11 +495,20 @@ export class PermissionLease {
     readonly sha256: string,
     readonly inProcess: boolean,
     admission?: AdmissionLeaseState,
+    private held = false,
   ) {
     if (admission?.key === sha256) {
       this.state = admission.state;
       this.checkedAt = admission.checkedAt;
     }
+  }
+
+  async startAfterPublication() {
+    if (!this.held || this.closed) throw new Error("The staged lease is no longer available");
+    this.held = false;
+    const state = await this.revalidate();
+    if (state?.status !== "approved" || this.closed)
+      throw new Error("Cannot confirm the published grant");
   }
 
   /** A decision without I/O. An expired or unconfirmed lease confers no authority. */
@@ -524,6 +535,7 @@ export class PermissionLease {
    * state is not confirmed.
    */
   check(key: string): boolean | Promise<boolean> {
+    if (this.held) return false;
     if (this.closed) return this.wouldAllow(key);
     const epoch = this.owner.epochs.fresh();
     const confirmed = epoch !== undefined && this.valid(epoch);
@@ -557,6 +569,7 @@ export class PermissionLease {
    * closed; a revision confirmed without a grant has nothing to revoke).
    */
   wouldAllow(key: string): boolean {
+    if (this.held) return false;
     // a closed lease (its instance unloaded) confirms nothing any more
     if (this.closed) return classifyKey(key).kind === "unenforced";
     if (this.readFailed && (this.state === undefined || hasGrant(this.state))) return false;
@@ -677,6 +690,7 @@ export class PermissionLease {
 
   /** Revalidates alone, or with a read shared by every lease of a fence or epoch change. */
   revalidate(shared?: Promise<LeaseRead>): Promise<LeaseState | undefined> {
+    if (this.held) return Promise.resolve(undefined);
     if (this.pending) return this.pending;
     // declared first: the read compares itself with `this.pending` after its awaits
     let pending: Promise<LeaseState | undefined> | undefined;
@@ -790,13 +804,28 @@ export class RevisionLeases {
     revision,
     admission,
     inProcess,
+    defer,
   }: LeaseOptions): PermissionLease | undefined {
     // a config-declared revision's key (its archive is no stored package, whatever its digest),
     // else the install's package sha256; neither: no lease
     const sha256 = revision !== undefined ? revisionLeaseKey(plugin, revision) : packageSha;
     if (sha256 === null) return undefined;
     this.epochs.start();
-    const lease = new PermissionLease(this, plugin, sha256, inProcess, admission);
+    const lease = new PermissionLease(
+      this,
+      plugin,
+      sha256,
+      inProcess,
+      defer ? undefined : admission,
+      !!defer,
+    );
+    if (defer) {
+      defer(async () => {
+        await this.inOwnContext(() => lease.startAfterPublication());
+        this.leases.add(lease);
+      });
+      return lease;
+    }
     this.leases.add(lease);
     void this.inOwnContext(() => lease.revalidate());
     return lease;

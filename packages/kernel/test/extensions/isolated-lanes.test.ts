@@ -59,6 +59,7 @@ import {
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
+import { SupersededBeforeAdmission } from "../../src/extensions/isolated/rpc-frame.js";
 import {
   ExtensionSandboxCapacityError,
   ExtensionSandboxUnconfirmedCleanupError,
@@ -375,6 +376,17 @@ it("fences staged and retiring generations and cancels only leftover calls with 
   expect(lanes.warmStatus(targets)).toBe(1);
   await expect(lanes.invoke("run", [], org("a"))).rejects.toMatchObject({ code: "refused" });
   lanes.activate();
+  const resume = lanes.freezeDispatch();
+  expect(() => lanes.assertServing()).toThrow();
+  const sent = vi.fn(async () => "resumed");
+  handleInvocation = sent;
+  const waiting = lanes.invoke("run", ["held"], org("a"));
+  await Promise.resolve();
+  expect(sent).not.toHaveBeenCalled();
+  resume();
+  await expect(waiting).resolves.toBe("resumed");
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(() => lanes.assertServing()).not.toThrow();
   const finish = gate();
   const stream = gate();
   handleInvocation = async (_method, payload) => {
@@ -390,7 +402,7 @@ it("fences staged and retiring generations and cancels only leftover calls with 
   });
   const cancelled = expect(long).rejects.toMatchObject({ code: "draining" });
   await vi.advanceTimersByTimeAsync(1);
-  expect(created.at(-1)?.invoked).toEqual(["short", "long"]);
+  expect(created.at(-1)?.invoked).toEqual(["held", "short", "long"]);
   const deadline = performance.now() + 100;
   const done = vi.fn();
   const draining = lanes.beginDrain(deadline).then(done);
@@ -404,6 +416,41 @@ it("fences staged and retiring generations and cancels only leftover calls with 
   await draining;
   stream.resolve();
 });
+
+it.each(["commit", "abort"] as const)(
+  "holds a real reservation across a %s freeze before sending RPC",
+  async (decision) => {
+    const lanes = supervisor();
+    await lanes.register();
+    const entered = gate();
+    const ready = gate();
+    beforeInitialize = async () => {
+      entered.resolve();
+      await ready.promise;
+    };
+    const wait = vi.spyOn(lanes, "waitForDecision");
+    const pending = lanes.invoke("run", ["reserved"], org("a"));
+    const outcome = pending.catch((error: unknown) => error);
+    await entered.promise;
+    const resume = lanes.freezeDispatch();
+    const fresh = lanes.beforeAdmission().catch((error: unknown) => error);
+    ready.resolve();
+    await vi.waitFor(() => expect(wait).toHaveBeenCalledTimes(2));
+    expect(created.at(-1)?.invoked).toEqual([]);
+    if (decision === "commit") {
+      await lanes.beginDrain(performance.now() + 1000);
+      expect(await fresh).toBeInstanceOf(SupersededBeforeAdmission);
+      expect(await outcome).not.toBeInstanceOf(SupersededBeforeAdmission);
+      expect(await outcome).toMatchObject({ code: "draining" });
+      expect(created.at(-1)?.invoked).toEqual([]);
+    } else {
+      resume();
+      expect(await fresh).toBeUndefined();
+      expect(await outcome).toBe("reserved");
+      expect(created.at(-1)?.invoked).toEqual(["reserved"]);
+    }
+  },
+);
 
 it("rejects a reserved cold invocation before it can cross the generation fence", async () => {
   const lanes = supervisor();

@@ -23,9 +23,11 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { mayPrewarmInstall } from "../../src/extensions/approved-permissions.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
@@ -41,6 +43,7 @@ import {
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -173,6 +176,18 @@ const installRow = (plugin: string) =>
     .select(["version", "approved_version", "approved_generation", "candidate_version"])
     .where("name", "=", plugin)
     .executeTakeFirstOrThrow();
+
+// This test kernel auto-approves installs for other fixtures. Keep the real review and
+// promotion paths, but exclude the development-only background writer for this plugin.
+function suppressBackgroundAutoGrant(plugin: string) {
+  const host = k.app.get(ExtensionHost);
+  const autoGrantInstall = (
+    host as unknown as { autoGrantInstall(name: string): Promise<void> }
+  ).autoGrantInstall.bind(host);
+  return vi
+    .spyOn(host as unknown as { autoGrantInstall(name: string): Promise<void> }, "autoGrantInstall")
+    .mockImplementation((name) => (name === plugin ? Promise.resolve() : autoGrantInstall(name)));
+}
 
 async function autoPromoteInstalledUpdate(plugin: string, version: string): Promise<void> {
   const approvals = k.app.get(ExtensionRevisionApprovals);
@@ -553,6 +568,193 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     }
   });
 
+  it.each(["abort", "erased", "other", "failure", "scope", "success"] as const)(
+    "frozen catalog %s binds browser confirmation to publication",
+    async (mode) => {
+      const name = `rr-frozen-${mode}`;
+      await prepareAndGrant(name, "1.1.0");
+      const entry = "./dist/client/client.mjs";
+      const code = "export default {}";
+      const sri = `sha384-${createHash("sha384").update(code).digest("base64")}`;
+      const target = await prepare(
+        await pluginTgz({
+          manifest: { name, version: "1.0.0" },
+          packageName: `@acme/plugin-${name}`,
+          extension: {
+            manifest: { permissions: { client: true } },
+            section: {
+              client: { entry, realm: "inPage", apiVersion: 1, integrity: { [entry]: sri } },
+            },
+          },
+          files: { [entry.slice(2)]: code },
+        }),
+      );
+      let itemId: string;
+      if (mode === "scope") {
+        const imported = await confirm(target.stagingId, {
+          reviewHash: target.review.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: target.permission.hash,
+            realms: target.permission.acknowledge,
+          },
+        });
+        expect(imported.statusCode, imported.body).toBe(201);
+        itemId = imported.json().item.id;
+        await db
+          .updateTable("extension_revision_grants")
+          .set({ approval_scope: "optional" })
+          .where("plugin", "=", name)
+          .where("version", "=", "1.0.0")
+          .execute();
+        await db
+          .updateTable("catalog_items")
+          .set({ scope: "all" })
+          .where("id", "=", itemId)
+          .execute();
+      } else itemId = (await confirmWithoutPerson(target)).item.id;
+      const before = await grantRows(name);
+      const store = k.app.get(InstallAttempts);
+      // Model a configured writer without serving replicas. The dual test exercises membership.
+      const profile = vi
+        .spyOn(k.app.get(IsolationStatusReader), "reviewProfile")
+        .mockResolvedValue("available");
+      const members = vi
+        .spyOn(store as unknown as { live(plugin: string): Promise<never[]> }, "live")
+        .mockResolvedValue([]);
+      const ops = k.app.get(ExtensionAdminOps);
+      const install = ops.install.bind(ops);
+      const freezing = vi.spyOn(store, "freeze");
+      let warmAfterErasure: boolean | undefined;
+      const different =
+        mode === "other"
+          ? (
+              await accountsFor(db).createLocal({
+                login: "other-reviewer",
+                password: PW,
+                displayName: "Other reviewer",
+                superAdmin: true,
+              })
+            ).id
+          : undefined;
+      let deferred = false;
+      let previous: typeof before | undefined;
+      const stage = vi.spyOn(ops, "install").mockImplementationOnce(async (...args) => {
+        const result = await install(...args);
+        previous = await grantRows(name);
+        const attempt = await db
+          .selectFrom("extension_install_attempts")
+          .selectAll()
+          .where("plugin", "=", name)
+          .executeTakeFirstOrThrow();
+        deferred = attempt.phase === "freezing";
+        if (mode === "abort") await store.abort(name, attempt.id);
+        if (mode === "erased" || mode === "other") {
+          // Model the attribution clear performed by the account erasure batch, or a
+          // different reviewer. Keep the calling account active to isolate the attempt check.
+          await db
+            .updateTable("extension_install_attempts")
+            .set({ reviewer: different ?? null })
+            .where("id", "=", attempt.id)
+            .execute();
+          const permit = freezing.mock.calls.at(-1)?.[0];
+          if (!permit) throw new Error("Missing frozen permit");
+          warmAfterErasure = await mayPrewarmInstall(db, permit);
+        }
+        return result;
+      });
+      const platform = k.app.get(PlatformComponents);
+      const apply = platform.applySyncIn.bind(platform);
+      let during: string | undefined;
+      let promoted: string | null | undefined;
+      const applying = vi.spyOn(platform, "applySyncIn").mockImplementationOnce(async (...args) => {
+        during = (
+          await k.app
+            .get(KernelDb)
+            .db.selectFrom("extension_install_attempts")
+            .select("phase")
+            .where("plugin", "=", name)
+            .executeTakeFirstOrThrow()
+        ).phase;
+        promoted = (
+          await k.app
+            .get(KernelDb)
+            .db.selectFrom("extension_installs")
+            .select("approved_version")
+            .where("name", "=", name)
+            .executeTakeFirstOrThrow()
+        ).approved_version;
+        const synced = await apply(...args);
+        if (mode === "failure" || mode === "scope")
+          throw new Error("Reject catalog apply after grant promotion");
+        return synced;
+      });
+      try {
+        const preview = await previewTo(itemId, "1.0.0");
+        const review = preview.extension.review;
+        expect(review.acknowledge).toEqual(["browser"]);
+        const result = await updateTo(itemId, "1.0.0", preview.diffHash, {
+          reviewHash: review.hash,
+          realms: review.acknowledge,
+        });
+        expect(deferred, result.body).toBe(true);
+        expect.soft(previous).toEqual(before);
+        const noApply = mode === "abort" || mode === "erased" || mode === "other";
+        if (mode === "erased") expect(warmAfterErasure).toBe(false);
+        if (mode === "other") expect(warmAfterErasure).toBe(true);
+        expect(promoted, result.body).toBe(noApply ? undefined : "1.0.0");
+        expect(during, result.body).toBe(noApply ? undefined : "freezing");
+        const attempt = await db
+          .selectFrom("extension_install_attempts")
+          .selectAll()
+          .where("plugin", "=", name)
+          .executeTakeFirstOrThrow();
+        const catalog = await db
+          .selectFrom("catalog_items")
+          .select("platform_synced_version")
+          .where("id", "=", itemId)
+          .executeTakeFirstOrThrow();
+        expect(attempt.reviewer).toBe(mode === "erased" ? null : (different ?? adminId));
+        expect(attempt.review_hash).toBe(review.hash);
+        expect(attempt.review_intent).toMatchObject({
+          replaceScope: true,
+          realms: { browser: expect.any(Array) },
+        });
+        expect(catalog.platform_synced_version).toBe(mode === "success" ? "1.0.0" : "1.1.0");
+        if (mode === "success") {
+          expect(result.statusCode, result.body).toBe(200);
+          expect(result.json()).toMatchObject({ grant: { status: "granted" } });
+          expect(attempt.phase).toBe("published");
+          expect((await installRow(name)).approved_version).toBe("1.0.0");
+          expect(await grantRows(name)).toHaveLength(2);
+        } else {
+          expect(result.statusCode).toBeGreaterThanOrEqual(400);
+          expect(attempt.phase).toBe("aborted");
+          expect(await grantRows(name)).toEqual(before);
+          expect((await installRow(name)).approved_version).toBe("1.1.0");
+          if (mode === "scope") {
+            expect(before[0]?.approval_scope).toBe("optional");
+            return;
+          }
+          await expect(
+            asPlatform("retry without acknowledgement", () =>
+              ops.install(name, attempt.target_sha, null, undefined, { catalogItemId: itemId }),
+            ),
+          ).rejects.toMatchObject({ code: "extension.permission_review_stale" });
+          expect(await installRow(name)).toMatchObject({
+            version: "1.1.0",
+            candidate_version: "1.0.0",
+          });
+        }
+      } finally {
+        freezing.mockRestore();
+        applying.mockRestore();
+        stage.mockRestore();
+        members.mockRestore();
+        profile.mockRestore();
+      }
+    },
+  );
+
   it("takes the acknowledgement on the catalog item update: refused when wrong, granted in the update (#1512)", async () => {
     // 1.1.0 deployed and granted; 1.0.0 imported afterwards stays catalog-only with no grant
     await prepareAndGrant("rr-item", "1.1.0");
@@ -599,7 +801,12 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       approved_version: "1.1.0",
     });
     expect((await grantRows("rr-item")).map((g) => g.version)).toEqual(["1.1.0"]);
-    const done = await update({ reviewHash: p.extension.review.hash, realms: ["server"] });
+    // This in-process install can reconcile before the catalog transaction. Exercise
+    // human approval alone here. rr-pub below explicitly drives the competing auto grant.
+    const suppress = suppressBackgroundAutoGrant("rr-item");
+    const done = await update({ reviewHash: p.extension.review.hash, realms: ["server"] }).finally(
+      () => suppress.mockRestore(),
+    );
     expect(done.statusCode, done.body).toBe(200);
     expect(done.json()).toMatchObject({ version: "1.0.0", grant: { status: "granted" } });
     expect((await grantRows("rr-item")).map((g) => [g.version, g.source])).toEqual([
@@ -607,20 +814,39 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       ["1.1.0", "review"],
     ]);
     // as an approval on the confirm page: the installed revision now serves under its own grant
-    expect(await installRow("rr-item")).toMatchObject({ version: "1.0.0" });
+    const installed = await installRow("rr-item");
+    expect(installed).toMatchObject({ version: "1.0.0", approved_version: "1.0.0" });
+    expect(done.json().grant.generation).toBe(installed.approved_generation);
+    expect(
+      await db
+        .selectFrom("extension_install_attempts")
+        .select("id")
+        .where("plugin", "=", "rr-item")
+        .execute(),
+    ).toEqual([]);
     const decision = (await k.app.get(ExtensionRevisionApprovals).decisions()).find(
       (d) => d.revision.plugin === "rr-item",
     );
     expect(decision).toMatchObject({ status: "granted" });
     // the grant and the platform update committed together
-    const actions = (
-      await db
-        .selectFrom("audit_events")
-        .select("action")
-        .where("target", "in", ["rr-item", itemId])
-        .where("action", "in", ["extension.revision_granted", "plugin.platform_updated"])
-        .execute()
-    ).map((a) => a.action);
+    const events = await db
+      .selectFrom("audit_events")
+      .select(["action", "detail"])
+      .where("target", "in", ["rr-item", itemId])
+      .where("action", "in", ["extension.revision_granted", "plugin.platform_updated"])
+      .execute();
+    const actions = events.map((a) => a.action);
+    expect(
+      events.filter((e) => e.action === "extension.revision_granted").map((e) => e.detail),
+    ).toContainEqual(
+      expect.objectContaining({
+        version: "1.0.0",
+        generation: installed.approved_generation,
+        acknowledged: ["server"],
+        acknowledgedReviewHash: p.extension.review.hash,
+        authority: "super_admin",
+      }),
+    );
     expect(actions.filter((a) => a === "plugin.platform_updated")).toHaveLength(1);
     expect(actions.filter((a) => a === "extension.revision_granted")).toHaveLength(2);
   });
@@ -938,15 +1164,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     // `grants.promote(third)` -> `commit()`; otherwise the replica's async converge from
     // `ops.install` can re-promote 1.0.0 after `grants.promote(third)` and before `commit()`.
     await host.converge();
-    const autoGrantInstall = (
-      host as unknown as { autoGrantInstall(name: string): Promise<void> }
-    ).autoGrantInstall.bind(host);
-    const suppressAutoGrant = vi
-      .spyOn(
-        host as unknown as { autoGrantInstall(name: string): Promise<void> },
-        "autoGrantInstall",
-      )
-      .mockImplementation((name) => (name === plugin ? Promise.resolve() : autoGrantInstall(name)));
+    const suppressAutoGrant = suppressBackgroundAutoGrant(plugin);
     const permissions = k.app.get(ExtensionPermissions);
     const prepareApproval = permissions.prepareApproval.bind(permissions);
     const spy = vi.spyOn(permissions, "prepareApproval").mockImplementationOnce(async (...args) => {

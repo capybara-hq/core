@@ -1,6 +1,7 @@
 import { POLICY_HOOK_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import { inheritIsolatedPoint } from "./isolated/cold-start.js";
+import { SupersededBeforeAdmission } from "./isolated/rpc-frame.js";
 
 /**
  * 模型看到的工具结果：调用进行中提供它的插件实例被撤销（停用 / 卸载 / 升级），排空时限到了仍未结束而被中止。
@@ -98,6 +99,30 @@ export interface KeyedInflight {
  * calls keep running.
  */
 export class InflightTracker {
+  /** Only an exact local A -> B publication can redirect an unadmitted request. */
+  installGate?: {
+    source: object;
+    wait: (signal?: AbortSignal, deadline?: number) => Promise<void>;
+    target?: WeakRef<InflightTracker>;
+    config: (orgId?: string) => Promise<unknown>;
+  };
+
+  // Without an absolute caller deadline the successor uses its own timeout.
+  // The caller signal still cancels either generation.
+  canRebind(error: unknown, next: InflightTracker | undefined, signal?: AbortSignal): boolean {
+    const gate = this.installGate;
+    return (
+      !!gate &&
+      !!next &&
+      next !== this &&
+      error instanceof SupersededBeforeAdmission &&
+      error.source === gate.source &&
+      gate.target?.deref() === next &&
+      !signal?.aborted &&
+      (error.deadline === undefined || performance.now() < error.deadline)
+    );
+  }
+
   private n = 0;
   private closed = false;
   private draining: ExtensionDrainingError | undefined;

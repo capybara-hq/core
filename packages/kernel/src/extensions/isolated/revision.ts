@@ -583,6 +583,7 @@ interface RevisionOptions {
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   staged?: boolean | undefined;
+  beforeBind?: ((lanes: IsolatedLanes, policy: boolean) => Promise<void>) | undefined;
   demand?: IsolatedLaneOptions["demand"];
   onStartFailure?: IsolatedLaneOptions["onStartFailure"];
   /** Metrics and usage counters of this revision. */
@@ -866,6 +867,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       ) {
         throw new IsolatedRpcError("refused");
       }
+      // Even queue definitions and bus subscriptions stay behind the publication decision.
+      await options.beforeBind?.(
+        instance,
+        descriptors.some((d) => d.kind === "hook.policy"),
+      );
       for (const descriptor of descriptors) {
         await bind(
           ctx,
@@ -1184,6 +1190,11 @@ async function bind(
           if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
           config = resolved.config;
         }
+        if (lanes.frozen) {
+          const deadline = codec?.deadline ?? facts?.deadlineAt;
+          if (pin || setupCheck) await lanes.waitForDecision(meta.signal, deadline);
+          else await lanes.beforeAdmission(meta.signal, deadline);
+        }
         grant = preflightTrace
           ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
           : await authorize(orgId);
@@ -1258,6 +1269,10 @@ async function bind(
           pin.open(lease);
           return (await lanes.invokeOn(lease, id, payload, scope)) as T;
         }
+        // Authority and capacity reads can yield after the first barrier. No lane
+        // reservation exists yet. Drop this grant on handoff and start over on B.
+        if (!setupCheck && lanes.frozen)
+          await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;

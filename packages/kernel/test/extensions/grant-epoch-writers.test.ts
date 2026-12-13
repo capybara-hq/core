@@ -480,6 +480,32 @@ describe("existing revoking writers", () => {
       const review = await installs.ingest(null, bytes, { source: "file", ref: "epoch" });
       await ops.install(name, review.sha256, null);
     });
+    const generation = async () =>
+      (
+        await db
+          .selectFrom("extension_installs")
+          .select("install_generation")
+          .where("name", "=", name)
+          .executeTakeFirstOrThrow()
+      ).install_generation;
+    await db
+      .updateTable("extension_installs")
+      .set({ updated_by: ownerId })
+      .where("name", "=", name)
+      .execute();
+    const before = await generation();
+    expect
+      .soft(
+        await moved(() =>
+          db
+            .updateTable("extension_installs")
+            .set({ updated_by: null, updated_at: new Date() })
+            .where("name", "=", name)
+            .execute(),
+        ),
+      )
+      .toBe(0n);
+    expect(await generation()).toBe(before);
     expect(
       await moved(() => asPlatform("uninstall the fixture", () => ops.uninstall(name, null))),
     ).toBe(1n);

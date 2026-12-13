@@ -45,6 +45,19 @@ Extension upgrades need no restart and are separate from kernel upgrades. Instal
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
 
+### Policy hooks during an isolated upgrade
+
+When a plugin runs several policy hooks for the same action, each replica lets an active
+chain finish on the old version before freezing dispatch. This wait counts toward the
+5-second freeze budget shared by all replicas. If any replica runs out of time, the writer
+aborts the upgrade and the old version stays installed.
+
+New chains wait for the decision. Waiting counts toward the first hook's `hooks.timeoutMs`
+and any earlier caller deadline. A timeout denies the tool call or model request even if the
+old version resumes. If an upgrade times out, check the writer logs and policy hook latency.
+Retry during a quieter period. If the same plugin repeatedly exhausts the budget, shorten
+its hook chain or reduce the time its hooks spend waiting on dependencies.
+
 ### Extension admission
 
 The `0.1.0-rc.166` changelog summarizes extension isolation as *"Trusted bootstrap and verified

@@ -116,6 +116,8 @@ export interface PreparedApproval {
 
 /** The installed revision of one install record, read for a review. */
 export interface InstalledRevision {
+  /** A review for an upgrade that has kept the serving package unchanged. */
+  candidateGeneration?: string;
   revision: RevisionIdentity;
   sha256: string;
   catalogItemId: string | null;
@@ -278,7 +280,7 @@ export class ExtensionPermissions {
     name: string,
     opts: { operator?: boolean; approvalScope?: ApprovalScope } = {},
   ): Promise<PermissionReviewView> {
-    const current = await this.installed(name);
+    const current = await this.reviewable(name);
     const installed = await this.forApprovalScope(current, opts.approvalScope);
     const scopeOrgNames =
       opts.approvalScope !== undefined && installed.approvalScope.mode === "named"
@@ -345,7 +347,7 @@ export class ExtensionPermissions {
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionApproveResult> {
     refuseTokenGrantConfirmation(opts.actorTokenId, body.fullAccessAcknowledgement);
-    const current = await this.installed(name);
+    const current = await this.reviewable(name);
     const installed = await this.forApprovalScope(current, body.approvalScope);
     if (
       installed.revision.version !== body.revision.version ||
@@ -366,7 +368,7 @@ export class ExtensionPermissions {
       { ...opts, ...(body.approvalScope !== undefined && { scopeReview: true }) },
       false,
     );
-    await this.admin.notifyApproved(name);
+    if (!installed.candidateGeneration) await this.admin.notifyApproved(name);
     return {
       plugin: name,
       revision: { version: installed.revision.version, sha512: installed.revision.sha512 },
@@ -387,7 +389,7 @@ export class ExtensionPermissions {
       fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
     },
   ): Promise<PermissionApproveResult["grant"]> {
-    const installed = await this.installed(name);
+    const installed = await this.reviewable(name);
     if (
       installed.revision.version !== body.revision.version ||
       installed.revision.sha512 !== body.revision.sha512
@@ -518,19 +520,32 @@ export class ExtensionPermissions {
     await this.installLock.lock(name);
     const now = await this.kdb.db
       .selectFrom("extension_installs")
-      .select(["sha256", "catalog_item_id", "desired_state"])
+      .select([
+        "sha256",
+        "catalog_item_id",
+        "desired_state",
+        "candidate_version",
+        "candidate_sha512",
+        "install_generation",
+      ])
       .where("name", "=", name)
       // Replica promotion locks this row before reading and locking the live grant.
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (
-      now?.sha256 !== installed.sha256 ||
+      !now ||
+      (installed.candidateGeneration !== undefined
+        ? now.install_generation !== installed.candidateGeneration ||
+          now.candidate_version !== installed.revision.version ||
+          now.candidate_sha512 !== installed.revision.sha512 ||
+          prepared.consent.kind === "continuity"
+        : now.sha256 !== installed.sha256) ||
       (opts.scopeReview && now.catalog_item_id !== installed.catalogItemId)
     ) {
       throw stale(name);
     }
     await this.assertAlwaysOnApprovalScope({ ...installed, catalogItemId: now.catalog_item_id });
-    const publisher = await this.publisherOf(now.catalog_item_id, now.sha256, name);
+    const publisher = await this.publisherOf(now.catalog_item_id, installed.sha256, name);
     if (canonicalJson(publisher) !== canonicalJson(prepared.publisher)) throw stale(name);
     const outcome = await this.reviews.confirm({
       actor,
@@ -545,7 +560,7 @@ export class ExtensionPermissions {
       replaceScope: true,
     });
     if (outcome === "stale") throw stale(name);
-    if (outcome.status !== "skipped") {
+    if (!installed.candidateGeneration && outcome.status !== "skipped") {
       // the granted revision becomes the install's approved one (continuity's source later)
       await this.grants.promote(installed.revision);
       // a new grant of an enabled extension lets replicas load it: a deploy, which owes its
@@ -834,6 +849,36 @@ export class ExtensionPermissions {
     });
   }
 
+  /** An upgrade may need consent before the pointer moves. Only offer the same
+   * package owner's exact stored candidate. Approval never changes the serving pointer. */
+  private async reviewable(name: string): Promise<InstalledRevision> {
+    const target = await this.kdb.db
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_packages as current", "current.sha256", "i.sha256")
+      .innerJoin("extension_packages as p", (j) =>
+        j
+          .onRef("p.name", "=", "i.name")
+          .onRef("p.version", "=", "i.candidate_version")
+          .onRef("p.sha512", "=", "i.candidate_sha512")
+          .onRef("p.package_name", "=", "current.package_name"),
+      )
+      .select(["p.version", "p.sha256", "i.catalog_item_id", "i.install_generation", "i.required"])
+      .where("i.name", "=", name)
+      .whereRef("i.sha256", "!=", "p.sha256")
+      .executeTakeFirst();
+    if (!target) return this.installed(name);
+    const revision = await this.revisionOf(name, {
+      version: target.version,
+      sha256: target.sha256,
+      catalogItemId: target.catalog_item_id,
+    });
+    return {
+      ...revision,
+      candidateGeneration: target.install_generation,
+      approvalScope: target.required ? { mode: "all" } : revision.approvalScope,
+    };
+  }
+
   /** The install's current revision, read for a review (outside any transaction). */
   private async installed(
     name: string,
@@ -877,7 +922,7 @@ export class ExtensionPermissions {
    */
   private async revisionOf(
     name: string,
-    target: { version: string; sha256: string; catalogItemId: string },
+    target: { version: string; sha256: string; catalogItemId: string | null },
     publisher?: PublisherEvidence | undefined,
   ): Promise<InstalledRevision> {
     const row = await this.kdb.db

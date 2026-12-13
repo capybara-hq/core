@@ -26,6 +26,7 @@ import {
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import type { Redis } from "ioredis";
+import { sql } from "kysely";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
@@ -129,6 +130,9 @@ import {
 } from "./admission.js";
 import {
   approvedInstallForDiagnostic,
+  confirmInstallPredecessor,
+  type InstallWarmPermit,
+  mayPrewarmInstall,
   revisionKey,
   revisionsLiveReplicasServe,
   servingKeysOf,
@@ -3474,7 +3478,47 @@ export class ExtensionHost {
     };
     let inst: ExtensionInstance;
     try {
-      inst = await this.setupReplacement(spec, setupTimeoutMs, a.grant.lease);
+      const stage = this.installStages.get(name);
+      if (
+        stage &&
+        spec.source === "install" &&
+        stage.permit.sha256 === spec.sha256 &&
+        spec.isolated
+      ) {
+        if (
+          stage.configHash !== spec.configHash ||
+          stage.previous !== this.registry.current(name)
+        ) {
+          await this.discardStage(name);
+          throw new Error("The staged generation changed before activation");
+        }
+        this.assertReloadDependencies(spec);
+        const committed = await kernelDb(this.deps.db)
+          .selectFrom("extension_install_attempts as a")
+          .innerJoin("extension_installs as i", "i.name", "a.plugin")
+          .where("a.id", "=", stage.permit.attemptId)
+          .where("a.phase", "=", "published")
+          .whereRef("i.install_generation", "=", "a.published_generation")
+          .whereRef("i.sha256", "=", "a.target_sha")
+          .select(
+            sql<number>`greatest(0,extract(epoch from (a.drain_until-clock_timestamp()))*1000)`.as(
+              "remaining",
+            ),
+          )
+          .executeTakeFirst();
+        if (!committed) {
+          await this.discardStage(name);
+          throw new Error("The publication no longer matches this stage");
+        }
+        const old = stage.previous && this.predecessors.get(stage.previous);
+        if (old) {
+          old.deadline = performance.now() + Number(committed.remaining);
+          old.publishedSha = stage.permit.sha256;
+        }
+        this.installStages.delete(name);
+        stage.release(true);
+        inst = await stage.instance;
+      } else inst = await this.setupReplacement(spec, setupTimeoutMs, a.grant.lease);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
       if (a.fatal && !a.isolated) throw e;
@@ -3528,6 +3572,301 @@ export class ExtensionHost {
     return this.replicaCountReading;
   }
 
+  /** A staged child may register and warm. It cannot bind any adapter until publication. */
+  private readonly installStages = new Map<
+    string,
+    {
+      permit: InstallWarmPermit;
+      configHash: string;
+      previous: ExtensionInstance | undefined;
+      lanes: IsolatedLanes;
+      policy: boolean;
+      release: (published: boolean) => void;
+      instance: Promise<ExtensionInstance>;
+      resume?: () => void;
+      frozen?: string;
+      generation: number;
+      remainingMs: number;
+    }
+  >();
+  private readonly predecessors = new WeakMap<
+    ExtensionInstance,
+    { attemptId: string; generation: number; deadline: number; publishedSha?: string }
+  >();
+
+  async stageInstall(
+    input: {
+      plugin: string;
+      id: string;
+      target_sha: string;
+      review_intent: { keys: string[]; realms: Record<string, string[]> } | null;
+      target_version: string;
+      previous_sha: string;
+      previous_generation: number;
+      config_hash: string;
+      section: unknown;
+      remaining: number;
+      drain_seconds: number;
+    },
+    freeze: boolean,
+  ) {
+    const budget = AbortSignal.timeout(Math.max(1, Math.ceil(Number(input.remaining))));
+    // abort-any(rare): bounded by the active attempt and host lifetime
+    const signal = AbortSignal.any([budget, this.abort.signal]);
+    // Wait outside host serialization so withdrawal and shutdown can still proceed.
+    const source = freeze ? this.registry.current(input.plugin) : undefined;
+    const resumeGroups = source ? await this.hooks.pausePolicyGroups(source, signal) : undefined;
+    const preparing = this.serial(async () => {
+      signal.throwIfAborted();
+      const loader = this.installLoader;
+      const name = input.plugin;
+      const previous = this.registry.current(name);
+      if (
+        !loader ||
+        this.stopping ||
+        this.hostIsolation() !== "available" ||
+        (previous &&
+          (!previous.isolated ||
+            previous.sha256 !== input.previous_sha ||
+            previous.source !== "install"))
+      )
+        throw new Error("The serving revision is not available for cutover");
+      const db = kernelDb(this.deps.db);
+      await this.grantEpoch.ensureFresh();
+      let stage = this.installStages.get(name);
+      if (stage && stage.permit.attemptId !== input.id) {
+        await this.discardStage(name);
+        stage = undefined;
+      }
+      if (!stage) {
+        if (freeze) throw new Error("The replica missed the warm phase");
+        const section = input.section as PluginExtensionSection;
+        const d = { name, version: input.target_version, sha256: input.target_sha, section };
+        // Only the staged registration uses this reviewed surface. Its lease stays
+        // suspended until the real grant and the matching install generation commit.
+        const surface: GrantSurface | undefined = input.review_intent
+          ? {
+              keys: input.review_intent.keys,
+              realms: input.review_intent.realms,
+              disabledKeys: [],
+              retiredKeys: [],
+              retiredForcing: {},
+              state: "approved",
+              generation: 0,
+            }
+          : await readGrantSurfaceBySha256(db, d.sha256);
+        if (
+          revisionPlacementOf(d, this.hostIsolation(), surface, this.testPoints(name)).placement !==
+          "isolated"
+        )
+          throw new Error("The target no longer admits isolated execution");
+        const entryUrl = await loader.sync({
+          ...d,
+          source: "file",
+          required: false,
+          catalogItemId: null,
+          sha512: null,
+          migratedSha: null,
+        });
+        const root = packageRootOf(entryUrl, packagePath(section.entry));
+        const permissions = permissionSetOfSection(section, await readMigrationSql(root, section));
+        const permit = {
+          plugin: name,
+          attemptId: input.id,
+          sha256: d.sha256,
+          configHash: input.config_hash,
+          permissions,
+        };
+        const epoch = this.grantEpoch.fresh();
+        if (
+          epoch === undefined ||
+          !(await mayPrewarmInstall(db, permit)) ||
+          this.grantEpoch.fresh() !== epoch
+        )
+          throw new Error("The staged grant could not be confirmed");
+        const manifest = isolatedManifestOf(section);
+        const schema = manifest.config?.deployment;
+        const raw = await this.rawConfigOf(name, schema);
+        const parsed = schema ? parseLoadGate(schema, raw) : undefined;
+        if (parsed && !parsed.success) throw new Error("The target deployment config is invalid");
+        const config = parsed?.data ?? raw;
+        const spec: InstanceSpec = {
+          manifest,
+          entryUrl,
+          permissions,
+          config,
+          source: "install",
+          sha256: d.sha256,
+          configHash: deploymentConfigHash(schema, config),
+          isolated: { root, section, grant: isolatedSectionGrant(d, surface) },
+        };
+        this.assertReloadDependencies(spec);
+        let registered!: (value: { lanes: IsolatedLanes; policy: boolean }) => void;
+        let release!: (published: boolean) => void;
+        const ready = new Promise<{ lanes: IsolatedLanes; policy: boolean }>((resolve) => {
+          registered = resolve;
+        });
+        const decision = new Promise<boolean>((resolve) => {
+          release = resolve;
+        });
+        const instance = this.setup(
+          spec,
+          Math.ceil(Number(input.remaining)) + this.reloadSetupTimeoutMs(),
+          undefined,
+          {
+            permit,
+            beforeBind: async (lanes, policy) => {
+              registered({ lanes, policy });
+              if (!(await untilAborted(decision, this.abort.signal)))
+                throw new Error("Cutover cancelled");
+            },
+          },
+        );
+        void instance.catch(() => {});
+        try {
+          const result = await untilAborted(
+            Promise.race([
+              ready,
+              instance.then(() => {
+                throw new Error("Missing stage");
+              }),
+            ]),
+            signal,
+          );
+          stage = {
+            ...result,
+            permit,
+            configHash: spec.configHash,
+            previous,
+            release,
+            instance,
+            generation: input.previous_generation,
+            remainingMs: input.drain_seconds * 1000,
+          };
+          this.installStages.set(name, stage);
+        } catch (error) {
+          release(false);
+          throw error;
+        }
+      }
+      if (stage.previous !== previous)
+        throw new Error("The serving generation changed during preparation");
+      if (freeze && previous !== source)
+        throw new Error("The policy generation changed before freeze");
+      if (freeze && previous && !stage.resume) {
+        signal.throwIfAborted();
+        const old = this.isolatedLanes.get(previous);
+        if (!old) throw new Error("Missing serving lanes");
+        const resume = old.freezeDispatch();
+        previous.inflight.installGate = {
+          source: old.admissionIdentity,
+          wait: (signal, deadline) => old.beforeAdmission(signal, deadline),
+          config: async (orgId) => {
+            if (orgId === undefined) return this.registry.deploymentConfig(name);
+            if ((await this.enabledPlugins(orgId)).has(name)) {
+              const effective = await this.effective.get(orgId, name);
+              if (effective.ok) return effective.config;
+            }
+            throw new Error("The replacement is unavailable in this organization");
+          },
+        };
+        stage.resume = () => {
+          delete previous.inflight.installGate;
+          resume();
+        };
+        this.predecessors.set(previous, {
+          attemptId: input.id,
+          generation: stage.generation,
+          deadline: performance.now() + stage.remainingMs,
+        });
+      }
+      const targets = previous ? (this.isolatedLanes.get(previous)?.warmTargets() ?? []) : [];
+      if (stage.policy) {
+        const limit = this.capacity().servingLanes;
+        if (!this.laneDemand) throw new Error("Cannot read policy demand");
+        let after: string | undefined;
+        do {
+          const page = await this.laneDemand.policyOrgs(name, limit + 1, after);
+          for (const orgId of page) {
+            if (targets.some((t) => t.orgId === orgId)) continue;
+            targets.push({ orgId, mode: "org", count: 1 });
+          }
+          after = page.length > limit ? page.at(-1) : undefined;
+          signal.throwIfAborted();
+        } while (after);
+      }
+      const eligible: WarmLaneTarget[] = [];
+      const permit = stage.permit;
+      const epoch = this.grantEpoch.fresh();
+      for (const t of targets) {
+        signal.throwIfAborted();
+        const org = t.orgId;
+        if (
+          org === undefined
+            ? await mayPrewarmInstall(db, permit)
+            : await withOrgScope(
+                org,
+                async () =>
+                  (await mayPrewarmInstall(db, permit, org)) &&
+                  (await this.effective.get(org, name)).ok,
+              )
+        )
+          eligible.push(t);
+      }
+      if (
+        epoch === undefined ||
+        this.grantEpoch.fresh() !== epoch ||
+        !(await mayPrewarmInstall(db, permit))
+      )
+        throw new Error("The cutover epoch changed");
+      eligible.sort((a, b) => (a.orgId ?? "").localeCompare(b.orgId ?? ""));
+      const targetsHash = createHash("sha256")
+        .update(JSON.stringify([stage.configHash, eligible]))
+        .digest("hex");
+      return { stage, eligible, targetsHash };
+    });
+    const { stage, eligible, targetsHash } = await preparing.finally(resumeGroups);
+    // Waiting for spare capacity must not serialize unrelated reconciliation or withdrawal.
+    const total = eligible.reduce((sum, t) => sum + t.count, 0);
+    if (!freeze && stage.lanes.warmStatus(eligible) < total)
+      await stage.lanes.prewarm(eligible, signal, "cutover");
+    if (
+      signal.aborted ||
+      this.stopping ||
+      this.installStages.get(input.plugin) !== stage ||
+      this.registry.current(input.plugin) !== stage.previous ||
+      stage.lanes.warmStatus(eligible) !== total ||
+      (freeze && stage.frozen !== targetsHash)
+    )
+      throw new Error("The staged capacity changed or could not be reserved");
+    stage.frozen = targetsHash;
+    return { permit: stage.permit, targetsHash };
+  }
+
+  stagedAttempts() {
+    return [...this.installStages.values()].map((s) => s.permit);
+  }
+
+  discardInstall(permit: InstallWarmPermit) {
+    return this.serial(async () => {
+      if (this.installStages.get(permit.plugin)?.permit.attemptId === permit.attemptId)
+        await this.discardStage(permit.plugin);
+    });
+  }
+
+  private async discardStage(plugin: string) {
+    const stage = this.installStages.get(plugin);
+    if (!stage) return;
+    this.installStages.delete(plugin);
+    if (stage.previous) this.predecessors.delete(stage.previous);
+    stage.resume?.();
+    stage.release(false);
+    await stage.instance.then(
+      (i) => this.disposeQuietly(i, 0),
+      () => {},
+    );
+  }
+
   private async eligibleWarmTargets(
     inst: ExtensionInstance,
     targets: readonly WarmLaneTarget[],
@@ -3555,24 +3894,35 @@ export class ExtensionHost {
   ): ExtensionInstance | undefined {
     const previous = this.registry.current(inst.name);
     const lanes = previous && this.isolatedLanes.get(previous);
+    const retained = previous && this.predecessors?.get(previous);
+    const predecessor =
+      retained?.publishedSha && retained.publishedSha === inst.sha256 ? retained : undefined;
     const graceful =
       previous &&
       lanes &&
       inst.isolated &&
-      previous.confirmedForCutover() &&
-      (previous.source !== "install" || previous.sha256 === inst.sha256);
-    if (graceful) {
-      const drain = this.drainIsolated(previous, lanes, performance.now() + drainMs);
-      const retired = drain
-        .then(() => this.disposeQuietly(previous, 0))
-        .finally(() => {
-          this.isolatedAuthority.get(previous)?.abort();
-          this.retiring.delete(previous);
-        });
-      this.retiring.set(previous, retired);
-    } else if (previous) this.isolatedAuthority.get(previous)?.abort();
+      (predecessor ||
+        (previous.confirmedForCutover() &&
+          (previous.source !== "install" || previous.sha256 === inst.sha256)));
+    if (predecessor && previous?.inflight.installGate)
+      previous.inflight.installGate.target = new WeakRef(inst.inflight);
     this.isolatedLanes.get(inst)?.activate();
-    const old = this.registry.activate(inst);
+    const old = this.registry.activate(inst, () => {
+      if (graceful) {
+        const drain = this.drainIsolated(
+          previous,
+          lanes,
+          predecessor?.deadline ?? performance.now() + drainMs,
+        );
+        const retired = drain
+          .then(() => this.disposeQuietly(previous, 0))
+          .finally(() => {
+            this.isolatedAuthority.get(previous)?.abort();
+            this.retiring.delete(previous);
+          });
+        this.retiring.set(previous, retired);
+      } else if (previous) this.isolatedAuthority.get(previous)?.abort();
+    });
     if (!old || !this.workersOpen) this.warmActivated(inst);
     return graceful ? undefined : old;
   }
@@ -4052,6 +4402,8 @@ export class ExtensionHost {
 
   revokeIsolatedInvocations(scope: IsolatedRevocation): void {
     this.isolatedGrants.revoke(scope);
+    for (const [name, stage] of this.installStages)
+      if (!scope.plugin || name === scope.plugin) stage.lanes.revokeOrg(scope.orgId);
     for (const [plugin, cutover] of this.isolatedCutovers) {
       if (scope.plugin !== undefined && scope.plugin !== plugin) continue;
       if (scope.orgId === undefined) this.stopUnsafeCutover(plugin);
@@ -4476,12 +4828,17 @@ export class ExtensionHost {
     spec: InstanceSpec,
     timeoutMs?: number,
     admission?: AdmissionLeaseState,
+    stage?: {
+      permit: InstallWarmPermit;
+      beforeBind: (lanes: IsolatedLanes, policy: boolean) => Promise<void>;
+    },
   ): Promise<ExtensionInstance> {
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
       warnUpgrades(this.log, this.imports);
     }
     let ctx: KernelExtensionContext | undefined;
     let active: ExtensionInstance | undefined;
+    let startLease: (() => Promise<void>) | undefined;
     let lanes: IsolatedLanes | undefined;
     let warmCheck: ((orgId?: string) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
@@ -4541,7 +4898,11 @@ export class ExtensionHost {
           const epoch = this.grantEpoch.fresh();
           if (authority.signal.aborted || this.closed || epoch === undefined) return false;
           return (
-            (await checkGrant(orgId)) &&
+            (await (stage && !active
+              ? orgId === undefined
+                ? mayPrewarmInstall(db, stage.permit)
+                : withOrgScope(orgId, () => mayPrewarmInstall(db, stage.permit, orgId))
+              : checkGrant(orgId))) &&
             !authority.signal.aborted &&
             !this.closed &&
             this.grantEpoch.fresh() === epoch
@@ -4557,11 +4918,35 @@ export class ExtensionHost {
         const authorize = (orgId?: string) => {
           if (this.stopping || (active && this.drainingInstances.has(active)))
             return Promise.reject(new ExtensionDrainingError(name));
+          if (active && this.predecessors.has(active))
+            return Promise.reject(new ExtensionDrainingError(name));
           if (!current() || !this.workersOpen) return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
           return this.isolatedGrants.issue(
             scope,
-            async () => canConfirm() && (await checkGrant(orgId)) && canConfirm(),
+            async () => {
+              if (!canConfirm()) return false;
+              const old = active && this.predecessors.get(active);
+              if (!old?.publishedSha && (await checkGrant(orgId))) return canConfirm();
+              // Only a retained grant can get here after the local freeze. Admission is
+              // fenced at the lanes as well, including previously reserved calls.
+              const epoch = this.grantEpoch.fresh();
+              if (!old || !spec.sha256 || epoch === undefined) return false;
+              const read = () =>
+                confirmInstallPredecessor(db, {
+                  plugin: name,
+                  attemptId: old.attemptId,
+                  generation: old.generation,
+                  sha256: spec.sha256 as string,
+                  permissions: spec.permissions,
+                  ...(orgId !== undefined && { orgId }),
+                });
+              return (
+                (await (orgId === undefined ? read() : withOrgScope(orgId, read))) &&
+                canConfirm() &&
+                this.grantEpoch.fresh() === epoch
+              );
+            },
             () => {
               lanes?.revokeOrg(orgId);
               const cutover = this.isolatedCutovers.get(name);
@@ -4595,11 +4980,18 @@ export class ExtensionHost {
         // instance
         manifest = await isolatedRevision({
           staged: true,
+          beforeBind: stage
+            ? async (lanes, policy) => {
+                await stage.beforeBind(lanes, policy);
+                if (!startLease) throw new Error("Missing staged permission lease");
+                await startLease();
+              }
+            : undefined,
           manifest,
           revision,
           observer,
           section: spec.isolated.section,
-          grant: await this.isolatedGrantFor(spec),
+          grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
           credentials: this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
@@ -4738,6 +5130,11 @@ export class ExtensionHost {
           ? null
           : declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated).revision.sha512;
       active = await setupInstance(this.loadDeps, manifest, {
+        deferLease: stage
+          ? (start) => {
+              startLease = start;
+            }
+          : undefined,
         entryUrl: spec.entryUrl,
         source: spec.source,
         sha256: spec.sha256,
@@ -5193,7 +5590,18 @@ export class ExtensionHost {
       routes: () => this.routes(),
       draining: (route) => this.drainingRoutes.has(route),
       revision: () => this.registry.revision(),
-      unavailable: (plugin) => this.unavailable(plugin),
+      // Wait before route matching, authentication or consuming any request body.
+      unavailable: async (plugin) => {
+        const prior = this.registry.current(plugin)?.inflight;
+        if (prior?.installGate) {
+          try {
+            await prior.installGate.wait();
+          } catch (error) {
+            if (!prior.canRebind(error, this.registry.current(plugin)?.inflight)) return true;
+          }
+        }
+        return this.unavailable(plugin);
+      },
       isolationBlock: (plugin) => this.routeIsolationBlock(plugin),
       onChange: (listener) => this.registry.onChange(listener),
     };
@@ -5737,12 +6145,13 @@ export class ExtensionHost {
     this.revokeIsolatedInvocations({});
     await this.migrating?.catch(() => {});
     const lifecycleWaitMs = opts.lifecycleWaitMs ?? CLOSE_LIFECYCLE_WAIT_MS;
+    const preparing = [...this.installStages.keys()].map((name) => this.discardStage(name));
     const staged = [...this.isolatedCutovers.values()].flatMap(({ candidate }) =>
       candidate ? [this.disposeQuietly(candidate, 0)] : [],
     );
     this.withdrawnCutovers.clear();
     await waitWithin(
-      Promise.allSettled([this.lifecycle, demandStopped, ...staged]),
+      Promise.allSettled([this.lifecycle, demandStopped, ...preparing, ...staged]),
       lifecycleWaitMs,
     );
     // 升级时被替换、后台排空中的旧实例：同样最多等 lifecycleWaitMs，之后强制撤销（中止在途调用、不再排空），

@@ -108,6 +108,20 @@ async function outDir(): Promise<string> {
   return dir;
 }
 
+function cutoverCounters(telemetry: ReturnType<typeof installHostMetrics>, plugin: string) {
+  return async (metric: string, reason?: string) =>
+    (await telemetry.collect()).reduce(
+      (count, point) =>
+        point.name === metric &&
+        point.attributes.plugin === plugin &&
+        (reason === undefined || point.attributes.reason === reason) &&
+        typeof point.value === "number"
+          ? count + point.value
+          : count,
+      0,
+    );
+}
+
 async function startCutoverFixture(
   infra: Infra,
   workDir: string,
@@ -645,17 +659,7 @@ describe.skipIf(isolationSkip !== null)(
             "old grant confirmation",
           );
 
-          const total = async (metric: string, reason?: string) =>
-            (await telemetry.collect()).reduce(
-              (count, point) =>
-                point.name === metric &&
-                point.attributes.plugin === plugin &&
-                (reason === undefined || point.attributes.reason === reason) &&
-                typeof point.value === "number"
-                  ? count + point.value
-                  : count,
-              0,
-            );
+          const total = cutoverCounters(telemetry, plugin);
           const cutovers = await total("capybara.isolation.lane_starts", "cutover");
           const coldWaits = await total("capybara.isolation.cold_wait");
           const fallbacks = "capybara.isolation.cutover_cold_fallbacks";
@@ -871,7 +875,7 @@ describe.skipIf(isolationSkip !== null)(
       },
     );
 
-    it("records cold waits for the first invocation after an installed SHA changes", async () => {
+    it("serves the first invocation on a prewarmed lane after an installed SHA changes", async () => {
       if (!probe.ok) throw new Error(probe.reason);
       const dir = await outDir();
       const plugin = WORKLOADS.connector.plugin;
@@ -894,33 +898,43 @@ describe.skipIf(isolationSkip !== null)(
       const infra = await startInfra({ workDir: dir, isolation: probe.profile });
       try {
         const original = await packFixture(plugin, dir);
-        const replica = await startCutoverFixture(infra, dir, 1, original.bytes);
+        // The old and staged revisions share the serving quota. One slot is occupied
+        // by the old connector until publication, so its replacement needs a second.
+        const replica = await startCutoverFixture(infra, dir, 2, original.bytes);
         try {
           const first = replica.registry.current(plugin);
           expect(first).toMatchObject({ sha256: original.sha256, isolated: true });
-          await replica.invoke();
+          const total = cutoverCounters(telemetry, plugin);
+          const oldLane = await replica.invoke();
+          expect(oldLane).toBeDefined();
+          const starts = await total("capybara.isolation.lane_starts", "cutover");
           await replica.install(await readFile(archive.file), true);
           expect(replica.registry.current(plugin)).toMatchObject({
             sha256: archive.sha256,
             isolated: true,
           });
-          const coldCount = async () =>
-            (await telemetry.collect()).reduce(
-              (count, point) =>
-                count +
-                (point.name === "capybara.isolation.cold_wait" &&
-                point.attributes.plugin === plugin &&
-                typeof point.value === "number"
-                  ? point.value
-                  : 0),
-              0,
-            );
-          const before = await coldCount();
-          await replica.invoke();
-          const cold = (await coldCount()) - before;
-          console.info(
-            `Installed SHA cutover: ${cold}/1 post-cutover connector calls waited for a cold lane.`,
-          );
+          const receipts = await replica.database
+            .selectFrom("extension_install_attempts as a")
+            .innerJoin("extension_install_participants as p", "p.attempt_id", "a.id")
+            .innerJoin("extension_replica_isolation as r", (join) =>
+              join
+                .onRef("r.replica_id", "=", "p.replica_id")
+                .onRef("r.cutover_incarnation", "=", "p.incarnation"),
+            )
+            .where("a.plugin", "=", plugin)
+            .where("a.previous_sha", "=", original.sha256)
+            .where("a.target_sha", "=", archive.sha256)
+            .select(["a.phase", "p.warmed_at", "p.frozen_at"])
+            .execute();
+          expect(receipts).toEqual([
+            { phase: "published", warmed_at: expect.any(Date), frozen_at: expect.any(Date) },
+          ]);
+          expect(await total("capybara.isolation.lane_starts", "cutover")).toBe(starts + 1);
+          const before = await total("capybara.isolation.cold_wait");
+          const newLane = await replica.invoke();
+          expect(newLane).toBeDefined();
+          expect(newLane).not.toBe(oldLane);
+          expect(await total("capybara.isolation.cold_wait")).toBe(before);
         } finally {
           await replica.close();
         }

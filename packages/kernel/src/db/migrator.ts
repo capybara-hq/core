@@ -6,6 +6,7 @@ import pg from "pg";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "./extension-db.js";
 import { EXTENSION_RLS_PREDICATE } from "./extension-rls-predicate.js";
 import { pgConnectOptions } from "./pool.js";
+import { isStagedExpansion } from "./sql-statements.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
 export const MIGRATION_FILE_RE = /^\d{4}_[a-z0-9_]+\.sql$/;
@@ -145,6 +146,8 @@ export async function migrate(
     extensionLogin?: string | undefined;
     /** Dedicated logins own a pre-provisioned schema and cannot create schemas. */
     extensionDedicated?: boolean | undefined;
+    /** An older revision still serves during staged migration. */
+    expandOnly?: boolean;
     /** 迁移会话的 `statement_timeout`（毫秒）；不给不设。 */
     statementTimeoutMs?: number | undefined;
     /** 迁移会话的 `lock_timeout`（毫秒，含按 schema 的咨询锁）；不给不设。 */
@@ -265,6 +268,36 @@ export async function migrate(
       }
     }
 
+    // Check every pending file before running the first one. A packaging waiver cannot
+    // authorize contracting a shared schema or executing an opaque block during overlap.
+    const plans = new Map<string, { create: Map<string, number>; index: Set<string> }>();
+    const indexed = new Set<string>();
+    const createdOids = new Map<string, string>();
+    const oid = async (name: string) => {
+      const relation = await client.query<{ oid: string }>(
+        "select pg_catalog.to_regclass($1)::oid::text as oid",
+        [`${ident(schema)}.${ident(name)}`],
+      );
+      return relation.rows[0]?.oid;
+    };
+    if (opts.expandOnly) {
+      // This session owns the schema migration lock. IF NOT EXISTS on an old relation
+      // is a no-op and must never authorize a write-blocking index build on that relation.
+      const prior = await client.query<{ relname: string }>(
+        "select relname from pg_catalog.pg_class where relnamespace = pg_catalog.to_regnamespace($1)",
+        [ident(schema)],
+      );
+      const existing = new Set(prior.rows.map((r) => r.relname));
+      const created = new Set<string>();
+      for (const f of files) {
+        if (done.has(f.name)) continue;
+        const plan = { create: new Map<string, number>(), index: new Set<string>() };
+        plans.set(f.name, plan);
+        if (!isStagedExpansion(f.content, created, existing, plan))
+          throw new Error(`Staged migration ${schema}/${f.name} must be expand-only`);
+        for (const table of plan.index) indexed.add(table);
+      }
+    }
     const applied: string[] = [];
 
     for (const f of files) {
@@ -278,7 +311,35 @@ export async function migrate(
             pg_catalog.set_config('capybara.rls', 'off', true)`);
           if (applied.length === 0) await client.query(EXTENSION_RLS_PREDICATE);
         }
-        await client.query(f.content);
+        const plan = plans.get(f.name);
+        let content = f.content;
+        if (plan) {
+          // The extension DDL runs here, on a different login from the later pointer
+          // publication. Check identity inside this transaction before taking index locks.
+          for (const name of plan.index) {
+            if (plan.create.has(name)) continue;
+            await client.query(`lock table ${ident(schema)}.${ident(name)} in access share mode`);
+            if (!createdOids.has(name) || (await oid(name)) !== createdOids.get(name))
+              throw new Error("Staged index target changed");
+          }
+          // Recheck absence and require an actual CREATE. Even a concurrent creator
+          // between this query and the DDL must cause a rollback, never a silent no-op.
+          for (const [name, offset] of [...plan.create].reverse()) {
+            if (!indexed.has(name)) continue;
+            const prefix = /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+/i.exec(content.slice(offset));
+            if (!prefix || (await oid(name)))
+              throw new Error("Staged index target already exists or is ambiguous");
+            content = `${content.slice(0, offset)}CREATE TABLE ${content.slice(offset + prefix[0].length)}`;
+          }
+        }
+        await client.query(content);
+        if (plan)
+          for (const name of plan.create.keys()) {
+            if (!indexed.has(name)) continue;
+            const id = await oid(name);
+            if (!id) throw new Error("Missing staged index target");
+            createdOids.set(name, id);
+          }
         await client.query(`insert into ${table} (name, checksum) values ($1, $2)`, [
           f.name,
           f.checksum,

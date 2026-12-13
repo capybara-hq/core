@@ -1,0 +1,264 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { expect, it, vi } from "vitest";
+import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { openExtensionCli } from "../../src/extensions/cli.js";
+import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { prepareKernelDatabase } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import { runConfig } from "../helpers/runs.js";
+
+vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
+// the supervisor is ready on both replicas: an isolated revision is placed in a lane (a failing
+// one would leave it unavailable there, plan task 1.5a)
+vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
+  probeExtensionSandboxChecks: async () => ({ ok: true }),
+}));
+
+it("holds both install generations behind durable warm and freeze receipts", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-isolated-revocation-"));
+  const raw = createDb(postgres.url, 2);
+  const db = kernelDb(raw);
+  const name = "revocation-fixture";
+  const orgId = randomUUID();
+  const otherOrgId = randomUUID();
+  const itemId = randomUUID();
+  const log = createLogger("warn");
+  const config = runConfig(
+    { pg: postgres.url, redis: redis.url },
+    {
+      extensions: [],
+      extensionPermissions: { autoApprove: false },
+      roles: ["api"],
+      extensionHost: {
+        dir: join(root, "cache"),
+        isolation: {
+          engineUrl: "http://127.0.0.1:1",
+          postgresSocket: join(root, "postgres"),
+          socketDir: join(root, "sockets"),
+          image: `sha256:${"0".repeat(64)}`,
+        },
+      },
+    },
+  );
+  const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
+  let resume!: () => void;
+  const pause = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const serving = new Map<number, string>();
+  const observations: string[] = [];
+  type Authorize = Parameters<typeof isolatedRevision>[0]["authorize"];
+  const sources: Authorize[] = [];
+  const replacements: Authorize[] = [];
+  let finishOld!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finishOld = resolve;
+  });
+  let replicas = 0;
+  let prepared = 0;
+  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
+  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
+    this: ConfiguredExtensionDbIdentity,
+    plugin,
+  ) {
+    const resolved = await resolve.call(this, plugin);
+    return plugin === name ? { ...resolved, dedicated: true } : resolved;
+  });
+  // Substitute only sandbox registration and lane capacity. Both real hosts read the
+  // same PG attempt, receive lifecycle hints and issue their own invocation grants.
+  vi.mocked(isolatedRevision).mockImplementation(
+    async ({ manifest, beforeBind, onLanes, authorize }) => {
+      const replica = beforeBind ? prepared++ : replicas++;
+      let ready = beforeBind ? 0 : 1;
+      const lanes = {
+        activate() {
+          serving.set(replica, manifest.version);
+        },
+        warmStatus: () => ready,
+        warmTargets: () => [{ mode: "org", orgId, count: 1 }],
+        startupWarmTargets: () => [],
+        prewarm: async () => {
+          if (beforeBind && replica === 1) await pause;
+          ready = 1;
+          observations.push(`warm-${replica}`);
+          return true;
+        },
+        freezeDispatch: () => {
+          observations.push(`freeze-${replica}`);
+          return () => {};
+        },
+        beginDrain: async () => {
+          if (!beforeBind) await done;
+        },
+        revokeOrg: () => {},
+      };
+      return {
+        ...manifest,
+        async setup() {
+          (beforeBind ? replacements : sources).push(authorize);
+          onLanes?.(lanes as never);
+          if (beforeBind) {
+            expect(await authorize(orgId)).toBeUndefined();
+            await beforeBind(lanes as never, false);
+            observations.push(`bind-${replica}`);
+          }
+        },
+      };
+    },
+  );
+  await prepareKernelDatabase(config.db);
+  const cli = await openExtensionCli(config, log);
+  try {
+    await db
+      .insertInto("orgs")
+      .values([
+        { id: orgId, name: "Revocation org", slug: "revocation" },
+        { id: otherOrgId, name: "Other org", slug: "other" },
+      ])
+      .execute();
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name,
+        package_name: "@acme/plugin-revocation",
+        publisher: "Acme",
+        description: "Revocation fixture",
+        latest_version: "1.0.0",
+        policy: "allow",
+        scope: "all",
+        scope_version: 1,
+      })
+      .execute();
+    await asPlatform("stage the test extension", async () => {
+      const bytes = await pluginTgz({
+        manifest: { name, version: "1.0.0" },
+        extension: { entry: "throw new Error('Unexpected host import')" },
+      });
+      const review = await cli.installs.ingest(null, bytes, { source: "file", ref: "revocation" });
+
+      // admission reads the revision's own grant
+      await cli.ops.install(name, review.sha256, null, undefined, { catalogItemId: itemId });
+      const grant = await grantPackageRevision(cli.app as never, bytes, { host: "available" });
+      await cli.app.get(ExtensionRevisionGrants).promote(grant.revision);
+      await cli.ops.enable(name, null);
+    });
+
+    for (const replica of [0, 1]) {
+      apps.push(
+        await startKernelApp(
+          {
+            ...config,
+            extensionHost: { ...config.extensionHost, dir: join(root, `cache-${replica}`) },
+          },
+          { logger: log, env: {} },
+          { signals: new EventEmitter() },
+        ),
+      );
+    }
+    expect([...serving.values()]).toEqual(["1.0.0", "1.0.0"]);
+    const current = () =>
+      db
+        .selectFrom("extension_installs")
+        .selectAll()
+        .where("name", "=", name)
+        .executeTakeFirstOrThrow();
+    const old = await current();
+    const bytes = await pluginTgz({
+      manifest: { name, version: "2.0.0" },
+      extension: { entry: "throw new Error('Unexpected host import')" },
+    });
+    const target = await asPlatform("store replacement", () =>
+      cli.installs.ingest(null, bytes, { source: "file", ref: "replacement" }),
+    );
+    await asPlatform("review pending target", async () => {
+      await expect(
+        cli.ops.install(name, target.sha256, null, undefined, { catalogItemId: itemId }),
+      ).rejects.toMatchObject({ code: "extension.permission_review_stale" });
+      expect((await current()).sha256).toBe(old.sha256);
+      expect(prepared).toBe(0);
+      const pending = await cli.permissions.review(name, { operator: true });
+      expect(pending.revision.version).toBe("2.0.0");
+      await cli.permissions.approveAsOperator(name, {
+        revision: pending.revision,
+        reviewHash: pending.review.hash,
+      });
+      expect(await current()).toMatchObject({ sha256: old.sha256, approved_version: "1.0.0" });
+    });
+    const update = asPlatform("publish replacement", () =>
+      cli.ops.install(name, target.sha256, null, undefined, { catalogItemId: itemId }),
+    );
+    await Promise.race([
+      vi.waitFor(
+        async () => {
+          expect(prepared).toBe(2);
+          expect(
+            await db
+              .selectFrom("extension_install_participants")
+              .selectAll()
+              .where("warmed_at", "is not", null)
+              .execute(),
+          ).toHaveLength(1);
+        },
+        { timeout: 15000 },
+      ),
+      update.then(() => {
+        throw new Error("Published before the other replica");
+      }),
+    ]);
+    expect((await current()).sha256).toBe(old.sha256);
+    expect([...serving.values()]).toEqual(["1.0.0", "1.0.0"]);
+    expect(observations.some((s) => s.startsWith("bind"))).toBe(false);
+    const issue = (authorize: Authorize) => withOrgScope(orgId, () => authorize(orgId));
+    const source = sources[0];
+    if (!source) throw new Error("Missing predecessor");
+    const held = await issue(source);
+    expect(held).toBeDefined();
+    resume();
+    await update;
+    expect(await current()).toMatchObject({
+      sha256: target.sha256,
+      migrated_sha: target.sha256,
+      approved_version: "2.0.0",
+    });
+    await vi.waitFor(() => expect([...serving.values()]).toEqual(["2.0.0", "2.0.0"]), {
+      timeout: 10000,
+    });
+    for (const index of [0, 1]) {
+      expect(observations).toContain(`warm-${index}`);
+      expect(observations).toContain(`freeze-${index}`);
+      expect(observations).toContain(`bind-${index}`);
+    }
+    expect(replicas).toBe(2);
+    await expect(issue(source)).rejects.toThrow();
+    expect(held?.signal.aborted).toBe(false);
+    expect(await withOrgScope(orgId, async () => held?.confirm?.())).toBe(true);
+    held?.release();
+    for (const authorize of replacements) {
+      const first = await issue(authorize);
+      expect(first).toBeDefined();
+      first?.release();
+    }
+  } finally {
+    finishOld();
+    resume();
+    await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
+    await cli.close();
+    await raw.destroy();
+    vi.restoreAllMocks();
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
+  }
+});

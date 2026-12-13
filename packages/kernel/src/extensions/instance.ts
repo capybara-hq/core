@@ -590,6 +590,7 @@ export async function setupInstance(
     /** A config-declared extension's revision (no package): its permission lease's key. */
     revision?: { version: string; sha512: string } | undefined;
     admission?: AdmissionLeaseState | undefined;
+    deferLease?: ((start: () => Promise<void>) => void) | undefined;
   },
 ): Promise<ExtensionInstance> {
   const overCeilings = deps.routeCeilings
@@ -618,7 +619,7 @@ export async function setupInstance(
         ...deps.kernel,
         leases: {
           open(options: Parameters<typeof leases.open>[0]) {
-            permissionLease = leases.open(options);
+            permissionLease = leases.open({ ...options, defer: input.deferLease });
             return permissionLease;
           },
         },

@@ -23,6 +23,7 @@ import { CapabilityAvailabilityModule } from "./capability-availability.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
+import { InstallAttempts } from "./install-attempts.js";
 import { CapacityOverrides } from "./isolated/capacity-overrides.js";
 import { LaneDemandStore } from "./isolated/demand.js";
 import { ExtensionLifecycle } from "./lifecycle.js";
@@ -80,6 +81,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     DeviceReportsModule,
   ],
   providers: [
+    InstallAttempts,
     PluginInstallLock,
     PluginDeploymentConfigLock,
     SingleProviderLock,

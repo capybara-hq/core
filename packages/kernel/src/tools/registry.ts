@@ -29,6 +29,7 @@ import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-c
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { registrationKeys } from "../extensions/inflight.js";
+import { SupersededBeforeAdmission } from "../extensions/isolated/rpc-frame.js";
 import { extensionVisibleTo } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -54,7 +55,7 @@ import {
 } from "./builtin-names.js";
 import { agentToolSpec } from "./builtins/agent.js";
 import { BuiltinTools } from "./builtins/builtin-tools.js";
-import { endCall, markCallLive } from "./call-scope.js";
+import { callScopeOf, endCall, markCallLive } from "./call-scope.js";
 import { canonicalJson } from "./canonical-json.js";
 import { connectorSetups } from "./connector-setup.js";
 import { type ConnectorAuth, Credentials } from "./credentials.js";
@@ -594,16 +595,57 @@ export class ToolRegistry {
               isCurrent: t.isCurrent,
             };
       return (input, ctx) =>
-        t.inflight.run(
-          ctx.signal,
-          (signal) =>
-            whileLive({ ...ctx, signal }, (call) =>
-              silent === undefined ? t.handler(input, call) : t.handler(input, call, silent),
-            ),
-          registrationKeys.tool(t.spec.name),
+        this.runPluginTool(t, ctx, silent === undefined && !ctx.resume, (tool, call) =>
+          silent === undefined ? tool.handler(input, call) : tool.handler(input, call, silent),
         );
     }
     return undefined;
+  }
+
+  /** Silent authorizations and resumed rounds belong to the original generation. */
+  private async runPluginTool(
+    tool: ReturnType<ExtensionHost["tools"]>[number],
+    ctx: BuiltinCallContext,
+    movable: boolean,
+    run: (
+      tool: ReturnType<ExtensionHost["tools"]>[number],
+      call: BuiltinCallContext,
+    ) => Promise<BuiltinResult>,
+  ): Promise<BuiltinResult> {
+    const invoke = (selected: typeof tool, context: BuiltinCallContext) =>
+      selected.inflight.run(
+        context.signal,
+        (signal) => whileLive({ ...context, signal }, (call) => run(selected, call)),
+        registrationKeys.tool(selected.spec.name),
+      );
+    const deadline = callScopeOf(ctx)?.facts?.deadlineAt;
+    try {
+      if (movable && tool.inflight.installGate)
+        await tool.inflight.installGate.wait(ctx.signal, deadline);
+      return await invoke(tool, ctx);
+    } catch (error) {
+      if (!movable || !(error instanceof SupersededBeforeAdmission)) throw error;
+      const next = this.host
+        .tools()
+        .find((t) => t.plugin === tool.plugin && t.spec.name === tool.spec.name);
+      if (
+        !next ||
+        !tool.inflight.canRebind(error, next.inflight, ctx.signal) ||
+        specHash(next.spec) !== specHash(tool.spec) ||
+        !(await this.enabledPlugins(ctx.orgId)).has(tool.plugin) ||
+        (await this.switches.offKeys(ctx.orgId)).has(extensionToolKey(tool.plugin, tool.spec.name))
+      )
+        throw error;
+      const effective = await this.effective.get(ctx.orgId, tool.plugin);
+      if (
+        !effective.ok ||
+        !next.isCurrent(next.generation) ||
+        !tool.inflight.canRebind(error, next.inflight, ctx.signal) ||
+        (deadline !== undefined && performance.now() >= deadline)
+      )
+        throw error;
+      return invoke(next, { ...ctx, config: effective.config });
+    }
   }
 
   /**

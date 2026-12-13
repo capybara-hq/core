@@ -51,6 +51,7 @@ const direct: readonly [OrgTable, string][] = [
   ["eval_sets", "created_by"],
   ["extension_data_purges", "requested_by"],
   ["extension_deployment_configs", "updated_by"],
+  ["extension_install_attempts", "reviewer"],
   ["extension_installs", "installed_by updated_by"],
   ["extension_org_configs", "updated_by"],
   ["extension_org_overrides", "created_by updated_by"],

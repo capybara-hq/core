@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
@@ -10,12 +11,15 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import type { InstallWarmPermit } from "./approved-permissions.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { ExtensionHost } from "./host.js";
+import { InstallAttempts } from "./install-attempts.js";
 import { ExtensionInstalls } from "./installs.js";
 import type { IsolatedRevocation } from "./isolated/authorization.js";
 import { ReplicaIsolationStore } from "./isolated/status.js";
 import {
+  CUTOVER_TOPIC,
   ISOLATED_REVOKED_TOPIC,
   PLUGIN_DEPLOYMENT_CONFIG_TOPIC,
   PLUGINS_CHANGED_TOPIC,
@@ -90,7 +94,10 @@ export class ExtensionLifecycle {
     /** This replica's isolation probe and placements, read deployment-wide (1.4j). */
     @Optional()
     @Inject(ReplicaIsolationStore)
-    private readonly isolation?: Pick<ReplicaIsolationStore, "write" | "prune">,
+    private readonly isolation?: Pick<ReplicaIsolationStore, "write" | "prune"> & {
+      incarnation?: string;
+    },
+    @Optional() @Inject(InstallAttempts) private readonly attempts?: InstallAttempts,
   ) {}
 
   /** Subscribes to the lifecycle topics (a failed subscription is only logged; the next start retries). */
@@ -103,6 +110,9 @@ export class ExtensionLifecycle {
         this.log.error("cannot subscribe to plugin lifecycle topic", { topic, err });
       }
     };
+    await on(CUTOVER_TOPIC, () => {
+      this.trigger("cutover");
+    });
     await on(PLUGINS_CHANGED_TOPIC, (p) => {
       // 安装 / 卸载改变了「部署已知」的插件名：路由闸门不等 TTL
       this.host.invalidateKnownNames();
@@ -318,6 +328,95 @@ export class ExtensionLifecycle {
     );
   }
 
+  /** The bus only shortens the wait. Reconcile discovers missed attempts. Once a
+   * participant has warmed, follow that one durable decision through the short freeze. */
+  private readonly following = new Map<string, Promise<void>>();
+
+  private async joinCutovers() {
+    const store = this.attempts;
+    const incarnation = this.isolation?.incarnation;
+    if (!store || !incarnation || !this.started || this.stopped) return;
+    const replicaId = this.status.replicaId;
+    for (const row of await store.participating(replicaId, incarnation)) {
+      if (!row.migrated_at || this.following.has(row.id)) continue;
+      const follow = async () => {
+        let frozen = false;
+        let warmed = false;
+        let permit: InstallWarmPermit | undefined;
+        const until = performance.now() + Number(row.remaining) + 5000;
+        try {
+          while (!this.stopped && performance.now() < until) {
+            const phase = await store.phase(row.id);
+            if (phase === "published") {
+              this.trigger("cutover-published");
+              return;
+            }
+            if (phase === "aborted") break;
+            if (!warmed || (phase === "freezing" && !frozen)) {
+              if (row.config_hash !== (await store.configHash(row.plugin)))
+                throw new Error("Deployment config changed");
+              const stage = await this.host.stageInstall(
+                {
+                  ...row,
+                  remaining: Math.min(
+                    phase === "freezing" ? 5000 : Infinity,
+                    until - 5000 - performance.now(),
+                  ),
+                },
+                phase === "freezing",
+              );
+              permit = stage.permit;
+              if (
+                !(await store.acknowledge(
+                  permit,
+                  { replicaId, incarnation, targetsHash: stage.targetsHash },
+                  phase,
+                ))
+              )
+                throw new Error("Cutover acknowledgement no longer matches");
+              warmed = true;
+              frozen = phase === "freezing";
+            }
+            await sleep(frozen ? 25 : 100);
+          }
+        } catch (err) {
+          this.log.warn("Cannot stage extension install", {
+            plugin: row.plugin,
+            attemptId: row.id,
+            err,
+          });
+        }
+        if (!this.stopped) await store.abort(row.plugin, row.id);
+        if ((await store.phase(row.id)) === "published") {
+          this.trigger("cutover-committed");
+          return;
+        }
+        const staged = permit ?? this.host.stagedAttempts().find((p) => p.attemptId === row.id);
+        if (staged) await this.host.discardInstall(staged);
+      };
+      const task = follow()
+        .catch((err: unknown) =>
+          this.log.warn("Cannot resolve extension cutover", { plugin: row.plugin, err }),
+        )
+        .finally(() => this.following.delete(row.id));
+      this.following.set(row.id, task);
+    }
+    for (const local of this.host.stagedAttempts()) {
+      if (
+        !this.following.has(local.attemptId) &&
+        (await store.phase(local.attemptId)) === "aborted"
+      )
+        await this.host.discardInstall(local);
+    }
+  }
+
+  async cutoverHint(plugin: string) {
+    await this.bus
+      .publish(CUTOVER_TOPIC, { plugin })
+      .catch((err: unknown) => this.log.warn("Cutover hint unavailable", { plugin, err }));
+    await this.joinCutovers();
+  }
+
   private async run(reason: string): Promise<void> {
     // 开始时也刷新心跳：converge 可能很久（排空在途调用、迁移），不能因此被读状态的一方当成退出的副本
     await this.status.heartbeat().catch((err: unknown) => {
@@ -335,6 +434,9 @@ export class ExtensionLifecycle {
       });
     }
     try {
+      await this.joinCutovers().catch((err: unknown) =>
+        this.log.warn("Cannot read extension cutovers", { err }),
+      );
       await this.host.converge();
     } catch (err) {
       if (this.stopped) return;
