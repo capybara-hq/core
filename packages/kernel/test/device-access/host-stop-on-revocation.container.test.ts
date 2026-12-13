@@ -34,6 +34,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import {
   ExtensionRevisionGrants,
+  fullAccessKey,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -191,9 +192,9 @@ async function placed(
   const machine = await connectToB(device, opts.consent, opts.programRunId);
   setFakeHostConsent(device.deviceId, KEY, true);
   const at = { person: issuePersonHandle(orgId, accountId), deviceId: device.deviceId };
-  const ensure = (via: TestKernel) =>
+  const ensure = (via: TestKernel, caller = CALLER) =>
     withOrgScope(orgId, () =>
-      via.app.get(DeviceAccessService).ensureHostService(CALLER, at, echoHostServiceSpec()),
+      via.app.get(DeviceAccessService).ensureHostService(caller, at, echoHostServiceSpec()),
     );
   expect(await ensure(opts.via ?? b)).toMatchObject({ state: "running" });
   expect(fakeHostServiceRunning(device.deviceId, KEY)).toBe(true);
@@ -217,8 +218,11 @@ async function granted(): Promise<RevisionIdentity> {
       purposes: [
         { key: "permissions.kv", zh: "缓存", en: "Caches" },
         { key: HOST_KEY, zh: "在电脑上运行回显服务", en: "Runs the echo service on the computer" },
+        { key: fullAccessKey("device"), zh: "设备", en: "Device access" },
+        { key: fullAccessKey("browser"), zh: "浏览器", en: "Browser access" },
+        { key: fullAccessKey("server"), zh: "服务器", en: "Server access" },
       ],
-      realms: {},
+      realms: { device: [HOST_KEY], server: [HOST_KEY], browser: ["client"] },
       reviewHash: `review-${revision.version}`,
       approvalScope: { mode: "all" },
       source: "review",
@@ -274,6 +278,61 @@ describe("host service stops across replicas", () => {
     const revision = await granted();
     await asPlatform("revoke on replica A", () =>
       a.app.get(ExtensionRevocations).revoke(revision, { accountId: ownerId }),
+    );
+    await stopDelivered(m);
+  });
+
+  it.each(["device", "server"] as const)(
+    "losing %s full access stops the host service across replicas",
+    async (realm) => {
+      const m = await placed();
+      const revision = await granted();
+      await asPlatform("revoke full access", () =>
+        a.app
+          .get(ExtensionRevocations)
+          .revokeKeys(revision, [fullAccessKey(realm)], { accountId: ownerId }),
+      );
+      await stopDelivered(m);
+    },
+  );
+
+  it.each(["calling", "approved"] as const)(
+    "refuses a restart when the %s revision loses device full access",
+    async (which) => {
+      const m = await placed();
+      const revision = await granted();
+      const approved = which === "approved" ? await granted() : revision;
+      await asPlatform("revoke device full access", () =>
+        a.app
+          .get(ExtensionRevocations)
+          .revokeKeys(approved, [fullAccessKey("device")], { accountId: ownerId }),
+      );
+      await stopDelivered(m);
+      await expect(m.ensure(b, { ...CALLER, revision })).rejects.toMatchObject({
+        code: "capability_missing",
+      });
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(false);
+      expect(await placements(m.deviceId)).toEqual([]);
+    },
+  );
+
+  it("keeps the host service running when browser full access is revoked", async () => {
+    const m = await placed();
+    const revision = await granted();
+    await asPlatform("revoke browser full access", () =>
+      a.app
+        .get(ExtensionRevocations)
+        .revokeKeys(revision, [fullAccessKey("browser")], { accountId: ownerId }),
+    );
+    expect(await placements(m.deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
+    expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+  });
+
+  it("retiring the last device forcing key stops the host service across replicas", async () => {
+    const m = await placed();
+    const revision = await granted();
+    await asPlatform("retire device full access", () =>
+      a.app.get(ExtensionRevisionGrants).retireForcing(revision, "device", HOST_KEY, ownerId),
     );
     await stopDelivered(m);
   });

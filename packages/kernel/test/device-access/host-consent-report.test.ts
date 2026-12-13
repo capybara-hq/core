@@ -34,6 +34,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import {
   type ApprovalScope,
   ExtensionRevisionGrants,
+  fullAccessKey,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -612,13 +613,23 @@ describe("consent reports across connections", () => {
 });
 
 describe("host service stops on grant revocation", () => {
+  const kv = { key: "permissions.kv", zh: "缓存", en: "Caches" };
+  const host = {
+    key: HOST_KEY,
+    zh: "在电脑上运行回显服务",
+    en: "Runs the echo service on the computer",
+  };
   const purposes = [
-    { key: "permissions.kv", zh: "缓存", en: "Caches" },
-    { key: HOST_KEY, zh: "在电脑上运行回显服务", en: "Runs the echo service on the computer" },
+    kv,
+    host,
+    { key: fullAccessKey("device"), zh: "设备", en: "Device access" },
+    { key: fullAccessKey("server"), zh: "服务器", en: "Server access" },
   ];
+  const realms = { device: [HOST_KEY], server: [HOST_KEY] };
 
-  /** A live grant of a revision of the fixture extension that covers its host service. */
-  async function granted(declared = purposes): Promise<RevisionIdentity> {
+  async function granted(
+    surface: { purposes: typeof purposes; realms: Partial<typeof realms> } = { purposes, realms },
+  ): Promise<RevisionIdentity> {
     const revision = {
       plugin: EXT,
       version: `9.${Math.floor(Math.random() * 1e6)}.0`,
@@ -627,8 +638,7 @@ describe("host service stops on grant revocation", () => {
     await asPlatform("grant a test revision", () =>
       k.app.get(ExtensionRevisionGrants).record({
         revision,
-        purposes: declared,
-        realms: {},
+        ...surface,
         reviewHash: `review-${revision.version}`,
         approvalScope: { mode: "all" },
         source: "review",
@@ -671,6 +681,15 @@ describe("host service stops on grant revocation", () => {
     expect(await placements(m.deviceId)).toEqual([expect.objectContaining({ stop_owed_at: null })]);
     // committed: delivered to the machine
     await asPlatform("revoke the host key", () =>
+      k.app.get(ExtensionRevocations).revokeKeys(revision, [HOST_KEY], { accountId: null }),
+    );
+    await stoppedOn(m.deviceId);
+  });
+
+  it("revoking a host key recorded without realms still stops an existing placement", async () => {
+    const m = await started();
+    const revision = await granted({ purposes: [kv, host], realms: {} });
+    await asPlatform("revoke a host key without recorded realms", () =>
       k.app.get(ExtensionRevocations).revokeKeys(revision, [HOST_KEY], { accountId: null }),
     );
     await stoppedOn(m.deviceId);
@@ -722,7 +741,7 @@ describe("host service stops on grant revocation", () => {
             {
               revision,
               purposes,
-              realms: {},
+              realms,
               reviewHash,
               approvalScope,
               source: "review",
@@ -851,11 +870,14 @@ describe("host service stops on grant revocation", () => {
       await stoppedOn(m.deviceId);
     });
 
-    it("a promotion to a revision whose grant drops the host key owes the stop", async () => {
+    it.each([
+      { lost: "the host key", keys: [kv] },
+      { lost: "the realms but keeps the host key", keys: [kv, host] },
+    ])("a promotion to a revision whose grant drops $lost owes the stop", async ({ keys }) => {
       const m = await started();
       const before = await granted();
       await install(before);
-      const next = await granted([{ key: "permissions.kv", zh: "缓存", en: "Caches" }]);
+      const next = await granted({ purposes: keys, realms: {} });
       await asPlatform("promote", () => k.app.get(ExtensionRevisionGrants).promote(next));
       await stoppedOn(m.deviceId);
     });
@@ -920,7 +942,7 @@ describe("host service stops on grant revocation", () => {
     it("a promotion held open across an old revision's start refuses it", async () => {
       const before = await granted();
       await install(before);
-      const next = await granted([{ key: "permissions.kv", zh: "缓存", en: "Caches" }]);
+      const next = await granted({ purposes: [kv], realms: {} });
       const m = await machineWith(consentOf());
       setFakeHostConsent(m.deviceId, KEY, true);
       // the promotion to a revision without the host service holds the install row, then stays open
@@ -957,7 +979,7 @@ describe("host service stops on grant revocation", () => {
           {
             revision,
             purposes,
-            realms: {},
+            realms,
             reviewHash: `${revision.version}-optional`,
             approvalScope: { mode: "optional" },
             source: "review",

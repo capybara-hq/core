@@ -585,6 +585,68 @@ describe("ctx 按权限清单构造", () => {
     expect(await denials()).toHaveLength(1);
   });
 
+  it.each(["partially_revoked", "revoked", "unavailable"] as const)(
+    "checks the target lease on every external write (%s)",
+    async (status) => {
+      const key = "provides:conversation-target@1";
+      let epoch = "1";
+      const leases = new RevisionLeases({
+        epochs: { start: () => {}, fresh: () => epoch, ensureFresh: async () => epoch },
+        read: async (sha256s) => {
+          const allowed = epoch === "1";
+          if (!allowed && status === "unavailable") throw new Error("grant read failed");
+          const state: LeaseState = {
+            status: allowed || status === "unavailable" ? "approved" : status,
+            generation: 1,
+            refused: new Set(allowed ? [] : [key]),
+            serving: new Set(allowed ? [key] : []),
+            realmsRevoked: [],
+          };
+          return new Map(sha256s.map((sha256) => [sha256, state]));
+        },
+        onUnload: () => {},
+        onRestored: () => {},
+        now: () => 0,
+      });
+      const backend = {
+        appendExternal: vi.fn(),
+        setExternalState: vi.fn(),
+        streamExternalText: vi.fn(),
+      };
+      const warn = vi.fn();
+      const ctx = createExtensionContext(
+        { ...deps, log: { ...quiet, warn }, leases, externalConversations: () => backend },
+        mf({ provides: ["conversation-target@1"] }),
+        {},
+        undefined,
+        { sha256: "a".repeat(64) },
+      );
+      const args = { orgId: "org", conversationId: "conversation" };
+      const append = () => ctx.conversations.appendExternal({ ...args, events: [] });
+      const update = () => ctx.conversations.setExternalState({ ...args, state: "idle" });
+      const stream = () =>
+        ctx.conversations.streamExternalText({ ...args, messageId: "draft", text: "partial" });
+      await append();
+      await update();
+      stream();
+      await vi.waitFor(() => expect(backend.streamExternalText).toHaveBeenCalledTimes(1));
+      epoch = "2";
+      stream();
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledWith(
+          "external partial text failed",
+          expect.objectContaining({ err: expect.any(ExtensionPermissionError) }),
+        ),
+      );
+      expect(backend.streamExternalText).toHaveBeenCalledTimes(1);
+      await expect(append()).rejects.toThrow(ExtensionPermissionError);
+      await expect(update()).rejects.toThrow(ExtensionPermissionError);
+      expect(backend.appendExternal).toHaveBeenCalledTimes(1);
+      expect(backend.setExternalState).toHaveBeenCalledTimes(1);
+      await ctx.close();
+    },
+  );
+
   it("refuses an undeclared capability with what to declare, and a revoked one as the platform's", async () => {
     // the revision's grant: it serves kv and had lock, which the platform revoked; it never
     // reviewed bus (the manifest does not declare it)

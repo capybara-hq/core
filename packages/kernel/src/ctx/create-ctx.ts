@@ -1797,6 +1797,12 @@ export function createExtensionContext(
     if (!b) throw new Error("External conversations are not available in this process.");
     return b;
   };
+  const confirmTarget = async (): Promise<void> => {
+    const key = `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`;
+    // Only an instance without a revision runs outside the grant system.
+    const needsLease = identity.sha256 !== null || identity.revision !== undefined;
+    if (needsLease && !(await lease?.confirm(key))) refuse(key);
+  };
   const conversationsApi: ConversationsCtx | undefined =
     perms.conversations || providesTarget
       ? ({
@@ -1819,6 +1825,7 @@ export function createExtensionContext(
           },
           appendExternal: async (args) => {
             const b = externalBackend();
+            await confirmTarget();
             const a = readArgs(args);
             return withOrgScope(a.orgId, () =>
               b.appendExternal(name, {
@@ -1830,6 +1837,7 @@ export function createExtensionContext(
           },
           setExternalState: async (args) => {
             const b = externalBackend();
+            await confirmTarget();
             const a = readArgs(args);
             return withOrgScope(a.orgId, () =>
               b.setExternalState(name, {
@@ -1843,13 +1851,15 @@ export function createExtensionContext(
             const b = externalBackend();
             // checked now (a wrong call throws); the publish is a hint, its failure only logged
             const a = checkExternalText(args);
-            void withOrgScope(a.orgId, () => b.streamExternalText(name, a)).catch((err) =>
-              deps.log.warn("external partial text failed", {
-                plugin: name,
-                conversationId: a.conversationId,
-                err,
-              }),
-            );
+            void confirmTarget()
+              .then(() => withOrgScope(a.orgId, () => b.streamExternalText(name, a)))
+              .catch((err) =>
+                deps.log.warn("external partial text failed", {
+                  plugin: name,
+                  conversationId: a.conversationId,
+                  err,
+                }),
+              );
           },
         } satisfies ConversationsCtx)
       : undefined;

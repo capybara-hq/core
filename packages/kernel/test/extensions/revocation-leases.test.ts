@@ -26,6 +26,21 @@ const grant = (over: Partial<GrantSurface> = {}): GrantSurface => ({
   ...over,
 });
 
+it("withdraws host keys with device full access while unrelated permissions keep serving", () => {
+  const host = "permissions.deviceaccess.host:agents";
+  const device = "execution.full-access:device";
+  const state = leaseStateOf(
+    grant({
+      keys: [host, device, "permissions.kv"],
+      realms: { device: [host] },
+      state: "partially_revoked",
+      disabledKeys: [device],
+    }),
+  );
+  expect(leaseAllows(state, host, true)).toBe(false);
+  expect(leaseAllows(state, "permissions.kv", true)).toBe(true);
+});
+
 /** Leases over a controllable epoch and grant store. */
 function leases(initial: LeaseState = NO_GRANT) {
   const state: { epoch: string | undefined; grant: LeaseState; failRead: boolean } = {
