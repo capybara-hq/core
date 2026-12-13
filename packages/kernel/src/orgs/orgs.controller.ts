@@ -59,6 +59,7 @@ export class OrgsController {
   ) {}
 
   @Post()
+  @SessionOnly()
   async create(
     @CurrentPrincipal() principal: Principal,
     @ZBody(OrgCreateBody) body: z.infer<typeof CreateSchema>,
@@ -96,6 +97,7 @@ export class OrgsController {
   }
 
   @Delete(":orgId")
+  @SessionOnly()
   @OrgAction("org.delete")
   @HttpCode(204)
   async remove(
@@ -107,6 +109,7 @@ export class OrgsController {
   }
 
   @Post(":orgId/transfer")
+  @SessionOnly()
   @OrgAction("org.transfer")
   @HttpCode(204)
   async transfer(
@@ -119,6 +122,7 @@ export class OrgsController {
   }
 
   @Post(":orgId/leave")
+  @SessionOnly()
   @OrgAction("org.read")
   @HttpCode(204)
   async leave(

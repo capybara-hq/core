@@ -391,6 +391,7 @@ export class OrgCatalogController {
   }
 
   @Post("catalog-requests/:id/decide")
+  @SessionOnly()
   @HttpCode(200)
   @OrgAction("catalog.decide")
   async decide(
@@ -413,6 +414,7 @@ export class OrgCatalogController {
 
   /** The requester dismisses a decided request from the inbox -> 204. */
   @Post("catalog-requests/:id/dismiss")
+  @SessionOnly()
   @HttpCode(204)
   @OrgAction("catalog.read")
   async dismiss(
@@ -447,6 +449,7 @@ export class AdminCatalogRequestsController {
   }
 
   @Post(":id/decide")
+  @SessionOnly()
   @HttpCode(200)
   async decide(
     @CurrentPrincipal() principal: Principal,

@@ -5,6 +5,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { type Paged, PageQueryFields, timeAsOf } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -58,6 +59,7 @@ export class TrajectoryController {
   constructor(@Inject(TrajectoryService) private readonly trajectories: TrajectoryService) {}
 
   @Get()
+  @SessionOnly()
   @OrgAction("trajectories.read")
   async list(
     @CurrentPrincipal() principal: Principal,
@@ -76,6 +78,7 @@ export class TrajectoryController {
   }
 
   @Get(":conversationId")
+  @SessionOnly()
   @OrgAction("trajectories.read")
   async get(
     @CurrentPrincipal() principal: Principal,

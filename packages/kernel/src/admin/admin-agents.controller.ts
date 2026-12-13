@@ -2,7 +2,12 @@ import { Controller, Delete, Get, HttpCode, Inject, Post } from "@nestjs/common"
 import type { z } from "zod";
 import { type AdminAgentDetail, type AdminAgentRow, AdminAgents } from "../agents/admin-agents.js";
 import { AgentsService } from "../agents/agents.service.js";
-import { CurrentPrincipal, type Principal, SuperAdmin } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  SessionOnly,
+  SuperAdmin,
+} from "../identity/principal.js";
 import { writeActorOf } from "../identity/write-actor.js";
 import type { Page } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -43,6 +48,7 @@ export class AdminAgentsController {
 
   /** Gives the agent to another member of its org; clears `needsReassignment`. */
   @Post(":agentId/owner")
+  @SessionOnly()
   @HttpCode(200)
   async transfer(
     @CurrentPrincipal() principal: Principal,

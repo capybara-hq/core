@@ -238,7 +238,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "POST /api/v1/setup",
-    category: "human-only",
+    category: "transport",
     reason: "Creates the first super admin account and password",
   },
   // agents
@@ -658,9 +658,9 @@ export const PLATFORM_EXCLUSIONS: readonly {
     category: "human-only",
     reason: "Verifies a password for the person's current browser session",
   },
-  { route: "POST /api/v1/auth/login", category: "human-only", reason: "Password login" },
-  { route: "POST /api/v1/auth/refresh", category: "human-only", reason: "Rotates a refresh token" },
-  { route: "POST /api/v1/auth/logout", category: "human-only", reason: "Ends the login session" },
+  { route: "POST /api/v1/auth/login", category: "transport", reason: "Password login" },
+  { route: "POST /api/v1/auth/refresh", category: "transport", reason: "Rotates a refresh token" },
+  { route: "POST /api/v1/auth/logout", category: "transport", reason: "Ends the login session" },
   {
     route: "GET /api/v1/me",
     category: "internal",
@@ -742,12 +742,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "GET /api/v1/auth/sso/link",
-    category: "human-only",
+    category: "secret",
     reason: "A person's own sign-in with a password: the link page's view of a pending link",
   },
   {
     route: "POST /api/v1/auth/sso/link",
-    category: "human-only",
+    category: "secret",
     reason: "A person's own sign-in with a password: completes a pending link and signs in",
   },
   {
@@ -788,12 +788,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "GET /api/v1/invitations/:token",
-    category: "human-only",
+    category: "secret",
     reason: "Shows an invitation to its recipient",
   },
   {
     route: "POST /api/v1/invitations/:token/accept",
-    category: "human-only",
+    category: "secret",
     reason: "Accepts an invitation into an org",
   },
   {
@@ -898,7 +898,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "DELETE /api/v1/orgs/:orgId/me/tool-grants/:agentId/:toolKey",
-    category: "human-only",
+    category: "internal",
     reason: "Revokes a standing permission grant",
   },
   // connectors
@@ -933,7 +933,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "PUT /api/v1/orgs/:orgId/connectors/:connectorId/tool-policies/me",
-    category: "human-only",
+    category: "internal",
     reason:
       "A member's own tool policies decide what agents may call with their connection without asking; an agent must never loosen them for itself",
   },
@@ -950,13 +950,13 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "GET /api/v1/orgs/:orgId/questions/:id",
-    category: "human-only",
-    reason: "Shows a question put to a person by an agent",
+    category: "internal",
+    reason: "Reads an ordinary question for the conversation participant",
   },
   {
     route: "POST /api/v1/orgs/:orgId/questions/:id/answer",
-    category: "human-only",
-    reason: "Answers a question put to a person",
+    category: "internal",
+    reason: "Participant input for an ordinary question grants no authority",
   },
   // ui
   {
@@ -990,7 +990,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "POST /api/v1/orgs/:orgId/automations/offers/:id/decline",
-    category: "human-only",
+    category: "internal",
     reason:
       "Declines work offered to the person, which tells the person who assigned it: the person's own answer to the offer, never an agent's (collaboration spec §4.4)",
   },

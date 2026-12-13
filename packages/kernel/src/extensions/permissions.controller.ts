@@ -123,6 +123,7 @@ export class ExtensionPermissionsController {
    * 409 `plugin.full_access_ack_invalid`.
    */
   @Post("extension-permissions/:name/approve")
+  @SessionOnly()
   @HttpCode(200)
   approve(
     @CurrentPrincipal() principal: Principal,

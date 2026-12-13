@@ -12,6 +12,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody } from "../infra/validation/zod-params.js";
@@ -295,6 +296,7 @@ export class AgentsController {
 
   /** 重新指派负责人（admin，如负责人离职后）；清除 `needsReassignment`。 */
   @Post(":agentId/owner")
+  @SessionOnly()
   @HttpCode(200)
   @OrgAction("agents.manage")
   async reassign(

@@ -345,6 +345,7 @@ export class AdminExtensionsController {
    * `extension.downgrade_unsupported`.
    */
   @Post(":name/install")
+  @SessionOnly()
   @HttpCode(200)
   install(
     @CurrentPrincipal() principal: Principal,
@@ -469,6 +470,7 @@ export class AdminExtensionsController {
 
   /** 从配置的 npm registry 拉取（`version` 可以是版本、dist-tag 或范围，缺省 latest）。下载失败 → 502。 */
   @Post("packages/npm")
+  @SessionOnly()
   @HttpCode(200)
   async fromNpm(
     @CurrentPrincipal() principal: Principal,
