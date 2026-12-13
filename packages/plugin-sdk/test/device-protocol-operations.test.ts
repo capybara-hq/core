@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  deadlineBudgetMs,
+  parseDeadline,
+  parseRefreshAck,
+  parseTreeStop,
+} from "../src/device-controls.js";
+import {
   DEVICE_DIAL_IN_PROTOCOL,
   DEVICE_PROTOCOL_VERSION,
   DEVICE_SERVICE_OPS,
@@ -316,13 +322,13 @@ describe("protocol 9 operations", () => {
   it("names the service operations, which keep their own flat body", () => {
     expect([...DEVICE_SERVICE_OPS]).toEqual([
       "service.ensure",
-      "service.consent",
       "service.stop",
       "service.status",
       "service.request",
       "service.event.ack",
     ]);
     expect(isDeviceServiceOp({ op: "service.ensure", spec: {} })).toBe(true);
+    expect(isDeviceServiceOp({ op: "service.consent" })).toBe(false);
     expect(isDeviceServiceOp({ op: "service.unknown" })).toBe(false);
     expect(isDeviceServiceOp({ op: "exec", args: {} })).toBe(false);
     expect(isDeviceServiceOp(null)).toBe(false);
@@ -358,6 +364,143 @@ describe("protocol 9 operations", () => {
       { ok: "yes" },
     ])
       expect(() => parseDeviceFrame(bad, "res"), JSON.stringify(bad)).toThrow(DeviceProtocolError);
+  });
+});
+
+describe("binding controls", () => {
+  const deadline = {
+    lineageId: "lineage",
+    revision: 2,
+    expiresAt: 1800000000000,
+    remainingMs: 5000,
+  };
+  const tree = { service: "local-agents.agents", placementId: "p", treeId: "t" };
+
+  it("carries a deadline beside the rules and never as a plugin field", () => {
+    for (const op of ["exec", "backgroundStart"]) {
+      const parsed = parse(op, { ...exec, deadline });
+      expect(parsed.args.deadline).toEqual(deadline);
+      expect(Object.isFrozen(parsed.args.deadline)).toBe(true);
+      expect(() => parse(op, { ...exec, rules: { ...rules, deadline } })).toThrow(
+        DeviceProtocolError,
+      );
+      expect(() => parse(op, { ...exec, transportBoundMs: 1 })).toThrow(DeviceProtocolError);
+      expect(() => parse(op, { ...exec, deadline: { ...deadline, revision: 0 } })).toThrow(
+        DeviceProtocolError,
+      );
+    }
+    expect(() => parse("stat", { path: "/w/file", rules, deadline })).toThrow(DeviceProtocolError);
+  });
+
+  it("bounds revisions, identifiers and expiry", () => {
+    expect(
+      parseDeadline({ ...deadline, revision: 2 ** 31 - 1, remainingMs: 2592000000 }),
+    ).toMatchObject({ revision: 2 ** 31 - 1 });
+    for (const bad of [
+      { lineageId: "" },
+      { lineageId: "x".repeat(129) },
+      { lineageId: "a/b" },
+      { revision: 0 },
+      { revision: 1.2 },
+      { revision: 2 ** 31 },
+      { expiresAt: -1 },
+      { expiresAt: 2 ** 53 },
+      { remainingMs: 0 },
+      { remainingMs: 0.2 },
+      { remainingMs: 2592000001 },
+      { expiresAt: 100 },
+      { extra: true },
+    ])
+      expect(() => parseDeadline({ ...deadline, ...bad })).toThrow(TypeError);
+  });
+
+  it("uses the earlier wall or monotonic budget and refuses missing or exhausted bounds", () => {
+    const now = deadline.expiresAt - 10000;
+    expect(deadlineBudgetMs(deadline, 300, now)).toBe(4700);
+    expect(deadlineBudgetMs(deadline, 300, deadline.expiresAt - 50)).toBe(50);
+    for (const bound of [undefined, 0, -1, 1.25, 5000, 5001, NaN])
+      expect(() => deadlineBudgetMs(deadline, bound, now)).toThrow(TypeError);
+    expect(() => deadlineBudgetMs(deadline, 1, deadline.expiresAt)).toThrow(TypeError);
+    expect(() => deadlineBudgetMs(deadline, 1, NaN)).toThrow(TypeError);
+  });
+
+  it("refreshes exactly the issued command or tree at the installed binding revision", () => {
+    for (const work of [{ tag }, tree]) {
+      const refresh = { work, deadline };
+      const ack = { work, lineageId: deadline.lineageId, revision: deadline.revision };
+      expect(parse("refreshDeadline", refresh).args).toEqual(refresh);
+      expect(parseOpResult("refreshDeadline", ack)).toEqual(ack);
+      expect(parseRefreshAck(ack, refresh)).toEqual(ack);
+      for (const bad of [
+        { work: { ...tree, treeId: "other" } },
+        { work: { tag: `${tag.slice(0, -1)}f` } },
+        { lineageId: "other" },
+        { revision: 1 },
+        { revision: 3 },
+      ]) {
+        expect(() => parseRefreshAck({ ...ack, ...bad }, refresh)).toThrow(/match/);
+      }
+      for (const bad of [
+        { revision: 0 },
+        { work: { ...tree, tag } },
+        { deadline },
+        { lineageId: undefined },
+      ])
+        expect(() => parseOpResult("refreshDeadline", { ...ack, ...bad })).toThrow(
+          DeviceProtocolError,
+        );
+    }
+    for (const work of [
+      { tag: "label" },
+      { ...tree, tag },
+      { ...tree, placementId: "" },
+      { ...tree, service: "agents" },
+      { ...tree, treeId: "t/x" },
+    ])
+      expect(() => parse("refreshDeadline", { work, deadline })).toThrow(DeviceProtocolError);
+  });
+
+  it("requires an exact stop echo, never a service-level acknowledgement", () => {
+    expect(parse("stopTree", tree).args).toEqual(tree);
+    expect(parseOpResult("stopTree", tree)).toEqual(tree);
+    expect(parseTreeStop(tree, tree)).toEqual(tree);
+    for (const bad of [{ treeId: "other" }, { placementId: "other" }, { service: "other.service" }])
+      expect(() => parseTreeStop({ ...tree, ...bad }, tree)).toThrow(/match/);
+    for (const args of [
+      { service: tree.service },
+      { ...tree, tag },
+      { ...tree, deadline },
+      { ...tree, placementId: 3 },
+    ]) {
+      expect(() => parse("stopTree", args)).toThrow(DeviceProtocolError);
+      expect(() => parseOpResult("stopTree", args)).toThrow(DeviceProtocolError);
+    }
+  });
+
+  it("can lower either ceiling or both, and requires a full state acknowledgement", () => {
+    const version = { epoch: "enrollment", revision: 2 };
+    const reduction = { ...version, hostServices: false };
+    for (const patch of [
+      { hostServices: false },
+      { outsideSandbox: false },
+      { outsideSandbox: false, hostServices: false },
+    ]) {
+      const command = { ...version, ...patch };
+      expect(parse("lowerCeiling", command).args).toEqual(command);
+    }
+    const report = { ...reduction, outsideSandbox: true };
+    expect(parseOpResult("lowerCeiling", report)).toEqual(report);
+    expect(() => parseOpResult("lowerCeiling", reduction)).toThrow(DeviceProtocolError);
+    for (const bad of [
+      version,
+      report,
+      { ...version, hostServices: true },
+      { ...reduction, revision: 0 },
+      { ...reduction, epoch: "" },
+      { ...reduction, services: [] },
+      { ...reduction, prompt: "yes" },
+    ])
+      expect(() => parse("lowerCeiling", bad)).toThrow(DeviceProtocolError);
   });
 });
 

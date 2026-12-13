@@ -3,7 +3,10 @@ import {
   CONVERSATION_TARGET_EXTENSION_POINT,
   EXTERNAL_EVENT_LIMITS,
   type ExternalEvent,
+  localAgentModePolicy,
   parseExternalEvents,
+  parsePendingAnswer,
+  parseTargetLaunch,
 } from "../src/index.js";
 
 const message: ExternalEvent = {
@@ -17,6 +20,8 @@ const activity: ExternalEvent = {
 const request: ExternalEvent = {
   type: "external_request",
   payload: {
+    treeId: "tree",
+    turnId: "message",
     requestId: "r1",
     title: "Allow?",
     options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
@@ -82,7 +87,13 @@ describe("parseExternalEvents", () => {
     const request = (label: unknown) => [
       {
         type: "external_request",
-        payload: { requestId: "r", title: "Allow?", options: [{ id: "yes", label }] },
+        payload: {
+          treeId: "tree",
+          turnId: "message",
+          requestId: "r",
+          title: "Allow?",
+          options: [{ id: "yes", label }],
+        },
       },
     ];
     expect(() => parseExternalEvents(request({ en: "Yes" }))).toThrow(/options\[0\]\.label/);
@@ -215,6 +226,71 @@ describe("parseExternalEvents", () => {
   it("refuses more than 50 events", () => {
     expect(parseExternalEvents(Array.from({ length: 50 }, () => turn))).toHaveLength(50);
     expect(() => parseExternalEvents(Array.from({ length: 51 }, () => turn))).toThrow(/events/);
+  });
+});
+
+describe("local agent admission policy", () => {
+  const modes = [
+    ["claude", "manual", "bypassPermissions", ["acceptEdits", "auto", "plan"]],
+    ["codex", "read-only", "full-access", ["default", "untrusted"]],
+    ["agy", "default", "yolo", ["accept-edits", "auto", "plan"]],
+  ] as const;
+
+  it("defaults direct people to the driver default and agents to the reviewed elevated mode", () => {
+    for (const [agent, person, elevated, others] of modes) {
+      expect(localAgentModePolicy(agent, "person").mode).toBe(person);
+      expect(localAgentModePolicy(agent, "agent").mode).toBe(elevated);
+      for (const mode of [person, elevated, ...others]) {
+        expect(parseTargetLaunch({ agent, mode })).toEqual({ agent, mode });
+        for (const initiator of ["agent", "person"] as const)
+          expect(localAgentModePolicy(agent, initiator, mode)).toEqual({
+            agent,
+            mode,
+            elevated: mode === elevated,
+            requiresGrant: initiator === "agent",
+            requiresOwnerReview: initiator === "person" && mode === elevated,
+          });
+      }
+    }
+  });
+
+  it("rejects unknown pairs and caller-supplied authority", () => {
+    for (const [agent, mode] of [
+      ["claude", "yolo"],
+      ["codex", "auto"],
+      ["agy", "acceptEdits"],
+      ["constructor", "auto"],
+      ["codex", ""],
+    ] as const)
+      expect(() => localAgentModePolicy(agent, "person", mode)).toThrow(TypeError);
+    expect(() => localAgentModePolicy("codex", "peer" as "agent")).toThrow(TypeError);
+    expect(() =>
+      parseTargetLaunch({ agent: "claude", mode: "manual", initiator: "person" }),
+    ).toThrow(TypeError);
+    expect(() => parsePendingAnswer({ decision: "allow", initiator: "person" })).toThrow(TypeError);
+  });
+
+  it("retains exact pending choices and requires immutable tree and turn identifiers", () => {
+    const option = { id: "opt", label: { zh: "x", en: "x" }, answer: { decision: "deny" } };
+    const payload = { ...request.payload, options: [option] };
+    const event = { ...request, payload };
+    expect(parseExternalEvents([event])).toEqual([event]);
+    for (const bad of [
+      { treeId: undefined },
+      { turnId: undefined },
+      { turnId: "" },
+      { treeId: "a/b" },
+      { initiator: "person" },
+      { admission: {} },
+      { options: [option, option] },
+      { options: [{ ...option, answer: { decision: "unknown" } }] },
+      { options: [{ ...option, signing: { text: "approve", scope: {} } }] },
+      { options: [{ ...option, initiator: "person" }] },
+      { options: [{ ...option, launch: { agent: "agy", mode: "yolo" } }] },
+    ])
+      expect(() => parseExternalEvents([{ ...event, payload: { ...payload, ...bad } }])).toThrow(
+        TypeError,
+      );
   });
 });
 

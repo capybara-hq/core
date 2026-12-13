@@ -108,6 +108,16 @@ describe("parseDialInMachineFrame", () => {
 
 describe("parseDialInKernelFrame", () => {
   const parse = (frame: unknown, max = 4096) => parseDialInKernelFrame(JSON.stringify(frame), max);
+
+  it("accepts the kernel transport bound independently of RPC timeout", () => {
+    const req = { type: "req", id: "r", deadlineMs: 5000, transportBoundMs: 10, body: {} };
+    expect(parse(req)).toEqual(req);
+    for (const transportBoundMs of [0, -1, 1.5, 2 ** 53, null, "10"])
+      expect(() => parse({ ...req, transportBoundMs })).toThrow(DialInProtocolError);
+    expect(() => parse({ type: "cancel", id: "r", transportBoundMs: 10 })).toThrow(
+      DialInProtocolError,
+    );
+  });
   it("parses ready, req, cancel and stop and keeps a request body opaque", () => {
     expect(parse({ type: "ready", connectionId: "c-1", maxFrameBytes: 4096 })).toEqual({
       type: "ready",

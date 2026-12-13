@@ -14,6 +14,8 @@ import {
   isSandboxOperationOutcomeUnknownError,
   isSandboxScopeDeniedError,
   isSandboxWorkUnsettledError,
+  outsideSandboxConsentMessage,
+  outsideSandboxConsentOf,
   parseDeviceReport,
   parseExecRequest,
   parseExecResult,
@@ -21,6 +23,7 @@ import {
   SandboxOperationOutcomeUnknownError,
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
+  type ServiceAdmission,
 } from "../src/index.js";
 
 const none = {
@@ -206,6 +209,20 @@ describe("device-provider@2", () => {
     expect(isPermissionProfile("auto")).toBe(false);
   });
 
+  it("recognizes local ceiling refusals and rejects old prompt messages", () => {
+    for (const reason of ["disabled", "unreadable"] as const) {
+      const denied = new SandboxScopeDeniedError(
+        outsideSandboxConsentMessage({ reason }, "blocked"),
+      );
+      expect(outsideSandboxConsentOf(denied)).toEqual({ reason });
+    }
+    for (const message of [
+      "consent_needed[timeout prompt=01234567]: ask",
+      "outside_sandbox_refused[never]: no",
+    ])
+      expect(outsideSandboxConsentOf(new SandboxScopeDeniedError(message))).toBeUndefined();
+  });
+
   it("has the small contract: rules on every work call, no scoped surface, no network limits", () => {
     expectTypeOf<ExecRequest["rules"]["writeRoots"]>().toEqualTypeOf<string[] | "instance">();
     expectTypeOf<"network" extends keyof SandboxLimits ? true : false>().toEqualTypeOf<false>();
@@ -239,6 +256,7 @@ describe("device-provider@2", () => {
     expectTypeOf<Parameters<NonNullable<DeviceProvider["serviceRequest"]>>[3]>().toEqualTypeOf<{
       timeoutMs: number;
       signal: AbortSignal;
+      admission?: ServiceAdmission;
     }>();
     expectTypeOf<Parameters<DeviceProvider["exec"]>[1]>().toEqualTypeOf<
       Omit<ExecRequest, "background">

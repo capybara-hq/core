@@ -9,6 +9,7 @@ import {
   DEVICE_SERVICE_STATE_ENV,
   deviceServiceFilesDigest,
   encodeConversationDeleted,
+  encodeServiceControlEnvelope,
   encodeServiceEventFrame,
   encodeServiceMessage,
   encodeServiceRequestEnvelope,
@@ -16,6 +17,8 @@ import {
   isRollCheck,
   parseConversationDeleted,
   parseRollCheck,
+  parseServiceAdmission,
+  parseServiceControlEnvelope,
   parseServiceFrameFromService,
   parseServiceRequestEnvelope,
   parseViewerContext,
@@ -41,10 +44,10 @@ describe("device service framing", () => {
     expect(DEVICE_SERVICE_SOCKET_ENV).toBe("CAPYBARA_SERVICE_SOCKET");
     expect(DEVICE_SERVICE_STATE_ENV).toBe("CAPYBARA_SERVICE_STATE");
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
-    expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream"]);
+    expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream", "refreshDeadline", "stopTree"]);
   });
 
-  it("accepts only a plain request envelope", () => {
+  it("accepts an ordinary request and refuses obsolete proof fields", () => {
     const plain = { kind: "request" } as const;
     expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(plain))).toEqual(plain);
     expect(parseServiceRequestEnvelope(bytes("{"))).toBeNull();
@@ -104,6 +107,124 @@ describe("device service framing", () => {
     expect(() => encodeServiceMessage(new Uint8Array(DEVICE_SERVICE_MAX_MESSAGE + 1))).toThrow(
       RangeError,
     );
+  });
+});
+
+describe("trusted service controls", () => {
+  const tree = {
+    service: "local-agents.agents",
+    placementId: "placement",
+    treeId: "tree",
+  } as const;
+  const deadline = { lineageId: "lineage", revision: 2, expiresAt: 50000, remainingMs: 1000 };
+  const admission = {
+    ...tree,
+    initiator: "person",
+    agent: "claude",
+    mode: "auto",
+    orgId: "org",
+    accountId: "owner",
+    deviceId: "device",
+    conversationId: "conversation",
+    root: "~/project",
+    cwd: "~/project/work",
+    action: { kind: "launch", messageId: "m" },
+  } as const;
+  const json = (value: unknown) => bytes(JSON.stringify(value));
+
+  it("admits only the kernel envelope and keeps plugin bodies separate", () => {
+    const envelope = { kind: "request", admission } as const;
+    expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(envelope))).toEqual(envelope);
+    expect(parseServiceRequestEnvelope(json({ ...envelope, initiator: "person" }))).toBeNull();
+    expect(parseServiceRequestEnvelope(json({ ...envelope, body: {} }))).toBeNull();
+    for (const bad of [
+      { service: "other.agents" },
+      { placementId: "" },
+      { treeId: "../id" },
+      { initiator: "peer" },
+      { accountId: "" },
+      { agent: "codex" },
+      { mode: "unknown" },
+      { deviceId: "d".repeat(129) },
+      { root: "relative" },
+      { cwd: "/x/../y" },
+      { deadline: { ...deadline, revision: 0 } },
+      { action: { kind: "launch", messageId: "m", initiator: "person" } },
+      { action: { kind: "turn", messageId: "m", decision: "allow" } },
+      { approval: {} },
+      { taskId: "task" },
+      { initiator: "agent" },
+      { initiator: "agent", mode: "manual" },
+      { action: { kind: "set-mode", messageId: "m" } },
+      { initiator: "agent", deadline, action: { kind: "set-mode", messageId: "m" } },
+    ])
+      expect(
+        parseServiceRequestEnvelope(json({ ...envelope, admission: { ...admission, ...bad } })),
+      ).toBeNull();
+  });
+
+  it("allows delegated agent launches and turns and preserves the binding on person turns", () => {
+    const turn = { kind: "turn", messageId: "m" };
+    for (const extra of [
+      { initiator: "agent", taskId: "task", deadline },
+      { initiator: "agent", deadline, action: turn },
+      { deadline, action: turn },
+    ]) {
+      const context = { ...admission, ...extra };
+      expect(parseServiceAdmission(context)).toEqual(context);
+    }
+  });
+
+  it("limits IM to owner denial and refuses agent answers, even on a delegated tree", () => {
+    const answer = {
+      kind: "answer",
+      requestId: "r",
+      optionId: "o",
+      turnId: "m",
+      route: "web",
+      decision: "deny",
+    };
+    const parse = (action: unknown) => parseServiceAdmission({ ...admission, action });
+    for (const decision of ["allow", "allow-session", "deny", "cancel", "choice"]) {
+      const action = { ...answer, decision };
+      expect(parse(action).action).toEqual(action);
+      const im = { ...action, route: "im" };
+      if (decision === "deny") expect(parse(im).action).toEqual(im);
+      else expect(() => parse(im)).toThrow(TypeError);
+      expect(() =>
+        parseServiceAdmission({ ...admission, action, initiator: "agent", deadline }),
+      ).toThrow(TypeError);
+    }
+    for (const bad of [
+      { requestId: "" },
+      { turnId: undefined },
+      { optionId: "x".repeat(65) },
+      { decision: "accept" },
+      { sessionId: "old" },
+      { route: "plugin" },
+    ])
+      expect(() => parse({ ...answer, ...bad })).toThrow(TypeError);
+  });
+
+  it("round-trips only whole tree controls in a separate first message", () => {
+    const refresh = { kind: "refreshDeadline", work: tree, deadline } as const;
+    const stop = { kind: "stopTree", ...tree } as const;
+    for (const control of [refresh, stop]) {
+      const encoded = encodeServiceControlEnvelope(control);
+      expect(parseServiceControlEnvelope(encoded)).toEqual(control);
+      expect(parseServiceRequestEnvelope(encoded)).toBeNull();
+    }
+    expect(parseServiceControlEnvelope(bytes("{"))).toBeNull();
+    for (const bad of [
+      { kind: "request", admission },
+      { ...refresh, admission },
+      { ...refresh, work: { tag: "019abcde-3456-7c2e-9f00-1234567890ab" } },
+      { ...refresh, deadline: { ...deadline, remainingMs: 0 } },
+      { ...stop, deadline },
+      { ...stop, body: {} },
+      { ...stop, placementId: "" },
+    ])
+      expect(parseServiceControlEnvelope(json(bad))).toBeNull();
   });
 });
 
