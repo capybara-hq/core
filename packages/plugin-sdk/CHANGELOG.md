@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.129
+
+### Patch Changes
+
+- 5faede8: Share deployment field ownership checks between manifest readers, config validation and the kernel.
+  Existing unmarked placements remain readable. Isolated organization calls using platform-only
+  credentials require an explicit platformCredential declaration with a fixed method and exact path.
+
 ## 0.1.0-rc.128
 
 ### Minor Changes

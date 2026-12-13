@@ -1,5 +1,19 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.211
+
+### Patch Changes
+
+- a2c8c04: Require separate super admin consent for organization calls that use platform credentials. Enforce field ownership and exact destinations at isolated admission and in the credential broker.
+- 9a844e4: Start isolated extension lanes with their guard-selected memory and CPU limits, including stream lanes and custom profiles. Upgrade the Engine guard and sandbox image together.
+- Updated dependencies [a2c8c04]
+- Updated dependencies [8a05a07]
+- Updated dependencies [a2c8c04]
+- Updated dependencies [5faede8]
+- Updated dependencies [9a844e4]
+- Updated dependencies [fbed984]
+  - @capybara-hq/kernel@0.1.0-rc.183
+
 ## 0.1.0-rc.210
 
 ### Patch Changes
