@@ -86,7 +86,7 @@ describe("the admin nav", () => {
         [zh.admin.nav.groups.operations, 3],
         [zh.admin.nav.groups.access, 2],
         [zh.admin.nav.groups.functions, 8],
-        [zh.admin.nav.groups.settings, 5],
+        [zh.admin.nav.groups.settings, 6],
       ]),
     );
   });
@@ -100,7 +100,7 @@ describe("the admin nav", () => {
         [zh.admin.nav.groups.operations, 3],
         [zh.admin.nav.groups.access, 2],
         [zh.admin.nav.groups.functions, 7],
-        [zh.admin.nav.groups.settings, 5],
+        [zh.admin.nav.groups.settings, 6],
       ]),
     );
   });
