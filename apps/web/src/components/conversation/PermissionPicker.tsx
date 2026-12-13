@@ -12,7 +12,14 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter } from "../../i18n/navigation";
 import { ApiClientError } from "../../lib/api";
 import type { Conversation, ConversationEvent } from "../../lib/conversations";
@@ -660,17 +667,26 @@ export function useConversationPermission(o: {
     refetchOnMount: "always",
     retry: false,
   });
+  const grant = watchGrant
+    ? grants.data?.delegations.find(
+        ({ statement }) =>
+          matchesContext(statement, { orgId, deviceId: deviceId ?? "" }) &&
+          delegationScope(statement)?.conversationId === conversationId,
+      )
+    : undefined;
+  const expiresAt = grant?.statement.expiresAt;
+  // The cached grant can expire while the server is unreachable.
+  const [, refreshDeadline] = useState(0);
+  useEffect(() => {
+    if (expiresAt === undefined) return;
+    const timer = window.setTimeout(
+      () => refreshDeadline((n) => n + 1),
+      Math.max(0, expiresAt - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [expiresAt]);
   const grantMissing =
-    watchGrant &&
-    !!grants.data &&
-    !grants.data.delegations.some(({ statement }) => {
-      const scope = delegationScope(statement);
-      return (
-        matchesContext(statement, { orgId, deviceId: deviceId ?? "" }) &&
-        scope?.conversationId === conversationId &&
-        scope.expiresAt > Date.now()
-      );
-    });
+    watchGrant && !!grants.data && (expiresAt === undefined || expiresAt <= Date.now());
   const project = row?.project?.name;
   const choice = usePermissionChoice({
     orgId,

@@ -371,7 +371,6 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
         ) : (
           <ItemList
             label={t("active")}
-            empty={t("none")}
             rows={(delegations.data?.delegations ?? []).map((d) => ({
               id: d.id,
               title: d.statement.text?.[lang] ?? d.statement.subject,
@@ -394,7 +393,6 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
         ) : (
           <ItemList
             label={t("consents")}
-            empty={t("none")}
             rows={[
               ...signed.map((subject) => {
                 const q = JSON.parse(subject);

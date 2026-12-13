@@ -559,7 +559,11 @@ export async function login(
                   : `Removed old-format files from ${d}: ${removed.join(", ")}`,
               );
           } catch (e) {
-            err(`Cannot remove old-format files from ${d}: ${(e as Error).message}`);
+            err(
+              lang === "zh"
+                ? `无法清理 ${d} 中的旧格式文件或运行时缓存：${(e as Error).message}`
+                : `Cannot remove old-format files or cached runtime from ${d}: ${(e as Error).message}`,
+            );
           }
         if (deps.keysAdd && served === undefined)
           return fail(
@@ -637,7 +641,9 @@ export async function login(
           // ~/capybara-device, which held people's working directories in old releases
           if (!isOldStateDir(old)) {
             out(
-              `Left ${old} in place: it does not look like the state directory of an earlier release`,
+              lang === "zh"
+                ? `已保留 ${old}，无法确认这是旧版本的状态目录。`
+                : `Left ${old} in place: it does not look like the state directory of an earlier release`,
             );
             continue;
           }
@@ -654,7 +660,9 @@ export async function login(
             );
           } catch (e) {
             err(
-              `Cannot remove the state directory of an earlier release ${old}: ${(e as Error).message}`,
+              lang === "zh"
+                ? `无法清理旧版本的状态目录 ${old}：${(e as Error).message}`
+                : `Cannot remove the state directory of an earlier release ${old}: ${(e as Error).message}`,
             );
           }
         }
