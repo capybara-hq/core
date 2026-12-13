@@ -43,7 +43,7 @@ import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
 import { checkedPinnedKey, KeyStore } from "../keys/key-store.js";
 import { SignedStore } from "../keys/signed-store.js";
-import { readRunningPid } from "../pid.js";
+import { pidPath } from "../pid.js";
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
 import {
@@ -405,6 +405,7 @@ export async function login(
   const fetchFn = deps.fetch ?? fetch;
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
   const platform = deps.platform ?? process.platform;
+  const lang = deps.lang ?? consentLanguage({ platform });
   const arch = deps.arch ?? process.arch;
 
   let baseUrl: string;
@@ -459,7 +460,11 @@ export async function login(
       programVersion: programVersion(),
       protocol: DEVICE_DIAL_IN_PROTOCOL,
     });
-    out(`Open ${auth.verificationUriComplete} and confirm the code ${auth.userCode}`);
+    out(
+      lang === "zh"
+        ? `打开 ${auth.verificationUriComplete} 并确认验证码 ${auth.userCode}`
+        : `Open ${auth.verificationUriComplete} and confirm the code ${auth.userCode}`,
+    );
     emit({
       event: "verification",
       url: auth.verificationUriComplete,
@@ -537,14 +542,22 @@ export async function login(
           try {
             const removed = removeOldFormatFiles(d);
             // the staged runtime of a connection whose program is not running is staged again
-            // at its next start (a running program keeps the copy it verified)
+            // at its next start. Preserve it even if a PID file cannot be verified by ps.
             const staged = join(d, STAGED_RUNTIME_DIR);
-            if (d !== deps.machineDir && existsSync(staged) && readRunningPid(d) === undefined) {
+            if (d !== deps.machineDir && existsSync(staged) && !existsSync(pidPath(d))) {
               rmSync(staged, { recursive: true, force: true });
-              removed.push(STAGED_RUNTIME_DIR);
+              out(
+                lang === "zh"
+                  ? `已清理运行时缓存 ${staged}，下次启动时将重新生成。`
+                  : `Cleared cached runtime at ${staged}. It will be staged again at the next start.`,
+              );
             }
             if (removed.length > 0)
-              out(`Removed old-format files from ${d}: ${removed.join(", ")}`);
+              out(
+                lang === "zh"
+                  ? `已删除 ${d} 中的旧格式文件：${removed.join("、")}`
+                  : `Removed old-format files from ${d}: ${removed.join(", ")}`,
+              );
           } catch (e) {
             err(`Cannot remove old-format files from ${d}: ${(e as Error).message}`);
           }
@@ -559,7 +572,6 @@ export async function login(
         if (!available.ok) noSandbox = available.reason;
         // the consent text says what the deployment can do here; the question is asked once per
         // connection (a connection that already has its consent keeps it; `keys add` asks nothing)
-        const lang = deps.lang ?? consentLanguage({ platform });
         if (!deps.keysAdd) out(CONSENT_TEXT[lang]);
         const consent = new ConsentStore(connDir);
         let consentKnown = deps.keysAdd !== undefined;
@@ -585,9 +597,13 @@ export async function login(
             err(`Cannot store the consent in ${connDir}: ${(e as Error).message}`);
           }
           out(
-            yes
-              ? "Trusted platform plugins may run programs on this computer as you; each service still asks in a dialog the first time. `capybara-device services revoke --all` takes it back."
-              : "Trusted platform plugins do not run programs here: the first request asks in a dialog on this computer, or `capybara-device services enable` turns it on.",
+            lang === "zh"
+              ? yes
+                ? "受平台信任的插件可以在这台电脑上以你的身份运行程序。每项服务首次启动时都会弹窗请求批准。运行 capybara-device services revoke --all 可撤回权限。"
+                : "主机服务尚未开启。首次使用时可在电脑上允许，也可运行 capybara-device services enable。"
+              : yes
+                ? "Trusted platform plugins may run programs on this computer as you; each service still asks in a dialog the first time. `capybara-device services revoke --all` takes it back."
+                : "Trusted platform plugins do not run programs here: the first request asks in a dialog on this computer, or `capybara-device services enable` turns it on.",
           );
         }
         // the keys the person chose on the link page replace any pinned before (ruling 1); the
@@ -628,9 +644,13 @@ export async function login(
           try {
             const left = removeOldState(old);
             out(
-              left.length === 0
-                ? `Removed the state directory of an earlier release: ${old}`
-                : `Removed the state of an earlier release. Left ${old} (holds files that are not state: ${left.join(", ")})`,
+              lang === "zh"
+                ? left.length === 0
+                  ? `已删除旧版本的状态目录 ${old}。`
+                  : `已清理旧版本的状态。${old} 中仍有其他文件，已保留：${left.join("、")}。`
+                : left.length === 0
+                  ? `Removed the state directory of an earlier release: ${old}`
+                  : `Removed the state of an earlier release. Left ${old} (holds files that are not state: ${left.join(", ")})`,
             );
           } catch (e) {
             err(
@@ -648,10 +668,28 @@ export async function login(
           replaced,
           keys: pinned,
         });
+        const installed = hasLoginService(deps.home, platform, deviceId);
+        if (lang === "zh" && !deps.keysAdd) {
+          out(
+            replaced
+              ? `已重新登录。设备 ${deviceId} 保留原连接，工作区为 ${workspace}。`
+              : `已登录。设备 ${deviceId}，工作区为 ${workspace}。`,
+          );
+          if (noSandbox !== undefined)
+            out(
+              `系统沙箱不可用（${noSandbox}），暂时无法运行沙箱任务。请安装沙箱依赖（Linux 需要 bubblewrap 和 socat）并重启 capybara-device。`,
+            );
+          out(
+            installed
+              ? `请运行 capybara-device service restart -c ${deviceId} 重启登录服务以使用新凭据。`
+              : `运行 capybara-device start -c ${deviceId} 连接设备，或运行 capybara-device service install -c ${deviceId} 在登录时自动连接。`,
+          );
+          return 0;
+        }
         if (deps.keysAdd) {
           out(
             `Signing keys of device ${deviceId} replaced. ${
-              hasLoginService(deps.home, platform, deviceId)
+              installed
                 ? `Restart the login service to use the new credential: \`capybara-device service restart -c ${deviceId}\`.`
                 : `A running capybara-device restarts with the new credential; otherwise run \`capybara-device start -c ${deviceId}\`.`
             }`,
@@ -667,7 +705,7 @@ export async function login(
         // An installed service stays stopped after a deliberate exit (not logged in, logged out):
         // it needs starting again, not a second program.
         out(
-          hasLoginService(deps.home, platform, deviceId)
+          installed
             ? "The login service is installed: restart it to use the new credential: " +
                 `\`capybara-device service restart -c ${deviceId}\`.`
             : `Run \`capybara-device start -c ${deviceId}\` to bring it online (or ` +

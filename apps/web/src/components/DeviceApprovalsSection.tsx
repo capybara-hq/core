@@ -366,55 +366,67 @@ function ConnectedSigning({ orgId, device }: { orgId: string; device: Device }) 
         />
       </FormSection>
       <FormSection id="delegations" title={t("active")}>
-        <ItemList
-          label={t("active")}
-          empty={t("none")}
-          rows={(delegations.data?.delegations ?? []).map((d) => ({
-            id: d.id,
-            title: d.statement.text?.[lang] ?? d.statement.subject,
-            actions: (
-              <Button
-                density="dense"
-                disabled={revoke.isPending}
-                onClick={() => revoke.mutate(d.id)}
-              >
-                {t("revoke")}
-              </Button>
-            ),
-          }))}
-        />
+        {delegations.data?.delegations.length === 0 ? (
+          <Text tone="muted">{t("none")}</Text>
+        ) : (
+          <ItemList
+            label={t("active")}
+            empty={t("none")}
+            rows={(delegations.data?.delegations ?? []).map((d) => ({
+              id: d.id,
+              title: d.statement.text?.[lang] ?? d.statement.subject,
+              actions: (
+                <Button
+                  density="dense"
+                  disabled={revoke.isPending}
+                  onClick={() => revoke.mutate(d.id)}
+                >
+                  {t("revoke")}
+                </Button>
+              ),
+            }))}
+          />
+        )}
       </FormSection>
       <FormSection id="consents" title={t("consents")}>
-        <ItemList
-          label={t("consents")}
-          empty={t("none")}
-          rows={[
-            ...signed.map((subject) => {
-              const q = JSON.parse(subject);
-              return {
-                id: subject,
-                title: [
-                  q.switch === "host-services" ? t("serviceSwitch") : q.switch ? t("switch") : null,
-                  q.service,
-                  q.digest && shortDigest(q.digest),
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-                meta: t("approved"),
-                actions: (
-                  <Button
-                    density="dense"
-                    disabled={prepare.isPending}
-                    onClick={() => prepare.mutate({ subject })}
-                  >
-                    {t("remove")}
-                  </Button>
-                ),
-              };
-            }),
-            ...local,
-          ]}
-        />
+        {machine.data && !signed.length && !local.length ? (
+          <Text tone="muted">{t("none")}</Text>
+        ) : (
+          <ItemList
+            label={t("consents")}
+            empty={t("none")}
+            rows={[
+              ...signed.map((subject) => {
+                const q = JSON.parse(subject);
+                return {
+                  id: subject,
+                  title: [
+                    q.switch === "host-services"
+                      ? t("serviceSwitch")
+                      : q.switch
+                        ? t("switch")
+                        : null,
+                    q.service,
+                    q.digest && shortDigest(q.digest),
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                  meta: t("approved"),
+                  actions: (
+                    <Button
+                      density="dense"
+                      disabled={prepare.isPending}
+                      onClick={() => prepare.mutate({ subject })}
+                    >
+                      {t("remove")}
+                    </Button>
+                  ),
+                };
+              }),
+              ...local,
+            ]}
+          />
+        )}
       </FormSection>
       {current && (
         <SigningCard

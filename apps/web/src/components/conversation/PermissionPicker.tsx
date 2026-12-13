@@ -38,6 +38,8 @@ import {
 } from "../../lib/query/permission-state";
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
 import { orgSettingsQuery } from "../../lib/query/settings";
+import { delegationsQuery } from "../../lib/query/signing";
+import { delegationScope, matchesContext } from "../../lib/signing";
 import { ApiErrorDetail } from "../ApiErrorDetail";
 import { useSigningRetry } from "../SigningCard";
 import { useSession } from "../shell/session";
@@ -163,6 +165,7 @@ export function modeMenuFromPickers(
   const effortItems = effort?.groups.flatMap((g) => g.items) ?? [];
   return {
     label: permission.label,
+    ...(!items.some((it) => it.checked) && permission.value && { status: permission.value }),
     modes: items.map((it) => ({
       id: it.id,
       label: it.label,
@@ -237,6 +240,7 @@ export type PermissionChoiceInput = {
    * An existing conversation's edit: each new choice (Auto only after its confirmation) goes here
    * instead of into local state; the shown value stays `initial` until the authoritative read.
    */
+  grantMissing?: boolean;
   onChange?(selection: PermissionSelection): void;
   /**
    * The Auto consent the kernel holds for this conversation (its device and scope
@@ -377,7 +381,11 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
   };
   const pick = (id: string) => {
     const profile = allowed.find((p) => p === id);
-    if (profile === undefined || reasons[profile] !== undefined || profile === choice.profile)
+    if (
+      profile === undefined ||
+      reasons[profile] !== undefined ||
+      (profile === choice.profile && !input.grantMissing)
+    )
       return;
     if (profile !== "full-access") choose({ profile });
     else if (deviceId === undefined) setAsking("no-device");
@@ -422,12 +430,12 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     setConsented(consent);
     choose({ profile: "full-access", consent });
   };
-  const notice = pickerNotice(shown, t);
+  const notice = input.grantMissing ? t("grantMissing") : pickerNotice(shown, t);
   // no persistent explanation: a device not checked yet says nothing (it is checked on first use);
   // only a profile a checked device cannot offer carries its reason, on the item
   const picker: PickerProps = {
     label: t("label"),
-    value: t(`profile.${PROFILE_KEY[choice.profile]}`),
+    value: input.grantMissing ? t("grantMissing") : t(`profile.${PROFILE_KEY[choice.profile]}`),
     groups: [
       {
         items: allowed.map((p) => {
@@ -437,7 +445,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
             label: t(`profile.${PROFILE_KEY[p]}`),
             icon: ICON[p],
             description: t(`description.${PROFILE_KEY[p]}`),
-            checked: choice.profile === p,
+            checked: !input.grantMissing && choice.profile === p,
             ...(reason !== undefined ? { disabled: true, tag: t(`reason.${reason}`) } : {}),
           };
         }),
@@ -639,6 +647,30 @@ export function useConversationPermission(o: {
     },
   });
   const deviceId = view?.deviceId ?? undefined;
+  const watchGrant = !!(
+    interactiveRoot &&
+    view?.owner &&
+    deviceId &&
+    view.profile !== "request-approval"
+  );
+  const grants = useQuery({
+    ...delegationsQuery(orgId, deviceId ?? ""),
+    enabled: watchGrant,
+    refetchInterval: watchGrant ? 10000 : false,
+    refetchOnMount: "always",
+    retry: false,
+  });
+  const grantMissing =
+    watchGrant &&
+    !!grants.data &&
+    !grants.data.delegations.some(({ statement }) => {
+      const scope = delegationScope(statement);
+      return (
+        matchesContext(statement, { orgId, deviceId: deviceId ?? "" }) &&
+        scope?.conversationId === conversationId &&
+        scope.expiresAt > Date.now()
+      );
+    });
   const project = row?.project?.name;
   const choice = usePermissionChoice({
     orgId,
@@ -646,6 +678,7 @@ export function useConversationPermission(o: {
     project,
     deviceLabel: o.deviceLabel,
     context: "existing",
+    grantMissing,
     ...(view !== undefined ? { revision: view.revision } : {}),
     editable: interactiveRoot && view !== undefined && confirmed && !patch.isPending,
     ...(view !== undefined ? { initial: view.profile, consentScope: view.consentScope } : {}),

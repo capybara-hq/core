@@ -47,7 +47,9 @@ export class PermissionProfilesService {
       await this.store.readOwnedRoot(orgId, id, accountId),
     );
   }
-  async defaultProfile(orgId: string): Promise<PermissionProfile> {
+  async defaultProfile(orgId: string, deviceId: string | null): Promise<PermissionProfile> {
+    if (deviceId && (await this.deviceService.needsSigning(orgId, deviceId)))
+      return "request-approval";
     return (await this.facts.allowedProfiles(orgId)).includes("approve-for-me")
       ? "approve-for-me"
       : "request-approval";
@@ -88,7 +90,7 @@ export class PermissionProfilesService {
         "delegation_required",
         "Start this conversation with Request approval, then sign a delegation before switching profiles.",
       );
-    const oldProfile = await this.defaultProfile(orgId);
+    const oldProfile = await this.defaultProfile(orgId, deviceId);
     const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
     await this.db
       .updateTable("conversations")

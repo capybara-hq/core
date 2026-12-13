@@ -281,6 +281,7 @@ export function useNewConversationPage(
     project: device.project,
     deviceLabel: chosenDevice ? nameOf(chosenDevice) : "—",
     context: "new",
+    ...(chosenDevice?.dialIn && { initial: "request-approval" as const }),
   });
   /** This page's first-send attempts, oldest first (they outlive the composer's remounts). */
   const [attempts, setAttempts] = useState<FirstMessageAttempt[]>([]);

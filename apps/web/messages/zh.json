@@ -2236,6 +2236,7 @@
         "confirm": "使用自动模式",
         "cancel": "取消"
       },
+      "grantMissing": "授权已失效 · 重新授权或请求批准",
       "unconfirmed": "这是上次确认的权限，确认最新状态之前不能再次更改。",
       "unconfirmedFailed": "无法确认当前权限，显示的是上次确认的值。",
       "refresh": "刷新",
