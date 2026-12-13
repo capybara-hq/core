@@ -218,6 +218,24 @@ describe("createEmbedBridge", () => {
     expect(opts.onToast).toHaveBeenCalledWith("Saved");
   });
 
+  it("rotates the viewer proof and embed together and clears a missing proof", async () => {
+    const fetchToken = vi
+      .fn()
+      .mockResolvedValueOnce({ token: "first", viewerProof: "one", expiresIn: 300 })
+      .mockResolvedValueOnce({ token: "next", viewerProof: "two", expiresIn: 300 })
+      .mockResolvedValueOnce({ token: "plain", expiresIn: 300 });
+    const { bridge, clock, posted } = setup({ fetchToken });
+    await bridge.start();
+    bridge.loaded();
+    expect(posted.at(-1)).toMatchObject({ type: "init", token: "first", viewerProof: "one" });
+    await clock.advance(240_000);
+    await flush();
+    expect(posted.at(-1)).toMatchObject({ type: "token", token: "next", viewerProof: "two" });
+    await clock.advance(240_000);
+    await flush();
+    expect(posted.at(-1)).toEqual({ protocol: EMBED_PROTOCOL, type: "token", token: "plain" });
+  });
+
   it("续期在过期前 60 秒发出（假时钟），之后按新的过期时间继续", async () => {
     const { bridge, clock, posted, fetchToken } = setup();
     await bridge.start();

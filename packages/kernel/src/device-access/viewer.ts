@@ -385,6 +385,9 @@ export function parseTicketRecord(raw: unknown): DeviceStreamTicket | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
   const keys = [
+    "sessionId",
+    "binding",
+    "proofHash",
     "orgId",
     "accountId",
     "conversationId",
@@ -395,10 +398,20 @@ export function parseTicketRecord(raw: unknown): DeviceStreamTicket | null {
     "extension",
   ] as const;
   for (const k of keys) if (typeof r[k] !== "string" || r[k] === "") return null;
+  if (
+    typeof r.proofExp !== "number" ||
+    !Number.isSafeInteger(r.proofExp) ||
+    r.proofExp * 1000 <= Date.now()
+  )
+    return null;
   const reach = r.projectReach;
   if (reach !== undefined && reach !== "workspace" && reach !== "paths" && reach !== "machine")
     return null;
   return {
+    sessionId: r.sessionId as string,
+    binding: r.binding as string,
+    proofHash: r.proofHash as string,
+    proofExp: r.proofExp,
     orgId: r.orgId as string,
     accountId: r.accountId as string,
     conversationId: r.conversationId as string,
@@ -509,8 +522,13 @@ export class DeviceStreamViewers {
    * `onTaken` runs once a valid ticket was taken (the route gives the attempt back to its
    * per-address limit).
    */
-  serve(socket: WebSocket, ticketId: string, onTaken?: () => Promise<void>): Promise<void> {
-    return this.track(socket, (end) => this.serveViewer(end, ticketId, onTaken));
+  serve(
+    socket: WebSocket,
+    ticketId: string,
+    proof: string,
+    onTaken?: () => Promise<void>,
+  ): Promise<void> {
+    return this.track(socket, (end) => this.serveViewer(end, ticketId, proof, onTaken));
   }
 
   /** Serves a hop from another gateway replica (its headers were verified and claimed). */
@@ -556,13 +574,16 @@ export class DeviceStreamViewers {
   private async serveViewer(
     end: WsEnd,
     ticketId: string,
+    proof: string,
     onTaken?: () => Promise<void>,
   ): Promise<void> {
     if (!TICKET_ID_RE.test(ticketId)) {
       end.close(VIEWER_CLOSE.badTicket, "invalid ticket");
       return;
     }
-    const record = parseTicketRecord(await this.access.takeTicket(ticketId).catch(() => null));
+    const record = parseTicketRecord(
+      await this.access.takeTicket(ticketId, proof).catch(() => null),
+    );
     if (record === null) {
       end.close(VIEWER_CLOSE.badTicket, "invalid ticket");
       return;

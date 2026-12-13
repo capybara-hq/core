@@ -44,13 +44,14 @@ export type EmbedParentMessage =
   | {
       protocol: typeof EMBED_PROTOCOL;
       type: "init";
+      viewerProof?: string;
       token: string;
       locale: "zh" | "en";
       theme: EmbedTheme;
       tokens: Record<string, string>;
       context: EmbedInitContext;
     }
-  | { protocol: typeof EMBED_PROTOCOL; type: "token"; token: string }
+  | { protocol: typeof EMBED_PROTOCOL; type: "token"; token: string; viewerProof?: string }
   | {
       protocol: typeof EMBED_PROTOCOL;
       type: "theme";
@@ -238,7 +239,7 @@ export interface EmbedBridgeOptions {
   /** iframe 的 window：只认 `event.source` 是它的消息。 */
   frameWindow(): unknown;
   /** 取一个新令牌（内核 `POST .../ui/embeds/:plugin/:id/token`）；`expiresIn` 为有效期秒数。 */
-  fetchToken(): Promise<{ token: string; expiresIn: number }>;
+  fetchToken(): Promise<{ token: string; viewerProof?: string; expiresIn: number }>;
   locale: "zh" | "en";
   context: EmbedInitContext;
   readTheme(): { theme: EmbedTheme; tokens: Record<string, string> };
@@ -308,6 +309,7 @@ const defaultTimers: EmbedTimers = {
 export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
   const timers = o.timers ?? defaultTimers;
   let token: string | undefined;
+  let viewerProof: string | undefined;
   let isLoaded = false;
   /** 当前 iframe 已导航离开插件页面：不再给它发任何消息。 */
   let away = false;
@@ -334,6 +336,7 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
       protocol: EMBED_PROTOCOL,
       type: "init",
       token,
+      ...(viewerProof && { viewerProof }),
       locale: o.locale,
       theme,
       tokens,
@@ -388,9 +391,10 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
       Math.max(0, ms),
     );
   };
-  const accept = (t: { token: string; expiresIn: number }): boolean => {
+  const accept = (t: { token: string; viewerProof?: string; expiresIn: number }): boolean => {
     if (disposed) return false;
     token = t.token;
+    viewerProof = t.viewerProof;
     // 从此刻（本地收到令牌）起算，不比较本机时钟与服务端的过期时间
     const lifeMs = Number.isFinite(t.expiresIn) ? t.expiresIn * 1000 : 0;
     schedule(Math.max(EMBED_REFRESH_MIN_MS, lifeMs - EMBED_REFRESH_BEFORE_MS));
@@ -401,7 +405,13 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
     renewing = true;
     try {
       const t = await o.fetchToken();
-      if (accept(t)) post({ protocol: EMBED_PROTOCOL, type: "token", token: t.token });
+      if (accept(t))
+        post({
+          protocol: EMBED_PROTOCOL,
+          type: "token",
+          token: t.token,
+          ...(t.viewerProof && { viewerProof: t.viewerProof }),
+        });
     } catch (e) {
       if (disposed) return;
       o.onTokenError?.(e);

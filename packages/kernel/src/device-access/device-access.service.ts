@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { DeviceAccessCtx, SignedApproval } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_SERVICE_ROLL_CHECK,
@@ -65,6 +65,7 @@ import {
   whileDeviceStarting,
 } from "../tools/call-scope.js";
 import { QuestionsService } from "../tools/questions.service.js";
+import { proofDigest, viewerBinding } from "../ui/viewer-binding.js";
 import { HostServiceAccess } from "./host-services.js";
 import { assertSiteAccessAction, siteAccessInstallActive } from "./site-access-request.js";
 import { DeviceSiteGrants, type SiteGrantScope } from "./site-grants.js";
@@ -76,7 +77,7 @@ const BLOCK_LAYERS: readonly NetworkBlockLayer[] = ["device", "org", "address", 
 export const DEVICE_ACCESS_NOT_OWNER_TEXT =
   "Browser tools only run for the conversation's owner on their own device.";
 
-/** A viewer ticket's key prefix (`capk:device-stream-ticket:<id>`, single use, GETDEL). */
+/** A viewer ticket's key prefix (`capk:device-stream-ticket:<id>`, single use, compare and delete). */
 export const DEVICE_STREAM_TICKET_PREFIX = "capk:device-stream-ticket:";
 
 /** How long a viewer ticket lives, in seconds. */
@@ -84,6 +85,10 @@ export const DEVICE_STREAM_TICKET_TTL_SECONDS = 60;
 
 /** What a viewer ticket records: the viewer opens exactly this service of exactly this device. */
 export interface DeviceStreamTicket {
+  binding: string;
+  proofHash: string;
+  proofExp: number;
+  sessionId: string;
   orgId: string;
   accountId: string;
   conversationId: string;
@@ -954,7 +959,16 @@ export class DeviceAccessService {
       );
     const id = randomBytes(24).toString("base64url");
     const projectReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
+    const bound = await viewerBinding(this.redis, scope, caller.extension);
+    if (!bound || !(await this.liveViewer(bound.sessionId, scope.accountId)))
+      throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    const ttl = Math.min(
+      DEVICE_STREAM_TICKET_TTL_SECONDS * 1000,
+      bound.proofExp * 1000 - Date.now(),
+    );
+    if (ttl <= 0) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const record: DeviceStreamTicket = {
+      ...bound,
       orgId: d.orgId,
       accountId: scope.accountId,
       conversationId: d.conversationId,
@@ -965,24 +979,53 @@ export class DeviceAccessService {
       service,
       extension: caller.extension,
     };
-    await this.redis.set(
-      `${DEVICE_STREAM_TICKET_PREFIX}${id}`,
-      JSON.stringify(record),
-      "EX",
-      DEVICE_STREAM_TICKET_TTL_SECONDS,
-    );
+    await this.redis.set(`${DEVICE_STREAM_TICKET_PREFIX}${id}`, JSON.stringify(record), "PX", ttl);
     const base = (this.config.get().http.publicUrl ?? "").replace(/\/+$/, "");
     return {
       id,
       url: `${base}/device/stream?ticket=${id}`,
-      expiresAt: new Date(Date.now() + DEVICE_STREAM_TICKET_TTL_SECONDS * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + ttl).toISOString(),
     };
   }
 
-  /** Takes a viewer ticket (GETDEL: a second take finds nothing); null when unknown or used. */
-  async takeTicket(id: string): Promise<DeviceStreamTicket | null> {
-    const raw = await this.redis.getdel(`${DEVICE_STREAM_TICKET_PREFIX}${id}`);
-    return raw === null ? null : (JSON.parse(raw) as DeviceStreamTicket);
+  private async liveViewer(sessionId: string, accountId: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("sessions")
+      .innerJoin("accounts", "accounts.id", "sessions.account_id")
+      .select("sessions.id")
+      .where("sessions.id", "=", sessionId)
+      .where("sessions.account_id", "=", accountId)
+      .where("accounts.status", "=", "active")
+      .where("sessions.revoked_at", "is", null)
+      .where("sessions.expires_at", ">", sql<Date>`now()`)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /** Compare the signature pinned by the issuing kernel before consuming. A bad proof burns no ticket. */
+  async takeTicket(id: string, proof: string): Promise<DeviceStreamTicket | null> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(proof)) return null;
+    const key = DEVICE_STREAM_TICKET_PREFIX + id;
+    const raw = await this.redis.get(key);
+    if (!raw) return null;
+    const r = JSON.parse(raw) as DeviceStreamTicket;
+    if (
+      !Number.isSafeInteger(r?.proofExp) ||
+      r.proofExp * 1000 <= Date.now() ||
+      typeof r.proofHash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(r.proofHash) ||
+      !timingSafeEqual(Buffer.from(proofDigest(proof)), Buffer.from(r.proofHash)) ||
+      !(await this.liveViewer(r.sessionId, r.accountId))
+    )
+      return null;
+    // Concurrent upgrades may have checked the same record. Only one can remove that exact value.
+    const taken = await this.redis.eval(
+      "if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
+      1,
+      key,
+      raw,
+    );
+    return taken === 1 ? r : null;
   }
 
   /**
@@ -1004,6 +1047,7 @@ export class DeviceAccessService {
    * services). An open viewer re-checks with it while it lives. Other failures are thrown.
    */
   async ticketCheck(t: DeviceStreamTicket): Promise<"stands" | "revoked" | "provider_off"> {
+    if (!(await this.liveViewer(t.sessionId, t.accountId))) return "revoked";
     const declared =
       this.registry.current(t.extension)?.permissions.permissions.deviceAccess?.services ?? [];
     if (!declared.includes(t.service)) return "revoked";

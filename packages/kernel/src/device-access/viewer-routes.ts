@@ -3,6 +3,7 @@ import type WebSocket from "ws";
 import { ApiError, errorBody } from "../errors.js";
 import { type UpgradeServer, upgradeHandler } from "../http/upgrades.js";
 import type { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
+import { viewerProtocol } from "../ui/viewer-binding.js";
 import { type DeviceStreamViewers, HOP_AT_HEADER, HOP_HEADER, TICKET_ID_RE } from "./viewer.js";
 
 /** The viewer route the panel opens (browser use spec §6.2). */
@@ -44,8 +45,7 @@ const hopRefused = () =>
  * server (`devices.dialIn.maxFrameBytes`, `dial-in/routes.ts`): raw routes outside Nest, so
  * neither the API's `AuthGuard` nor its CSRF check applies; each route checks its own credential.
  *
- * - `GET /device/stream?ticket=`: the ticket is the only credential (cookies do not reach the
- *   gateway). With `opts.throttler` (a trusted proxy configured), each upgrade counts against
+ * - `GET /device/stream?ticket=`: the single-use ticket needs the matching viewer proof. With `opts.throttler` (a trusted proxy configured), each upgrade counts against
  *   `device-stream-ip`: 120 a minute per client address, `req.ip` under `http.trustProxy` (the
  *   web tier's upgrade proxy sets `X-Forwarded-For` for this path); 429 `rate_limited` before
  *   the upgrade; a valid ticket refunds it. Otherwise the upgrade is accepted and the socket
@@ -64,10 +64,30 @@ export async function registerDeviceStreamRoutes(
   /** The device routes' own `ws` server (`devices.dialIn.maxFrameBytes`), dial-in's. */
   server: UpgradeServer,
 ): Promise<void> {
+  const proofs = new WeakMap<object, string>();
   scope.get(
     DEVICE_STREAM_ROUTE,
     {
       preValidation: async (req, reply) => {
+        // Strip the credential before ws selects a protocol. It must never echo the proof.
+        const header = "sec-websocket-protocol";
+        const offer = req.raw.headers[header];
+        delete req.raw.headers[header];
+        const raw = req.raw.rawHeaders;
+        for (let i = 0; i < raw.length; i += 2)
+          if (raw[i]?.toLowerCase() === header) raw[i + 1] = "[redacted]";
+        if (typeof offer === "string" && offer.length <= 96) {
+          const parts = offer.split(",").map((p) => p.trim());
+          if (
+            parts.length === 2 &&
+            parts[0] === viewerProtocol &&
+            parts[1] &&
+            /^[A-Za-z0-9_-]{43}$/.test(parts[1])
+          ) {
+            req.raw.headers[header] = viewerProtocol;
+            proofs.set(req, parts[1]);
+          }
+        }
         if (opts.throttler === undefined) return;
         try {
           await opts.throttler.reserve(VIEWER_THROTTLER, req, reply);
@@ -84,6 +104,7 @@ export async function registerDeviceStreamRoutes(
       void opts.viewers.serve(
         socket,
         typeof t === "string" ? t : "",
+        proofs.get(req) ?? "",
         throttler ? () => throttler.succeeded(VIEWER_THROTTLER, req) : undefined,
       );
     }),

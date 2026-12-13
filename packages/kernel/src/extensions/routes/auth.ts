@@ -16,6 +16,7 @@ import { withOrgScope } from "../../infra/database/org-scope.js";
 import { recordRouteRejection } from "../../infra/metrics/kernel-metrics.js";
 import { type OrgRole, roleAtLeast } from "../../orgs/roles.js";
 import { isEmbedTicket } from "../../ui/embed-tickets.js";
+import { bindViewerCaller } from "../../ui/viewer-binding.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../effective-config.js";
 import { ExtensionStateModule } from "../state.module.js";
 import { effectiveRouteLimits, rateIdentity, routeRateKey, takeRouteRate } from "./rate-limits.js";
@@ -174,7 +175,7 @@ export class PluginRouteAccess implements RouteAccessResolver {
       };
     }
     const config = await this.config(claims.orgId, route.plugin);
-    return {
+    const caller: RouteCaller = {
       access: "embed",
       scope: "org",
       orgId: claims.orgId,
@@ -186,6 +187,21 @@ export class PluginRouteAccess implements RouteAccessResolver {
       exp: claims.exp,
       config,
     };
+    if (
+      "viewerBinding" in claims &&
+      typeof claims.viewerBinding === "string" &&
+      claims.conversationId
+    ) {
+      bindViewerCaller(caller, {
+        binding: claims.viewerBinding,
+        extension: route.plugin,
+        contribution: claims.contribution,
+        orgId: claims.orgId,
+        accountId: claims.accountId,
+        conversationId: claims.conversationId,
+      });
+    }
+    return caller;
   }
 
   private async member(

@@ -340,7 +340,9 @@ export function createLogger(level: string = "info", opts: LoggerOptions = {}): 
   /** Redacts and serializes the fields to JSON (errors expanded, cycles cut). */
   const serialize = (entry: Record<string, unknown>): string => {
     const seen = new WeakSet<object>();
-    return JSON.stringify(entry, (_key, value: unknown) => {
+    return JSON.stringify(entry, (field, value: unknown) => {
+      if (field === "viewerProof" || field.toLowerCase() === "sec-websocket-protocol")
+        return REDACTED;
       if (typeof value === "string") return redact(value);
       if ((typeof value === "number" || typeof value === "bigint") && isSecret(String(value))) {
         return REDACTED;

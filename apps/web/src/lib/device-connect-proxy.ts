@@ -141,6 +141,7 @@ export function proxyDeviceConnect(
       `${req.method ?? "GET"} ${req.url ?? DEVICE_CONNECT_PATH} HTTP/1.1`,
       `Host: ${u.host}`,
     ];
+    // Forward the viewer protocol offer intact. It carries the proof and must never be logged.
     const raw = req.rawHeaders;
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const name = raw[i] as string;

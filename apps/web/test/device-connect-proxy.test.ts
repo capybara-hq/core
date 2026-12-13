@@ -156,16 +156,18 @@ describe("handleUpgrade", () => {
     res.socket.destroy();
   });
 
-  it("drops cookies on /device/stream", async () => {
+  it("forwards the viewer offer and drops cookies on /device/stream", async () => {
     const seen: Seen[] = [];
     const gw = await startGateway(seen);
     const web = await startWeb(`http://127.0.0.1:${gw}`);
     const res = await upgrade(web, "/device/stream?ticket=x", {
+      "sec-websocket-protocol": "capybara.viewer.v2, viewer-proof",
       cookie: "session=browser",
       "x-forwarded-for": "6.6.6.6",
     });
     expect(res.kind).toBe("upgraded");
     if (res.kind === "upgraded") res.socket.destroy();
+    expect(seen[0]?.headers["sec-websocket-protocol"]).toBe("capybara.viewer.v2, viewer-proof");
     expect(seen[0]?.headers.cookie).toBeUndefined();
     // the client-sent value is replaced by the socket peer's address
     expect(seen[0]?.headers["x-forwarded-for"]).toBe("127.0.0.1");

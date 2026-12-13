@@ -64,6 +64,7 @@ import {
   waitForTerminal,
 } from "../helpers/runs.js";
 import { childRunsOf } from "../helpers/subagents.js";
+import { viewerSession } from "./viewer-session.js";
 
 /**
  * `ctx.deviceAccess` (browser use spec §7): an extension's device services in the conversation's
@@ -901,10 +902,17 @@ describe("ctx.deviceAccess", () => {
       await refusal(streamTicketInOrg(CALLER, { ...scope, accountId: other.accountId })),
     ).toEqual({ code: "not_owner", message: DEVICE_ACCESS_NOT_OWNER_TEXT });
     const before = Date.now();
-    const minted = await mintTicketInOrg(
-      { orgId, conversationId: s.conversationId, accountId: s.accountId },
-      "echo",
-      CALLER,
+    const exact = { orgId, conversationId: s.conversationId, accountId: s.accountId };
+    expect((await refusal(streamTicketInOrg(CALLER, { ...exact, service: "echo" }))).code).toBe(
+      "not_owner",
+    );
+    const pair = await viewerSession(k.app, redis, exact);
+    const minted = await pair.run(() =>
+      mintTicketInOrg(
+        { orgId, conversationId: s.conversationId, accountId: s.accountId },
+        "echo",
+        CALLER,
+      ),
     );
     expect(minted.id).toMatch(/^[A-Za-z0-9_-]{32,}$/);
     expect(minted.url).toBe(`https://capybara.example.com/device/stream?ticket=${minted.id}`);
@@ -916,6 +924,10 @@ describe("ctx.deviceAccess", () => {
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(60);
     expect(JSON.parse((await redis.get(key)) as string)).toEqual({
+      binding: pair.binding,
+      sessionId: pair.sessionId,
+      proofHash: expect.any(String),
+      proofExp: expect.any(Number),
       orgId,
       accountId: s.accountId,
       conversationId: s.conversationId,
@@ -926,10 +938,12 @@ describe("ctx.deviceAccess", () => {
       extension: "fake-device-access",
     });
     // single use: taken once, then gone
-    expect((await access.takeTicket(minted.id))?.deviceId).toBe(s.deviceId);
-    expect(await access.takeTicket(minted.id)).toBeNull();
+    expect((await access.takeTicket(minted.id, pair.viewerProof))?.deviceId).toBe(s.deviceId);
+    expect(await access.takeTicket(minted.id, pair.viewerProof)).toBeNull();
     // the ctx form answers the URL and the expiry only
-    const viaCtx = await streamTicketInOrg(CALLER, { ...scope, accountId: s.accountId });
+    const viaCtx = await pair.run(() =>
+      streamTicketInOrg(CALLER, { ...scope, accountId: s.accountId }),
+    );
     expect(Object.keys(viaCtx).sort()).toEqual(["expiresAt", "url"]);
   });
 

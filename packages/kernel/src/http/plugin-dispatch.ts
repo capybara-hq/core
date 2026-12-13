@@ -27,6 +27,7 @@ import { ISOLATION_UNAVAILABLE_MESSAGE } from "../extensions/sources.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE } from "../identity/cookies.js";
 import { bindRequestScope } from "../infra/database/org-scope.js";
 import { recordRouteRejection } from "../infra/metrics/kernel-metrics.js";
+import { withViewerCaller } from "../ui/viewer-binding.js";
 import { codeForStatus, redactPath } from "./error.filter.js";
 import { isWebSocketUpgrade } from "./upgrades.js";
 
@@ -432,7 +433,7 @@ export async function registerPluginDispatch(
     }
     let res: Response;
     try {
-      res = await routeHandler(webReq, caller, input);
+      res = await withViewerCaller(caller, async () => routeHandler(webReq, caller, input));
     } catch (err) {
       if (
         err instanceof ExtensionDrainingError ||

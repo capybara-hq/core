@@ -176,9 +176,33 @@ export default defineExtension(
         hostServices: ["echo-host"],
         signingTexts: { ask: { en: "Run {action}", zh: "运行 {action}" } },
       },
-      ui: { views: ["host-echo-page"] },
+      http: [
+        {
+          covers: [
+            { method: "GET", path: "/ui/viewer", access: "public" },
+            { method: "POST", path: "/ui/ticket", access: "embed", surfaces: ["viewer"] },
+          ],
+          purpose: { en: "Serve the test viewer and issue a ticket.", zh: "测试查看器和票据。" },
+        },
+      ],
+      ui: {
+        views: ["host-echo-page"],
+        embeds: [
+          {
+            covers: ["viewer"],
+            purpose: { en: "Render the test viewer.", zh: "显示测试查看器。" },
+          },
+        ],
+      },
     },
     ui: [
+      {
+        id: "viewer",
+        title: { en: "Viewer", zh: "查看器" },
+        slot: "conversation.panel",
+        kind: "embed",
+        path: "/ui/viewer",
+      },
       {
         id: "host-echo-page",
         title: { zh: "主机回显", en: "Host echo" },
@@ -187,6 +211,25 @@ export default defineExtension(
       },
     ],
     setup(ctx: ExtensionContext) {
+      ctx.http.registerRouter({ "GET /ui/viewer": async () => new Response("viewer") });
+      ctx.http.registerRouter({
+        "POST /ui/ticket": async (_req, caller) => {
+          if (caller.access !== "embed" || caller.scope !== "org" || !caller.conversationId)
+            return new Response(null, { status: 403 });
+          try {
+            const ticket = await ctx.deviceAccess.streamTicket({
+              service: "echo",
+              accountId: caller.accountId,
+              orgId: caller.orgId,
+              conversationId: caller.conversationId,
+            });
+            return Response.json(ticket);
+          } catch (e) {
+            if (e instanceof DeviceAccessError) return new Response(null, { status: 403 });
+            throw e;
+          }
+        },
+      });
       // records each delivered event; a test may make some of them fail
       ctx.deviceAccess.onServiceEvent("echo-host", async (e) => {
         const seen: FakeServiceEvent = {
