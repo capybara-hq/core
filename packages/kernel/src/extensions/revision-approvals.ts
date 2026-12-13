@@ -149,7 +149,27 @@ export function warningsPurpose(key: string): PurposeRow {
  */
 export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing: string[] } {
   const { rows } = reviewPermissionRows(set);
-  const purposes = new Map(rows.map((row) => [row.key, row.purpose]));
+  // The CLI and both web locales render the signed purposes, independently of risk reasons.
+  const socket = set.permissions.channelCredentials?.find((item) => item.scheme === "slack-socket");
+  const purposes = new Map(
+    rows.map((row) => {
+      const purpose = row.purpose;
+      if (
+        !socket ||
+        !purpose ||
+        !row.key.startsWith("permissions.net.credential-exchange:channel-v1:slack-socket:")
+      )
+        return [row.key, purpose] as const;
+      const p = socket.profile;
+      return [
+        row.key,
+        {
+          en: `${purpose.en} · ${row.reason}`,
+          zh: `${purpose.zh} · Slack Socket Mode v${p.version} · ${p.method} ${p.discoveryOrigin}${p.discoveryPath} → ${p.selector} · ${p.protocol} 端口 ${p.port}，主机 ${p.hostPattern}，禁止重定向。每 ${p.pingIntervalMs} 毫秒发送 ping，初始容忍 ${p.initialMisses} 次未应答。仅控制帧重置期限，pong ${p.pongTimeoutMs} 毫秒，服务器 ping ${p.serverPingTimeoutMs} 毫秒。`,
+        },
+      ] as const;
+    }),
+  );
   const out: PurposeRow[] = [];
   const missing: string[] = [];
   for (const key of permissionKeys(set)) {
