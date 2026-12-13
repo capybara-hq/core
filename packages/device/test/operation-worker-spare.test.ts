@@ -75,8 +75,9 @@ class FakeWorker extends EventEmitter {
       if (this.behaviour === "exit-on-init") this.end();
       else this.reply({ event: "ready", t: {}, proxyUrl: "http://srt:x@127.0.0.1:1" });
     } else if (m.type === "wrap") this.reply({ event: "wrapped", script: m.script });
-    else if (m.type === "execute") {
+    else if (m.type === "prepare") {
       this.reply({ event: "launched", pid: this.pid + 1000, token: "t", launchedAtMs: Date.now() });
+    } else if (m.type === "execute") {
       this.reply({ event: "process-exit", code: 0 });
       this.reply({ event: "completed", code: 0, network: { asks: [], privateAccess: [] } });
     } else if (m.type === "release") this.reply({ event: "released" });
@@ -165,6 +166,19 @@ const spareForked = () =>
   });
 
 describe("the spare operation worker (Linux)", () => {
+  it("cannot dispatch execute before the launch identity commits", async () => {
+    await expect(
+      run({
+        onLaunch: async () => {
+          expect(forks[0]?.received.map((m) => m.type)).toContain("prepare");
+          expect(forks[0]?.received.map((m) => m.type)).not.toContain("execute");
+          throw Error("journal unavailable");
+        },
+      }),
+    ).rejects.toThrow("journal unavailable");
+    expect(forks[0]?.received.map((m) => m.type)).not.toContain("execute");
+  });
+
   it("the next sandboxed command takes the spare that loaded the runtime", async () => {
     const first = await run();
     expect(first.exitCode).toBe(0);

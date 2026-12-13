@@ -1,9 +1,11 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSandboxScopeDeniedError, SandboxWorkUnsettledError } from "@capybara-hq/plugin-sdk";
 import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { linuxSessionsGone } from "../src/exec/linux-orphans.js";
+import { createMacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import {
   LEGACY_MARGIN_MS,
   type OrphanProcesses,
@@ -11,7 +13,12 @@ import {
 } from "../src/exec/mac-orphans.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import { digest } from "../src/exec/operation-types.js";
-import { discardSpareWorker, type MacWorkerRequest } from "../src/exec/operation-worker.js";
+import {
+  discardSpareWorker,
+  type MacWorkerRequest,
+  startMacOperationWorker,
+  type TrustedLaunchIdentity,
+} from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
 import { commandTag } from "./helpers/command-tag.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
@@ -210,7 +217,14 @@ it("bounds tails to 65536 bytes and never splits a UTF-8 character", async () =>
   const req = request(f.stateDir);
   req.args.maxOutputBytes = 100000;
   const ref = await f.supervisor.start(req, "hash", 2000, signal);
-  await f.emit(Buffer.from(`${"a".repeat(70000)}😀`));
+  await f.emit(Buffer.from(`${"a".repeat(70000)}😀a`));
+  await expect(f.supervisor.tail(ref, { fromByte: 70001, maxBytes: 4, signal })).rejects.toThrow(
+    /UTF-8 boundary/,
+  );
+  expect(await f.supervisor.tail(ref, { fromByte: 70000, maxBytes: 4, signal })).toMatchObject({
+    stdout: "😀",
+    nextByte: 70004,
+  });
   const tail = await f.supervisor.tail(ref, { fromByte: 70000, maxBytes: 3, signal });
   expect(tail).toMatchObject({ stdout: "", nextByte: 70000 });
   const all = await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal });
@@ -249,7 +263,6 @@ it.runIf(process.platform === "darwin")(
     const { execFileSync } = await import("node:child_process");
     const { mkdir, realpath, writeFile } = await import("node:fs/promises");
     const { createServer } = await import("node:http");
-    const { startMacOperationWorker } = await import("../src/exec/operation-worker.js");
     const root = await realpath(await mkdtemp(join(tmpdir(), "cap-owned-supervisor-")));
     dirs.push(root);
     const stateDir = join(root, "state");
@@ -529,7 +542,6 @@ it.runIf(process.platform === "darwin")(
   "background stop honors a bounded graceful shutdown before force",
   async () => {
     const { mkdir, realpath } = await import("node:fs/promises");
-    const { startMacOperationWorker } = await import("../src/exec/operation-worker.js");
     const root = await realpath(await mkdtemp(join(tmpdir(), "cap-mac-grace-")));
     dirs.push(root);
     const stateDir = join(root, "state");
@@ -1149,6 +1161,182 @@ const foreground = (stateDir: string, operationId: string, admitBeforeMs: number
   const { managedOutput: _, ...rest } = request(stateDir);
   return { ...rest, tag: operationId, admitBeforeMs };
 };
+async function copyJournal(root: string) {
+  const stateDir = await mkdtemp(join(tmpdir(), "cap-recovery-"));
+  dirs.push(stateDir);
+  const file = `operation-journal-v9-${digest("d")}.json`;
+  for (const name of [file, `${file}.rollback`, `${file}.decision`])
+    await copyFile(join(root, name), join(stateDir, name));
+  return stateDir;
+}
+
+it("keeps a dispatched command behind its durable launch gate throughout recovery", async () => {
+  const f = await fixture();
+  const tag = commandTag("gated");
+  const marker = join(f.stateDir, "executed");
+  let captured = false;
+  const supervisor = new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d" });
+  const req: MacWorkerRequest = {
+    ...foreground(f.stateDir, tag, Date.now() + 30000),
+    args: { command: `touch ${shellQuote(marker)}`, maxOutputBytes: 1000, timeoutMs: 30000 },
+    onLaunch: async () => {
+      // Capture the durable state before releasing the gated child. The old
+      // supervisor dies here and cannot send the execute message.
+      const stateDir = await copyJournal(f.stateDir);
+      // An unreadable decision cannot prove that the old consumed entry is
+      // the latest launch state, even though its predecessor has no identity.
+      const uncertainDir = await copyJournal(f.stateDir);
+      await writeFile(
+        join(uncertainDir, `operation-journal-v9-${digest("d")}.json.decision`),
+        "{}",
+      );
+      const uncertain = new MacOperationSupervisor({ stateDir: uncertainDir, deviceId: "d" });
+      await expect(uncertain.kill([tag], signal)).rejects.toBeInstanceOf(SandboxWorkUnsettledError);
+      const recovered = new MacOperationSupervisor({
+        stateDir,
+        deviceId: "d",
+        now: () => Date.now() + 10_000_000,
+      });
+      // A retry sweeps expired payloads and prunable history.
+      await expect(recovered.execute(req, "gate", signal)).rejects.toThrow(/unknown/);
+      expect(recovered.unsettled()).toBe(1);
+      await expect(recovered.kill([tag], signal)).rejects.toBeInstanceOf(SandboxWorkUnsettledError);
+      const retry = new MacOperationSupervisor({ stateDir, deviceId: "d" });
+      await expect(retry.kill([tag], signal)).rejects.toBeInstanceOf(SandboxWorkUnsettledError);
+      captured = true;
+      throw Error("supervisor lost before release");
+    },
+  };
+  await expect(supervisor.start(req, "gate", Date.now() + 60000, signal)).rejects.toThrow(
+    /lost before release/,
+  );
+  expect(captured).toBe(true);
+  await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("the launch gate preserves literal environment values and closes its private descriptor", async () => {
+  const f = await fixture();
+  const worker = await startMacOperationWorker(
+    {
+      ...foreground(f.stateDir, commandTag("env"), Date.now() + 30000),
+      args: {
+        command: 'printf "%s" "$assignment:$EXTRA"; if ( : >&3 ) 2>/dev/null; then exit 1; fi',
+        env: { assignment: "literal $(false)\n", EXTRA: "'=\"" },
+        timeoutMs: 10000,
+        maxOutputBytes: 1000,
+      },
+    },
+    signal,
+  );
+  expect(await worker.completion).toMatchObject({ stdout: "literal $(false)\n:'=\"", exitCode: 0 });
+});
+
+it("a rejecting native output callback cancels and reports the failure through completion", async () => {
+  const f = await fixture();
+  const worker = await startMacOperationWorker(
+    {
+      ...foreground(f.stateDir, commandTag("reject-output"), Date.now() + 30000),
+      args: { command: "printf hello; exec sleep 120", timeoutMs: 30000, maxOutputBytes: 1000 },
+      onOutput: async () => {
+        throw Error("callback failed");
+      },
+    },
+    signal,
+  );
+  await expect(worker.completion).rejects.toThrow("callback failed");
+});
+
+it("a native tail write failure cancels only its own real worker and survives restart", async () => {
+  const f = await fixture();
+  const supervisor = new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d" });
+  const start = async (tag: string, command: string) =>
+    supervisor.start(
+      {
+        ...foreground(f.stateDir, tag, Date.now() + 30000),
+        args: { command, timeoutMs: 30000, maxOutputBytes: 1000 },
+      },
+      tag,
+      Date.now() + 60000,
+      signal,
+    );
+  const sibling = await start(commandTag("sibling"), "exec sleep 120");
+  const failed = commandTag("failed-tail");
+  try {
+    await writeFile(join(f.stateDir, `operation-tail-${digest(["d", failed])}`), "", {
+      mode: 0o600,
+    });
+    await start(failed, "printf hello; exec sleep 120");
+    await supervisor.settled(failed);
+    expect(await supervisor.status(failed, signal)).toEqual({ state: "exited", exitCode: null });
+    expect(await supervisor.status(sibling, signal)).toEqual({ state: "running" });
+    expect(await supervisor.kill([failed], signal)).toEqual({ killed: [], stopped: [failed] });
+    const recovered = new MacOperationSupervisor({
+      stateDir: await copyJournal(f.stateDir),
+      deviceId: "d",
+    });
+    for (const owner of [supervisor, recovered]) {
+      await expect(owner.tail(failed, { fromByte: 0, maxBytes: 8, signal })).rejects.toThrow(
+        /uncertain/,
+      );
+    }
+  } finally {
+    await supervisor.kill([sibling, failed], signal);
+  }
+});
+
+it.runIf(process.platform === "linux")(
+  "recovers Linux session exit, persists the stop and permits suspension",
+  async () => {
+    const f = await fixture();
+    const supervisor = new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d" });
+    const tag = commandTag("linux-orphan");
+    let launch!: TrustedLaunchIdentity;
+    const req: MacWorkerRequest = foreground(f.stateDir, tag, Date.now() + 30000);
+    req.onLaunch = async (identity) => {
+      launch = identity;
+    };
+    req.args.command = "exec sleep 120";
+    req.args.timeoutMs = 30000;
+    await supervisor.start(req, tag, Date.now() + 60000, signal);
+    try {
+      const stateDir = await copyJournal(f.stateDir);
+      const open = () =>
+        createMacOperationBackend({
+          deviceId: "d",
+          stateDir,
+          roots: { workspace: stateDir, skills: stateDir, tmp: stateDir },
+          fixed: () => fixed,
+          outsideSandbox: async () => {},
+        });
+      const recovered = await open();
+      await expect(recovered.kill([tag], signal)).rejects.toBeInstanceOf(SandboxWorkUnsettledError);
+      await expect(recovered.lifecycle.checkSettled()).rejects.toBeInstanceOf(
+        SandboxWorkUnsettledError,
+      );
+      await supervisor.kill([tag], signal);
+      const session = launch.session;
+      if (!session) throw Error("Missing Linux launch session");
+      expect(
+        await linuxSessionsGone([
+          launch,
+          { pid: launch.pid, token: launch.token },
+          { ...launch, session: { ...session, namespace: "pid:[0]" } },
+          { ...launch, session: { ...session, boot: "00000000-0000-0000-0000-000000000001" } },
+        ]),
+      ).toEqual([true, false, false, true]);
+      expect(await recovered.kill([tag], signal)).toEqual({ killed: [], stopped: [tag] });
+      recovered.lifecycle.dispose();
+      const restart = await open();
+      expect(await restart.kill([tag], signal)).toEqual({ killed: [], stopped: [tag] });
+      restart.lifecycle.beginDrain("suspend");
+      await restart.lifecycle.checkSettled();
+      restart.lifecycle.dispose();
+    } finally {
+      await supervisor.kill([tag], signal);
+    }
+  },
+);
+
 it("a kill during artifact setup settles before any worker is dispatched", async () => {
   let release!: () => void, entered!: () => void;
   const ready = new Promise<void>((r) => {
@@ -1207,13 +1395,18 @@ it("reports old journal state without reading, reaping or deleting it", async ()
   const old = join(f.stateDir, `operation-journal-${digest("d")}.json`);
   await writeFile(old, "unverified state");
   const onDiagnostic = vi.fn();
-  const reapOrphan = vi.fn();
-  new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d", onDiagnostic, reapOrphan });
+  const linuxSessionsGone = vi.fn();
+  new MacOperationSupervisor({
+    stateDir: f.stateDir,
+    deviceId: "d",
+    onDiagnostic,
+    linuxSessionsGone,
+  });
   expect(onDiagnostic).toHaveBeenCalledWith(
     expect.stringContaining("previous device protocol journal"),
   );
   expect(await readFile(old, "utf8")).toBe("unverified state");
-  expect(reapOrphan).not.toHaveBeenCalled();
+  expect(linuxSessionsGone).not.toHaveBeenCalled();
 });
 it("keeps maximum NUL output out of journal commits for background and foreground work", async () => {
   const f = await fixture();

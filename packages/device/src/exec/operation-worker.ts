@@ -42,13 +42,8 @@ import {
 export interface TrustedLaunchIdentity {
   pid: number;
   token: string;
-  /**
-   * Linux only: the closed session the operation agent owns (its SID and the leader's start
-   * time), and the device process that launched it. A later device process reaps that exact
-   * session after a lost supervisor; nothing is ever found by an environment marker.
-   */
-  session?: { sid: number; start: number };
-  process?: string;
+  /** Linux detached launch. A different PID namespace cannot prove the session empty. */
+  session?: { sid: number; boot: string; namespace: string };
   /**
    * When the launch happened (wall clock, epoch ms), read by the worker next to its spawn: the
    * launched process started at or just before it. With the pid it identifies that process after a
@@ -217,6 +212,23 @@ export function escalatedEnvironment(
   return { ...out, ...own };
 }
 
+/**
+ * A detached gate owns the command's future PID and session. Only the private
+ * pipe can release it. EOF, including loss of the supervisor during setup, cannot.
+ * Apply the caller's extra environment (including loader options) only at release.
+ * Keep it off the command line, as with the original direct spawn.
+ */
+const LAUNCH_GATE = `
+while IFS= read -r -d "" assignment <&3; do
+  if [[ -z "$assignment" ]]; then
+    exec 3<&-
+    if (( $# > 1 )); then export "\${@:2}" || exit 125; fi
+    exec /bin/bash -c "$1"
+  fi
+  set -- "$@" "$assignment"
+done
+exit 125`;
+
 /** The JVM proxy agent the sandbox runtime points sandboxed JVMs at, inside its package. */
 export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar";
 /**
@@ -242,7 +254,10 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
 export const WORKER = `import {pathToFileURL} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {readFileSync,readlinkSync} from 'node:fs';
 import * as net from 'node:net';
+const gate=${JSON.stringify(LAUNCH_GATE)};
+let permitted=false;
 let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
 const record=(list,host)=>{const s=report[list];if(s&&s.size<20)s.add(host);};
@@ -317,20 +332,27 @@ process.on('message',async message=>{try{
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;
   const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
- }else if(message.type==='execute'){
+ }else if(message.type==='prepare'){
   if(!wrapped||child||closing)throw Error('Immutable worker already consumed');
-  child=spawn('/bin/bash',['-c',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe']});
+  child=spawn('/bin/bash',['--noprofile','--norc','-p','-c',gate,'launch',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe','pipe']});
+  child.once('error',error=>send({event:'error',message:String(error)}));
+  child.stdio[3].on('error',error=>{if(!killed&&!closing&&!timedOut)send({event:'error',message:String(error)});});
   const identity={pid:child.pid,token:randomUUID(),launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
   owned.set(identity.pid,identity.token);
   childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
-  child.once('error',error=>send({event:'error',message:String(error)}));
   child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
     if(child.stdout.readableHighWaterMark>65536)throw Error('Unbounded managed producer buffer');
     outputDone=collect(child.stdout);let diagnosticBytes=0;child.stderr.on('data',bytes=>{diagnosticBytes+=bytes.length;if(diagnosticBytes<=65536)send({event:'diagnostic',text:bytes.toString()});});
   }else for(const stream of ['stdout','stderr'])child[stream].on('data',bytes=>{child[stream].pause();if(!process.connected){child[stream].resume();return;}process.send({event:'output',stream,data:bytes.toString('base64')},()=>child[stream].resume());});
   timer=setTimeout(()=>{timedOut=true;try{signalOwned();}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
+  if(process.platform==='linux')identity.session={sid:child.pid,boot:readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim(),namespace:readlinkSync('/proc/self/ns/pid')};
   send({event:'launched',...identity});
+ }else if(message.type==='execute'){
+  if(!child||permitted||owned.get(child.pid)!==message.token)throw Error('Invalid launch permission');
+  if(killed||closing||timedOut||exited)return;
+  permitted=true;
+  child.stdio[3].end(Object.entries(message.extraEnv).map(([key,value])=>key+'='+value+'\\0').join('')+'\\0');
  }else if(message.type==='cancel'){
   killed=true;try{if(message.graceMs>0&&child){signalOwned('SIGTERM');const force=setTimeout(()=>{try{signalOwned();}catch(error){send({event:'error',message:'Owned graceful cancellation pending: '+error.code});}},message.graceMs);childClosed.finally(()=>clearTimeout(force));}else signalOwned();send({event:'cancelled',ok:true});}catch(error){send({event:'cancelled',ok:false,message:'Owned cancellation pending: '+error.code});}settle();
  }else if(message.type==='register'){
@@ -920,8 +942,10 @@ export async function startMacOperationWorker(
       });
       controller.signal.throwIfAborted();
       const args = request.args;
-      for (const key of Object.keys(args.env ?? {}))
+      for (const [key, value] of Object.entries(args.env ?? {})) {
         if (!ENV_NAME_RE.test(key)) throw new Error("Invalid environment variable name");
+        if (value.includes("\0")) throw new Error("Invalid environment variable value");
+      }
       const outerEnv = sandboxEnv({
         ...toolHomes?.env,
         PATH: process.env.PATH,
@@ -987,7 +1011,16 @@ export async function startMacOperationWorker(
         const bytes = Buffer.from(item.data, "base64");
         if (!request.managedOutput) {
           cap.push(item.stream, bytes);
-          void request.onOutput?.(bytes, item.stream);
+          if (request.onOutput) {
+            outputPending = (outputPending ?? Promise.resolve())
+              .then(() => {
+                if (!outputFault) return request.onOutput?.(bytes, item.stream);
+              })
+              .catch((error) => {
+                outputFault = error ?? Error("Command output collection failed");
+                abort();
+              });
+          }
           return;
         }
         const ack = (ok: boolean) => {
@@ -1019,10 +1052,10 @@ export async function startMacOperationWorker(
       overlay?.start();
       if (request.background || request.managedOutput) overlay?.startPeriodic();
       worker.send({
-        type: "execute",
+        type: "prepare",
         script,
         cwd: args.cwd,
-        env: full ? escalatedEnvironment(process.env, args.env) : outerEnv,
+        env: full ? escalatedEnvironment(process.env, undefined) : outerEnv,
         timeoutMs: args.timeoutMs,
         managed: request.managedOutput !== undefined,
       });
@@ -1033,12 +1066,23 @@ export async function startMacOperationWorker(
         registered = {
           pid: Number(identity.pid),
           token: String(identity.token),
+          ...(identity.session
+            ? { session: identity.session as NonNullable<TrustedLaunchIdentity["session"]> }
+            : {}),
           // the worker's own clock reading next to its spawn (the same machine's wall clock)
           ...(Number.isSafeInteger(identity.launchedAtMs)
             ? { launchedAtMs: Number(identity.launchedAtMs) }
             : {}),
         };
+        // The supervisor commits this identity before a command can run. The worker
+        // cannot turn a delayed prepare message into a command on its own.
         await request.onLaunch(registered);
+        controller.signal.throwIfAborted();
+        worker.send({
+          type: "execute",
+          token: registered.token,
+          extraEnv: full ? (args.env ?? {}) : {},
+        });
         readyResolve();
         const result = await completed;
         clock.skip();

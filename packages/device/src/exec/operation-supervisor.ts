@@ -51,6 +51,7 @@ interface Entry {
   startedAt?: string;
   background?: boolean;
   tailBytes?: number;
+  tailFailed?: boolean;
   truncated?: boolean;
 
   tag: string;
@@ -139,16 +140,11 @@ export interface SupervisorOptions {
   outputBarrier?: (name: string) => Promise<void>;
   beforePersist?: () => void;
   onDiagnostic?: (message: string) => void;
+  /** Linux: true only for launches whose detached session can no longer run. */
+  linuxSessionsGone?: (identities: readonly TrustedLaunchIdentity[]) => Promise<boolean[]>;
   /**
-   * Linux: called once, at construction, for every recorded launch identity that was running
-   * under another device process (the supervisor was lost). It ends that exact recorded session;
-   * the entry stays unknown and is never resumed.
-   */
-  reapOrphan?: (identity: TrustedLaunchIdentity) => void;
-  /**
-   * macOS: the process table the supervisor settles recorded launch identities against (see
-   * {@link MacOperationSupervisor.settleOrphans}). Absent, an unknown entry with a launch identity
-   * stays an obligation for good.
+   * macOS process table. Without a platform proof, an unknown entry with
+   * a launch identity stays an obligation.
    */
   orphans?: OrphanProcesses;
 }
@@ -238,6 +234,7 @@ function parseJournal(text: string): Journal {
     if (
       typeof entry.tag !== "string" ||
       !SANDBOX_TAG_RE.test(entry.tag) ||
+      (entry.state === "running" && !entry.identity) ||
       (entry.tailBytes !== undefined &&
         (!Number.isSafeInteger(entry.tailBytes) ||
           entry.tailBytes < 0 ||
@@ -408,12 +405,6 @@ export class MacOperationSupervisor {
     }
     for (const e of raw.entries) {
       this.recoverControl(e);
-      if (
-        (e.state === "running" || e.state === "consumed") &&
-        e.identity?.session &&
-        options.reapOrphan
-      )
-        options.reapOrphan(e.identity);
       if (e.state === "running" || e.state === "consumed") e.state = "unknown";
       if (
         e.output &&
@@ -458,6 +449,7 @@ export class MacOperationSupervisor {
         ((entry.tailBytes ?? 0) < (old.tailBytes ?? 0) &&
           (at === undefined || old.retainUntilMs > at)) ||
         (old.revoked && !entry.revoked) ||
+        (old.tailFailed && !entry.tailFailed) ||
         (old.stop?.outcome === "stopped" && entry.stop?.outcome !== "stopped")
       )
         throw Error("Commit would regress an operation tombstone");
@@ -652,6 +644,7 @@ export class MacOperationSupervisor {
     }
   }
   private expireRetained(): void {
+    if (this.journalBlocked) return;
     let changed = false;
     const at = this.judge();
     // Remove private files only after the commit no longer references their bytes.
@@ -794,7 +787,7 @@ export class MacOperationSupervisor {
     // the full byte stream even past maxOutputBytes.
     let remaining = request.args.maxOutputBytes;
     const appendTail = (stream: "stdout" | "stderr", text: string) => {
-      if (!background || !text || entry.truncated) return;
+      if (!background || !text || entry.truncated || entry.tailFailed) return;
       const size = Buffer.byteLength(text);
       if (size > remaining) {
         entry.truncated = true;
@@ -804,12 +797,20 @@ export class MacOperationSupervisor {
       }
       if (!text) return;
       remaining -= Buffer.byteLength(text);
-      entry.tailBytes = appendCommandTail(
-        this.tailFile(entry.tag),
-        entry.tailBytes ?? 0,
-        stream,
-        text,
-      );
+      try {
+        entry.tailBytes = appendCommandTail(
+          this.tailFile(entry.tag),
+          entry.tailBytes ?? 0,
+          stream,
+          text,
+        );
+      } catch (error) {
+        if (entry.output) throw error;
+        // A native tail has no separate collector. Cancel its exact worker while
+        // retaining ownership until completion, even on the decoder's final flush.
+        entry.tailFailed = true;
+        controller.abort(error);
+      }
     };
     const live: Live = { controller, completion };
     this.live.set(entry.tag, live);
@@ -898,7 +899,12 @@ export class MacOperationSupervisor {
                 entry.state = "completed";
                 // Foreground output goes directly to its original caller. Status and stop
                 // need only the exit, merge and network report, even for a 16 MiB capture.
-                entry.result = { ...value, stdout: "", stderr: "" };
+                entry.result = {
+                  ...value,
+                  ...(entry.tailFailed ? { exitCode: null } : {}),
+                  stdout: "",
+                  stderr: "",
+                };
                 if (
                   entry.stop?.outcome === "cancel-pending" &&
                   !this.cancellations.has(entry.tag) &&
@@ -1319,19 +1325,17 @@ export class MacOperationSupervisor {
   /**
    * Settles unknown entries whose recorded launch identity no process of this run owns: work of an
    * earlier device process (it crashed or restarted while the work ran) and workers of this one
-   * that failed after their launch. Each is checked against the process table (mac-orphans.ts):
-   * proven gone (or the pid provably reused) settles it as is; a process proven ours is killed
-   * with its process group and settles once the table shows the group gone; anything else stays
-   * an obligation and is never signalled. A settled entry drops its identity (nothing of it can
-   * run any more) and records the stop. Passes run one after another; the promise never rejects.
+   * that failed after their launch. macOS reaps proven leaders and their groups.
+   * Linux verifies the detached session has ended without signalling it. Anything
+   * unprovable stays an obligation. Passes serialize and never reject.
    */
   settleOrphans(): Promise<void> {
     const orphans = this.options.orphans;
-    if (!orphans) return Promise.resolve();
+    if (!orphans && !this.options.linuxSessionsGone) return Promise.resolve();
     this.reaping = this.reaping.then(() => this.reapPass(orphans)).catch(() => {});
     return this.reaping;
   }
-  private async reapPass(orphans: OrphanProcesses): Promise<void> {
+  private async reapPass(orphans?: OrphanProcesses): Promise<void> {
     if (this.closed || this.journalBlocked) return;
     const candidates = [...this.entries.values()].filter(
       (e) =>
@@ -1346,13 +1350,16 @@ export class MacOperationSupervisor {
     );
     if (!candidates.length) return;
     const identities = candidates.map((e) => e.identity as TrustedLaunchIdentity);
-    const settled = await reapOrphans(
-      orphans,
-      candidates.map((e, i) => ({
-        identity: identities[i] as TrustedLaunchIdentity,
-        admitBeforeMs: e.admitBeforeMs,
-      })),
-    );
+    const settled = orphans
+      ? await reapOrphans(
+          orphans,
+          candidates.map((e, i) => ({
+            identity: identities[i] as TrustedLaunchIdentity,
+            admitBeforeMs: e.admitBeforeMs,
+          })),
+        )
+      : await this.options.linuxSessionsGone?.(identities);
+    if (!settled) return;
     await this.serial(() => {
       if (this.closed) return;
       const changed: {
@@ -1401,6 +1408,7 @@ export class MacOperationSupervisor {
   private expiredWithoutWork(e: Entry): boolean {
     // A restart cannot prove the outcome of a recent, unacknowledged launch.
     return (
+      !this.journalBlocked &&
       e.state === "unknown" &&
       e.identity === undefined &&
       (e.revoked || (e.retainUntilMs <= this.now() && (!e.output || e.output.cleaned === true)))
@@ -1492,7 +1500,11 @@ export class MacOperationSupervisor {
     validateOutputRange(opts.fromByte, opts.maxBytes);
     const result = { stdout: "", stderr: "", nextByte: opts.fromByte, truncated: false };
     if (!e) return result;
-    if (e.output?.unavailable)
+    if (
+      e.output?.unavailable ||
+      e.tailFailed ||
+      (e.background && !e.output && e.state === "unknown")
+    )
       throw new SandboxOperationOutcomeUnknownError("Retained output is uncertain");
     if (e.retainUntilMs <= this.now() && !this.owns(tag)) {
       await this.expireOutput(tag);
@@ -1508,6 +1520,7 @@ export class MacOperationSupervisor {
         opts.maxBytes,
       );
     } catch (cause) {
+      if (cause instanceof SandboxScopeDeniedError) throw cause;
       throw new SandboxOperationOutcomeUnknownError("Retained output is uncertain", { cause });
     }
   }
@@ -1550,11 +1563,18 @@ export class MacOperationSupervisor {
     this.validateKill(tags);
     const unique = [...new Set(tags)];
     const fenced = this.serial(() => this.fenceStarts(unique));
+    // An earlier lost worker may have finished since the previous stop request.
+    const recovery = unique.some(
+      (tag) => this.entries.get(tag)?.state === "unknown" && this.entries.get(tag)?.identity,
+    )
+      ? this.settleOrphans()
+      : undefined;
     // Dispatch every exact cancellation, even when the shared journal or a sibling
     // fails. Only durable settlement counts as a stop acknowledgment.
     const attempts = unique.map(async (tag) => {
       const entry = this.validate(tag);
       const live = this.owns(tag);
+      if (!live && entry?.identity && recovery) await recovery;
       if (!entry || (!live && this.settledEntry(entry))) return;
       const stop = await this.stop(tag, { graceMs: 0, signal });
       if (stop.outcome === "cancel-pending")
@@ -1628,10 +1648,10 @@ export class MacOperationSupervisor {
       }
       const live = this.live.get(tag);
       if (!live) {
-        // Nothing of it can run: it never launched (no launch identity, the same proof `prunable`
-        // takes) or it completed. Its stop is final, so it never stays owed: a revocation's
-        // reconcile asks again every few seconds, and an owed stop was journaled at every ask.
-        if (e.identity === undefined || e.state === "completed") {
+        // The worker can only be released after the identity commit. Absence
+        // proves no release only in a verified journal. A consumed predecessor
+        // with an uncertain successor cannot certify a stop.
+        if ((!this.journalBlocked && e.identity === undefined) || e.state === "completed") {
           e.revoked = true;
           e.stop = { outcome: "stopped" };
           this.persistControl(e);
