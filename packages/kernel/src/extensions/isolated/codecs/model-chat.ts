@@ -1,4 +1,5 @@
 import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
+import { ApiError } from "../../../errors.js";
 import { linkSignals } from "../../../linked-signal.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import type { StreamConsumer } from "../rpc-stream.js";
@@ -21,15 +22,38 @@ function gate() {
   return { open, promise };
 }
 
+type Dispatch = (signal: AbortSignal, consumer: StreamConsumer) => Promise<unknown>;
+
+/** A generator queues return behind next. Signal the pending read before joining that queue. */
+export function modelChat(parent: AbortSignal, idleMs: number, dispatch: Dispatch) {
+  const stop = new AbortController();
+  const source = readChat(parent, stop.signal, idleMs, dispatch);
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next: () => source.next(),
+    return(value?: undefined) {
+      stop.abort();
+      return source.return(value);
+    },
+    throw(error: unknown) {
+      stop.abort();
+      return source.throw(error);
+    },
+  };
+}
+
 /** Bridge one outstanding delivery to the caller. Only the verified RPC reply can return usage. */
-export async function* modelChat(
+async function* readChat(
   parent: AbortSignal,
+  stop: AbortSignal,
   idleMs: number,
-  dispatch: (signal: AbortSignal, consumer: StreamConsumer) => Promise<unknown>,
-): AsyncGenerator<ModelStreamEvent> {
+  dispatch: Dispatch,
+): AsyncGenerator<ModelStreamEvent, void> {
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0 || idleMs > 2147483647)
     throw modelError("invalid_request");
-  const call = linkSignals([parent]);
+  const call = linkSignals([parent, stop]);
   const sequence = new ModelSequence();
   let next = gate();
   let slot: { event: Delta; ack: ReturnType<typeof gate> } | undefined;
@@ -48,12 +72,16 @@ export async function* modelChat(
   };
   const check = () => {
     if (!call.signal.aborted && performance.now() >= idleAt) expiry();
-    if (call.signal.aborted)
-      throw transportFailure(
-        call.signal.reason instanceof IsolatedRpcError
-          ? call.signal.reason
-          : new IsolatedRpcError(parent.reason?.name === "TimeoutError" ? "deadline" : "cancelled"),
-      );
+    if (!call.signal.aborted) return;
+    const reason: unknown = call.signal.reason;
+    // Only a trusted cancellation source can withdraw authority. A credential refusal
+    // from dispatch still follows the authentication error path.
+    if (reason instanceof ApiError) throw reason;
+    if (reason instanceof IsolatedRpcError && reason.code !== "refused")
+      throw transportFailure(reason);
+    throw modelError(
+      reason instanceof DOMException && reason.name === "TimeoutError" ? "timeout" : "aborted",
+    );
   };
   const wake = () => {
     slot?.ack.open();
@@ -61,6 +89,9 @@ export async function* modelChat(
   };
   const consumer: StreamConsumer = {
     ...MODEL_EVENTS,
+    incomplete() {
+      error ??= modelError("network");
+    },
     decode(value) {
       check();
       try {
@@ -96,7 +127,7 @@ export async function* modelChat(
       check();
       result = await dispatch(call.signal, consumer);
     } catch (cause) {
-      error ??= transportFailure(cause);
+      error ??= cause instanceof ApiError ? cause : transportFailure(cause);
     } finally {
       finished = true;
       next.open();

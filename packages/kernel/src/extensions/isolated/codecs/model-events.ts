@@ -161,7 +161,9 @@ export class ModelSequence {
           if (!isDeepStrictEqual(input, block.input)) invalid();
           this.tools.delete(block.id);
         }
-        if (this.tools.size || this.text.join("") !== finalText.join("")) invalid();
+        // Display-only starts can be abandoned, even mid-argument. Only final calls execute.
+        this.tools.clear();
+        if (this.text.join("") !== finalText.join("")) invalid();
         this.terminal = true;
         break;
       }

@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { ModelError, type ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
+import { ApiError } from "../../src/errors.js";
 import { writeModelStream } from "../../src/extensions/isolated/child-streams.js";
 import { modelChat } from "../../src/extensions/isolated/codecs/model-chat.js";
 import {
@@ -9,6 +10,12 @@ import {
   ModelSequence,
 } from "../../src/extensions/isolated/codecs/model-events.js";
 import { IsolatedRpcError, IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import {
+  encodeFrame,
+  RpcByteChunk,
+  type RpcFrame,
+} from "../../src/extensions/isolated/rpc-frame.js";
+import { recordEncoder, type StreamConsumer } from "../../src/extensions/isolated/rpc-stream.js";
 
 const usage = { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const delta = { type: "text_delta", text: "hi" } as const;
@@ -247,4 +254,140 @@ it("does not publish a candidate terminal when the lane disappears", async () =>
   });
   await expect(stream.next()).resolves.toMatchObject({ value: delta });
   await expect(stream.next()).rejects.toMatchObject({ kind: "network" });
+});
+
+it("drops an unfinished display call while confirming its interleaved sibling", async () => {
+  const dropped = { ...start, id: "dropped" };
+  const droppedPart = { ...fragment, id: "dropped", input: '{"partial":' };
+  const final: ModelStreamEvent = {
+    ...done,
+    content: [...done.content, tool],
+    stopReason: "tool_use",
+  };
+  const output = await collect(chat(events(dropped, start, droppedPart, delta, fragment, final)));
+  expect(output.at(-1)).toEqual(final);
+  expect(await collect(chat(events(start, delta, done)))).toEqual([start, delta, done]);
+});
+
+it.each([
+  { fault: "missing", kind: "network" },
+  { fault: "partial", kind: "network" },
+  { fault: "empty", kind: "network" },
+  { fault: "wrong totals", kind: "server" },
+  { fault: "missing and wrong totals", kind: "server" },
+  { fault: "partial and wrong totals", kind: "server" },
+  { fault: "duplicate", kind: "server" },
+  { fault: "malformed", kind: "server" },
+])("classifies raw $fault framing without releasing usage", async ({ fault, kind }) => {
+  const input = new PassThrough();
+  const peer = new IsolatedRpcPeer(input, new PassThrough(), {
+    lease: "grant",
+    transfers: new Map([["model.stream", 60_000]]),
+  });
+  peers.push(peer);
+  const stream = modelChat(new AbortController().signal, 1_000, (signal, stream) =>
+    peer.call("model.stream", null, { signal, stream, lease: { hardMs: 60_000 } }),
+  );
+  const visible: ModelStreamEvent[] = [];
+  const read = async () => {
+    for await (const item of stream) visible.push(item);
+  };
+  const failed = expect(read()).rejects.toMatchObject({ kind });
+  const encode = recordEncoder(MODEL_EVENTS);
+  const records = fault === "empty" ? [] : [encode(delta)];
+  if (fault.startsWith("partial")) records.push(encode(done).subarray(0, 12));
+  else if (fault === "malformed") records.push(encode({ type: "unrecognized" }));
+  else if (fault === "duplicate") records.push(encode(done), encode(done));
+  else if (fault === "wrong totals") records.push(encode(done));
+  const bytes = Buffer.concat(records);
+  const write = (frame: RpcFrame) => input.write(encodeFrame(frame, 65536, 65536));
+  if (bytes.length) write({ v: 1, id: 1, t: "data", payload: new RpcByteChunk(1, bytes) });
+  write({
+    v: 1,
+    id: 1,
+    t: "reply",
+    payload: {
+      frames: bytes.length ? 1 : 0,
+      events: records.length,
+      bytes: bytes.length + Number(fault.includes("wrong totals")),
+    },
+  });
+  await failed;
+  expect(visible.some((item) => item.type === "message_complete")).toBe(false);
+});
+
+it.each(["first", "subsequent"])(
+  "return interrupts a pending %s read before the idle timer",
+  async (stage) => {
+    vi.useFakeTimers();
+    const parent = new AbortController();
+    let started!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let active!: AbortSignal;
+    let cleaned = false;
+    const stream = chat(async function* (signal) {
+      active = signal;
+      try {
+        if (stage === "subsequent") yield delta;
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+          started();
+        });
+      } finally {
+        cleaned = true;
+      }
+    }, parent);
+    if (stage === "subsequent")
+      await expect(stream.next()).resolves.toMatchObject({ value: delta });
+    const before = performance.now();
+    const pending = stream.next().catch((error: unknown) => error);
+    await blocked;
+    const closed = stream.return(undefined);
+    try {
+      expect(active.aborted).toBe(true);
+      await expect(pending).resolves.toMatchObject({ kind: "aborted" });
+      await expect(closed).resolves.toMatchObject({ done: true });
+      expect(cleaned).toBe(true);
+      expect(performance.now()).toBe(before);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      parent.abort();
+      await Promise.allSettled([pending, closed]);
+    }
+  },
+);
+
+it.each(["before admission", "after terminal"])(
+  "classifies trusted withdrawal %s as aborted",
+  async (stage) => {
+    const parent = new AbortController();
+    const revoke = () => parent.abort(new IsolatedRpcError("refused"));
+    if (stage === "before admission") revoke();
+    const dispatch = vi.fn(async (_: AbortSignal, consumer: StreamConsumer) => {
+      await consumer.consume(consumer.decode(delta).value);
+      const final = consumer.decode(done);
+      revoke();
+      return final.value;
+    });
+    const stream = modelChat(parent.signal, 1_000, dispatch);
+    if (stage === "after terminal")
+      await expect(stream.next()).resolves.toMatchObject({ value: delta });
+    await expect(stream.next()).rejects.toMatchObject({ kind: "aborted" });
+    expect(dispatch).toHaveBeenCalledTimes(stage === "before admission" ? 0 : 1);
+  },
+);
+it("keeps credential refusal distinct from authority withdrawal", async () => {
+  const stream = modelChat(new AbortController().signal, 1_000, async () => {
+    throw new IsolatedRpcError("refused");
+  });
+  await expect(stream.next()).rejects.toMatchObject({ kind: "auth" });
+});
+it("preserves the kernel's outer policy denial", async () => {
+  const denied = new ApiError("model.hook_denied", "policy");
+  const stream = modelChat(new AbortController().signal, 1_000, async () => {
+    throw denied;
+  });
+  await expect(stream.next()).rejects.toBe(denied);
 });
