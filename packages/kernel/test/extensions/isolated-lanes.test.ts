@@ -1040,6 +1040,21 @@ it("opens a cold lane after another organization's cancellation grace expires", 
   }
 });
 
+it("wakes a pending deployment prewarm when crash backoff expires without another request", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const quota = new IsolatedExtensionQuota();
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const backoff = quota.crashed("revision-a");
+  const targets = [{ mode: "deployment", orgId: undefined, count: 1 }] as const;
+  const warming = lanes.prewarm(targets, new AbortController().signal, "cutover");
+  await vi.advanceTimersByTimeAsync(backoff - 1);
+  expect(lanes.warmStatus(targets)).toBe(0);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(lanes.warmStatus(targets)).toBe(1);
+  await expect(warming).resolves.toBe(true);
+});
+
 it("backs off a crashed revision without blocking a different revision", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const quota = new IsolatedExtensionQuota();

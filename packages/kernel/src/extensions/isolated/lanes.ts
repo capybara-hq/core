@@ -2384,11 +2384,15 @@ export class IsolatedLanes {
     this.clearWake();
     const now = performance.now();
     const limits = this.limits;
-    const backingOff = this.options.quota.inBackoff(this.options.revision);
     const quota = this.options.quota;
+    const backoff = quota.backoffRemaining(this.options.revision);
+    const backingOff = backoff > 0;
     let next = this.waitingControl.some(({ mode }) => !quota.atCapacity(mode))
       ? quota.nextStart("control", now)
       : Infinity;
+    // A required store cannot receive demand while unready. Its explicit prewarm needs
+    // a wake at backoff expiry even when there are no requests to drive the scheduler.
+    if (backingOff && this.warming.size) next = Math.min(next, now + backoff);
     // the node budget refused a scale-up start: no growth or warm-up until the recheck
     const budgetBlocked = now < this.budgetBlockedUntil;
     if (budgetBlocked) next = Math.min(next, this.budgetBlockedUntil);
