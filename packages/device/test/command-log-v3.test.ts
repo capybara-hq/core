@@ -17,6 +17,7 @@ import { CommandLog } from "../src/command-log.js";
 import { attachExecTimings } from "../src/exec/exec-timing.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { type StagedOwner, serveOperationV9 } from "../src/server-ops.js";
+import { commandTag } from "./helpers/command-tag.js";
 import { testOwner } from "./helpers/no-widening.js";
 
 /** The widening parts these tests treat as signed (the signatures have their own tests). */
@@ -32,7 +33,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const never = new AbortController().signal;
-const scope = (profile: "approve-for-me" | "full-access", tag = "t1") => ({
+const scope = (profile: "approve-for-me" | "full-access", tag = commandTag("t1")) => ({
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag,
   rules: {
@@ -99,7 +100,7 @@ describe("protocol 9 operations in the command log", () => {
       {
         time: expect.any(String),
         op: "exec",
-        tag: "t1",
+        tag: commandTag("t1"),
         actor: { accountId: "acc_1", conversationId: "conv_1" },
         exitCode: 3,
         isolation: "restricted",
@@ -115,7 +116,7 @@ describe("protocol 9 operations in the command log", () => {
   it("logs an outside-sandbox exec as full with its call approval, and the next exec restricted again", async () => {
     // a call approved to run outside the sandbox under the conversation's restricted profile
     const escalated = {
-      ...scope("approve-for-me", "t2"),
+      ...scope("approve-for-me", commandTag("t2")),
       rules: { ...scope("approve-for-me").rules, outsideSandbox: true },
     };
     const o = owner();
@@ -129,11 +130,11 @@ describe("protocol 9 operations in the command log", () => {
     const [first, second] = lines();
     expect(first).toMatchObject({
       op: "exec",
-      tag: "t2",
+      tag: commandTag("t2"),
       isolation: "full",
       grantSource: "call approval",
     });
-    expect(second).toMatchObject({ op: "exec", tag: "t1", isolation: "restricted" });
+    expect(second).toMatchObject({ op: "exec", tag: commandTag("t1"), isolation: "restricted" });
     expect(second).not.toHaveProperty("grantSource");
     expect(readFileSync(join(dir, "commands.log"), "utf8")).not.toContain("echo");
   });

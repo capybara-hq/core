@@ -1147,6 +1147,47 @@ const foreground = (stateDir: string, operationId: string, admitBeforeMs: number
   const { managedOutput: _, ...rest } = request(stateDir);
   return { ...rest, tag: operationId, admitBeforeMs };
 };
+it("reports old journal state without reading, reaping or deleting it", async () => {
+  const f = await fixture();
+  const old = join(f.stateDir, `operation-journal-${digest("d")}.json`);
+  await writeFile(old, "unverified state");
+  const onDiagnostic = vi.fn();
+  const reapOrphan = vi.fn();
+  new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d", onDiagnostic, reapOrphan });
+  expect(onDiagnostic).toHaveBeenCalledWith(
+    expect.stringContaining("previous device protocol journal"),
+  );
+  expect(await readFile(old, "utf8")).toBe("unverified state");
+  expect(reapOrphan).not.toHaveBeenCalled();
+});
+it("keeps maximum NUL output out of journal commits for background and foreground work", async () => {
+  const f = await fixture();
+  const bytes = 16 * 1024 * 1024;
+  const command = foreground(f.stateDir, "burst", 1000);
+  command.args.maxOutputBytes = bytes;
+  const tag = await f.supervisor.start(command, "hash", 2000, signal);
+  await f.emit(Buffer.alloc(bytes), "stderr");
+  f.finish();
+  await f.supervisor.settled(tag);
+  const exec = f.supervisor.execute({ ...command, tag: "large" }, "hash-2", signal);
+  await vi.waitFor(() => expect(f.starts()).toBe(2));
+  f.finishWith({ ...result, stdout: "\0".repeat(bytes) });
+  expect((await exec).stdout.length).toBe(bytes);
+  await f.supervisor.settled("large");
+  const next = f.supervisor.execute({ ...command, tag: "next" }, "hash-3", signal);
+  await vi.waitFor(() => expect(f.starts()).toBe(3));
+  f.finish();
+  expect(await next).toEqual(result);
+  const file = join(f.stateDir, `operation-journal-v9-${digest("d")}.json`);
+  expect((await readFile(file)).byteLength).toBeLessThan(8192);
+  const restart = new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d", now: () => 1 });
+  expect(await restart.tail(tag, { fromByte: bytes - 4, maxBytes: 4, signal })).toEqual({
+    stdout: "",
+    stderr: "\0".repeat(4),
+    nextByte: bytes,
+    truncated: false,
+  });
+});
 it("a completed exec stays settled once its retained payload expired", async () => {
   const f = await fixture();
   const first = f.supervisor.execute(foreground(f.stateDir, "op", 1000), "hash", signal);

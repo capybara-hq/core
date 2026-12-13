@@ -22,6 +22,7 @@ import {
   requestFrame,
   stagedHello,
 } from "./dial-in-wire.js";
+import { commandTag } from "./helpers/command-tag.js";
 import { testOwner } from "./helpers/no-widening.js";
 import { machine, statement, T0 } from "./helpers/signing.js";
 
@@ -96,7 +97,7 @@ async function fixture(
       },
     },
   );
-  const tag = "op";
+  const tag = commandTag("op");
   const args = writeScope(tag);
   await backend.command(
     {
@@ -460,7 +461,7 @@ it("graceful drain after the start RPC ended refuses new admissions, serves exac
   });
   // a fresh admission is refused by the supervisor (pre-effect, typed)
   const fresh = await f.request("exec", {
-    ...writeScope("exec-fresh"),
+    ...writeScope(commandTag("exec-fresh")),
     command: "true",
     timeoutMs: 1000,
     maxOutputBytes: 10,

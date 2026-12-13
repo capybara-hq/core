@@ -27,7 +27,12 @@ import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
 import { MachineSignatures, signatureContext } from "./keys/admit.js";
-import { type FixedRules, fixedRules, otherConnectionDirs } from "./rules/fixed.js";
+import {
+  type FixedRules,
+  fixedRules,
+  otherConnectionDirs,
+  resolveMachinePath,
+} from "./rules/fixed.js";
 import type { StagedOwner } from "./server-ops.js";
 import { HostConsent } from "./services/host-consent.js";
 import {
@@ -257,6 +262,10 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const workspace = deviceWorkspace(machineDir, cred.deviceId);
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   const roots = osRoots(deviceDir, workspace);
+  // HOME itself may be a symlink. Canonicalize that trusted prefix only, never a
+  // skills link planted below it. File admission rechecks the whole path for links.
+  if (roots.skills.startsWith(`${home}/`))
+    roots.skills = join(resolveMachinePath(home), roots.skills.slice(home.length));
 
   const guard = new RootGuard(deviceDir, roots);
   // what services install once (a browser), shared by this OS user's devices of the deployment
