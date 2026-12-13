@@ -4,6 +4,7 @@ import {
   CARD_TEXT_MAX,
   type ConnectorSession,
   type ConversationSource,
+  canonicalHost,
   DeviceAccessError,
   type FormAnswer,
   type InputForm,
@@ -4394,7 +4395,7 @@ export class ToolPipeline {
     const all = new Set(
       remembered
         .map((r) => r.host)
-        .map((h) => h.toLowerCase())
+        .map(canonicalHost)
         .filter((h) => validatePrivateHost(h).length === 0),
     );
     return all.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS;

@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import { canonicalHost } from "./canonical-host";
 
 export interface Statement {
   v: 1;
@@ -228,6 +229,7 @@ export function delegationScope(statement: Statement): BoundDelegation | null {
       )
     )
       return null;
+    if (body.hosts?.some((h: string) => h !== canonicalHost(h))) return null;
     canonical(body);
     return body;
   } catch {
@@ -265,6 +267,7 @@ export async function signStatement(
     !matchesContext(statement, context) ||
     (statement.kind === "delegation" && !matchesDelegation(delegationScope(statement), context)) ||
     (statement.kind === "directory" && !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(statement.subject)) ||
+    (statement.kind === "private-host" && statement.subject !== canonicalHost(statement.subject)) ||
     (statement.kind === "host-call" && !statement.service) ||
     !allowCredentials.length ||
     statementChallengeExpired(request) ||
@@ -339,7 +342,7 @@ export const requestDelegation = async (org: string, id: string, scope: Delegati
   (
     await apiFetch<{ signingRequest: SigningRequest }>(
       `${deviceBase(org, id)}/delegations`,
-      post(scope),
+      post(scope.hosts ? { ...scope, hosts: [...new Set(scope.hosts.map(canonicalHost))] } : scope),
     )
   ).signingRequest;
 export const revokeDelegation = (org: string, id: string, grant: string) =>

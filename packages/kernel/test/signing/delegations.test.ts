@@ -23,6 +23,7 @@ import {
   SigningRequests,
 } from "../../src/signing/signing-requests.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
+import { ToolAskReview } from "../../src/tools/tool-review.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
@@ -141,8 +142,12 @@ beforeEach(async () => {
           return "resumed";
         case "signed":
           return { applied: true };
-        case "exec":
-          if ((r.args as { command: string }).command === "curl db")
+        case "exec": {
+          const { command, scope } = r.args as {
+            command: string;
+            scope: { rules: { privateHosts: string[] } };
+          };
+          if (command === "curl db" && !scope.rules.privateHosts.includes(host))
             return {
               exitCode: 7,
               stdout: "",
@@ -152,6 +157,7 @@ beforeEach(async () => {
               network: { asks: [host], privateAccess: [] },
             };
           return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+        }
         default:
           return null;
       }
@@ -273,7 +279,7 @@ it("re-offers a stale replacement with a new challenge and the current grant ide
   await assertRequest(refreshed);
   expect((await req({ method: "POST", url: `${path}/review` })).statusCode).toBe(409);
 });
-it("bundles only pending same-key remembers and acknowledges only successful dispatch", async () => {
+it("keeps a bundled remember pending until its dedicated delivery succeeds", async () => {
   await enroll();
   const ops = kernel.app.get(SignedOps);
   const stalled = vi.spyOn(ops, "deliver").mockResolvedValue(undefined);
@@ -292,6 +298,20 @@ it("bundles only pending same-key remembers and acknowledges only successful dis
     await expect(dispatch()).rejects.toThrow("offline");
     expect(await dispatch()).toBe("ok");
     expect(send).toHaveBeenLastCalledWith([direct, { ...d, rememberOnly: true }]);
+    // A running service may return success without looking at its authority.
+    await dispatch(d);
+    expect(send).toHaveBeenLastCalledWith([d]);
+    await dispatch();
+    expect(send).toHaveBeenLastCalledWith([direct, { ...d, rememberOnly: true }]);
+    const row = await db
+      .selectFrom("device_signed_ops")
+      .select(["seq", "acked_at"])
+      .where("device_id", "=", deviceId)
+      .where("kind", "=", "remember")
+      .executeTakeFirstOrThrow();
+    expect(row.acked_at).toBeNull();
+    stalled.mockRestore();
+    await withOrgScope(orgId, () => ops.deliver({ orgId, deviceId, seq: row.seq }));
     await dispatch();
     expect(send).toHaveBeenLastCalledWith([direct]);
   } finally {
@@ -329,7 +349,7 @@ it("full access switch on owner device waits for delegation", async () => {
         scope: expect.objectContaining({
           rules: expect.objectContaining({
             outsideSandbox: true,
-            approvals: [signed, { ...signed, rememberOnly: true }],
+            approvals: [signed],
           }),
         }),
       }),
@@ -604,14 +624,182 @@ it.each(automationScenarios)("automation delegation checks %s", async (scenario)
     signingRequests: [{ statement: { kind: "directory" } }],
   });
 });
-it("a delegated private address is granted only for this run", async () => {
+const fetchPrivate = () => run({ command: "curl db", description: "Fetch" });
+const lastExec = () => machine.frames.findLast((f) => f.type === "req" && f.op === "exec");
+
+it("canonicalizes IPv6 before issuing a delegation and sends its proof", async () => {
+  await enroll();
+  const signed = await delegate({
+    conversationId,
+    kinds: ["private-host"],
+    hosts: ["[FD00::A]:5432"],
+  });
+  expect(JSON.parse(signed.statement.subject).hosts).toEqual(["[fd00::a]:5432"]);
+  expect(signed.statement.text?.en).toContain("[fd00::a]:5432");
+  expect((await change()).statusCode).toBe(200);
+  await run({ command: "echo ipv6", description: "Check IPv6 rules" });
+  await waitForTerminal(db, conversationId, 2, 20000);
+  expect(lastExec()).toMatchObject({
+    args: { scope: { rules: { privateHosts: ["[fd00::a]:5432"], approvals: [signed] } } },
+  });
+});
+
+it.each([1, 32])(
+  "fits 32 remembered hosts with a stalled delegation covering %i",
+  async (count) => {
+    await enroll();
+    vi.spyOn(kernel.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
+    const hosts = Array.from({ length: 32 }, (_, i) => `db${i}.corp:5432`).sort();
+    const remembered = [];
+    for (const host of hosts) {
+      const proof = await signer.privateHost(host);
+      remembered.push(proof);
+      await db
+        .insertInto("device_private_hosts")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          granted_by: accountId,
+          id: randomUUID(),
+          host,
+          signature: JSON.stringify(proof),
+        })
+        .execute();
+    }
+    const signed = await delegate({
+      conversationId,
+      kinds: ["private-host"],
+      hosts: hosts.slice(0, count),
+    });
+    expect((await change()).statusCode).toBe(200);
+    await run({ command: "echo combined", description: "Check proof limit" });
+    await waitForTerminal(db, conversationId, 2, 20000);
+    const expected = [signed, ...remembered.slice(count)];
+    const frame = lastExec();
+    expect(frame).toMatchObject({
+      args: {
+        command: "echo combined",
+        scope: { rules: { privateHosts: hosts, approvals: expect.arrayContaining(expected) } },
+      },
+    });
+    expect(frame).toHaveProperty("args.scope.rules.approvals.length", expected.length);
+  },
+);
+
+it("replaces the signed hosts between runs and persists the dispatched rules", async () => {
+  await enroll();
+  for (const [index, address] of [host, "other.corp:5432"].entries()) {
+    const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [address] });
+    if (!index) expect((await change()).statusCode).toBe(200);
+    await run({ command: "echo replacement", description: "Check current hosts" });
+    await waitForTerminal(db, conversationId, index + 2, 20000);
+    const frame = lastExec();
+    if (frame?.type !== "req") throw new Error("Missing exec");
+    const { scope } = frame.args as { scope: { operationId: string; rules: unknown } };
+    expect(scope.rules).toMatchObject({ privateHosts: [address], approvals: [signed] });
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .select("scope")
+      .where("operation_id", "=", scope.operationId)
+      .executeTakeFirstOrThrow();
+    expect(intent.scope).toHaveProperty("rules", scope.rules);
+  }
+});
+
+it("Full access sends the signed private host on the first exec of each user run", async () => {
+  await enroll();
+  vi.spyOn(kernel.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
+  const signed = await delegate({
+    conversationId,
+    kinds: ["private-host"],
+    hosts: [host, "192.168.3.52:4556"],
+  });
+  expect(coversExpansion(signed, true, { writeDirectories: [], hosts: [] })).toBe(false);
+  expect((await change()).statusCode).toBe(200);
+  for (const count of [2, 3]) {
+    const start = machine.frames.length;
+    await fetchPrivate();
+    expect((await waitForTerminal(db, conversationId, count, 20000)).at(-1)?.type).toBe(
+      "run_finished",
+    );
+    const frame = lastExec();
+    if (frame?.type !== "req") throw new Error("Missing exec");
+    const { approvals } = (
+      frame.args as { scope: { rules: { approvals: { rememberOnly?: true }[] } } }
+    ).scope.rules;
+    expect(approvals.filter((a) => !a.rememberOnly)).toEqual([signed]);
+    expect(
+      machine.frames.slice(start).filter((f) => f.type === "req" && f.op === "exec"),
+    ).toMatchObject([
+      {
+        args: {
+          command: "curl db",
+          scope: { rules: { privateHosts: ["192.168.3.52:4556", host], approvals: [signed] } },
+        },
+      },
+    ]);
+  }
+  expect(
+    await db
+      .selectFrom("approvals")
+      .select("id")
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "network")
+      .execute(),
+  ).toEqual([]);
+});
+
+it.each(["uncovered", "expired", "revoked"])(
+  "Full access asks for a private host when %s",
+  async (state) => {
+    await enroll();
+    await delegate({
+      conversationId,
+      kinds: ["private-host"],
+      hosts: [state === "uncovered" ? "other.corp:5432" : host],
+    });
+    expect((await change()).statusCode).toBe(200);
+    if (state !== "uncovered") {
+      await fetchPrivate();
+      await waitForTerminal(db, conversationId, 2, 20000);
+      expect(lastExec()).toMatchObject({ args: { scope: { rules: { privateHosts: [host] } } } });
+      await db
+        .updateTable("device_delegations")
+        .set(
+          state === "expired"
+            ? { created_at: new Date(Date.now() - 10000), expires_at: new Date(Date.now() - 1) }
+            : { revoked_at: new Date() },
+        )
+        .where("conversation_id", "=", conversationId)
+        .execute();
+    }
+    await fetchPrivate();
+    expect(await nextAsk()).toMatchObject({
+      kind: "network",
+      detail: { signingRequests: [{ statement: { kind: "private-host", subject: host } }] },
+    });
+    expect(lastExec()).toMatchObject({
+      args: {
+        command: "curl db",
+        scope: { rules: { privateHosts: state === "uncovered" ? ["other.corp:5432"] : [] } },
+      },
+    });
+  },
+);
+
+it("Approve for me reviews a covered private address before granting it for this run", async () => {
   await enroll();
   const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [host] });
-  expect(coversExpansion(signed, true, { writeDirectories: [], hosts: [] })).toBe(false);
+  const review = vi
+    .spyOn(kernel.app.get(ToolAskReview), "review")
+    .mockResolvedValue({ decision: "allow", reason: "Test address" });
   scriptMessages(followPrivateGrant);
-  expect((await change()).statusCode).toBe(200);
+  expect((await change("approve-for-me")).statusCode).toBe(200);
   await run({ command: "curl db", description: "Fetch" });
   await waitForTerminal(db, conversationId, 2, 20000);
+  expect(review).toHaveBeenCalledWith(
+    expect.objectContaining({ title: "Reach a private network address" }),
+  );
   const row = await db
     .selectFrom("approvals")
     .selectAll()
@@ -624,7 +812,7 @@ it("a delegated private address is granted only for this run", async () => {
   expect(row).toMatchObject({
     status: "approved",
     scope: "once",
-    detail: { decisionSource: "full-access", grantedHosts: [host] },
+    detail: { decisionSource: "review-model", grantedHosts: [host] },
   });
   expect(
     await db

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  canonicalHost,
   DELEGATION_MAX_MS,
   type DelegationBody,
   delegationSubject,
@@ -153,6 +154,7 @@ export class Delegations {
     try {
       subject = delegationSubject({
         ...input,
+        ...(input.hosts && { hosts: [...new Set(input.hosts.map(canonicalHost))] }),
         deviceId,
         notBefore: issuedAt,
         expiresAt,

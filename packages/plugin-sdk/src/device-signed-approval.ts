@@ -6,6 +6,7 @@
  * browser, the mobile app, the kernel and `capybara-device` share one implementation.
  */
 
+import { canonicalHost } from "./canonical-host.js";
 import { isSandboxScopeDeniedError } from "./device-operation.js";
 import type { DeviceExecArgs } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE } from "./device-provider.js";
@@ -793,7 +794,11 @@ export function delegationAdmits(
       });
     }
     case "private-host":
-      return request.host !== undefined && (body.hosts ?? []).includes(request.host);
+      return (
+        request.host !== undefined &&
+        request.host === canonicalHost(request.host) &&
+        (body.hosts ?? []).includes(request.host)
+      );
     case "host-service":
       return request.service !== undefined && (body.services ?? []).includes(request.service);
     default:

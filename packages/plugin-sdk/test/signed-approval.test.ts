@@ -167,6 +167,11 @@ describe("delegations", () => {
     expiresAt: 5000,
   };
 
+  it("rejects noncanonical IPv6 in a delegation before signing", () => {
+    expect(() => delegationSubject({ ...body, hosts: ["[FD00::A]:5432"] })).toThrow();
+    expect(() => delegationSubject({ ...body, hosts: ["[fd00::a]:5432"] })).not.toThrow();
+  });
+
   it("a list needs its kind", () => {
     expect(() => delegationSubject(body)).not.toThrow();
     for (const [kind, list] of [
