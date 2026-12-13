@@ -361,7 +361,7 @@ export function overheadOf(isolated: ArmReport, control: ArmReport): Overhead {
     modelThroughputLoss:
       isolatedRate === null || controlRate === null || controlRate === 0
         ? null
-        : round(1 - isolatedRate / controlRate),
+        : (controlRate - isolatedRate) / controlRate,
   };
 }
 
@@ -474,10 +474,6 @@ export function evaluateBudgets(input: {
     "ratio",
     isolated?.fairness.rise,
   );
-  if (fairness.status !== "SKIPPED" && controlRise != null && controlRise > FAIRNESS_RISE_LIMIT) {
-    fairness.status = "invalid: host/harness saturated";
-    fairness.note = `Control rose ${ratio(controlRise ?? null)}`;
-  }
   const results: BudgetResult[] = [
     atMost(
       "warm-p95",
@@ -590,6 +586,17 @@ export function evaluateBudgets(input: {
       overhead?.modelThroughputLoss,
     ),
   );
+  if (controlRise != null && controlRise > FAIRNESS_RISE_LIMIT) {
+    for (const result of results) {
+      if (
+        result.status === "SKIPPED" ||
+        !["heavy-principal", "model-first-delta", "model-throughput"].includes(result.id)
+      )
+        continue;
+      result.status = "invalid: host/harness saturated";
+      result.note = `Control rose ${ratio(controlRise)}`;
+    }
+  }
   return results;
 }
 
@@ -618,6 +625,18 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     return "the in-process control arm produced no successful calls";
   }
   const isolated = report.arms.isolated;
+  // Every offered model stream must succeed at steady load (D3 zero rejections).
+  // Capacity treats "the isolated arm" as overload, so use a separate failure prefix.
+  if ((report.load?.offered.modelStreams ?? 1) > 0) {
+    for (const arm of [control, isolated]) {
+      if (!arm) continue;
+      const { calls, failures } = arm.workloads.model;
+      if (!calls || !arm.model.firstDelta.count || !arm.model.deltasPerSecond.count)
+        return `model samples missing in the ${arm.kind} arm`;
+      if (failures > 0)
+        return `model samples incomplete in the ${arm.kind} arm (${failures} of ${calls} steady calls failed)`;
+    }
+  }
   if (report.isolation.available && (!isolated || isolated.samples.ok === 0)) {
     return `the isolated arm produced no successful calls${
       isolated
@@ -626,13 +645,6 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
             .join(", ")})`
         : ""
     }`;
-  }
-  // Successful tool traffic cannot stand in for a missing CI provider measurement.
-  if (report.profile === "ci" && (report.load?.offered.modelStreams ?? 1) > 0) {
-    for (const arm of [control, isolated]) {
-      if (arm && (!arm.model.firstDelta.count || !arm.model.deltasPerSecond.count))
-        return `the ${arm.kind} arm produced no usable model samples`;
-    }
   }
   return undefined;
 }

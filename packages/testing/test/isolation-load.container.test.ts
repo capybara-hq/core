@@ -309,7 +309,7 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
   for (const budget of report.budgets) {
     if (
-      budget.id === "heavy-principal" &&
+      ["heavy-principal", "model-first-delta", "model-throughput"].includes(budget.id) &&
       report.arms.isolated &&
       (report.arms.control?.fairness.rise ?? 0) > 0.2
     ) {

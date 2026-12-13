@@ -680,20 +680,23 @@ describe("report", () => {
     for (const [delay, rate, status] of [
       [10, 19, "PASS"],
       [11, 18, "MISS"],
+      [10, 18.999, "MISS"],
     ] as const) {
       isolated.model.firstDelta = summarize([50 + delay]);
       isolated.model.deltasPerSecond = summarize([rate]);
       const overhead = overheadOf(isolated, control);
       expect(overhead.modelFirstDelta.p95).toBe(delay);
-      expect(overhead.modelThroughputLoss).toBeCloseTo(1 - rate / 20);
+      expect(overhead.modelThroughputLoss).toBeCloseTo(1 - rate / 20, 12);
       const budgets = evaluateBudgets({
         budgets: D3_BUDGETS,
         isolated,
         overhead,
         revocation: { status: "skipped", reason: "test" },
       });
-      for (const id of ["model-first-delta", "model-throughput"])
-        expect(budgets.find((b) => b.id === id)?.status).toBe(status);
+      expect(budgets.find((b) => b.id === "model-throughput")?.status).toBe(status);
+      expect(budgets.find((b) => b.id === "model-first-delta")?.status).toBe(
+        delay > 10 ? "MISS" : "PASS",
+      );
     }
     control.model.firstDelta = summarize([]);
     control.model.deltasPerSecond = summarize([0]);
@@ -701,6 +704,32 @@ describe("report", () => {
       modelFirstDelta: { p95: null },
       modelThroughputLoss: null,
     });
+  });
+  it("invalidates both model comparisons only above the control saturation threshold", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 0);
+    for (const rise of [0.2, 0.201]) {
+      control.fairness.rise = rise;
+      const results = evaluateBudgets({
+        budgets: D3_BUDGETS,
+        control,
+        isolated,
+        overhead: overheadOf(isolated, control),
+        revocation: { status: "skipped", reason: "test" },
+      });
+      for (const id of ["model-first-delta", "model-throughput"]) {
+        const result = results.find((b) => b.id === id);
+        expect(result).toMatchObject(
+          rise === 0.2
+            ? { status: "PASS", value: 0 }
+            : {
+                status: "invalid: host/harness saturated",
+                value: 0,
+                note: expect.stringContaining("Control rose"),
+              },
+        );
+      }
+    }
   });
   it("pairs IPC and replica latency before taking the p95 by phase and replica", () => {
     const samples = [
@@ -941,9 +970,21 @@ describe("report", () => {
         ...arm,
         model: { firstDelta: summarize([]), deltasPerSecond: summarize([]) },
       };
-      expect(brokenReason({ ...report, arms: { control, isolated, [arm.kind]: empty } })).toMatch(
-        /no usable model/,
-      );
+      const partial = {
+        ...arm,
+        workloads: { ...arm.workloads, model: { ...arm.workloads.model, failures: 1 } },
+      };
+      for (const profile of ["ci", "capacity"]) {
+        for (const bad of [empty, partial]) {
+          const reason = brokenReason({
+            ...report,
+            profile,
+            arms: { control, isolated, [arm.kind]: bad },
+          });
+          expect(reason).toMatch(/^model samples/);
+          expect(reason).toContain(arm.kind);
+        }
+      }
     }
     expect(
       brokenReason({

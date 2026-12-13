@@ -75,6 +75,7 @@ export async function runModelStream(
       params,
       maxOutputTokens: params.deltas,
     },
+    // Both arms use eval for a call outside a conversation with policy-only hook semantics.
     { ...ref, orgId, purpose: "eval", step: 0, attempt: 0, hooks: undefined },
     signal,
   );

@@ -30,7 +30,7 @@ A run takes about twice the steady duration plus start-up: the in-process contro
 then the isolated arm runs on fresh replicas with the same schedule.
 
 Exit status: `0` when the run completed (whatever the budgets say) or was skipped, `1` when the
-harness failed to produce data (setup failure, crash, an arm with no successful call, or missing CI model samples), `2` on a
+harness failed to produce data (setup failure, crash, an arm with no successful call, or missing or failed steady model calls), `2` on a
 usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
 `packages/testing/test/isolation-load.container.test.ts` (testing-container project); with
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` (set in CI) a missing isolation profile fails it with the
@@ -197,7 +197,11 @@ report says so under "How this was measured".
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
 and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
-more than 20%. The isolated-minus-control rise check always reports PASS or MISS against
+more than 20%. This also invalidates both model comparisons while retaining their measurements.
+Every profile offering model streams needs warm samples in each running arm and zero failed
+steady model calls, consistent with the zero-rejection budget. Missing or incomplete model data
+ends the run, including a capacity ramp.
+The isolated-minus-control rise check always reports PASS or MISS against
 its 20 percentage point limit. Each arm's rise is shown overall and per replica, alongside
 the count of heavy calls on each replica.
 Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
@@ -284,8 +288,8 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   Each window is judged on its own samples and host metrics. Lanes mostly start before the
   window, so a window in which no lane started passes the lane-start budgets.
 
-  An isolated arm without a single successful call counts as a miss (overload). A broken control
-  arm ends the run.
+  When no model streams are offered, an isolated arm without a successful call counts as
+  overload. A broken control arm or missing or failed model traffic ends the run.
 - **Stop.** The ramp stops at the first miss, measures once halfway between the last pass and the
   miss (`--no-bisect` turns that off), and never runs more than `--max-steps` (12) steps. The last
   passing step is the sustainable load, rated in members as the sustained runs ÷ 2% and ÷ 3%, the
