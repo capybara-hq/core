@@ -29,6 +29,7 @@ import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { packModelFixture } from "./isolated-model-archive.js";
+import { storageComparison } from "./isolated-model-storage.js";
 
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
 vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
@@ -56,10 +57,14 @@ async function sandbox(root: string) {
       stdio: ["ignore", "pipe", "pipe", "pipe", "ipc"],
     },
   );
-  child.on("message", ({ phase, maxRSS }: { phase?: string; maxRSS?: number }) => {
-    if (maxRSS) peak = Math.max(peak, maxRSS);
-    if (phase) notice?.(phase, () => child.kill("SIGKILL"), exited);
-  });
+  child.on(
+    "message",
+    ({ phase, maxRSS, digest }: { phase?: string; maxRSS?: number; digest?: string }) => {
+      if (digest) digests.push(digest);
+      if (maxRSS) peak = Math.max(peak, maxRSS);
+      if (phase) notice?.(phase, () => child.kill("SIGKILL"), exited);
+    },
+  );
   const exited = once(child, "exit").then(() => {});
   const socket = child.stdio[3];
   if (!(socket instanceof Socket) || !child.stdout || !child.stderr) {
@@ -88,6 +93,7 @@ async function sandbox(root: string) {
     },
   };
 }
+const digests: string[] = [];
 let peak = 0;
 let notice: ((phase: string, kill: () => void, exit: Promise<void>) => void) | undefined;
 let dir: string;
@@ -142,7 +148,7 @@ beforeAll(async () => {
   const archive = await readConfiguredExtensionPackage(file, dir);
   const { root } = await stageConfiguredExtensionPackage(archive, join(dir, "cache"));
   const { section, sha256: revision } = archive.review;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const child = await sandbox(root);
     children.push(child);
     queue.push(child);
@@ -375,6 +381,8 @@ it("holds a pinned call during publication and resumes it on rollback", async ()
     spy.mockRestore();
   }
 });
+
+storageComparison({ registry: () => registry, digests, limits: limits.attachments });
 
 it("charges overlapping orgs once, releases only the cancelled reader, then admits another call", async () => {
   const a = await ready("a");

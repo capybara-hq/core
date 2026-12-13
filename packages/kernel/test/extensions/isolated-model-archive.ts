@@ -12,15 +12,22 @@ export async function packModelFixture() {
       join(copy, "src/index.ts"),
       `
 import {defineExtension,MODEL_PROVIDER_EXTENSION_POINT_V2} from "@capybara-hq/plugin-sdk";
+import {createHash} from "node:crypto";
 import original from "./original.js";
 import {createFakeProvider} from "./script.js";
 const {config,...manifest}=original;
 export default defineExtension({...manifest,setup(ctx){
   const provider=createFakeProvider({
-   kv:ctx.kv,models:[{id:"fake-1"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
+   kv:ctx.kv,models:[{id:"fake-1",vision:true,documents:true,cache:"none"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
   });
-  ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,{...provider,async listModels(call){
+  ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,{...provider,
+  stream(request,call){
+    process.send?.({digest:createHash("sha256").update(JSON.stringify(request)).digest("hex")});
+    return provider.stream(request,call);
+  },
+  async listModels(call){
     const models=await provider.listModels(call);
+    if(call?.orgId && !["a","b"].includes(call.orgId))return models;
     return models.map(m=>({...m,displayName:m.id+"-"+(call?.orgId??"platform")}));
   }});
 }});
