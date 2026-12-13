@@ -518,10 +518,47 @@ export interface ChannelConnectArgs extends ChannelCall {
     signal: AbortSignal;
 }
 
-// Warning: (ae-forgotten-export) The symbol "placement" needs to be exported by the entry point index.d.ts
-//
 // @public
-export type ChannelCredentialDeclaration = z.infer<typeof placement>;
+export type ChannelCredentialDeclaration = {
+    scheme: "slack-bot";
+    operation: "channel.verify" | "channel.connect" | "channel.webhook" | "channel.send" | "channel.update" | "channel.sendFile" | "channel.setup.bot-token" | "channel.setup.bot-scopes";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "slack-app-probe";
+    operation: "channel.setup.app-token";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "slack-socket";
+    operation: "channel.connect";
+    profile: {
+        -readonly [K in keyof typeof SLACK_SOCKET_PROFILE]: (typeof SLACK_SOCKET_PROFILE)[K];
+    };
+    purpose: PermissionPurpose;
+} | {
+    scheme: "slack-signature";
+    operation: "channel.webhook";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "lark-tenant";
+    operation: "channel.verify" | "channel.connect" | "channel.webhook" | "channel.send" | "channel.update" | "channel.sendFile";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "lark-login-tenant";
+    operation: "channel.verify" | "channel.connect";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "lark-event";
+    operation: "channel.webhook";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "telegram-bot";
+    operation: "channel.verify" | "channel.connect" | "channel.webhook" | "channel.send" | "channel.update" | "channel.sendFile";
+    purpose: PermissionPurpose;
+} | {
+    scheme: "telegram-secret-header";
+    operation: "channel.webhook";
+    purpose: PermissionPurpose;
+};
 
 // @public
 export function channelCredentialKey(item: ChannelCredentialDeclaration): string;

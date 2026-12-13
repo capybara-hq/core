@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ExtensionWebSocket } from "./net.js";
+import type { PermissionPurpose } from "./permissions.js";
 import { sortedJson } from "./sorted-json.js";
 
 /**
@@ -88,13 +89,90 @@ const placement = z.discriminatedUnion("scheme", [
 ]);
 
 /**
- * One reviewed operation on a channel connection. API calls use the platform-only apiUrl.
- * slack-bot uses botToken, slack-socket and slack-app-probe use appToken. lark-tenant
- * exchanges the connection appId/appSecret, lark-login-tenant checks only the deployment
- * app's tenant. telegram-bot inserts botToken into a fixed Bot API method path.
- * The three webhook authenticators consume the original request in the host, before dispatch.
+ * One reviewed credential use in `permissions.channelCredentials`. Each scheme names a
+ * fixed host operation. The purpose explains the grant in both review languages.
+ * API calls use the platform-only `apiUrl`. Webhook authentication runs on the original
+ * request before the host dispatches a sanitized event.
  */
-export type ChannelCredentialDeclaration = z.infer<typeof placement>;
+export type ChannelCredentialDeclaration =
+  | {
+      /** Attach the connection's botToken to an approved Slack Web API call. */
+      scheme: "slack-bot";
+      operation:
+        | "channel.verify"
+        | "channel.connect"
+        | "channel.webhook"
+        | "channel.send"
+        | "channel.update"
+        | "channel.sendFile"
+        | "channel.setup.bot-token"
+        | "channel.setup.bot-scopes";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Check appToken without opening a socket or returning a discovery URL. */
+      scheme: "slack-app-probe";
+      operation: "channel.setup.app-token";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Discover and open one socket with appToken under the reviewed profile. */
+      scheme: "slack-socket";
+      operation: "channel.connect";
+      /** Supply {@link SLACK_SOCKET_PROFILE}. All fields are bound to the grant. */
+      profile: {
+        -readonly [K in keyof typeof SLACK_SOCKET_PROFILE]: (typeof SLACK_SOCKET_PROFILE)[K];
+      };
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Authenticate the timestamp and body with the connection's signingSecret. */
+      scheme: "slack-signature";
+      operation: "channel.webhook";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Exchange the connection's appId and appSecret for a tenant token. */
+      scheme: "lark-tenant";
+      operation:
+        | "channel.verify"
+        | "channel.connect"
+        | "channel.webhook"
+        | "channel.send"
+        | "channel.update"
+        | "channel.sendFile";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Read the deployment sign-in app's tenant for the channel's same-app check. */
+      scheme: "lark-login-tenant";
+      operation: "channel.verify" | "channel.connect";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Authenticate Lark events using the configured encryptKey and verificationToken. */
+      scheme: "lark-event";
+      operation: "channel.webhook";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Place botToken in the path of a fixed Telegram Bot API method. */
+      scheme: "telegram-bot";
+      operation:
+        | "channel.verify"
+        | "channel.connect"
+        | "channel.webhook"
+        | "channel.send"
+        | "channel.update"
+        | "channel.sendFile";
+      purpose: PermissionPurpose;
+    }
+  | {
+      /** Compare the Telegram secret header with the connection's webhookSecret. */
+      scheme: "telegram-secret-header";
+      operation: "channel.webhook";
+      purpose: PermissionPurpose;
+    };
 
 /** Fixed source names for the packer's secret mark check. */
 export const channelSecretFields = {

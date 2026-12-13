@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { z } from "zod";
+import type { channelCredentialsSchema } from "../src/channel-credentials.js";
 import {
+  type ChannelCredentialDeclaration,
   channelCredentialKey,
   ISOLATED_EXTENSION_POINTS,
   identityExchangeKey,
@@ -19,6 +22,11 @@ const validate = (channelCredentials: unknown) =>
   validatePermissions("example", { channelCredentials }, ["channel@1"]);
 
 describe("channel credential grants", () => {
+  it("keeps the public union identical to the runtime declaration schema", () => {
+    type Parsed = z.infer<typeof channelCredentialsSchema>[number];
+    expectTypeOf<ChannelCredentialDeclaration>().toEqualTypeOf<Parsed>();
+  });
+
   it("binds each reviewed operation to a separate sensitive key without marking channel", () => {
     const send = { ...bot, operation: "channel.send" } as const;
     const input = { permissions: { channelCredentials: [bot, send] } };
