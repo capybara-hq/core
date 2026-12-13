@@ -1,5 +1,20 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.207
+
+### Patch Changes
+
+- 5a9b479: Await dial-in close notifications after releasing the connection lease. Providers must return
+  a promise from onClose. Tool handlers must await requestSiteAccess before returning or throwing
+  so the kernel can record the report on the live call.
+- Updated dependencies [5a9b479]
+- Updated dependencies [649b4e4]
+- Updated dependencies [f055af7]
+- Updated dependencies [03c2968]
+- Updated dependencies [814dbb0]
+- Updated dependencies [a177838]
+  - @capybara-hq/kernel@0.1.0-rc.179
+
 ## 0.1.0-rc.206
 
 ### Patch Changes

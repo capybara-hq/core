@@ -1,5 +1,23 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.179
+
+### Minor Changes
+
+- 5a9b479: Await dial-in close notifications after releasing the connection lease. Providers must return
+  a promise from onClose. Tool handlers must await requestSiteAccess before returning or throwing
+  so the kernel can record the report on the live call.
+
+### Patch Changes
+
+- 649b4e4: Read the grant epoch after an isolated upgrade is approved and record the reason when an upgrade stops.
+- f055af7: Explain which replicas block an isolated plugin upgrade and report missing capacity when the serving and replacement lanes cannot fit together. The previous version stays installed.
+- 03c2968: Check the current organization configuration revision before using cached credentials and read capacity limits directly from PostgreSQL. A lost cache invalidation no longer keeps withdrawn settings in use for new lookups.
+- 814dbb0: Pace isolated policy requests released together during plugin upgrades to avoid preflight overload.
+- a177838: Warm enabled isolated extension upgrades on participating replicas before publishing the new install. Keep the previous version active if preparation fails or review is still pending. The maximum revision drain is 600 seconds.
+- Updated dependencies [5a9b479]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.125
+
 ## 0.1.0-rc.178
 
 ### Patch Changes

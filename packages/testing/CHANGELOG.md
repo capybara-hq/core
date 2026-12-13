@@ -1,5 +1,21 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.85
+
+### Patch Changes
+
+- a177838: Add an open-loop load driver for rolling replicas and staged install publication.
+- e331b33: Keep rolling load offers paced after event loop stalls and report the reason for preflight overloads.
+- Updated dependencies [5a9b479]
+- Updated dependencies [649b4e4]
+- Updated dependencies [f055af7]
+- Updated dependencies [03c2968]
+- Updated dependencies [814dbb0]
+- Updated dependencies [a177838]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.125
+  - @capybara-hq/kernel@0.1.0-rc.179
+  - @capybara-hq/plugin-tools@0.1.0-rc.46
+
 ## 0.1.0-rc.84
 
 ### Patch Changes
