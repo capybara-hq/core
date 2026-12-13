@@ -8,9 +8,11 @@ import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { attachExecTimings, phaseClock } from "./exec-timing.js";
 import { linuxBinaries } from "./linux-binaries.js";
+import { LINUX_GUARDIAN } from "./linux-orphans.js";
 import {
   CommandOverlay,
   OVERLAY_MOUNTER,
+  OVERLAY_PYTHON,
   type OverlayReport,
   type OverlaySeams,
 } from "./linux-overlay.js";
@@ -42,8 +44,8 @@ import {
 export interface TrustedLaunchIdentity {
   pid: number;
   token: string;
-  /** Linux detached launch. A different PID namespace cannot prove the session empty. */
-  session?: { sid: number; boot: string; namespace: string };
+  /** Linux guardian and its single-launch completion commitment. */
+  session?: { sid: number; boot: string; commitment: string };
   /**
    * When the launch happened (wall clock, epoch ms), read by the worker next to its spawn: the
    * launched process started at or just before it. With the pid it identifies that process after a
@@ -72,6 +74,8 @@ export interface MacWorkerRequest {
   fixed: FixedRules;
   args: Omit<ExecRequest, "tag" | "actor" | "rules" | "background">;
   stateDir: string;
+  /** Private per-device receipt prefix, supplied by the durable supervisor only. */
+  linuxReceiptPrefix?: string;
   /**
    * The runtime hash this process verified. A sandboxed launch
    * runs only the sealed runtime with exactly this hash; absent, it is refused.
@@ -223,7 +227,7 @@ while IFS= read -r -d "" assignment <&3; do
   if [[ -z "$assignment" ]]; then
     exec 3<&-
     if (( $# > 1 )); then export -- "\${@:2}" || exit 125; fi
-    exec /bin/bash -c "$1"
+    exec /bin/bash -c 'builtin printf R >&4 || exit 125; exec 4>&-; '"$1"
   fi
   set -- "$@" "$assignment"
 done
@@ -232,7 +236,9 @@ exit 125`;
 /** The JVM proxy agent the sandbox runtime points sandboxed JVMs at, inside its package. */
 export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar";
 /**
- * The fixed private worker bootstrap (a runtime-manifest helper entry). A kill (cancel, timeout,
+ * The fixed private worker bootstrap (a runtime-manifest helper entry). Linux supervisor
+ * commands use LINUX_GUARDIAN for cancellation and tree completion. For other launches a
+ * kill (cancel, timeout,
  * stop) first stops the launched command's descendant tree by parent pid (`stopTree`: top down,
  * each process stopped before its children are read, so a pid is never reused under it), then
  * kills that tree and the owned groups. Once the launched process has exited and its group is
@@ -254,10 +260,10 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
 export const WORKER = `import {pathToFileURL} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {readFileSync,readlinkSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import * as net from 'node:net';
 const gate=${JSON.stringify(LAUNCH_GATE)};
-let permitted=false;
+let permitted=false,guarded=false,guardianEvidence='';
 let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
 const record=(list,host)=>{const s=report[list];if(s&&s.size<20)s.add(host);};
@@ -295,7 +301,9 @@ function deadGroup(pgid){
  return true;
 }
 function signalGroup(pgid,signal){try{process.kill(-pgid,signal);return true;}catch(error){if(error.code==='ESRCH'||(error.code==='EPERM'&&deadGroup(pgid)))return false;throw error;}}
-function signalOwned(signal='SIGKILL'){if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
+function signalOwned(signal='SIGKILL'){
+ if(guarded){if(!exited&&child?.stdio[5]?.writable)child.stdio[5].write(signal==='SIGTERM'?'T':'K');return;}
+ if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
 function settle(){
  if(!child||closed||settling||!exited||!(killed||timedOut||closing))return;settling=true;
  const started=Date.now();let goneAt=0;
@@ -334,20 +342,39 @@ process.on('message',async message=>{try{
   const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
  }else if(message.type==='prepare'){
   if(!wrapped||child||closing)throw Error('Immutable worker already consumed');
-  child=spawn('/bin/bash',['--noprofile','--norc','-p','-c',gate,'launch',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe','pipe']});
+  const token=randomUUID();
+  const command=['/bin/bash','--noprofile','--norc','-p','-c',gate,'launch',message.script];
+  guarded=process.platform==='linux'&&!!message.linuxReceiptPrefix;
+  const argv=guarded?[${JSON.stringify(OVERLAY_PYTHON)},'-I','-S','-c',${JSON.stringify(LINUX_GUARDIAN)},message.linuxReceiptPrefix+token,...command]:command;
+  const stdio=['ignore','pipe','pipe','pipe','pipe'];
+  if(guarded)stdio.push('pipe','pipe');
+  child=spawn(argv[0],argv.slice(1),{cwd:message.cwd,env:message.env,detached:true,stdio});
   child.once('error',error=>send({event:'error',message:String(error)}));
   child.stdio[3].on('error',error=>{if(!killed&&!closing&&!timedOut)send({event:'error',message:String(error)});});
-  const identity={pid:child.pid,token:randomUUID(),launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
+  const identity={pid:child.pid,token,launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
   owned.set(identity.pid,identity.token);
-  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+  child.stdio[4].on('error',()=>{});
+  child.stdio[4].once('data',data=>{if(permitted&&data.toString()==='R')send({event:'started',token:identity.token});});
+  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;
+   if(guarded&&(guardianEvidence.length!==65||!['!','S'].includes(guardianEvidence[64]))){send({event:'error',message:'Linux guardian did not confirm process-tree exit'});resolve();return;}
+   send({event:'completed',code:guardianEvidence[64]==='S'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
   child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
     if(child.stdout.readableHighWaterMark>65536)throw Error('Unbounded managed producer buffer');
     outputDone=collect(child.stdout);let diagnosticBytes=0;child.stderr.on('data',bytes=>{diagnosticBytes+=bytes.length;if(diagnosticBytes<=65536)send({event:'diagnostic',text:bytes.toString()});});
   }else for(const stream of ['stdout','stderr'])child[stream].on('data',bytes=>{child[stream].pause();if(!process.connected){child[stream].resume();return;}process.send({event:'output',stream,data:bytes.toString('base64')},()=>child[stream].resume());});
   timer=setTimeout(()=>{timedOut=true;try{signalOwned();}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
-  if(process.platform==='linux')identity.session={sid:child.pid,boot:readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim(),namespace:readlinkSync('/proc/self/ns/pid')};
-  send({event:'launched',...identity});
+  if(!guarded)send({event:'launched',...identity});
+  else{
+   const boot=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+   for(const fd of [5,6])child.stdio[fd].on('error',()=>{});
+   child.stdio[6].on('data',chunk=>{
+    guardianEvidence+=chunk.toString('ascii');
+    if(identity.session||guardianEvidence.length<64)return;
+    identity.session={sid:child.pid,boot,commitment:guardianEvidence.slice(0,64)};
+    send({event:'launched',...identity});
+   });
+  }
  }else if(message.type==='execute'){
   if(!child||permitted||owned.get(child.pid)!==message.token)throw Error('Invalid launch permission');
   if(killed||closing||timedOut||exited)return;
@@ -970,6 +997,8 @@ export async function startMacOperationWorker(
       controller.signal.throwIfAborted();
       const cap = new OutputCap(args.maxOutputBytes);
       const launched = message(worker, "launched");
+      const started = message(worker, "started");
+      void started.catch(() => {});
       const completed = message(worker, "completed");
       void launched.catch(() => {});
       void completed.catch(() => {});
@@ -1054,6 +1083,7 @@ export async function startMacOperationWorker(
       if (request.background || request.managedOutput) overlay?.startPeriodic();
       worker.send({
         type: "prepare",
+        linuxReceiptPrefix: request.linuxReceiptPrefix,
         script,
         cwd: args.cwd,
         env: full ? escalatedEnvironment(process.env, undefined) : outerEnv,
@@ -1085,6 +1115,13 @@ export async function startMacOperationWorker(
           token: registered.token,
           extraEnv: full ? (args.env ?? {}) : {},
         });
+        // A prepare response only identifies the gate. The command shell itself
+        // confirms release on a separate pipe before evaluating the command.
+        const confirmation = await Promise.race([started, completed.then(() => undefined)]);
+        if (confirmation?.token !== registered.token) {
+          if (!confirmation) execCompleted = true;
+          throw new SandboxRuntimeError("Command start was not confirmed before the gate closed");
+        }
         readyResolve();
         const result = await completed;
         clock.skip();
@@ -1136,7 +1173,7 @@ export async function startMacOperationWorker(
             worker,
             request.onDiagnostic,
             WORKER_STOP_GRACE_MS,
-            commandClosed ? undefined : registered?.pid,
+            commandClosed || registered?.session ? undefined : registered?.pid,
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }

@@ -26,6 +26,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { appendCommandTail, readCommandTail } from "./command-tail.js";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
+import { discardLinuxReceipt, linuxReceiptPrefix, sweepLinuxReceipts } from "./linux-orphans.js";
 import { type OrphanProcesses, reapOrphans } from "./mac-orphans.js";
 import { digest, SandboxRuntimeError } from "./operation-types.js";
 import {
@@ -286,6 +287,7 @@ export class MacOperationSupervisor {
   private spools = new Map<string, ManagedOutputSpool>();
   private queue: Promise<unknown> = Promise.resolve();
   private file: string;
+  private readonly receiptPrefix: string;
   private rollbackFile: string;
   private decisionFile: string;
   private journalBlocked = false;
@@ -304,6 +306,7 @@ export class MacOperationSupervisor {
   private readonly outputDir: string;
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
+    this.receiptPrefix = linuxReceiptPrefix(options.stateDir, options.deviceId);
     this.helpers = options.helpers ?? hostHelperLauncher(options.pythonPath ?? "/usr/bin/python3");
     this.outputDir = options.outputDir ?? options.stateDir;
     const previous = join(options.stateDir, `operation-journal-${digest(options.deviceId)}.json`);
@@ -414,6 +417,17 @@ export class MacOperationSupervisor {
       )
         e.stop = { outcome: "cancel-pending" };
       this.entries.set(e.tag, e);
+    }
+    if (process.platform === "linux" && !this.journalBlocked) {
+      sweepLinuxReceipts(
+        options.stateDir,
+        options.deviceId,
+        new Set(
+          raw.entries.flatMap((entry) =>
+            entry.identity && !this.settledEntry(entry) ? [entry.identity.token] : [],
+          ),
+        ),
+      );
     }
     // work an earlier program run left behind settles as soon as its processes are proven gone
     void this.settleOrphans();
@@ -820,6 +834,7 @@ export class MacOperationSupervisor {
         const worker = await (this.options.start ?? startMacOperationWorker)(
           {
             ...request,
+            ...(process.platform === "linux" ? { linuxReceiptPrefix: this.receiptPrefix } : {}),
             beforeLaunch: async () => {
               await request.beforeLaunch();
               await this.serial(() => {
@@ -844,7 +859,6 @@ export class MacOperationSupervisor {
                     ? { ...identity, launchedAtMs: Date.now() }
                     : identity;
                 entry.state = "running";
-                entry.startedAt = new Date(this.now()).toISOString();
                 this.persist();
               });
               await request.onLaunch(identity);
@@ -914,6 +928,7 @@ export class MacOperationSupervisor {
                   entry.stop = { outcome: "already-exited", ...exitOf(value) };
                 try {
                   this.persist();
+                  if (entry.identity) discardLinuxReceipt(this.receiptPrefix, entry.identity);
                 } catch (error) {
                   if (oldOutput) entry.output = oldOutput;
                   if (entry.output) this.collectorFault(entry, live, error);
@@ -959,7 +974,19 @@ export class MacOperationSupervisor {
             );
           });
         await worker.ready;
-        if (background) signal.removeEventListener("abort", abort);
+        if (background) {
+          signal.removeEventListener("abort", abort);
+          // Only worker readiness confirms that the command got past its gate.
+          await this.serial(() => {
+            entry.startedAt = new Date(this.now()).toISOString();
+            try {
+              this.persist();
+            } catch (error) {
+              delete entry.startedAt;
+              throw error;
+            }
+          });
+        }
         return worker;
       } catch (error) {
         signal.removeEventListener("abort", abort);
@@ -1064,7 +1091,7 @@ export class MacOperationSupervisor {
         }
         throw error;
       }
-    } else if (!entry.output && (entry.state === "unknown" || entry.state === "consumed"))
+    } else if (!entry.startedAt)
       throw new SandboxOperationOutcomeUnknownError("Consumed background start outcome is unknown");
     return entry.tag;
   }
@@ -1326,7 +1353,7 @@ export class MacOperationSupervisor {
    * Settles unknown entries whose recorded launch identity no process of this run owns: work of an
    * earlier device process (it crashed or restarted while the work ran) and workers of this one
    * that failed after their launch. macOS reaps proven leaders and their groups.
-   * Linux verifies the detached session has ended without signalling it. Anything
+   * Linux requires proof from a dedicated child subreaper or a later boot. Anything
    * unprovable stays an obligation. Passes serialize and never reject.
    */
   settleOrphans(): Promise<void> {
@@ -1384,6 +1411,7 @@ export class MacOperationSupervisor {
       if (!changed.length) return;
       try {
         this.persist();
+        for (const { identity } of changed) discardLinuxReceipt(this.receiptPrefix, identity);
       } catch (error) {
         // not durable: nothing settled
         for (const { e, identity, stop, cancel } of changed) {

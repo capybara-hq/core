@@ -8,6 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { HelperLauncher } from "./helper-launcher.js";
+import { LINUX_GUARDIAN } from "./linux-orphans.js";
 import { OVERLAY_LISTER, OVERLAY_MOUNTER, OVERLAY_REMOVER } from "./linux-overlay.js";
 import { WORKER } from "./operation-worker.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
@@ -203,6 +204,7 @@ export function installedLayout(): ManifestLayout {
     helperModules: HELPER_MODULES,
     runtimePackages: ["@anthropic-ai/sandbox-runtime"],
     inline: {
+      "inline/linux-guardian.py": LINUX_GUARDIAN,
       "inline/output-spool-helper.py": OUTPUT_SPOOL_HELPER,
       "inline/overlay-lister.py": OVERLAY_LISTER,
       "inline/overlay-mounter.py": OVERLAY_MOUNTER,

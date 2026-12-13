@@ -15,7 +15,7 @@ import { MachineFiles } from "../files/ops.js";
 import { coveredBy, type FixedRules, foldPath, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../rules/write-roots.js";
 import type { ConnectionNetns } from "./linux-netns.js";
-import { linuxSessionsGone } from "./linux-orphans.js";
+import { linuxReceiptPrefix, linuxSessionsGone } from "./linux-orphans.js";
 import type { OrphanProcesses } from "./mac-orphans.js";
 import { type DrainReason, MacOperationSupervisor } from "./operation-supervisor.js";
 import { digest, SandboxRuntimeError, within } from "./operation-types.js";
@@ -155,7 +155,14 @@ export async function createMacOperationBackend(
     ...(options.outputDir ? { outputDir: options.outputDir } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
     ...(dependencies.startWorker ? { start: dependencies.startWorker } : {}),
-    ...(platform === "linux" ? { linuxSessionsGone } : {}),
+    ...(platform === "linux"
+      ? {
+          linuxSessionsGone: linuxSessionsGone.bind(
+            null,
+            linuxReceiptPrefix(options.stateDir, options.deviceId),
+          ),
+        }
+      : {}),
     ...(platform === "darwin" && dependencies.orphans ? { orphans: dependencies.orphans } : {}),
     ...(options.onOperationEnded ? { onLiveEnded: options.onOperationEnded } : {}),
     onLiveChanged: (live) => {

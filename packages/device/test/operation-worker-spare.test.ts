@@ -14,6 +14,7 @@ import { fixedRules } from "../src/rules/fixed.js";
 /** How the next forked worker behaves. */
 type Behaviour =
   | "normal"
+  | "gate-timeout"
   | "exit-after-cancel"
   | "exit-on-init"
   | "hang-on-load"
@@ -82,6 +83,12 @@ class FakeWorker extends EventEmitter {
       this.reply({ event: "cancelled", ok: true });
       setImmediate(() => this.end());
     } else if (m.type === "execute") {
+      if (this.behaviour === "gate-timeout") {
+        this.reply({ event: "process-exit", code: null, timedOut: true });
+        this.reply({ event: "completed", code: null, timedOut: true });
+        return true;
+      }
+      this.reply({ event: "started", token: m.token });
       if (this.behaviour === "exit-after-cancel") return true;
       this.reply({ event: "process-exit", code: 0 });
       this.reply({ event: "completed", code: 0, network: { asks: [], privateAccess: [] } });
@@ -171,6 +178,12 @@ const spareForked = () =>
   });
 
 describe("the spare operation worker (Linux)", () => {
+  it("a timeout before the gate reads execute cannot report a successful start", async () => {
+    behaviours.push("gate-timeout");
+    const worker = await startMacOperationWorker(request(), new AbortController().signal);
+    await expect(worker.ready).rejects.toThrow(/not confirmed/);
+    await expect(worker.completion).rejects.toThrow(/not confirmed/);
+  });
   it("a worker lost after accepting cancel supplies no completion evidence", async () => {
     behaviours.push("exit-after-cancel");
     const handle = await startMacOperationWorker(request(), new AbortController().signal);
