@@ -1,5 +1,24 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.183
+
+### Patch Changes
+
+- a2c8c04: Bind isolated network upgrades and their bidirectional streams to the active invocation.
+  Add brokered channel registration, authenticated webhook projection, leased gateway callbacks,
+  file transfer and login tenant verification to the isolated extension host. Show the reviewed
+  Slack socket destination and heartbeat policy in permission reviews.
+- 8a05a07: Prepare scoped model credential placement and bounded request uploads for isolated providers.
+  Model provider placement remains unchanged.
+- a2c8c04: Require separate super admin consent for organization calls that use platform credentials. Enforce field ownership and exact destinations at isolated admission and in the credential broker.
+- 5faede8: Share deployment field ownership checks between manifest readers, config validation and the kernel.
+  Existing unmarked placements remain readable. Isolated organization calls using platform-only
+  credentials require an explicit platformCredential declaration with a fixed method and exact path.
+- 9a844e4: Start isolated extension lanes with their guard-selected memory and CPU limits, including stream lanes and custom profiles. Upgrade the Engine guard and sandbox image together.
+- fbed984: Keep an isolated object store available when a successful grant recheck spans publication of the same generation during reload. A denial or a stale grant epoch still fences the lane.
+- Updated dependencies [5faede8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.129
+
 ## 0.1.0-rc.182
 
 ### Minor Changes
