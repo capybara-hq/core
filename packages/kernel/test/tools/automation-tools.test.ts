@@ -231,7 +231,7 @@ const dailyTask = (accountId: string, name = "Digest"): Promise<Automation> =>
 describe("automation tools (spec §11)", () => {
   it("a review model decision or an approval id alone cannot pre-approve automation tools", async () => {
     const conv = await createConv(alice, orgId, agentId);
-    const { personallyConfirmed: _confirmed, approvalId, ...ctx } = callCtx(aliceId, conv);
+    const { personallyConfirmed: _confirmed, approvalId: _id, ...ctx } = callCtx(aliceId, conv);
     const input = {
       name: "Nightly",
       prompt: "Summarize",
@@ -241,7 +241,7 @@ describe("automation tools (spec §11)", () => {
     };
     for (const evidence of [
       { decision: { source: "review-model" as const } },
-      { approvalId },
+      { approvalId: randomUUID() },
       {},
     ]) {
       expect(await refusal(runTool("AutomationCreate", input, { ...ctx, ...evidence }))).toContain(
