@@ -177,6 +177,18 @@ const installRow = (plugin: string) =>
     .where("name", "=", plugin)
     .executeTakeFirstOrThrow();
 
+// This test kernel auto-approves installs for other fixtures. Keep the real review and
+// promotion paths, but exclude the development-only background writer for this plugin.
+function suppressBackgroundAutoGrant(plugin: string) {
+  const host = k.app.get(ExtensionHost);
+  const autoGrantInstall = (
+    host as unknown as { autoGrantInstall(name: string): Promise<void> }
+  ).autoGrantInstall.bind(host);
+  return vi
+    .spyOn(host as unknown as { autoGrantInstall(name: string): Promise<void> }, "autoGrantInstall")
+    .mockImplementation((name) => (name === plugin ? Promise.resolve() : autoGrantInstall(name)));
+}
+
 async function autoPromoteInstalledUpdate(plugin: string, version: string): Promise<void> {
   const approvals = k.app.get(ExtensionRevisionApprovals);
   await asPlatform("auto-grant the installed update before its review is confirmed", async () => {
@@ -789,7 +801,12 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       approved_version: "1.1.0",
     });
     expect((await grantRows("rr-item")).map((g) => g.version)).toEqual(["1.1.0"]);
-    const done = await update({ reviewHash: p.extension.review.hash, realms: ["server"] });
+    // This in-process install can reconcile before the catalog transaction. Exercise
+    // human approval alone here. rr-pub below explicitly drives the competing auto grant.
+    const suppress = suppressBackgroundAutoGrant("rr-item");
+    const done = await update({ reviewHash: p.extension.review.hash, realms: ["server"] }).finally(
+      () => suppress.mockRestore(),
+    );
     expect(done.statusCode, done.body).toBe(200);
     expect(done.json()).toMatchObject({ version: "1.0.0", grant: { status: "granted" } });
     expect((await grantRows("rr-item")).map((g) => [g.version, g.source])).toEqual([
@@ -797,20 +814,39 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       ["1.1.0", "review"],
     ]);
     // as an approval on the confirm page: the installed revision now serves under its own grant
-    expect(await installRow("rr-item")).toMatchObject({ version: "1.0.0" });
+    const installed = await installRow("rr-item");
+    expect(installed).toMatchObject({ version: "1.0.0", approved_version: "1.0.0" });
+    expect(done.json().grant.generation).toBe(installed.approved_generation);
+    expect(
+      await db
+        .selectFrom("extension_install_attempts")
+        .select("id")
+        .where("plugin", "=", "rr-item")
+        .execute(),
+    ).toEqual([]);
     const decision = (await k.app.get(ExtensionRevisionApprovals).decisions()).find(
       (d) => d.revision.plugin === "rr-item",
     );
     expect(decision).toMatchObject({ status: "granted" });
     // the grant and the platform update committed together
-    const actions = (
-      await db
-        .selectFrom("audit_events")
-        .select("action")
-        .where("target", "in", ["rr-item", itemId])
-        .where("action", "in", ["extension.revision_granted", "plugin.platform_updated"])
-        .execute()
-    ).map((a) => a.action);
+    const events = await db
+      .selectFrom("audit_events")
+      .select(["action", "detail"])
+      .where("target", "in", ["rr-item", itemId])
+      .where("action", "in", ["extension.revision_granted", "plugin.platform_updated"])
+      .execute();
+    const actions = events.map((a) => a.action);
+    expect(
+      events.filter((e) => e.action === "extension.revision_granted").map((e) => e.detail),
+    ).toContainEqual(
+      expect.objectContaining({
+        version: "1.0.0",
+        generation: installed.approved_generation,
+        acknowledged: ["server"],
+        acknowledgedReviewHash: p.extension.review.hash,
+        authority: "super_admin",
+      }),
+    );
     expect(actions.filter((a) => a === "plugin.platform_updated")).toHaveLength(1);
     expect(actions.filter((a) => a === "extension.revision_granted")).toHaveLength(2);
   });
@@ -1128,15 +1164,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     // `grants.promote(third)` -> `commit()`; otherwise the replica's async converge from
     // `ops.install` can re-promote 1.0.0 after `grants.promote(third)` and before `commit()`.
     await host.converge();
-    const autoGrantInstall = (
-      host as unknown as { autoGrantInstall(name: string): Promise<void> }
-    ).autoGrantInstall.bind(host);
-    const suppressAutoGrant = vi
-      .spyOn(
-        host as unknown as { autoGrantInstall(name: string): Promise<void> },
-        "autoGrantInstall",
-      )
-      .mockImplementation((name) => (name === plugin ? Promise.resolve() : autoGrantInstall(name)));
+    const suppressAutoGrant = suppressBackgroundAutoGrant(plugin);
     const permissions = k.app.get(ExtensionPermissions);
     const prepareApproval = permissions.prepareApproval.bind(permissions);
     const spy = vi.spyOn(permissions, "prepareApproval").mockImplementationOnce(async (...args) => {
