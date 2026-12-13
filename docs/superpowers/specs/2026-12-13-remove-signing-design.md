@@ -151,11 +151,24 @@ policy and daemon checks, matching rc.8 `daemon/protocol.ts` and driver registri
 | codex | full-access | default, untrusted, read-only |
 | agy | yolo | default, accept-edits, auto, plan |
 
-Reject unknown pairs. Direct human defaults are claude manual, codex read-only and agy default. A human elevated
+Reject unknown pairs. Direct human defaults are claude manual, codex read-only and agy
+default. We deliberately classify both auto modes as non-elevated for people. Claude
+delegates most approvals to a classifier and agy permits edits and sandboxed commands
+without asking. Neither exemption extends to agent starts or turns.
+
+A human elevated
 decision covers that owner, device, conversation, agent, mode and root through resumes
 until revoke, mode or root change, or archive. It never transfers to an agent. Re-admit
 set-mode before changing privileges. After delegated work stops, the owner can explicitly
 take over the conversation under fresh person authority and a new tree.
+
+Check every incoming turn, even when the process is already running. Derive the
+initiator again at ingress and recheck authority before queued delivery. A tool, trigger,
+automation or peer chain (including `peer_send`) remains agent-initiated. Admit its turn
+only if the live tree itself is bound to a current delegation covering agent initiators,
+the acting owner, target, device, service, agent kind, mode and root. Refuse otherwise,
+including on person-authorized yolo trees. Never borrow a separate grant, silently change
+mode or forward a refused turn to the driver. Only the owner human may invoke set-mode.
 
 The kernel passes the selected root and requested cwd as strings. The daemon expands
 `~`, requires absolute canonical paths, rejects links (`realpath(cwd) === cwd`) and
@@ -198,7 +211,10 @@ skills. The plan lists the exact surfaces. No legacy reader, shim or dual protoc
 
 Merge 4.2a, 5.1d and 5.1c first, then integrated phase 3, then one cumulative version PR.
 Publish the cumulative SDK RC, pin consumers and verify matching plugins and server
-before releasing the device last. The demo can tolerate downtime. Drain old work and
+before releasing the device last. Each local-agents release changes the daemon files.
+Explain in release and operator notes that each new digest requires fresh owner consent
+on each device, in addition to deployment-wide super admin revision review (#1940).
+The owner confirms remotely within the local ceiling. The demo can tolerate downtime. Drain old work and
 reset demo authority before cutover. Old clients must upgrade and owners reconfirm.
 
 ## AGENTS.md rules touched

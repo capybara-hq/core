@@ -182,10 +182,18 @@ together. Join A1 and B1 for B2, then B3 and the consumers. A2 can start after A
   queued relaunch, restore, expired session takeover and dead-turn answers. Pair with
   kernel external conversation tests for group member B targeting A, peer chains,
   unattended policy, foreign task edits, forged initiator and IM allow refusal.
+- [ ] Assert direct agent, peer, automation and trigger turns into a person-authorized
+  yolo tree never reach the driver. A human → peer → peer chain remains agent-initiated.
+  Refuse agent set-mode and queued delivery after revoke. Accept a turn on the matching
+  delegated tree only. Test both auto modes as non-elevated for people and grant-bound
+  for agents. Reject a stale daemon request carrying initiator.
 - [ ] Replace signing options in SDK `conversation-target.ts` with typed launch and
   pending-answer descriptors. Put the spec mode table in one shared SDK policy helper.
   Kernel checks the table and constructs trusted admission context from run or human
-  route. The daemon checks it again. Remove initiator from plugin request bodies.
+  route. The daemon checks it again. Remove initiator from plugin request bodies and
+  the daemon/protocol.ts request type. Reject that field in the strict daemon parser.
+  Check the live tree binding for each agent turn at ingress and before queued dispatch.
+  Refuse on mismatch without fallback. Restrict set-mode to the owner human.
   Bind every launch and set-mode to B2 and every tree to B3. Keep driver safe defaults
   for people. Require explicit owner review for elevated person authority.
 - [ ] In `src/{target,page,device-link,store,index}.ts` and `src/client/page.tsx`
@@ -210,7 +218,9 @@ together. Join A1 and B1 for B2, then B3 and the consumers. A2 can start after A
   Explain any remaining hit in immutable history or rejection tests.
 - [ ] Replace AGENTS.md text per spec with the existing relative skill link. Update
   writing-device-providers, operator and CLI guides, extension examples, protocol docs
-  and phase overview. Mark historical signing and desktop plans superseded. Run
+  and phase overview. Document fresh per-device owner consent after each local-agents
+  daemon digest change alongside #1940 revision review in operator and release notes.
+  Mark historical signing and desktop plans superseded. Run
   `pnpm gen:sdk-api`, add changesets for plugin-sdk and each affected published
   package, then run `pnpm check:sdk-api`, `pnpm check:api-changeset --base origin/main`,
   `pnpm check:agent-docs-budget` and `pnpm verify --fast`. Run changed tests in each repo.
