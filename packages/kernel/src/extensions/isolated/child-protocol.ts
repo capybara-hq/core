@@ -54,6 +54,7 @@ export const ISOLATED_DB_LEASE = "db.lease";
 export const ISOLATED_DB_LEASE_MAX = 128;
 
 export const childInitSchema = z.strictObject({
+  modelFixture: z.literal(true).optional(),
   entry: z.string().refine(isSafePackagePath),
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
@@ -175,7 +176,7 @@ export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
   configSchemas?: { deployment: JsonSchema };
-  callbacks: ChildCallback[];
+  callbacks: ChildCallback[] | [import("./child-model.js").RegisteredModel["descriptor"]];
 }
 
 export type ChildBrokerCall = (

@@ -6,8 +6,8 @@ import {
 import { z } from "zod";
 import type { KernelIsolationTestSeams } from "../../../lifecycle/tokens.js";
 import { modelFixtureFor, testSectionGrantFor } from "../../isolation-test-seam.js";
+import type { ExtensionPackageSection } from "../../package.js";
 import { assertIsolatedSection } from "../admission.js";
-import type { ConfiguredExtensionPackage } from "../configured-package.js";
 import type { ServingRole } from "../lanes.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { modelError } from "./model-events.js";
@@ -25,60 +25,7 @@ function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
-/** Test child only. No functions, user-defined names or selected RPC methods cross registration. */
-export function modelFixtureRegistration() {
-  let provider: ModelProvider | undefined;
-  let closed = false;
-  return {
-    provide(point: string, implementation: unknown) {
-      if (closed) refuse();
-      // A caught contract error must not let setup publish a previous provider.
-      closed = true;
-      if (
-        provider ||
-        point !== MODEL_PROVIDER_EXTENSION_POINT_V2 ||
-        !implementation ||
-        typeof implementation !== "object" ||
-        Object.getPrototypeOf(implementation) !== Object.prototype
-      )
-        refuse();
-      const methods = Object.getOwnPropertyDescriptors(implementation);
-      for (const key of Reflect.ownKeys(methods)) {
-        if (
-          typeof key !== "string" ||
-          !["listModels", "stream", "embed", "generateImage"].includes(key) ||
-          typeof methods[key]?.value !== "function"
-        )
-          refuse();
-      }
-      if (!Object.hasOwn(methods, "listModels") || !Object.hasOwn(methods, "stream")) refuse();
-      provider = Object.freeze({
-        listModels: methods.listModels?.value,
-        stream: methods.stream?.value,
-        ...(Object.hasOwn(methods, "embed") && { embed: methods.embed?.value }),
-        ...(Object.hasOwn(methods, "generateImage") && {
-          generateImage: methods.generateImage?.value,
-        }),
-      });
-      closed = false;
-    },
-    finish() {
-      if (closed) refuse();
-      closed = true;
-      if (!provider) refuse();
-      return {
-        provider,
-        descriptor: {
-          point: MODEL_PROVIDER_EXTENSION_POINT_V2,
-          listModels: true,
-          stream: true,
-          embed: Object.hasOwn(provider, "embed"),
-          generateImage: Object.hasOwn(provider, "generateImage"),
-        },
-      };
-    },
-  };
-}
+export { modelFixtureRegistration } from "../child-model.js";
 
 interface FixtureTransport {
   readonly role: ServingRole;
@@ -95,7 +42,7 @@ interface FixtureTransport {
  * Never infer a tokenizer from a child descriptor, a model id alone or reported usage. */
 export function bindModelFixture(
   options: KernelIsolationTestSeams,
-  archive: ConfiguredExtensionPackage,
+  archive: { sha512: string; review: { section: ExtensionPackageSection } },
   declarations: unknown,
   transport: FixtureTransport,
   callerRole: ServingRole,

@@ -289,17 +289,7 @@ export class IsolatedRpcPeer {
         throw new IsolatedRpcError("invalid");
       }
     }
-    for (const [method, limit] of options.transfers ?? []) {
-      if (
-        !options.lease ||
-        !isMethod(method) ||
-        !isId(limit) ||
-        limit > MAX_RPC_LEASE_MS ||
-        (options.lease === "accept" && !options.streams?.has(method))
-      )
-        throw new IsolatedRpcError("invalid");
-      this.transfers.set(method, limit);
-    }
+    if (options.transfers) this.registerTransfers(options.transfers, options.streams);
     const waits = options.waits;
     if (waits && (!isId(waits.inFlight) || waits.inFlight > MAX_ISOLATED_RPC_WAITS)) {
       throw new IsolatedRpcError("invalid");
@@ -316,6 +306,42 @@ export class IsolatedRpcPeer {
     if (input.destroyed || input.readableEnded || output.destroyed || output.writableEnded) {
       disconnected();
     }
+  }
+
+  private accepted?: ReadonlyMap<string, StreamHandler>;
+
+  /** Install trusted child handlers once, after the parent's initialization selects a fixture. */
+  acceptTransfers(
+    limits: ReadonlyMap<string, number>,
+    streams: ReadonlyMap<string, StreamHandler>,
+  ) {
+    if (
+      this.options.lease !== "accept" ||
+      this.accepted ||
+      this.options.streams ||
+      this.transfers.size
+    )
+      throw new IsolatedRpcError("refused");
+    if (!limits.size || limits.size !== streams.size) throw new IsolatedRpcError("invalid");
+    this.registerTransfers(limits, streams);
+    this.accepted = new Map(streams);
+  }
+
+  private registerTransfers(
+    limits: ReadonlyMap<string, number>,
+    streams?: ReadonlyMap<string, StreamHandler>,
+  ) {
+    for (const [method, limit] of limits) {
+      if (
+        !this.options.lease ||
+        !isMethod(method) ||
+        !isId(limit) ||
+        limit > MAX_RPC_LEASE_MS ||
+        (this.options.lease === "accept" && typeof streams?.get(method) !== "function")
+      )
+        throw new IsolatedRpcError("invalid");
+    }
+    for (const [method, limit] of limits) this.transfers.set(method, limit);
   }
 
   get closed(): boolean {
@@ -681,7 +707,7 @@ export class IsolatedRpcPeer {
     if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
     try {
-      const handler = this.options.streams?.get(frame.method);
+      const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
       let result: unknown;
       if (handler) {
         const writer = new StreamWriter(ctrl, (payload) =>

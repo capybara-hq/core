@@ -930,3 +930,22 @@ it("clamps an incoming renewal to the hard end without a caller cancellation", a
   await expect(error).resolves.toMatchObject({ t: "error", code: "deadline" });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("installs one complete child transfer table without changing unary peers", () => {
+  const create = (lease: "accept" | "grant") => {
+    const peer = new IsolatedRpcPeer(new PassThrough(), new PassThrough(), { lease });
+    peers.push(peer);
+    return peer;
+  };
+  const child = create("accept");
+  const table = new Map<string, StreamHandler>(
+    [...MODEL_TRANSFERS.keys()].map((key) => [key, async () => {}]),
+  );
+  expect(() => create("grant").acceptTransfers(MODEL_TRANSFERS, table)).toThrow();
+  expect(() => child.acceptTransfers(MODEL_TRANSFERS, new Map())).toThrow();
+  const bad = new Map(MODEL_TRANSFERS);
+  bad.set("model.embed", Number.MAX_SAFE_INTEGER);
+  expect(() => child.acceptTransfers(bad, table)).toThrow();
+  expect(() => child.acceptTransfers(MODEL_TRANSFERS, table)).not.toThrow();
+  expect(() => child.acceptTransfers(MODEL_TRANSFERS, table)).toThrow();
+});
