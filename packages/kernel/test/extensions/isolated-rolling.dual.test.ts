@@ -41,6 +41,7 @@ import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/source
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import { untilAborted } from "../../src/until-aborted.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { gate, runConfig } from "../helpers/runs.js";
 
@@ -116,6 +117,13 @@ it("serves warm policy requests through real child processes across an install b
   // Only this test-owned package runs on local pipes. Keep real child sessions, RPC, lane
   // allocation, registry and grants. The fixture does not issue any SQL from the child.
   const children = new Set<ReturnType<typeof spawn>>();
+  const observers = new Set<() => Promise<void>>();
+  const flushDispatches = async () => {
+    await untilAborted(
+      Promise.all([...observers].map((flush) => flush())),
+      AbortSignal.timeout(5000),
+    );
+  };
   const dispatches = new Map<string, number[]>();
   const call = new AsyncLocalStorage<{ failure?: IsolatedRpcError | ExtensionDrainingError }>();
   const launched = new Map<number, number>();
@@ -141,11 +149,40 @@ it("serves warm policy requests through real child processes across an install b
     );
     if (!worker.stdin || !worker.stdout || !worker.stderr) throw new Error("Missing child pipes");
     worker.on("message", (id) => {
-      if (typeof id === "string")
+      if (typeof id === "string" && (id.startsWith("load-") || id === "first-hook"))
         dispatches.set(id, [...(dispatches.get(id) ?? []), performance.now()]);
     });
     children.add(worker);
     if (options.laneClass !== "control" && worker.pid) {
+      // The child's process.send callback only acknowledges the write. Echo a
+      // marker over the same FIFO as dispatch IDs. Retiring children can exit
+      // before replying, so keep observing until their pipes close.
+      const closed = gate();
+      const flush = async () => {
+        if (!worker.connected || worker.killed) return closed.promise;
+        const ack = gate();
+        const marker = randomUUID();
+        const observe = (message: unknown) => {
+          if (message === marker) ack.open();
+        };
+        worker.on("message", observe);
+        try {
+          const sent = new Promise<void>((resolve, reject) => {
+            worker.send({ flush: marker }, (err) => {
+              if (err && worker.connected && !worker.killed) reject(err);
+              else resolve();
+            });
+          });
+          await Promise.race([sent.then(() => ack.promise), closed.promise]);
+        } finally {
+          worker.off("message", observe);
+        }
+      };
+      observers.add(flush);
+      worker.once("close", () => {
+        observers.delete(flush);
+        closed.open();
+      });
       starts.push(worker.pid);
       launched.set(worker.pid, performance.now());
     }
@@ -172,7 +209,8 @@ it("serves warm policy requests through real child processes across an install b
       manifest: { name, version },
       extension: {
         manifest: { permissions },
-        entry: `export default {
+        entry: `process.on("message", ({flush}) => { if (flush) process.send(flush); });
+        export default {
           name:${JSON.stringify(name)},version:${JSON.stringify(version)},sdk:"^0.1.0-rc.0",
           provides:[],permissions:${JSON.stringify(permissions)},
           setup(ctx) {
@@ -383,10 +421,12 @@ it("serves warm policy requests through real child processes across an install b
       { timeout: 4000 },
     );
     expect(lanes(first).frozen).toBe(false);
+    await flushDispatches();
     expect(dispatches.get("first-hook")).toHaveLength(1);
     expect(dispatches.has("load-chain")).toBe(false);
     finishFirst.open();
     expect(await chain).toMatchObject({ version: "1.0.0", pid: source.pid });
+    await flushDispatches();
     expect(dispatches.get("load-chain")).toHaveLength(1);
     await update;
     await vi.waitFor(
@@ -401,6 +441,7 @@ it("serves warm policy requests through real child processes across an install b
     const prepared = starts.length;
     finishLookup.open();
     expect(await late).toMatchObject({ version: "2.0.0" });
+    await flushDispatches();
     expect(dispatches.get("load-late")).toHaveLength(1);
     for (const [i, app] of apps.entries()) {
       expect(lanes(app).warmTargets()).toContainEqual(expect.objectContaining({ orgId, count: 1 }));
@@ -544,6 +585,7 @@ it("serves warm policy requests through real child processes across an install b
         })),
       starts: () => starts.length,
       launchedAt: (pid) => launched.get(pid),
+      flushDispatches,
       dispatches: (id) => dispatches.get(id) ?? [],
       send: async (replica, id) =>
         call.run({}, async () => {
