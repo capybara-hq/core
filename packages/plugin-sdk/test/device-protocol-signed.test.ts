@@ -5,18 +5,19 @@ import {
   DEVICE_PROTOCOL_VERSION,
   DeviceProtocolError,
   parseDeviceFrame,
-  parseOperationResult,
+  parseOpResult,
 } from "../src/device-protocol.js";
 import {
   machineConsentSubject,
   OPERATION_RULES_MAX_APPROVALS,
   operationRulesApprovalsFit,
+  outsideSandboxSubject,
   parseOperationRules,
   type SignedStatement,
 } from "../src/index.js";
 
 /*
- * Device protocol 8 (signed approvals): the hello's pinned keys, the `keys` and
+ * Device protocol 9 (signed approvals): the hello's pinned keys, the `keys` and
  * `signature.refused` events, the `signed` operation and approvals in the operation's rules.
  */
 
@@ -30,16 +31,7 @@ const consent = {
 const hello = {
   roots: { workspace: "/w", skills: "/s", tmp: "/t" },
   sessionIsolation: true,
-  permissionSupport: {
-    version: 2,
-    boundary: "operation",
-    restricted: null,
-    network: { openPublic: false, allowlist: false, perOperationHosts: false },
-    outsideSandbox: false,
-    background: false,
-  },
   consent,
-  instanceGeneration: "g",
   keysRevision: { epoch: "1800000000000", revision: 2 },
 };
 const keys = [{ keyId: "k-1", fingerprint: "0a1b-2c3d-4e5f-6a7b" }];
@@ -60,10 +52,10 @@ const statement = (over: Partial<SignedStatement> = {}): SignedStatement => ({
   ...over,
 });
 
-describe("device protocol 8", () => {
-  it("is protocol 8", () => {
-    expect(DEVICE_PROTOCOL_VERSION).toBe(8);
-    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/8");
+describe("device protocol 9", () => {
+  it("is protocol 9", () => {
+    expect(DEVICE_PROTOCOL_VERSION).toBe(9);
+    expect(DEVICE_DIAL_IN_PROTOCOL).toBe("capybara-device/9");
   });
 
   it("hello with keys parses; unknown key field refused", () => {
@@ -75,6 +67,7 @@ describe("device protocol 8", () => {
       { ...hello, keys: [{ ...keys[0], clientName: "x" }] },
       { ...hello, keys: [{ keyId: "k-1" }] },
       { ...hello, keys: [{ keyId: "k-1", fingerprint: "zz" }] },
+      { ...hello, keys: [...keys, ...keys] },
       { ...hello, keysRevision: undefined },
       { ...hello, keysRevision: { epoch: "e", revision: 1, extra: 1 } },
       { ...hello, keysRevision: { epoch: "e", revision: -1 } },
@@ -150,12 +143,12 @@ describe("device protocol 8", () => {
       expect(() => parseDeviceFrame({ op: "signed", args }, "req"), JSON.stringify(args)).toThrow(
         DeviceProtocolError,
       );
-    expect(parseOperationResult("signed", { applied: false, reason: "full" })).toEqual({
+    expect(parseOpResult("signed", { applied: false, reason: "full" })).toEqual({
       applied: false,
       reason: "full",
     });
-    expect(parseOperationResult("signed", { applied: true })).toEqual({ applied: true });
-    expect(parseOperationResult("signed", { applied: false, reason: "revoked" })).toEqual({
+    expect(parseOpResult("signed", { applied: true })).toEqual({ applied: true });
+    expect(parseOpResult("signed", { applied: false, reason: "revoked" })).toEqual({
       applied: false,
       reason: "revoked",
     });
@@ -165,9 +158,54 @@ describe("device protocol 8", () => {
       { applied: false, reason: "stale" },
       null,
     ])
-      expect(() => parseOperationResult("signed", bad), JSON.stringify(bad)).toThrow(
-        DeviceProtocolError,
-      );
+      expect(() => parseOpResult("signed", bad), JSON.stringify(bad)).toThrow(DeviceProtocolError);
+  });
+
+  it("binds the output and retention of a signed outside-sandbox background start", async () => {
+    const auth = await createFakePasskey({ rpId: "capy.example.com", origin });
+    const background = {
+      taskId: "bt_abcd23",
+      outputPath: "/w/tasks/out",
+      retainUntilMs: now + 60_000,
+    };
+    const exec = { command: "echo ok", cwd: "/w", env: { MODE: "test" }, timeoutMs: 1_000 };
+    const subject = await outsideSandboxSubject({ ...exec, background });
+    const approval = await auth.sign(
+      statement({ kind: "outside-sandbox", lifetime: "call", subject }),
+    );
+    const args = {
+      ...exec,
+      tag: "command-1",
+      actor: { accountId: "a", conversationId: "c" },
+      maxOutputBytes: 4096,
+      rules: {
+        writeRoots: ["/w"],
+        privateHosts: [],
+        publicNetwork: "open",
+        outsideSandbox: true,
+        approvals: [approval],
+      },
+    };
+    const parse = (bg: unknown, op = "backgroundStart") =>
+      parseDeviceFrame({ op, args: { ...args, background: bg } }, "req");
+    const parsed = parse(background).args;
+    expect(parsed).toEqual({ ...args, background });
+    expect(Object.isFrozen(parsed.background)).toBe(true);
+    expect(
+      await outsideSandboxSubject(parsed as typeof exec & { background: typeof background }),
+    ).toBe(subject);
+    expect(() => parse(background, "exec")).toThrow(DeviceProtocolError);
+    for (const bad of [
+      undefined,
+      null,
+      { ...background, extra: true },
+      { ...background, taskId: "" },
+      { ...background, taskId: "x".repeat(129) },
+      { ...background, outputPath: "relative" },
+      { ...background, retainUntilMs: -1 },
+      { ...background, retainUntilMs: 2 ** 53 },
+    ])
+      expect(() => parse(bad)).toThrow(DeviceProtocolError);
   });
 
   it("operation rules carry at most 32 approvals that fit the frame", async () => {
@@ -178,6 +216,27 @@ describe("device protocol 8", () => {
     const rules = { writeRoots: ["/w"], privateHosts: ["nas.local"], publicNetwork: "open" };
     const parsed = parseOperationRules({ ...rules, approvals: [approval] });
     expect(parsed.approvals).toEqual([approval]);
+    const args = {
+      command: "echo ok",
+      tag: "command-1",
+      actor: { accountId: "a", conversationId: "c" },
+      maxOutputBytes: 4096,
+      timeoutMs: 30_000,
+      rules: parsed,
+    };
+    for (const op of ["exec", "backgroundStart"]) {
+      const frame = parseDeviceFrame({ op, args }, "req");
+      expect(frame.args).toEqual(args);
+      expect(Object.isFrozen((frame.args.rules as typeof parsed).approvals)).toBe(true);
+      for (const approvals of [
+        [{ ...approval, keyId: 1 }],
+        Array.from({ length: OPERATION_RULES_MAX_APPROVALS + 1 }, () => approval),
+      ]) {
+        expect(() =>
+          parseDeviceFrame({ op, args: { ...args, rules: { ...rules, approvals } } }, "req"),
+        ).toThrow(DeviceProtocolError);
+      }
+    }
     expect(() =>
       parseOperationRules({
         ...rules,

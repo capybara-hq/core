@@ -17,3 +17,9 @@ Remove the operation-scoped APIs, permission support reports, instance network l
 updates, broad kills, service loopback grants on provider calls, `DeviceReport.changeHint`,
 the staged sandbox runtime sources and the Python write policy. The SDK keeps the TypeScript
 deny tables, consent and refusal helpers, and the signed operation delivery contract.
+
+Update dial-in machines and providers together to `capybara-device/9`. Use `parseDeviceFrame`
+for request bodies and `parseOpResult` for typed results. The wire uses operation rules and
+tagged commands. It retains signed operations, key revisions, consent, signature refusals,
+keep-awake settings and write-merge reports. It removes scoped operations, instance binding
+and the hello's permission support and runtime identity fields. Older protocols are refused.
