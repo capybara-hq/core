@@ -12,7 +12,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fakeTargetConversations,
   setFakeTargetDevices,
@@ -26,6 +26,7 @@ import {
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -139,6 +140,11 @@ afterAll(async () => {
 });
 
 const errCode = (r: { json(): unknown }) => (r.json() as { error?: { code?: string } }).error?.code;
+
+async function observeFixtureGrants() {
+  // biome-ignore lint/complexity/useLiteralKeys: drive the replica's real grant poll.
+  expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
+}
 
 /** Switches the target's extension on or off in the org. */
 const setTargetEnabled = (enabled: boolean) =>
@@ -613,7 +619,23 @@ describe("the inbox", () => {
         ],
       },
     };
-    await mirror(ext, [request]);
+    // Reproduce a previous test switching the target off and back on. Deliver the
+    // next grant poll after the inbox write, just before the mirror's final fence.
+    await setTargetEnabled(false);
+    await setTargetEnabled(true);
+    const inbox = k.app.get(InboxItemsService);
+    const post = inbox.post.bind(inbox);
+    const poll = vi.spyOn(inbox, "post").mockImplementationOnce(async (...args) => {
+      const item = await post(...args);
+      await observeFixtureGrants();
+      return item;
+    });
+    try {
+      await mirror(ext, [request]);
+      expect(poll).toHaveBeenCalledOnce();
+    } finally {
+      poll.mockRestore();
+    }
     // a repeated append of the same request posts nothing more
     await mirror(ext, [request]);
     const items = (await openItems()).filter((i) => i.kind === "external_request");
