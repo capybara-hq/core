@@ -74,9 +74,14 @@ export async function registerDeviceStreamRoutes(
         const offer = req.raw.headers[header];
         delete req.raw.headers[header];
         const raw = req.raw.rawHeaders;
-        for (let i = 0; i < raw.length; i += 2)
-          if (raw[i]?.toLowerCase() === header) raw[i + 1] = "[redacted]";
-        if (typeof offer === "string" && offer.length <= 96) {
+        // Node joins repeated protocol headers. Require a single offer on a single line.
+        let count = 0;
+        for (let i = 0; i < raw.length; i += 2) {
+          if (raw[i]?.toLowerCase() !== header) continue;
+          raw[i + 1] = "[redacted]";
+          count++;
+        }
+        if (count === 1 && typeof offer === "string" && offer.length <= 96) {
           const parts = offer.split(",").map((p) => p.trim());
           if (
             parts.length === 2 &&

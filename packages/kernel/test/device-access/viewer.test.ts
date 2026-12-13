@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -430,6 +431,12 @@ describe("device stream viewer", () => {
     expect(first.viewerProof).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(first.viewerProof).not.toBe(next.viewerProof);
     expect((await route(first.viewerProof)).statusCode).toBe(401);
+    const api = await k.http.inject({
+      method: "GET",
+      url: "/api/v1/me",
+      headers: { authorization: `Bearer ${first.viewerProof}` },
+    });
+    expect(api.statusCode).toBe(401);
     const { token } = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
     const pat = await k.http.inject({
       method: "POST",
@@ -448,6 +455,74 @@ describe("device stream viewer", () => {
     const v = viewer(id, {}, first.viewerProof);
     await v.context;
     v.ws.close();
+  });
+
+  it("never echoes malformed viewer offers or spends the legitimate ticket", async () => {
+    const id = await mint();
+    const proof = pairFor(id).viewerProof;
+    const rawUpgrade = (offer: string | string[]) =>
+      new Promise<void>((resolve, reject) => {
+        const req = request({
+          hostname: "127.0.0.1",
+          port: k.port,
+          path: `/device/stream?ticket=${id}`,
+          headers: {
+            Connection: "Upgrade",
+            Upgrade: "websocket",
+            "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+            "Sec-WebSocket-Protocol": offer,
+          },
+        });
+        req.once("error", reject);
+        req.once("response", (res) => {
+          res.resume();
+          reject(new Error("expected the viewer close code after upgrade"));
+        });
+        req.once("upgrade", (res, socket, head) => {
+          let bytes = head;
+          const read = (data: Buffer) => {
+            bytes = Buffer.concat([bytes, data]);
+            if (bytes.length < 4) return;
+            try {
+              expect(res.statusCode).toBe(101);
+              expect(res.rawHeaders.join(" ")).not.toContain(proof);
+              expect(res.headers["sec-websocket-protocol"]).toBeUndefined();
+              // The first frame is a close. No viewer data reached this client.
+              expect(bytes[0]).toBe(0x88);
+              expect(bytes.readUInt16BE(2)).toBe(4401);
+              resolve();
+            } catch (err) {
+              reject(err);
+            } finally {
+              socket.destroy();
+            }
+          };
+          socket.on("data", read);
+          socket.once("error", reject);
+          socket.once("end", () => reject(new Error("missing close frame")));
+          read(Buffer.alloc(0));
+        });
+        req.end();
+      });
+    for (const offer of [
+      proof,
+      viewerProtocol,
+      `${proof}, ${viewerProtocol}`,
+      `${viewerProtocol}, ${proof}, extra`,
+      `${viewerProtocol}, ${proof}, ${proof}`,
+      [viewerProtocol, proof],
+      `${viewerProtocol}, ${proof}x`,
+      `${viewerProtocol}, !${proof.slice(1)}`,
+      `${viewerProtocol},${" ".repeat(96)}${proof}`,
+    ]) {
+      await rawUpgrade(offer);
+      expect(await redis.exists(DEVICE_STREAM_TICKET_PREFIX + id)).toBe(1);
+    }
+    const accepted = viewer(id);
+    await accepted.context;
+    expect(accepted.ws.protocol).toBe(viewerProtocol);
+    accepted.ws.close();
   });
 
   it("requires the original session proof and consumes a matching ticket once", async () => {
@@ -481,6 +556,30 @@ describe("device stream viewer", () => {
     }
   });
 
+  it("closes an open viewer when the session lookup fails", async () => {
+    const viewers = k.app.get(DeviceStreamViewers);
+    const id = await mint();
+    viewers.recheckMs = 50;
+    const v = viewer(id);
+    try {
+      await v.context;
+      const failure = vi
+        .spyOn(
+          access as unknown as { liveViewer: (id: string, account: string) => Promise<boolean> },
+          "liveViewer",
+        )
+        .mockRejectedValueOnce(new Error("session store unavailable"));
+      try {
+        expect((await v.closed).code).toBe(1011);
+      } finally {
+        failure.mockRestore();
+      }
+    } finally {
+      v.ws.close();
+      viewers.recheckMs = VIEWER_RECHECK_MS;
+    }
+  });
+
   it("refuses expired proofs, disabled accounts and a failed session lookup", async () => {
     const expired = await mint();
     const key = DEVICE_STREAM_TICKET_PREFIX + expired;
@@ -494,7 +593,10 @@ describe("device stream viewer", () => {
     expect((await viewer(expired).closed).code).toBe(4401);
     const broken = await mint();
     const failure = vi
-      .spyOn(access, "takeTicket")
+      .spyOn(
+        access as unknown as { liveViewer: (id: string, account: string) => Promise<boolean> },
+        "liveViewer",
+      )
       .mockRejectedValueOnce(new Error("session store unavailable"));
     try {
       expect((await viewer(broken).closed).code).toBe(4401);

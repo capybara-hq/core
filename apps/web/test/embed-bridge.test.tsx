@@ -264,12 +264,12 @@ describe("createEmbedBridge", () => {
     // no timer had to run
     expect(fetchToken).toHaveBeenCalledTimes(2);
     expect(posted.at(-1)).toEqual({ protocol: EMBED_PROTOCOL, type: "token", token: "tok-2" });
-    // a second report right after is ignored, one after the cool-down renews again
+    // More reports queue exactly one renewal at the end of the cooldown.
     bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
     await flush();
     expect(fetchToken).toHaveBeenCalledTimes(2);
-    await clock.advance(EMBED_EXPIRED_MIN_MS);
     bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
+    await clock.advance(EMBED_EXPIRED_MIN_MS);
     await flush();
     expect(fetchToken).toHaveBeenCalledTimes(3);
     // only from this iframe, and only the bare message

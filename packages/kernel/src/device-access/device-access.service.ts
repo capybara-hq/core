@@ -962,11 +962,12 @@ export class DeviceAccessService {
     const bound = await viewerBinding(this.redis, scope, caller.extension);
     if (!bound || !(await this.liveViewer(bound.sessionId, scope.accountId)))
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
-    const ttl = Math.min(
-      DEVICE_STREAM_TICKET_TTL_SECONDS * 1000,
-      bound.proofExp * 1000 - Date.now(),
+    const now = Date.now();
+    const expiresAt = Math.min(
+      now + DEVICE_STREAM_TICKET_TTL_SECONDS * 1000,
+      bound.proofExp * 1000,
     );
-    if (ttl <= 0) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    if (expiresAt <= now) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const record: DeviceStreamTicket = {
       ...bound,
       orgId: d.orgId,
@@ -979,12 +980,17 @@ export class DeviceAccessService {
       service,
       extension: caller.extension,
     };
-    await this.redis.set(`${DEVICE_STREAM_TICKET_PREFIX}${id}`, JSON.stringify(record), "PX", ttl);
+    await this.redis.set(
+      `${DEVICE_STREAM_TICKET_PREFIX}${id}`,
+      JSON.stringify(record),
+      "PXAT",
+      expiresAt,
+    );
     const base = (this.config.get().http.publicUrl ?? "").replace(/\/+$/, "");
     return {
       id,
       url: `${base}/device/stream?ticket=${id}`,
-      expiresAt: new Date(Date.now() + ttl).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
     };
   }
 

@@ -12,8 +12,8 @@
  * - `panel-mode`: asks the right panel to enter or leave full mode (`full` must be a boolean); it takes
  *   effect only when the caller passes `onPanelMode` (embeds mounted in the `conversation.panel`
  *   slot), and is ignored from embeds in every other slot.
- * - `token-expired`: the page's ticket was refused; a new one is minted at once and sent as `token`
- *   (at most once per {@link EMBED_EXPIRED_MIN_MS}, never while a renewal runs).
+ * - `token-expired` requests renewal. During the cooldown, coalesce reports into one renewal
+ *   at the end of {@link EMBED_EXPIRED_MIN_MS}. A running renewal already covers new reports.
  * Sent to the iframe: `init` after the first load, `token` 60 s before the token expires (or at once
  * after a `token-expired`), `theme` on
  * a theme change, and to a `conversation.panel` embed (the caller passes `panelFull`) `panel-mode`
@@ -322,6 +322,7 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
   let renewing = false;
   /** A `token-expired` renewal ran within the last {@link EMBED_EXPIRED_MIN_MS}. */
   let cooling = false;
+  let queuedRenewal = false;
   let coolTimer: unknown;
   /** The panel mode this document was last told (undefined: not yet, or not a panel embed). */
   let toldFull: boolean | undefined;
@@ -422,11 +423,19 @@ export function createEmbedBridge(o: EmbedBridgeOptions): EmbedBridge {
   };
   /** The page reported its ticket refused: renew now, once per {@link EMBED_EXPIRED_MIN_MS}. */
   const renewNow = () => {
-    if (cooling || renewing || disposed || token === undefined) return;
+    if (renewing || disposed || token === undefined) return;
+    if (cooling) {
+      queuedRenewal = true;
+      return;
+    }
     cooling = true;
     coolTimer = timers.setTimeout(() => {
       cooling = false;
       coolTimer = undefined;
+      if (queuedRenewal) {
+        queuedRenewal = false;
+        renewNow();
+      }
     }, EMBED_EXPIRED_MIN_MS);
     void refresh();
   };
