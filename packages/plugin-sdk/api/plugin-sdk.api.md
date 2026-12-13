@@ -403,8 +403,7 @@ export interface Channel {
     update(args: ChannelSendArgs & {
         messageId: string;
     }): Promise<void>;
-    verify(args: {
-        config: unknown;
+    verify(args: ChannelCall & {
         signal: AbortSignal;
     }): Promise<{
         botUserId: string;
@@ -419,6 +418,50 @@ export const CHANNEL_EXTENSION_POINT = "channel@1";
 
 // @public
 export const CHANNEL_INBOUND_MODES: readonly ChannelInboundMode[];
+
+// @public
+export type ChannelApiRequest = {
+    platform: "slack";
+    method: "auth.test" | "users.info" | "conversations.open" | "chat.postMessage" | "chat.update" | "files.getUploadURLExternal" | "files.completeUploadExternal";
+} | {
+    platform: "telegram";
+    method: "getMe" | "getWebhookInfo" | "getUpdates" | "answerCallbackQuery" | "sendMessage" | "sendRichMessage" | "editMessageText" | "sendPhoto" | "sendDocument";
+} | {
+    platform: "lark";
+    method: "bot.info" | "tenant.query" | "login-tenant.query" | "messages.create" | "images.create" | "files.create";
+} | {
+    platform: "lark";
+    method: "users.get" | "messages.reply" | "messages.update";
+    id: string;
+};
+
+// @public
+export interface ChannelBroker {
+    readonly configVersion: string;
+    readonly credentialPresent: Readonly<Record<string, boolean>>;
+    openSocket(signal?: AbortSignal): Promise<{
+        platform: "slack";
+        socket: ExtensionWebSocket;
+    } | {
+        platform: "lark";
+        socket: ExtensionWebSocket;
+        serviceId: number;
+        clientConfig: {
+            pingInterval: number;
+            reconnectCount: number;
+            reconnectInterval: number;
+            reconnectNonce: number;
+        };
+    }>;
+    request(api: ChannelApiRequest, body?: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<Response>;
+    upload(reference: ChannelUploadReference, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
+}
+
+// @public
+export interface ChannelCall {
+    broker?: ChannelBroker;
+    config: unknown;
+}
 
 // @public
 export type ChannelCard = {
@@ -469,12 +512,19 @@ export type ChannelCard = {
 };
 
 // @public
-export interface ChannelConnectArgs {
-    config: unknown;
+export interface ChannelConnectArgs extends ChannelCall {
     connectionId: string;
     onEvent(e: InboundEvent): Promise<void>;
     signal: AbortSignal;
 }
+
+// Warning: (ae-forgotten-export) The symbol "placement" needs to be exported by the entry point index.d.ts
+//
+// @public
+export type ChannelCredentialDeclaration = z.infer<typeof placement>;
+
+// @public
+export function channelCredentialKey(item: ChannelCredentialDeclaration): string;
 
 // @public
 export interface ChannelFile {
@@ -488,8 +538,7 @@ export interface ChannelFile {
 export type ChannelInboundMode = "long_connection" | "webhook";
 
 // @public
-export interface ChannelSendArgs {
-    config: unknown;
+export interface ChannelSendArgs extends ChannelCall {
     idempotencyKey?: string;
     locale: Locale;
     message: OutboundMessage;
@@ -514,8 +563,7 @@ export class ChannelSendError extends Error {
 export type ChannelSendFailure = "auth" | "target_gone" | "rejected" | "too_large";
 
 // @public
-export interface ChannelSendFileArgs {
-    config: unknown;
+export interface ChannelSendFileArgs extends ChannelCall {
     file: ChannelFile;
     idempotencyKey?: string;
     locale: Locale;
@@ -531,10 +579,14 @@ export interface ChannelTarget {
 }
 
 // @public
+export type ChannelUploadReference = string & {
+    readonly [channelUpload]: true;
+};
+
+// @public
 export interface ChannelWebhook {
-    handle(args: {
+    handle(args: ChannelCall & {
         connectionId: string;
-        config: unknown;
         request: ChannelWebhookRequest;
         signal: AbortSignal;
     }): Promise<ChannelWebhookResult>;
@@ -2465,6 +2517,7 @@ export interface ExtensionImageGenerateResult {
 
 // @public
 export interface ExtensionManifest {
+    channelConnectionSchema?: z.ZodTypeAny;
     config?: {
         deployment?: z.ZodTypeAny;
     };
@@ -2588,6 +2641,7 @@ export interface ExtensionPermissions {
         read: true;
     };
     bus?: boolean;
+    channelCredentials?: ChannelCredentialDeclaration[];
     client?: boolean;
     conversations?: {
         subjects: true;
@@ -3332,6 +3386,9 @@ export interface IdentitySourceTenant {
     pattern?: string | undefined;
     placeholder?: string | undefined;
 }
+
+// @public
+export function identityTenantExchangeKey(policy: IdentityPolicy): string | undefined;
 
 // @public
 export const IMAGE_ASPECT_RATIOS: readonly ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16"];
@@ -5082,7 +5139,7 @@ export const PERMISSION_CATALOG: {
 export const PERMISSION_CATALOG_VERSION = 14;
 
 // @public
-export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "net", "kv", "lock", "bus", "queue", "outbox", "secrets", "secretReferences", "credentialPlacements", "channelCredentials", "pushDelivery", "identityPolicy", "secretsRawRead", "http", "tools", "silentTools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people", "personalCredentials"];
 
 // @public
 export const PERMISSION_FAMILIES: PermissionFamily[];
@@ -5284,6 +5341,7 @@ export interface PluginExtensionSection {
     client?: PluginClientSection;
     configSchemas?: {
         deployment?: JsonSchema;
+        channel?: JsonSchema;
     };
     entry: string;
     manifest: StaticExtensionManifest;
@@ -6352,6 +6410,15 @@ export type SetupCheckStatus = "ok" | "failing" | "unknown";
 export type SetupCheckTarget = {
     readonly kind: "channel-connection";
     readonly connectionId: string;
+    readonly probe?: (signal: AbortSignal) => Promise<{
+        ok: boolean;
+        botId?: string;
+        error?: "invalid_auth" | "not_authed" | "token_revoked" | "token_expired" | "account_inactive" | "missing_scope" | "not_allowed_token_type" | "ratelimited" | "unavailable";
+        scopes?: readonly string[];
+        teamId?: string;
+        enterpriseInstall?: boolean;
+    }>;
+    readonly credentialPresent?: Readonly<Record<string, boolean>>;
     readonly config: unknown;
 } | {
     readonly kind: "connector";
@@ -6686,6 +6753,24 @@ export function skillSandboxDir(name: string, digest: string, root?: string): st
 
 // @public
 export function skillSandboxPath(name: string, digest: string, path: string, root?: string): string;
+
+// @public
+export const SLACK_SOCKET_PROFILE: Readonly<{
+    readonly version: 1;
+    readonly discoveryOrigin: "https://slack.com";
+    readonly discoveryPath: "/api/apps.connections.open";
+    readonly method: "POST";
+    readonly selector: "url";
+    readonly protocol: "wss:";
+    readonly port: 443;
+    readonly hostPattern: "^wss-(?:primary|backup|[0-9]+)\\.slack\\.com$";
+    readonly redirect: "error";
+    readonly pingIntervalMs: 5000;
+    readonly initialMisses: 3;
+    readonly pongTimeoutMs: 5000;
+    readonly serverPingTimeoutMs: 30000;
+    readonly activity: "control-frames-only";
+}>;
 
 // @public
 export type SocketHandler = (socket: RouteSocket, req: Request, caller: RouteCaller, input: RouteInput) => void | Promise<void>;
