@@ -87,6 +87,22 @@ import { classifyKey, revocationView } from "./revocation-leases.js";
 export const permissionConfirmUrl = (name: string) =>
   `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
 
+/** Review the install first only if consent can unblock that revision. */
+function reviewInstallFirst(
+  decision: PermissionInventoryEntry["decision"],
+  placements: PermissionInventoryEntry["placements"] = [],
+): boolean {
+  return (
+    ["missing_grant", "awaiting_acknowledgement", "realm_uncovered", "auto_refused"].includes(
+      decision.status,
+    ) &&
+    decision.missingPurposes.length === 0 &&
+    !placements.some(
+      (p) => p.version === decision.revision.version && p.placement === "unavailable",
+    )
+  );
+}
+
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not installed`);
 const unavailable = (name: string, why: string) =>
@@ -265,7 +281,10 @@ export class ExtensionPermissions {
             version: row.candidate_version,
             sha512: row.candidate_sha512,
           })
-            ? await this.inventoryCandidate(row.name)
+            ? await this.inventoryCandidate(
+                row.name,
+                reviewInstallFirst(decision, placements.get(row.name)),
+              )
             : null,
         placements: placements.get(row.name) ?? [],
       });
@@ -862,7 +881,12 @@ export class ExtensionPermissions {
     if (!target) return this.installed(name);
     // The installed revision must be approvable before a staged upgrade can take its place.
     const [current] = await this.approvals.decisions(name);
-    if (!current?.wouldServe) return this.installed(name);
+    if (
+      current &&
+      reviewInstallFirst(current, (await this.isolation.replicaPlacements()).get(name))
+    ) {
+      return this.installed(name);
+    }
     const revision = await this.revisionOf(name, target);
     return {
       ...revision,
@@ -871,16 +895,23 @@ export class ExtensionPermissions {
     };
   }
 
-  private async inventoryCandidate(name: string): Promise<PermissionInventoryEntry["candidate"]> {
+  private async inventoryCandidate(
+    name: string,
+    reviewAfterInstall: boolean,
+  ): Promise<PermissionInventoryEntry["candidate"]> {
     const target = await this.stagedTarget(name);
     if (!target) return null;
-    const { version, sha512 } = target;
+    const candidate = {
+      version: target.version,
+      sha512: target.sha512,
+      ...(reviewAfterInstall && { reviewAfterInstall: true as const }),
+    };
     try {
       await this.revisionOf(name, target);
-      return { version, sha512 };
+      return candidate;
     } catch (error) {
       if (error instanceof ApiError && error.code === "extension.permission_review_unavailable")
-        return { version, sha512, unavailable: "unreadable" };
+        return { ...candidate, unavailable: "unreadable" };
       throw error;
     }
   }

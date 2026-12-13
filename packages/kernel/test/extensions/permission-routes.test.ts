@@ -2600,7 +2600,7 @@ describe("install candidates", () => {
       k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
     );
     await installed(name, "2.0.0");
-    expect(await candidate(name)).toMatchObject({ version: "3.0.0" });
+    expect(await candidate(name)).toMatchObject({ version: "3.0.0", reviewAfterInstall: true });
     const intermediate = await getReview(name);
     expect(intermediate.revision.version).toBe("2.0.0");
     const approval = await admin({
@@ -2637,6 +2637,50 @@ describe("install candidates", () => {
       k.app.get(ExtensionAdminOps).install(name, next.sha256, null),
     );
     expect(await candidate(name)).toBeNull();
+  });
+
+  it("reviews the candidate when the installed revision needs republishing", async () => {
+    const name = "pr-republish-stage";
+    await installed(name, "1.0.0", true);
+    const next = await stage(name, "2.0.0");
+    await asPlatform("stage a corrected package", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    expect((await getReview(name)).revision.version).toBe(next.revision.version);
+  });
+
+  it("reviews the candidate when the installed revision has unavailable placement", async () => {
+    const name = "pr-unplaced-stage";
+    await installed(name);
+    const next = await stage(name, "2.0.0");
+    await asPlatform("stage a replacement", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    const placements = vi
+      .spyOn(k.app.get(IsolationStatusReader), "replicaPlacements")
+      .mockResolvedValue(
+        new Map([
+          [
+            name,
+            [
+              {
+                replicaId: "unplaced",
+                version: "1.0.0",
+                host: "failing",
+                placement: "unavailable",
+                uncovered: {},
+                hostReasonRetired: false,
+                decision: { kind: "code", fullAccess: {}, unknownKeys: [], confirmable: false },
+              },
+            ],
+          ],
+        ]),
+      );
+    try {
+      expect((await getReview(name)).revision.version).toBe(next.revision.version);
+    } finally {
+      placements.mockRestore();
+    }
   });
 
   it("omits a staged revision without a package row", async () => {

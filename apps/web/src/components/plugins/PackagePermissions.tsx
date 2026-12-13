@@ -19,6 +19,7 @@ import {
   isPendingRevision,
   type PermissionInventoryEntry,
   pendingCandidate,
+  reviewCandidate,
 } from "../../lib/admin-permission-inventory";
 import {
   type CatalogItemVersion,
@@ -154,9 +155,10 @@ export function realmsOfDisclosure(
 export function revisionGrants(entry: PermissionInventoryEntry | undefined): RevisionGrant[] {
   if (entry === undefined) return [];
   // a host that cannot isolate it: no consent can let it run there, so no confirm link
-  const confirm = hasUnsupportedHost(entry)
-    ? {}
-    : { confirmHref: extensionPermissionConfirmHref(entry.plugin) };
+  const confirm =
+    hasUnsupportedHost(entry) && !reviewCandidate(entry)
+      ? {}
+      : { confirmHref: extensionPermissionConfirmHref(entry.plugin) };
   const out: RevisionGrant[] = [];
   const pending = isPendingRevision(entry);
   if (entry.approved !== null)
@@ -171,14 +173,14 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
         ? "partiallyRevoked"
         : "approved",
     running: entry.approved === null && !installedWaits,
-    ...(installedWaits && confirm),
+    ...(installedWaits && !reviewCandidate(entry) && confirm),
   });
   if (candidate)
     out.push({
       version: candidate.version,
       state: "pending",
       running: false,
-      ...(!installedWaits && confirm),
+      ...(reviewCandidate(entry) && confirm),
     });
   return out;
 }

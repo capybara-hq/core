@@ -54,7 +54,7 @@ export interface PermissionInventoryEntry {
   grant: { withdrawn: string[]; serving: string[] } | null;
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
   approved: (Revision & { generation: number }) | null;
-  candidate: (Revision & { unavailable?: "unreadable" }) | null;
+  candidate: (Revision & { unavailable?: "unreadable"; reviewAfterInstall?: true }) | null;
   placements: RevisionPlacement[];
 }
 
@@ -83,7 +83,8 @@ export const inventoryPluginHref = (entry: PermissionInventoryEntry) =>
 
 /** A held-back revision that cannot be confirmed: it must be republished with its purposes. */
 export const needsRepublish = (entry: PermissionInventoryEntry) =>
-  entry.status === "missing_purposes" || entry.decision.missingPurposes.length > 0;
+  !reviewCandidate(entry) &&
+  (entry.status === "missing_purposes" || entry.decision.missingPurposes.length > 0);
 
 /**
  * Where a held-back revision is acted on (#1512): the confirm page, unless it cannot be confirmed
@@ -113,7 +114,7 @@ export const pendingCandidate = (entry: PermissionInventoryEntry) =>
 
 /** The review endpoint addresses a blocked install before its staged update. */
 export const reviewCandidate = (entry: PermissionInventoryEntry) =>
-  entry.decision.wouldServe ? pendingCandidate(entry) : null;
+  entry.candidate?.reviewAfterInstall ? null : pendingCandidate(entry);
 
 /** Every replica of every entry lacks an isolation supervisor: a condition of the host, not a row. */
 export const hostWithoutSupervisor = (entries: PermissionInventoryEntry[]) => {

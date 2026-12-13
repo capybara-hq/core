@@ -889,7 +889,17 @@ export class ExtensionAdminOps {
           review?.consent.kind === "review" ||
           after.placement === "pending_review"
         ) {
-          if (!staged || superseded || supersedesCandidate(row, staged)) {
+          // A super admin may explicitly select a different build at the same precedence.
+          const explicitBuild =
+            staged &&
+            actor !== null &&
+            !actorTokenId &&
+            !opts.owner &&
+            !opts.bootstrap &&
+            semver.valid(pkg.version) &&
+            semver.valid(staged.version) &&
+            semver.eq(pkg.version, staged.version);
+          if (!staged || superseded || supersedesCandidate(row, staged) || explicitBuild) {
             await this.grants.setCandidate(name, revision);
           }
           return { changed: false, state: "enabled", pending: true };
