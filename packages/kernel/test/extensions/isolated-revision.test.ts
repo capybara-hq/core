@@ -28,6 +28,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { counterCodec } from "../../src/extensions/isolated/codecs/counter.js";
@@ -2409,3 +2410,12 @@ it.each([true, false])(
     }
   },
 );
+
+it("checks the compiled field level at isolated admission even for fixed origins", () => {
+  const changed = structuredClone(section);
+  const schema = changed.configSchemas?.deployment as {
+    properties: { token: Record<string, unknown> };
+  };
+  schema.properties.token["x-platform-only"] = true;
+  expect(() => assertIsolatedSection(changed)).toThrow(/override-level/);
+});

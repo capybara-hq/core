@@ -756,6 +756,12 @@ export class ExtensionPermissions {
     checkAcknowledgement(
       {
         hash: review.hash,
+        display: {
+          authority: "super_admin",
+          rows: policy.display.rows
+            .filter((row) => choices.some((c) => c.key === row.key))
+            .map((row) => ({ ...row, change: "regranted" as const })),
+        },
         acknowledge: choices.flatMap(({ realm }) => (realm === undefined ? [] : [realm])),
       },
       body.fullAccessAcknowledgement,
@@ -791,6 +797,9 @@ export class ExtensionPermissions {
         ...body.revision,
         generation: grant.generation,
         restored,
+        ...(body.fullAccessAcknowledgement?.platformCredentialKeys && {
+          platformCredentialKeys: body.fullAccessAcknowledgement.platformCredentialKeys,
+        }),
         realms,
         reviewHash: review.hash,
       },

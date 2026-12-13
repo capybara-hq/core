@@ -1023,6 +1023,15 @@ export class BootstrapReviewService {
     const byName = new Map(inputs.map((i) => [`${i.origin}:${i.name}`, i]));
     const grantable = (entry: BootstrapReviewEntry) =>
       entry.status === "approvable" || (entry.status === "revoked" && via === "cli");
+    if (
+      review.entries.some(
+        (entry) =>
+          (grantable(entry) || restore.includes(entry.name)) &&
+          entry.display?.rows.some((row) => row.platformCredential),
+      )
+    ) {
+      throw new Error("Platform credential grants require a signed-in super admin");
+    }
     // the entries to restore too: their install rows are locked here with the rest
     const names = [
       ...new Set([...review.entries.filter(grantable).map((entry) => entry.name), ...restore]),

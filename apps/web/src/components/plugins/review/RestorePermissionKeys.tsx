@@ -34,7 +34,11 @@ export function RestorePermissionKeys({
   restoration: ExtensionPermissionRestoration;
   disabled?: boolean;
   pending?: boolean;
-  onRestore: (keys: string[], realms: ReviewRealm[]) => Promise<void>;
+  onRestore: (
+    keys: string[],
+    realms: ReviewRealm[],
+    platformCredentialKeys?: string[],
+  ) => Promise<void>;
   onRefresh?: () => Promise<unknown>;
 }) {
   const t = useTranslations("admin.extensions.approve");
@@ -47,20 +51,32 @@ export function RestorePermissionKeys({
   const [checked, setChecked] = useState<ReviewRealm[]>([]);
   const [error, setError] = useState<{ message: string; stale: boolean }>();
   const rows = new Map(review.display.rows.map((row) => [row.key, row]));
+  const [platformChecked, setPlatformChecked] = useState(false);
+  const platformKeys = selected.filter((key) => rows.get(key)?.platformCredential);
+  const platformPending = platformKeys.length > 0 && !platformChecked;
+  const reviewText = useTranslations("catalog.admin.permissionReview");
   const selectedKeys = new Set(selected);
   const realms = restoration.choices.flatMap(({ key, realm }) =>
     selectedKeys.has(key) && realm !== undefined ? [realm] : [],
   );
   const show = (keys: string[]) => {
+    setPlatformChecked(false);
     setSelected(keys);
     setChecked([]);
     setError(undefined);
   };
   const submit = async () => {
-    if (pending || error?.stale || realms.some((realm) => !checked.includes(realm))) return;
+    if (
+      pending ||
+      error?.stale ||
+      platformPending ||
+      realms.some((realm) => !checked.includes(realm))
+    )
+      return;
     setError(undefined);
     try {
-      await onRestore(selected, realms);
+      if (platformKeys.length) await onRestore(selected, realms, platformKeys);
+      else await onRestore(selected, realms);
       show([]);
     } catch (cause) {
       const stale =
@@ -129,7 +145,11 @@ export function RestorePermissionKeys({
               <Button
                 variant="primary"
                 loading={pending}
-                disabled={error?.stale === true || realms.some((realm) => !checked.includes(realm))}
+                disabled={
+                  platformPending ||
+                  error?.stale === true ||
+                  realms.some((realm) => !checked.includes(realm))
+                }
                 onClick={() => void submit()}
               >
                 {t("restore.confirm")}
@@ -149,6 +169,14 @@ export function RestorePermissionKeys({
               </Text>
             ))}
           </Stack>
+          {platformKeys.length > 0 && (
+            <Checkbox
+              label={reviewText("platformConsent")}
+              checked={platformChecked}
+              disabled={pending}
+              onChange={setPlatformChecked}
+            />
+          )}
           {realms.map((realm) => (
             <Checkbox
               key={realm}

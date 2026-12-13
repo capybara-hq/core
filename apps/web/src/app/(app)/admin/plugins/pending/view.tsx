@@ -28,6 +28,7 @@ import { usePendingRevisionText } from "../../../../../components/plugins/review
 import {
   PermissionReviewSections,
   useAcknowledgeLabel,
+  usePlatformCredentialConsent,
 } from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
@@ -350,13 +351,16 @@ function ConfirmPermissionsDialog({
   const review = pending?.review;
   const [consent, setConsent] = useState<FullAccessAcknowledgement>();
   const [error, setError] = useState<string>();
-  const acknowledgement = fullAccessAcknowledgement(review, consent);
+  const realmAck = fullAccessAcknowledgement(review, consent);
+  const platform = usePlatformCredentialConsent(review, realmAck);
+  const acknowledgement = platform.ack;
   const needsAck = !!review?.acknowledge.length;
   const confirm = useAppMutation({
     fn: (body: Parameters<typeof confirmPending>[1]) => confirmPending(item.id, body),
     invalidates: () => pluginScopeChangeKeys(orgId),
   });
   const ready =
+    !platform.pending &&
     pending !== undefined &&
     !review?.blocked &&
     !read.isFetching &&
@@ -406,6 +410,7 @@ function ConfirmPermissionsDialog({
         <Text variant="prose">{t("confirmHint")}</Text>
         {pending !== undefined && (
           <PermissionReviewSections
+            platformConsent={platform.control}
             review={pending.review}
             version={pending.revision.version}
             plugin={item.name}
@@ -414,7 +419,7 @@ function ConfirmPermissionsDialog({
         {review !== undefined && needsAck && !review.blocked && (
           <Checkbox
             label={acknowledgeLabel(review.acknowledge)}
-            checked={acknowledgement !== undefined}
+            checked={realmAck !== undefined}
             onChange={(checked) =>
               setConsent(
                 checked ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,

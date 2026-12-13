@@ -659,6 +659,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
                 ctx.log.warn("Broker removed a reflected credential from an outbound response");
               }
             },
+            init.redirect,
           )
         : undefined;
     const credential =

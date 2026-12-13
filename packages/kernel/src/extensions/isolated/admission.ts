@@ -1,5 +1,6 @@
 import {
   CREDENTIAL_ORIGIN_KEYWORD,
+  credentialPlacementConfigError,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
@@ -13,6 +14,7 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
+import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
 
@@ -464,8 +466,22 @@ export function assertIsolatedSection(
     throw new Error("This extension declares a capability that requires trusted execution");
   }
   if (section.configSchemas?.deployment !== undefined) {
-    isolatedDeploymentSchema(section.configSchemas.deployment);
-  } else if (manifest.config.deployment.length) {
+    const schema = isolatedDeploymentSchema(section.configSchemas.deployment);
+    if (permissions?.credentialPlacements?.length) {
+      const levels = fieldLevels(schema);
+      const fields = new Map(configFields(schema).map((f) => [f.path, f.meta?.secret === true]));
+      const declared = new Map(manifest.config.deployment.map((f) => [f.path, f.secret]));
+      for (const placement of permissions.credentialPlacements) {
+        const error = credentialPlacementConfigError(placement, (path) => {
+          const secret = fields.get(path);
+          const level = pathLevel(levels, path);
+          if (level === undefined || secret === undefined || declared.get(path) !== secret) return;
+          return { secret, platformOnly: level === "platform" };
+        });
+        if (error) throw new Error(error);
+      }
+    }
+  } else if (manifest.config.deployment.length || permissions?.credentialPlacements?.length) {
     throw new Error("Isolated extensions must include a declarative deployment config schema");
   }
 }
