@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
 import { ISOLATED_MODEL_UPLOAD_BYTES, ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
+import type { ModelFailure } from "./codecs/model-events.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 import { recordEncoder, type StreamLimits, type StreamWriter } from "./rpc-stream.js";
 
@@ -306,7 +307,7 @@ export function childStorage(
  * promptly but withhold the RPC reply until the iterator confirms EOF.
  */
 export async function writeModelStream(
-  source: AsyncIterable<ModelStreamEvent>,
+  source: AsyncIterable<ModelStreamEvent | ModelFailure>,
   writer: StreamWriter,
   signal: AbortSignal,
   limits: StreamLimits,
@@ -332,7 +333,7 @@ export async function writeModelStream(
       const event = next.value;
       const start = event.type === "tool_call_start";
       const current = event.type === "tool_call_delta" || start ? event.id : undefined;
-      terminal = event.type === "message_complete";
+      terminal = event.type === "message_complete" || event.type === "model_error";
       if (start || terminal || current !== tool) writer.flush();
       await writer.append(encode(event));
       if (first || start || terminal) writer.flush();

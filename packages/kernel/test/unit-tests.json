@@ -109,6 +109,7 @@
   "extensions/isolated-lanes.test.ts",
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-metrics.test.ts",
+  "extensions/isolated-model-chat.test.ts",
   "extensions/isolated-model-credentials.test.ts",
   "extensions/isolated-model-upload.test.ts",
   "extensions/isolated-network-policy-cache.test.ts",
