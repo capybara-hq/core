@@ -140,7 +140,7 @@ export const USAGE = `Usage:
                                                desired active through db.provisionerUrl, one at
                                                a time; exits 1 only when a required bootstrap
                                                extension's login is not ready (others: warning)
-                                               The extensions commands write PostgreSQL, then
+                                               Extension changes write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)
   capybara plugins list                        List the plugins in the catalog (latest version,
