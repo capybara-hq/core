@@ -118,7 +118,6 @@ export {
   type FakeGitServerOptions,
   startFakeGitServer,
 } from "./fake-git-server.js";
-export { type FakeHostVerifySocket, fakeHostVerifySocket } from "./fake-host-verify-socket.js";
 export {
   encryptLarkWebhook,
   type FakeLarkAck,
@@ -183,13 +182,6 @@ export {
   type FakePet,
   startFakeOpenApiServer,
 } from "./fake-openapi-server.js";
-export {
-  expireApproval,
-  type FakeSigningKey,
-  fakeSigningKey,
-  forgeApproval,
-  retargetApproval,
-} from "./fake-signing.js";
 export {
   type FakeSlackAck,
   type FakeSlackCall,

@@ -149,10 +149,7 @@ export async function runDeviceServiceConformance(fixture: DeviceServiceFixture)
     await assert.rejects(ask("nobody"), `${when}: no service may answer requests`);
   };
   try {
-    assert(
-      rules.outsideSandbox === undefined && rules.approvals === undefined,
-      "the service baseline cannot carry outsideSandbox or per-call approvals",
-    );
+    assert(rules.outsideSandbox === undefined, "the service baseline cannot carry outsideSandbox");
     const before = await ifRunning();
     await assertStopped(before, null, "before any start");
     const again = await ifRunning();

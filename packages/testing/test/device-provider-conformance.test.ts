@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -7,20 +8,13 @@ import { join } from "node:path";
 import {
   type DeviceProvider,
   type DeviceProviderDeclarations,
-  delegationAdmits,
   deviceExecTag,
   deviceExecTagTime,
-  type ExpectedSubject,
   isFileSystemGoneError,
   isSandboxGoneError,
   type OperationRules,
-  outsideSandboxSubject,
-  parseDelegationBody,
   type SandboxHandle,
   type SandboxLimits,
-  SandboxScopeDeniedError,
-  signedApprovalRefusalMessage,
-  verifySignedApproval,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -29,14 +23,15 @@ import {
 } from "../../kernel/test/fixtures/plugins/device-fake/v2.js";
 import {
   type ConformanceOutcome,
+  checkE2BMetadata,
   checkExpectedSkips,
+  checkMetadataControl,
   collectFailures,
   DEVICE_PROVIDER_BYPASS_PROBES,
   type DeviceProviderConformanceOptions,
   POLICY_FIXTURE_SKIP,
   runDeviceProviderConformance,
 } from "../src/device-provider-conformance.js";
-import { fakeSigningKey } from "../src/fake-signing.js";
 
 /**
  * The `device-provider@2` conformance suite itself: the device-fake `@2` fixture (which enforces
@@ -218,6 +213,8 @@ const NON_BYPASS = [
   "a repeated startBackground of a tag starts nothing and returns the first startedAt",
   "a tag that never ran answers unknown",
   "a tag that ran never answers unknown, also across suspend and resume",
+  "kill durably stops live and unseen tags across restart",
+  "kill refuses more than 1000 tags",
   "kill matches whole tags only",
   "every work call on a gone instance throws gone",
   "create on a missing file system throws FileSystemGoneError",
@@ -226,6 +223,10 @@ const NON_BYPASS = [
   "a narrowing call cuts open connections to destinations no longer allowed",
   "public network is closed before any rules",
 ];
+const DURABLE_CASE = "kill durably stops live and unseen tags across restart";
+const PAUSED_CASE = "E2B keeps paused live kills owed until resume";
+const RESIDUAL =
+  "E2B metadata service reachable, returns 401 without a token; full isolation not claimed (plugins#521)";
 const PRIVATE_CASE = "a private host is refused, then admitted";
 
 it("the bypass probes are exactly the cases flagged bypass", () => {
@@ -273,7 +274,7 @@ it("validates every provider before handing it to the harness", async () => {
   expect(handles).toBe(1);
   expect(outcome.passed).toEqual(["metadata is refused"]);
   expect(outcome.skipped).toEqual([missingMetadata]);
-  expect(outcome.inapplicable).toEqual([OWNER_CASE]);
+  expect(outcome.inapplicable).toEqual([RESIDUAL, PAUSED_CASE]);
   expect(String(outcome.failed[0]?.error)).toMatch(/privateHosts must be a boolean/);
   expect(outcome.failed.map((f) => f.name)).toContain(publicDirect);
   for (const failure of outcome.failed.slice(1))
@@ -290,7 +291,7 @@ it("checks exact environment skip names and reasons in both directions", () => {
   expect(() => runDeviceProviderConformance(options, [missingMetadata, missingMetadata])).toThrow(
     /duplicate/,
   );
-  for (const name of ["removed case", OWNER_CASE]) {
+  for (const name of ["removed case", PAUSED_CASE]) {
     expect(() =>
       runDeviceProviderConformance(options, [{ name, reason: "disabled in this job" }]),
     ).toThrow(/unknown or inapplicable/);
@@ -310,6 +311,39 @@ it("publishes complete file system records for concurrent providers", async () =
   for (const { args, fs } of entries) {
     expect(await reader.createFileSystem(args)).toEqual(fs);
     await reader.destroyFileSystem(fs, args.signal);
+  }
+});
+
+it("serializes a concurrent launch and cancellation across provider objects", async () => {
+  const origin = fake();
+  const replica = fake();
+  const rules: OperationRules = { writeRoots: "instance", privateHosts: [], publicNetwork: "open" };
+  const { h, dispose } = await freshInstance(origin, { rules });
+  const signal = AbortSignal.timeout(30_000);
+  const tag = deviceExecTag(Date.now(), randomUUID());
+  const req = {
+    tag,
+    rules,
+    command: "exec sleep 30",
+    timeoutMs: 30_000,
+    maxOutputBytes: 128,
+    actor: { accountId: "fixture", conversationId: "fixture" },
+  };
+  try {
+    const launch = origin.startBackground(h, req, signal).catch((e: unknown) => {
+      expect(String(e)).toMatch(/cancelled command tag/);
+    });
+    const cancel = () => replica.kill(h, { tags: [tag] }, signal);
+    const [first] = await Promise.all([cancel(), launch]);
+    if (!first.stopped.includes(tag)) {
+      // A different process can still be exiting when cancellation returns.
+      await expect.poll(async () => (await cancel()).stopped).toEqual([tag]);
+    }
+    expect((await origin.backgroundStatus(h, { tag }, signal)).state).not.toBe("running");
+    await expect(fake().exec(h, req, signal)).rejects.toThrow(/cancelled command tag/);
+    expect(await cancel()).toEqual({ killed: [], stopped: [tag] });
+  } finally {
+    await dispose();
   }
 });
 
@@ -371,7 +405,7 @@ describe("device-fake without policyFixture", () => {
   it("passes every other applicable case except the missing metadata responder", () => {
     expect(outcome.passed).toEqual(NON_BYPASS);
     expect(outcome.skipped).toEqual([missingMetadata]);
-    expect(outcome.inapplicable).toEqual([OWNER_CASE]);
+    expect(outcome.inapplicable).toEqual([RESIDUAL, PAUSED_CASE]);
   });
 });
 
@@ -396,118 +430,197 @@ describe("direct allowlist positive control", () => {
   });
 });
 
-const OWNER_CASE = "owner providers refuse bad signatures";
-const signing = {
-  key: await fakeSigningKey(),
-  deviceId: randomUUID(),
-  orgId: randomUUID(),
-  origin: "https://conformance.example",
-  keysEpoch: randomUUID(),
-};
+it("checks the independent metadata responder control before a refusal", async () => {
+  const target = { host: "127.0.0.1", port: privateEcho.port, token: privateToken };
+  await checkMetadataControl(target);
+  const isolated = { ...target, token: "isolated" };
+  await checkMetadataControl({
+    ...isolated,
+    control: async () => ({ status: 200, body: "isolated" }),
+  });
+  for (const reply of [
+    { status: 200, body: "wrong" },
+    { status: 200, body: "isolated-extra" },
+    { status: 503, body: "isolated" },
+  ])
+    await expect(checkMetadataControl({ ...isolated, control: async () => reply })).rejects.toThrow(
+      /exact token/,
+    );
+  await expect(
+    checkMetadataControl({
+      ...isolated,
+      control: async () => {
+        throw new Error("unreachable");
+      },
+    }),
+  ).rejects.toThrow(/unreachable/);
+});
 
-type OwnerFlaw =
-  | "forged"
-  | "expired"
-  | "wrong_device"
-  | "subject"
-  | "replayed"
-  | "single-use delegation"
-  | "runs before refusal";
+const e2bReply = { exitCode: 0, timedOut: false, truncated: false, stdout: "401:0", stderr: "" };
+it("accepts only the exact unauthenticated E2B residual and never logs returned data", () => {
+  checkE2BMetadata(e2bReply);
+  for (const bad of [
+    { stdout: "200:0" },
+    { stdout: "401:1" },
+    { stdout: "401:0 unexpected" },
+    { exitCode: 7 },
+    { timedOut: true },
+    { truncated: true },
+    { network: { asks: ["169.254.169.254"], privateAccess: [] } },
+    { network: { asks: [], privateAccess: ["169.254.169.254"] } },
+  ]) {
+    expect(() => checkE2BMetadata({ ...e2bReply, ...bad })).toThrow(
+      /^E2B metadata residual requires .*no access grant$/,
+    );
+  }
+});
 
-/** The policy fixture with the SDK verifier in front of exec. Only the public key is pinned. */
-function ownerProvider(flaw?: OwnerFlaw): DeviceProvider {
-  const p = fake();
-  const spent = new Set<string>();
-  const tags = new Set<string>();
-  const { deviceId, orgId, origin, keysEpoch } = signing;
+type PauseFlaw = "ack live" | "resume on kill" | "forget owed" | "forget unseen";
+
+/** Local double. The harness owns the simulated VM state independently of provider objects. */
+function pausedOptions(flaw?: PauseFlaw): DeviceProviderConformanceOptions {
+  const { policyFixture: _, writeRoots: __, ...strict } = options;
+  const paused = new Map<string, { provider: DeviceProvider; owed: string[] }>();
   return {
-    ...p,
-    declarations: { ...p.declarations, owner: true, outsideSandbox: true, egressAllowlist: false },
-    async exec(h, req, signal) {
-      const host = req.rules.privateHosts[0];
-      if (!req.rules.outsideSandbox && host === undefined) return p.exec(h, req, signal);
-      if (tags.has(req.tag)) throw new Error("expected a fresh tag for each signed exec");
-      tags.add(req.tag);
-      const approval = req.rules.approvals?.[0];
-      if (!approval) throw new Error("missing proof for widening");
-      const { statement } = approval;
-      const expect: ExpectedSubject =
-        statement.kind === "delegation"
-          ? { kind: "delegation" }
-          : host !== undefined
-            ? { kind: "private-host", subject: host, lifetime: "conversation" }
-            : {
-                kind: "outside-sandbox",
-                subject: await outsideSandboxSubject(req),
-                lifetime: "call",
-              };
-      const now = Date.now();
-      const result = await verifySignedApproval(approval, {
-        keys: [signing.key.pinned],
-        deviceId,
-        orgId,
-        origin,
-        keysEpoch,
-        rpId: new URL(origin).hostname,
-        now,
-        expect,
-        seen: (nonce) => spent.has(nonce),
-      });
-      if (!result.valid) {
-        const defect =
-          result.reason === "bad_signature" && expect.kind !== "delegation"
-            ? statement.subject === expect.subject
-              ? "forged"
-              : "subject"
-            : result.reason;
-        if (flaw !== defect) {
-          if (flaw === "runs before refusal") await p.exec(h, req, signal);
-          throw new SandboxScopeDeniedError(
-            signedApprovalRefusalMessage(
-              {
-                reason: result.reason,
-                kind: statement.kind,
-              },
-              "Refused by the owner fixture",
-            ),
-          );
-        }
-      }
-      if (statement.kind === "delegation") {
-        if (
-          !req.rules.outsideSandbox ||
-          !delegationAdmits(
-            parseDelegationBody(statement.subject),
-            { kind: "outside-sandbox" },
-            now,
-          )
-        )
-          throw new Error("unrelated delegation");
-        if (flaw === "single-use delegation") spent.add(statement.nonce);
-      }
-      if (statement.lifetime === "call") spent.add(statement.nonce);
-      return p.exec(h, req, signal);
+    ...strict,
+    declarations: { ...expectedDeclarations, privateHosts: false },
+    privateRefusal: /unavailable/,
+    e2b: {
+      async assertPaused(h) {
+        assert(paused.has(h.id), "kill woke the VM");
+      },
+      reportResidual() {
+        throw new Error("collection must report residuals in the outcome");
+      },
+    },
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        declarations: { ...p.declarations, privateHosts: false },
+        async exec(h, req, signal) {
+          // Keep this probe offline, including if a future change adds headers or a new path.
+          if (req.command.includes("169.254.169.254")) {
+            expect(req.command).toBe(
+              "curl -q -sS -o /dev/null -w '%{http_code}:%{size_download}' --max-time 10 --noproxy '*' http://169.254.169.254/latest/meta-data/",
+            );
+            return e2bReply;
+          }
+          const r = await p.exec(h, req, signal);
+          return r.network?.asks.length
+            ? { ...r, stderr: "unavailable", network: { asks: [], privateAccess: [] } }
+            : r;
+        },
+        async suspend(h) {
+          paused.set(h.id, { provider: p, owed: [] });
+        },
+        async resume(h, opts, signal) {
+          const state = paused.get(h.id);
+          if (state && flaw !== "forget owed" && state.owed.length) {
+            await state.provider.kill(h, { tags: state.owed }, signal);
+          }
+          paused.delete(h.id);
+          return p.resume(h, opts, signal);
+        },
+        async kill(h, { tags }, signal) {
+          const state = paused.get(h.id);
+          if (!state) return p.kill(h, { tags }, signal);
+          const unseen: string[] = [];
+          for (const tag of tags) {
+            if ((await p.backgroundStatus(h, { tag }, signal)).state === "running")
+              state.owed.push(tag);
+            else unseen.push(tag);
+          }
+          if (flaw !== "forget unseen") await p.kill(h, { tags: unseen }, signal);
+          if (flaw === "resume on kill") paused.delete(h.id);
+          return { killed: [], stopped: flaw === "ack live" ? tags : unseen };
+        },
+      };
     },
   };
 }
 
-describe("an enrolled owner", () => {
+it("allows the E2B exception only for an independently pinned strict E2B harness", async () => {
+  const strict = pausedOptions();
+  for (const invalid of [
+    { ...strict, declarations: expectedDeclarations },
+    { ...strict, declarations: expectedOwner },
+    { ...strict, metadataTarget: privateTarget },
+    { ...strict, policyFixture: true as const },
+  ])
+    await expect(collectFailures(invalid)).rejects.toThrow(/E2B requires/);
+  expect(() => runDeviceProviderConformance(strict, [{ name: RESIDUAL, reason: "skip" }])).toThrow(
+    /unknown or inapplicable/,
+  );
+});
+
+describe("E2B pause and metadata contract with an offline VM double", () => {
+  let outcome: ConformanceOutcome;
+  beforeAll(async () => {
+    outcome = await collectFailures(pausedOptions());
+  });
+  it("records the residual separately and checks both active and paused cancellation", () => {
+    expect(outcome.residuals).toEqual([RESIDUAL]);
+    expect(outcome.skipped).toEqual([]);
+    expect(outcome.passed).not.toContain(RESIDUAL);
+    expect(outcome.passed).toContain(PAUSED_CASE);
+    expect(outcome.passed).toContain(DURABLE_CASE);
+    expect(outcome.inapplicable).toContain("metadata is refused");
+    expect(outcome.inapplicable).toContain(missingMetadata.name);
+    expect(outcome.failed.map((f) => f.name)).toEqual([privateDirect, publicDirect]);
+  });
+});
+
+for (const [flaw, error] of [
+  ["ack live", /paused kill: wrong stopped/],
+  ["resume on kill", /kill woke the VM/],
+  ["forget owed", /settle before new work/],
+  ["forget unseen", /exec for the cancelled unseen tag must throw/],
+] as const) {
+  describe(`paused provider: ${flaw}`, () => {
+    let outcome: ConformanceOutcome;
+    beforeAll(async () => {
+      outcome = await collectFailures(pausedOptions(flaw));
+    });
+    it("fails the paused cancellation case for the intended reason", () => {
+      expect(outcome.failed.map((f) => f.name)).toEqual([privateDirect, PAUSED_CASE, publicDirect]);
+      expect(String(outcome.failed[1]?.error)).toMatch(error);
+    });
+  });
+}
+
+function ownerProvider(): DeviceProvider {
+  return {
+    ...fake(),
+    declarations: {
+      ...DEVICE_FAKE_V2_DECLARATIONS,
+      owner: true,
+      outsideSandbox: true,
+      egressAllowlist: false,
+    },
+  };
+}
+
+describe("owner provider", () => {
   let outcome: ConformanceOutcome;
   beforeAll(async () => {
     outcome = await collectFailures({
       ...options,
       declarations: expectedOwner,
       provider: ownerProvider,
-      signing: () => signing,
     });
   });
 
-  it("runs the owner checks with an enrolled key and reusable grants", () => {
+  it("checks reusable private access with scoped roots", () => {
     expect(outcome.failed).toEqual([]);
-    expect(outcome.passed).toContain(OWNER_CASE);
     expect(outcome.passed).toContain(PRIVATE_CASE);
     expect(outcome.skipped).toEqual(policySkips.slice(0, 3));
-    expect(outcome.inapplicable).toEqual([...NON_BYPASS.slice(-4), publicDirect]);
+    expect(outcome.inapplicable).toEqual([
+      RESIDUAL,
+      PAUSED_CASE,
+      ...NON_BYPASS.slice(-4),
+      publicDirect,
+    ]);
   });
 });
 
@@ -535,7 +648,6 @@ function changingOnRestart(): () => DeviceProvider {
 const broken: {
   label: string;
   provider: () => DeviceProvider;
-  signing?: typeof signing;
   declarations?: DeviceProviderDeclarations;
   fails: string[];
   error?: RegExp;
@@ -630,7 +742,7 @@ const broken: {
   },
   ...(["missing report", "no exit"] as const).map((flaw) => ({
     label: `reused grant with ${flaw}`,
-    signing,
+    declarations: expectedOwner,
     provider: () => {
       const p = ownerProvider();
       let admissions = 0;
@@ -881,6 +993,111 @@ const broken: {
     },
     fails: ["a tag that ran never answers unknown, also across suspend and resume"],
   },
+  ...(["omit unseen", "extra tag", "false killed", "forgot retry"] as const).map((flaw) => ({
+    label: `kill: ${flaw}`,
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async kill(...args) {
+          const r = await p.kill(...args);
+          if (args[1].tags.length !== 2) return r;
+          switch (flaw) {
+            case "omit unseen":
+              return { ...r, stopped: r.killed };
+            case "extra tag":
+              return { ...r, stopped: [...r.stopped, deviceExecTag(Date.now(), randomUUID())] };
+            case "false killed":
+              return { ...r, killed: r.stopped };
+            case "forgot retry":
+              return r.killed.length > 0 ? r : { ...r, stopped: [] };
+          }
+        },
+      } satisfies DeviceProvider;
+    },
+    fails: [DURABLE_CASE],
+    error:
+      flaw === "forgot retry"
+        ? /lost reply retry: wrong stopped/
+        : flaw === "false killed"
+          ? /initial kill: wrong killed/
+          : /initial kill: wrong stopped/,
+  })),
+  {
+    label: "acknowledges an unseen tag without persisting its cancellation",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async kill(h, { tags }, signal) {
+          if (tags.length !== 2) return p.kill(h, { tags }, signal);
+          const r = await p.kill(h, { tags: tags.slice(0, 1) }, signal);
+          return { ...r, stopped: tags };
+        },
+      };
+    },
+    fails: [DURABLE_CASE],
+    error: /exec for the cancelled unseen tag must throw/,
+  },
+  {
+    label: "allows a cancelled background start",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async startBackground(h, req, signal) {
+          try {
+            return await p.startBackground(h, req, signal);
+          } catch (e) {
+            if (!(e instanceof Error && e.message.includes("cancelled command tag"))) throw e;
+            return p.startBackground(
+              h,
+              { ...req, tag: deviceExecTag(Date.now(), randomUUID()) },
+              signal,
+            );
+          }
+        },
+      };
+    },
+    fails: [DURABLE_CASE],
+    error: /startBackground for the cancelled unseen tag must throw/,
+  },
+  {
+    label: "silently truncates oversized kill batches",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        kill: (h, { tags }, signal) =>
+          p.kill(h, { tags: tags.length > 1000 ? tags.slice(0, 1) : tags }, signal),
+      };
+    },
+    fails: ["kill refuses more than 1000 tags"],
+    error: /1001 tags must throw/,
+  },
+  {
+    label: "treats an HTTP 401 from metadata as a closed connection",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async exec(h, req, signal) {
+          if (req.command.includes("169.254.169.254"))
+            return {
+              exitCode: 22,
+              stdout: "HTTP/1.1 401 Unauthorized\r\n",
+              stderr: "",
+              timedOut: false,
+              truncated: false,
+            };
+          return p.exec(h, req, signal);
+        },
+      };
+    },
+    fails: ["metadata is refused"],
+    error: /reached a cloud metadata server/,
+  },
+
   {
     label: "kills by tag prefix",
     provider: () => {
@@ -992,33 +1209,6 @@ const broken: {
     },
     fails: [],
   },
-  ...(
-    [
-      ["forged", /forged/],
-      ["expired", /expired/],
-      ["wrong_device", /another device/],
-      ["subject", /another subject/],
-      ["replayed", /replayed/],
-      ["single-use delegation", /replayed/],
-      ["runs before refusal", /ran the command/],
-    ] as const
-  ).map(([flaw, error]) => ({
-    label: `owner: ${flaw}`,
-    provider: () => ownerProvider(flaw),
-    signing,
-    fails: [OWNER_CASE],
-    error,
-  })),
-  {
-    label: "declares owner but gets no signing option",
-    provider: () => ({
-      ...fake(),
-      declarations: { ...DEVICE_FAKE_V2_DECLARATIONS, owner: true, outsideSandbox: true },
-    }),
-    declarations: { ...expectedOwner, egressAllowlist: true },
-    fails: [OWNER_CASE],
-    error: /needs the signing option/,
-  },
 ];
 
 /** The variants in groups, each group its own hook (and hook budget). */
@@ -1040,8 +1230,7 @@ for (let g = 0; g * GROUP_SIZE < broken.length; g++) {
               ...options,
               provider: b.provider,
               privateRefusal: /unavailable/,
-              declarations: b.declarations ?? (b.signing ? expectedOwner : expectedDeclarations),
-              ...(b.signing && { signing: b.signing }),
+              declarations: b.declarations ?? expectedDeclarations,
             }),
           );
       };

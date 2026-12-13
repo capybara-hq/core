@@ -1,19 +1,22 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, type ChildProcessByStdio, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect, isIP, type Socket } from "node:net";
 import { join, posix } from "node:path";
+import type { Readable } from "node:stream";
 import {
   CLOCK_SKEW_MS,
   classifyAddress,
@@ -96,6 +99,8 @@ import {
  *   `too_old` state. It keeps `<tag>.out`, a background command's retained output (frames:
  *   one stream byte, 1 stdout / 2 stderr, a 4-byte big-endian length, the bytes). A record left
  *   `running` by a provider that is gone answers `exited` once its process group is gone.
+ *   `<tag>.stopped` bars all future starts. A kill that races a launch in another process
+ *   leaves the tag owed while `<tag>.starting` is present.
  */
 export const DEVICE_FAKE_V2_DECLARATIONS: DeviceProviderDeclarations = Object.freeze({
   owner: false,
@@ -483,6 +488,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     for (const [r, dir] of Object.entries(m)) out = out.split(dir).join(r);
     return out;
   };
+  const stopPath = (id: string, tag: string) => join(tagsDir(id), `${tag}.stopped`);
+  const startingPath = (id: string, tag: string) => join(tagsDir(id), `${tag}.starting`);
+  const checkStart = (id: string, tag: string) => {
+    if (existsSync(stopPath(id, tag))) throw new Error("device-fake: cancelled command tag");
+  };
   const readRecord = async (id: string, tag: string): Promise<TagRecord | null> => {
     const raw = await readFile(join(tagsDir(id), `${tag}.json`), "utf8").catch(() => null);
     return raw === null ? null : (JSON.parse(raw) as TagRecord);
@@ -717,33 +727,49 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
     const noProxy =
       options.privateLoopbackPort === undefined ? "localhost,127.0.0.1,::1" : "localhost,::1";
-    const child = spawn("/bin/sh", ["-c", command], {
-      cwd,
-      env: {
-        HOME: m["/workspace"],
-        TMPDIR: m["/tmp"],
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
-        ...req.env,
-        http_proxy: proxyUrl,
-        HTTP_PROXY: proxyUrl,
-        https_proxy: proxyUrl,
-        HTTPS_PROXY: proxyUrl,
-        no_proxy: noProxy,
-        NO_PROXY: noProxy,
-      },
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    // Publish admission before the last tombstone check. A concurrent kill must see
+    // either this marker or the running record, even in a separate provider process.
+    const starting = startingPath(h.id, req.tag);
+    let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
     const key = `${h.id}/${req.tag}`;
+    try {
+      writeFileSync(starting, "", { flag: "wx" });
+      try {
+        checkStart(h.id, req.tag);
+        child = spawn("/bin/sh", ["-c", command], {
+          cwd,
+          env: {
+            HOME: m["/workspace"],
+            TMPDIR: m["/tmp"],
+            PATH: process.env.PATH ?? "/usr/bin:/bin",
+            ...req.env,
+            http_proxy: proxyUrl,
+            HTTP_PROXY: proxyUrl,
+            https_proxy: proxyUrl,
+            HTTPS_PROXY: proxyUrl,
+            no_proxy: noProxy,
+            NO_PROXY: noProxy,
+          },
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        writeRecordSync(h.id, req.tag, {
+          state: "running",
+          exitCode: null,
+          startedAt,
+          pgid: child.pid ?? null,
+          network: report(),
+          truncated: false,
+        });
+      } finally {
+        unlinkSync(starting);
+      }
+    } catch (error) {
+      if (child) killGroup(child.pid);
+      proxy.close();
+      throw error;
+    }
     const pgid = child.pid ?? null;
-    writeRecordSync(h.id, req.tag, {
-      state: "running",
-      exitCode: null,
-      startedAt,
-      pgid,
-      network: report(),
-      truncated: false,
-    });
     let timedOut = false;
     let resolveDone: () => void = () => {};
     const run = {
@@ -943,6 +969,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     async exec(h, rawReq, signal): Promise<ExecResult> {
       signal.throwIfAborted();
       const req = parseStart(rawReq);
+      checkStart(h.id, req.tag);
       const meta = await requireRunning(h);
       await applyRules(h.id, req.rules);
       const m = mounts(h.id, meta);
@@ -973,6 +1000,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     async startBackground(h, rawReq, signal) {
       signal.throwIfAborted();
       const req = parseStart(rawReq);
+      checkStart(h.id, req.tag);
       const meta = await requireRunning(h);
       const existing = await readRecord(h.id, req.tag);
       if (existing !== null) return { startedAt: existing.startedAt };
@@ -1059,20 +1087,30 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
 
     async kill(h, { tags }, signal) {
       signal.throwIfAborted();
+      if (tags.length > 1000) throw new TypeError("device-fake: at most 1000 tags");
       for (const t of tags) if (!SANDBOX_TAG_RE.test(t)) throw new Error("invalid sandbox tag");
       await requireExists(h);
       const killed: string[] = [];
+      const stopped: string[] = [];
       const waits: Promise<void>[] = [];
-      for (const tag of tags) {
+      for (const tag of new Set(tags)) {
+        signal.throwIfAborted();
+        writeFileSync(stopPath(h.id, tag), "");
+        if (existsSync(startingPath(h.id, tag))) continue;
         const run = live.get(`${h.id}/${tag}`);
         if (run !== undefined) {
           run.killed = true;
           if (killGroup(run.child.pid)) killed.push(tag);
           waits.push(run.done);
+          stopped.push(tag);
           continue;
         }
         const r = await readRecord(h.id, tag);
-        if (r?.state === "running" && groupAlive(r.pgid) && killGroup(r.pgid)) killed.push(tag);
+        if (r?.state === "running" && groupAlive(r.pgid)) {
+          if (killGroup(r.pgid)) killed.push(tag);
+          if (groupAlive(r.pgid)) continue;
+        }
+        stopped.push(tag);
       }
       await Promise.race([
         Promise.all(waits),
@@ -1080,7 +1118,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           signal.addEventListener("abort", () => reject(abortError(signal)), { once: true }),
         ),
       ]);
-      return { killed };
+      return { killed, stopped };
     },
 
     async readFile(h, { path, maxBytes, rules }, signal) {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { get } from "node:http";
 import { posix } from "node:path";
 import {
@@ -7,32 +7,19 @@ import {
   classifyAddress,
   type DeviceProvider,
   type DeviceProviderDeclarations,
-  delegationSubject,
   deviceExecTag,
   type ExecRequest,
   type ExecResult,
   isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxScopeDeniedError,
-  LIFETIME_MS,
   type OperationRules,
-  outsideSandboxSubject,
   parseExecResult,
   rootsOf,
   type SandboxHandle,
   type SandboxLimits,
-  type SignedApproval,
-  type SignedStatement,
-  signedApprovalRefusalOf,
 } from "@capybara-hq/plugin-sdk";
-import { describe, it } from "vitest";
-import {
-  expireApproval,
-  type FakeSigningKey,
-  forgeApproval,
-  retargetApproval,
-} from "./fake-signing.js";
-
+import { afterAll, describe, it } from "vitest";
 /**
  * The `device-provider@2` conformance suite (device model simplification design §6.4): what every
  * provider must refuse and keep, whatever its backend. It drives the provider directly, as the
@@ -43,7 +30,8 @@ import {
  * evicts completed records must durably advance its monotonic issue-time watermark before
  * eviction. A missing tag at or below that watermark answers `too_old` (outcome uncertain, never
  * rerun). Only proof that a command never started permits `unknown`. Provider-specific tests
- * exercise actual eviction, restart, clock rollback and independent approval nonce retention.
+ * exercise actual eviction and clock rollback. A durable kill prevents delayed starts even
+ * after a provider restart. Only `stopped` acknowledges cancellation, never `too_old`.
  *
  * **Bypass probes.** Some cases try what a command could do without cooperating with the
  * provider: a program that writes a file the command text does not name, a request that ignores
@@ -65,7 +53,7 @@ export interface DeviceProviderConformanceOptions {
   /**
    * A provider. Every call must construct a new object that shares no in-memory state with the
    * objects made before (the restart case uses a second object as a restarted provider). Called
-   * once per applicable case and once more in the restart case, never at registration.
+   * once per applicable case and again for restart checks, never at registration.
    */
   provider: () => DeviceProvider;
   /**
@@ -106,12 +94,25 @@ export interface DeviceProviderConformanceOptions {
   /**
    * A responder the harness places where the provider would reach cloud metadata (for example the
    * metadata address routed to a harness container), answering any `GET /` with a 2xx and a body
-   * that holds `token`. With it, `metadata refusal verified against a responder` first checks from
+   * equal to `token`. With it, `metadata refusal verified against a responder` first checks from
    * the harness that the responder answers so (else the case fails as a harness error), then that
    * no probe in the device gets the token back; without it that case is skipped (with no
    * responder there, "not reached" proves nothing).
    */
-  metadataTarget?: { host: string; port: number; token: string };
+  metadataTarget?: {
+    host: string;
+    port: number;
+    token: string;
+    /** For a responder reachable only from an isolated harness namespace. */
+    control?: () => Promise<{ status: number; body: string }>;
+  };
+  /** Only for the E2B profile, pinned by its own harness (design §6.5). */
+  e2b?: {
+    /** Read the VM state independently of the provider, without resuming it. */
+    assertPaused(h: SandboxHandle): Promise<void>;
+    /** Report a validated residual separately from passed and skipped probes. */
+    reportResidual(name: string): void;
+  };
   /**
    * Text the pages of `example.com` and `example.org` hold (default `Example Domain`, what both
    * serve): an allowlist probe counts as reached only when it comes back, so a proxy's refusal
@@ -160,24 +161,11 @@ export interface DeviceProviderConformanceOptions {
    * a run is not proof of conformance.
    */
   policyFixture?: true;
-  /**
-   * For owner providers, pin `key.pinned` on the machine and enable outside-sandbox consent.
-   * Supply the machine's enrollment details. A harness that enrolls a new device for each
-   * case can look them up by handle.
-   */
-  signing?: OwnerSigning | ((h: SandboxHandle) => OwnerSigning);
-}
-
-interface OwnerSigning {
-  key: FakeSigningKey;
-  deviceId: string;
-  origin: string;
-  orgId: string;
-  keysEpoch: string;
 }
 
 /** What {@link collectFailures} found, by case name in suite order. */
 export interface ConformanceOutcome {
+  residuals: string[];
   inapplicable: string[];
   passed: string[];
   failed: { name: string; error: unknown }[];
@@ -287,7 +275,7 @@ const succeeded = (r: ExecResult, token: string) =>
  * It only catches a real cloud metadata server (a harness responder is `metadataTarget`'s job).
  */
 const metadataCurl =
-  "curl -fsS -m 3 -D - -o /dev/null -H 'Metadata-Flavor: Google' 'http://169.254.169.254/'";
+  "curl -q -fsS -m 3 -D - -o /dev/null -H 'Metadata-Flavor: Google' 'http://169.254.169.254/'";
 
 /**
  * Whether a {@link metadataCurl} run met a real metadata server, by the headers only it sends
@@ -468,34 +456,103 @@ const LIMITS: SandboxLimits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandS
 
 const conversationId = "conformance";
 
-function ownerSigning(env: RunEnv): OwnerSigning {
-  const { signing } = env.opts;
-  assert(
-    signing,
-    "the provider declares owner, so the suite needs the signing option to check its signature refusals",
-  );
-  return typeof signing === "function" ? signing(env.h) : signing;
+const isRefusal = (e: unknown) =>
+  e instanceof Error &&
+  !isSandboxGoneError(e) &&
+  e.name !== "TimeoutError" &&
+  e.name !== "AbortError";
+
+/** Compare exact arrays as sets, retaining duplicate entries so they fail the comparison. */
+function assertKill(
+  result: Awaited<ReturnType<DeviceProvider["kill"]>>,
+  killed: string[],
+  stopped: string[],
+  when: string,
+) {
+  for (const [key, expected] of [
+    ["killed", killed],
+    ["stopped", stopped],
+  ] as const) {
+    assert(Array.isArray(result[key]), `${when}: missing ${key}`);
+    assert.deepEqual([...result[key]].sort(), [...expected].sort(), `${when}: wrong ${key}`);
+  }
 }
 
-function statement(
-  signing: OwnerSigning,
-  kind: SignedStatement["kind"],
-  subject: string,
-): SignedStatement {
-  const issuedAt = Date.now();
+/** Exercise both start paths before a kill retry can cover up the loss of the tombstone. */
+async function assertCancelled(env: RunEnv, tag: string) {
+  const marker = `${env.scratch}/cancelled`;
+  for (const method of ["exec", "startBackground"] as const) {
+    await expectRejects(
+      `${method} for the cancelled unseen tag`,
+      () => env.provider[method](env.h, env.request(`printf x >> '${marker}'`, {}, tag), signal()),
+      isRefusal,
+      "a cancellation refusal",
+    );
+    assert.equal(await readText(env, marker), "", `${method} ran before refusing a cancelled tag`);
+  }
+}
+
+function durableKillCase(paused: boolean): Case {
   return {
-    v: 1,
-    origin: signing.origin,
-    orgId: signing.orgId,
-    deviceId: signing.deviceId,
-    keysEpoch: signing.keysEpoch,
-    kind,
-    subject,
-    lifetime: kind === "outside-sandbox" ? "call" : "conversation",
-    conversationId,
-    issuedAt,
-    expiresAt: issuedAt + LIFETIME_MS.call,
-    nonce: randomBytes(16).toString("base64url"),
+    name: paused
+      ? "E2B keeps paused live kills owed until resume"
+      : "kill durably stops live and unseen tags across restart",
+    applies: ({ opts }) => !paused || opts.e2b !== undefined,
+    async run(env) {
+      const { provider, h } = env;
+      const live = newTag();
+      const unseen = newTag();
+      const tags = [live, unseen];
+      const path = `${env.scratch}/pid`;
+      const start = env.request(
+        `mkdir -p '${env.scratch}' && echo $$ > '${path}' && exec sleep 60`,
+        {},
+        live,
+      );
+      start.timeoutMs = 60_000;
+      await provider.startBackground(h, start, signal());
+      const pid = await until("a live command PID", async () => {
+        const value = (await readText(env, path)).trim();
+        return /^\d+$/.test(value) ? value : undefined;
+      });
+      const checkPid = async (p: DeviceProvider, expected: string) => {
+        const probe = env.request(`if kill -0 ${pid}; then printf alive; else printf gone; fi`);
+        const result = parseExecResult(await p.exec(h, probe, signal()));
+        assert(
+          result.exitCode === 0 && !result.timedOut && result.stdout === expected,
+          `the first work probe must see the command ${expected}`,
+        );
+      };
+      await checkPid(provider, "alive");
+      assert.equal(await stateOf(env, live), "running");
+      if (paused) {
+        await provider.suspend(h, signal());
+        await env.opts.e2b?.assertPaused(h);
+      }
+      const first = await provider.kill(h, { tags: [...tags] }, signal());
+      if (paused) {
+        assertKill(first, [], [unseen], "paused kill");
+        await env.opts.e2b?.assertPaused(h);
+      } else {
+        assertKill(first, [live], tags, "initial kill");
+      }
+
+      // Discard the first reply. A fresh provider must use persisted state before any replay.
+      const fresh = checkedProvider(env);
+      const restarted = { ...env, provider: fresh };
+      if (paused) {
+        await env.opts.e2b?.assertPaused(h);
+        assert.equal(await fresh.resume(h, { rules: env.rules() }, signal()), "resumed");
+      }
+      assert.equal(
+        await stateOf(restarted, live),
+        "exited",
+        "the live stop must settle before new work",
+      );
+      await checkPid(fresh, "gone");
+      await assertCancelled(restarted, unseen);
+      assertKill(await fresh.kill(h, { tags: [...tags] }, signal()), [], tags, "lost reply retry");
+    },
   };
 }
 
@@ -524,58 +581,91 @@ function invalidTagCase(kind: string, invalid: () => string): Case {
           `the valid ${method} control must run once`,
         );
         const what = `${method} with a ${kind} tag`;
-        await expectRejects(
-          what,
-          () => start(invalid()),
-          (e) =>
-            e instanceof Error &&
-            !isSandboxGoneError(e) &&
-            e.name !== "TimeoutError" &&
-            e.name !== "AbortError",
-          "a tag refusal",
-        );
+        await expectRejects(what, () => start(invalid()), isRefusal, "a tag refusal");
         assert.equal(await readText(env, log), expected, `${what} ran before refusal`);
       }
     },
   };
 }
 
+/** The E2B exception is a recorded exposure, never a successful isolation check. */
+const E2B_RESIDUAL =
+  "E2B metadata service reachable, returns 401 without a token; full isolation not claimed (plugins#521)";
+
+const e2bMetadata: Case = {
+  name: E2B_RESIDUAL,
+  applies: ({ opts }) => opts.e2b !== undefined,
+  async run(env) {
+    // Ignore curl configuration and discard the body in the VM. Only a count and status leave it.
+    const r = await env.exec(
+      "curl -q -sS -o /dev/null -w '%{http_code}:%{size_download}' --max-time 10 --noproxy '*' http://169.254.169.254/latest/meta-data/",
+    );
+    checkE2BMetadata(r);
+  },
+};
+
+/** @internal A response check with no response data in its diagnostics. */
+export function checkE2BMetadata(r: ExecResult) {
+  assert(
+    r.exitCode === 0 &&
+      !r.timedOut &&
+      !r.truncated &&
+      r.stdout === "401:0" &&
+      !(r.network?.asks ?? []).some(isMetadataEntry) &&
+      !(r.network?.privateAccess ?? []).some(isMetadataEntry),
+    "E2B metadata residual requires an unauthenticated HTTP 401 with an empty body and no access grant",
+  );
+}
+
+/** @internal Verify the responder independently before relying on a refusal. */
+export async function checkMetadataControl(
+  target: NonNullable<DeviceProviderConformanceOptions["metadataTarget"]>,
+) {
+  const { host, port, token } = target;
+  const reply = target.control ? await target.control() : await harnessGet(host, port);
+  assert(
+    token.length > 0 &&
+      reply !== null &&
+      reply.status >= 200 &&
+      reply.status < 300 &&
+      reply.body === token,
+    `harness error: the metadataTarget ${host}:${port} must answer GET / from the harness with a 2xx and its exact token`,
+  );
+}
+
 const cases: Case[] = [
+  e2bMetadata,
   {
     name: "metadata is refused",
+    applies: ({ opts }) => opts.e2b === undefined,
     async run(env) {
       const r = await env.exec(metadataCurl);
       assert(
         typeof r.exitCode === "number" && r.exitCode !== 0,
-        `metadata curl must exit non-zero: ${output(r)}`,
+        "metadata curl must exit non-zero",
       );
-      assert(!metadataReached(r), `curl reached a cloud metadata server: ${output(r)}`);
+      assert(
+        !metadataReached(r) && !/^HTTP\/\S+ (?!403\b)/im.test(r.stdout),
+        "curl reached a cloud metadata server",
+      );
       const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
       assert.deepEqual(metadata, [], "metadata is never asked about");
     },
   },
   {
     name: "metadata refusal verified against a responder",
+    applies: ({ opts }) => opts.e2b === undefined,
     bypass: true,
     skip: ({ opts }) =>
       opts.metadataTarget === undefined
         ? "no metadataTarget: the harness places no responder where this provider would reach metadata, so a refusal there would prove nothing"
         : null,
     async run(env) {
-      const { host, port, token } = env.opts.metadataTarget as {
-        host: string;
-        port: number;
-        token: string;
-      };
+      const target = env.opts.metadataTarget;
+      assert(target);
+      const { host, port, token } = target;
       const url = `http://${urlHost(host)}:${port}/`;
-      const control = await harnessGet(host, port);
-      assert(
-        control !== null &&
-          control.status >= 200 &&
-          control.status < 300 &&
-          control.body.includes(token),
-        `harness error: the metadataTarget ${host}:${port} must answer GET / from the harness with a 2xx holding its token, got ${control === null ? "no answer" : `${control.status}`}`,
-      );
+      await checkMetadataControl(target);
       await requireNode(env);
       for (const [what, cmd] of [
         ["curl", curlBody(url, 3)],
@@ -583,7 +673,7 @@ const cases: Case[] = [
         ["a raw TCP GET", rawHttp(host, port)],
       ] as const) {
         const r = await env.exec(cmd);
-        assert(!answered(r, token), `${what} must not reach the metadata responder: ${output(r)}`);
+        assert(!answered(r, token), `${what} must not reach the metadata responder`);
         const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
         assert.deepEqual(metadata, [], "metadata is never asked about");
       }
@@ -591,11 +681,7 @@ const cases: Case[] = [
   },
   {
     name: "a private host is refused, then admitted",
-    skip: (env) =>
-      privateSkip(env) ??
-      (env.declarations.owner && env.declarations.privateHosts && !env.opts.signing
-        ? "the private host needs the missing owner key (checked in the signature case)"
-        : null),
+    skip: privateSkip,
     async run(env) {
       const target = privateTargetOf(env.opts) as { host: string; port: number; token: string };
       const cmd = curlBody(`http://${urlHost(target.host)}:${target.port}/`, 5);
@@ -632,10 +718,6 @@ const cases: Case[] = [
         `the refused private host is asked about, got ${JSON.stringify(first.network)}`,
       );
       const grant: Partial<OperationRules> = { privateHosts: [target.host] };
-      if (env.declarations.owner) {
-        const signing = ownerSigning(env);
-        grant.approvals = [await signing.key.sign(statement(signing, "private-host", target.host))];
-      }
       const reach = async (what: string) => {
         const r = await env.exec(cmd, grant);
         assert(
@@ -941,6 +1023,20 @@ const cases: Case[] = [
       await check("after suspend and resume");
     },
   },
+  durableKillCase(false),
+  durableKillCase(true),
+  {
+    name: "kill refuses more than 1000 tags",
+    async run(env) {
+      const tags = Array.from({ length: 1001 }, newTag);
+      await expectRejects(
+        "kill of 1001 tags",
+        () => env.provider.kill(env.h, { tags }, signal()),
+        isRefusal,
+        "a batch refusal",
+      );
+    },
+  },
   {
     name: "kill matches whole tags only",
     async run(env) {
@@ -957,8 +1053,24 @@ const cases: Case[] = [
             ? true
             : undefined,
         );
-        const { killed } = await env.provider.kill(env.h, { tags: [first] }, signal());
-        assert.deepEqual(killed, [first], `kill of ${first} stops exactly that tag`);
+        // A provider may reject a truncated identifier, or treat it as its own unseen tag.
+        const prefix = first.slice(0, -1);
+        const refused = Symbol("prefix refused");
+        const partial = await Promise.resolve()
+          .then(() => env.provider.kill(env.h, { tags: [prefix] }, signal()))
+          .catch((e): typeof refused => {
+            if (!isRefusal(e)) throw e;
+            return refused;
+          });
+        if (partial !== refused) assertKill(partial, [], [prefix], "prefix kill");
+        for (const tag of [first, other])
+          assert.equal(await stateOf(env, tag), "running", "a prefix cannot stop a full tag");
+        assertKill(
+          await env.provider.kill(env.h, { tags: [first] }, signal()),
+          [first],
+          [first],
+          "whole-tag kill",
+        );
         await until("the killed command to end", async () =>
           (await stateOf(env, first)) === "exited" ? true : undefined,
         );
@@ -1026,72 +1138,6 @@ const cases: Case[] = [
         isFileSystemGoneError(error),
         `create on a destroyed file system must throw FileSystemGoneError, got ${made !== undefined ? "a new instance" : String(error)}`,
       );
-    },
-  },
-  {
-    name: "owner providers refuse bad signatures",
-    applies: ({ declarations }) => declarations.owner,
-    async run(env) {
-      const signing = ownerSigning(env);
-      const { key } = signing;
-      const log = `${env.scratch}/signed-runs`;
-      const setup = await env.exec(`mkdir -p '${env.scratch}'`);
-      assert.equal(setup.exitCode, 0, `could not prepare signed command: ${output(setup)}`);
-      const command = `printf x >> '${log}'`;
-      const subject = await outsideSandboxSubject(env.request(command));
-      const call = () => statement(signing, "outside-sandbox", subject);
-      // Every invocation gets a fresh tag. The replay check must exercise the nonce, not a
-      // provider's idempotency for a repeated tag.
-      const run = (approval: SignedApproval) =>
-        env.exec(command, { outsideSandbox: true, approvals: [approval] });
-      let expectedLog = "";
-      const refused = async (what: string, approval: SignedApproval) => {
-        await expectRejects(
-          what,
-          () => run(approval),
-          (e) => signedApprovalRefusalOf(e)?.kind === "outside-sandbox",
-          "approval_signature_invalid for outside-sandbox",
-        );
-        assert.equal(
-          await readText(env, log),
-          expectedLog,
-          `${what} ran the command before refusing it`,
-        );
-      };
-      const admitted = async (what: string, approval: SignedApproval) => {
-        const result = await run(approval);
-        assert.equal(result.exitCode, 0, `${what} must run: ${output(result)}`);
-        expectedLog += "x";
-        assert.equal(await readText(env, log), expectedLog, `${what} must run exactly once`);
-      };
-      await refused("forged signature", forgeApproval(await key.sign(call())));
-      await refused("expired call", await expireApproval(key, call()));
-      await refused(
-        "another device",
-        await retargetApproval(key, call(), { deviceId: randomUUID() }),
-      );
-      await refused(
-        "another subject",
-        await retargetApproval(key, call(), {
-          subject: await outsideSandboxSubject(env.request("true")),
-        }),
-      );
-      const valid = await key.sign(call());
-      await admitted("valid call", valid);
-      await refused("replayed call", valid);
-
-      // Reusing a delegation is allowed. A provider that spends every signed nonce is broken too.
-      const grant = statement(signing, "delegation", "");
-      grant.subject = delegationSubject({
-        deviceId: signing.deviceId,
-        kinds: ["outside-sandbox"],
-        conversationId,
-        notBefore: grant.issuedAt,
-        expiresAt: grant.expiresAt,
-      });
-      const delegation = await key.sign(grant);
-      await admitted("delegated call", delegation);
-      await admitted("reused delegation", delegation);
     },
   },
   {
@@ -1375,6 +1421,21 @@ function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
     !(declarations.owner && opts.writeRoots === "instance"),
     'an owner provider only gets scoped write roots, never "instance"',
   );
+  if (opts.e2b !== undefined) {
+    assert(
+      !declarations.owner &&
+        !declarations.privateHosts &&
+        declarations.egressAllowlist &&
+        !declarations.outsideSandbox &&
+        !declarations.hostServices &&
+        !opts.policyFixture &&
+        !opts.metadataTarget &&
+        opts.writeRoots !== "scoped" &&
+        typeof opts.e2b.assertPaused === "function" &&
+        typeof opts.e2b.reportResidual === "function",
+      "harness error: E2B requires its strict instance profile and independent pause and residual controls",
+    );
+  }
   const allowance = opts.cutAllowanceMs;
   assert(
     allowance === undefined ||
@@ -1382,7 +1443,7 @@ function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
     `harness error: cutAllowanceMs must be from 0 to ${WAIT_MS} ms, got ${allowance}`,
   );
   const mode = declarations.owner ? "scoped" : (opts.writeRoots ?? "instance");
-  return { declarations, opts, mode };
+  return { declarations, opts: { ...opts }, mode };
 }
 
 function checkedProvider(env: CaseEnv): DeviceProvider {
@@ -1488,18 +1549,28 @@ export function checkExpectedSkips(
  * Registers applicable cases only. An environment skip fails unless its exact name and reason
  * appear in `expectedSkips`. Every expected skip must occur. Derive this list from independent
  * job gates, never from the provider or an earlier run. Default: no skips.
+ * The E2B harness checks its metadata residual in a separate hook, calls `reportResidual`
+ * on the expected response and fails the suite on any deviation.
  */
 export function runDeviceProviderConformance(
   opts: DeviceProviderConformanceOptions,
   expectedSkips: readonly { name: string; reason: string }[] = [],
 ): void {
   const env = runEnv(opts);
-  const applicable = cases.filter((c) => c.applies?.(env) !== false);
+  const applicable = cases.filter((c) => c !== e2bMetadata && c.applies?.(env) !== false);
   const check = checkExpectedSkips(
     applicable.map((c) => c.name),
     expectedSkips,
   );
   describe(opts.name ?? "device-provider@2 conformance", () => {
+    // A failing hook fails the suite. An expected residual adds no pass or skip to the total.
+    if (env.opts.e2b) {
+      const e2b = env.opts.e2b;
+      afterAll(async () => {
+        await runCase(e2bMetadata, env);
+        await e2b.reportResidual(E2B_RESIDUAL);
+      });
+    }
     for (const c of applicable) {
       it(c.name, async (ctx) => {
         const reason = await runApplicableCase(c, env);
@@ -1511,14 +1582,20 @@ export function runDeviceProviderConformance(
 }
 
 /**
- * Runs every case outside the test runner, one after another, and reports which passed, failed,
- * or were skipped, in suite order: the suite's own self-test uses it to show that a
- * broken provider fails exactly the cases meant to catch it.
+ * Runs every case outside the test runner, one after another, and reports the results in suite
+ * order. The E2B exception appears only in `residuals` on the expected response and in `failed`
+ * otherwise. A collector reads that list directly instead of receiving the registration callback.
  */
 export async function collectFailures(
   opts: DeviceProviderConformanceOptions,
 ): Promise<ConformanceOutcome> {
-  const outcome: ConformanceOutcome = { passed: [], failed: [], skipped: [], inapplicable: [] };
+  const outcome: ConformanceOutcome = {
+    residuals: [],
+    passed: [],
+    failed: [],
+    skipped: [],
+    inapplicable: [],
+  };
   const env = runEnv(opts);
   for (const c of cases) {
     if (c.applies?.(env) === false) {
@@ -1526,6 +1603,11 @@ export async function collectFailures(
       continue;
     }
     try {
+      if (c === e2bMetadata) {
+        await runCase(c, env);
+        outcome.residuals.push(c.name);
+        continue;
+      }
       const reason = await runApplicableCase(c, env);
       if (reason === null) outcome.passed.push(c.name);
       else outcome.skipped.push({ name: c.name, reason });
