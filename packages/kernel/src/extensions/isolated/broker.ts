@@ -39,6 +39,7 @@ import type { CodecScope } from "./codecs/index.js";
 import type { ConfigCredentialBroker } from "./credential-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
+import { dispatchStorageStep } from "./object-store-broker.js";
 import type { PushBroker } from "./push-broker.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
@@ -1046,6 +1047,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         )
           return refuse();
         return options.credentials.issue(args[0], scope.credentialConfig, scope.codec, org, signal);
+      }
+      if (name === "objectStore.step") {
+        if (!scope.codec || !requester || scope.mode !== "deployment" || org !== undefined)
+          return refuse();
+        return dispatchStorageStep(scope.codec, requester, args, signal);
       }
       if (name === "push.deliver") {
         if (

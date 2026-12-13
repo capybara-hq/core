@@ -114,6 +114,7 @@ import {
   CodecRegistry,
   type CodecSinkBudget,
 } from "./codecs/index.js";
+import { objectStoreCodec } from "./codecs/object-store.js";
 import {
   configuredReply,
   type ProviderConfigured,
@@ -163,6 +164,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
+import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
   PgUpstreamAuthError,
@@ -173,6 +175,7 @@ import {
 import { resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
+import { reviewedStorageConfig } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
 const codecRegistry = new CodecRegistry();
@@ -183,6 +186,7 @@ for (const codec of [
   directoryCodec,
   filePreviewCodec,
   identitySourceCodec,
+  objectStoreCodec,
   pushProviderCodec,
   triggerSourceCodec,
   webSearchCodec,
@@ -248,6 +252,12 @@ const endpoints = z.discriminatedUnion("kind", [
     events: z.array(z.unknown()).max(64),
     visibleId: z.literal("trigger-source.visible"),
     subjectLinkId: z.literal("trigger-source.subjectLink").optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("object-store"),
+    id: z.literal("object-store"),
+    transport: z.literal("s3"),
+    uri: z.boolean(),
   }),
   z.strictObject({ kind: z.literal("context"), id: z.literal("context.provide") }),
   z
@@ -320,6 +330,7 @@ const KINDS = new Set([
   "context",
   "counter",
   "push-provider",
+  "object-store",
   "directory",
   "web-search",
   "web-fetch",
@@ -921,6 +932,7 @@ type CodecCall = {
   privateSearch?: boolean;
   credentialOperation?: CredentialConfig["operation"];
   confirmResult?: () => Promise<void>;
+  storage?: StorageBinding;
   /** The kernel's scheduling identity of a call without tool dispatch metadata (a sign-in's). */
   admission?: AdmissionIdentity;
   /** The invocation's result sink in bytes (a result larger than an RPC frame; plan task 3.2e). */
@@ -1273,6 +1285,15 @@ async function bind(
         // reservation exists yet. Drop this grant on handoff and start over on B.
         if (!setupCheck && lanes.frozen)
           await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
+        const storage = codecCall?.storage;
+        if (storage) {
+          if (!codec) throw new IsolatedRpcError("refused");
+          const live = grant;
+          const confirm = async () => (await live.confirm?.()) === true && !signal.aborted;
+          const reply = await lanes.invoke(id, () => [storage.request(codec, confirm)], scope);
+          // Redeem before releasing the grant. No signed result is a lane reply.
+          return (await storage.redeem(codec, reply)) as T;
+        }
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
           const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
@@ -1983,6 +2004,34 @@ async function bind(
           }),
         ),
       );
+      break;
+    }
+    case "object-store": {
+      reviewedStorageConfig(deploymentSchema, ctx.config);
+      const point = storageAdapter(descriptor.uri, async (op, signal) => {
+        const generation = ctx.config;
+        const config = reviewedStorageConfig(deploymentSchema, generation);
+        const storage = new StorageBinding(op, config, ctx.net, () => ctx.config === generation);
+        try {
+          return await send(
+            id,
+            [],
+            { config: {}, signal },
+            {
+              codecCall: {
+                point: objectStoreCodec.point,
+                method: op.method,
+                roles: ["api", "worker", "gateway"],
+                deployment: true,
+                storage,
+              },
+            },
+          );
+        } finally {
+          storage.close();
+        }
+      });
+      ctx.provide(objectStoreCodec.point, isolatedPoint(point));
       break;
     }
     case "push-provider": {

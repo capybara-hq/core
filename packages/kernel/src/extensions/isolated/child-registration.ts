@@ -1,4 +1,8 @@
-import type { IdentityExchangeReference, IdentitySource } from "@capybara-hq/plugin-sdk";
+import type {
+  BrokeredObjectStore,
+  IdentityExchangeReference,
+  IdentitySource,
+} from "@capybara-hq/plugin-sdk";
 import {
   type BrokeredPushProvider,
   CONNECTOR_EXTENSION_POINT,
@@ -43,6 +47,14 @@ import {
   identityCallbackReply,
   identityCallbackRequest,
 } from "./codecs/identity-source.js";
+import {
+  refuseStore,
+  storageHandle,
+  storageOperation,
+  storageProgress,
+  storageRequest,
+  storageStep,
+} from "./codecs/object-store.js";
 import { configuredReply, providerConfig } from "./codecs/provider-config.js";
 import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
 import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
@@ -268,6 +280,50 @@ export class ChildRegistrationLedger {
           // one connector per extension: its handler IDs are fixed
           const { descriptor, handlers } = this.connectors.register(impl as Connector);
           this.add(descriptor, handlers);
+          return;
+        }
+        if (point === "object-store@1") {
+          const provider = impl as BrokeredObjectStore;
+          const broker = this.invocationBroker;
+          if (
+            !broker ||
+            provider?.transport !== "s3" ||
+            typeof provider.execute !== "function" ||
+            (provider.uri !== undefined && typeof provider.uri !== "function")
+          )
+            throw new Error("Invalid brokered object store");
+          this.add(
+            { kind: "object-store", id: "object-store", transport: "s3", uri: !!provider.uri },
+            [
+              [
+                "object-store",
+                async (args, signal) => {
+                  if (args.length !== 1) return refuseStore();
+                  const request = storageRequest(args[0]);
+                  const op = storageOperation(request.operation);
+                  if (op.method === "uri") {
+                    if (!provider.uri) return refuseStore();
+                    return provider.uri(op.key);
+                  }
+                  return storageHandle(
+                    await provider.execute(
+                      op,
+                      async (action) =>
+                        storageProgress(
+                          await broker(
+                            "objectStore",
+                            "step",
+                            [request.handle, storageStep(action)],
+                            signal,
+                          ),
+                        ),
+                      signal,
+                    ),
+                  );
+                },
+              ],
+            ],
+          );
           return;
         }
         if (point === "directory@1") {
