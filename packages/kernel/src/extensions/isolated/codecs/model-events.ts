@@ -102,6 +102,9 @@ export function transportFailure(error: unknown) {
       case "draining":
       case "cancelled":
         return modelError("aborted");
+      case "failed":
+        // Includes kernel lane routing faults. Replacing vendor credentials cannot fix them.
+        return modelError("server");
       case "refused":
         return modelError("auth");
     }

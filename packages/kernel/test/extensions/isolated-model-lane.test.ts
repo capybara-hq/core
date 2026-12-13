@@ -349,7 +349,7 @@ it("keeps each isolated catalog private even when both orgs follow platform conf
   expect([...cache.keys()].filter((key) => key.startsWith("cache:capk:models:"))).toHaveLength(5);
 });
 
-it("refuses a worker invocation handed a lane with an API identity", async () => {
+it("reports a worker invocation handed an API lane as a server routing fault", async () => {
   const open = await ready("a");
   type Send = {
     sendInvoke(lane: { identity: { role?: string } }, ...args: unknown[]): Promise<unknown>;
@@ -364,7 +364,7 @@ it("refuses a worker invocation handed a lane with an API identity", async () =>
   const events = await open(request("echo:wrong"));
   try {
     await expect(events.next()).rejects.toMatchObject({
-      kind: "auth",
+      kind: "server",
     });
     expect(spy).toHaveBeenCalledOnce();
   } finally {

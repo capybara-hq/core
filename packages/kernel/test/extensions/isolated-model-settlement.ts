@@ -175,8 +175,8 @@ export async function rowSettlement(ctx: Settlement, thumbnail: Buffer, withdraw
       prompt: "cat",
       referenceImages: [{ mediaType: "image/png", data: thumbnail.toString("base64") }],
     });
-  // Only swap resolution inside this test. Purpose, enabled checks, hooks and accounting
-  // use the application's services. The fixture registry carries the config-free test grant.
+  // The app handles purpose mapping, hooks and accounting. The fixture registry
+  // permits model enablement and availability and has no budget admission service.
   const resolve = vi
     .spyOn(app.get(ProviderRegistry), "resolve")
     .mockImplementation(registry.resolve.bind(registry));

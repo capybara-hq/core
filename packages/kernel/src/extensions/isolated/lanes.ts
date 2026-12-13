@@ -1828,7 +1828,6 @@ export class IsolatedLanes {
         if (
           !scope ||
           model.sha512 !== lane.identity.modelFixtureSha512 ||
-          lane.identity.role !== scope.role ||
           lane.identity.mode !== scope.mode ||
           lane.identity.orgId !== scope.orgId ||
           !MODEL_TRANSFERS.has(model.method) ||
@@ -1838,6 +1837,9 @@ export class IsolatedLanes {
           (scope.mode === "deployment" && model.method !== "model.listModels")
         )
           throw new IsolatedRpcError("refused");
+        // A mismatched role is a local routing fault. Fail before dispatch without
+        // classifying it as a refusal from the credential broker.
+        if (lane.identity.role !== scope.role) throw new IsolatedRpcError("failed");
         call.follow(lane.ended);
         await untilAborted(model.confirm(), signal);
         if (signal.aborted || lane.invocations.get(invocation) !== scope)
