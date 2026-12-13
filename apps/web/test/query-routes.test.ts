@@ -98,6 +98,39 @@ describe("the route table", () => {
     expect(matchRoute("/chat/c%201")?.params.conversationId).toBe("c 1");
   });
 
+  it("prefetches usage only for an explicit org and a pinned UTC window as a super admin", () => {
+    const path = "/admin/capacity";
+    const to = "2025-12-13T16:00:00.000Z";
+    const reads = (suffix: string, me = ME) => {
+      const match = matchRoute(path + suffix);
+      if (!match) throw new Error("Missing capacity route");
+      return match.entry
+        .queries?.({
+          me,
+          orgId: null,
+          params: {},
+          search: match.search,
+          locale: "en",
+          cookie: () => undefined,
+          now: Date.parse(to),
+        })
+        .map((q) => q.queryKey);
+    };
+    const d = keys.deployment();
+    const valid = `?orgId=o2&to=${to}&page=3&size=50`;
+    expect(reads(valid, { ...ME, account: { ...ME.account, isSuperAdmin: false } })).toEqual([]);
+    for (const suffix of [
+      "",
+      "?orgId=o2",
+      `?to=${to}`,
+      `${valid}&orgId=o3`,
+      "?orgId=o2&to=2999-01-01T00:00:00Z",
+    ]) {
+      expect(reads(suffix)).toEqual([d.adminOrgs()]);
+    }
+    expect(reads(valid)).toEqual([d.adminOrgs(), d.extensionUsage("o2", to, 3, 50)]);
+  });
+
   it("prefetches the provider detail’s reads only for super admins", () => {
     const match = matchRoute("/admin/capabilities/models/model-fake");
     expect(match?.entry.pattern).toBe("/admin/capabilities/models/[plugin]");

@@ -19,6 +19,12 @@ const columns: Column<Row>[] = [
   { key: "n", header: "数量", cell: (r) => r.n, align: "right" },
 ];
 
+it("marks secondary headers and their cells together for narrow table containers", () => {
+  render(<Harness columns={columns.map((c) => (c.key === "n" ? { ...c, secondary: true } : c))} />);
+  expect(document.querySelectorAll("th[data-secondary]")).toHaveLength(1);
+  expect(document.querySelectorAll("td[data-secondary]")).toHaveLength(rows.length);
+});
+
 type Props = Partial<React.ComponentProps<typeof DataTable<Row>>>;
 
 function Harness(props: Props & { initial?: string[] }) {

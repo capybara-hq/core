@@ -135,6 +135,12 @@
   border-spacing: 0;
   table-layout: auto;
 }
+/* Secondary fields stay in row detail when the page body cannot fit the full table. */
+@container cb-body (max-width: 791px) {
+  .cb-table-el :is(th, td)[data-secondary] {
+    display: none;
+  }
+}
 .cb-table-el th {
   position: sticky;
   top: 0;

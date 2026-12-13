@@ -157,6 +157,7 @@ describe("the path level follows navigation (maintainer decision 2026-11-29)", (
     expect(first).toContain("/account/profile");
   });
   it("marketplace tabs and capability sections are peers, while model details have a back path", () => {
+    expect(pathLevel("/admin/capacity")).toBe("first");
     expect(pathLevel("/admin/marketplace/sources")).toBe("first");
     expect(pathLevel("/admin/capabilities/models")).toBe("first");
     expect(pathLevel("/admin/capabilities/web-tools")).toBe("first");

@@ -694,6 +694,12 @@ export const keys = {
   },
   deployment() {
     const all = ["deployment"] as const;
+    const extensionUsageWindow = (orgId: string, to: string): readonly unknown[] => [
+      ...all,
+      "extensionUsage",
+      orgId,
+      to,
+    ];
     return {
       all: all as readonly unknown[],
       /** The platform's public description (`GET /api/v1/meta`: its name and icons). */
@@ -806,6 +812,13 @@ export const keys = {
       /** The admin overview's 运行状况 (polled while the page shows). */
       adminIsolation: (): readonly unknown[] => [...all, "adminIsolation"],
       adminHealth: (): readonly unknown[] => [...all, "adminHealth"],
+      extensionUsageWindow,
+      extensionUsage: (
+        orgId: string,
+        to: string,
+        page: number,
+        size: number,
+      ): readonly unknown[] => [...extensionUsageWindow(orgId, to), page, size],
       /** The admin overview's 用量 in the reader's zone (the days are calendar days in it). */
       adminUsage: (tz: string): readonly unknown[] => [...all, "adminUsage", tz],
       adminUsageCounters: (orgId: string, tz: string): readonly unknown[] => [

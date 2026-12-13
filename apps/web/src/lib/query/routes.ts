@@ -33,6 +33,7 @@ import { chosenDeviceId, type Device, type DeviceList, deviceHasOwner } from "..
 import { EVAL_RUNS_PREFIX, type EvalSetDetail } from "../evals";
 import { pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
+import { usageUrl } from "../extension-usage";
 import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
@@ -173,6 +174,7 @@ import {
   evalSetQuery,
   evalSetsQuery,
 } from "./evals";
+import { extensionUsageQuery } from "./extension-usage";
 import { setupRequestQuery } from "./from-template";
 import { inboxQuery, skillChangeQuery } from "./inbox";
 import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "./library";
@@ -500,6 +502,17 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(platformAuditQuery(platformAuditFirstPage())),
           ]
         : [],
+  },
+  {
+    pattern: "/admin/capacity",
+    queries: ({ me, search, now }) => {
+      if (!superAdmin(me)) return [];
+      const url = usageUrl(search, now);
+      return [
+        q(adminOrgsQuery()),
+        ...(url.filters.orgId && url.filters.to ? [q(extensionUsageQuery(pagedArgsOf(url)))] : []),
+      ];
+    },
   },
   {
     pattern: "/admin/usage",
