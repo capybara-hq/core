@@ -22,6 +22,13 @@ Conversation targets use `TargetOption.launch` and `TargetOption.answer`. Bind e
 `external_request` to its `treeId` and `turnId`. Use `localAgentModePolicy` for defaults
 and authority requirements. A mode change requires a fresh launch after a confirmed stop.
 
+Report terminal trees with `tree_ended`. Keep stops owed until an exact `stopTree` receipt.
+`ConversationTarget.send` and `answer` return void on acceptance or `{ code: "tree_gone" }`
+for definite rejection before acceptance. Use `parseConversationTargetResult` at the boundary.
+Never replay accepted or uncertain turns. Supply the trusted `DEVICE_SERVICE_PLACEMENT_ENV`
+at daemon startup. Seal placements at `LOCAL_AGENT_PLACEMENT_TREE_LIMIT` (4,096) distinct
+IDs and retain tombstones until verified retirement and replacement.
+
 Use tags with `backgroundStatus`, `backgroundTail` and `kill`. Use `ExecActor`,
 `parseExecRequest` and `parseExecResult` for command attribution and validation.
 Generate each new command tag with `deviceExecTag(Date.now(), randomUUID())`.

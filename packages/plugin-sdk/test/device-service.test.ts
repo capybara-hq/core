@@ -3,6 +3,7 @@ import {
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_FILES_DIGEST_VECTOR,
   DEVICE_SERVICE_MAX_MESSAGE,
+  DEVICE_SERVICE_PLACEMENT_ENV,
   DEVICE_SERVICE_RESTORE_MAX_AGE_MS,
   DEVICE_SERVICE_ROLL_CHECK,
   DEVICE_SERVICE_SOCKET_ENV,
@@ -15,6 +16,7 @@ import {
   encodeServiceRequestEnvelope,
   encodeViewerContext,
   isRollCheck,
+  LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
   parseConversationDeleted,
   parseRollCheck,
   parseServiceAdmission,
@@ -43,6 +45,8 @@ describe("device service framing", () => {
   it("exposes the protocol constants", () => {
     expect(DEVICE_SERVICE_SOCKET_ENV).toBe("CAPYBARA_SERVICE_SOCKET");
     expect(DEVICE_SERVICE_STATE_ENV).toBe("CAPYBARA_SERVICE_STATE");
+    expect(DEVICE_SERVICE_PLACEMENT_ENV).toBe("CAPYBARA_SERVICE_PLACEMENT");
+    expect(LOCAL_AGENT_PLACEMENT_TREE_LIMIT).toBe(4096);
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
     expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream", "refreshDeadline", "stopTree"]);
   });
@@ -54,6 +58,7 @@ describe("device service framing", () => {
     for (const envelope of [
       { kind: "stream" },
       { ...plain, extra: 1 },
+      { ...plain, placementId: "chosen-by-client" },
       { ...plain, approvals: [] },
       { ...plain, approvals: [{}] },
     ])

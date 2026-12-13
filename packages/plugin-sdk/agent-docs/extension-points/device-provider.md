@@ -55,6 +55,20 @@ keeps the provider that made it and a file system that outlives its instances.
   to fence an exact tree even before launch. After cancelling its queue and confirming all
   descendants have exited, echo that tree and repeat the acknowledgement on retry. Leave
   the daemon running.
+- The supervisor supplies `DEVICE_SERVICE_PLACEMENT_ENV` at host daemon startup. Preserve
+  the active placement and state across ordinary restarts. Reject tree work on absent or
+  mismatched placement. Never select a placement from a plugin request or the first admission.
+- Reserve each tree ID before launch. Count live, pending and stopped IDs, including unseen
+  stop reservations, against `LOCAL_AGENT_PLACEMENT_TREE_LIMIT` (4,096). At capacity
+  durably seal the placement to new launches and request replacement. Continue existing
+  controls and cleanup without killing siblings. A sealed placement may acknowledge an
+  unknown stop without another row only with proof the tree is absent.
+- Never evict tombstones by age, count, expiry, idle, restart or conversation deletion.
+  Keep one current bucket per service. Compact the prior bucket atomically only after
+  irreversible durable retirement, verified termination of all old work and queues, and
+  replacement with a new placement. The fence must reject every old launch across restarts
+  and let the machine acknowledge repeated stops. Retain owed receipts and never replay
+  retired admissions or superseded revisions.
 - Implement `report(device, signal)` for display. An optional project picker uses `list` and
   `scan`. Throw `ProjectPathRefusedError` when the directory cannot be served.
 

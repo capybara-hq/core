@@ -172,6 +172,21 @@ export const DEVICE_SERVICE_SOCKET_ENV = "CAPYBARA_SERVICE_SOCKET";
 /** Names the service's state directory (its own data, its write root; not where its code is). */
 export const DEVICE_SERVICE_STATE_ENV = "CAPYBARA_SERVICE_STATE";
 /**
+ * The trusted active placement ID set by the supervisor on host daemon startup.
+ * Preserve it across ordinary restarts. Refuse tree work if it is missing or mismatched.
+ * A plugin environment, admission or control message can never select or rotate a placement.
+ */
+export const DEVICE_SERVICE_PLACEMENT_ENV = "CAPYBARA_SERVICE_PLACEMENT";
+/**
+ * Maximum distinct tree IDs in one local-agents placement. Reserve each ID before launch.
+ * Include pending, live and stopped trees, including stops received before launch. At the
+ * limit durably seal against new launches and request replacement without evicting entries
+ * or stopping live siblings. Continue controls and cleanup. A sealed placement can acknowledge
+ * an unrecorded stop without allocating a row only when it can prove the tree absent.
+ */
+export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
+
+/**
  * Names the device's workspace root. Every provider sets it for every service (a spec cannot set
  * it); a service confines the files it takes in (uploads) and lets out (downloads) to it.
  */

@@ -1293,7 +1293,12 @@ export interface DeviceProvider {
   /**
    * Required for host services. Fence this placement and tree durably against late starts,
    * even when unseen. Cancel queued work and confirm all descendants have exited before
-   * echoing the tree, including on retries. Keep the fence through the admission replay horizon.
+   * echoing the tree, including on retries. A `tree_ended` notice cannot discharge this stop.
+   * Persist exact tombstones across restarts without time or count eviction, even after
+   * expiry, idle or deletion. At the placement limit seal against new launches and keep
+   * processing stops. Compact only after verified retirement and installation of a new
+   * placement. The old placement must durably refuse all launches and still acknowledge
+   * repeated stops.
    * Never stop the daemon or infer that descendants exited because the daemon restarted.
    */
   stopTree?(h: SandboxHandle, tree: TreeStop, signal: AbortSignal): Promise<TreeStop>;

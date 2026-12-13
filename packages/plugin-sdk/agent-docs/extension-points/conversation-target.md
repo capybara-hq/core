@@ -12,9 +12,30 @@ Contract: ConversationTarget (`conversation-target.ts`), with the external-conve
 
 A provider lets people start and continue conversations with an agent that runs on one of their own devices, and mirrors that agent's work into Capybara. Implement `ConversationTarget`: `targets` lists what the person can start (a `key` matching `^[a-z0-9][a-z0-9-]{0,62}$`, a label, and per personal device the models, efforts, modes and defaults), `start` begins a conversation with its first message, `send` adds a later one (`interrupt` asks to stop the current turn first), `answer` delivers the person's pick for an `external_request`, `stop` ends the current turn, and `deleted` tells the target to release what it holds. Every call carries `orgId`, `accountId`, the effective `config`, an abort `signal` and `person`: the kernel's handle of the person, live only during the call. Combine it with the call's `deviceId` into a `DevicePersonScope` to reach that person's host services; a handle kept past the call is refused.
 
-Calls arrive at least once. `start` and `send` are idempotent by `messageId`, `answer` by `requestId`: a repeat must not run the message or answer twice. A method resolves once the target accepted the work; the answer arrives later as events.
+Deduplicate `start` and `send` by `messageId` and `answer` by `requestId`. Return void on
+acceptance. Only a definite rejection before accepting a send or answer may return
+`{ code: "tree_gone" }`. Validate that value with `parseConversationTargetResult`.
+An error message, malformed reply or timeout cannot establish rejection. Never replay
+accepted or uncertain turns. A stale answer closes the request and never relaunches.
+
+Only the kernel may choose a new launch. For a definitely rejected send it first fences
+the original tree and confirms its stop. It may then evaluate fresh admission once for
+the same `messageId` and a new `treeId`. Retain the previous initiator after tree death.
+Require explicit owner takeover after delegated work, owner review for an elevated
+person launch and a current grant for every agent launch.
 
 Mirror the target's work with `ctx.conversations`, which a provider gets without `permissions.conversations`: `appendExternal` appends `ExternalEvent`s (`external_message` from the assistant, `external_activity` with a status of `running`, `done` or `failed`, `external_request` with the options the person picks from, `external_request_closed` closing a request the target no longer needs an answer to (reason `cancelled`, `expired` or `superseded`: the turn was stopped or interrupted, the process restarted; the kernel resolves its inbox item and refuses later answers, and closing an unknown or answered request does nothing), `external_turn` ending a turn as `ended` or `failed`), `setExternalState` sets `running`, `waiting`, `idle` or `ended`, and `streamExternalText` sends a live hint whose `text` is the full partial text so far (it may be lost; the final text goes through `appendExternal`). The kernel writes the person's own messages and their answers to requests; the extension never appends them. Keep ids stable (`messageId`, `activityId`, `requestId`) so a repeated append updates, not duplicates. Limits (`EXTERNAL_EVENT_LIMITS`): at most 50 events per call, 64 KiB for a `text` or `detail`, 200 characters for a title; `parseExternalEvents` checks them.
+
+Publish one `tree_ended` notice per terminal tree through the durable epoch and cursor
+outbox after persisting the tombstone, cancelling queued turns, closing requests and
+verifying descendant exit. Idle and ordinary turn endings do not qualify. Include
+`service`, `placementId`, `treeId` and one of `exited`, `expired`, `interrupted` or `failed`
+in `reason`. Optional `error` is a user-safe summary of at most 1,024 UTF-8 bytes. Omit
+prompts, credentials and process output. Render sanitized text as plain text.
+
+Match the authenticated org, device, service, placement and conversation to an existing
+tree. Ignore stale and duplicate notices. End further turn admission and refreshes for
+that tree. A stop remains owed until the exact `stopTree` reply for the original binding.
 
 For local agents, use `TargetOption.launch` for an agent and mode. Check the pair with
 `localAgentModePolicy`. A person can request a mode change by stopping the old tree and

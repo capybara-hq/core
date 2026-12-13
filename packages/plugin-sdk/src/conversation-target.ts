@@ -1,5 +1,6 @@
 import type { DevicePersonHandle } from "./ctx.js";
 import { strictRecord } from "./device-control-fields.js";
+import { parseTreeStop, type TreeStop } from "./device-controls.js";
 import type { LocalizedName } from "./plugin-package.js";
 
 export type LocalAgentKind = "claude" | "codex" | "agy";
@@ -148,6 +149,26 @@ export interface ConversationTargetCall {
   signal: AbortSignal;
 }
 
+/**
+ * `send` and `answer` return void on acceptance. Return `tree_gone` only for a definite
+ * rejection before acceptance. An exception, timeout or uncertain delivery cannot establish
+ * this outcome. Never replay an accepted or uncertain turn.
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: successful handlers return Promise<void>
+export type ConversationTargetResult = void | { code: "tree_gone" };
+
+/**
+ * Check the value returned across the extension boundary. Throw on any other shape.
+ * Never infer a definite refusal from an error message or a malformed reply.
+ */
+export function parseConversationTargetResult(value: unknown): ConversationTargetResult {
+  if (value === undefined) return;
+  const result = strictRecord(value, ["code"], "conversation target result");
+  if (!Object.hasOwn(result, "code") || result.code !== "tree_gone")
+    throw new TypeError("Invalid conversation target result");
+  return Object.freeze({ code: "tree_gone" });
+}
+
 /** What a `conversation-target@1` provider implements. */
 export interface ConversationTarget {
   /** The targets the person can start a conversation with, with options per personal device. */
@@ -166,7 +187,11 @@ export interface ConversationTarget {
       messageId: string;
     },
   ): Promise<void>;
-  /** Sends a later message; idempotent by `messageId`. `interrupt` asks to stop the current turn. */
+  /**
+   * Send a later message idempotently by `messageId`. `interrupt` asks to stop the current turn.
+   * On `tree_gone` the kernel fences and reconciles the old tree before it may evaluate fresh
+   * admission once for the same message and a new tree. A daemon never relaunches on its own.
+   */
   send(
     a: ConversationTargetCall & {
       conversationId: string;
@@ -175,8 +200,8 @@ export interface ConversationTarget {
       messageId: string;
       interrupt: boolean;
     },
-  ): Promise<void>;
-  /** The person's answer to an `external_request`; idempotent by `requestId`. */
+  ): Promise<ConversationTargetResult>;
+  /** Answer a request idempotently by `requestId`. On `tree_gone` close it as stale. Never relaunch. */
   answer(
     a: ConversationTargetCall & {
       conversationId: string;
@@ -184,7 +209,7 @@ export interface ConversationTarget {
       requestId: string;
       optionId: string;
     },
-  ): Promise<void>;
+  ): Promise<ConversationTargetResult>;
   /** Stops the current turn. */
   stop(
     a: ConversationTargetCall & { conversationId: string; deviceId: string | null },
@@ -231,6 +256,19 @@ export type ExternalEvent =
       type: "external_request_closed";
       payload: { requestId: string; reason: ExternalRequestCloseReason };
     }
+  | {
+      /**
+       * One durable terminal notice per tree, never for idle or a normal turn boundary.
+       * Persist the tombstone, cancel queued turns, close requests and verify descendant exit
+       * before publishing. The kernel still needs an exact `stopTree` acknowledgement.
+       */
+      type: "tree_ended";
+      payload: TreeStop & {
+        reason: "exited" | "expired" | "interrupted" | "failed";
+        /** Short, user-safe diagnostic only. Omit credentials, prompts and process output. */
+        error?: string;
+      };
+    }
   | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
 
 /** Why a target closed an `external_request` without an answer. */
@@ -245,6 +283,8 @@ export const EXTERNAL_EVENT_LIMITS = {
   events: 50,
   /** UTF-8 bytes of a message `text`, of an activity or request `detail` and of a turn `error`. */
   textBytes: 64 * 1024,
+  /** UTF-8 bytes of a terminal tree diagnostic before sanitizing it for plain-text display. */
+  treeErrorBytes: 1024,
   /** Characters of a title and of each language of an option label. */
   titleChars: 200,
   /** Characters of a `messageId`, `activityId` or `requestId` ({@link EXTERNAL_EVENT_ID_RE}). */
@@ -327,7 +367,21 @@ function oneOf<T extends string>(
   return o[k] as T;
 }
 
-/** One event checked and rebuilt from its known fields only (unknown keys are dropped). */
+function treeError(value: unknown, at: string): string | undefined {
+  if (value === undefined) return;
+  if (
+    typeof value !== "string" ||
+    value.length > EXTERNAL_EVENT_LIMITS.treeErrorBytes ||
+    bytes(value) > EXTERNAL_EVENT_LIMITS.treeErrorBytes
+  )
+    throw new TypeError(
+      `${at}.error must be text of at most ${EXTERNAL_EVENT_LIMITS.treeErrorBytes} bytes`,
+    );
+  // Remove control, directional and separator characters, including unpaired surrogates.
+  return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
+}
+
+/** Rebuild one event from its known fields. Terminal reports require an exact shape. */
 function parseOne(raw: unknown, at: string): ExternalEvent {
   const e = obj(raw, at);
   const p = obj(e.payload, `${at}.payload`);
@@ -403,6 +457,23 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
           reason: oneOf(p, "reason", pa, ["cancelled", "expired", "superseded"] as const),
         },
       };
+    case "tree_ended": {
+      strictRecord(e, ["type", "payload"], at);
+      const payload = strictRecord(p, ["service", "placementId", "treeId", "reason", "error"], pa);
+      const { service, placementId, treeId } = payload;
+      const tree = parseTreeStop({ service, placementId, treeId });
+      const reason = oneOf(payload, "reason", pa, [
+        "exited",
+        "expired",
+        "interrupted",
+        "failed",
+      ] as const);
+      const error = treeError(payload.error, pa);
+      return {
+        type: "tree_ended",
+        payload: { ...tree, reason, ...(error !== undefined && { error }) },
+      };
+    }
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       const error = optionalBounded(p, "error", pa);
@@ -415,7 +486,8 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
 
 /**
  * Checks the events a target appends and returns them rebuilt from their known fields only
- * (unknown keys are dropped). Reject caller-supplied authority and obsolete proof fields.
+ * (unknown keys are refused on `tree_ended` and otherwise dropped). Reject caller-supplied
+ * authority and obsolete proof fields.
  * Throws `TypeError` naming the field and the limit it breaks.
  */
 export function parseExternalEvents(x: unknown): ExternalEvent[] {

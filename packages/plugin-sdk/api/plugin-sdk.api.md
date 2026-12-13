@@ -1079,7 +1079,7 @@ export interface ConversationTarget {
         deviceId: string | null;
         requestId: string;
         optionId: string;
-    }): Promise<void>;
+    }): Promise<ConversationTargetResult>;
     deleted(a: ConversationTargetCall & {
         conversationId: string;
         deviceId: string | null;
@@ -1090,7 +1090,7 @@ export interface ConversationTarget {
         text: string;
         messageId: string;
         interrupt: boolean;
-    }): Promise<void>;
+    }): Promise<ConversationTargetResult>;
     start(a: ConversationTargetCall & {
         conversationId: string;
         targetKey: string;
@@ -1129,6 +1129,11 @@ export interface ConversationTargetInfo {
     key: string;
     label: LocalizedName;
 }
+
+// @public
+export type ConversationTargetResult = void | {
+    code: "tree_gone";
+};
 
 // @public
 export const COUNTER_PROVIDER_METHODS: readonly ["readUsageCounters", "report", "configured"];
@@ -1368,6 +1373,9 @@ export const DEVICE_SERVICE_MAX_MESSAGE: number;
 
 // @public
 export const DEVICE_SERVICE_NAME_RE: RegExp;
+
+// @public
+export const DEVICE_SERVICE_PLACEMENT_ENV = "CAPYBARA_SERVICE_PLACEMENT";
 
 // @public
 export const DEVICE_SERVICE_RESTORE_MAX_AGE_MS: number;
@@ -2912,6 +2920,7 @@ export const EXTERNAL_EVENT_ID_RE: RegExp;
 export const EXTERNAL_EVENT_LIMITS: {
     readonly events: 50;
     readonly textBytes: number;
+    readonly treeErrorBytes: 1024;
     readonly titleChars: 200;
     readonly idChars: 128;
     readonly options: 8;
@@ -2957,6 +2966,12 @@ export type ExternalEvent = {
     payload: {
         requestId: string;
         reason: ExternalRequestCloseReason;
+    };
+} | {
+    type: "tree_ended";
+    payload: TreeStop & {
+        reason: "exited" | "expired" | "interrupted" | "failed";
+        error?: string;
     };
 } | {
     type: "external_turn";
@@ -3828,6 +3843,9 @@ export function lintPermissionPurposes(input: PermissionKeyInput, inline?: Reado
 };
 
 // @public
+export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
+
+// @public
 export type LocalAgentKind = "claude" | "codex" | "agy";
 
 // @public
@@ -4647,6 +4665,9 @@ export function parseConnectorTemplateFile(json: unknown): ConnectorTemplateFile
 
 // @public
 export function parseConversationDeleted(body: Uint8Array | string): DeviceServiceConversationDeleted | null;
+
+// @public
+export function parseConversationTargetResult(value: unknown): ConversationTargetResult;
 
 // @public
 export function parseDeadline(value: unknown): Deadline;

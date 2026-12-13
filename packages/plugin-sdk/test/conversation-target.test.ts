@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   CONVERSATION_TARGET_EXTENSION_POINT,
+  type ConversationTarget,
+  type ConversationTargetResult,
   EXTERNAL_EVENT_LIMITS,
   type ExternalEvent,
   localAgentModePolicy,
+  parseConversationTargetResult,
   parseExternalEvents,
   parsePendingAnswer,
   parseTargetLaunch,
@@ -226,6 +229,100 @@ describe("parseExternalEvents", () => {
   it("refuses more than 50 events", () => {
     expect(parseExternalEvents(Array.from({ length: 50 }, () => turn))).toHaveLength(50);
     expect(() => parseExternalEvents(Array.from({ length: 51 }, () => turn))).toThrow(/events/);
+  });
+});
+
+describe("terminal tree handoff", () => {
+  const tree = { service: "local-agents.agents", placementId: "placement_1", treeId: "tree-2" };
+  const ended: ExternalEvent = { type: "tree_ended", payload: { ...tree, reason: "exited" } };
+
+  it("keeps terminal notices distinct from ordinary turn endings", () => {
+    for (const reason of ["exited", "expired", "interrupted", "failed"]) {
+      const event = { type: "tree_ended", payload: { ...tree, reason } };
+      expect(parseExternalEvents([turn, event, event])).toEqual([turn, event, event]);
+    }
+  });
+
+  it("refuses partial, malformed or over-specified terminal identities", () => {
+    for (const bad of [
+      { service: "agents" },
+      { placementId: undefined },
+      { placementId: "a".repeat(129) },
+      { treeId: "" },
+      { treeId: "x:y" },
+      { treeId: "x".repeat(129) },
+      { reason: undefined },
+      { reason: "idle" },
+      { reason: "ended" },
+      { reason: "running" },
+      { error: 42 },
+      { accountId: "a" },
+      { deviceId: "d" },
+      { stopped: true },
+      { sessionId: "s" },
+      { tag: "tag" },
+      { initiator: "person" },
+    ])
+      expect(() =>
+        parseExternalEvents([{ ...ended, payload: { ...ended.payload, ...bad } }]),
+      ).toThrow(TypeError);
+    expect(() => parseExternalEvents([{ ...ended, authority: true }])).toThrow(TypeError);
+  });
+
+  it("bounds the raw error by UTF-8 bytes and removes unsafe display characters", () => {
+    const parse = (error: string) =>
+      parseExternalEvents([{ ...ended, payload: { ...ended.payload, error } }]);
+    const boundary = "é".repeat(EXTERNAL_EVENT_LIMITS.treeErrorBytes / 2);
+    expect(parse(boundary)[0]?.payload).toEqual({ ...ended.payload, error: boundary });
+    expect(() => parse(`${boundary}x`)).toThrow(/error/);
+    expect(() => parse("\n".repeat(EXTERNAL_EVENT_LIMITS.treeErrorBytes + 1))).toThrow(/error/);
+    expect(parse("  driver\u0000\n\u202erejected\u2028input  ")[0]?.payload).toEqual({
+      ...ended.payload,
+      error: "driver rejected input",
+    });
+    expect(parse("\u0000\u2066\r\n")).toEqual([ended]);
+  });
+
+  it("accepts only void success or the exact pre-acceptance rejection", () => {
+    expectTypeOf<
+      ConversationTarget["send"]
+    >().returns.resolves.toEqualTypeOf<ConversationTargetResult>();
+    expectTypeOf<
+      ConversationTarget["answer"]
+    >().returns.resolves.toEqualTypeOf<ConversationTargetResult>();
+    expectTypeOf<ConversationTarget["start"]>().returns.resolves.toEqualTypeOf<void>();
+    expect(parseConversationTargetResult(undefined)).toBeUndefined();
+    const raw = { code: "tree_gone" };
+    const parsed = parseConversationTargetResult(raw);
+    expect(parsed).toEqual(raw);
+    expect(parsed).not.toBe(raw);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(parseConversationTargetResult(Object.assign(Object.create(null), raw))).toEqual(raw);
+  });
+
+  it("never infers rejection from messages, errors, accessors, inherited or extra fields", () => {
+    let touched = false;
+    for (const bad of [
+      "tree_gone",
+      new Error("tree_gone"),
+      null,
+      false,
+      [],
+      {},
+      { code: "unknown" },
+      { code: "tree_gone", accepted: false },
+      { code: "tree_gone", error: undefined },
+      { code: "tree_gone", [Symbol("more")]: 1 },
+      Object.create({ code: "tree_gone" }),
+      {
+        get code() {
+          touched = true;
+          return "tree_gone";
+        },
+      },
+    ])
+      expect(() => parseConversationTargetResult(bad)).toThrow(TypeError);
+    expect(touched).toBe(false);
   });
 });
 
