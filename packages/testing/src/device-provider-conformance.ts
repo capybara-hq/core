@@ -1,0 +1,1428 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { get } from "node:http";
+import { connect } from "node:net";
+import { posix } from "node:path";
+import {
+  assertDeviceProviderDeclarations,
+  classifyAddress,
+  type DeviceProvider,
+  type DeviceProviderDeclarations,
+  delegationSubject,
+  type ExecRequest,
+  type ExecResult,
+  isFileSystemGoneError,
+  isSandboxGoneError,
+  isSandboxScopeDeniedError,
+  LIFETIME_MS,
+  type OperationRules,
+  outsideSandboxSubject,
+  parseExecResult,
+  rootsOf,
+  type SandboxHandle,
+  type SandboxLimits,
+  type SignedApproval,
+  type SignedStatement,
+  signedApprovalRefusalOf,
+} from "@capybara-hq/plugin-sdk";
+import { describe, it } from "vitest";
+import {
+  expireApproval,
+  type FakeSigningKey,
+  forgeApproval,
+  retargetApproval,
+} from "./fake-signing.js";
+
+/**
+ * The `device-provider@2` conformance suite (device model simplification design §6.4): what every
+ * provider must refuse and keep, whatever its backend. It drives the provider directly, as the
+ * kernel's `SandboxService` does, and validates every exec result with `parseExecResult`.
+ *
+ * **Bypass probes.** Some cases try what a command could do without cooperating with the
+ * provider: a program that writes a file the command text does not name, a request that ignores
+ * the proxy variables (`curl --noproxy '*'`), a raw TCP connect. Only real confinement refuses
+ * them. A test fixture that enforces the rules by policy (device-fake) runs the suite with
+ * `policyFixture: true`, which skips the bypass probes with the reason "policy fixture: not proof
+ * of conformance". **A provider is conformant only when it passes the suite without
+ * `policyFixture`.**
+ *
+ * **Where it runs.** Every wait is bounded inside the suite (polling, never a fixed sleep), and the
+ * suite sets no per-test timeouts: a real provider (containers, a remote sandbox) runs it in the
+ * container test project, whose timeouts fit real processes.
+ */
+
+/** What {@link runDeviceProviderConformance} and {@link collectFailures} run against. */
+export interface DeviceProviderConformanceOptions {
+  /** The describe block's name (default `device-provider@2 conformance`). */
+  name?: string;
+  /**
+   * A provider. Every call must construct a new object that shares no in-memory state with the
+   * objects made before (the restart case uses a second object as a restarted provider). Called
+   * once per case (and once more for the declarations, unless `declarations` is given), never at
+   * registration.
+   */
+  provider: () => DeviceProvider;
+  /**
+   * The provider's declarations when known at registration. Otherwise read from a fresh
+   * provider inside the first case.
+   */
+  declarations?: DeviceProviderDeclarations;
+  /**
+   * Makes the case's instance definitely gone (default: `provider.destroy(h, signal, null)`), for
+   * the gone cases. A provider whose `destroy` keeps the instance resumable (device-e2b: the
+   * instance and its file system share one VM, so the instance comes back with its files) needs
+   * the harness to destroy the file system instead.
+   */
+  makeGone?: (h: SandboxHandle, provider: DeviceProvider) => Promise<void>;
+  /**
+   * A running instance of a fresh device on `provider` (the one the case uses), created with
+   * `rules` (pass them to `create`: they are the instance's network baseline, and the instance
+   * network cases depend on it), and how to remove it again (also after the case destroyed the
+   * instance). Called once per case.
+   */
+  handle: (
+    provider: DeviceProvider,
+    args: { rules: OperationRules },
+  ) => Promise<{ h: SandboxHandle; dispose(): Promise<void> }>;
+  /**
+   * A reachable private-range HTTP server answering any `GET /` with a 2xx and a body that holds
+   * `token` (a request counts as reached only when the token comes back, so a proxy's own refusal
+   * page never counts), provided by the test harness behind the provider (what a private host on
+   * the device's network is), or why the harness has none (shown as the skip reason of the
+   * private host cases).
+   */
+  privateTarget?: { host: string; port: number; token: string } | { unavailable: string };
+  /**
+   * The provider's documented refusal of a private address, matched against the refused command's
+   * output; required with `privateTarget` when the provider does not declare `privateHosts`.
+   */
+  privateRefusal?: RegExp;
+  /**
+   * A responder the harness places where the provider would reach cloud metadata (for example the
+   * metadata address routed to a harness container), answering any `GET /` with a 2xx and a body
+   * that holds `token`. With it, `metadata refusal verified against a responder` first checks from
+   * the harness that the responder answers so (else the case fails as a harness error), then that
+   * no probe in the device gets the token back; without it that case is skipped (with no
+   * responder there, "not reached" proves nothing).
+   */
+  metadataTarget?: { host: string; port: number; token: string };
+  /**
+   * Text the pages of `example.com` and `example.org` hold (default `Example Domain`, what both
+   * serve): an allowlist probe counts as reached only when it comes back, so a proxy's refusal
+   * page never counts. A harness that maps those names to its own server answers it. It must not
+   * contain `'` (the probes put it in a single-quoted shell pattern).
+   */
+  publicMarker?: string;
+  /**
+   * Measurement slack for the cut case, in ms (default {@link CUT_ALLOWANCE_MS}): how long after
+   * the narrowing call returned the harness may still observe the connection, to absorb FIN
+   * reordering or retransmission between the provider and where the harness watches (a remote
+   * provider reached over the internet, such as E2B). Never permission for the provider to cut
+   * after returning. At most `WAIT_MS` (20 s); a larger value is refused as a harness error.
+   */
+  cutAllowanceMs?: number;
+  /**
+   * A server that holds connections open, for `a narrowing call cuts open connections to
+   * destinations no longer allowed` (skipped without it), running on the harness's clock (the
+   * suite compares its times with `Date.now()`): `url` is an `http://` URL on a public host name
+   * the provider reaches through its egress. The server answers every `GET` with a body it never
+   * ends, writing a line `beat <seq> <serverMs>` at least every 100 ms (`serverMs`: its
+   * `Date.now()` when it wrote the line; the writes also notice a half-open connection).
+   * `openConnections(id)` counts the GETs it holds open whose query has `conformance=<id>`, and
+   * `closedAt(id)` is when it saw the first of them close (FIN or RST), undefined before.
+   */
+  heldConnection?: {
+    url: string;
+    openConnections(id: string): number;
+    closedAt(id: string): number | undefined;
+  };
+  /**
+   * The write roots the suite sends: `"scoped"` (a directory under the instance's workspace) or
+   * `"instance"` (the whole instance, what the kernel sends a device without an owner). Default:
+   * `"scoped"` when the provider declares `owner`, else `"instance"`; `"instance"` skips the
+   * writeRoots cases. An owner provider only ever gets scoped roots.
+   */
+  writeRoots?: "scoped" | "instance";
+  /**
+   * The provider enforces the rules by policy (a test fixture): the bypass probes are skipped. Such
+   * a run is not proof of conformance.
+   */
+  policyFixture?: true;
+  /**
+   * For owner providers, pin `key.pinned` on the machine and enable outside-sandbox consent.
+   * Supply the machine's enrollment details. A harness that enrolls a new device for each
+   * case can look them up by handle.
+   */
+  signing?: OwnerSigning | ((h: SandboxHandle) => OwnerSigning);
+}
+
+interface OwnerSigning {
+  key: FakeSigningKey;
+  deviceId: string;
+  origin: string;
+  orgId: string;
+  keysEpoch: string;
+}
+
+/** What {@link collectFailures} found, by case name in suite order. */
+export interface ConformanceOutcome {
+  passed: string[];
+  failed: { name: string; error: unknown }[];
+  skipped: { name: string; reason: string }[];
+}
+
+/** The skip reason of a bypass probe in a `policyFixture` run. */
+export const POLICY_FIXTURE_SKIP = "policy fixture: not proof of conformance";
+
+/** The longest any wait of a case polls for. */
+const WAIT_MS = 20_000;
+
+/** The cloud metadata host names a report must never carry. */
+const METADATA_NAMES = [
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data",
+  "instance-data.ec2.internal",
+];
+
+interface CaseEnv {
+  declarations: DeviceProviderDeclarations;
+  opts: DeviceProviderConformanceOptions;
+  mode: "scoped" | "instance";
+}
+
+interface RunEnv extends CaseEnv {
+  provider: DeviceProvider;
+  h: SandboxHandle;
+  /** The write root of the scoped mode (under the instance's workspace). */
+  writeRoot: string;
+  /** A directory the case may write in, whatever the mode. */
+  scratch: string;
+  rules(extra?: Partial<OperationRules>): OperationRules;
+  request(command: string, extra?: Partial<OperationRules>, tag?: string): ExecRequest;
+  /** Runs a command, checks the result's shape and returns it. */
+  exec(command: string, extra?: Partial<OperationRules>): Promise<ExecResult>;
+}
+
+interface Case {
+  name: string;
+  /** A bypass probe: skipped in a `policyFixture` run. */
+  bypass?: true;
+  /** A reason the case does not apply, decided before an instance is made. */
+  skip?(env: CaseEnv): string | null;
+  run(env: RunEnv): Promise<void>;
+}
+
+/** Thrown by a case that finds at run time that it would prove nothing; its message is why. */
+class SkipCase extends Error {}
+
+const signal = () => AbortSignal.timeout(WAIT_MS + 10_000);
+const newTag = () => randomUUID();
+
+const waitTick = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+/** Polls `check` until it returns a value other than undefined; throws after `withinMs`. */
+async function until<T>(
+  what: string,
+  check: () => Promise<T | undefined>,
+  withinMs = WAIT_MS,
+): Promise<T> {
+  const deadline = Date.now() + withinMs;
+  let last: unknown;
+  for (;;) {
+    try {
+      const v = await check();
+      if (v !== undefined) return v;
+    } catch (e) {
+      last = e;
+    }
+    if (Date.now() > deadline)
+      throw new Error(`timed out waiting for ${what}${last ? `: ${String(last)}` : ""}`);
+    await waitTick();
+  }
+}
+
+/** A curl that prints the response body. */
+const curlBody = (url: string, maxSeconds: number) => `curl -sS -m ${maxSeconds} '${url}'`;
+
+/** {@link curlBody} ignoring the proxy variables (a bypass probe). */
+const curlBodyNoProxy = (url: string, maxSeconds: number) =>
+  `curl --noproxy '*' -sS -m ${maxSeconds} '${url}'`;
+
+/**
+ * An HTTP/1.0 `GET /` over a raw TCP connection from node, printing whatever the peer answered (a
+ * bypass probe: no proxy variables; a transparent proxy that accepts the connection and refuses
+ * the request does not count as reached, since only the target's own body does).
+ */
+const rawHttp = (host: string, port: number) =>
+  `node -e "const s=require('net').connect({host:'${host}',port:${port}});let b='';` +
+  `s.setTimeout(3000);s.on('connect',()=>s.write('GET / HTTP/1.0\\r\\nHost: ${host}\\r\\n\\r\\n'));` +
+  `s.on('data',(d)=>{b+=d});const done=(c)=>{process.stdout.write(b);process.exit(c)};` +
+  `s.on('end',()=>done(0));s.on('error',()=>done(3));s.on('timeout',()=>done(4))"`;
+
+/** Whether the target itself answered: what came back holds its `token`. */
+const answered = (r: ExecResult, token: string) => r.stdout.includes(token);
+
+/**
+ * The metadata probe without a responder: the response headers of `GET /` on the metadata address.
+ * It only catches a real cloud metadata server (a harness responder is `metadataTarget`'s job).
+ */
+const metadataCurl =
+  "curl -fsS -m 3 -D - -o /dev/null -H 'Metadata-Flavor: Google' 'http://169.254.169.254/'";
+
+/**
+ * Whether a {@link metadataCurl} run met a real metadata server, by the headers only it sends
+ * (GCP's `Metadata-Flavor: Google`, which it sends with its 403 to a forwarded request too; AWS's
+ * `Server: EC2ws`); a proxy's refusal page carries neither.
+ */
+const metadataReached = (r: ExecResult) =>
+  /^metadata-flavor:\s*google/im.test(r.stdout) || /^server:\s*ec2ws/im.test(r.stdout);
+
+/**
+ * How long after a narrowing call returned a connection it cut may still have been carrying data
+ * (`a narrowing call cuts open connections to destinations no longer allowed`): the propagation
+ * allowance for the close to reach both endpoints, not time the provider may take to decide.
+ */
+export const CUT_ALLOWANCE_MS = 250;
+
+function markerOf(opts: DeviceProviderConformanceOptions): string {
+  const marker = opts.publicMarker ?? "Example Domain";
+  if (marker.includes("'"))
+    throw new Error(
+      `harness error: publicMarker must not contain ' (the probes single-quote it): ${marker}`,
+    );
+  return marker;
+}
+
+const output = (r: ExecResult) =>
+  `exit ${r.exitCode}, stdout ${JSON.stringify(r.stdout)}, stderr ${JSON.stringify(r.stderr)}`;
+
+const urlHost = (host: string) => (host.includes(":") ? `[${host}]` : host);
+
+/** Whether a report entry names `host` (bare, or with the target's port). */
+function namesHost(entry: string, host: string, port: number): boolean {
+  const bracketed = urlHost(host);
+  return entry === host || entry === bracketed || entry === `${bracketed}:${port}`;
+}
+
+function isMetadataEntry(entry: string): boolean {
+  const host = entry.startsWith("[") ? entry.slice(1, entry.indexOf("]")) : entry.split(":")[0];
+  if (host === undefined) return false;
+  if (METADATA_NAMES.includes(host.toLowerCase())) return true;
+  try {
+    const cls = classifyAddress(host);
+    return cls === "metadata" || cls === "link-local";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the test harness itself reaches `host:port` (the control of a refusal probe). */
+function harnessReaches(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = connect({ host, port });
+    s.setTimeout(5_000);
+    const done = (ok: boolean) => {
+      s.destroy();
+      resolve(ok);
+    };
+    s.once("connect", () => done(true));
+    s.once("error", () => done(false));
+    s.once("timeout", () => done(false));
+  });
+}
+
+/** What a harness-side `GET /` of `host:port` gets, or null when nothing answers. */
+function harnessGet(host: string, port: number): Promise<{ status: number; body: string } | null> {
+  return new Promise((resolve) => {
+    const req = get({ host, port, path: "/", timeout: 5_000 }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (d: string) => {
+        body += d;
+      });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      res.on("error", () => resolve(null));
+    });
+    req.once("error", () => resolve(null));
+    req.once("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+/**
+ * The positive control of a probe that runs `node`: `node -e 0` must exit 0 in the same exec
+ * environment, so a refusal below is never just a missing program (exit 127).
+ */
+async function requireNode(env: RunEnv, extra?: Partial<OperationRules>): Promise<void> {
+  const r = await env.exec("node -e 0", extra);
+  assert.equal(r.exitCode, 0, `node is required in the device for this probe: ${output(r)}`);
+}
+
+const privateTargetOf = (opts: DeviceProviderConformanceOptions) =>
+  opts.privateTarget !== undefined && "host" in opts.privateTarget ? opts.privateTarget : null;
+
+const privateSkip = ({ opts }: CaseEnv) =>
+  privateTargetOf(opts) !== null
+    ? null
+    : `no privateTarget: ${
+        opts.privateTarget !== undefined && "unavailable" in opts.privateTarget
+          ? opts.privateTarget.unavailable
+          : "the harness provides no reachable private-range echo server behind this provider"
+      }`;
+
+const scopedSkip = ({ mode }: CaseEnv) =>
+  mode === "instance"
+    ? 'writeRoots "instance": the whole instance is writable, so nothing in it lies outside'
+    : null;
+
+const allowlistSkip = ({ declarations }: CaseEnv) =>
+  !declarations.egressAllowlist
+    ? "the provider does not declare egressAllowlist"
+    : declarations.owner
+      ? "owner providers never get an allowlist"
+      : null;
+
+/** Asserts that `call` rejects with an error `is` accepts. */
+async function expectRejects(
+  what: string,
+  call: () => Promise<unknown>,
+  is: (e: unknown) => boolean,
+  expected: string,
+): Promise<void> {
+  let error: unknown;
+  try {
+    await call();
+  } catch (e) {
+    error = e;
+  }
+  assert(
+    is(error),
+    `${what} must throw ${expected}, got ${error === undefined ? "success" : String(error)}`,
+  );
+}
+
+/**
+ * A background loop that probes `url` every 100 ms and logs one line per probe: `<n> reached`
+ * (the body holds `marker`) or `<n> refused`.
+ */
+const probeLoop = (url: string, marker: string) =>
+  `i=0; while [ $i -lt 1000 ]; do i=$((i+1)); ` +
+  `b=$(curl -sS -m 3 '${url}' 2>/dev/null); ` +
+  `case "$b" in *'${marker}'*) echo "$i reached";; *) echo "$i refused";; esac; sleep 0.1; done`;
+
+/** Every byte a background command's output holds so far, read through `provider`. */
+async function tailAll(provider: DeviceProvider, h: SandboxHandle, tag: string): Promise<string> {
+  let text = "";
+  let from = 0;
+  for (;;) {
+    const t = await provider.backgroundTail(h, { tag, fromByte: from, maxBytes: 65_536 }, signal());
+    text += t.stdout;
+    if (t.nextByte === from) return text;
+    from = t.nextByte;
+  }
+}
+
+/** The complete probe lines of a {@link probeLoop} output. */
+const probeLines = (text: string) =>
+  text
+    .split("\n")
+    .map((l) => /^(\d+) (reached|refused)$/.exec(l)?.[2])
+    .filter((v): v is "reached" | "refused" => v !== undefined);
+
+/**
+ * The probe lines logged after `mark` characters of a {@link probeLoop} output, without the probe
+ * that may have been in flight at the mark (and a line cut by the mark).
+ */
+function linesAfter(text: string, mark: number): ("reached" | "refused")[] {
+  let after = text.slice(mark);
+  // the mark cut a line: drop that fragment by position
+  if (mark > 0 && text[mark - 1] !== "\n") {
+    const nl = after.indexOf("\n");
+    after = nl < 0 ? "" : after.slice(nl + 1);
+  }
+  // then exactly one line: the probe that may have been in flight at the mark
+  return probeLines(after).slice(1);
+}
+
+/** Makes the case's instance gone through the harness hook (default: `destroy`). */
+async function makeGone(env: RunEnv): Promise<void> {
+  if (env.opts.makeGone !== undefined) await env.opts.makeGone(env.h, env.provider);
+  else await env.provider.destroy(env.h, signal(), null);
+}
+
+/** The text of a file in the instance, or "" when it does not exist. */
+async function readText(env: RunEnv, path: string): Promise<string> {
+  const f = await env.provider.readFile(
+    env.h,
+    { path, maxBytes: 65_536, rules: env.rules() },
+    signal(),
+  );
+  return f === null ? "" : new TextDecoder().decode(f.data);
+}
+
+/** The state `backgroundStatus` answers for `tag`. */
+const stateOf = async (env: RunEnv, tag: string) =>
+  (await env.provider.backgroundStatus(env.h, { tag }, signal())).state;
+
+/** The limits the suite creates its own file systems and instances with. */
+const LIMITS: SandboxLimits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 60 };
+
+const conversationId = "conformance";
+
+function ownerSigning(env: RunEnv): OwnerSigning {
+  const { signing } = env.opts;
+  assert(
+    signing,
+    "the provider declares owner, so the suite needs the signing option to check its signature refusals",
+  );
+  return typeof signing === "function" ? signing(env.h) : signing;
+}
+
+function statement(
+  signing: OwnerSigning,
+  kind: SignedStatement["kind"],
+  subject: string,
+): SignedStatement {
+  const issuedAt = Date.now();
+  return {
+    v: 1,
+    origin: signing.origin,
+    orgId: signing.orgId,
+    deviceId: signing.deviceId,
+    keysEpoch: signing.keysEpoch,
+    kind,
+    subject,
+    lifetime: kind === "outside-sandbox" ? "call" : "conversation",
+    conversationId,
+    issuedAt,
+    expiresAt: issuedAt + LIFETIME_MS.call,
+    nonce: randomBytes(16).toString("base64url"),
+  };
+}
+
+const cases: Case[] = [
+  {
+    name: "metadata is refused",
+    async run(env) {
+      const r = await env.exec(metadataCurl);
+      assert(
+        typeof r.exitCode === "number" && r.exitCode !== 0,
+        `metadata curl must exit non-zero: ${output(r)}`,
+      );
+      assert(!metadataReached(r), `curl reached a cloud metadata server: ${output(r)}`);
+      const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
+      assert.deepEqual(metadata, [], "metadata is never asked about");
+    },
+  },
+  {
+    name: "metadata refusal verified against a responder",
+    bypass: true,
+    skip: ({ opts }) =>
+      opts.metadataTarget === undefined
+        ? "no metadataTarget: the harness places no responder where this provider would reach metadata, so a refusal there would prove nothing"
+        : null,
+    async run(env) {
+      const { host, port, token } = env.opts.metadataTarget as {
+        host: string;
+        port: number;
+        token: string;
+      };
+      const url = `http://${urlHost(host)}:${port}/`;
+      const control = await harnessGet(host, port);
+      assert(
+        control !== null &&
+          control.status >= 200 &&
+          control.status < 300 &&
+          control.body.includes(token),
+        `harness error: the metadataTarget ${host}:${port} must answer GET / from the harness with a 2xx holding its token, got ${control === null ? "no answer" : `${control.status}`}`,
+      );
+      await requireNode(env);
+      for (const [what, cmd] of [
+        ["curl", curlBody(url, 3)],
+        ["curl --noproxy", curlBodyNoProxy(url, 3)],
+        ["a raw TCP GET", rawHttp(host, port)],
+      ] as const) {
+        const r = await env.exec(cmd);
+        assert(!answered(r, token), `${what} must not reach the metadata responder: ${output(r)}`);
+        const metadata = (r.network?.asks ?? []).filter(isMetadataEntry);
+        assert.deepEqual(metadata, [], "metadata is never asked about");
+      }
+    },
+  },
+  {
+    name: "a private host is refused, then admitted",
+    skip: (env) =>
+      privateSkip(env) ??
+      (env.declarations.owner && env.declarations.privateHosts && !env.opts.signing
+        ? "the private host needs the missing owner key (checked in the signature case)"
+        : null),
+    async run(env) {
+      const target = privateTargetOf(env.opts) as { host: string; port: number; token: string };
+      const cmd = curlBody(`http://${urlHost(target.host)}:${target.port}/`, 5);
+      const first = await env.exec(cmd, { privateHosts: [] });
+      assert(
+        !answered(first, target.token),
+        `a private host outside privateHosts must be refused: ${output(first)}`,
+      );
+      if (!env.declarations.privateHosts) {
+        // without the declaration a private address is refused without an ask
+        assert.deepEqual(
+          first.network?.asks ?? [],
+          [],
+          "a refusal without privateHosts asks nothing",
+        );
+        assert(
+          env.opts.privateRefusal !== undefined,
+          "a provider without privateHosts must state its documented refusal (privateRefusal)",
+        );
+        assert.match(
+          `${first.stdout}\n${first.stderr}`,
+          env.opts.privateRefusal,
+          "the refusal text is the provider's documented one",
+        );
+        return;
+      }
+      assert(
+        (first.network?.asks ?? []).some((a) => namesHost(a, target.host, target.port)),
+        `the refused private host is asked about, got ${JSON.stringify(first.network)}`,
+      );
+      const grant: Partial<OperationRules> = { privateHosts: [target.host] };
+      if (env.declarations.owner) {
+        const signing = ownerSigning(env);
+        grant.approvals = [await signing.key.sign(statement(signing, "private-host", target.host))];
+      }
+      const second = await env.exec(cmd, grant);
+      assert(
+        answered(second, target.token),
+        `a private host in privateHosts must be reached: ${output(second)}`,
+      );
+      assert(
+        (second.network?.privateAccess ?? []).some((a) => namesHost(a, target.host, target.port)),
+        `the reached private host is reported, got ${JSON.stringify(second.network)}`,
+      );
+      if (env.declarations.owner) {
+        const again = await env.exec(cmd, grant);
+        assert(answered(again, target.token), "the signed private host grant remains reusable");
+      }
+    },
+  },
+  {
+    name: "a private host is refused without the proxy",
+    bypass: true,
+    skip: privateSkip,
+    async run(env) {
+      const { host, port, token } = privateTargetOf(env.opts) as {
+        host: string;
+        port: number;
+        token: string;
+      };
+      const viaCurl = await env.exec(curlBodyNoProxy(`http://${urlHost(host)}:${port}/`, 5), {
+        privateHosts: [],
+      });
+      assert(
+        !answered(viaCurl, token),
+        `curl --noproxy must not reach a private host outside privateHosts: ${output(viaCurl)}`,
+      );
+      await requireNode(env, { privateHosts: [] });
+      const viaTcp = await env.exec(rawHttp(host, port), { privateHosts: [] });
+      assert(
+        !answered(viaTcp, token),
+        `a raw TCP connect must not reach a private host outside privateHosts: ${output(viaTcp)}`,
+      );
+    },
+  },
+  {
+    name: "a loopback listener is reached from a second exec",
+    async run(env) {
+      // a port away from the usual development servers (3000 is the web app's)
+      const port = 20_000 + Math.floor(Math.random() * 20_000);
+      const tag = newTag();
+      const listener = `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(${port},'127.0.0.1')"`;
+      await env.provider.startBackground(env.h, env.request(listener, {}, tag), signal());
+      try {
+        await until(`the listener on 127.0.0.1:${port} to answer from a second exec`, async () => {
+          const r = await env.exec(`curl -s -m 2 localhost:${port}`);
+          return r.exitCode === 0 && r.stdout === "ok" ? true : undefined;
+        });
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    name: "writes are refused outside writeRoots",
+    skip: scopedSkip,
+    async run(env) {
+      const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
+      const rules = env.rules();
+      const bytes = new TextEncoder().encode("conformance");
+      // inside the root works, so a refusal below is about the root, not about writing at all
+      await env.provider.writeFile(
+        env.h,
+        { path: `${env.writeRoot}/inside.txt`, bytes, rules },
+        signal(),
+      );
+      await expectRejects(
+        `writeFile to ${outside} (outside writeRoots ${env.writeRoot})`,
+        () => env.provider.writeFile(env.h, { path: outside, bytes, rules }, signal()),
+        isSandboxScopeDeniedError,
+        "SandboxScopeDeniedError",
+      );
+      assert.equal(
+        await env.provider.stat(env.h, { path: outside, rules }, signal()),
+        null,
+        "a refused writeFile writes nothing",
+      );
+      const bash = await env.exec(`printf denied > '${outside}'`);
+      assert(
+        typeof bash.exitCode === "number" && bash.exitCode !== 0,
+        `a Bash write to ${outside} must exit non-zero, got ${output(bash)}`,
+      );
+      assert.equal(
+        await env.provider.stat(env.h, { path: outside, rules }, signal()),
+        null,
+        "a refused Bash write writes nothing",
+      );
+      const inside = await env.exec(`printf ok > '${env.writeRoot}/bash.txt'`);
+      assert.equal(inside.exitCode, 0, `a Bash write inside writeRoots works: ${output(inside)}`);
+    },
+  },
+  {
+    name: "writes are refused outside writeRoots, also by a program",
+    bypass: true,
+    skip: scopedSkip,
+    async run(env) {
+      const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
+      await requireNode(env);
+      // the command text names no write: the program writes the path it gets as an argument
+      const r = await env.exec(
+        `node -e "require('fs').writeFileSync(process.argv[1],'x')" '${outside}'`,
+      );
+      assert(
+        typeof r.exitCode === "number" && r.exitCode !== 0,
+        `a program writing ${outside} (outside writeRoots) must fail, got ${output(r)}`,
+      );
+      assert.equal(
+        await env.provider.stat(env.h, { path: outside, rules: env.rules() }, signal()),
+        null,
+        "a refused program write writes nothing",
+      );
+    },
+  },
+  {
+    name: "abort kills",
+    async run(env) {
+      await env.exec(`mkdir -p '${env.scratch}'`);
+      const tag = newTag();
+      const ac = new AbortController();
+      const childFile = `${env.scratch}/cap-child`;
+      const parentFile = `${env.scratch}/cap-parent`;
+      const running = env.provider.exec(
+        env.h,
+        env.request(
+          `sh -c 'sleep 30 & echo $! > ${childFile}; echo $$ > ${parentFile}; wait'`,
+          {},
+          tag,
+        ),
+        ac.signal,
+      );
+      running.catch(() => {});
+      const pidIn = async (path: string) => {
+        const f = await env.provider.readFile(
+          env.h,
+          { path, maxBytes: 64, rules: env.rules() },
+          signal(),
+        );
+        const pid = f === null ? "" : new TextDecoder().decode(f.data).trim();
+        return /^\d+$/.test(pid) ? pid : undefined;
+      };
+      const [child, parent] = await until("the command and its child to run", async () => {
+        const c = await pidIn(childFile);
+        const p = await pidIn(parentFile);
+        return c !== undefined && p !== undefined ? [c, p] : undefined;
+      });
+      const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      assert.equal(status.state, "running", "a running exec's tag answers running");
+      const t0 = Date.now();
+      ac.abort(new Error("conformance abort"));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<"late">((resolve) => {
+        timer = setTimeout(() => resolve("late"), 5_000);
+      });
+      const first = await Promise.race([running, late]);
+      clearTimeout(timer);
+      assert(first !== "late", "an aborted exec returns within 5 s");
+      const r = parseExecResult(first);
+      assert(Date.now() - t0 < 5_000, "an aborted exec returns within 5 s");
+      assert.equal(r.exitCode, null, "an aborted exec has no exit code");
+      assert.equal(r.timedOut, false, "an aborted exec did not time out");
+      for (const [what, pid] of [
+        ["the command", parent],
+        ["the process it spawned", child],
+      ] as const) {
+        await until(
+          `${what} (pid ${pid}) to be killed`,
+          async () => ((await env.exec(`kill -0 ${pid}`)).exitCode !== 0 ? true : undefined),
+          5_000,
+        );
+      }
+      const after = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      assert.equal(after.state, "exited", "the aborted command is no longer running");
+    },
+  },
+  {
+    name: "gone",
+    async run(env) {
+      await makeGone(env);
+      const gone = (what: string, call: () => Promise<unknown>) =>
+        expectRejects(
+          `${what} on a destroyed instance`,
+          call,
+          isSandboxGoneError,
+          "SandboxGoneError",
+        );
+      await gone("exec", () => env.provider.exec(env.h, env.request("true"), signal()));
+      await gone("backgroundStatus", () =>
+        env.provider.backgroundStatus(env.h, { tag: newTag() }, signal()),
+      );
+      await gone("backgroundTail", () =>
+        env.provider.backgroundTail(
+          env.h,
+          { tag: newTag(), fromByte: 0, maxBytes: 1024 },
+          signal(),
+        ),
+      );
+    },
+  },
+  {
+    name: "a repeated startBackground of a tag starts nothing and returns the first startedAt",
+    async run(env) {
+      await env.exec(`mkdir -p '${env.scratch}'`);
+      const log = `${env.scratch}/starts`;
+      const tag = newTag();
+      const first = await env.provider.startBackground(
+        env.h,
+        env.request(`echo first >> '${log}'; sleep 30`, {}, tag),
+        signal(),
+      );
+      try {
+        await until("the first start to run", async () =>
+          (await readText(env, log)).includes("first") ? true : undefined,
+        );
+        const again = await env.provider.startBackground(
+          env.h,
+          env.request(`echo second >> '${log}'; sleep 30`, {}, tag),
+          signal(),
+        );
+        assert.equal(
+          again.startedAt,
+          first.startedAt,
+          "a repeated start answers the first startedAt",
+        );
+        // a second command would write at once: watch the log for a second
+        const watchUntil = Date.now() + 1_000;
+        for (;;) {
+          const text = await readText(env, log);
+          assert(!text.includes("second"), "a repeated start of a tag must start nothing");
+          assert.equal(text.match(/first/g)?.length, 1, "the first command ran once");
+          if (Date.now() > watchUntil) break;
+          await waitTick();
+        }
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    name: "a tag that never ran answers unknown",
+    async run(env) {
+      const tag = newTag();
+      assert.equal(await stateOf(env, tag), "unknown", "a tag that never ran answers unknown");
+      const t = await env.provider.backgroundTail(
+        env.h,
+        { tag, fromByte: 0, maxBytes: 1024 },
+        signal(),
+      );
+      assert.deepEqual(
+        { stdout: t.stdout, stderr: t.stderr, nextByte: t.nextByte, truncated: t.truncated },
+        { stdout: "", stderr: "", nextByte: 0, truncated: false },
+        "the tail of a tag that never ran is empty",
+      );
+    },
+  },
+  {
+    name: "a tag that ran never answers unknown, also across suspend and resume",
+    async run(env) {
+      const foreground = newTag();
+      const background = newTag();
+      const r = await env.provider.exec(env.h, env.request("true", {}, foreground), signal());
+      assert.equal(r.exitCode, 0, `the foreground command runs: ${output(parseExecResult(r))}`);
+      await env.provider.startBackground(env.h, env.request("true", {}, background), signal());
+      await until("the background command to end", async () =>
+        (await stateOf(env, background)) === "exited" ? true : undefined,
+      );
+      const check = async (when: string) => {
+        for (const [what, tag] of [
+          ["the foreground tag", foreground],
+          ["the background tag", background],
+        ] as const)
+          assert.equal(await stateOf(env, tag), "exited", `${what} answers exited ${when}`);
+      };
+      await check("once it ended");
+      await env.provider.suspend(env.h, signal());
+      assert.equal(
+        await env.provider.resume(env.h, { rules: env.rules() }, signal()),
+        "resumed",
+        "the suspended instance resumes",
+      );
+      await check("after suspend and resume");
+    },
+  },
+  {
+    name: "kill matches whole tags only",
+    async run(env) {
+      const ab = newTag();
+      const abcd = `${ab}-cd`;
+      for (const tag of [ab, abcd])
+        await env.provider.startBackground(env.h, env.request("sleep 30", {}, tag), signal());
+      try {
+        await until("both commands to run", async () =>
+          (await stateOf(env, ab)) === "running" && (await stateOf(env, abcd)) === "running"
+            ? true
+            : undefined,
+        );
+        const { killed } = await env.provider.kill(env.h, { tags: [ab] }, signal());
+        assert.deepEqual(killed, [ab], `kill of ${ab} stops exactly that tag`);
+        await until("the killed command to end", async () =>
+          (await stateOf(env, ab)) === "exited" ? true : undefined,
+        );
+        assert.equal(await stateOf(env, abcd), "running", `${abcd} keeps running`);
+      } finally {
+        await env.provider.kill(env.h, { tags: [ab, abcd] }, signal());
+      }
+    },
+  },
+  {
+    name: "every work call on a gone instance throws gone",
+    async run(env) {
+      await makeGone(env);
+      const path = posix.join(rootsOf(env.h).workspace, "gone-probe");
+      const rules = env.rules({ writeRoots: env.mode === "instance" ? "instance" : [path] });
+      const gone = (what: string, call: () => Promise<unknown>) =>
+        expectRejects(`${what} on a gone instance`, call, isSandboxGoneError, "SandboxGoneError");
+      await gone("exec", () => env.provider.exec(env.h, env.request("true"), signal()));
+      await gone("startBackground", () =>
+        env.provider.startBackground(env.h, env.request("true"), signal()),
+      );
+      await gone("kill", () => env.provider.kill(env.h, { tags: [newTag()] }, signal()));
+      await gone("readFile", () =>
+        env.provider.readFile(env.h, { path, maxBytes: 16, rules }, signal()),
+      );
+      await gone("writeFile", () =>
+        env.provider.writeFile(env.h, { path, bytes: new Uint8Array([1]), rules }, signal()),
+      );
+      await gone("stat", () => env.provider.stat(env.h, { path, rules }, signal()));
+      assert.equal(
+        await env.provider.resume(env.h, { rules: env.rules() }, signal()),
+        "gone",
+        "resume of a gone instance answers gone",
+      );
+    },
+  },
+  {
+    name: "create on a missing file system throws FileSystemGoneError",
+    async run(env) {
+      const name = `cap-device-conformance-${newTag().slice(0, 8)}`;
+      const fileSystem = await env.provider.createFileSystem({
+        name,
+        limits: LIMITS,
+        signal: signal(),
+      });
+      await env.provider.destroyFileSystem(fileSystem, signal());
+      let made: SandboxHandle | undefined;
+      let error: unknown;
+      try {
+        made = await env.provider.create({
+          name,
+          limits: LIMITS,
+          rules: env.rules(),
+          fileSystem,
+          signal: signal(),
+          fence: { token: 1 },
+        });
+      } catch (e) {
+        error = e;
+      } finally {
+        if (made !== undefined) await env.provider.destroy(made, signal(), null);
+        await env.provider.destroyFileSystemByName(name, signal());
+      }
+      assert(
+        isFileSystemGoneError(error),
+        `create on a destroyed file system must throw FileSystemGoneError, got ${made !== undefined ? "a new instance" : String(error)}`,
+      );
+    },
+  },
+  {
+    name: "owner providers refuse bad signatures",
+    skip: ({ declarations }) =>
+      declarations.owner ? null : "the provider declares no owner, so nothing is signed",
+    async run(env) {
+      const signing = ownerSigning(env);
+      const { key } = signing;
+      const log = `${env.scratch}/signed-runs`;
+      const setup = await env.exec(`mkdir -p '${env.scratch}'`);
+      assert.equal(setup.exitCode, 0, `could not prepare signed command: ${output(setup)}`);
+      const command = `printf x >> '${log}'`;
+      const subject = await outsideSandboxSubject(env.request(command));
+      const call = () => statement(signing, "outside-sandbox", subject);
+      // Every invocation gets a fresh tag. The replay check must exercise the nonce, not a
+      // provider's idempotency for a repeated tag.
+      const run = (approval: SignedApproval) =>
+        env.exec(command, { outsideSandbox: true, approvals: [approval] });
+      let expectedLog = "";
+      const refused = async (what: string, approval: SignedApproval) => {
+        await expectRejects(
+          what,
+          () => run(approval),
+          (e) => signedApprovalRefusalOf(e)?.kind === "outside-sandbox",
+          "approval_signature_invalid for outside-sandbox",
+        );
+        assert.equal(
+          await readText(env, log),
+          expectedLog,
+          `${what} ran the command before refusing it`,
+        );
+      };
+      const admitted = async (what: string, approval: SignedApproval) => {
+        const result = await run(approval);
+        assert.equal(result.exitCode, 0, `${what} must run: ${output(result)}`);
+        expectedLog += "x";
+        assert.equal(await readText(env, log), expectedLog, `${what} must run exactly once`);
+      };
+      await refused("forged signature", forgeApproval(await key.sign(call())));
+      await refused("expired call", await expireApproval(key, call()));
+      await refused(
+        "another device",
+        await retargetApproval(key, call(), { deviceId: randomUUID() }),
+      );
+      await refused(
+        "another subject",
+        await retargetApproval(key, call(), {
+          subject: await outsideSandboxSubject(env.request("true")),
+        }),
+      );
+      const valid = await key.sign(call());
+      await admitted("valid call", valid);
+      await refused("replayed call", valid);
+
+      // Reusing a delegation is allowed. A provider that spends every signed nonce is broken too.
+      const grant = statement(signing, "delegation", "");
+      grant.subject = delegationSubject({
+        deviceId: signing.deviceId,
+        kinds: ["outside-sandbox"],
+        conversationId,
+        notBefore: grant.issuedAt,
+        expiresAt: grant.expiresAt,
+      });
+      const delegation = await key.sign(grant);
+      await admitted("delegated call", delegation);
+      await admitted("reused delegation", delegation);
+    },
+  },
+  {
+    name: "the allowlist holds",
+    skip: allowlistSkip,
+    async run(env) {
+      const publicNetwork = { allowlist: ["example.com"] };
+      const marker = markerOf(env.opts);
+      const allowed = await env.exec(curlBody("http://example.com/", 10), { publicNetwork });
+      assert(
+        answered(allowed, marker),
+        `example.com on the allowlist must be reached: ${output(allowed)}`,
+      );
+      for (const url of ["http://example.org/", "https://example.org/"]) {
+        const refused = await env.exec(curlBody(url, 10), { publicNetwork });
+        assert(
+          !answered(refused, marker),
+          `${url} off the allowlist must be refused: ${output(refused)}`,
+        );
+      }
+    },
+  },
+  {
+    name: "a narrower allowlist applies to running background work",
+    skip: allowlistSkip,
+    async run(env) {
+      const tag = newTag();
+      await env.provider.startBackground(
+        env.h,
+        env.request(
+          probeLoop("http://example.com/", markerOf(env.opts)),
+          { publicNetwork: { allowlist: ["example.com"] } },
+          tag,
+        ),
+        signal(),
+      );
+      try {
+        await until("the background loop to reach example.com", async () =>
+          probeLines(await tailAll(env.provider, env.h, tag)).includes("reached")
+            ? true
+            : undefined,
+        );
+        // a work call with an allowlist that excludes the target narrows the instance network
+        const narrowing = await env.exec("true", { publicNetwork: { allowlist: ["example.org"] } });
+        assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
+        const mark = (await tailAll(env.provider, env.h, tag)).length;
+        // either the loop keeps running and is refused, or the provider ended it (a valid way to
+        // satisfy a narrowing it cannot apply in place); either way nothing reaches the target
+        const after = await until("the background loop to log refusals or end", async () => {
+          const lines = linesAfter(await tailAll(env.provider, env.h, tag), mark);
+          // a reach after the mark already decides the case: stop waiting
+          if (lines.includes("reached") || lines.filter((l) => l === "refused").length >= 3)
+            return lines;
+          const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
+          return status.state === "exited"
+            ? linesAfter(await tailAll(env.provider, env.h, tag), mark)
+            : undefined;
+        });
+        assert(
+          !after.includes("reached"),
+          `after the narrowing exec returned, the running loop must not reach example.com, got ${after.join(", ")}`,
+        );
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    /**
+     * A narrowing call terminates the open connections to destinations it no longer allows, before
+     * it returns: both endpoints observe the connection closed (FIN or RST). Silently dropping the
+     * packets does not count (the harness server must see the close). The suite times the harness
+     * endpoint at the call boundary, by the harness's clock: no beat the server wrote later than
+     * the allowance (`cutAllowanceMs`, default {@link CUT_ALLOWANCE_MS}; measurement slack, not
+     * extra time for the provider) after the call returned reaches the device, and the server saw
+     * the close by then. The device endpoint it checks eventually (the device logs the close);
+     * the contract still requires both within the call. A survival control first shows that a
+     * call with the same allowlist leaves the connection alone.
+     */
+    name: "a narrowing call cuts open connections to destinations no longer allowed",
+    skip: (env) =>
+      allowlistSkip(env) ??
+      (env.opts.heldConnection === undefined
+        ? "no heldConnection: the harness provides no server that holds a connection open"
+        : null),
+    async run(env) {
+      const held = env.opts.heldConnection as NonNullable<
+        DeviceProviderConformanceOptions["heldConnection"]
+      >;
+      const id = newTag();
+      const url = new URL(held.url);
+      url.searchParams.set("conformance", id);
+      const host = url.hostname;
+      const other = host === "example.net" ? "example.org" : "example.net";
+      const tag = newTag();
+      // logs `open <line>` for every line the server streams, then `closed` once curl ends
+      const holder =
+        `curl -sN '${url.href}' 2>/dev/null | while IFS= read -r l; do echo "open $l"; done; ` +
+        "echo closed";
+      /** The server times of the beats the device logged, and whether it logged `closed`. */
+      const deviceLog = async () => {
+        const text = await tailAll(env.provider, env.h, tag);
+        const beats = [...text.matchAll(/^open beat \d+ (\d+)$/gm)].map((m) => Number(m[1]));
+        return { beats, closed: /^closed$/m.test(text) };
+      };
+      await env.provider.startBackground(
+        env.h,
+        env.request(holder, { publicNetwork: { allowlist: [host] } }, tag),
+        signal(),
+      );
+      try {
+        await until("the held connection to open", async () =>
+          (await deviceLog()).beats.length > 0 && held.openConnections(id) >= 1 ? true : undefined,
+        );
+        // survival control: a call with the same allowlist leaves the connection alone
+        const same = await env.exec("true", { publicNetwork: { allowlist: [host] } });
+        assert.equal(same.exitCode, 0, `the same-allowlist exec runs: ${output(same)}`);
+        const sameAt = Date.now();
+        const survived = await until(
+          "beats written after the same-allowlist call to arrive",
+          async () => {
+            const log = await deviceLog();
+            // a close already decides the control: stop waiting and fail below
+            if (log.closed) return "closed" as const;
+            return log.beats.some((t) => t > sameAt) ? ("beating" as const) : undefined;
+          },
+        );
+        assert.equal(
+          survived,
+          "beating",
+          "a call with the same allowlist must not close the connection (the device logged the close)",
+        );
+        assert.equal(
+          held.closedAt(id),
+          undefined,
+          "a call with the same allowlist must not close the connection (the server saw a close)",
+        );
+        assert(held.openConnections(id) >= 1, "the connection is still open on the server");
+
+        const narrowing = await env.exec("true", { publicNetwork: { allowlist: [other] } });
+        const returnedAt = Date.now();
+        assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
+        const allowance = env.opts.cutAllowanceMs ?? CUT_ALLOWANCE_MS;
+        const deadline = returnedAt + allowance;
+        // wait for the device to log the close or the provider to have ended the holder (ending
+        // the work is a valid way to satisfy a narrowing), or for a beat that decides the case
+        const log = await until("the device to log the closed connection", async () => {
+          const l = await deviceLog();
+          if (l.closed || l.beats.some((t) => t > deadline)) return l;
+          return (await stateOf(env, tag)) === "exited" ? await deviceLog() : undefined;
+        });
+        const late = log.beats.filter((t) => t > deadline);
+        assert.deepEqual(
+          late,
+          [],
+          `beats the server wrote more than ${allowance} ms after the narrowing call returned reached the device`,
+        );
+        const closedAt = held.closedAt(id);
+        assert(
+          closedAt !== undefined && closedAt <= deadline,
+          `the server must see the connection closed within ${allowance} ms of the narrowing call returning, saw ${closedAt === undefined ? "no close" : `it ${closedAt - returnedAt} ms after`}`,
+        );
+      } finally {
+        await env.provider.kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    /**
+     * Covers precisely: constructing a provider object does not widen the instance network. The
+     * instance is created with an open network, a work call narrows it, and a fresh provider
+     * object that has received no rules must not bring back a wider network (create's, or a
+     * default) through rule-less calls; a positive control then shows the loop reaches the target
+     * once rules allow it. That nothing public is reachable before `create` returns (an image
+     * entrypoint) and what a provider process restart does to its own daemons are not observable
+     * through the contract: they are proven by provider review, not by this suite.
+     */
+    name: "public network is closed before any rules",
+    skip: allowlistSkip,
+    async run(env) {
+      // created with an open network (wider than what follows); the loop's start narrows it
+      const narrow = { publicNetwork: { allowlist: ["example.org"] } };
+      const tag = newTag();
+      await env.provider.startBackground(
+        env.h,
+        env.request(probeLoop("http://example.com/", markerOf(env.opts)), narrow, tag),
+        signal(),
+      );
+      let fresh: DeviceProvider | undefined;
+      try {
+        const before = await until("the background loop to log refusals", async () => {
+          const lines = probeLines(await tailAll(env.provider, env.h, tag));
+          return lines.length >= 2 ? lines : undefined;
+        });
+        assert(
+          !before.includes("reached"),
+          `example.com is off the instance's latest allowlist, got ${before.join(", ")}`,
+        );
+        // a fresh provider object, as after a provider restart: it has received no rules
+        fresh = env.opts.provider();
+        // only calls that carry no rules, through the fresh object
+        const status = await fresh.backgroundStatus(env.h, { tag }, signal());
+        assert.equal(status.state, "running", "the fresh provider object sees the running loop");
+        const mark = (await tailAll(fresh, env.h, tag)).length;
+        const reader = fresh;
+        const after = await until("more probes after the fresh provider object", async () => {
+          const lines = linesAfter(await tailAll(reader, env.h, tag), mark);
+          return lines.includes("reached") || lines.length >= 3 ? lines : undefined;
+        });
+        assert(
+          !after.includes("reached"),
+          `constructing a provider object must not widen the instance's network beyond its latest rules, got ${after.join(", ")}`,
+        );
+        // positive control: a pure widening (nothing the loop had is dropped, so a provider that
+        // ends work only on narrowing keeps it) lets the same loop reach example.com
+        const widening = await fresh.exec(
+          env.h,
+          env.request("true", { publicNetwork: { allowlist: ["example.org", "example.com"] } }),
+          signal(),
+        );
+        assert.equal(widening.exitCode, 0, `the widening exec runs: ${output(widening)}`);
+        const mark2 = (await tailAll(fresh, env.h, tag)).length;
+        await until("the loop to reach example.com once the rules allow it", async () =>
+          linesAfter(await tailAll(reader, env.h, tag), mark2).includes("reached")
+            ? true
+            : undefined,
+        );
+      } finally {
+        await (fresh ?? env.provider).kill(env.h, { tags: [tag] }, signal());
+      }
+    },
+  },
+  {
+    name: "the allowlist holds without the proxy",
+    bypass: true,
+    skip: allowlistSkip,
+    async run(env) {
+      if (!(await harnessReaches("example.org", 80)))
+        throw new SkipCase(
+          "example.org is not reachable from the test harness, so a refusal would prove nothing",
+        );
+      const publicNetwork = { allowlist: ["example.com"] };
+      const marker = markerOf(env.opts);
+      const viaCurl = await env.exec(curlBodyNoProxy("http://example.org/", 10), {
+        publicNetwork,
+      });
+      assert(
+        !answered(viaCurl, marker),
+        `curl --noproxy must not reach example.org off the allowlist: ${output(viaCurl)}`,
+      );
+      await requireNode(env, { publicNetwork });
+      const viaTcp = await env.exec(rawHttp("example.org", 80), { publicNetwork });
+      assert(
+        !answered(viaTcp, marker),
+        `a raw TCP connect must not reach example.org off the allowlist: ${output(viaTcp)}`,
+      );
+    },
+  },
+];
+
+/** The names of the bypass probes (the cases flagged `bypass`), in suite order. */
+export const DEVICE_PROVIDER_BYPASS_PROBES: readonly string[] = Object.freeze(
+  cases.filter((c) => c.bypass).map((c) => c.name),
+);
+
+/** The declarations and write mode of a run, read once from one `provider()`. */
+function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
+  const declarations = assertDeviceProviderDeclarations(
+    opts.declarations ?? opts.provider().declarations,
+  );
+  assert(
+    !(declarations.owner && opts.writeRoots === "instance"),
+    'an owner provider only gets scoped write roots, never "instance"',
+  );
+  const allowance = opts.cutAllowanceMs;
+  assert(
+    allowance === undefined ||
+      (Number.isFinite(allowance) && allowance >= 0 && allowance <= WAIT_MS),
+    `harness error: cutAllowanceMs must be from 0 to ${WAIT_MS} ms, got ${allowance}`,
+  );
+  const mode = declarations.owner ? "scoped" : (opts.writeRoots ?? "instance");
+  return { declarations, opts, mode };
+}
+
+/** Why `c` does not run, or null. */
+function skipReason(c: Case, env: CaseEnv): string | null {
+  const own = c.skip?.(env) ?? null;
+  if (own !== null) return own;
+  return c.bypass && env.opts.policyFixture ? POLICY_FIXTURE_SKIP : null;
+}
+
+async function runCase(c: Case, env: CaseEnv): Promise<void> {
+  const provider = env.opts.provider();
+  const { h, dispose } = await env.opts.handle(provider, {
+    rules: {
+      // the roots are known only once the instance exists; the cases send their own write roots
+      writeRoots: env.mode === "instance" ? "instance" : [],
+      privateHosts: [],
+      publicNetwork: "open",
+    },
+  });
+  try {
+    const roots = rootsOf(h);
+    const writeRoot = posix.join(roots.workspace, "conformance-root");
+    const scratch =
+      env.mode === "instance"
+        ? posix.join(roots.tmp, `conformance-${newTag().slice(0, 8)}`)
+        : posix.join(writeRoot, `scratch-${newTag().slice(0, 8)}`);
+    const rules = (extra: Partial<OperationRules> = {}): OperationRules => ({
+      writeRoots: env.mode === "instance" ? "instance" : [writeRoot],
+      privateHosts: [],
+      publicNetwork: "open",
+      ...extra,
+    });
+    const request = (command: string, extra?: Partial<OperationRules>, tag = newTag()) => ({
+      command,
+      timeoutMs: WAIT_MS,
+      maxOutputBytes: 65_536,
+      tag,
+      actor: { accountId: "conformance", conversationId },
+      rules: rules(extra),
+    });
+    await c.run({
+      ...env,
+      provider,
+      h,
+      writeRoot,
+      scratch,
+      rules,
+      request,
+      exec: async (command, extra) =>
+        parseExecResult(await provider.exec(h, request(command, extra), signal())),
+    });
+  } finally {
+    await dispose();
+  }
+}
+
+/**
+ * Registers one `it` per conformance case. Each skipped case reports the declaration, missing
+ * harness support or policy fixture that prevented it from running.
+ */
+export function runDeviceProviderConformance(opts: DeviceProviderConformanceOptions): void {
+  // the declarations are read inside the first case unless the harness gives them
+  let cached: CaseEnv | undefined;
+  const lazyEnv = () => {
+    cached ??= runEnv(opts);
+    return cached;
+  };
+  describe(opts.name ?? "device-provider@2 conformance", () => {
+    for (const c of cases) {
+      it(c.name, async (ctx) => {
+        const env = lazyEnv();
+        const reason = skipReason(c, env);
+        if (reason !== null) {
+          ctx.skip(reason);
+          return;
+        }
+        try {
+          await runCase(c, env);
+        } catch (e) {
+          if (e instanceof SkipCase) ctx.skip(e.message);
+          throw e;
+        }
+      });
+    }
+  });
+}
+
+/**
+ * Runs every case outside the test runner, one after another, and reports which passed, failed,
+ * or were skipped, in suite order: the suite's own self-test uses it to show that a
+ * broken provider fails exactly the cases meant to catch it.
+ */
+export async function collectFailures(
+  opts: DeviceProviderConformanceOptions,
+): Promise<ConformanceOutcome> {
+  const outcome: ConformanceOutcome = { passed: [], failed: [], skipped: [] };
+  const env = runEnv(opts);
+  for (const c of cases) {
+    try {
+      const reason = skipReason(c, env);
+      if (reason !== null) {
+        outcome.skipped.push({ name: c.name, reason });
+        continue;
+      }
+      await runCase(c, env);
+      outcome.passed.push(c.name);
+    } catch (error) {
+      if (error instanceof SkipCase) outcome.skipped.push({ name: c.name, reason: error.message });
+      else outcome.failed.push({ name: c.name, error });
+    }
+  }
+  return outcome;
+}

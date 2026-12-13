@@ -32,6 +32,15 @@ export {
   type TestS3,
 } from "./containers.js";
 export {
+  type ConformanceOutcome,
+  CUT_ALLOWANCE_MS,
+  collectFailures,
+  DEVICE_PROVIDER_BYPASS_PROBES,
+  type DeviceProviderConformanceOptions,
+  POLICY_FIXTURE_SKIP,
+  runDeviceProviderConformance,
+} from "./device-provider-conformance.js";
+export {
   DEVICE_SERVICE_ARGV_PROBE,
   DEVICE_SERVICE_ECHO_SCRIPT,
   type DeviceServiceFixture,
@@ -175,6 +184,13 @@ export {
   startFakeOpenApiServer,
 } from "./fake-openapi-server.js";
 export {
+  expireApproval,
+  type FakeSigningKey,
+  fakeSigningKey,
+  forgeApproval,
+  retargetApproval,
+} from "./fake-signing.js";
+export {
   type FakeSlackAck,
   type FakeSlackCall,
   type FakeSlackFailure,
@@ -284,18 +300,4 @@ export {
   testExtensionDbUrl,
   testMigrationUrl,
 } from "./rls-test-db.js";
-export {
-  type NativeFixtureEntry,
-  runSandboxNativeConformance,
-  type SandboxNativeFixture,
-} from "./sandbox-native-conformance.js";
-export {
-  runSandboxPermissionConformance,
-  type SandboxPermissionConformancePart,
-  type SandboxPermissionEndpoint,
-  type SandboxPermissionFixture,
-  type SandboxPermissionGrant,
-  type SandboxPermissionOpenNetwork,
-  type SandboxPermissionTarget,
-} from "./sandbox-permission-conformance.js";
 export { openSse, type SseClient, type SseMessage } from "./sse.js";
