@@ -1,5 +1,34 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.182
+
+### Minor Changes
+
+- 87860ee: Super admins can read one organization's recorded extension workload in 24-hour UTC
+  windows. The Platform operation limits reads to the conversation's organization.
+
+### Patch Changes
+
+- ccd35e9: Place agent rows in the global lock order (after the permission authority locks, before the tree root): an org agent dispatch now locks both agent rows `FOR SHARE` in its transaction's ordered prelude instead of after the parent conversation and run rows.
+- 59b9303: Bind browser live viewing to the session that opened the embedded panel. Require its proof when opening a stream and close the viewer when the session ends.
+- 05db08b: Declare scoped channel credentials, package channel connection schemas and review the
+  Lark sign-in application's tenant lookup separately. These contracts reserve request
+  budgets and review keys. Channels still require server full access. Isolated Lark
+  sign-in stays unavailable until the host can perform both reviewed exchanges.
+- 0addf6a: Limit device connection attempts and machine reports across replicas. Bound queued host service events and daily external conversation events.
+  
+  Expose external_event_limit when a conversation pauses mirroring until the next UTC day.
+- 3fd8a21: Require interactive approval for automation tool grants and offer acceptance. Personal tokens can only narrow acceptance rules and connector tool policies.
+- 60a93c7: Require interactive sessions for tool approval decisions. Send web review links for pending approvals and keep ordinary questions answerable inline.
+- 1df62f8: Await canonical object URIs and define the brokered object store contract for deployment-scoped storage.
+- a8addf0: Allow owners and org admins to sign out a specific machine. Revoke machine credentials on password changes, account disablement and global sign-out. Restrict code denial to the initiating reviewer.
+- 1aec90c: Restrict device access through plugin UI actions and queries to interactive sessions. Require a session for personal inbox actions.
+- 16ed45b: Fix the extension runtime image build: the viewer caller slot is typed with an optional value.
+- Updated dependencies [05db08b]
+- Updated dependencies [0addf6a]
+- Updated dependencies [1df62f8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.128
+
 ## 0.1.0-rc.181
 
 ### Minor Changes

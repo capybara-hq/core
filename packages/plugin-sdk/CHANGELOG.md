@@ -1,5 +1,21 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.128
+
+### Minor Changes
+
+- 05db08b: Declare scoped channel credentials, package channel connection schemas and review the
+  Lark sign-in application's tenant lookup separately. These contracts reserve request
+  budgets and review keys. Channels still require server full access. Isolated Lark
+  sign-in stays unavailable until the host can perform both reviewed exchanges.
+- 1df62f8: Await canonical object URIs and define the brokered object store contract for deployment-scoped storage.
+
+### Patch Changes
+
+- 0addf6a: Limit device connection attempts and machine reports across replicas. Bound queued host service events and daily external conversation events.
+  
+  Expose external_event_limit when a conversation pauses mirroring until the next UTC day.
+
 ## 0.1.0-rc.127
 
 ### Minor Changes

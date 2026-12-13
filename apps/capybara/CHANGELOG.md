@@ -1,5 +1,23 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.210
+
+### Patch Changes
+
+- b92d5e8: Prevent visible links from automatically fetching page metadata and exhausting the API quota while browsing the web app.
+- Updated dependencies [ccd35e9]
+- Updated dependencies [59b9303]
+- Updated dependencies [05db08b]
+- Updated dependencies [0addf6a]
+- Updated dependencies [87860ee]
+- Updated dependencies [3fd8a21]
+- Updated dependencies [60a93c7]
+- Updated dependencies [1df62f8]
+- Updated dependencies [a8addf0]
+- Updated dependencies [1aec90c]
+- Updated dependencies [16ed45b]
+  - @capybara-hq/kernel@0.1.0-rc.182
+
 ## 0.1.0-rc.209
 
 ### Patch Changes
