@@ -16,7 +16,7 @@ import {
 
 const hello = (over: Record<string, unknown> = {}) => ({
   type: "hello",
-  protocol: "capybara-device/6",
+  protocol: "capybara-device/9",
   programRunId: "run-1",
   program: { version: "1.2.3", os: "darwin", arch: "arm64", bootId: "boot-1" },
   transport: { maxFrameBytes: 4096 },
@@ -93,8 +93,8 @@ describe("parseDialInMachineFrame", () => {
   it("rejects a hello whose protocol does not match DIAL_IN_PROTOCOL_RE", () => {
     for (const protocol of ["5", "Capybara/5", "capybara-device/0", "capybara-device/", 5])
       expect(() => parse(hello({ protocol })), String(protocol)).toThrow(DialInProtocolError);
-    expect(parse(hello({ protocol: "capybara-device/6" })).type).toBe("hello");
-    expect(DIAL_IN_PROTOCOL_RE.test("capybara-device/6")).toBe(true);
+    expect(parse(hello({ protocol: "capybara-device/9" })).type).toBe("hello");
+    expect(DIAL_IN_PROTOCOL_RE.test("capybara-device/9")).toBe(true);
     expect(DIAL_IN_PROTOCOL_RE.test("a/9999")).toBe(true);
     expect(DIAL_IN_PROTOCOL_RE.test("a/10000")).toBe(false);
     expect(DIAL_IN_PROTOCOL_RE.test(`a${"b".repeat(41)}/1`)).toBe(false);
@@ -103,6 +103,73 @@ describe("parseDialInMachineFrame", () => {
   it("rejects a malformed maxBytes argument", () => {
     expect(() => parseDialInMachineFrame("{}", 0)).toThrow(RangeError);
     expect(() => parseDialInMachineFrame("{}", Number.NaN)).toThrow(RangeError);
+  });
+});
+
+describe("protocol 9 pre-ready settlement", () => {
+  const fence = "dfad74dd-e7ca-4063-a8bf-68680ae2d688";
+  const challenge = "77656c3f-1455-4761-95ff-2c78d9c34ca8";
+  const settle = { type: "settle", fence, challenge };
+  const settled = { type: "settled", fence, challenge, ok: true };
+  const kernel = (frame: unknown) => parseDialInKernelFrame(JSON.stringify(frame), 4096);
+
+  it("preserves the exact challenge and both settlement outcomes, only in the right direction", () => {
+    expect(kernel(settle)).toEqual(settle);
+    for (const ok of [true, false]) expect(parse({ ...settled, ok })).toEqual({ ...settled, ok });
+    expect(() => kernel(settled)).toThrow(DialInProtocolError);
+    expect(() => parse(settle)).toThrow(DialInProtocolError);
+  });
+
+  it("requires both canonical UUIDs on each side", () => {
+    for (const key of ["fence", "challenge"]) {
+      for (const value of [
+        undefined,
+        null,
+        1,
+        "machine",
+        fence.toUpperCase(),
+        fence.replaceAll("-", ""),
+        "00000000-0000-0000-0000-000000000000",
+        "dfad74dd-e7ca-9063-a8bf-68680ae2d688",
+        "dfad74dd-e7ca-4063-48bf-68680ae2d688",
+        " dfad74dd-e7ca-4063-a8bf-68680ae2d688",
+      ]) {
+        expect(() => kernel({ ...settle, [key]: value })).toThrow(DialInProtocolError);
+        expect(() => parse({ ...settled, [key]: value })).toThrow(DialInProtocolError);
+      }
+    }
+  });
+
+  it("accepts only a boolean receipt, with no identity, work, authority or diagnostic payload", () => {
+    for (const ok of [undefined, null, "true", 1, {}])
+      expect(() => parse({ ...settled, ok })).toThrow(DialInProtocolError);
+    expect(() => kernel({ ...settle, ok: true })).toThrow(DialInProtocolError);
+    for (const extra of [
+      { orgId: "org" },
+      { accountId: "person" },
+      { deviceId: "device" },
+      { machineId: "machine" },
+      { connectionId: "connection" },
+      { bootId: "boot" },
+      { tags: [] },
+      { consent: true },
+      { body: {} },
+      { error: "details" },
+    ]) {
+      expect(() => kernel({ ...settle, ...extra })).toThrow(DialInProtocolError);
+      expect(() => parse({ ...settled, ...extra })).toThrow(DialInProtocolError);
+    }
+  });
+
+  it("enforces the frame bound before parsing settlement", () => {
+    for (const [read, frame] of [
+      [parseDialInKernelFrame, settle],
+      [parseDialInMachineFrame, settled],
+    ] as const) {
+      const text = JSON.stringify(frame);
+      expect(read(text, text.length)).toEqual(frame);
+      expect(() => read(text, text.length - 1)).toThrow(/frame exceeds/);
+    }
   });
 });
 
@@ -132,7 +199,7 @@ describe("parseDialInKernelFrame", () => {
   });
   it("rejects machine frames, extra keys, bad ids, deadlines and stop reasons", () => {
     for (const bad of [
-      { type: "hello", protocol: "capybara-device/6" },
+      { type: "hello", protocol: "capybara-device/9" },
       { type: "res", id: "r", body: null },
       { type: "ready", connectionId: "c" },
       { type: "ready", connectionId: "c", maxFrameBytes: 1023 },

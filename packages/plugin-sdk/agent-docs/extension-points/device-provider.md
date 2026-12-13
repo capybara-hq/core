@@ -34,6 +34,13 @@ keeps the provider that made it and a file system that outlives its instances.
 - Apply the latest public network rules across the instance. Apply them on `create`, `resume` and
   `ensureService` before processes connect. Keep metadata closed and loopback open inside the
   instance. Report refused and reached private hosts in `ExecResult.network`.
+- Protocol 9 can require settlement after the authenticated hello and before provider
+  admission or `ready`. A machine receiving `settle` blocks new work and verifies all
+  pre-upgrade processes, tagged groups and host services have stopped. Echo the exact
+  `fence` and `challenge` in `settled` with `ok: true` only after verification. Otherwise
+  return `ok: false`. A missing or mismatched receipt keeps admission blocked. Retries
+  use a fresh challenge and must be idempotent. The gateway checks the authenticated
+  enrollment and session. A receipt grants no permission and selects no work.
 - Owner providers implement `lowerCeiling`. Persist reductions for the matching enrollment
   and revision, stop the affected work and return the complete `MachineConsent`. Only local
   action can enable either switch. A host start also requires server consent for the exact
