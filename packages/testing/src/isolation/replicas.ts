@@ -18,6 +18,8 @@ import type { IsolatedReplicaStart } from "./replica-ops.js";
 
 /** Options of {@link startIsolatedDualReplica}: those of `startIsolatedTestKernel`, plus roles. */
 export interface IsolatedDualReplicaInput extends IsolatedTestKernelInput {
+  /** Route the second replica to a separate listener to measure backend probes independently. */
+  secondReplicaNet?: IsolatedTestKernelInput["net"];
   /** Kernel roles per replica; default `api` and `worker` on both. */
   roles?: [string[], string[]];
 }
@@ -60,7 +62,7 @@ export interface IsolatedReplica {
   revokeGrant(plugin: string, opts?: { keys?: string[]; reason?: string }): Promise<unknown>;
   /** Fixed operations on the isolation-object-store archive only. */
   storage(
-    action: "uri" | "write" | "read" | "throttle" | "crash" | "reload" | "recover",
+    action: "installed" | "uri" | "write" | "read" | "throttle" | "crash" | "reload" | "recover",
   ): Promise<unknown>;
   /** SIGKILLs the replica and waits for it to exit. */
   kill(): Promise<void>;
@@ -167,10 +169,8 @@ export async function startIsolatedDualReplica(
   input: IsolatedDualReplicaInput,
 ): Promise<IsolatedDualReplica> {
   assertArchivePaths(input.extensions);
-  if (input.storage !== undefined) {
-    throw new Error(
-      "the storage option is startIsolatedTestKernel's only: the replicas run no bootstrap step",
-    );
+  if (input.storage === true || (input.storage && !input.storage.isolated)) {
+    throw new Error("dual replicas only support isolated bootstrap storage");
   }
   const postgres = isolatedPostgresOf(input);
   const cleanups: (() => Promise<unknown>)[] = [];
@@ -193,6 +193,10 @@ export async function startIsolatedDualReplica(
   try {
     const prepared = await prepareIsolatedKernel(input, postgres, cleanups);
     const revisions: Record<string, { version: string; sha512: string }> = {};
+    if (prepared.installedRevision) {
+      const { name, version, sha512 } = prepared.installedRevision;
+      revisions[name] = { version, sha512 };
+    }
     for (const file of input.extensions) {
       const { name, version, sha512 } = await revisionOf(file);
       revisions[name] = { version, sha512 };
@@ -216,21 +220,32 @@ export async function startIsolatedDualReplica(
       })();
       return adminPassword;
     };
-    const isolated: IsolatedReplicaStart = {
+    const isolated = (net: IsolatedTestKernelInput["net"]): IsolatedReplicaStart => ({
       config: prepared.configInput,
       seams: {
-        ...(input.admission !== undefined && { admission: input.admission }),
-        ...(input.net !== undefined && { net: input.net }),
+        ...(prepared.seams?.admission !== undefined && { admission: prepared.seams.admission }),
+        ...(net !== undefined && { net }),
       },
       plugins: prepared.plugins,
-    };
+    });
     const roles = input.roles ?? [
       ["api", "worker"],
       ["api", "worker"],
     ];
     const resolveFrom = resolve(process.cwd());
     const started = await Promise.allSettled(
-      roles.map((r, index) => startReplica({ resolveFrom, roles: [...r], isolated }, index, false)),
+      roles.map((r, index) =>
+        startReplica(
+          {
+            resolveFrom,
+            roles: [...r],
+            isolated: isolated(index === 1 ? (input.secondReplicaNet ?? input.net) : input.net),
+            ...prepared.bootstrap,
+          },
+          index,
+          false,
+        ),
+      ),
     );
     for (const s of started) if (s.status === "fulfilled") runners.push(s.value.runner);
     const failed = started.find((s) => s.status === "rejected");

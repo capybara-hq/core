@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:https";
@@ -193,7 +194,7 @@ it.skipIf(docker !== null)(
 // listener. Forward real S3 requests except for a dedicated throttled key and failed probes.
 async function gateway(s3: TestS3) {
   const { cert, key } = selfSigned([host], ["127.0.0.1"]);
-  const counts = { probes: 0, throttled: 0 };
+  const counts = { probes: 0, failedProbes: 0, throttled: 0 };
   let fail = false;
   const server = createServer({ cert, key }, (req, res) => {
     const path = req.url ?? "/";
@@ -202,6 +203,7 @@ async function gateway(s3: TestS3) {
     const throttle = url.pathname.endsWith("/deployment/throttle");
     if (throttle || (check && fail)) {
       if (throttle) counts.throttled++;
+      if (check) counts.failedProbes++;
       req.resume();
       res
         .writeHead(503, { "content-type": "application/xml" })
@@ -308,6 +310,133 @@ it.skipIf(skip !== null)(
             await dual.stop();
           }
         } finally {
+          proxy.close();
+        }
+      } finally {
+        await s3.stop();
+      }
+    } finally {
+      await stack.stop();
+    }
+  },
+);
+
+async function requiredInstall(adminUrl: string, revision: { version: string; sha512: string }) {
+  const raw = createDb(adminUrl, 1);
+  try {
+    const { bytes, ...row } = await kernelDb(raw)
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
+      .innerJoin("extension_blobs as b", "b.sha256", "p.sha256")
+      .innerJoin("extension_revision_grants as g", (join) =>
+        join
+          .onRef("g.plugin", "=", "i.name")
+          .onRef("g.version", "=", "i.approved_version")
+          .onRef("g.sha512", "=", "i.approved_sha512")
+          .onRef("g.generation", "=", "i.approved_generation"),
+      )
+      .where("i.name", "=", store)
+      .select([
+        "i.source",
+        "i.required",
+        "i.desired_state",
+        "i.sha256",
+        "i.migrated_sha",
+        "i.version",
+        "p.sha512",
+        "p.blob_store",
+        "b.bytes",
+        "g.source as approval",
+        "g.state",
+        "g.realms",
+        "g.version as approvedVersion",
+        "g.sha512 as approvedHash",
+      ])
+      .executeTakeFirstOrThrow();
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    expect(createHash("sha512").update(bytes).digest("hex")).toBe(revision.sha512);
+    expect(row).toEqual({
+      source: "bootstrap",
+      required: true,
+      desired_state: "enabled",
+      sha256,
+      migrated_sha: sha256,
+      version: revision.version,
+      sha512: revision.sha512,
+      blob_store: "pg",
+      approval: "operator_cli",
+      state: "approved",
+      realms: {},
+      approvedVersion: revision.version,
+      approvedHash: revision.sha512,
+    });
+    return sha256;
+  } finally {
+    await raw.destroy();
+  }
+}
+
+it.skipIf(skip !== null)(
+  "elects the required PG install before its consumer on both replicas and refuses a failed probe",
+  async () => {
+    if (!probe.ok) throw new Error(probe.reason);
+    const work = await mkdtemp(join(tmpdir(), "storage-required-"));
+    dirs.push(work);
+    const consumer = await packPluginArchive(fakeExtensionDir("fake-storage-user"), work);
+    const stack = await startIsolationStack({
+      engineSocket: probe.profile.engineSocket,
+      stateDir: probe.profile.stateDirectory,
+      image: probe.profile.image,
+    });
+    try {
+      const s3 = await startTestS3();
+      try {
+        const proxy = await gateway(s3);
+        let second: Awaited<ReturnType<typeof gateway>> | undefined;
+        try {
+          second = await gateway(s3);
+          // Only the consumer is config-declared. Both kernels run the offline bootstrap step.
+          const input = {
+            stack,
+            extensions: [consumer.file],
+            net: proxy.net,
+            secondReplicaNet: second.net,
+            storage: { isolated: true as const, s3: { ...s3, endpoint: proxy.config.endpoint } },
+          };
+          const dual = await startIsolatedDualReplica(input);
+          try {
+            const sha256 = await requiredInstall(dual.db.adminUrl, dual.revisions[store]);
+            const [a, b] = dual.replicas;
+            expect(a.pid).not.toBe(b.pid);
+            for (const replica of dual.replicas) {
+              expect(await replica.storage("installed")).toEqual({
+                source: "install",
+                sha256,
+                ready: true,
+                elected: true,
+                order: [store, "fake-storage-user"],
+              });
+              const response = await replica.request("/readyz");
+              await response.body?.cancel();
+              expect(response.status).toBe(200);
+            }
+            // Pre-publication probe and the final readiness check on each independent connection.
+            for (const listener of [proxy, second])
+              expect(listener.counts.probes).toBeGreaterThanOrEqual(2);
+            expect(await a.storage("write")).toBe(14);
+            expect(await b.storage("read")).toBe("storage");
+          } finally {
+            await dual.stop();
+          }
+          proxy.failProbes(true);
+          second.failProbes(true);
+          await expect(startIsolatedDualReplica(input).then((pair) => pair.stop())).rejects.toThrow(
+            /Required object storage isolation-object-store is unavailable/,
+          );
+          for (const listener of [proxy, second])
+            expect(listener.counts.failedProbes).toBeGreaterThan(0);
+        } finally {
+          second?.close();
           proxy.close();
         }
       } finally {

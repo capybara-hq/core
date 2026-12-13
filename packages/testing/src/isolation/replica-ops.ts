@@ -120,6 +120,20 @@ export function replicaOps(app: KernelApp) {
             const store = host.get<ObjectStore>("object-store@1", name);
             const key = "deployment/shared";
             switch (args[0]) {
+              case "installed": {
+                const current = host.current(name);
+                host.assertStorageReady();
+                return {
+                  source: current?.source,
+                  sha256: current?.sha256,
+                  ready: current?.storageReady?.(),
+                  elected: host.get<ObjectStore>("object-store@1") === store,
+                  order: host
+                    .instances()
+                    .map((i) => i.name)
+                    .filter((n) => n === name || n === "fake-storage-user"),
+                };
+              }
               case "write":
                 return (
                   await store.put(key, new TextEncoder().encode("shared storage"), {
