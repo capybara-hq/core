@@ -1,4 +1,4 @@
--- Protocol 9 is a drained cutover. Fence old writers and drain execution before migrating.
+-- Protocol 9 fences old writers. Outstanding work settles separately for each machine.
 -- Keep audit events and permission_call_grants (including task-grant evidence) intact.
 -- capybara:allow-destructive signature requests have no decision path after the protocol cutover
 DELETE FROM approvals WHERE kind = 'signature';
@@ -12,31 +12,98 @@ DELETE FROM outbox WHERE queue = 'cap-kernel-maintenance' AND job_name IN (
   'device-project-signature-reoffer', 'device-signed-ops'
 );
 
+-- The prior boot is a snapshot. A reconnect must not overwrite the settlement baseline.
+ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS legacy_settlement_fence uuid;
+ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS legacy_settlement_boot_id text;
+CREATE INDEX IF NOT EXISTS device_machines_unsettled_idx ON device_machines (org_id, device_id)
+  WHERE legacy_settlement_fence IS NOT NULL;
+
 -- A repeat must never revoke new decisions or drop the replacement table.
 -- capybara:allow-destructive only discard legacy authority when the signed schema is present
 DO $$
 BEGIN
   IF EXISTS (SELECT FROM information_schema.columns WHERE table_schema = current_schema()
              AND table_name = 'device_delegations' AND column_name = 'signature') THEN
-    IF EXISTS (SELECT FROM device_host_services)
-       OR EXISTS (SELECT FROM sandbox_operation_intents i
-                  WHERE i.state IN ('admitted', 'dispatching', 'started-or-unknown', 'background-running')
-                    AND EXISTS (SELECT FROM device_machines m
-                                WHERE m.org_id = i.org_id AND m.device_id = i.device_id)) THEN
-      RAISE EXCEPTION 'Drain device work and confirm host service stops before removing signing';
-    END IF;
+    -- Stop debt remains until the authenticated machine proves settlement. Serialize the
+    -- snapshot with legacy writers, including commands still being handed to the provider.
+    LOCK TABLE sandbox_operation_intents, background_tasks, device_private_hosts,
+      device_host_services IN SHARE ROW EXCLUSIVE MODE;
+    UPDATE device_host_services SET stop_owed_at = now() WHERE stop_owed_at IS NULL;
+
+    UPDATE sandbox_operation_intents i
+      SET state = 'revoked', outcome_unknown = true, revoke_acknowledged = false, updated_at = now()
+      WHERE (i.state IN ('pending','admitted','dispatching','started-or-unknown','background-running')
+             OR (i.state = 'revoked' AND NOT i.revoke_acknowledged AND NOT i.outcome_unknown))
+        AND EXISTS (SELECT FROM device_machines m WHERE m.org_id = i.org_id AND m.device_id = i.device_id);
+
+    UPDATE background_tasks t
+      SET launch_state = 'cancel-pending', cancel_requested_at = coalesce(t.cancel_requested_at, now())
+      FROM sandbox_operation_intents i
+      WHERE i.org_id = t.org_id AND i.device_id = t.device_id AND i.operation_id = t.operation_id
+        AND t.launch_state IN ('dispatched','acknowledged')
+        AND i.state = 'revoked' AND NOT i.revoke_acknowledged
+        AND EXISTS (SELECT FROM device_machines m WHERE m.org_id = i.org_id AND m.device_id = i.device_id);
+
+    -- Legacy execution tags were operation ids. Preserve previously captured kill lists
+    -- even when their intent rows have since been pruned. File operations have no tag.
+    UPDATE device_private_hosts h
+      SET revoked_at = now(), kill_acked_at = NULL, kill_tags = ARRAY(
+        SELECT i.operation_id FROM sandbox_operation_intents i
+        WHERE i.org_id = h.org_id AND i.device_id = h.device_id
+          AND i.method IN ('exec','backgroundStart') AND i.state = 'revoked' AND NOT i.revoke_acknowledged
+        ORDER BY i.operation_id
+      )
+      WHERE h.revoked_at IS NULL;
+
+    -- A logged-out device still owes its stops. Carry the last enrollment's fence
+    -- forward on re-enrollment. A different program run alone proves nothing.
+    WITH affected AS (
+      SELECT org_id, device_id FROM device_host_services
+      UNION SELECT org_id, device_id FROM device_private_hosts WHERE kill_acked_at IS NULL
+      UNION SELECT org_id, device_id FROM sandbox_operation_intents
+        WHERE state = 'revoked' AND NOT revoke_acknowledged
+    ), enrollment AS (
+      SELECT DISTINCT ON (m.org_id, m.device_id) m.id
+      FROM device_machines m JOIN affected USING (org_id, device_id)
+      ORDER BY m.org_id, m.device_id, (m.revoked_at IS NULL) DESC, m.created_at DESC, m.id DESC
+    )
+    UPDATE device_machines m SET legacy_settlement_fence = gen_random_uuid(),
+      legacy_settlement_boot_id = m.boot_id
+      FROM enrollment e WHERE m.id = e.id AND m.legacy_settlement_fence IS NULL;
+
+    -- Re-owe existing stops too. A pending job already carrying the same identity suffices.
+    INSERT INTO outbox (queue, job_name, job_id, data, org_id)
+    SELECT 'cap-kernel-maintenance', 'device-host-services-stop',
+      'dhs-stop-' || org_id || '-any-' || device_id || '-' ||
+        (extract(epoch FROM max(stop_owed_at)) * 1000000)::bigint::text,
+      jsonb_build_object('orgId', org_id, 'deviceId', device_id), org_id
+    FROM device_host_services GROUP BY org_id, device_id
+    ON CONFLICT (queue, job_id) WHERE dead_at IS NULL DO NOTHING;
+
+    INSERT INTO outbox (queue, job_name, job_id, data, org_id)
+    SELECT 'cap-kernel-maintenance', 'device-private-host-revoke',
+      'device-private-host-revoke-' || id,
+      jsonb_build_object('orgId', org_id, 'deviceId', device_id, 'hostId', id), org_id
+    FROM device_private_hosts WHERE kill_acked_at IS NULL
+    ON CONFLICT (queue, job_id) WHERE dead_at IS NULL DO NOTHING;
+
+    INSERT INTO outbox (queue, job_name, job_id, data, org_id)
+    SELECT 'cap-kernel-maintenance', 'sandbox-operation-revoke',
+      'sandbox-operation-revoke-' || i.operation_id,
+      jsonb_build_object('orgId', i.org_id, 'operationId', i.operation_id), i.org_id
+    FROM sandbox_operation_intents i WHERE i.state = 'revoked' AND NOT i.revoke_acknowledged
+      AND EXISTS (SELECT FROM device_machines m WHERE m.org_id = i.org_id AND m.device_id = i.device_id)
+    ON CONFLICT (queue, job_id) WHERE dead_at IS NULL DO NOTHING;
+
     UPDATE device_machines SET consent = NULL, consent_revision = NULL
       WHERE consent IS NOT NULL OR consent_revision IS NOT NULL;
     UPDATE conversation_device_directories SET revoked_at = now() WHERE revoked_at IS NULL;
-    -- No live commands remain after draining. Preserve all previously owed kills.
-    UPDATE device_private_hosts SET revoked_at = now(), kill_tags = '{}', kill_acked_at = now()
-      WHERE revoked_at IS NULL;
     DROP TABLE IF EXISTS device_delegations;
   END IF;
 END
 $$;
 
--- capybara:allow-destructive old keys have no use after the drained protocol cutover
+-- capybara:allow-destructive old keys have no use after the protocol cutover
 DROP TABLE IF EXISTS account_signing_keys;
 -- capybara:allow-destructive old deliveries must never replay against new enrollments
 DROP TABLE IF EXISTS device_signed_ops;

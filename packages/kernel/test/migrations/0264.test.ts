@@ -2,14 +2,14 @@ import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createDb } from "../../src/db/pool.js";
-import { migrateThrough0264 } from "./through-0264.js";
+import { migrateThrough } from "./migrate-through.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let db: ReturnType<typeof createDb>;
 
 beforeAll(async () => {
   pg = await startTestPostgres();
-  await migrateThrough0264(pg.url);
+  await migrateThrough(pg.url, "0264");
   db = createDb(pg.url, 2);
   await sql`
     INSERT INTO capybara.orgs (id, slug, name) VALUES ('one', 'one', 'One'), ('two', 'two', 'Two');

@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { migrate } from "../../src/db/migrator.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
-export async function migrateThrough0264(url: string) {
-  const dir = await mkdtemp(join(tmpdir(), "cap-0264-"));
+export async function migrateThrough(url: string, version: "0264" | "0267") {
+  const dir = await mkdtemp(join(tmpdir(), `cap-${version}-`));
   try {
     for (const file of await readdir(KERNEL_MIGRATIONS_DIR)) {
-      if (file.endsWith(".sql") && file.slice(0, 4) <= "0264") {
+      if (file.endsWith(".sql") && file.slice(0, 4) <= version) {
         await copyFile(join(KERNEL_MIGRATIONS_DIR, file), join(dir, file));
       }
     }

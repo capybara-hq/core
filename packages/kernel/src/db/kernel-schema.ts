@@ -1495,6 +1495,10 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
+  /** 0267: reject new work until this enrollment proves legacy work has stopped. */
+  legacy_settlement_fence: NullableText;
+  /** The boot at cutover, independent of subsequent authenticated reports. */
+  legacy_settlement_boot_id: NullableText;
   id: Generated<string>;
   /** 0157: the OS boot identity its last connection reported; null: none reported. */
   boot_id: ColumnType<string | null, string | null | undefined, string | null>;

@@ -1,10 +1,11 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
-import { migrateThrough0264 } from "./through-0264.js";
+import { migrateThrough } from "./migrate-through.js";
 
 const tables = [
   "device_delegations",
@@ -61,6 +62,36 @@ const legacy = sql`
   INSERT INTO capybara.outbox (queue,job_name,job_id,data)
     VALUES ('cap-kernel-maintenance','device-signed-ops','legacy','{}'),
            ('cap-kernel-maintenance','device-host-services-stop','stop','{}');
+  INSERT INTO capybara.devices (id,org_id,owner_kind,owner_account_id)
+    VALUES ('clean','one','personal','a'), ('host-only','one','personal','a'),
+      ('tags-only','one','personal','a'), ('cloud','one','personal','a');
+  INSERT INTO capybara.device_machines (org_id,device_id,account_id,credential_hash,name,os,arch)
+    SELECT org_id,id,owner_account_id,id,id,'linux','arm64' FROM capybara.devices
+      WHERE id IN ('other','clean','host-only','tags-only');
+  UPDATE capybara.device_machines SET boot_id='old-boot' WHERE device_id='dev';
+  UPDATE capybara.device_machines SET revoked_at=now() WHERE device_id='tags-only';
+  INSERT INTO capybara.device_host_services (org_id,device_id,extension,service,stop_owed_at)
+    VALUES ('one','dev','local-agents','agents',NULL),
+           ('one','host-only','local-agents','agents','2025-01-01Z');
+  INSERT INTO capybara.device_private_hosts (id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
+    VALUES ('prior','one','tags-only','prior','a','2025-01-01Z','{previous-tag}');
+  INSERT INTO capybara.sandbox_operation_intents
+    (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,admission_hash,
+     input,scope,epochs,provider,provider_version,instance_generation,deadline,retain_until,
+     state,execution_id,execution_ref,revoke_acknowledged,outcome_unknown)
+    SELECT i.operation_id,d.org_id,d.owner_account_id,d.id,0,i.method,'input','admission',
+      '{}','{}','{}','provider','1','1',now(),now()+interval '1 day',i.state,'execution',
+      CASE WHEN i.method='backgroundStart' THEN '{}'::jsonb END,i.acked,i.state='revoked' AND NOT i.acked
+    FROM (VALUES ('fg','dev','exec','dispatching',false),
+                 ('bg','dev','backgroundStart','background-running',false),
+                 ('file','dev','writeFile','started-or-unknown',false),
+                 ('waiting','dev','exec','admitted',false),
+                 ('owed','other','exec','revoked',false),
+                 ('settled','clean','exec','revoked',true),
+                 ('done','clean','exec','completed',false),
+                 ('external','cloud','exec','dispatching',false))
+      AS i(operation_id,device_id,method,state,acked)
+    JOIN capybara.devices d ON i.device_id=d.id;
   UPDATE capybara.device_machines SET consent='{}', consent_revision=1, pinned_keys='[]';
 `;
 
@@ -72,23 +103,95 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
     pg = await startTestPostgres();
     db = createDb(pg.url, 2);
     if (mode === "upgrade") {
-      await migrateThrough0264(pg.url);
+      await migrateThrough(pg.url, "0264");
       await seed.execute(db);
       await legacy.execute(db);
-      await sql`INSERT INTO capybara.device_host_services (org_id,device_id,extension,service)
-        VALUES ('one','dev','local-agents','agents')`.execute(db);
-      await expect(
-        migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR }),
-      ).rejects.toThrow(/Drain device work/);
-      await sql`DELETE FROM capybara.device_host_services WHERE device_id='dev'`.execute(db);
     }
-    await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    await migrateThrough(pg.url, "0267");
     if (mode === "fresh") await seed.execute(db);
   });
   afterAll(async () => {
     await db?.destroy();
     await pg?.stop();
   });
+
+  it("fences only affected enrollments and never replaces a pending fence on repeat", async () => {
+    const readFences = async () =>
+      (
+        await sql<{ device_id: string; fence: string; boot: string | null }>`
+      SELECT device_id,legacy_settlement_fence AS fence,legacy_settlement_boot_id AS boot
+      FROM capybara.device_machines WHERE legacy_settlement_fence IS NOT NULL ORDER BY device_id
+    `.execute(db)
+      ).rows;
+    const fences = await readFences();
+    const devices = mode === "upgrade" ? ["dev", "host-only", "other", "tags-only"] : [];
+    expect(fences.map((f) => f.device_id)).toEqual(devices);
+    expect(new Set(fences.map((f) => f.fence)).size).toBe(devices.length);
+    if (mode === "upgrade") expect(fences[0]?.boot).toBe("old-boot");
+    const file = await readFile(
+      join(KERNEL_MIGRATIONS_DIR, "0267_remove_device_signing.sql"),
+      "utf8",
+    );
+    await db.transaction().execute(async (tx) => {
+      await sql`SET LOCAL search_path TO capybara, public`.execute(tx);
+      await sql.raw(file).execute(tx);
+    });
+    expect(await readFences()).toEqual(fences);
+  });
+
+  if (mode === "upgrade") {
+    it("owes active and previous stops without inventing acknowledgements", async () => {
+      expect(
+        (
+          await sql`SELECT device_id, stop_owed_at IS NOT NULL AS owed,
+        stop_owed_at='2025-01-01Z'::timestamptz AS original
+        FROM capybara.device_host_services ORDER BY device_id`.execute(db)
+        ).rows,
+      ).toEqual([
+        { device_id: "dev", owed: true, original: false },
+        { device_id: "host-only", owed: true, original: true },
+      ]);
+      expect(
+        (
+          await sql`SELECT id,kill_tags,kill_acked_at FROM capybara.device_private_hosts ORDER BY id`.execute(
+            db,
+          )
+        ).rows,
+      ).toEqual([
+        { id: "host", kill_tags: ["bg", "fg", "waiting"], kill_acked_at: null },
+        { id: "prior", kill_tags: ["previous-tag"], kill_acked_at: null },
+      ]);
+      expect(
+        (
+          await sql`SELECT operation_id FROM capybara.sandbox_operation_intents
+        WHERE state='revoked' AND outcome_unknown AND NOT revoke_acknowledged ORDER BY 1`.execute(
+            db,
+          )
+        ).rows,
+      ).toEqual(["bg", "fg", "file", "owed", "waiting"].map((operation_id) => ({ operation_id })));
+      expect(
+        (
+          await sql`SELECT operation_id,state,revoke_acknowledged FROM capybara.sandbox_operation_intents
+        WHERE device_id IN ('cloud','clean') ORDER BY 1`.execute(db)
+        ).rows,
+      ).toEqual([
+        { operation_id: "done", state: "completed", revoke_acknowledged: false },
+        { operation_id: "external", state: "dispatching", revoke_acknowledged: false },
+        { operation_id: "settled", state: "revoked", revoke_acknowledged: true },
+      ]);
+      expect(
+        (
+          await sql`SELECT DISTINCT job_name FROM capybara.outbox WHERE org_id IS NOT NULL
+        AND job_name IN ('device-private-host-revoke','sandbox-operation-revoke','device-host-services-stop')
+        ORDER BY 1`.execute(db)
+        ).rows,
+      ).toEqual(
+        ["device-host-services-stop", "device-private-host-revoke", "sandbox-operation-revoke"].map(
+          (job_name) => ({ job_name }),
+        ),
+      );
+    });
+  }
 
   it("removes proof storage and starts with no authority", async () => {
     expect(
@@ -167,7 +270,7 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
     await sql`
       INSERT INTO capybara.device_owner_consents
         (id,org_id,device_id,account_id,machine_id,epoch,kind,decision)
-        SELECT 'owner','one','dev','a',id,'epoch','hostServices','{}' FROM capybara.device_machines;
+        SELECT 'owner','one','dev','a',id,'epoch','hostServices','{}' FROM capybara.device_machines WHERE device_id='dev';
       INSERT INTO capybara.device_person_modes
         (id,org_id,device_id,account_id,conversation_id,agent,mode,root,decision)
         VALUES ('person','one','dev','a','c','agy','yolo','/path','{}');
