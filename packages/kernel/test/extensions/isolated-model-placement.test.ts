@@ -35,6 +35,7 @@ import {
 } from "../../src/extensions/isolation-test-seam.js";
 import { permissionSetOfPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { missingGrantRealms } from "../../src/extensions/revision-grants.js";
 import {
   KERNEL_ISOLATION_TEST_SEAMS,
@@ -327,4 +328,46 @@ it("rejects a different transport revision, the wrong caller role and an inherit
   expect(() =>
     bindModelFixture(Object.create(options), archive, [methods], transport, "worker"),
   ).toThrow();
+});
+
+it("still requires server full access for a consumer of the pinned model point", () => {
+  const decision = executionDecision({
+    keys: [`provides:${point}`, `requires:${point}`],
+    server: true,
+    host: "available",
+    testIsolatedPoints: testIsolatedPointsFor(options, revision()),
+  });
+  expect(decision.server.mode).toBe("full-access");
+  expect(decision.server).toMatchObject({ forcingKeys: [`requires:${point}`] });
+});
+
+it("does not extend configured fixture placement to installed revision promotion", async () => {
+  const query = {
+    selectFrom: () => query,
+    select: () => query,
+    where: () => query,
+    forNoKeyUpdate: () => query,
+    execute: async () => [],
+  };
+  const approvals = new ExtensionRevisionApprovals(
+    { db: query } as never,
+    {} as never,
+    { live: async () => ({ keys: [`provides:${point}`], realms: {} }) } as never,
+    {} as never,
+    {} as never,
+    undefined,
+    options,
+  );
+  await expect(
+    // biome-ignore lint/complexity/useLiteralKeys: exercise the promotion plan without a database transaction
+    approvals["planPromotion"](
+      revision(),
+      { publisher: { evidence: "none" } },
+      "upgrade",
+      "unknown_digest",
+    ),
+  ).resolves.toEqual({
+    status: "pending",
+    reason: "review missing full access for server",
+  });
 });

@@ -717,13 +717,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .where("name", "=", candidate.plugin)
       .forNoKeyUpdate()
       .execute();
+    // Installed promotions use the name only. A configured model fixture pin never applies here.
+    const points = testIsolatedPointsFor(this.appOptions, candidate.plugin);
     const own = await this.grants.live(candidate);
     if (own) {
-      const missing = missingGrantRealms(
-        own.keys,
-        own.realms,
-        testIsolatedPointsFor(this.appOptions, candidate.plugin),
-      );
+      const missing = missingGrantRealms(own.keys, own.realms, points);
       if (missing.length) return pending(`review missing full access for ${missing.join(", ")}`);
       return { status: "prepared" as const, grant: own, continued: false as const };
     }
@@ -755,12 +753,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .executeTakeFirst();
     const section = pkg?.section as PluginExtensionSection | undefined;
     if (!section?.manifest?.config) return pending("the package section is unavailable for review");
-    const decision = revisionExecution(
-      purposes.keys,
-      section,
-      await this.host(),
-      testIsolatedPointsFor(this.appOptions, candidate.plugin),
-    );
+    const decision = revisionExecution(purposes.keys, section, await this.host(), points);
     const required = Object.keys(decision.fullAccess);
     if (required.length) return pending(`full access requires review for ${required.join(", ")}`);
     const problem = continuityProblem(source, {
