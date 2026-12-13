@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeModelStream } from "../../src/extensions/isolated/child-streams.js";
+import { MODEL_TRANSFERS } from "../../src/extensions/isolated/codecs/model-transfer.js";
 import { IsolatedRpcError, IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import {
   decodeFrame,
@@ -720,3 +721,88 @@ it.each([11, 12])("uses the renewed hard-capped deadline for a drain at %i ms", 
   else await expect(call).rejects.toMatchObject({ code: "deadline" });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("requires a registered leased transfer in both directions for long terms", async () => {
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const caller = new IsolatedRpcPeer(input, output, { lease: "grant", transfers: MODEL_TRANSFERS });
+  peers.push(caller);
+  const lease = { hardMs: 60_001 };
+  for (const options of [{}, { stream: consumer }, { lease }, { lease, stream: consumer }]) {
+    await expect(
+      caller.call("invoke", null, { timeoutMs: 60_001, ...options }),
+    ).rejects.toMatchObject({ code: "invalid" });
+    if (!("lease" in options && "stream" in options)) {
+      await expect(
+        caller.call("model.stream", null, { timeoutMs: 60_001, ...options }),
+      ).rejects.toMatchObject({ code: "invalid" });
+    }
+  }
+  const request = {
+    v: 1,
+    t: "request",
+    id: 1,
+    method: "model.stream",
+    payload: null,
+    timeoutMs: 60_001,
+  };
+  const decode = (frame: unknown, transfers?: ReadonlyMap<string, number>) =>
+    decodeFrame(Buffer.from(JSON.stringify(frame)), false, 60_000, transfers);
+  expect(() => decode({ ...request, ...lease })).toThrow();
+  expect(() => decode(request, MODEL_TRANSFERS)).toThrow();
+  expect(() => decode({ ...request, method: "invoke" }, MODEL_TRANSFERS)).toThrow();
+  expect(() => decode({ ...request, method: "invoke", ...lease }, MODEL_TRANSFERS)).toThrow();
+  expect(() => decode({ ...request, hardMs: 60_000 }, MODEL_TRANSFERS)).toThrow();
+  expect(() =>
+    decode({ ...request, method: "model.listModels", hardMs: 300_001 }, MODEL_TRANSFERS),
+  ).toThrow();
+  expect(() => decode({ v: 1, t: "renew", id: 1, timeoutMs: 60_001 }, MODEL_TRANSFERS)).toThrow();
+  expect(
+    () => new IsolatedRpcPeer(output, input, { lease: "accept", transfers: MODEL_TRANSFERS }),
+  ).toThrow();
+  await expect(
+    caller.call("model.listModels", null, {
+      timeoutMs: 100,
+      lease: { hardMs: 300_001 },
+      stream: consumer,
+    }),
+  ).rejects.toMatchObject({ code: "invalid" });
+});
+it.each([...MODEL_TRANSFERS])(
+  "renews %s beyond a long first term without extending its hard deadline",
+  async (method, maximum) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const input = new PassThrough(),
+      output = new PassThrough();
+    const release = gate();
+    let signal: AbortSignal | undefined;
+    const handler: StreamHandler = async (_, s, writer) => {
+      signal = s;
+      await release.promise;
+      await writer.append(recordEncoder(limits)("end"));
+    };
+    const caller = new IsolatedRpcPeer(input, output, {
+      lease: "grant",
+      transfers: MODEL_TRANSFERS,
+    });
+    const receiver = new IsolatedRpcPeer(output, input, {
+      lease: "accept",
+      transfers: MODEL_TRANSFERS,
+      streams: new Map([...MODEL_TRANSFERS.keys()].map((name) => [name, handler])),
+    });
+    peers.push(caller, receiver);
+    const hardMs = Math.min(150_000, maximum);
+    const call = caller.call(method, null, {
+      timeoutMs: 70_000,
+      lease: { hardMs },
+      stream: consumer,
+    });
+    const rejected = expect(call).rejects.toMatchObject({ code: "deadline" });
+    await vi.advanceTimersByTimeAsync(hardMs - 1);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(signal?.aborted).toBe(true);
+    release.resolve();
+  },
+);
