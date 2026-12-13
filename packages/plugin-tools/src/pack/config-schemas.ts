@@ -12,11 +12,11 @@ import {
  */
 
 /** A problem of the deployment schema (`path`: dot path of the node, `""` the root). */
-export type ConfigSchemaProblem = ConfigUiProblem;
+export type ConfigSchemaProblem = ConfigUiProblem & { level?: "connection" };
 
-/** The JSON Schema of an extension's deployment config and the problems of its hints. */
+/** Deployment and channel connection schemas and any problems with their hints. */
 export interface ExtensionConfigSchemas {
-  schemas: { deployment?: JsonSchema };
+  schemas: { deployment?: JsonSchema; channel?: JsonSchema };
   problems: ConfigSchemaProblem[];
 }
 
@@ -72,7 +72,7 @@ function secretValueHints(schema: unknown): ConfigUiProblem[] {
 }
 
 /**
- * The JSON Schema (`configJsonSchema`) of an extension's deployment config, with every problem of
+ * The JSON Schemas (`configJsonSchema`) of deployment and channel connection config, with problems in
  * its hints: `validateConfigUi` (a `capability` hint must name one of `provides`, the extension's
  * points), plus value hints on secrets ({@link secretValueHints}). The packer refuses a plugin
  * with problems.
@@ -80,19 +80,33 @@ function secretValueHints(schema: unknown): ConfigUiProblem[] {
 export function extensionConfigSchemas(
   config: ExtensionManifest["config"] | undefined,
   provides: readonly string[],
+  connection?: ExtensionManifest["channelConnectionSchema"],
 ): ExtensionConfigSchemas {
-  const zod = config?.deployment;
-  if (zod === undefined) return { schemas: {}, problems: [] };
-  const schema = configJsonSchema(zod);
-  return {
-    schemas: { deployment: schema },
-    problems: [...validateConfigUi(schema, "deployment", { provides }), ...secretValueHints(zod)],
-  };
+  const result: ExtensionConfigSchemas = { schemas: {}, problems: [] };
+  if (config?.deployment) {
+    const schema = configJsonSchema(config.deployment);
+    result.schemas.deployment = schema;
+    result.problems.push(
+      ...validateConfigUi(schema, "deployment", { provides }),
+      ...secretValueHints(config.deployment),
+    );
+  }
+  if (connection) {
+    const schema = configJsonSchema(connection);
+    result.schemas.channel = schema;
+    for (const problem of [
+      ...validateConfigUi(schema, "connection"),
+      ...secretValueHints(connection),
+    ]) {
+      result.problems.push({ ...problem, level: "connection" });
+    }
+  }
+  return result;
 }
 
 /** `deployment config: <path>: <message>` (the root as `(root)`). */
 export const formatConfigSchemaProblem = (p: ConfigSchemaProblem) =>
-  `deployment config: ${p.path === "" ? "(root)" : p.path}: ${p.message}`;
+  `${p.level ?? "deployment"} config: ${p.path === "" ? "(root)" : p.path}: ${p.message}`;
 
 /** The non-null shape of a node: itself, or the one non-null branch of a nullable `anyOf`. */
 function shapeOf(node: JsonSchema): JsonSchema {

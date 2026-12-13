@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import {
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   type CredentialDestination,
+  channelCredentialKey,
   credentialPlacementKey,
   DEVICE_ENGINE_KEY_PREFIX,
   type HttpAccess,
   IDENTITY_EXCHANGE_KEY_PREFIX,
   type IdentityPolicy,
   identityExchangeKey,
+  identityTenantExchangeKey,
   type LocalizedName,
   lintPermissionPurposes,
   type PermissionPurpose,
@@ -448,6 +450,12 @@ export function permissionGroups(
       });
     }
   }
+  for (const item of p.channelCredentials ?? []) {
+    scopedSecretItems.set(`channel:${item.scheme} (${item.operation})`, {
+      key: channelCredentialKey(item),
+      purpose: item.purpose,
+    });
+  }
   for (const item of p.credentialPlacements ?? []) {
     const dest = `${item.method} ${destinationLabel(item.destination)}${item.pathPrefix}`;
     const source =
@@ -473,6 +481,14 @@ export function permissionGroups(
     });
   }
   if (p.identityPolicy) {
+    const tenant = identityTenantExchangeKey(p.identityPolicy);
+    const v = p.identityPolicy.verification;
+    if (tenant && v.kind === "lark-profile") {
+      scopedSecretItems.set(`identity tenant: POST ${v.tenantTokenUrl} → GET ${v.tenantQueryUrl}`, {
+        key: tenant,
+        purpose: v.purpose,
+      });
+    }
     scopedSecretItems.set(`credential-exchange:${p.identityPolicy.tokenUrl}`, {
       key: identityExchangeKey(p.identityPolicy),
       purpose: p.identityPolicy.purpose,

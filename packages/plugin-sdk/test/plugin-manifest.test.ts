@@ -1115,3 +1115,57 @@ it("refuses reviewed push credentials unless the deployment field is a platform-
     );
   }
 });
+
+describe("packaged channel credentials", () => {
+  const manifest = staticManifest({
+    provides: ["channel@1"],
+    permissions: {
+      channelCredentials: [
+        {
+          scheme: "telegram-bot",
+          operation: "channel.connect",
+          purpose: { en: "Poll for updates.", zh: "轮询消息。" },
+        },
+      ],
+    },
+    config: { deployment: [{ path: "apiUrl", secret: false, hot: false }] },
+  });
+  const packed = (secret: boolean, platform: boolean) =>
+    withExtension({
+      extension: {
+        entry: "./dist/index.mjs",
+        manifest,
+        configSchemas: {
+          deployment: {
+            type: "object",
+            properties: { apiUrl: { type: "string", "x-platform-only": platform } },
+          },
+          channel: {
+            type: "object",
+            properties: { botToken: { type: "string", "x-secret": secret } },
+          },
+        },
+      },
+    });
+
+  it("requires a marked connection secret and a platform controlled API root", () => {
+    expect(errorsOf(packed(true, true))).toEqual([]);
+    expect(errorsOf(packed(false, true)).join()).toContain("botToken");
+    expect(errorsOf(packed(true, false)).join()).toContain("platform-only apiUrl");
+    expect(errorsOf(withExtension({}, manifest)).join()).toContain("botToken");
+  });
+
+  it("refuses a channel schema on an unrelated point", () => {
+    expect(
+      errorsOf(
+        withExtension({
+          extension: {
+            entry: "./dist/index.mjs",
+            manifest: staticManifest(),
+            configSchemas: { channel: { type: "object" } },
+          },
+        }),
+      ).join(),
+    ).toContain("requires channel@1");
+  });
+});

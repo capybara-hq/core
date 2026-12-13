@@ -99,54 +99,92 @@ const identityMap = z
       (m.email !== undefined && m.emailVerified !== undefined),
     { message: "emailVerifiedRequireAny needs the email and emailVerified claims" },
   );
-const identityPolicy = z.strictObject({
-  label: identityLabel,
-  tenant: z
-    .strictObject({
-      label: identityLabel,
-      help: identityLabel.optional(),
-      pattern: z.string().max(128).optional(),
-      placeholder: z.string().max(160).optional(),
-      neverTrusted: z.array(z.string().min(1).max(160)).max(24).optional(),
-    })
-    .optional(),
-  authorizeUrl: httpsEndpoint,
-  authorizeParams: z
-    .record(z.string().regex(/^[a-z_]{1,50}$/), z.string().max(2048))
-    .refine((value) => Object.keys(value).length <= 12)
-    .optional(),
-  tokenUrl: httpsEndpoint,
-  body: z.enum(["form", "json"]),
-  clientIdField: field,
-  clientSecretField: field,
-  publicFields: z.array(field).max(24),
-  allowedTenantsField: field.optional(),
-  pkce: z.boolean(),
-  purpose: z.strictObject({
-    en: z.string().trim().min(1).max(1024),
-    zh: z.string().trim().min(1).max(1024),
-  }),
-  verification: z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("oidc"),
-      issuers: z.array(httpsIssuer).min(1).max(4),
-      jwksUrl: httpsEndpoint,
-      algorithms: z
-        .array(z.enum(["RS256", "ES256"]))
-        .min(1)
-        .max(2),
-      requiredClaims: z.array(claim).max(24),
+const identityPolicy = z
+  .strictObject({
+    label: identityLabel,
+    tenant: z
+      .strictObject({
+        label: identityLabel,
+        help: identityLabel.optional(),
+        pattern: z.string().max(128).optional(),
+        placeholder: z.string().max(160).optional(),
+        neverTrusted: z.array(z.string().min(1).max(160)).max(24).optional(),
+      })
+      .optional(),
+    authorizeUrl: httpsEndpoint,
+    authorizeParams: z
+      .record(z.string().regex(/^[a-z_]{1,50}$/), z.string().max(2048))
+      .refine((value) => Object.keys(value).length <= 12)
+      .optional(),
+    tokenUrl: httpsEndpoint,
+    body: z.enum(["form", "json"]),
+    clientIdField: field,
+    clientSecretField: field,
+    publicFields: z.array(field).max(24),
+    allowedTenantsField: field.optional(),
+    pkce: z.boolean(),
+    purpose: z.strictObject({
+      en: z.string().trim().min(1).max(1024),
+      zh: z.string().trim().min(1).max(1024),
     }),
-    z.strictObject({
-      kind: z.literal("profile"),
-      profileUrl: httpsEndpoint,
-      envelope: claim.optional(),
-      expectedTenantField: field,
-      requiredClaims: z.array(claim).max(24),
-    }),
-  ]),
-  mapping: identityMap,
-});
+    verification: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("oidc"),
+        issuers: z.array(httpsIssuer).min(1).max(4),
+        jwksUrl: httpsEndpoint,
+        algorithms: z
+          .array(z.enum(["RS256", "ES256"]))
+          .min(1)
+          .max(2),
+        requiredClaims: z.array(claim).max(24),
+      }),
+      z.strictObject({
+        kind: z.literal("profile"),
+        profileUrl: httpsEndpoint,
+        envelope: claim.optional(),
+        expectedTenantField: field,
+        requiredClaims: z.array(claim).max(24),
+      }),
+      z.strictObject({
+        kind: z.literal("lark-profile"),
+        profileUrl: httpsEndpoint,
+        envelope: z.literal("data"),
+        requiredClaims: z.tuple([z.literal("open_id"), z.literal("tenant_key")]),
+        tenantTokenUrl: httpsEndpoint,
+        tenantQueryUrl: httpsEndpoint,
+        purpose: identityLabel,
+      }),
+    ]),
+    mapping: identityMap,
+  })
+  .refine(
+    (policy) => {
+      const v = policy.verification;
+      if (v.kind !== "lark-profile") return true;
+      const { mapping } = policy;
+      if (!URL.canParse(policy.tokenUrl) || !URL.canParse(policy.authorizeUrl)) return false;
+      const origin = new URL(policy.tokenUrl).origin;
+      return (
+        policy.authorizeUrl ===
+          `${new URL(policy.authorizeUrl).origin}/open-apis/authen/v1/authorize` &&
+        policy.pkce &&
+        policy.body === "json" &&
+        policy.authorizeParams === undefined &&
+        policy.clientIdField === "appId" &&
+        policy.clientSecretField === "appSecret" &&
+        policy.tokenUrl === `${origin}/open-apis/authen/v2/oauth/token` &&
+        v.profileUrl === `${origin}/open-apis/authen/v1/user_info` &&
+        v.tenantTokenUrl === `${origin}/open-apis/auth/v3/tenant_access_token/internal` &&
+        v.tenantQueryUrl === `${origin}/open-apis/tenant/v2/tenant/query` &&
+        mapping.subject === "open_id" &&
+        mapping.tenant.kind === "claim" &&
+        mapping.tenant.field === "tenant_key" &&
+        mapping.tenant.fallback === undefined &&
+        mapping.emailVerified === undefined
+      );
+    },
+    { message: "Lark requires PKCE, the sign-in app and a same-origin tenant lookup" },
+  );
 
 /** Reviewed deployment identity policy for the brokered identity-source callback. */
 export type IdentityPolicy = z.infer<typeof identityPolicy>;
@@ -157,9 +195,19 @@ export const IDENTITY_EXCHANGE_KEY_PREFIX =
 /** Bind the complete reviewed policy, including profile and claim mapping, to the exchange grant. */
 export function identityExchangeKey(policy: IdentityPolicy): string {
   const normalized = identityPolicy.parse(policy);
-  const { purpose: _purpose, ...binding } = normalized;
-  const digest = createHash("sha256").update(sortedJson(binding)).digest("hex");
+  const { purpose: _purpose, verification, ...common } = normalized;
+  // sortedJson omits undefined properties. Neither localized purpose grants authority.
+  const digest = createHash("sha256")
+    .update(sortedJson({ ...common, verification: { ...verification, purpose: undefined } }))
+    .digest("hex");
   return `${IDENTITY_EXCHANGE_KEY_PREFIX}${normalized.tokenUrl}:${digest}`;
+}
+
+/** Separate approval for the login app token exchange and read-only tenant query. */
+export function identityTenantExchangeKey(policy: IdentityPolicy): string | undefined {
+  if (policy.verification.kind !== "lark-profile") return undefined;
+  const digest = createHash("sha256").update(identityExchangeKey(policy)).digest("hex");
+  return `permissions.net.credential-exchange:identity-tenant:lark-v1:${digest}`;
 }
 
 declare const identityExchangeBrand: unique symbol;

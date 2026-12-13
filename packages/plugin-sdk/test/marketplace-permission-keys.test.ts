@@ -161,6 +161,20 @@ describe("marketplace permission keys", () => {
     expect(listable(placements.map(credentialPlacementKey))).toEqual([]);
   });
 
+  it("lists channel connection and setup grants", () => {
+    const keys = permissionKeys({
+      permissions: {
+        channelCredentials: [
+          { scheme: "slack-socket", operation: "channel.connect", purpose },
+          { scheme: "slack-app-probe", operation: "channel.setup.app-token", purpose },
+          { scheme: "slack-bot", operation: "channel.sendFile", purpose },
+        ],
+      },
+    });
+    expect(keys).toHaveLength(3);
+    expect(listable(keys)).toEqual([]);
+  });
+
   it("lists the identity exchange key", () => {
     expect(listable([identityExchangeKey(identity)])).toEqual([]);
   });

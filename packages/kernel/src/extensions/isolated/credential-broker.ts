@@ -1,4 +1,5 @@
 import {
+  type ChannelCredentialDeclaration,
   type CredentialOperationName,
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
@@ -29,7 +30,18 @@ export const CONFIG_REFERENCE_TTL_MS = 30_000;
  * leased codec method. Model ceilings follow the list, embedding and image config maxima
  * and the stream lease ceiling. The invocation enforces the actual caller and idle limits.
  */
-export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<Record<CredentialOperationName, number>> = {
+export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<
+  Record<CredentialOperationName | ChannelCredentialDeclaration["operation"], number>
+> = {
+  "channel.verify": 15_000,
+  "channel.connect": 60_000,
+  "channel.webhook": 10_000,
+  "channel.send": 15_000,
+  "channel.update": 15_000,
+  "channel.sendFile": 120_000,
+  "channel.setup.bot-token": 10_000,
+  "channel.setup.bot-scopes": 10_000,
+  "channel.setup.app-token": 10_000,
   "directory.listMembers": 30_000,
   "web-search.search": 30_000,
   "web-fetch.fetch": WEB_FETCH_MAX_MS,

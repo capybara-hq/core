@@ -715,7 +715,7 @@ async function bundleExtension(
         `${label}: manifest version ${m.version} does not match package.json version ${String(pkgVersion)}`,
       );
     }
-    const config = extensionConfigSchemas(m.config, m.provides);
+    const config = extensionConfigSchemas(m.config, m.provides, m.channelConnectionSchema);
     if (config.problems.length > 0) {
       throw new Error(
         `${label}: invalid config UI hints: ${config.problems.map(formatConfigSchemaProblem).join("; ")}`,
@@ -745,7 +745,7 @@ async function bundleExtension(
       }
       extension.ui = "./ui";
     }
-    if (config.schemas.deployment !== undefined) {
+    if (config.schemas.deployment !== undefined || config.schemas.channel !== undefined) {
       extension.configSchemas = config.schemas;
     }
     const client = await buildClient(dir, stage, realm);

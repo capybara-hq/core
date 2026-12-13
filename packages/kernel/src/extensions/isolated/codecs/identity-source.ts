@@ -89,6 +89,8 @@ export function identityConfig(
   config: unknown,
   policy: IdentityPolicy,
 ) {
+  // The SDK can describe the second exchange before this host can enforce both grants.
+  if (policy.verification.kind === "lark-profile") return refuse();
   const fields = schema === undefined ? [] : configFields(schema);
   const local = new Map(fields.map((field) => [field.path, field]));
   // Platform only by its top-level key's level, as org levels read it: a mark anywhere under the
@@ -411,6 +413,8 @@ export function identityExchange(
   let stage: ExchangeStage = "grant";
   return new IdentityExchange(
     async (signal) => {
+      // Until both grants are enforced this policy must never enter the single-grant path.
+      if (policy.verification.kind === "lark-profile") return refuse();
       const key = identityExchangeKey(policy);
       const grant = await ctx.identityExchangeGrant?.(key);
       if (!grant) return refuse();

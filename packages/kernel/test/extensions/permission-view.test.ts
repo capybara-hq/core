@@ -1,5 +1,6 @@
 import {
   type CredentialPlacementDeclaration,
+  channelCredentialKey,
   credentialPlacementKey,
   identityPolicySchema,
 } from "@capybara-hq/plugin-sdk";
@@ -685,4 +686,30 @@ it("shows the reviewed emailVerified rule on the identity exchange entry", () =>
     emailVerifiedRequireAny: rule,
   });
   expect(entry(policy)).not.toHaveProperty("emailVerifiedRequireAny");
+});
+
+it("reviews a channel credential separately from the declared destinations", () => {
+  const item = {
+    scheme: "slack-socket",
+    operation: "channel.connect",
+    purpose: { zh: "接收消息", en: "Receive events" },
+  } as const;
+  const groups = permissionGroups(
+    {
+      ...base,
+      permissions: {
+        ...base.permissions,
+        channelCredentials: [item],
+        network: ["slack.com", "wss-primary.slack.com"],
+      },
+    },
+    new Set([channelCredentialKey(item)]),
+  );
+  expect(groups.find((g) => g.category === "secrets")?.entries).toMatchObject([
+    { granted: true, sensitive: true, purpose: item.purpose },
+  ]);
+  expect(groups.find((g) => g.category === "network")?.items).toEqual([
+    "slack.com",
+    "wss-primary.slack.com",
+  ]);
 });
