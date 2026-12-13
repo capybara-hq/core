@@ -5,6 +5,8 @@ import {
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
   DeviceRequestNotSentError,
+  deviceExecTag,
+  deviceExecTagTime,
   EXEC_ENV_MAX_ENTRIES,
   type ExecRequest,
   isDeviceRequestNotSent,
@@ -36,12 +38,36 @@ const request = {
   command: "echo ok",
   timeoutMs: 1000,
   maxOutputBytes: 4096,
-  tag: "0b7c3f9e-4a1d-4c2e-9f00-1234567890ab",
+  tag: "019abcde-3456-7c2e-9f00-1234567890ab",
   actor: { accountId: "a1", conversationId: "c1" },
   rules,
 };
 
 describe("device-provider@2", () => {
+  it("builds canonical UUIDv7 command tags from 48 bits of time and 74 random bits", () => {
+    const uuid = "0b7c3f9e-4a1d-4c2e-9f00-1234567890ab";
+    expect(deviceExecTag(0x019abcde3456, uuid)).toBe(request.tag);
+    for (const ms of [0, 1, 0x019abcde3456, 0xffffffffffff]) {
+      const tag = deviceExecTag(ms, uuid);
+      expect(deviceExecTagTime(tag)).toBe(ms);
+      expect(parseExecRequest({ ...request, tag }).tag).toBe(tag);
+    }
+    for (const ms of [-1, 1.5, NaN, Infinity, 2 ** 48])
+      expect(() => deviceExecTag(ms, uuid)).toThrow(TypeError);
+    for (const bad of [request.tag, "op", uuid.toUpperCase(), uuid.replace("-9f00-", "-ff00-")])
+      expect(() => deviceExecTag(1, bad)).toThrow(TypeError);
+    for (const tag of [
+      uuid,
+      "op",
+      request.tag.toUpperCase(),
+      request.tag.replace("-9f00-", "-0f00-"),
+      `${request.tag}0`,
+    ]) {
+      expect(deviceExecTagTime(tag)).toBeNull();
+      expect(() => parseExecRequest({ ...request, tag })).toThrow(/tag/);
+    }
+  });
+
   it("names the point @2", () => {
     expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@2");
   });

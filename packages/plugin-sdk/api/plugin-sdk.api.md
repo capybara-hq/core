@@ -1547,6 +1547,12 @@ export interface DeviceEngineUpgrade {
 }
 
 // @public
+export function deviceExecTag(issuedAtMs: number, randomUuid: string): string;
+
+// @public
+export function deviceExecTagTime(tag: string): number | null;
+
+// @public
 export interface DeviceFence {
     readonly token: number;
 }
@@ -2316,7 +2322,7 @@ export interface ExecResult {
 export interface ExecStatus extends ExecWriteMerge {
     exitCode?: number | null;
     network?: ExecNetworkReport;
-    state: "running" | "exited" | "unknown";
+    state: "running" | "exited" | "unknown" | "too_old";
 }
 
 // @public

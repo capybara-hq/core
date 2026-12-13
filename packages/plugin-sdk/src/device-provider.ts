@@ -173,11 +173,33 @@ export interface ExecActor {
 }
 
 /**
- * A holder tag (`ExecRequest.tag`, {@link DeviceProvider.kill}): the kernel passes UUIDs, one per
- * command. Providers check tags against it before putting them in a command line or a kill
- * pattern.
+ * Grammar for internal labels and tags in status, tail and kill calls. New commands
+ * require the stricter UUIDv7 form checked by {@link deviceExecTagTime}.
  */
 export const SANDBOX_TAG_RE = /^[a-z0-9-]{1,64}$/;
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * Creates one UUIDv7 command tag from Unix time in milliseconds and a fresh UUIDv4
+ * (`deviceExecTag(Date.now(), randomUUID())`). The low 74 random bits and RFC variant
+ * come from the supplied UUID. Throws TypeError for invalid inputs.
+ */
+export function deviceExecTag(issuedAtMs: number, randomUuid: string): string {
+  if (!Number.isSafeInteger(issuedAtMs) || issuedAtMs < 0 || issuedAtMs >= 2 ** 48)
+    throw new TypeError("issuedAtMs must be an unsigned 48-bit integer");
+  if (typeof randomUuid !== "string" || !UUID_V4_RE.test(randomUuid))
+    throw new TypeError("randomUuid must be a lowercase UUIDv4");
+  const time = issuedAtMs.toString(16).padStart(12, "0");
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${randomUuid.slice(15)}`;
+}
+
+/** Returns the tag's Unix time in milliseconds, or null unless it is a lowercase UUIDv7. */
+export function deviceExecTagTime(tag: string): number | null {
+  if (typeof tag !== "string" || !UUID_V7_RE.test(tag)) return null;
+  return Number.parseInt(tag.slice(0, 8) + tag.slice(9, 13), 16);
+}
 
 /**
  * One command ({@link DeviceProvider.exec}, {@link DeviceProvider.startBackground}).
@@ -188,8 +210,8 @@ export const SANDBOX_TAG_RE = /^[a-z0-9-]{1,64}$/;
  * - `timeoutMs`: the provider stops the command after it, and the command also kills itself inside
  *   the sandbox shortly (a few seconds) after it, so it ends even when the kernel replica or the
  *   connection that started it is gone.
- * - `tag` ({@link SANDBOX_TAG_RE}) labels the command for status, tail and kill; the kernel never
- *   reuses a tag on a device.
+ * - `tag` is a fresh UUIDv7 from {@link deviceExecTag}. Keep it stable across retries,
+ *   status, tail and kill. Never reuse it for another command.
  * - `rules`: what the command may write and reach ({@link OperationRules}).
  */
 export interface ExecRequest {
@@ -333,7 +355,7 @@ function boundedId(v: unknown, what: string): string {
  * Strictly parses an {@link ExecRequest} and returns a frozen copy; throws a `TypeError` naming the
  * field. `command` is non-empty; `cwd` an absolute path; `env` at most {@link EXEC_ENV_MAX_ENTRIES}
  * entries, each a non-empty name without `=` or NUL and a string value without NUL; `timeoutMs` and
- * `maxOutputBytes` positive integers; `tag` matches {@link SANDBOX_TAG_RE}; `rules` passes
+ * `maxOutputBytes` positive integers; `tag` passes {@link deviceExecTagTime}; `rules` passes
  * `parseOperationRules`. Unknown keys are refused.
  */
 export function parseExecRequest(x: unknown): ExecRequest {
@@ -386,8 +408,8 @@ export function parseExecRequest(x: unknown): ExecRequest {
   }
   const timeoutMs = positiveInteger(x.timeoutMs, "exec request timeoutMs");
   const maxOutputBytes = positiveInteger(x.maxOutputBytes, "exec request maxOutputBytes");
-  if (typeof x.tag !== "string" || !SANDBOX_TAG_RE.test(x.tag))
-    throw new TypeError("exec request tag must be 1 to 64 lowercase letters, digits or hyphens");
+  if (typeof x.tag !== "string" || deviceExecTagTime(x.tag) === null)
+    throw new TypeError("exec request tag must be a lowercase UUIDv7");
   if (!isRecord(x.actor)) throw new TypeError("exec request actor must be an object");
   exactKeys(x.actor, ["accountId", "conversationId", "runId"], "exec request actor");
   const actor: ExecActor = {
@@ -487,11 +509,13 @@ export function parseExecResult(x: unknown): ExecResult {
 export interface ExecStatus extends ExecWriteMerge {
   /**
    * `running`; `exited` (it ended: finished, timed out, killed or aborted); `unknown` (the provider
-   * can prove the tag never started on this instance). On a suspended or paused instance a provider
+   * can prove the tag never started on this instance). `too_old` means the tag falls outside
+   * retained history. Its outcome is uncertain. Never rerun it.
+   * On a suspended or paused instance a provider
    * that cannot tell may answer `exited` without an exit code (`exitCode: null`): the outcome is
    * unknown, and the call must not be run again.
    */
-  state: "running" | "exited" | "unknown";
+  state: "running" | "exited" | "unknown" | "too_old";
   /**
    * With `exited`: the exit code, null when it was killed, timed out or aborted, or when its
    * outcome is unknown (a suspended or paused instance).
@@ -1352,7 +1376,7 @@ export interface DeviceProvider {
   ): Promise<ExecResult>;
   /**
    * Starts a command in the background under its rules and returns once it runs, with the ISO 8601
-   * time it started. A repeated start of a tag that already ran answers the first start's
+   * time it started. A repeated start of a retained tag that already ran answers the first start's
    * `startedAt` and starts nothing. Follow it with {@link DeviceProvider.backgroundStatus},
    * {@link DeviceProvider.backgroundTail} and {@link DeviceProvider.kill} on the same tag.
    */
@@ -1366,10 +1390,16 @@ export interface DeviceProvider {
    * foreground (`exec`) or background (`startBackground`): the kernel asks it to learn that an
    * aborted command ended and to settle a call whose outcome it lost.
    *
-   * The provider **must** keep the record of every tag it ran for as long as the instance exists
-   * (across suspend and resume), and answers `unknown` only when it can prove the tag never started
-   * there: the kernel settles a lost call by this answer, as not run on `unknown`, and never runs a
-   * call twice. On a suspended or paused instance it may answer
+   * For `exec` and `startBackground`, refuse any tag other than a lowercase UUIDv7 and
+   * any issue time beyond the machine clock plus its allowed skew. Keep records across
+   * suspend and resume. Before evicting a completed record, durably advance a monotonic
+   * watermark through its issue time in milliseconds. Keep live records. Consult retained
+   * records first. For an absent tag issued at or before the watermark, return `too_old`
+   * and refuse to start it, even after restart or clock rollback. Return `unknown` only
+   * with proof the tag never started. Never rerun a command whose record was evicted.
+   * Tag eviction must not affect approval nonce replay protection.
+   *
+   * On a suspended or paused instance it may answer
    * `{ state: "exited", exitCode: null }` when it cannot tell more: outcome unknown, never re-run.
    * A gone instance throws {@link SandboxGoneError}. A read only: it never starts or resumes the
    * instance.

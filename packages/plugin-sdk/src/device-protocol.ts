@@ -693,8 +693,13 @@ function parseStatusResult(result: unknown): ExecStatus {
     "conflictCount",
     "mergeError",
   ]);
-  if (r.state !== "running" && r.state !== "exited" && r.state !== "unknown")
-    throw new DeviceProtocolError('field "state" must be running, exited or unknown');
+  if (
+    r.state !== "running" &&
+    r.state !== "exited" &&
+    r.state !== "unknown" &&
+    r.state !== "too_old"
+  )
+    throw new DeviceProtocolError('field "state" must be running, exited, unknown or too_old');
   const out: ExecStatus = { state: r.state };
   if (r.exitCode !== undefined) {
     if (r.state !== "exited")

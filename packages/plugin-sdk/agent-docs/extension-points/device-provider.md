@@ -21,7 +21,9 @@ keeps the provider that made it and a file system that outlives its instances.
 - Enforce `OperationRules` on `exec`, `startBackground`, `readFile`, `writeFile` and `stat`.
   A write outside `rules.writeRoots` throws `SandboxScopeDeniedError`. Commands run concurrently.
   An abort must kill the command and its process tree. Address `backgroundStatus`,
-  `backgroundTail` and `kill` by tag.
+  `backgroundTail` and `kill` by tag. Require UUIDv7 tags for new commands. Keep a durable
+  watermark through the greatest issue time of evicted commands. If an absent tag was issued
+  at or before that watermark, report `too_old` and never start it again.
 - Apply the latest public network rules across the instance. Apply them on `create`, `resume` and
   `ensureService` before processes connect. Keep metadata closed and loopback open inside the
   instance. Report refused and reached private hosts in `ExecResult.network`.

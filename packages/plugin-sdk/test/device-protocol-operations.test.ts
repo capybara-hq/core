@@ -12,7 +12,7 @@ import { EXEC_MERGE_COUNT_MAX } from "../src/device-provider.js";
 import { DIAL_IN_PROTOCOL_RE } from "../src/dial-in.js";
 
 const rules = { writeRoots: ["/work"], privateHosts: ["nas.local"], publicNetwork: "open" };
-const tag = "0b7c3f9e-4a1d-4c2e-9f00-1234567890ab";
+const tag = "019abcde-3456-7c2e-9f00-1234567890ab";
 const exec = {
   command: "ls",
   timeoutMs: 1000,
@@ -85,6 +85,22 @@ describe("protocol 9 operations", () => {
         expect(() => parse(op, { ...args, rules: bad }), `${op} ${JSON.stringify(bad)}`).toThrow(
           message,
         );
+  });
+
+  it("requires UUIDv7 for new commands but keeps control labels intact", () => {
+    for (const label of ["op", "0b7c3f9e-4a1d-4c2e-9f00-1234567890ab"]) {
+      for (const op of ["exec", "backgroundStart"])
+        expect(() => parse(op, { ...exec, tag: label })).toThrow(DeviceProtocolError);
+      expect(parse("backgroundStatus", { tag: label }).args.tag).toBe(label);
+      expect(parse("backgroundTail", { tag: label, fromByte: 0, maxBytes: 8 }).args.tag).toBe(
+        label,
+      );
+      expect(parse("kill", { tags: [label] }).args.tags).toEqual([label]);
+    }
+    expect(parseOpResult("backgroundStatus", { state: "too_old" })).toEqual({ state: "too_old" });
+    expect(() => parseOpResult("backgroundStatus", { state: "too_old", exitCode: 0 })).toThrow(
+      DeviceProtocolError,
+    );
   });
 
   it("validates the exec request like the provider contract", () => {

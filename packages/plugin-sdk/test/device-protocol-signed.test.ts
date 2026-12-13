@@ -182,7 +182,7 @@ describe("device protocol 9", () => {
     );
     const args = {
       ...exec,
-      tag: "command-1",
+      tag: "019abcde-3456-7c2e-9f00-1234567890ab",
       actor: { accountId: "a", conversationId: "c" },
       maxOutputBytes: 4096,
       rules: {
@@ -221,7 +221,7 @@ describe("device protocol 9", () => {
   it("never treats an empty approval list as an unsigned outside start", () => {
     const args = {
       command: "echo ok",
-      tag: "tag",
+      tag: "019abcde-3456-7c2e-9f00-1234567890ab",
       maxOutputBytes: 10,
       timeoutMs: 1000,
       actor: { accountId: "a", conversationId: "c" },
@@ -372,7 +372,7 @@ describe("device protocol 9", () => {
     expect(parsed.approvals).toEqual([approval]);
     const args = {
       command: "echo ok",
-      tag: "command-1",
+      tag: "019abcde-3456-7c2e-9f00-1234567890ab",
       actor: { accountId: "a", conversationId: "c" },
       maxOutputBytes: 4096,
       timeoutMs: 30_000,

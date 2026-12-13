@@ -12,6 +12,10 @@ File proofs must cover a listed write root or private host. Omit empty approval 
 and service rules carry no approvals. Host starts and host calls carry their own authority in
 `opts.approvals`. Use tags with `backgroundStatus`, `backgroundTail` and `kill`. Use
 `ExecActor`, `parseExecRequest` and `parseExecResult` for command attribution and validation.
+Generate each new command tag with `deviceExecTag(Date.now(), randomUUID())`.
+Providers must reject non-UUIDv7 tags at start and can read the timestamp with
+`deviceExecTagTime`. A command outside retained history has status `too_old`.
+Treat that outcome as uncertain and never run the command again.
 Managed background launches carry their task id, output path and retention deadline.
 A signed outside-sandbox start binds its output path and retention deadline.
 
