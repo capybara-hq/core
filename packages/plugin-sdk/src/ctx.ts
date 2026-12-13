@@ -5,7 +5,6 @@ import type {
   DeviceServiceStatus,
   ServiceBlockedHost,
 } from "./device-provider.js";
-import type { ConsentState } from "./device-rules.js";
 import type { SignedApproval } from "./device-signed-approval.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
@@ -228,13 +227,8 @@ export interface PersonalDeviceView {
   deviceId: string;
   name: string;
   online: boolean;
-  /**
-   * The machine owner's consent to host services ({@link ConsentState}, from the machine's last
-   * report): `on` allowed, `off` the machine asks its owner on the next start, `never` refused
-   * (`host_consent_missing`). Null while the machine has not reported its consent yet, or when the
-   * device runs no host services.
-   */
-  hostServices: ConsentState | null;
+  /** Local host-service maximum. Unknown or unavailable means null and denies admission. */
+  hostServices: boolean | null;
 }
 
 /**
@@ -480,10 +474,7 @@ export type DeviceAccessErrorCode =
   | "invalid_request"
   /** A host service call for a service the extension did not list in `hostServices`. */
   | "host_not_declared"
-  /**
-   * The machine's owner has not consented to host services on this device (`hostServices` is
-   * `never`), or not to this service.
-   */
+  /** The local maximum or server consent for this host service is missing. */
   | "host_consent_missing"
   /** A host service call for a device that is not the person's own personal device. */
   | "not_personal_device"
@@ -499,47 +490,16 @@ export type DeviceAccessErrorCode =
   /** The person declined to sign. */
   | "approval_denied";
 
-/**
- * Why the machine refused a host service start for its owner's consent, as `capybara-device`
- * reports it: `never` (host services are refused without asking), `not-now` (the owner answered
- * Not now), `timeout` (the computer got no answer; if it queued the question in
- * `capybara-device prompts`, `prompt` names it), `pending` (the request expired while waiting for
- * an open question), `declined` (the previous question was declined or went unanswered, so no
- * dialog is shown for a while), `changed` (the owner's approval covers other files of the
- * service), `revoked` (the owner withdrew the permission or turned host services off), `full`
- * (the machine approves as many host services as it can) and `rate_limited` (the machine shows no
- * more dialogs for now: the plugin asked too often).
- */
-export type DeviceConsentRefusalReason =
-  | "never"
-  | "not-now"
-  | "timeout"
-  | "pending"
-  | "declined"
-  | "changed"
-  | "revoked"
-  | "full"
-  | "rate_limited";
-
-/**
- * The structured part of a `host_consent_missing` refusal a device provider throws: the machine's
- * reason and, when the machine queued the question (no display, or a dialog nobody answered in
- * time), the id of the queued question (`capybara-device prompts allow <id>`). The kernel reads only these fields, never the provider's message.
- */
+/** The machine cannot admit a host start under its local maximum. */
+export type DeviceConsentRefusalReason = "disabled" | "unreadable";
 export interface DeviceConsentRefusalDetails {
   reason: DeviceConsentRefusalReason;
-  prompt?: string;
-  /**
-   * The device-scoped signing request the kernel raised for this refusal (a host start begun from
-   * a plugin page, outside a conversation): the person answers it on the device page.
-   */
-  signingRequestId?: string;
 }
 
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */
 export class DeviceAccessError extends Error {
   readonly code: DeviceAccessErrorCode;
-  /** A consent refusal's reason and queued question ({@link DeviceConsentRefusalDetails}). */
+  /** A consent refusal's reason ({@link DeviceConsentRefusalDetails}). */
   readonly details?: DeviceConsentRefusalDetails;
 
   constructor(

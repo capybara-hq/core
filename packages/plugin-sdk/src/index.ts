@@ -27,6 +27,7 @@ export {
 } from "./credential-placement.js";
 export * from "./ctx.js";
 export * from "./define-extension.js";
+export * from "./device-controls.js";
 export {
   DEVICE_DEFAULT_STATE_PATH,
   DEVICE_DENIED_SECRET_PATHS,

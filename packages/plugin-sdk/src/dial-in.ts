@@ -80,8 +80,12 @@ export type DialInKernelFrame =
        */
       binaryStreamData?: true;
     }
-  /** A provider's request ({@link DialInChannel.request}); answered by a `res` with its `id`. */
-  | { type: "req"; id: string; deadlineMs: number; body: unknown }
+  /**
+   * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
+   * `transportBoundMs` at send from this connection's conservative timing bound.
+   * Refuse deadline-bearing work without a reliable bound or sufficient remaining budget.
+   */
+  | { type: "req"; id: string; deadlineMs: number; transportBoundMs?: number; body: unknown }
   /** The kernel no longer waits for request `id` (aborted or timed out). */
   | { type: "cancel"; id: string }
   /** The machine should finish its work and disconnect (`drain`) or stop at once (`stop`). */
@@ -189,6 +193,7 @@ const kernelFrame = z.discriminatedUnion("type", [
     type: z.literal("req"),
     id,
     deadlineMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    transportBoundMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     body,
   }),
   z.strictObject({ type: z.literal("cancel"), id }),
