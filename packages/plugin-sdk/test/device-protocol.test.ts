@@ -25,9 +25,8 @@ const roots = { workspace: "/w", skills: "/s", tmp: "/t" };
 const consent = {
   epoch: "e1",
   revision: 4,
-  outsideSandbox: "off",
-  hostServices: "never",
-  services: [],
+  outsideSandbox: false,
+  hostServices: false,
 };
 /** A protocol 9 hello body. */
 const hello = { roots, sessionIsolation: true, consent };
@@ -202,6 +201,8 @@ describe("device protocol value guards", () => {
       expect(h.features).toBeUndefined();
       for (const bad of [
         { ...hello, consent: undefined },
+        { ...hello, consent: { ...consent, services: [] } },
+        { ...hello, consent: { ...consent, hostServices: "never" } },
         { ...hello, consent: { ...consent, hostServices: "maybe" } },
         { ...hello, consent: { ...consent, extra: true } },
       ])

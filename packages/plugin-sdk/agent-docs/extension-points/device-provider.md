@@ -34,9 +34,20 @@ keeps the provider that made it and a file system that outlives its instances.
 - Apply the latest public network rules across the instance. Apply them on `create`, `resume` and
   `ensureService` before processes connect. Keep metadata closed and loopback open inside the
   instance. Report refused and reached private hosts in `ExecResult.network`.
-- On owner devices, enforce local restrictions and machine consent. Require local consent
-  for a host service and its files before starting it. Reject `outsideSandbox` on file
-  operations and the `create`, `resume` and `ensureService` network baselines.
+- Owner providers implement `lowerCeiling`. Persist reductions for the matching enrollment
+  and revision, stop the affected work and return the complete `MachineConsent`. Only local
+  action can enable either switch. A host start also requires server consent for the exact
+  service and files. Reject `outsideSandbox` on files and on the `create`, `resume` and
+  `ensureService` network baselines.
+- Install a grant-bound command or tree's `deadline` before launch. Use `deadlineBudgetMs`
+  at receipt with a reliable kernel transport bound. Enforce the earlier wall and monotonic
+  cutoff. Owner providers implement `refreshDeadline` for live bindings. Never extend a
+  deadline on replay. Verify the reply with `parseRefreshAck` and the issued request.
+- Host service providers relay `ServiceAdmission` in the first request message, separate
+  from plugin bytes. Use `encodeServiceControlEnvelope` for tree controls. Implement `stopTree`
+  to fence an exact tree even before launch. After cancelling its queue and confirming all
+  descendants have exited, echo that tree and repeat the acknowledgement on retry. Leave
+  the daemon running.
 - Implement `report(device, signal)` for display. An optional project picker uses `list` and
   `scan`. Throw `ProjectPathRefusedError` when the directory cannot be served.
 

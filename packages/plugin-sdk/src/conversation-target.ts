@@ -2,6 +2,20 @@ import type { DevicePersonHandle } from "./ctx.js";
 import { strictRecord } from "./device-control-fields.js";
 import type { LocalizedName } from "./plugin-package.js";
 
+export type LocalAgentKind = "claude" | "codex" | "agy";
+export type LocalAgentMode =
+  | "manual"
+  | "acceptEdits"
+  | "auto"
+  | "plan"
+  | "bypassPermissions"
+  | "default"
+  | "untrusted"
+  | "read-only"
+  | "full-access"
+  | "accept-edits"
+  | "yolo";
+
 const MODES = {
   claude: {
     person: "manual",
@@ -10,11 +24,14 @@ const MODES = {
   },
   codex: { person: "read-only", elevated: "full-access", others: ["default", "untrusted"] },
   agy: { person: "default", elevated: "yolo", others: ["accept-edits", "auto", "plan"] },
-} as const;
-
-export type LocalAgentKind = keyof typeof MODES;
-type Modes = (typeof MODES)[LocalAgentKind];
-export type LocalAgentMode = Modes["person"] | Modes["elevated"] | Modes["others"][number];
+} as const satisfies Record<
+  LocalAgentKind,
+  {
+    person: LocalAgentMode;
+    elevated: LocalAgentMode;
+    others: readonly LocalAgentMode[];
+  }
+>;
 
 /** A proposed launch or mode change. Only the kernel can authorize it. */
 export interface TargetLaunch {
@@ -65,8 +82,15 @@ export function parseTargetLaunch(value: unknown): TargetLaunch {
   return Object.freeze({ agent, mode });
 }
 
-const ANSWER_DECISIONS = ["allow", "allow-session", "deny", "cancel", "choice"] as const;
-export type AnswerDecision = (typeof ANSWER_DECISIONS)[number];
+export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "choice";
+const ANSWER_DECISIONS: readonly AnswerDecision[] = [
+  "allow",
+  "allow-session",
+  "deny",
+  "cancel",
+  "choice",
+];
+
 /** A mirrored choice describes a pending request. Only a fresh owner decision can authorize it. */
 export interface PendingAnswer {
   decision: AnswerDecision;
@@ -391,7 +415,8 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
 
 /**
  * Checks the events a target appends and returns them rebuilt from their known fields only
- * (unknown keys are dropped); throws `TypeError` naming the field and the limit it breaks.
+ * (unknown keys are dropped). Reject caller-supplied authority and obsolete proof fields.
+ * Throws `TypeError` naming the field and the limit it breaks.
  */
 export function parseExternalEvents(x: unknown): ExternalEvent[] {
   if (!Array.isArray(x)) throw new TypeError("events must be an array");

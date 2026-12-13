@@ -348,6 +348,23 @@ export function parseLowerCeiling(value: unknown): LowerCeiling {
   throw new TypeError("lowerCeiling requires one or both switches set to false");
 }
 
+/**
+ * Check a reduction acknowledgement against the issued enrollment, revision and both
+ * expected switch values. A report alone can never grant server permission.
+ */
+export function parseLowerCeilingAck(value: unknown, expected: MachineConsent): MachineConsent {
+  const report = parseMachineConsent(value);
+  if (
+    (report.hostServices && report.outsideSandbox) ||
+    report.epoch !== expected.epoch ||
+    report.revision !== expected.revision ||
+    report.outsideSandbox !== expected.outsideSandbox ||
+    report.hostServices !== expected.hostServices
+  )
+    throw new TypeError("Ceiling acknowledgement does not match the expected reduction");
+  return report;
+}
+
 const folded = (path: string) =>
   path
     .split("/")

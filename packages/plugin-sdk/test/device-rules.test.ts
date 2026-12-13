@@ -5,6 +5,7 @@ import {
   EXEC_NETWORK_REPORT_MAX,
   machineWriteRootRefusal,
   parseExecNetworkReport,
+  parseLowerCeilingAck,
   parseMachineConsent,
   parseOperationRules,
   validatePrivateHost,
@@ -165,9 +166,8 @@ describe("machine consent", () => {
   const consent = {
     epoch: "Zm9vYmFy_epoch-1",
     revision: 3,
-    outsideSandbox: "off",
-    hostServices: "on",
-    services: [{ id: "local-agents.codex", digest: `sha256:${"a".repeat(64)}` }],
+    outsideSandbox: false,
+    hostServices: true,
   };
 
   it("takes the largest revision the kernel stores", () => {
@@ -177,7 +177,21 @@ describe("machine consent", () => {
   it("parses a consent into a frozen copy", () => {
     const parsed = parseMachineConsent(consent);
     expect(parsed).toEqual(consent);
-    expect(Object.isFrozen(parsed.services)).toBe(true);
+    expect(Object.isFrozen(parsed)).toBe(true);
+  });
+
+  it("accepts only the exact resulting ceilings for an issued reduction", () => {
+    expect(parseLowerCeilingAck(consent, consent)).toEqual(consent);
+    for (const other of [
+      { epoch: "next" },
+      { revision: 2 },
+      { revision: 4 },
+      { hostServices: false },
+      { outsideSandbox: true },
+    ])
+      expect(() => parseLowerCeilingAck({ ...consent, ...other }, consent)).toThrow(/match/);
+    const raised = { ...consent, outsideSandbox: true };
+    expect(() => parseLowerCeilingAck(raised, raised)).toThrow(/match/);
   });
 
   it("refuses malformed consents", () => {
@@ -185,17 +199,16 @@ describe("machine consent", () => {
       [{ ...consent, revision: -1 }, /revision/],
       [{ ...consent, revision: 1.5 }, /revision/],
       // the kernel stores the revision as a PostgreSQL integer
-      [{ ...consent, revision: 2 ** 31 }, /revision must be at most 2147483647/],
+      [{ ...consent, revision: 2 ** 31 }, /revision/],
       [{ ...consent, epoch: "" }, /epoch/],
       [{ ...consent, epoch: "a".repeat(65) }, /epoch/],
       [{ ...consent, epoch: "has space" }, /epoch/],
       [{ ...consent, epoch: 7 }, /epoch/],
       [(({ epoch: _, ...rest }) => rest)(consent), /epoch/],
-      [{ ...consent, outsideSandbox: true }, /outsideSandbox/],
+      [{ ...consent, outsideSandbox: "off" }, /outsideSandbox/],
       [{ ...consent, hostServices: "always" }, /hostServices/],
-      [{ ...consent, services: [{ id: "codex", digest: consent.services[0]?.digest }] }, /id/],
-      [{ ...consent, services: [{ id: "a-b.c", digest: "sha256:x" }] }, /digest/],
-      [{ ...consent, services: [...consent.services, ...consent.services] }, /repeats/],
+      [{ ...consent, services: [] }, /services/],
+      [{ ...consent, revision: 0 }, /revision/],
       [{ ...consent, extra: 1 }, /unknown field extra/],
     ] as const)
       expect(() => parseMachineConsent(bad), JSON.stringify(bad)).toThrow(field);

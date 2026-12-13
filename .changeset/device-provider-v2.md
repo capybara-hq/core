@@ -8,8 +8,19 @@ Replace `device-provider@1` with `device-provider@2`. Plugins must declare `owne
 
 Pass `OperationRules` on `create`, `resume`, `ensureService`, `exec`, `startBackground`, `readFile`,
 `writeFile` and `stat`. Keep `outsideSandbox` off file and lifecycle calls.
-On owner devices, enforce machine consent and local restrictions. Host starts require local
-consent for the service and its files.
+On owner devices, enforce both boolean local maxima in `MachineConsent`. Implement
+`lowerCeiling` to persist reductions and stop the affected work. Host starts require the
+local maximum and a server decision for the exact service and its files.
+
+Carry grant-bound `deadline` separately from the rules. Implement `refreshDeadline` and
+`stopTree` for the applicable owner providers. Require the kernel transport bound, enforce
+the earliest deadline, and acknowledge stops only after the tree and queue are settled.
+Pass `ServiceAdmission` in the first message on the service socket. Keep admission and
+controls separate from plugin bytes.
+
+Conversation targets use `TargetOption.launch` and `TargetOption.answer`. Bind each
+`external_request` to its `treeId` and `turnId`. Use `localAgentModePolicy` for defaults
+and authority requirements. A mode change requires a fresh launch after a confirmed stop.
 
 Use tags with `backgroundStatus`, `backgroundTail` and `kill`. Use `ExecActor`,
 `parseExecRequest` and `parseExecResult` for command attribution and validation.
@@ -32,4 +43,5 @@ for request bodies and `parseOpResult` for typed results. The wire uses operatio
 tagged commands. It retains consent, keep-awake settings and write-merge reports. Remove
 signed operations, keys, key revisions, signature refusals, approval fields and service
 verification frames. Remove scoped operations, instance binding and the hello's permission
-support and runtime identity fields. Older protocols are refused.
+support and runtime identity fields. Remove prompt controls and `service.consent`. Older protocols
+are refused.

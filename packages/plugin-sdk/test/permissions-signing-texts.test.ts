@@ -1,10 +1,5 @@
 import { expect, it } from "vitest";
-import {
-  defineExtension,
-  parseExternalEvents,
-  renderSigningText,
-  validatePermissions,
-} from "../src/index.js";
+import { defineExtension, renderSigningText, validatePermissions } from "../src/index.js";
 
 const template = { zh: "批准 {roots}", en: "Approve {roots}" };
 const permissions = (signingTexts: unknown) => ({
@@ -133,37 +128,4 @@ it("refuses unknown top-level fields in signing text", () => {
   expect(() => renderSigningText({ ...template, en: "{constructor}" }, {}, "en")).toThrow(
     /constructor/,
   );
-});
-
-it("preserves signing metadata on external request options", () => {
-  const signing = { scope: { roots: ["$project"] }, text: "allow" };
-  const event = {
-    type: "external_request",
-    payload: {
-      requestId: "r1",
-      title: "Allow?",
-      options: [
-        {
-          id: "yes",
-          label: { zh: "是", en: "Yes" },
-          signing,
-        },
-      ],
-    },
-  };
-  expect(parseExternalEvents([event])).toEqual([event]);
-  const invalid = {
-    ...event,
-    payload: {
-      ...event.payload,
-      options: [
-        {
-          id: "yes",
-          label: { zh: "是", en: "Yes" },
-          signing: { ...signing, scope: { roots: [1.5] } },
-        },
-      ],
-    },
-  };
-  expect(() => parseExternalEvents([invalid])).toThrow(/signing.scope/);
 });
