@@ -18,11 +18,9 @@ The sandboxed panel opens its own WebSocket. SameSite=Lax cookies are unreliable
 
 ## Rollout and verification
 
-Stage matching core, web and browser plugin builds in a separate pool. Give the new tickets a distinct Redis prefix and isolate gateway discovery and hop routing by deployment. Smoke-test the new pool before sending it traffic. Route each panel, including reconnects and device traffic, to a coherent pool. A deployment that cannot isolate those paths must switch all three builds together and refresh panels on reconnect. The new gateway requires proof from its first connection. It never reads the old format.
+Ship core, web and the browser plugin together in one release. A brief interruption of live viewing during deployment is acceptable. After the switch, the host refreshes open panels. Each panel reconnects to the running service with a new ticket minted from its new embed and proof pair. The gateway requires proof immediately and has no old-format reader.
 
-Keep established sockets serving during the switch. Before retiring the old pool, refresh stale panels through the host to obtain the new pair and reconnect to the same running service. Retire the old endpoint and let its outstanding keys expire. Do not leave an unbound endpoint reachable after cutover. If the smoke test fails, keep traffic on the working pool and correct the staged release. After cutover, roll forward with proof-capable builds.
-
-Test pool routing and reject cross-version hops before switching traffic. Exercise a real sandboxed panel through both the web proxy and a direct gateway, including remote device ownership, renewal during mint, reconnect and a long view across embed expiry. Test missing or wrong proof, another session of the owner, wrong scope, a concurrent double open, logout before and during viewing, disabled account and unavailable session storage. Verify that rejected attempts send no frames and logs contain neither credential. Confirm a stale panel refreshes on the new host and cannot independently mint after cutover. Keep live viewing in the release smoke test at each step.
+Exercise a real sandboxed panel through both the web proxy and a direct gateway, including remote device ownership, renewal during mint, reconnect and a long view across embed expiry. Test missing or wrong proof, another session of the owner, wrong scope, a concurrent double open, logout before and during viewing, disabled account and unavailable session storage. Verify that rejected attempts send no frames and logs contain neither credential. In the release smoke test, keep a panel open during deployment and confirm it refreshes, mints a new ticket and resumes live viewing.
 
 ## AGENTS.md rules touched
 
