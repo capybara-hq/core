@@ -346,7 +346,7 @@ export class ExtensionAdminOps {
     sha256: string,
     version: string,
     target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
-    previous: { version: string } | undefined,
+    previous: { version: string; candidate_version: string | null } | undefined,
   ): Promise<void> {
     const pkg = await this.db
       .selectFrom("extension_packages")
@@ -358,6 +358,8 @@ export class ExtensionAdminOps {
       { plugin: name, version, sha512: pkg.sha512 },
       permissionSetOfSection(target.section, target.migrationSql),
       previous && isDowngrade(version, previous.version) ? "rollback" : "upgrade",
+      // The locked install already has a candidate. The upsert keeps it only if newer.
+      previous?.candidate_version == null,
     );
   }
 
@@ -915,6 +917,10 @@ export class ExtensionAdminOps {
           oc.column("name").doUpdateSet({
             sha256,
             version: pkg.version,
+            // Both ordinary installs and isolated publication persist under the install lock.
+            ...(row?.candidate_version && !isDowngrade(pkg.version, row.candidate_version)
+              ? { candidate_version: null, candidate_sha512: null }
+              : {}),
             source,
             updated_by: actor,
             catalog_item_id: catalogItemId,
@@ -1501,6 +1507,7 @@ export class ExtensionAdminOps {
       .select([
         "extension_installs.sha256",
         "extension_installs.install_generation",
+        "extension_installs.candidate_version",
         "extension_installs.version",
         "extension_installs.source",
         "extension_installs.desired_state",

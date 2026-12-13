@@ -607,12 +607,14 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     candidate: RevisionIdentity,
     set: PermissionSet,
     kind: PromotionKind,
+    recordPending = true,
   ): Promise<PromotionOutcome> {
     return this.promoteIn(
       candidate,
       { publisher: { evidence: "none" } },
       kind,
       promotionPurposes(set),
+      recordPending,
     );
   }
 
@@ -674,10 +676,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     evidence: PromotionEvidence,
     kind: PromotionKind,
     purposes: PromotionPurposes,
+    recordPending = true,
   ): Promise<PromotionOutcome> {
     const result = await this.resolvePromotion(candidate, evidence, kind, purposes);
     if (result.status === "pending") {
-      await this.grants.setCandidate(candidate.plugin, candidate);
+      if (recordPending) await this.grants.setCandidate(candidate.plugin, candidate);
       return result;
     }
     try {
@@ -688,7 +691,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         err instanceof RevisionGrantError &&
         (err.code === "not_found" || err.code === "terminal")
       ) {
-        await this.grants.setCandidate(candidate.plugin, candidate);
+        if (recordPending) await this.grants.setCandidate(candidate.plugin, candidate);
         return { status: "pending", reason: err.message };
       }
       throw err;

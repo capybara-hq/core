@@ -6396,7 +6396,16 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
       "GET /api/v1/admin/catalog/items?pending=true": () =>
         json(200, { items: [PENDING, item({ pending: true })], nextOffset: null }),
       "GET /api/v1/admin/extension-permissions": () =>
-        json(200, { entries: [inventoryEntry("jina", "missing_grant")], missingRequired: [] }),
+        json(200, {
+          entries: [
+            inventoryEntry("jina", "missing_grant"),
+            {
+              ...inventoryEntry("browser", "granted", { wouldServe: true }),
+              candidate: { version: "0.1.0-rc.27", sha512: "a".repeat(128) },
+            },
+          ],
+          missingRequired: [],
+        }),
     });
     await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
     const list = await screen.findByRole("list", { name: P.pending.listLabel });

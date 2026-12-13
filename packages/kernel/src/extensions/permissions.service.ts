@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import semver from "semver";
 import { assertOrgsExist } from "../catalog/catalog-items.js";
 import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import { officialPublisherIdentity, type PublisherEvidence } from "../catalog/provenance.js";
@@ -88,6 +89,12 @@ export const permissionConfirmUrl = (name: string) =>
 
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not installed`);
+const newerCandidate = (candidate: string | null, current: string) =>
+  candidate !== null &&
+  semver.valid(candidate) !== null &&
+  semver.valid(current) !== null &&
+  semver.gt(candidate, current);
+
 const unavailable = (name: string, why: string) =>
   new ApiError(
     "extension.permission_review_unavailable",
@@ -219,7 +226,6 @@ export class ExtensionPermissions {
         "i.approved_sha512",
         "i.approved_generation",
         "i.candidate_version",
-        "i.candidate_sha512",
         "p.sha512",
       ])
       .orderBy("i.name")
@@ -257,10 +263,9 @@ export class ExtensionPermissions {
               generation: row.approved_generation as number,
             }
           : null,
-        candidate:
-          row.candidate_version !== null && row.candidate_sha512 !== null
-            ? { version: row.candidate_version, sha512: row.candidate_sha512 }
-            : null,
+        candidate: newerCandidate(row.candidate_version, row.version)
+          ? await this.inventoryCandidate(row.name)
+          : null,
         placements: placements.get(row.name) ?? [],
       });
     }
@@ -852,21 +857,46 @@ export class ExtensionPermissions {
   /** An upgrade may need consent before the pointer moves. Only offer the same
    * package owner's exact stored candidate. Approval never changes the serving pointer. */
   private async reviewable(name: string): Promise<InstalledRevision> {
+    return (await this.stagedRevision(name)) ?? this.installed(name);
+  }
+
+  // A temporarily unavailable package stays staged for recovery. Only advertise
+  // revisions the review endpoint can actually open.
+  private async inventoryCandidate(name: string) {
+    try {
+      const staged = await this.stagedRevision(name);
+      return staged ? { version: staged.revision.version, sha512: staged.revision.sha512 } : null;
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "extension.permission_review_unavailable")
+        return null;
+      throw error;
+    }
+  }
+
+  private async stagedRevision(name: string): Promise<InstalledRevision | undefined> {
     const target = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as current", "current.sha256", "i.sha256")
-      .innerJoin("extension_packages as p", (j) =>
+      .leftJoin("extension_packages as p", (j) =>
         j
           .onRef("p.name", "=", "i.name")
           .onRef("p.version", "=", "i.candidate_version")
           .onRef("p.sha512", "=", "i.candidate_sha512")
           .onRef("p.package_name", "=", "current.package_name"),
       )
-      .select(["p.version", "p.sha256", "i.catalog_item_id", "i.install_generation", "i.required"])
+      .select([
+        "i.candidate_version as version",
+        "p.sha256",
+        "i.version as installedVersion",
+        "i.catalog_item_id",
+        "i.install_generation",
+        "i.required",
+      ])
       .where("i.name", "=", name)
-      .whereRef("i.sha256", "!=", "p.sha256")
       .executeTakeFirst();
-    if (!target) return this.installed(name);
+    if (!target?.version || !newerCandidate(target.version, target.installedVersion))
+      return undefined;
+    if (!target.sha256) throw unavailable(name, "the candidate package is not stored");
     const revision = await this.revisionOf(name, {
       version: target.version,
       sha256: target.sha256,

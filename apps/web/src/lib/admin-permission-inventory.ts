@@ -70,7 +70,7 @@ export const hasUnsupportedHost = (entry: PermissionInventoryEntry) =>
   entry.placements.some((execution) => execution.placement === "unavailable");
 
 export const isPendingRevision = (entry: PermissionInventoryEntry) =>
-  entry.candidate !== null ||
+  pendingCandidate(entry) !== null ||
   !entry.decision.wouldServe ||
   entry.placements.some(
     ({ placement }) => placement === "unavailable" || placement === "pending_review",
