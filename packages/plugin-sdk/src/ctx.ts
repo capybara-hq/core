@@ -270,19 +270,15 @@ export interface DeviceAccessCtx {
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
    * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
    * scope the kernel did not issue).
-   * `approvals` (at most 32) authorize the start on the machine. Supply a call-lifetime
-   * `host-service` approval bound to this start or a live delegation covering the service.
    */
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
-    options?: { approvals?: SignedApproval[] },
   ): Promise<DeviceServiceStatus>;
   /**
    * One request to a running host service; `ifRunning` as in {@link request}. Use the local
    * service name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
-   * `<extension>.<service>` on the wire. The running service verifies the supplied approvals
-   * (at most 32).
+   * `<extension>.<service>` on the wire.
    */
   hostRequest(
     at: DeviceToolScope | DevicePersonScope,
@@ -291,7 +287,6 @@ export interface DeviceAccessCtx {
       body: Uint8Array;
       timeoutMs: number;
       ifRunning?: boolean;
-      approvals?: SignedApproval[];
     },
   ): Promise<Uint8Array>;
   /**

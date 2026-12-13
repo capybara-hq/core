@@ -20,11 +20,6 @@ import {
   parseExecNetworkReport,
   parseOperationRules,
 } from "./device-rules.js";
-import type {
-  DeviceSignedOp,
-  DeviceSignedResult,
-  SignedApproval,
-} from "./device-signed-approval.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
 
@@ -95,10 +90,7 @@ export interface DeviceProviderDeclarations {
    * The device belongs to one person, whose machine it is (a dial-in device). The provider gets
    * write roots, never `"instance"`, and an open public network, never an allowlist.
    *
-   * An owner provider verifies signed approvals against keys pinned on its side of the trust
-   * boundary. If a required approval fails, refuse the call with `approval_signature_invalid`.
-   * For an invalid remembered private host, report the refusal and remove the proof and
-   * dependent access. Unrelated work may proceed.
+   * Apply the machine owner's local consent and fixed restrictions to every operation.
    */
   owner: boolean;
   /**
@@ -172,6 +164,9 @@ export interface ExecActor {
   runId?: string;
 }
 
+/** The maximum number of milliseconds a command tag may be ahead of the provider clock. */
+export const CLOCK_SKEW_MS = 120_000;
+
 /**
  * Grammar for internal labels and tags in status, tail and kill calls. New commands
  * require the stricter UUIDv7 form checked by {@link deviceExecTagTime}.
@@ -224,10 +219,9 @@ export interface ExecRequest {
   actor: ExecActor;
   rules: OperationRules;
   /**
-   * Only for a managed background start. A signed outside-sandbox start must include the
-   * output path and retention deadline the owner approved. The task id (`bt_` then six
-   * lowercase base32 characters) is an unsigned label. Never derive a path from it.
+   * Only for a managed background start. Retain output at this path until the deadline.
    * The machine checks that the retention deadline is in the future at admission.
+   * The task id (`bt_` then six lowercase base32 characters) is a label. Never derive a path from it.
    */
   background?: { outputPath: string; retainUntilMs: number; taskId: string };
 }
@@ -1199,11 +1193,7 @@ export interface DeviceStream {
  * Reads are not governed by rules: a device without an owner is readable instance-wide, an owner
  * device as far as the machine's fixed deny list allows. Among the file calls only `readFile`,
  * `writeFile` and `stat` carry rules; `list` and `scan` carry none.
- * File operations reject `outsideSandbox`. Owner devices verify only conversation directory
- * approvals for the named write roots, conversation or device approvals for listed private hosts,
- * and delegations covering at least one such root or host. Reject all other proofs, including
- * `rememberOnly`. Deliver pending remembers separately before dispatch. Apply only the verified
- * parts of the file call's rules, never the entire scope of a delegation.
+ * File operations reject `outsideSandbox`.
  *
  * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
  * work call. The public network a provider applies to the whole instance (an egress proxy, a
@@ -1290,20 +1280,6 @@ export interface DeviceProvider {
    */
   readonly dialIn?: DialInHandler;
   /**
-   * Delivers an owed signed operation to the device's machine (device model simplification §5.4):
-   * revocations of signed statements, or one recorded statement (a machine consent or its removal,
-   * a key added or removed, a project's directory). The machine verifies and applies it and
-   * answers `{ applied: true }`, or `{ applied: false, reason }` when it refused it (a refusal is
-   * final: the kernel audits it and does not retry). Throws when the machine could not be reached,
-   * so the kernel retries the owed operation. The kernel owes signed operations only to a provider
-   * that implements this (a device with an owner and enrolled keys).
-   */
-  deliverSigned?(
-    device: DeviceRef,
-    op: DeviceSignedOp,
-    signal: AbortSignal,
-  ): Promise<DeviceSignedResult>;
-  /**
    * Creates a device's file system. `name` looks like `cap-device-<deviceId>`. If a file
    * system with this name already exists, return it.
    */
@@ -1325,9 +1301,7 @@ export interface DeviceProvider {
    * published image. Throws {@link FileSystemGoneError} when the file system is gone.
    *
    * `rules`: the instance's network baseline (see "Instance network"), so a provider whose egress
-   * is fixed at creation applies it from the start. Reject `outsideSandbox` and `approvals`.
-   * On an owner device only previously recorded, valid machine authority can admit private
-   * hosts in this baseline. Naming a host in the baseline grants no access by itself.
+   * is fixed at creation applies it from the start. Reject `outsideSandbox`.
    *
    * `fence`: the new instance starts with this token stored; a provider should throw
    * {@link StaleFenceError}, leaving everything as it is, when an instance it would replace under
@@ -1346,7 +1320,7 @@ export interface DeviceProvider {
    * Starts a suspended instance again, files kept. `gone` means the provider no longer has this
    * instance. `rules` is the network baseline the restarted instance applies (a resume may restart
    * the instance's egress components, which then apply these rules, never older ones).
-   * Enforce the same baseline restrictions as `create`. Reject `outsideSandbox` and `approvals`.
+   * Enforce the same baseline restrictions as `create`. Reject `outsideSandbox`.
    */
   resume(
     h: SandboxHandle,
@@ -1391,13 +1365,13 @@ export interface DeviceProvider {
    * aborted command ended and to settle a call whose outcome it lost.
    *
    * For `exec` and `startBackground`, refuse any tag other than a lowercase UUIDv7 and
-   * any issue time beyond the machine clock plus its allowed skew. Keep records across
+   * any issue time beyond the provider clock plus {@link CLOCK_SKEW_MS}. Keep records across
    * suspend and resume. Before evicting a completed record, durably advance a monotonic
    * watermark through its issue time in milliseconds. Keep live records. Consult retained
    * records first. For an absent tag issued at or before the watermark, return `too_old`
    * and refuse to start it, even after restart or clock rollback. Return `unknown` only
    * with proof the tag never started. Never rerun a command whose record was evicted.
-   * Tag eviction must not affect approval nonce replay protection.
+   * A `too_old` status alone never proves a command stopped.
    *
    * On a suspended or paused instance it may answer
    * `{ state: "exited", exitCode: null }` when it cannot tell more: outcome unknown, never re-run.
@@ -1426,17 +1400,24 @@ export interface DeviceProvider {
     signal: AbortSignal,
   ): Promise<ExecTail>;
   /**
-   * Kills the running commands labelled with `tags` (each with its process tree), foreground or
-   * background, leaving other commands running, and answers the tags it actually stopped. A tag
-   * that is not running (ended, or never ran there) is not an error and is left out of `killed`.
-   * Tags match {@link SANDBOX_TAG_RE}; match whole tags (`ab` must not touch `ab-cd`). The kernel
-   * tracks the live tags of a device and kills them all to stop everything.
+   * Stop the requested commands and their process trees, matching whole tags only
+   * ({@link SANDBOX_TAG_RE}). Leave unrelated commands running. Serialize cancellation with
+   * admission so even a delayed first delivery cannot start a cancelled command.
+   *
+   * `killed` lists live commands this call actually stopped, for information only. Include a
+   * tag in `stopped` only once the command is no longer running and can never start again on
+   * this instance. Persist tombstones even for unseen tags until the durable watermark
+   * covers them. A retry after a lost reply must acknowledge those tags again in `stopped`.
+   * The kernel still owes cancellation for every tag missing from `stopped`.
+   *
+   * Each array holds at most 1,000 tags. Respect negotiated frame limits. The caller checks
+   * both arrays are subsets of the request for this authenticated org, device and instance.
    */
   kill(
     h: SandboxHandle,
     args: { tags: string[] },
     signal: AbortSignal,
-  ): Promise<{ killed: string[] }>;
+  ): Promise<{ killed: string[]; stopped: string[] }>;
   /**
    * Reads a file under the call's rules (at most `maxBytes`; longer files are truncated and
    * `truncated` is true). Returns null when it does not exist or is a directory.
@@ -1521,17 +1502,12 @@ export interface DeviceProvider {
    * it runs other files than the spec's: then it is stopped and started on them. The kernel has
    * passed the launch through the command review before it calls this.
    *
-   * `opts.rules` carries the same network baseline as `create`. Reject `outsideSandbox` and
-   * `rules.approvals`. The machine checks this with `parseDeviceServiceRules`. A running
+   * `opts.rules` carries the same network baseline as `create`. Reject `outsideSandbox`.
+   * The machine checks this with `parseDeviceServiceRules`. A running
    * service must apply a narrower network at once, restarting if needed. The service never
    * inherits a calling conversation's authority, even when another conversation reuses it.
    *
-   * Relay `opts.approvals` unchanged only for a host start (`spec.host` and no `ifRunning`).
-   * Reject this field on other calls. Before starting, the machine verifies a host-service
-   * approval for this service, files and arguments, an applied machine consent for that exact
-   * start, or a delegation listing the service. Refuse unrelated authority. Same-key
-   * `rememberOnly` proofs preserve counter order and confer no authority. Spend the approval
-   * only on admission. A later host call supplies its own proofs through `serviceRequest`.
+   * A host start requires local machine consent for the service and its files.
    *
    * With `opts.ifRunning` it never starts anything and reads only `spec.name` (the kernel sends
    * `{ name, runtime: "node", entry: "", args: [], files: {} }`, which must not be refused): a
@@ -1543,7 +1519,7 @@ export interface DeviceProvider {
   ensureService?(
     h: SandboxHandle,
     spec: DeviceServiceSpec,
-    opts: { rules: OperationRules; ifRunning?: boolean; approvals?: readonly SignedApproval[] },
+    opts: { rules: OperationRules; ifRunning?: boolean },
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */
@@ -1565,8 +1541,6 @@ export interface DeviceProvider {
     opts: {
       timeoutMs: number;
       signal: AbortSignal;
-      /** Host calls carry these unchanged to the service for verification on its machine. */
-      approvals?: readonly SignedApproval[];
     },
   ): Promise<Uint8Array>;
   /**

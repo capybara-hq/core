@@ -35,29 +35,12 @@ import {
   validateSandboxPathShape,
 } from "./device-provider.js";
 import {
-  MACHINE_CONSENT_EPOCH_RE,
-  MACHINE_CONSENT_MAX_REVISION,
   type MachineConsent,
   type OperationRules,
   parseExecNetworkReport,
   parseMachineConsent,
   parseOperationRules,
 } from "./device-rules.js";
-import {
-  APPROVAL_KINDS,
-  type ApprovalKind,
-  type DeviceSignedResult,
-  delegationAdmits,
-  KEY_FINGERPRINT_RE,
-  parseDelegationBody,
-  parseDeviceSignedOp,
-  parseDeviceSignedResult,
-  SIGNED_ADMISSION_REASONS,
-  SIGNING_KEY_ID_RE,
-  type SignedAdmissionReason,
-  STATEMENT_DIGEST_ID_RE,
-} from "./device-signed-approval.js";
-
 /**
  * The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. Protocol 9 is `device-provider@2` on the
  * wire: every work request carries its rules, and there are no operation scopes, no instance
@@ -94,7 +77,7 @@ export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
  * - on commands already started (by tag): `backgroundStatus`, `backgroundTail`, `kill`;
  * - browsing for the project picker: `list`, `scan`;
  * - lifecycle: `create`, `resume`, `suspend`, `destroy`;
- * - control: `signed` for recorded statements and revocations, `settings` for keep-awake preferences.
+ * - control: `settings` for keep-awake preferences.
  *
  * The device services keep their own flat bodies ({@link DEVICE_SERVICE_OPS}).
  */
@@ -113,7 +96,6 @@ export type DeviceOp =
   | "resume"
   | "suspend"
   | "destroy"
-  | "signed"
   | "settings";
 
 /**
@@ -195,7 +177,10 @@ export interface DeviceKillArgs {
   tags: string[];
 }
 export interface DeviceKillResult {
+  /** Requested live commands actually stopped by this call. Informational only. */
   killed: string[];
+  /** Requested tags durably prevented from running, including never-started commands. */
+  stopped: string[];
 }
 export interface DeviceReadFileArgs {
   path: string;
@@ -282,7 +267,6 @@ export interface DeviceOpResults {
   resume: DeviceResumeResult;
   suspend: null;
   destroy: null;
-  signed: DeviceSignedResult;
   settings: null;
 }
 
@@ -375,12 +359,11 @@ function tags(o: Record<string, unknown>, k: string): string[] {
 }
 
 /** A `TypeError` from an SDK parser turned into a protocol error. */
-function wire<T>(parse: () => T, context?: string): T {
+function wire<T>(parse: () => T): T {
   try {
     return parse();
   } catch (e) {
-    if (e instanceof TypeError)
-      throw new DeviceProtocolError(context ? `${context}: ${e.message}` : e.message);
+    if (e instanceof TypeError) throw new DeviceProtocolError(e.message);
     throw e;
   }
 }
@@ -458,54 +441,18 @@ function ownerRules(
   const rules = wire(() => parseOperationRules(v));
   checkOwnerRules(rules);
   if (rules.outsideSandbox) throw new DeviceProtocolError(`${op} cannot carry outsideSandbox`);
-  if (!rules.approvals) return rules;
-  if (op === "create" || op === "resume" || op === "service.ensure")
-    throw new DeviceProtocolError(`${op} cannot carry rules.approvals`);
-
-  // Match candidates only. The machine still resolves roots and verifies signatures, time,
-  // revocation and the pinned keys. Pending remembers use the separate signed operation.
-  for (const { statement, rememberOnly } of rules.approvals) {
-    if (rememberOnly) throw new DeviceProtocolError(`${op} cannot carry rememberOnly proofs`);
-    const { kind, lifetime, subject } = statement;
-    if (kind === "directory" && lifetime === "conversation" && rules.writeRoots.includes(subject))
-      continue;
-    if (
-      kind === "private-host" &&
-      (lifetime === "conversation" || lifetime === "device") &&
-      rules.privateHosts.includes(subject)
-    )
-      continue;
-    if (kind === "delegation") {
-      const body = wire(() => parseDelegationBody(subject), "Invalid file delegation");
-      // Check coverage at the start of the declared interval. Only admission reads the clock.
-      if (
-        rules.writeRoots.some((path) =>
-          delegationAdmits(body, { kind: "directory", path }, body.notBefore),
-        ) ||
-        rules.privateHosts.some((host) =>
-          delegationAdmits(body, { kind: "private-host", host }, body.notBefore),
-        )
-      )
-        continue;
-    }
-    throw new DeviceProtocolError(
-      `${op} cannot use this ${kind} approval for its write roots or private hosts`,
-    );
-  }
   return rules;
 }
 
 /**
  * Validates the rules in the machine's flat `service.ensure` body. A service has the instance's
- * network baseline only. Its host-start approvals travel separately in the body's `approvals`.
+ * network baseline only.
  */
 export function parseDeviceServiceRules(value: unknown): OperationRules {
   return ownerRules(value, "service.ensure");
 }
 
-function checkOwnerRules(
-  rules: OperationRules,
-): asserts rules is OperationRules & { writeRoots: string[] } {
+function checkOwnerRules(rules: OperationRules): void {
   if (rules.writeRoots === "instance")
     throw new DeviceProtocolError("A device with an owner takes write roots, never the instance");
   if (rules.publicNetwork !== "open")
@@ -545,13 +492,6 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       checkOwnerRules(req.rules);
       if (op === "exec" && req.background)
         throw new DeviceProtocolError("Only backgroundStart accepts background fields");
-      if (
-        op === "backgroundStart" &&
-        req.rules.outsideSandbox &&
-        req.rules.approvals &&
-        !req.background
-      )
-        throw new DeviceProtocolError("A signed outside-sandbox start needs background fields");
       return { ...req };
     }
     case "backgroundStatus":
@@ -608,8 +548,6 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
     case "resume":
       keys(a, ["rules"]);
       return { rules: ownerRules(a.rules, op) };
-    case "signed":
-      return wire(() => parseDeviceSignedOp(a), "Invalid signed operation");
     case "settings":
       keys(a, ["keepAwake"]);
       if (!(DEVICE_KEEP_AWAKE_MODES as readonly unknown[]).includes(a.keepAwake))
@@ -637,7 +575,6 @@ const DEVICE_OPS: readonly DeviceOp[] = [
   "resume",
   "suspend",
   "destroy",
-  "signed",
   "settings",
 ];
 
@@ -714,9 +651,9 @@ function parseStatusResult(result: unknown): ExecStatus {
 
 /**
  * Validates the `result` of a successful `res` for `op`; throws {@link DeviceProtocolError}. It
- * checks the result alone: the caller holds the request and checks the rest (the kernel keeps only
- * the `killed` tags it asked to kill, and checks that a tail's `nextByte` lies from the requested
- * `fromByte` to `fromByte + maxBytes`).
+ * checks the result alone. The caller checks both kill arrays against the requested tags for
+ * the authenticated org, device and instance. Never use a returned tag to select server records.
+ * For a tail the caller checks `nextByte` lies between `fromByte` and `fromByte + maxBytes`.
  */
 export function parseOpResult<Op extends DeviceOp>(op: Op, result: unknown): DeviceOpResults[Op];
 export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[DeviceOp] {
@@ -745,8 +682,8 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
     }
     case "kill": {
       const r = obj(result, "kill result");
-      keys(r, ["killed"]);
-      return { killed: tags(r, "killed") };
+      keys(r, ["killed", "stopped"]);
+      return { killed: tags(r, "killed"), stopped: tags(r, "stopped") };
     }
     case "readFile": {
       if (result === null) return null;
@@ -778,8 +715,6 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
       return parseListResult(result);
     case "scan":
       return parseScanResult(result);
-    case "signed":
-      return wire(() => parseDeviceSignedResult(result), "Invalid signed result");
     case "settings":
     case "writeFile":
     case "suspend":
@@ -799,39 +734,6 @@ export type DeviceProjectRefusal = "other-connection" | "denied";
 export interface DeviceConsentChanged {
   type: "consent";
   consent: MachineConsent;
-}
-/** The most keys a machine pins ({@link DeviceHello.keys}). */
-export const DEVICE_PINNED_KEYS_MAX = 32;
-/** A key a machine pinned, as it reports it: the key's id and its fingerprint (`keyFingerprint`). */
-export interface DevicePinnedKeyReport {
-  keyId: string;
-  fingerprint: string;
-}
-/**
- * The revision of a machine's pinned keys: `epoch` names one enrollment (a new `login` or
- * `keys add` starts a new one, a clean slate), `revision` grows with every key added or removed
- * within it (at most `MACHINE_CONSENT_MAX_REVISION`). Same shapes as the consent's.
- */
-export interface DeviceKeysRevision {
-  epoch: string;
-  revision: number;
-}
-/** An event body: the machine's pinned keys changed while connected. */
-export interface DeviceKeysChanged {
-  type: "keys";
-  keys: DevicePinnedKeyReport[];
-  keysRevision: DeviceKeysRevision;
-}
-/**
- * An event body: the machine refused a signed approval (or a widening part without one,
- * `missing`) for an operation or a recorded statement; the kernel audits it. `digest` names the
- * statement (`statementDigestId`), absent when there is none to name.
- */
-export interface DeviceSignatureRefused {
-  type: "signature.refused";
-  kind: ApprovalKind;
-  reason: SignedAdmissionReason;
-  digest?: string;
 }
 /** When the machine keeps itself awake: never, while operations run, or while connected. */
 export type DeviceKeepAwake = "off" | "while-busy" | "connected";
@@ -869,10 +771,6 @@ export interface DeviceHello {
    */
   home?: string;
   consent: MachineConsent;
-  /** The keys the machine pinned; absent when it has none (before enrollment, after `logout`). */
-  keys?: DevicePinnedKeyReport[];
-  /** The revision of the pinned keys ({@link DeviceKeysRevision}). */
-  keysRevision: DeviceKeysRevision;
 }
 
 /** A request body (the envelope's `req`): one operation and its arguments. */
@@ -920,7 +818,7 @@ export interface DeviceBodies {
   hello: DeviceHello;
   req: DeviceRequestBody;
   res: DeviceResponseBody;
-  event: DeviceConsentChanged | DeviceKeysChanged | DeviceSignatureRefused;
+  event: DeviceConsentChanged;
 }
 
 function requestBody(value: unknown): DeviceRequestBody {
@@ -948,7 +846,7 @@ const PROJECT_REFUSALS: readonly string[] = ["other-connection", "denied"];
 
 function helloBody(value: unknown): DeviceHello {
   const o = obj(value, "hello body");
-  keys(o, ["roots", "sessionIsolation", "features", "home", "consent", "keys", "keysRevision"]);
+  keys(o, ["roots", "sessionIsolation", "features", "home", "consent"]);
   if (typeof o.sessionIsolation !== "boolean")
     throw new DeviceProtocolError('field "sessionIsolation" must be a boolean');
   // optional fields: malformed values are dropped, unknown features ignored
@@ -965,34 +863,7 @@ function helloBody(value: unknown): DeviceHello {
     ...(features && { features }),
     ...(home !== undefined && { home }),
     consent: consent(o.consent),
-    ...(o.keys !== undefined && { keys: pinnedKeys(o.keys) }),
-    keysRevision: keysRevision(o.keysRevision),
   });
-}
-
-/** The pinned keys a machine reports: at most {@link DEVICE_PINNED_KEYS_MAX}, ids unique. */
-function pinnedKeys(value: unknown): DevicePinnedKeyReport[] {
-  if (!Array.isArray(value) || value.length > DEVICE_PINNED_KEYS_MAX)
-    throw new DeviceProtocolError(`keys must be an array of at most ${DEVICE_PINNED_KEYS_MAX}`);
-  const out = value.map((k) => {
-    const o = obj(k, "pinned key");
-    keys(o, ["keyId", "fingerprint"]);
-    if (typeof o.keyId !== "string" || !SIGNING_KEY_ID_RE.test(o.keyId))
-      throw new DeviceProtocolError("A pinned key needs a key id");
-    if (typeof o.fingerprint !== "string" || !KEY_FINGERPRINT_RE.test(o.fingerprint))
-      throw new DeviceProtocolError("A pinned key needs a fingerprint");
-    return { keyId: o.keyId, fingerprint: o.fingerprint };
-  });
-  if (new Set(out.map((k) => k.keyId)).size !== out.length)
-    throw new DeviceProtocolError("Pinned key ids must be unique");
-  return out;
-}
-function keysRevision(value: unknown): DeviceKeysRevision {
-  const o = obj(value, "keysRevision");
-  keys(o, ["epoch", "revision"]);
-  if (typeof o.epoch !== "string" || !MACHINE_CONSENT_EPOCH_RE.test(o.epoch))
-    throw new DeviceProtocolError("keysRevision.epoch is malformed");
-  return { epoch: o.epoch, revision: boundedInt(o, "revision", 0, MACHINE_CONSENT_MAX_REVISION) };
 }
 
 function responseBody(value: unknown): DeviceResponseBody {
@@ -1026,32 +897,6 @@ function responseBody(value: unknown): DeviceResponseBody {
 
 function eventBody(value: unknown): DeviceBodies["event"] {
   const o = obj(value, "event body");
-  if (o.type === "keys") {
-    keys(o, ["type", "keys", "keysRevision"]);
-    return freeze({
-      type: "keys",
-      keys: pinnedKeys(o.keys),
-      keysRevision: keysRevision(o.keysRevision),
-    });
-  }
-  if (o.type === "signature.refused") {
-    keys(o, ["type", "kind", "reason", "digest"]);
-    if (!APPROVAL_KINDS.includes(o.kind as ApprovalKind))
-      throw new DeviceProtocolError("Unknown approval kind");
-    if (!SIGNED_ADMISSION_REASONS.includes(o.reason as SignedAdmissionReason))
-      throw new DeviceProtocolError("Unknown signature refusal reason");
-    if (
-      o.digest !== undefined &&
-      (typeof o.digest !== "string" || !STATEMENT_DIGEST_ID_RE.test(o.digest))
-    )
-      throw new DeviceProtocolError("A refused statement's digest is malformed");
-    return freeze({
-      type: "signature.refused",
-      kind: o.kind as ApprovalKind,
-      reason: o.reason as SignedAdmissionReason,
-      ...(o.digest !== undefined && { digest: o.digest as string }),
-    });
-  }
   if (o.type !== "consent") throw new DeviceProtocolError("Unknown event type");
   keys(o, ["type", "consent"]);
   return freeze({ type: "consent", consent: consent(o.consent) });

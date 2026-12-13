@@ -6,9 +6,9 @@
  * enrollment cutoff are injected: callers own those stores.
  */
 
+import { CLOCK_SKEW_MS } from "./device-provider.js";
 import {
   type ApprovalKind,
-  CLOCK_SKEW_MS,
   hostCallSubject,
   isRecordedStatement,
   type Lifetime,

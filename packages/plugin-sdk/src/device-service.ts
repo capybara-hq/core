@@ -31,8 +31,6 @@
  * each a length-prefixed JSON message `{"seq":<int>,"body":"<base64>"}`. The device reports them
  * to the kernel as `service.event` messages; the kernel stores them and delivers them to the
  * extension's `onServiceEvent` handler.
- * The service can also send a {@link ServiceVerifyFrame} on this socket. The machine answers
- * with a {@link ServiceVerifiedFrame} carrying the same id.
  *
  * **Event seqs.** The seq an event is delivered with is the device's: it numbers the events of a
  * service in the order it accepts them, starting at 1 and rising by exactly 1 per (device,
@@ -47,19 +45,6 @@
  * kernel sends two request bodies of its own: the roll check ({@link DEVICE_SERVICE_ROLL_CHECK})
  * and the conversation-deleted notice ({@link encodeConversationDeleted}).
  */
-
-import { DEVICE_SERVICE_ID_RE } from "./device-provider.js";
-import { OPERATION_RULES_MAX_APPROVALS } from "./device-rules.js";
-import {
-  parseSignedApproval,
-  SIGNING_KEY_ID_RE,
-  type SignedApproval,
-  STATEMENT_DIGEST_ID_RE,
-  scopeIssue,
-  VERIFY_REASONS,
-  type VerifyReason,
-} from "./device-signed-approval.js";
-import type { JsonValue } from "./ui.js";
 
 /**
  * The request body the kernel sends a running service before restarting it on new files (an
@@ -352,74 +337,21 @@ export function parseViewerContext(body: Uint8Array | string): DeviceServiceView
   return { kind: "viewer", conversationId, rootConversationId };
 }
 
-/** The environment variable naming the unix socket for host service events and verification. */
+/** The environment variable naming the unix socket for host service events. */
 export const DEVICE_SERVICE_EVENT_SOCKET_ENV = "CAPYBARA_SERVICE_EVENT_SOCKET";
 
 /** The largest event body a frame carries. */
 export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
 
-/** Limits for verifying approvals on the event socket. */
-export const HOST_SERVICE_VERIFY_LIMITS = Object.freeze({
-  /** UTF-8 bytes of a full SignedApproval as compact JSON. The statement itself is at most 16,384 bytes. */
-  approvalBytes: 20_480,
-  /** UTF-8 bytes of the statement as compact JSON. */
-  statementBytes: 16_384,
-  /** Attempts per second per service. The machine replies `rate_limited` above this rate. */
-  verifiesPerSecond: 20,
-});
-
-/** The first message on a request connection. The service verifies approvals on its event socket. */
+/** The first message on a request connection. */
 export interface ServiceRequestEnvelope {
   kind: "request";
-  approvals?: SignedApproval[];
 }
 
 /** A service event, with its service-local sequence and decoded body. */
 export interface ServiceEventFrame {
   seq: number;
   body: Uint8Array;
-}
-
-/** A service's verification request. Its correlation id matches `^[A-Za-z0-9_-]{1,128}$`. */
-export interface ServiceVerifyFrame {
-  op: "verify";
-  id: string;
-  approval: SignedApproval;
-}
-
-/**
- * A machine verdict. Compare `digest` with the approval's statement digest before using the
- * claims. A refusal may omit the digest if the machine could not compute it. A delegation's
- * scope is its entry for the calling service, when present.
- */
-export type ServiceVerifyResult =
-  | { valid: false; reason: ServiceVerifyRefusal; digest?: string }
-  | ({
-      valid: true;
-      digest: string;
-      service: string;
-      issuedAt: number;
-      expiresAt: number;
-      conversationId?: string;
-      taskId?: string;
-      keyId: string;
-      clientName: string;
-    } & (
-      | { kind: "host-call"; scope: JsonValue; lifetime: "call" }
-      | { kind: "delegation"; scope?: JsonValue; lifetime: "conversation" | "device" }
-    ));
-
-/**
- * Why the machine refused a service's verification: a {@link VerifyReason}, or `rate_limited`
- * (more than {@link HOST_SERVICE_VERIFY_LIMITS} `verifiesPerSecond` attempts: not checked).
- */
-export type ServiceVerifyRefusal = VerifyReason | "rate_limited";
-
-/** The machine's answer to a {@link ServiceVerifyFrame}, echoing its id. */
-export interface ServiceVerifiedFrame {
-  op: "verified";
-  id: string;
-  result: ServiceVerifyResult;
 }
 
 const SERVICE_TEXT = new TextEncoder();
@@ -436,24 +368,10 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
-function parseServiceApproval(value: unknown): SignedApproval {
-  const approval = parseSignedApproval(value);
-  if (encodeServiceJson(approval).length > HOST_SERVICE_VERIFY_LIMITS.approvalBytes)
-    throw new RangeError("Service approval exceeds the envelope byte limit");
-  if (encodeServiceJson(approval.statement).length > HOST_SERVICE_VERIFY_LIMITS.statementBytes)
-    throw new RangeError("Service approval exceeds the statement byte limit");
-  return approval;
-}
-
 function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
-  if (!record(value) || value.kind !== "request" || !onlyFields(value, ["kind", "approvals"]))
+  if (!record(value) || value.kind !== "request" || !onlyFields(value, ["kind"]))
     throw new TypeError("Invalid service request envelope");
-  if (value.approvals === undefined) return { kind: "request" };
-  if (!Array.isArray(value.approvals) || value.approvals.length > OPERATION_RULES_MAX_APPROVALS)
-    throw new TypeError(
-      `Service request needs an array of at most ${OPERATION_RULES_MAX_APPROVALS} approvals`,
-    );
-  return { kind: "request", approvals: value.approvals.map(parseServiceApproval) };
+  return { kind: "request" };
 }
 
 /** Encodes the request envelope as UTF-8 JSON, ready for {@link encodeServiceMessage}. */
@@ -461,7 +379,7 @@ export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): 
   return encodeServiceJson(parseRequestEnvelope(envelope));
 }
 
-/** Reads an unframed request envelope. Returns null for malformed JSON, fields or approvals. */
+/** Reads an unframed request envelope. Returns null for malformed JSON or unknown fields. */
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null {
   if (body.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return null;
   try {
@@ -469,107 +387,6 @@ export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnv
   } catch {
     return null;
   }
-}
-
-/** Encodes a complete length-prefixed verification request. */
-export function encodeServiceVerifyFrame(frame: ServiceVerifyFrame): Uint8Array {
-  if (!isFrameId(frame.id)) throw new TypeError("Invalid service verification id");
-  return encodeServiceMessage(
-    encodeServiceJson({
-      op: "verify",
-      id: frame.id,
-      approval: parseServiceApproval(frame.approval),
-    }),
-  );
-}
-
-/** Encodes a complete length-prefixed verification answer. Throws for a malformed answer. */
-export function encodeServiceVerifiedFrame(frame: ServiceVerifiedFrame): Uint8Array {
-  const parsed = parseVerifiedFrame(frame);
-  if (!parsed) throw new TypeError("Invalid service verification answer");
-  return encodeServiceMessage(encodeServiceJson(parsed));
-}
-
-const VERIFIED_FIELDS = [
-  "valid",
-  "digest",
-  "kind",
-  "service",
-  "scope",
-  "lifetime",
-  "issuedAt",
-  "expiresAt",
-  "conversationId",
-  "taskId",
-  "keyId",
-  "clientName",
-];
-
-const FRAME_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const isFrameId = (value: unknown): value is string =>
-  typeof value === "string" && FRAME_ID_RE.test(value);
-const isStatementDigest = (value: unknown): value is string =>
-  typeof value === "string" && STATEMENT_DIGEST_ID_RE.test(value);
-const timestamp = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
-function parseVerifyResult(value: unknown): ServiceVerifyResult | null {
-  if (!record(value)) return null;
-  const { digest } = value;
-  if (value.valid === false) {
-    const reason = ([...VERIFY_REASONS, "rate_limited"] as const).find(
-      (reason) => reason === value.reason,
-    );
-    if (!reason || !onlyFields(value, ["valid", "reason", "digest"])) return null;
-    if (digest !== undefined && !isStatementDigest(digest)) return null;
-    return { valid: false, reason, ...(digest !== undefined && { digest }) };
-  }
-  if (value.valid !== true || !onlyFields(value, VERIFIED_FIELDS)) return null;
-  const {
-    kind,
-    service,
-    lifetime,
-    issuedAt,
-    expiresAt,
-    conversationId,
-    taskId,
-    keyId,
-    clientName,
-  } = value;
-  const scope = value.scope as JsonValue | undefined;
-  if (
-    !isStatementDigest(digest) ||
-    typeof service !== "string" ||
-    !DEVICE_SERVICE_ID_RE.test(service) ||
-    !timestamp(issuedAt) ||
-    !timestamp(expiresAt) ||
-    expiresAt <= issuedAt ||
-    (conversationId !== undefined && !isFrameId(conversationId)) ||
-    (taskId !== undefined && !isFrameId(taskId)) ||
-    typeof keyId !== "string" ||
-    !SIGNING_KEY_ID_RE.test(keyId) ||
-    typeof clientName !== "string" ||
-    clientName.length === 0 ||
-    clientName.length > 200 ||
-    (scope !== undefined && scopeIssue(scope))
-  )
-    return null;
-  const claims = {
-    valid: true as const,
-    digest,
-    service,
-    issuedAt,
-    expiresAt,
-    ...(conversationId !== undefined && { conversationId }),
-    ...(taskId !== undefined && { taskId }),
-    keyId,
-    clientName,
-  };
-  if (kind === "host-call" && lifetime === "call" && scope !== undefined)
-    return { ...claims, kind, lifetime, scope };
-  if (kind === "delegation" && (lifetime === "conversation" || lifetime === "device"))
-    return { ...claims, kind, lifetime, ...(scope !== undefined && { scope }) };
-  return null;
 }
 
 /**
@@ -600,33 +417,10 @@ function readServiceFrame(b: Uint8Array): Record<string, unknown> | null {
   }
 }
 
-/** Reads an event or verification request from the service. Requires one complete frame. */
-export function parseServiceFrameFromService(
-  b: Uint8Array,
-): ServiceEventFrame | ServiceVerifyFrame | null {
+/** Reads a single complete event frame from the service. */
+export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null {
   const msg = readServiceFrame(b);
-  if (!msg) return null;
-  if (onlyFields(msg, ["seq", "body"])) return parseEvent(msg);
-  const { op, id } = msg;
-  if (op !== "verify" || !isFrameId(id) || !onlyFields(msg, ["op", "id", "approval"])) return null;
-  try {
-    return { op, id, approval: parseServiceApproval(msg.approval) };
-  } catch {
-    return null;
-  }
-}
-
-function parseVerifiedFrame(msg: unknown): ServiceVerifiedFrame | null {
-  if (!record(msg) || !onlyFields(msg, ["op", "id", "result"])) return null;
-  const { op, id } = msg;
-  if (op !== "verified" || !isFrameId(id)) return null;
-  const result = parseVerifyResult(msg.result);
-  return result ? { op, id, result } : null;
-}
-
-/** Reads a verification answer from the machine. Requires one complete frame. */
-export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null {
-  return parseVerifiedFrame(readServiceFrame(b));
+  return msg && onlyFields(msg, ["seq", "body"]) ? parseEvent(msg) : null;
 }
 
 function parseEvent({ seq, body }: Record<string, unknown>): ServiceEventFrame | null {
