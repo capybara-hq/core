@@ -239,4 +239,4 @@ For #1556 follow the [fix plan](../plans/2026-12-13-device-channel-authorization
 and the [owner decision design](https://github.com/capybara-hq/core/pull/1947).
 Apply the Platform tool narrowing rule, personal device ownership, org isolation, transactional
 revocation and outbox delivery across replicas. Prove the route check with a failing fixture.
-A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
